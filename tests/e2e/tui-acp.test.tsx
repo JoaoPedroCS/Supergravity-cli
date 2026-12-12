@@ -21,7 +21,8 @@ import { App, type AppProps } from "../../src/ui/App.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers, type FakeChildProcess } from "../helpers/fake-agy.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
-import { isPosix } from "../helpers/env.js";
+import { gitEnvFor, isPosix } from "../helpers/env.js";
+import { execFileSync } from "node:child_process";
 import { default as chalk } from "chalk";
 import { createLocalHistoryStore, loadPromptHistory } from "../../src/store/local-history.js";
 import { COLOR_SGR, renderTty } from "../helpers/ui.js";
@@ -310,6 +311,31 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
 
     const rows: SlashRow[] = [
+      {
+        name: "/diff lists a modified file and opens its hunk, locally even when agy advertises diff",
+        handlers: advertise("diff"),
+        run: async (c) => {
+          const git = (...args: string[]) =>
+            execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], {
+              cwd: c.workspace,
+              env: gitEnvFor(c.workspace),
+              stdio: "ignore",
+            });
+          git("init", "-q");
+          fs.writeFileSync(path.join(c.workspace, "notes.txt"), "one\ntwo\n");
+          git("add", "notes.txt");
+          git("commit", "-q", "-m", "init");
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "three\n");
+          const requests = c.server.requests.length;
+          await c.submit("/diff");
+          await waitForFrame(c.frame, (f) => /Unstaged \(1\)/.test(f) && /M notes\.txt\s+\+1 −0/.test(f) && f.includes("+ three"), 5000);
+          expect(c.frame()).toMatch(/Not attributed to sessions/);
+          await pressEsc(c.instance.stdin);
+          await waitForFrame(c.frame, (f) => !f.includes("Working-tree changes"));
+          expect(c.server.requests.slice(requests)).toEqual([]);
+          expect(c.texts()).toEqual([]);
+        },
+      },
       {
         name: "an unadvertised command stays local",
         run: async (c) => {

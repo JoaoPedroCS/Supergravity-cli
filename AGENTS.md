@@ -51,6 +51,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
     - `use-layout-budget.ts`: row budgeting.
     - `use-attention.ts`: the footer attention badge and the background bell.
     - `use-redraw.ts`: `Ctrl+L` clear and repaint.
+    - `use-suspend-key.ts`: `Ctrl+Z`, through `terminal-suspend.ts` (`suspendToShell`, around Ink's `suspendTerminal`).
     - `internal-errors.ts` and `use-internal-errors.ts`: the unhandled-rejection channel and its banner.
     - `use-prompt-queue.ts` and the other `use-*.ts` hooks.
   - `PromptInput.tsx` and `PromptDropdown.tsx`: editing, the slash menu, `@` mentions and image chips.
@@ -61,6 +62,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `use-chunk-safe-state.ts`: state that key handlers read before the next render, for keys that arrive in one chunk.
   - `ToolCallRow.tsx`: tool call rows, status icons and categories. `tool-output.ts`: output previews and the loss marker.
   - `ToolCallViewer.tsx` and `tool-call-view.ts`: `/view`, the tool call pager.
+  - `DiffOverlay.tsx` and `diff-view.ts`: `/diff`, the working-tree browser (reuses the pager).
   - `checkout-sharing.ts`: which Agents rows share a checkout.
   - `ErrorBanner.tsx`: the error banner and the no-session notice, with their row counts.
   - `HelpOverlay.tsx` and `shortcuts.ts`: the help overlay and the shortcut groups it lists.
@@ -68,13 +70,16 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `SessionSwitcher.tsx`: the Agents view.
   - Pickers and modals: `*Picker.tsx`, `PermissionModal.tsx`, `ContextPanel.tsx`, and `SettingsModal.tsx` with its tabs in `settings/`.
   - `theme.ts`: the per-model theme, `useTheme()`. `animation-clock.ts`: the single shared animation timer. `usage-color.ts`: the quota gradient and context steps.
+- **`src/git/`:**
+  - `git-command.ts`: `runGit`, the one bounded Git runner (argument arrays, timeout, output cap, bytes out, optional stdin; `--no-optional-locks` and fsmonitor off on every call).
+  - `working-tree.ts`: the `/diff` reader (`readWorkingTreeStatus`, `readFileDiff`). Read-only: plumbing diffs that never rewrite the index, `--literal-pathspecs`, configured clean filters switched off.
 - **`src/domain/models.ts`:** model and effort rules.
-- **`src/util/`:** guards, semver, fuzzy match, `terminal-text.ts` (`stripTerminalControls`, the one stripper for untrusted text) and `workspace-path.ts` (`workspaceRelativePath`).
+- **`src/util/`:** guards, semver, fuzzy match, `terminal-text.ts` (`stripTerminalControls`, the one stripper for untrusted text, and `showControls`, which spells hidden characters out) and `workspace-path.ts` (`workspaceRelativePath`).
 - **`src/input/`:** clipboard, pasted image paths, workspace file index.
 - **`src/mascot/`:** periodic model tiles (`ModelArt.tsx`) and generated art (`model-art.generated.ts`).
 
 ## Layering
-- `ui → store/acp → domain/util`. Lower layers never import from `ui`.
+- `ui → store/acp/git → domain/util`. Lower layers never import from `ui`.
 - Every `src` file stays under 1000 lines.
 
 ## Invariants (never break)
@@ -90,7 +95,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `/quota off` turns quota polling off. The limits are in `PROJECT_SCOPE.md`.
 - **Debug log:** off by default. When on, it is written to the XDG state dir `supergravity/` as files created 0600 with `O_EXCL`.
 - **Terminal restore:** every exit path restores the primary screen, the cursor, auto-wrap and mouse reporting.
-- **Exit codes:** Ctrl+C pressed twice → 130, SIGTERM → 143.
+- **Exit codes:** Ctrl+C pressed twice → 130, SIGTERM → 143, SIGHUP → 129.
 - **Internal errors:** an unhandled rejection shows a banner and keeps sessions running; an uncaught exception is fatal (restore, exit 1).
 - **Permission modal:** never truncates what is being approved.
 

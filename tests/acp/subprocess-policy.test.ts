@@ -1068,8 +1068,8 @@ describe("policy static checks over src/", () => {
   const files = (fs.readdirSync(SRC, { recursive: true }) as string[])
     .filter((rel) => /\.(ts|tsx|mts|mjs|js)$/.test(rel))
     .map((rel) => ({ rel: rel.split(path.sep).join("/"), text: fs.readFileSync(path.join(SRC, rel), "utf8") }));
-  /** `ui → store/acp → domain/util`: a file may import its own layer or a lower one, never a higher one. */
-  const LAYER: Record<string, number> = { ui: 2, store: 1, acp: 1, domain: 0, util: 0 };
+  /** `ui → store/acp/git → domain/util`: a file may import its own layer or a lower one, never a higher one. */
+  const LAYER: Record<string, number> = { ui: 2, store: 1, acp: 1, git: 1, domain: 0, util: 0 };
   const topDir = (rel: string) => rel.split("/")[0]!;
 
   it("keeps every src file under 1000 lines, keeps the layering, and never names ~/.gemini or a keyring", () => {

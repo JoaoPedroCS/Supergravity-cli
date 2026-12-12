@@ -11,7 +11,7 @@ import { render as inkRender } from "ink";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
-import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
+import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
 import { createInternalErrorChannel, describeRejection, type InternalErrorChannel } from "../../src/ui/app/internal-errors.js";
@@ -19,12 +19,13 @@ import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stat
 import type { SessionStore } from "../../src/store/session-store.js";
 import {
   BEGIN_SYNC_OUTPUT,
+  DISABLE_AUTOWRAP,
   DISABLE_SGR_MOUSE,
   ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
   END_SYNC_OUTPUT,
 } from "../../src/ui/terminal.js";
-import { FakeAgyServer } from "../helpers/fake-agy.js";
+import { defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { COLOR_SGR, makeSession } from "../helpers/ui.js";
 import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 
@@ -161,21 +162,43 @@ describe("CLI real subprocess & terminal contract", () => {
     };
   }
 
+  const REPLY_FOR: Record<string, string | undefined> = {
+    waitraw: "raw",
+    stopped: "stopped",
+    continued: "continued",
+  };
+
   const PTY_WRAPPER = `
 import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 
 master, slave = pty.openpty()
 slave_name = os.ttyname(slave)
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-proc = subprocess.Popen(
-    sys.argv[1:],
-    stdin=slave,
-    stdout=slave,
-    stderr=subprocess.PIPE,
-    close_fds=True,
-    start_new_session=True,
-)
-os.close(slave)
+# Default: the app leads its own session, an orphaned process group, so stop signals are
+# discarded (no job control). SGY_PTY_JOB_CONTROL=1: this wrapper acts as the shell, owning the
+# session and the terminal, and runs the app as a foreground job in its own process group.
+job_control = os.environ.get("SGY_PTY_JOB_CONTROL") == "1"
+exit_rc = None
+
+def foreground_job():
+    os.setpgid(0, 0)
+    os.tcsetpgrp(0, os.getpid())
+    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+
+if job_control:
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    proc = subprocess.Popen(
+        sys.argv[1:], stdin=slave, stdout=slave, stderr=subprocess.PIPE, close_fds=True,
+        preexec_fn=foreground_job,
+    )
+else:
+    proc = subprocess.Popen(
+        sys.argv[1:], stdin=slave, stdout=slave, stderr=subprocess.PIPE, close_fds=True,
+        start_new_session=True,
+    )
+    os.close(slave)
 # Control replies go to fd 3: "pong" for "ping", "raw" once a pending "waitraw" sees the
 # slave with ECHO and ICANON off. Opening the slave by name works on Linux and macOS.
 ctl = os.fdopen(3, "wb", buffering=0)
@@ -205,12 +228,36 @@ def check_raw():
         waiting_raw = False
         reply("raw")
 
+def alive():
+    # With job control, stops and continues are reported to fd 3 as "stopped" / "continued".
+    global exit_rc
+    if not job_control:
+        return proc.poll() is None
+    while exit_rc is None:
+        try:
+            pid, status = os.waitpid(proc.pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
+        except ChildProcessError:
+            break
+        if pid == 0:
+            break
+        if os.WIFSTOPPED(status):
+            os.tcsetpgrp(slave, os.getpgrp())
+            reply("stopped")
+        elif os.WIFCONTINUED(status):
+            reply("continued")
+        elif os.WIFSIGNALED(status):
+            exit_rc = -os.WTERMSIG(status)
+        else:
+            exit_rc = os.WEXITSTATUS(status)
+    return exit_rc is None
+
 def forward_sig(signum, _frame):
-    if proc.poll() is None:
+    if alive():
         proc.send_signal(signum)
 
 signal.signal(signal.SIGTERM, forward_sig)
 signal.signal(signal.SIGINT, forward_sig)
+signal.signal(signal.SIGHUP, forward_sig)
 
 stdin_fd = sys.stdin.fileno()
 fds = [master, proc.stderr.fileno(), stdin_fd]
@@ -246,17 +293,27 @@ while fds:
                 elif len(parts) == 3 and parts[0] == "resize":
                     cols, rows = int(parts[1]), int(parts[2])
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-                    if proc.poll() is None:
+                    # With job control the kernel signals the terminal's foreground group itself:
+                    # a stopped job, which doesn't own the terminal, gets no SIGWINCH.
+                    if alive() and not job_control:
                         os.killpg(proc.pid, signal.SIGWINCH)
+                elif parts == ["fg"] and job_control and alive():
+                    # Like a shell's fg: give the job the terminal, then continue the whole group
+                    # (agy included) so a stopped backend can't hang the test.
+                    os.tcsetpgrp(slave, proc.pid)
+                    os.killpg(proc.pid, signal.SIGCONT)
+                elif parts == ["bg"] and job_control and alive():
+                    # Like a shell's bg: continue the job, keeping the terminal.
+                    os.killpg(proc.pid, signal.SIGCONT)
         else:
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
     check_raw()
-    if proc.poll() is not None and not [f for f in r if f != stdin_fd]:
+    if not alive() and not [f for f in r if f != stdin_fd]:
         break
 
 os.close(master)
-rc = proc.wait()
+rc = exit_rc if job_control else proc.wait()
 sys.exit(rc if rc >= 0 else 128 - rc)
 `;
 
@@ -311,11 +368,12 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           reject(new Error(`PTY wrapper never answered ${what}`));
         }, 10_000);
         const check = () => {
-          const line = control.slice(index).find((l) => what !== "waitraw" || l === "raw");
+          const expected = REPLY_FOR[what];
+          const line = expected ? control.slice(index).find((l) => l === expected) : control[index];
           if (line === undefined) return;
           clearTimeout(timer);
           controlWaiters.delete(check);
-          resolve(what === "waitraw" ? line : control[index]!);
+          resolve(line);
         };
         controlWaiters.add(check);
         check();
@@ -325,6 +383,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       child.stdin?.write(`${what}\n`);
       return controlLineAt(index, what);
     };
+    /** Waits for a job-control report ("stopped" or "continued") after `index`. */
+    const report = (what: "stopped" | "continued", index: number) => controlLineAt(index, what);
     const exited = new Promise<{
       code: number | null;
       signal: NodeJS.Signals | null;
@@ -341,6 +401,13 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         await command("waitraw");
       },
       ping: () => command("ping"),
+      controlCount: () => control.length,
+      report,
+      /** Job-control mode only: give the job the terminal and continue it, like `fg`. */
+      fg: () => child.stdin?.write("fg\n"),
+      /** Job-control mode only: continue the job without the terminal, like `bg`. */
+      bg: () => child.stdin?.write("bg\n"),
+      resize: (columns: number, rows: number) => child.stdin?.write(`resize ${columns} ${rows}\n`),
     };
   }
 
@@ -947,6 +1014,114 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
         expect(tail).toContain(restore);
       }
+    },
+  );
+
+  it(
+    "SIGHUP (terminal closed) exits 129, restores the terminal and stops agy",
+    { timeout: 15_000 },
+    async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      await waitForPrompt(proc);
+      proc.child.kill("SIGHUP");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGHUP);
+      expect(proc.getStderr()).not.toMatch(/sgy: crashed/);
+      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
+      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+        expect(tail).toContain(restore);
+      }
+      const spawned = fs.readFileSync(recordFile, "utf8").split("\n").filter(Boolean)
+        .map((l) => JSON.parse(l) as { event: string; pid?: number })
+        .filter((r) => r.event === "spawn" && typeof r.pid === "number");
+      expect(spawned.length).toBeGreaterThan(0);
+      await vi.waitFor(() => {
+        for (const r of spawned) expect(isAlive(r.pid!)).toBe(false);
+      });
+    },
+  );
+
+  it(
+    "Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; bg changes no terminal mode; fg brings the same screen and draft back at the new size",
+    { timeout: 30_000 },
+    async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile, SGY_PTY_JOB_CONTROL: "1" });
+      const typeKeys = (bytes: string) =>
+        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await waitForPrompt(proc);
+      typeKeys("kept draft");
+      await waitForPrompt(proc, "kept draft");
+      const agyPid = (JSON.parse(
+        fs.readFileSync(recordFile, "utf8").split("\n").find((l) => l.includes('"spawn"'))!,
+      ) as { pid: number }).pid;
+      const reports = proc.controlCount();
+      const suspendMark = proc.getStdout().length;
+      typeKeys("\u001a");
+      await proc.report("stopped", reports);
+      const suspended = proc.getStdout().slice(suspendMark);
+      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+        expect(suspended).toContain(restore);
+      }
+      expect(stripVTControlCharacters(suspended)).toMatch(/suspended.*fg/);
+      expect(execFileSync("ps", ["-o", "stat=", "-p", String(agyPid)], { encoding: "utf8" })).toMatch(/^\s*T/);
+
+      // The shell owns the terminal while the job is stopped, so this resize never signals it.
+      proc.resize(100, 30);
+      // In the background, Ink's raw mode change stops the job again (SIGTTOU) before sgy
+      // switches any mode of its own back on.
+      const resumeMark = proc.getStdout().length;
+      const bgReports = proc.controlCount();
+      proc.bg();
+      await proc.report("stopped", bgReports);
+      const fgReports = proc.controlCount();
+      proc.fg();
+      await proc.report("continued", fgReports);
+      await vi.waitFor(() => {
+        const resumed = proc.getStdout().slice(resumeMark);
+        const altScreen = resumed.indexOf("\u001b[?1049h");
+        expect(altScreen).toBeGreaterThanOrEqual(0);
+        expect(resumed.indexOf(ENABLE_SGR_MOUSE)).toBeGreaterThan(altScreen);
+        expect(resumed.indexOf(DISABLE_AUTOWRAP)).toBeGreaterThan(altScreen);
+        expect(stripVTControlCharacters(resumed)).toContain("kept draft");
+        // Redrawn at the size the terminal got while the job was stopped.
+        expect(stripVTControlCharacters(resumed)).toMatch(/─{90}/);
+      }, { timeout: 8000 });
+      expect(stripVTControlCharacters(proc.getStdout().slice(resumeMark))).not.toMatch(/job control/);
+      await proc.waitForRawMode();
+      typeKeys("\u0003");
+      typeKeys("\u0003");
+      await vi.waitFor(() => expect(proc.getStdout().slice(resumeMark)).toMatch(/Press Ctrl\+C again/), {
+        timeout: 5000,
+      });
+      typeKeys("\u0003");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
+      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+        expect(tail).toContain(restore);
+      }
+    },
+  );
+
+  it(
+    "Ctrl+Z without job control (an orphaned process group) says so and the app comes straight back",
+    { timeout: 20_000 },
+    async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      const typeKeys = (bytes: string) =>
+        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await waitForPrompt(proc);
+      const mark = proc.getStdout().length;
+      typeKeys("\u001a");
+      await vi.waitFor(() => {
+        const after = proc.getStdout().slice(mark);
+        expect(stripVTControlCharacters(after)).toMatch(/job control/);
+        expect(after).toContain("\u001b[?1049h");
+      }, { timeout: 8000 });
+      await proc.waitForRawMode();
+      typeKeys("still usable");
+      await waitForPrompt(proc, "still usable");
     },
   );
 
@@ -1689,7 +1864,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
 });
 
 describe("CLI signals and crash teardown (in-process main)", () => {
-  const EVENTS = ["SIGINT", "SIGTERM", "uncaughtException", "unhandledRejection", "exit"] as const;
+  const EVENTS = ["SIGINT", "SIGTERM", "SIGHUP", "uncaughtException", "unhandledRejection", "exit"] as const;
   type Listener = (...args: unknown[]) => void;
   const listenersOf = (event: (typeof EVENTS)[number]) =>
     process.listeners(event as "exit") as unknown as Listener[];
@@ -1718,8 +1893,9 @@ describe("CLI signals and crash teardown (in-process main)", () => {
   };
 
   function startMain(
-    stopImpl?: () => Promise<void>,
+    stopImpl?: (originalStop: () => Promise<void>) => Promise<void>,
     extra: {
+      handlers?: FakeAgyHandlers;
       env?: NodeJS.ProcessEnv;
       checkAgyAvailability?: NonNullable<Parameters<typeof main>[2]>["checkAgyAvailability"];
       onClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => void;
@@ -1733,7 +1909,8 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     vi.spyOn(process, "exit").mockImplementation(((code: number) => {
       exits.push(code);
     }) as never);
-    const server = new FakeAgyServer();
+    const server = new FakeAgyServer(extra.handlers);
+    let renders = 0;
     let releaseInk!: () => void;
     const inkExit = new Promise<number>((r) => (releaseInk = () => r(0)));
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
@@ -1749,7 +1926,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         const origStop = c.stop.bind(c);
         c.stop = async () => {
           events.push("client.stop");
-          await (stopImpl ?? origStop)();
+          await (stopImpl ? stopImpl(origStop) : origStop());
         };
         return c;
       },
@@ -1763,6 +1940,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       stdin: { isTTY: true },
       stdout: stdout as unknown as NodeJS.WriteStream,
       render: (element) => {
+        renders += 1;
         channel = (element as { props: { internalErrors?: InternalErrorChannel } }).props.internalErrors;
         return {
           unmount: () => events.push("unmount"),
@@ -1784,7 +1962,11 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       expect(channel).toBeDefined();
       return channel!;
     };
-    return { done, events, exits, errs, server, releaseInk, rendered, terminalRestored, internalErrors };
+    return {
+      done, events, exits, errs, server, releaseInk, rendered, terminalRestored, internalErrors, stdout,
+      written: () => written,
+      renders: () => renders,
+    };
   }
 
   it("SIGINT restores the terminal, disposes quota before client.stop, exits 130; a second signal forces exit; listeners are removed", async () => {
@@ -1804,6 +1986,79 @@ describe("CLI signals and crash teardown (in-process main)", () => {
 
     t.releaseInk();
     await t.done;
+    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+    expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it("SIGHUP tears down like SIGTERM and exits 129, with no resume hint; a write error on the lost terminal does not change the exit code", async () => {
+    let releaseStop!: () => void;
+    const stopHeld = new Promise<void>((r) => (releaseStop = r));
+    let store!: SessionStore;
+    const t = startMain(async (stop) => {
+      await stopHeld;
+      await stop();
+    }, { onClient: (options) => (store = options.store) });
+    await t.rendered();
+    store.beginTurn("s-1", "hi");
+    store.completeTurn("s-1", "end_turn", {});
+    handlerFor("SIGHUP")("SIGHUP");
+    expect(t.terminalRestored()).toBe(true);
+    // Without a listener, an EIO from the closed terminal would throw (uncaughtException, exit 1).
+    expect(() => t.stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
+    // Ink's exit resolves while the teardown is still held: main() restores the terminal a
+    // second time, where it would print the hint.
+    t.releaseInk();
+    await vi.waitFor(() => expect(t.events.filter((e) => e === "unmount")).toHaveLength(2));
+    expect(t.written()).not.toMatch(/resume/);
+    releaseStop();
+    await vi.waitFor(() => expect(t.exits).toEqual([EXIT_CODE_SIGHUP]));
+    expect(t.events.slice(0, 3)).toEqual(["unmount", "quota.dispose", "client.stop"]);
+    await t.done;
+    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+    expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it.each([
+    { signal: "SIGTERM", code: EXIT_CODE_SIGTERM, held: "rejected by the teardown" },
+    { signal: "SIGHUP", code: EXIT_CODE_SIGHUP, held: "rejected by the teardown" },
+    { signal: "SIGTERM", code: EXIT_CODE_SIGTERM, held: "answered during the teardown" },
+  ] as const)("$signal while session/new is held ($held): one teardown, Starting line erased, no startup error, never mounts", async ({ signal, code, held }) => {
+    let answerHeld: (() => void) | undefined;
+    let created = false;
+    const t = startMain(
+      async (originalStop) => {
+        if (held === "answered during the teardown") {
+          answerHeld!();
+          await vi.waitFor(() => expect(created).toBe(true));
+        }
+        await originalStop();
+      },
+      {
+        handlers: {
+          onSessionNew: (msg, child) => {
+            answerHeld = () => child.respond(msg.id!, defaultSessionNewPayload("s-late"));
+          },
+        },
+        onClient: (options) => {
+          const setActive = options.store.setActiveSession.bind(options.store);
+          options.store.setActiveSession = (id) => {
+            created = true;
+            setActive(id);
+          };
+        },
+      },
+    );
+    await vi.waitFor(() => expect(answerHeld).toBeDefined());
+    expect(t.written()).toContain("Starting agy acp");
+    handlerFor(signal)(signal);
+    await t.done;
+    expect(t.exits).toEqual([code]);
+    expect(t.events.filter((e) => e === "client.stop")).toHaveLength(1);
+    expect(t.errs).toEqual([]);
+    expect(t.renders()).toBe(0);
+    const afterStarting = t.written().slice(t.written().indexOf("Starting agy acp"));
+    expect(afterStarting).toContain("\r\u001b[2K");
+    expect(created).toBe(held === "answered during the teardown");
     for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
     expect(t.server.invariantErrors).toEqual([]);
   });

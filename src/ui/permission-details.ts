@@ -6,7 +6,7 @@ import type {
 } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord } from "../util/guards.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { showControls } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
 import {
@@ -94,21 +94,6 @@ export function permissionTitle(
   const { queuePosition = 1, queueLength = 1 } = permission;
   const queued = queueLength > 1 ? ` (${queuePosition} of ${queueLength})` : "";
   return `${showControls(permission.title ?? "Approval required")}${queued}`;
-}
-
-// Invisible bidi and zero-width characters that terminals drop or use to reorder text.
-const HIDDEN_FORMAT_RE = /[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/gu;
-
-/**
- * Spell out control, bidi and zero-width characters (as JSON escapes) so an
- * approved command or edit hides nothing; they are never removed or executed.
- */
-function showControls(text: string): string {
-  HIDDEN_FORMAT_RE.lastIndex = 0;
-  if (stripTerminalControls(text) === text && !HIDDEN_FORMAT_RE.test(text)) return text;
-  return JSON.stringify(text)
-    .slice(1, -1)
-    .replace(HIDDEN_FORMAT_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 /** A line of file or tool text as shown: tabs expanded as in the transcript, controls spelled out. */

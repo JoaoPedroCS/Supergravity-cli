@@ -33,7 +33,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Model and effort catalog → W "domain/models"; W "effort-catalog"
 - `runAgyCommand`: policy env, timeout, output cap, UTF-8 chunks → SP "runAgyCommand"
 - Crash recovery: turns → interrupted, respawn, reload open non-closed sessions (with extra dirs), restore settings → P "recovers from single and chained crashes"; P "Review Focus #1"; P "session lifecycle: permission, cancel, crash"
-- Crash-loop cap: >3 crashes in 5 s errors every session → P "stops respawning after more than 3 crashes"
+- Crash-loop cap: >3 crashes in one recovery episode (a recovery running, or settled <60 s ago) errors every session and names `/restart`, however long each replay takes; `/restart` recovers → P "stops respawning after the fourth crash of one recovery episode"; P "a crash … ms after a recovery settled starts a new episode"
 - Shutdown: cancel → SIGTERM → SIGKILL; Windows `taskkill /T /F` → P "escalates stop() SIGKILL"; C "supports --no-mouse and escalates SIGTERM"; SP "Windows termination"
 - Overlapping permission requests answered in order → P "answers overlapping session/request_permission calls"
 - `/remote-control start|status|stop` (30 s, 64 KiB, one in flight) → SP "createRemoteControl"; SP "parseRemoteControlStatus"
@@ -70,7 +70,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Permission modal: command and diff first, then verbatim raw input, scrollable, never truncated → PM "shows the diff before the raw input"; PM "renders prepared or built details"; A "never shows an approvable command without its text"
 - Enter ignored 250 ms after each request, restarted by early Enter → PM "guards Enter after opening"; PM "ignores Enter right after the request appears"; PM "ignores Enter held across"
 - Focus on first one-time allow → PM "focuses the one-time allow"
-- Control bytes, lone CR, bidi/zero-width shown; tabs expanded; argv boundaries → PM "spells out escape sequences"; PM "expands tabs in diff lines"; PM "shows a lone carriage return"; PM "strips terminal controls from agy's labels"
+- Control bytes (C0, DEL, C1), lone CR, bidi/zero-width shown; tabs expanded; argv boundaries → PM "spells out escape sequences"; PM "expands tabs in diff lines"; PM "shows a lone carriage return"; PM "strips terminal controls from agy's labels"
 - Short terminals: every option shown, details ≥3 rows with `▼ N more lines`, else too-small screen → PM "permission modal in short terminals"; A "shows every permission option in a short terminal"; CL "the permission modal in the app"
 - `Esc` → cancelled; a new request cancels the pending one → PM "treats Enter as a no-op without options"; P "handles permissions, cancelTurn"
 - Permission mode, `Shift+Tab` cycles via `session/set_config_option` → A "editing session"; PM "ConfigPicker"
@@ -120,8 +120,10 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `/add-dir` with escaped shell characters → A "adds a folder dropped with escaped shell characters"
 - `/init` confirms if `AGENTS.md` exists → SR "dispatchSlash"; what agy writes: manual
 - `/help`, `/commands` overlay (`Esc`/`?`/`q`) → SR "formatHelpText"; PM "help overlay"; PM "HelpOverlay height"
+- `/diff` runs locally even when agy advertises `diff`, sends nothing; arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
 
 ## 10. Pickers and settings (owner: PM)
+- `/diff` overlay: Staged/Unstaged/Untracked groups, one file's staged and unstaged diffs open separately, `n`/`p` hunks, "not attributed" line on its own row (kept under a long root at 80 columns), controls and bidi characters in the root, branch, names and lines spelled out, Git errors stripped, failed line counts said, non-Git/error/clean/capped states, stacked under 100 columns, `Esc` closes → PM "/diff overlay"
 - Windowed lists: `Home`/`End`, `PgUp`/`PgDn`, `Ctrl+N/P`, chunk-safe → PM "list navigation keys"; PM "keys coalesced into one stdin chunk"; PM "shared picker primitives"
 - Confirm row: `Cancel` focused on destructive, `y`/`n` → PM "confirm button row"
 - Failed model/config change → banner, session and permission kept → A "without orphaning permissions on model failure"
@@ -225,7 +227,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 
 ## 17. Terminal, Ctrl+C, alerts and exit (owners: TE, C)
 - Alt screen, hidden cursor, auto-wrap off, SGR mouse (unless `--no-mouse`); restored on every exit path → C "wires TTY alternate-screen"; C "CLI signals and crash teardown"
-- Exit codes: 2×Ctrl+C 130, SIGTERM 143, uncaught exception 1 → C "SIGINT restores the terminal"; C "SIGTERM with a hung client.stop exits 143"; C "an uncaught exception restores the terminal"
+- Exit codes: 2×Ctrl+C 130, SIGTERM 143, SIGHUP (terminal closed) 129 with no resume hint even when Ink exits before the teardown ends, uncaught exception 1 → C "SIGINT restores the terminal"; C "SIGTERM with a hung client.stop exits 143"; C "SIGHUP tears down like SIGTERM"; C "SIGHUP (terminal closed) exits 129"; C "an uncaught exception restores the terminal"
+- A signal during startup (before Ink mounts): Starting line erased, one teardown, no startup error, Ink never mounts → C "while session/new is held"
 - `Session "<title>" saved · resume with…` line after exit → no test
 - Unhandled rejection: banner, sessions keep running, ≤5 queued, repeats dropped 5 s → C "an unhandled rejection is reported to the UI"; C "internal error channel"; C "logs each rejection with debug on"
 - `Ctrl+C`: copy selection → clear draft → 2× exits; notice counts queued prompts → TE "Ctrl+C: copy, clear, then double press to exit"; CL "warns that queued prompts will be lost"
@@ -236,12 +239,14 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Per-model accent, 12 `/color` accents → A "applies every picker through the App" (colors themselves not tested by policy)
 - One `AnimationClock`; reduced motion (`reducedMotion`, `SUPERGRAVITY_REDUCED_MOTION`) → TE "AnimationClock"; TE "useAnimationTick"; TE "reduced motion"
 - `Ctrl+L` clear and repaint → CL "Ctrl+L redraw"
+- `Ctrl+Z` suspend: whole job stopped (agy too) with the terminal restored; `bg` switches no terminal mode on (the job stops again on SIGTTOU); `fg` brings back screen and draft at the size set while stopped, with no job-control notice; no job control → notice, app comes back; Windows → notice, nothing stopped → C "Ctrl+Z under job control"; C "Ctrl+Z without job control"; TE "on Windows shows a notice"
 - Attention badge, throttled bell, OSC 9 (`notifications`) → CL "background attention (real <App />)"; CL "background attention bell"; A "flags the active session's approval"; A "background OSC 9 alert"; shown by OS: manual
 
 ## 18. Policies and helpers (owners: SP, WU)
 - Files <1000 lines, layering, never names `~/.gemini` or a keyring → SP "keeps every src file under 1000 lines"; runtime never reads them: manual
 - Wire invariants (no capabilities, no prompt wrapper) → FA
 - Semver, fuzzy match, workspace-relative paths → WU "semver"; WU "fuzzyScore"; WU "fuzzyFilter"; WU "workspaceRelativePath"
+- `/diff` reader: staged and unstaged sides, renames, deletions, type changes (two patches, each numbered), empty files added or deleted, a change undone after listing, untracked text/binary/over 1 MiB, spaces, newlines and wildcard names (literal pathspecs), names that aren't UTF-8 kept apart and not shown, unborn branch, conflicts as a summary, inherited relative `GIT_DIR`, links never followed (last component or a folder on the way), no clean filter run (a failed filter query stops the read), one time limit per read, failed line counts reported, no index write or lock left, non-Git folder, no git → WU "/diff working-tree reader"
 
 ## 19. Tests can't cover these: check by hand when you touch them
 Format: what → why untestable → how to check. Also do the per-release list in `MANUAL-TESTS.html`.

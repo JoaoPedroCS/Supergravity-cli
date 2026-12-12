@@ -687,19 +687,58 @@ describe("ACP protocol & AcpClient", () => {
     expect(store.getSession(forked)).toBeDefined();
   });
 
-  it("stops respawning after more than 3 crashes within 5 s and errors every session", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    cleanups.push(() => { vi.useRealTimers(); });
-    const { client, server, store } = createConnectedClient({
-      onSessionLoad: (_msg, child) => child.crash(1),
-    });
+  it.each([
+    { row: "fast loop", loadMs: 0 },
+    { row: "each replay outlasts the stability window", loadMs: 61_000 },
+  ])("stops respawning after the fourth crash of one recovery episode, and /restart recovers ($row)", async ({ loadMs }) => {
+    let t = 1_000_000;
+    let poisoned = true;
+    const { client, server, store } = createConnectedClient(
+      {
+        onSessionLoad: (msg, child) => {
+          if (!poisoned) return child.respond(msg.id!, {});
+          t += loadMs;
+          child.crash(1);
+        },
+      },
+      { now: () => t },
+    );
     track(client, server);
     await client.start();
     const sid = await client.createSession("/ws");
     server.children[0]!.crash(1);
-    await vi.waitFor(() => expect(store.getSession(sid)?.errorMessage).toMatch(/crashed repeatedly/));
+    await vi.waitFor(() => expect(store.getSession(sid)?.errorMessage).toMatch(/crashed repeatedly.*\/restart/));
     // Crashes 1-3 each respawned; the 4th hit the cap and returned without spawning.
     expect(server.children).toHaveLength(4);
+
+    poisoned = false;
+    await client.restart();
+    expect(server.children).toHaveLength(5);
+    await client.sendPrompt(sid, "back");
+    expect(server.requests.filter((r) => r.method === "session/prompt")).toHaveLength(1);
+  });
+
+  it.each([
+    { gapMs: 60_000, children: 6, capped: false },
+    { gapMs: 59_999, children: 4, capped: true },
+  ])("a crash $gapMs ms after a recovery settled starts a new episode (capped: $capped)", async ({ gapMs, children, capped }) => {
+    let t = 1_000_000;
+    const { client, server, store } = createConnectedClient({}, { now: () => t });
+    track(client, server);
+    await client.start();
+    const sid = await client.createSession("/ws");
+    for (let crash = 1; crash <= 5; crash += 1) {
+      server.children.at(-1)!.crash(1);
+      await vi.waitFor(() => {
+        expect(server.children.length > crash || store.getSession(sid)?.errorMessage !== undefined).toBe(true);
+      });
+      if (store.getSession(sid)?.errorMessage) break;
+      // A prompt round trip proves the session reloaded and the recovery settled.
+      await client.sendPrompt(sid, `after crash ${crash}`);
+      t += gapMs;
+    }
+    expect(server.children).toHaveLength(children);
+    expect(store.getSession(sid)?.errorMessage !== undefined).toBe(capped);
   });
 
   it("multiplexes concurrent sendPrompt turns in parallel and handles list, load, modelThoughtLevels, and accountTier", async () => {

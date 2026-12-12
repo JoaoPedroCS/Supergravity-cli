@@ -307,12 +307,21 @@ describe("transcript scenario over the real App", () => {
     expect(detailed).toMatch(/\+12 −12/);
     expect(detailed).toMatch(/more diff lines/);
 
-    // Ctrl+O expands in place without touching config; the notice expires on its own.
+    // Ctrl+O expands in place without touching config; the notice expires on its own. Its timer
+    // is fake so a loaded machine can't outlast the wait; the rest keep running in real time.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     await type("\x0f");
     const expanded = await frame((f) => !/more diff lines/.test(f) && f.includes("Expanded transcript details"));
     expect(expanded).toContain("l4");
     expect(localConfigStore.get().chatDetail).toBe("detailed");
-    await frame((f) => !f.includes("Expanded transcript details"), 4000);
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+    });
+    await frame((f) => !f.includes("Expanded transcript details"));
+    vi.useRealTimers();
     await type("\x0f");
     await frame((f) => /more diff lines/.test(f) && f.includes("Collapsed transcript details"));
 

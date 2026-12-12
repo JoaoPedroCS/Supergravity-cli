@@ -40,6 +40,11 @@ const LazyToolCallViewer = React.lazy(() =>
     default: ToolCallViewer,
   })),
 );
+const LazyDiffOverlay = React.lazy(() =>
+  import("../DiffOverlay.js").then(({ DiffOverlay }) => ({
+    default: DiffOverlay,
+  })),
+);
 const LazyContextPanel = React.lazy(() =>
   import("../ContextPanel.js").then(({ ContextPanel }) => ({
     default: ContextPanel,
@@ -352,6 +357,15 @@ function OverlayHostContent({
           launchAutoCompact={launchAutoCompact}
           maxHeightRows={overlayBudgetRows}
           columns={columns}
+          onClose={handlers.onClose}
+        />
+      );
+    case "diff":
+      return (
+        <LazyDiffOverlay
+          folder={session?.cwd || launchFolder}
+          columns={columns}
+          maxHeightRows={overlayBudgetRows}
           onClose={handlers.onClose}
         />
       );

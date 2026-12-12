@@ -21,6 +21,7 @@ import {
   type WorkspaceListing,
 } from "../../src/input/workspace-files.js";
 import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
+import { readFileDiff, readWorkingTreeStatus, type ChangedFile, type FileDiff } from "../../src/git/working-tree.js";
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
@@ -571,6 +572,314 @@ describe.runIf(hasCommand("git"))("readCheckout", () => {
     const paths = (await listWorkspaceEntries(dir)).entries.map((e) => e.path);
     expect(paths).toContain(".sgy/notes.md");
     expect(paths.some((p) => p.startsWith(".sgy/worktrees"))).toBe(false);
+  });
+});
+
+describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
+  const real = (p: string) => fs.realpathSync.native(p);
+  beforeEach(() => {
+    const tmp = os.tmpdir();
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", [tmp, real(tmp)].join(path.delimiter));
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) vi.stubEnv(name, undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const identity = {
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+  };
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync("git", ["-c", "core.autocrlf=false", ...args], { cwd, env: { ...gitEnvFor(cwd), ...identity }, encoding: "utf8" });
+  /** A repo with `a.txt` (1..3) and `b.txt` committed, plus `files` committed too. */
+  const repoWith = (files: Record<string, string> = {}): string => {
+    const repo = real(makeTempDir("sgy-diff-"));
+    git(repo, "init", "-q");
+    writeFile(repo, "a.txt", "1\n2\n3\n");
+    writeFile(repo, "b.txt", "b\n");
+    for (const [name, content] of Object.entries(files)) writeFile(repo, name, content);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "init");
+    return repo;
+  };
+  const append = (repo: string, rel: string, text: string) => fs.appendFileSync(path.join(repo, rel), text);
+  /** The diff as `+`/`-`/` ` prefixed lines, or the notice. */
+  const diffText = (diff: FileDiff): string =>
+    diff.kind === "notice"
+      ? diff.message
+      : diff.hunks.flatMap((h) => h.lines.map((l) => `${{ add: "+", del: "-", context: " ", meta: "" }[l.kind]}${l.text}`)).join("\n");
+  /** Hunk headers and lines with their old and new numbers (`_` for none). */
+  const numberedLines = (diff: FileDiff): string[] =>
+    diff.kind === "notice"
+      ? [diff.message]
+      : diff.hunks.flatMap((h) => [
+          ...(h.header ? [h.header] : []),
+          ...h.lines.map((l) => l.kind === "meta" ? l.text : `${l.oldNo ?? "_"} ${l.newNo ?? "_"} ${{ add: "+", del: "-", context: " " }[l.kind]}${l.text}`),
+        ]);
+  /** Stage `file` as a symbolic link to `target` without making one on disk (Windows can't always). */
+  const stageLink = (repo: string, file: string, target: string) => {
+    fs.writeFileSync(path.join(repo, ".git", "link-target"), target);
+    const blob = git(repo, "hash-object", "-w", path.join(".git", "link-target")).trim();
+    git(repo, "update-index", "--cacheinfo", `120000,${blob},${file}`);
+  };
+
+  type Expected = Pick<ChangedFile, "side" | "path"> & Partial<ChangedFile> & { has?: string[]; lacks?: string[]; lines?: string[] };
+  it.each<[string, () => { folder: string; files: Expected[]; afterList?: () => void }]>([
+    ["one file with staged and unstaged hunks is listed twice, each with its own diff", () => {
+      const repo = repoWith();
+      append(repo, "a.txt", "4\n");
+      git(repo, "add", "a.txt");
+      append(repo, "a.txt", "5\n");
+      return { folder: repo, files: [
+        { side: "staged", path: "a.txt", kind: "M", added: 1, removed: 0, has: ["+4"], lacks: ["+5"] },
+        { side: "unstaged", path: "a.txt", kind: "M", added: 1, removed: 0, has: ["+5", " 4"], lacks: ["+4"] },
+      ] };
+    }],
+    ["a staged rename keeps its source path", () => {
+      const repo = repoWith();
+      git(repo, "mv", "b.txt", "c.txt");
+      return { folder: repo, files: [{ side: "staged", path: "c.txt", kind: "R", origPath: "b.txt", has: ["rename from b.txt"] }] };
+    }],
+    ["an unstaged deletion", () => {
+      const repo = repoWith();
+      fs.rmSync(path.join(repo, "b.txt"));
+      return { folder: repo, files: [{ side: "unstaged", path: "b.txt", kind: "D", added: 0, removed: 1, has: ["-b"] }] };
+    }],
+    ["untracked text and binary files, from a subfolder", () => {
+      const repo = repoWith();
+      writeFile(repo, "sub/new.txt", "x\ny\n");
+      fs.writeFileSync(path.join(repo, "bin.dat"), Buffer.from([1, 0, 2]));
+      return { folder: path.join(repo, "sub"), files: [
+        { side: "untracked", path: "sub/new.txt", kind: "?", has: ["+x", "+y"] },
+        { side: "untracked", path: "bin.dat", has: ["Binary file"] },
+      ] };
+    }],
+    ["paths with a space, and a wildcard name next to the file it would match", () => {
+      const repo = repoWith({ "sp ace.txt": "s\n", "[a].txt": "w\n" });
+      append(repo, "sp ace.txt", "more\n");
+      append(repo, "[a].txt", "wild\n");
+      append(repo, "a.txt", "plain\n");
+      return { folder: repo, files: [
+        { side: "unstaged", path: "sp ace.txt", has: ["+more"] },
+        { side: "unstaged", path: "[a].txt", has: ["+wild"], lacks: ["+plain"] },
+      ] };
+    }],
+    ["an unborn branch with a staged file", () => {
+      const repo = real(makeTempDir("sgy-diff-unborn-"));
+      git(repo, "init", "-q");
+      writeFile(repo, "first.txt", "one\n");
+      git(repo, "add", "first.txt");
+      return { folder: repo, files: [{ side: "staged", path: "first.txt", kind: "A", added: 1, has: ["+one"] }] };
+    }],
+    ["a conflict gets a summary, not a two-column diff", () => {
+      const repo = repoWith();
+      git(repo, "checkout", "-q", "-b", "other");
+      append(repo, "a.txt", "other\n");
+      git(repo, "commit", "-q", "-am", "other");
+      git(repo, "checkout", "-q", "-");
+      append(repo, "a.txt", "mine\n");
+      git(repo, "commit", "-q", "-am", "mine");
+      try {
+        git(repo, "merge", "-q", "other");
+      } catch {
+        // The conflict is the point.
+      }
+      return { folder: repo, files: [{ side: "unstaged", path: "a.txt", kind: "U", conflict: "UU", has: ["UU"] }] };
+    }],
+    ["a staged type change from a file to a link is a deletion, then an addition, each numbered on its own", () => {
+      const repo = repoWith();
+      stageLink(repo, "b.txt", "target");
+      return { folder: repo, files: [{ side: "staged", path: "b.txt", kind: "T", lines: [
+        "deleted file mode 100644",
+        "@@ -1 +0,0 @@",
+        "1 _ -b",
+        "new file mode 120000",
+        "@@ -0,0 +1 @@",
+        "_ 1 +target",
+        "\\ No newline at end of file",
+      ] }] };
+    }],
+    ["an empty file staged as new, and an empty file deleted, say so instead of claiming no changes", () => {
+      const repo = repoWith({ "empty-old": "" });
+      writeFile(repo, "empty-new", "");
+      git(repo, "add", "empty-new");
+      fs.rmSync(path.join(repo, "empty-old"));
+      return { folder: repo, files: [
+        { side: "staged", path: "empty-new", kind: "A", has: ["new file mode"], lacks: ["No changes"] },
+        { side: "unstaged", path: "empty-old", kind: "D", has: ["deleted file mode"], lacks: ["No changes"] },
+      ] };
+    }],
+    ["a change undone after the list was read", () => {
+      const repo = repoWith();
+      append(repo, "a.txt", "4\n");
+      return { folder: repo, files: [{ side: "unstaged", path: "a.txt", has: ["No changes left"] }], afterList: () => git(repo, "checkout", "--", "a.txt") };
+    }],
+    ["an untracked file over the size cap", () => {
+      const repo = repoWith();
+      fs.writeFileSync(path.join(repo, "big.txt"), "x".repeat(1024 * 1024 + 1));
+      return { folder: repo, files: [{ side: "untracked", path: "big.txt", has: ["limit"], lacks: ["+x"] }] };
+    }],
+    ["a session folder inside a work tree Git finds through inherited relative variables", () => {
+      const parent = real(makeTempDir("sgy-diff-inherited-"));
+      const work = path.join(parent, "work");
+      git(parent, "init", "-q", `--separate-git-dir=${path.join(parent, "store.git")}`, work);
+      fs.rmSync(path.join(work, ".git"));
+      writeFile(work, "sub/kept.txt", "k\n");
+      vi.stubEnv("GIT_DIR", path.join(parent, "store.git"));
+      vi.stubEnv("GIT_WORK_TREE", work);
+      git(work, "add", "-A");
+      git(work, "commit", "-q", "-m", "i");
+      append(work, "sub/kept.txt", "changed\n");
+      vi.stubEnv("GIT_DIR", path.join("..", "..", "store.git"));
+      vi.stubEnv("GIT_WORK_TREE", "..");
+      return { folder: path.join(work, "sub"), files: [{ side: "unstaged", path: "sub/kept.txt", has: ["+changed"] }] };
+    }],
+  ])("%s", async (_row, setup) => {
+    const { folder, files, afterList } = setup();
+    const status = await readWorkingTreeStatus(folder);
+    expect(status.kind).toBe("repo");
+    if (status.kind !== "repo") return;
+    afterList?.();
+    for (const expected of files) {
+      const { has = [], lacks = [], lines, ...fields } = expected;
+      const file = status.files.find((f) => f.side === expected.side && f.path === expected.path);
+      expect(file, `${expected.side} ${expected.path} in ${JSON.stringify(status.files)}`).toMatchObject(fields);
+      const diff = await readFileDiff(folder, file!);
+      const text = diffText(diff);
+      for (const needle of has) expect(text).toContain(needle);
+      for (const needle of lacks) expect(text).not.toContain(needle);
+      if (lines) expect(numberedLines(diff)).toEqual(lines);
+    }
+  });
+
+  it.runIf(isPosix)("lists a path with a newline, and never reads an untracked file through a link, at its end or on its way", async () => {
+    const repo = repoWith();
+    writeFile(repo, "two\nlines.txt", "n\n");
+    writeFile(repo, "dir/test", "inside\n");
+    const outsideDir = real(makeTempDir("sgy-diff-outside-"));
+    const outside = path.join(outsideDir, "secret.txt");
+    fs.writeFileSync(outside, "outside-content\n");
+    fs.writeFileSync(path.join(outsideDir, "test"), "outside-content\n");
+    fs.symlinkSync(outside, path.join(repo, "link"));
+    const status = await readWorkingTreeStatus(repo);
+    expect(status.kind === "repo" && status.files.map((f) => f.path).sort()).toEqual(["dir/test", "link", "two\nlines.txt"]);
+    if (status.kind !== "repo") return;
+    const open = async (name: string) => diffText(await readFileDiff(repo, status.files.find((f) => f.path === name)!));
+    const link = await open("link");
+    expect(link).toContain(outside);
+    expect(link).not.toContain("outside-content");
+    expect(await open("two\nlines.txt")).toContain("+n");
+    // The folder of a listed file becomes a link to another folder before the file is opened.
+    fs.rmSync(path.join(repo, "dir"), { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(repo, "dir"));
+    expect(await open("dir/test")).not.toContain("outside-content");
+  });
+
+  it.runIf(process.platform === "linux")("keeps two file names that aren't UTF-8 apart from each other and from a name with U+FFFD", async () => {
+    const repo = repoWith();
+    const named = (bytes: number[]) => Buffer.concat([Buffer.from(`${repo}/a`), Buffer.from(bytes), Buffer.from(".txt")]);
+    fs.writeFileSync(named([0xff]), "ff\n");
+    fs.writeFileSync(named([0xfe]), "fe\n");
+    fs.writeFileSync(path.join(repo, "a\ufffd.txt"), "literal\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "names");
+    fs.appendFileSync(named([0xff]), "ff2\nff3\nff4\n");
+    fs.appendFileSync(named([0xfe]), "fe2\nfe3\n");
+    fs.appendFileSync(path.join(repo, "a\ufffd.txt"), "literal2\n");
+    const status = await readWorkingTreeStatus(repo);
+    expect(status.kind).toBe("repo");
+    if (status.kind !== "repo") return;
+    const named3 = status.files.filter((f) => f.path === "a\ufffd.txt");
+    expect(named3).toHaveLength(3);
+    const literal = named3.filter((f) => !f.notUtf8);
+    expect(literal).toMatchObject([{ added: 1, removed: 0 }]);
+    expect(diffText(await readFileDiff(repo, literal[0]!))).toContain("+literal2");
+    for (const file of named3.filter((f) => f.notUtf8)) {
+      expect(file).toMatchObject({ added: null, removed: null });
+      expect(diffText(await readFileDiff(repo, file))).toMatch(/UTF-8/);
+    }
+  });
+
+  it("never runs a configured clean filter, and says which files it can't show", async () => {
+    const repo = repoWith();
+    const marker = path.join(real(makeTempDir("sgy-diff-marker-")), "ran");
+    const script = path.join(path.dirname(marker), "clean.cjs");
+    fs.writeFileSync(script, `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "x"); process.stdin.pipe(process.stdout);`);
+    git(repo, "config", "filter.log.clean", `"${process.execPath}" "${script}"`);
+    git(repo, "config", "filter.log.required", "true");
+    writeFile(repo, ".gitattributes", "a.txt filter=log\n");
+    append(repo, "a.txt", "staged\n");
+    git(repo, "add", "-A");
+    append(repo, "a.txt", "unstaged\n");
+    append(repo, "b.txt", "plain\n");
+    fs.rmSync(marker, { force: true });
+
+    const status = await readWorkingTreeStatus(repo);
+    expect(status.kind).toBe("repo");
+    if (status.kind !== "repo") return;
+    const unstaged = status.files.find((f) => f.side === "unstaged" && f.path === "a.txt")!;
+    expect(unstaged).toMatchObject({ filtered: true, added: null });
+    expect(diffText(await readFileDiff(repo, unstaged))).toMatch(/filter/);
+    expect(diffText(await readFileDiff(repo, status.files.find((f) => f.side === "staged" && f.path === "a.txt")!))).toContain("+staged");
+    const plain = status.files.find((f) => f.path === "b.txt")!;
+    expect(diffText(await readFileDiff(repo, plain))).toContain("+plain");
+    expect(fs.existsSync(marker)).toBe(false);
+
+    // When the filter query itself fails (here: more output than it may print), the filters
+    // are unknown, so no comparison may start.
+    fs.appendFileSync(path.join(repo, ".git", "config"), `[filter "pad"]\n\tsmudge = ${"x".repeat(1024 * 1024 + 1)}\n`);
+    expect(await readWorkingTreeStatus(repo)).toMatchObject({ kind: "error" });
+    expect(await readFileDiff(repo, plain)).toMatchObject({ kind: "notice" });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("reads while .git/index.lock exists, without writing the index or leaving a lock", async () => {
+    const repo = repoWith();
+    append(repo, "a.txt", "4\n");
+    // Make every entry stat-dirty, so a refreshing status would want to rewrite the index.
+    const later = new Date(Date.now() + 5_000);
+    fs.utimesSync(path.join(repo, "b.txt"), later, later);
+    const index = path.join(repo, ".git", "index");
+    const before = fs.readFileSync(index);
+    fs.writeFileSync(path.join(repo, ".git", "index.lock"), "");
+    const status = await readWorkingTreeStatus(repo);
+    expect(status).toMatchObject({ kind: "repo", files: [{ side: "unstaged", path: "a.txt" }] });
+    expect(fs.readFileSync(index).equals(before)).toBe(true);
+    fs.rmSync(path.join(repo, ".git", "index.lock"));
+    await readWorkingTreeStatus(repo);
+    expect(fs.existsSync(path.join(repo, ".git", "index.lock"))).toBe(false);
+    expect(fs.readFileSync(index).equals(before)).toBe(true);
+  });
+
+  it.each([
+    ["a folder outside Git", () => ({ folder: real(makeTempDir("sgy-diff-plain-")) }), { kind: "not-a-repo" }],
+    ["no git on PATH", () => {
+      vi.stubEnv("PATH", real(makeTempDir("sgy-diff-nopath-")));
+      return { folder: real(makeTempDir("sgy-diff-nogit-")) };
+    }, { kind: "error", message: "git was not found" }],
+  ] as const)("%s", async (_row, setup, expected) => {
+    await expect(readWorkingTreeStatus(setup().folder)).resolves.toMatchObject(expected);
+  });
+
+  // A `git` first on PATH that sleeps before running the real one for the commands it names.
+  it.runIf(isPosix).each([
+    ["one time limit covers every Git command of a read", "*--show-toplevel*|*status*", 0.6, { kind: "error", message: expect.stringMatching(/git status timed out/) }],
+    ["line counts that time out are reported, not left blank", "*--numstat*", 2, { kind: "repo", countsError: expect.stringMatching(/timed out/) }],
+  ] as const)("%s", async (_row, slowCommands, seconds, expected) => {
+    const repo = repoWith();
+    append(repo, "a.txt", "4\n");
+    const bin = real(makeTempDir("sgy-diff-slowgit-"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh\ncase "$*" in ${slowCommands}) sleep ${seconds} </dev/null >/dev/null 2>&1;; esac\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
+    await expect(readWorkingTreeStatus(repo, 1_000)).resolves.toMatchObject(expected);
   });
 });
 

@@ -618,6 +618,7 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
   ctx.restartBackend();
 };
 
+export const DIFF_USAGE = "Usage: /diff (takes no arguments)";
 export const VIEW_USAGE = "Usage: /view (the newest tool call with hidden content; [ and ] move between calls)";
 
 /** `/view`: open the full content of a tool call the transcript shortens. */
@@ -669,6 +670,10 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   ...SESSIONLESS_HANDLERS,
   context: (ctx) => ctx.openOverlay({ kind: "context" }),
   view: viewHandler,
+  diff: (ctx, args) => {
+    if (args.trim().length > 0) ctx.setBannerError(DIFF_USAGE);
+    else ctx.openOverlay({ kind: "diff" });
+  },
   rename: renameHandler,
   color: colorHandler,
   reload: reloadHandler,

@@ -56,6 +56,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: "@", action: "Mention a file or folder" },
       { keys: "Ctrl+V", action: "Paste an image or text from the clipboard" },
       { keys: "?", action: "Show commands and shortcuts (on an empty prompt)" },
+      { keys: "Ctrl+Z", action: "Suspend to the shell; fg resumes (not on Windows)" },
     ],
   },
 ];
