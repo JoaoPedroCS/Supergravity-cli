@@ -45,6 +45,7 @@ import { Text } from "ink";
 import { COLOR_SGR } from "../helpers/ui.js";
 import { FOOTER_ROWS, PROMPT_ROWS, useLayoutBudget } from "../../src/ui/app/use-layout-budget.js";
 import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
+import { SHORTCUTS } from "../../src/ui/shortcuts.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 
 const UP = "\u001b[A";
@@ -2463,7 +2464,7 @@ describe("help overlay", () => {
 
   it("scrolls to the end within its height", async () => {
     const tty = await renderHelp();
-    let frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Supergravity:"));
+    let frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
     expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(12);
     expect(frame).toMatch(/↓ \d+ more/);
     await act(async () => {
@@ -2474,10 +2475,58 @@ describe("help overlay", () => {
     await tty.unmount();
   });
 
-  it.each(["\u001b", "?", "q"])("closes on %j", async (closeKey) => {
+  it("filters as you type from the bottom of the list, starting with q; Esc clears, then closes", async () => {
+    const onClose = vi.fn();
+    const tty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "compact", description: "Compact context" }],
+        columns: 80,
+        maxHeightRows: 24,
+        onClose,
+      }),
+      { columns: 80, rows: 24 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
+    await act(async () => {
+      tty.stdin.write("\u001b[F");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Tips:"));
+    for (const ch of "queue") {
+      await act(async () => {
+        tty.stdin.write(ch);
+      });
+    }
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes(SHORTCUTS.recallQueued.action));
+    for (const id of ["forceSend", "resumeQueue", "submitOrQueue"] as const) expect(frame).toContain(SHORTCUTS[id].action);
+    expect(frame).not.toContain("/compact");
+    expect(frame).not.toContain(SHORTCUTS.yank.action);
+    expect(onClose).not.toHaveBeenCalled();
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes(SHORTCUTS.yank.action));
+    expect(onClose).not.toHaveBeenCalled();
+    await pressEsc(tty.stdin);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await tty.unmount();
+  });
+
+  it("says No matches for a query nothing matches, and ? types into a query", async () => {
     const onClose = vi.fn();
     const tty = await renderHelp(onClose);
-    await waitForFrame(tty.getLastFrame, (f) => f.includes("Supergravity:"));
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
+    for (const ch of "zz?") {
+      await act(async () => {
+        tty.stdin.write(ch);
+      });
+    }
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("No matches") && f.includes("zz?"));
+    expect(onClose).not.toHaveBeenCalled();
+    await tty.unmount();
+  });
+
+  it.each(["\u001b", "?"])("closes on %j with an empty query", async (closeKey) => {
+    const onClose = vi.fn();
+    const tty = await renderHelp(onClose);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
     if (closeKey === "\u001b") {
       await pressEsc(tty.stdin);
     } else {

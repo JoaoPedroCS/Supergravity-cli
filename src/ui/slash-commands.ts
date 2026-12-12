@@ -1,7 +1,7 @@
 import type { AvailableCommand, ContextUsage } from "../types/acp.js";
 import { fuzzyScore } from "../util/fuzzy.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
-import { SHORTCUT_GROUPS } from "./shortcuts.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
+import { SHORTCUT_GROUPS, SHORTCUTS, type Shortcut } from "./shortcuts.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -268,70 +268,115 @@ export function buildSlashSuggestions(
   return ranked.map((entry) => entry.suggestion);
 }
 
+export type HelpSection = string;
+
+/** One row of help: a shortcut (with `keys`), a command or a tip. */
+export interface HelpItem {
+  /** A `SHORTCUTS` id, `/name` for a command, or `tip:<name>`. */
+  id: string;
+  section: HelpSection;
+  keys?: string;
+  text: string;
+  terms?: string;
+}
+
+const TIPS_SECTION = "Tips";
+const COMPACT_TIP =
+  "Use /compact [instructions] to summarize the conversation when context gets high. Hold Shift+drag to select text while mouse scrolling is enabled (or launch with --no-mouse for native selection and PgUp/PgDn scrolling).";
+
 /**
- * Format the local `/help` output listing Supergravity, agy, and Skills commands.
+ * Every help row, in the overlay's order: shortcuts first (commands also have the `/`
+ * menu), then Supergravity, agy and skill commands, then tips. Advertised names and
+ * descriptions are untrusted and cleaned here.
  */
-export function formatHelpText(
-  availableCommands: readonly AvailableCommand[],
-  extraNotes: readonly string[] = [],
-): string {
-  const lines: string[] = [`${SLASH_GROUP_LABELS.supergravity}:`];
+export function buildHelpItems(availableCommands: readonly AvailableCommand[]): HelpItem[] {
+  const items: HelpItem[] = SHORTCUT_GROUPS.flatMap((group) =>
+    group.ids.map((id): HelpItem => {
+      const shortcut: Shortcut = SHORTCUTS[id];
+      return {
+        id,
+        section: group.title,
+        keys: shortcut.keys,
+        text: shortcut.action,
+        ...(shortcut.terms ? { terms: shortcut.terms } : {}),
+      };
+    }),
+  );
   for (const cmd of LOCAL_SLASH_COMMANDS) {
     if (cmd.aliasOf) {
       continue;
     }
     const names = [cmd.name, ...aliasesOf(cmd.name)].map((name) => `/${name}`).join(", ");
     const sig = cmd.hint ? `${names} <${cmd.hint}>` : names;
-    lines.push(`  ${sig} — ${cmd.description}`);
+    items.push({ id: `/${cmd.name}`, section: SLASH_GROUP_LABELS.supergravity, text: `${sig} — ${cmd.description}` });
   }
 
   const seen = new Set(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
-  const agyCmds: AvailableCommand[] = [];
-  const skillCmds: AvailableCommand[] = [];
+  const advertised: HelpItem[] = [];
   for (const cmd of availableCommands) {
     const key = cmd.name.toLowerCase();
     if (seen.has(key)) {
       continue;
     }
     seen.add(key);
-    if (classifyAgentCommand(cmd.name) === "agy") {
-      agyCmds.push(cmd);
-    } else {
-      skillCmds.push(cmd);
-    }
+    const sig = cmd.input?.hint ? `/${cmd.name} <${cmd.input.hint}>` : `/${cmd.name}`;
+    const firstLine = cmd.description.split(/\r?\n/)[0] ?? "";
+    advertised.push({
+      id: `/${cleanTranscriptText(cmd.name)}`,
+      section: classifyAgentCommand(cmd.name) === "agy" ? SLASH_GROUP_LABELS.agy : SLASH_GROUP_LABELS.skills,
+      text: cleanTranscriptText(`${sig} — ${firstLine}`),
+    });
   }
+  // agy commands before skills, each in advertised order.
+  items.push(
+    ...advertised.filter((item) => item.section === SLASH_GROUP_LABELS.agy),
+    ...advertised.filter((item) => item.section === SLASH_GROUP_LABELS.skills),
+    { id: "tip:external-turns", section: TIPS_SECTION, text: EXTERNAL_TURNS_NOTE },
+    { id: "tip:compact", section: TIPS_SECTION, text: COMPACT_TIP },
+  );
+  return items;
+}
 
-  const appendGroup = (label: string, cmds: readonly AvailableCommand[]): void => {
-    if (cmds.length === 0) {
-      return;
-    }
-    lines.push("", `${label}:`);
-    for (const cmd of cmds) {
-      const sig = cmd.input?.hint ? `/${cmd.name} <${cmd.input.hint}>` : `/${cmd.name}`;
-      const firstLine = cmd.description.split(/\r?\n/)[0] ?? "";
-      lines.push(stripTerminalControls(`  ${sig} — ${firstLine}`));
-    }
+/** Items whose keys, text, terms, section or id contain every word of `query` (any case). */
+export function filterHelpItems(items: readonly HelpItem[], query: string): HelpItem[] {
+  const words = query.toLowerCase().split(/\s+/).filter((word) => word.length > 0);
+  if (words.length === 0) return [...items];
+  return items.filter((item) => {
+    const haystack = [item.keys, item.text, item.terms, item.section, item.id].join(" ").toLowerCase();
+    return words.every((word) => haystack.includes(word));
+  });
+}
+
+/** One help row as text: `keys — action` for a shortcut, the text otherwise. */
+export function formatHelpItem(item: HelpItem): string {
+  return item.keys ? `${item.keys} — ${item.text}` : item.text;
+}
+
+/**
+ * Format the local `/help` text: Supergravity, agy and skill commands, then shortcuts
+ * and tips.
+ */
+export function formatHelpText(
+  availableCommands: readonly AvailableCommand[],
+  extraNotes: readonly string[] = [],
+): string {
+  const items = buildHelpItems(availableCommands);
+  const lines: string[] = [];
+  const appendSection = (label: string, indent = "  "): void => {
+    const rows = items.filter((item) => item.section === label);
+    if (rows.length === 0) return;
+    if (lines.length > 0 && indent === "  ") lines.push("");
+    lines.push(`${indent.slice(2)}${label}:`, ...rows.map((item) => `${indent}${formatHelpItem(item)}`));
   };
-
-  appendGroup(SLASH_GROUP_LABELS.agy, agyCmds);
-  appendGroup(SLASH_GROUP_LABELS.skills, skillCmds);
-
+  appendSection(SLASH_GROUP_LABELS.supergravity);
+  appendSection(SLASH_GROUP_LABELS.agy);
+  appendSection(SLASH_GROUP_LABELS.skills);
   if (extraNotes.length > 0) {
     lines.push("", ...extraNotes);
   }
-  lines.push(
-    "",
-    "Shortcuts:",
-    ...SHORTCUT_GROUPS.flatMap((group) => [
-      `  ${group.title}:`,
-      ...group.shortcuts.map(({ keys, action }) => `    ${keys} — ${action}`),
-    ]),
-    "",
-    EXTERNAL_TURNS_NOTE,
-    "",
-    "Tips: Use /compact [instructions] to summarize the conversation when context gets high. Hold Shift+drag to select text while mouse scrolling is enabled (or launch with --no-mouse for native selection and PgUp/PgDn scrolling).",
-  );
-
+  lines.push("", "Shortcuts:");
+  for (const group of SHORTCUT_GROUPS) appendSection(group.title, "    ");
+  lines.push("", EXTERNAL_TURNS_NOTE, "", `Tips: ${COMPACT_TIP}`);
   return lines.join("\n");
 }
 

@@ -107,7 +107,7 @@ export interface PromptInputProps {
    */
   /** Called on Enter, also while a turn runs (the App queues the prompt then). */
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
-  /** Called on Ctrl+G or Ctrl+Enter to interrupt any running turn and send immediately. */
+  /** Called on `SHORTCUTS.forceSend` to interrupt any running turn and send immediately. */
   onForceSend?: (text: string, attachments?: PromptAttachments) => void;
   /** Enter on an empty prompt (resumes a paused queue). */
   onSubmitEmpty?: () => void;

@@ -24,6 +24,7 @@ import {
 import { useAgentsSelection } from "./app/use-agents-selection.js";
 import { computeCheckoutSharing } from "./checkout-sharing.js";
 import { formatScrollIndicators } from "./use-windowed-list.js";
+import { keyHints } from "./shortcuts.js";
 
 export { formatAgentsSessionCounts } from "./AgentsHeader.js";
 export type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -410,7 +411,7 @@ export function SessionSwitcher({
 
       <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
         <Text dimColor wrap="truncate">
-          ↑/↓ navigate · →/Enter open · Ctrl+X cancel/close · Esc back
+          {keyHints("agentsNavigate", "agentsOpen", "agentsCancel", "agentsBack")}
         </Text>
       </Box>
       </Box>

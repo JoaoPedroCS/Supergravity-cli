@@ -25,6 +25,7 @@ import {
   type EntryHeightCache,
 } from "./chat-virtual.js";
 import { cellWidth } from "./text-layout.js";
+import { keyHints } from "./shortcuts.js";
 
 export { stripTrailingNumberedChoices } from "./chat-markdown.js";
 export { computeUserBubbleMaxWidth, formatToolActivitySummary } from "./ChatEntryView.js";
@@ -228,7 +229,7 @@ export const ChatStream = memo(function ChatStream({
     pinnedTranscript !== null &&
     (pinnedTranscript.entryCount !== visibleTranscriptEntries.length ||
       pinnedTranscript.activeTurn !== visibleActiveTurn);
-  const scrollHint = ` ↓ ${rowsBelow} more lines${hasNewOutput ? " · new output" : ""} · Ctrl+End for latest `;
+  const scrollHint = ` ↓ ${rowsBelow} more lines${hasNewOutput ? " · new output" : ""} · ${keyHints("jumpLatest")} `;
   const virtualScrollTop = pinnedTop === null ? null : offsetTop;
 
   // Ink drops unrecognized CSI sequences (including SGR mouse reports) before `useInput`,

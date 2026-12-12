@@ -177,9 +177,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     // ? on the empty prompt opens the help overlay and sends nothing.
     await writeKeys(instance, ["?"]);
-    await waitForFrame(frame, (f) => f.includes("Esc close"));
+    await waitForFrame(frame, (f) => f.includes("Esc clear/close"));
     await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => !f.includes("Esc close"));
+    await waitForFrame(frame, (f) => !f.includes("Esc clear/close"));
     expect(server.prompts).toHaveLength(4);
 
     // Shift+Left selects; kitty Ctrl+Shift+C copies the selection and keeps the draft.
@@ -491,7 +491,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         name: "/help, /usage and /context open and close without sending",
         run: async (c) => {
           // Wait for each lazy overlay to render before closing it.
-          for (const [overlay, marker] of [["/help", "Esc close"], ["/usage", "r Refresh quota"], ["/context", "Esc Close"]] as const) {
+          for (const [overlay, marker] of [["/help", "Esc clear/close"], ["/usage", "r Refresh quota"], ["/context", "Esc Close"]] as const) {
             await c.submit(overlay);
             await waitForFrame(c.frame, (f) => f.includes(marker));
             await pressEsc(c.instance.stdin);
@@ -652,9 +652,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await c.submit("/compact");
           await waitForFrame(c.frame, (f) => f.includes("No active session"));
           await c.submit("/help");
-          await waitForFrame(c.frame, (f) => f.includes("Supergravity:"));
+          await waitForFrame(c.frame, (f) => f.includes("Editing:"));
           await pressEsc(c.instance.stdin);
-          await waitForFrame(c.frame, (f) => !f.includes("Supergravity:"));
+          await waitForFrame(c.frame, (f) => !f.includes("Editing:"));
           await c.keys("\u001b[D");
           await waitForFrame(c.frame, (f) => f.includes("Supergravity · Agents"));
           expect(c.calls("session/prompt")).toHaveLength(0);
@@ -2095,19 +2095,19 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
 
     await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
     await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Editing:"));
 
     await writeKeys(instance, ["?"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
-    await writeKeys(instance, ["q"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
+    await writeKeys(instance, ["?"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Editing:"));
 
     await writeKeys(instance, ["\u001b[D"]);
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity · Agents"));
     await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -2272,7 +2272,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       };
       await openAgents();
       await typeAndSubmit(instance, "/help");
-      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Esc close") && f.includes("Help"));
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Esc clear/close") && f.includes("Help"));
       await pressEsc(instance.stdin);
       expect(loadPromptHistory(file)).toEqual([]);
       await openAgents();

@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
 import { useTheme } from "./theme.js";
 import { cellWidth, useTerminalSize } from "./text-layout.js";
+import { keyHints } from "./shortcuts.js";
 
 const MAX_VISIBLE_QUEUED = 3;
 
@@ -23,7 +24,7 @@ function firstLine(prompt: QueuedPrompt): string {
 function queueTitle(count: number, paused: boolean, width: number): string {
   const [head, ...hints]: [string, ...string[]] = paused
     ? [`⏸ ${count} queued · paused`, "Enter sends next", "↑ edit"]
-    : [`⏳ ${count} queued`, "↑ edit", "Ctrl+G / Ctrl+Enter send now", "Esc interrupt"];
+    : [`⏳ ${count} queued`, "↑ edit", keyHints("forceSend"), "Esc interrupt"];
   let title = head;
   for (const hint of hints) {
     const longer = `${title} · ${hint}`;
