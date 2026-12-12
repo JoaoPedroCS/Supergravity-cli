@@ -405,7 +405,8 @@ export function diffHintText(
       : total <= EXPANDED_MAX_LINES
         ? "ctrl+o to expand"
         : "ctrl+o to expand · /view for all";
-    return `… +${preview.omittedLines} more diff lines (${how})`;
+    const loss = preview.discardedLines > 0 ? ` · ${preview.discardedLines} lines not kept` : "";
+    return `… +${preview.omittedLines} more diff lines (${how})${loss}`;
   }
   if (preview.discardedLines > 0) {
     return `… ${preview.discardedLines} more diff lines were not kept (too large)`;

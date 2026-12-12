@@ -2241,6 +2241,23 @@ describe("failure reasons under tool rows", () => {
     expect(lines.map((line) => line.text)).toEqual(["    start", "", "end", ""]);
   });
 
+  it("reports retained and discarded diff lines separately in the row and once in the viewer", () => {
+    const call: ToolCallRecord = {
+      ...failedRead, kind: "edit", status: "completed", resultText: "",
+      diffs: [{
+        path: "large.ts", oldText: null, newText: "",
+        precomputed: {
+          ops: Array.from({ length: 250 }, (_, i) => ({ op: "+", line: `line ${i}` })),
+          added: 323, removed: 0, omittedOps: 73,
+        },
+      }],
+    };
+    const frame = renderChat({ entries: [assistantEntry({ text: "Edited.", toolCalls: [call] })], transcriptExpanded: true });
+    expect(frame).toMatch(/\+50 more diff lines/);
+    expect(frame).toMatch(/73 .*not kept/);
+    expect(buildToolCallDocument(call).filter((line) => /73 .*not kept/.test(line.text))).toHaveLength(1);
+  });
+
   it("marks the dropped middle of a long result text without inventing a line count", async () => {
     const cutRead = { ...failedRead, toolCallId: "cut", resultText: "Error head\nmore head\ntail one\ntail end", resultTextCut: 10 };
     const entry = assistantEntry({ text: "Failed.", toolCalls: [cutRead] });
