@@ -262,6 +262,11 @@ export class OrchestratorManager {
     }
   }
 
+  /** A `session/load` with the shim is about to go out; call the result if it fails. */
+  beginAttempt(sessionId: string): () => void {
+    return this.links.beginAttempt(sessionId);
+  }
+
   /** A `session/load` that carried the shim (keyed by the session id) succeeded. */
   markAttached(sessionId: string): void {
     this.links.markAttached(sessionId);

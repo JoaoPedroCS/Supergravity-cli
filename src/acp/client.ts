@@ -586,7 +586,27 @@ export class AcpClient {
     connOverride?: ClientConnection,
   ): Promise<void> {
     const mcpServers = options.mcpServers ?? await this.orchestrator.getMcpServersForExistingSession(sessionId);
-    await loadSessionLifecycle({
+    const failAttempt = mcpServers.length > 0 ? this.orchestrator.beginAttempt(sessionId) : undefined;
+    try {
+      await this.sendLoad(sessionId, cwd, options, mcpServers, connOverride);
+    } catch (error) {
+      failAttempt?.();
+      throw error;
+    }
+    if (!options.mcpServers && mcpServers.length > 0 && !this.closedSessions.has(sessionId)) {
+      this.orchestrator.markAttached(sessionId);
+      this.orchestrator.registerParentSession(sessionId);
+    }
+  }
+
+  private sendLoad(
+    sessionId: string,
+    cwd: string,
+    options: { replay: "apply" | "suppress"; additionalDirectories?: string[] },
+    mcpServers: McpServer[],
+    connOverride?: ClientConnection,
+  ): Promise<void> {
+    return loadSessionLifecycle({
       conn: connOverride ?? this.transport.requireConnection(),
       store: this.store,
       info: this.agentInfo,
@@ -603,10 +623,6 @@ export class AcpClient {
         this.orchestrator.updateAvailableModels(metadata.availableModels);
       },
     });
-    if (!options.mcpServers && mcpServers.length > 0 && !this.closedSessions.has(sessionId)) {
-      this.orchestrator.markAttached(sessionId);
-      this.orchestrator.registerParentSession(sessionId);
-    }
   }
 
   private async spawnAndInitialize(): Promise<void> {

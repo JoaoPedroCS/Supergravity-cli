@@ -2470,6 +2470,43 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         expect(ctx.store.getSession("p-old")?.orchestratorLink).toBeUndefined();
       },
     },
+    {
+      row: "same-ID retry: a load that succeeds after a failed one keeps none of the failed attempt's facts, late connects included",
+      run: async () => {
+        const mcps: McpTestClient[] = [];
+        let attempt = 0;
+        const ctx = createConnectedClient({
+          onSessionLoad: (msg, child) => {
+            attempt += 1;
+            if (attempt === 1) {
+              void connectMcpClientFromNewSession(msg.params!).then(async (mcp) => {
+                mcps.push(mcp);
+                await mcp.listTools();
+                child.respondError(msg.id!, -32603, "cannot load");
+              });
+              return;
+            }
+            child.respond(msg.id!, null);
+          },
+        }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+        cleanups.push(async () => {
+          for (const mcp of mcps) mcp.close();
+          await ctx.client.stop();
+          expect(ctx.server.invariantErrors).toEqual([]);
+        });
+        await ctx.client.start();
+        ctx.store.setSessionRole("p-old", "planner");
+        await expect(ctx.client.loadSession("p-old", "/repo")).rejects.toThrow();
+        // A late shim from the failed attempt connects and lists before the retry.
+        const late = await connectMcpClientFromNewSession(ctx.server.requests.find((r) => r.method === "session/load")!.params);
+        mcps.push(late);
+        await late.listTools();
+        await ctx.client.loadSession("p-old", "/repo");
+        expect(mcps).toHaveLength(2);
+        expect(ctx.client.orchestrator.getLink("p-old")).toBe("attached");
+        expect(ctx.store.getSession("p-old")?.orchestratorLink).toBe("attached");
+      },
+    },
   ])("attachment facts through the client: $row", async ({ run }) => {
     await run();
   });
