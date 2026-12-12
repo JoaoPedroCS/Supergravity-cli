@@ -46,6 +46,7 @@ import {
   type NewSessionDefaults,
 } from "../new-session.js";
 import type { Overlay } from "./overlay.js";
+import { pickViewTarget, transcriptToolRowWidth } from "../tool-call-view.js";
 
 export interface SlashContext {
   session: SessionState;
@@ -81,6 +82,8 @@ export interface SlashContext {
   localConfig?: LocalConfig;
   /** Persists a partial local config update for `/config set`. */
   updateConfig?: (patch: LocalConfigPatch) => void;
+  /** The transcript's width and Ctrl+O state, for `/view`. */
+  transcriptView?: { columns: number; expanded: boolean };
 }
 
 export type SlashHandler = (ctx: SlashContext, args: string) => void;
@@ -615,6 +618,29 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
   ctx.restartBackend();
 };
 
+export const VIEW_USAGE = "Usage: /view (the newest tool call with hidden content; [ and ] move between calls)";
+
+/** `/view`: open the full content of a tool call the transcript shortens. */
+const viewHandler: SlashHandler = (ctx, args) => {
+  if (args.trim().length > 0) {
+    ctx.setBannerError(VIEW_USAGE);
+    return;
+  }
+  const view = ctx.transcriptView ?? { columns: 80, expanded: false };
+  const target = pickViewTarget(ctx.session, {
+    width: transcriptToolRowWidth(view.columns),
+    workspaceRoot: ctx.session.cwd || ctx.launchFolder || ctx.workspaceRoot,
+    fileIcons: ctx.localConfig?.fileIcons ?? "unicode",
+    chatDetail: ctx.localConfig?.chatDetail ?? "detailed",
+    expanded: view.expanded,
+  });
+  if (!target) {
+    ctx.store.appendSystemMessage(ctx.session.sessionId, "No tool calls to view yet");
+    return;
+  }
+  ctx.openOverlay({ kind: "tool_view", target });
+};
+
 const SESSIONLESS_HANDLERS: Readonly<Record<string, SessionlessSlashHandler>> = {
   clear: clearCurrentSession,
   new: startFreshSession,
@@ -642,6 +668,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   ...pickerHandlers,
   ...SESSIONLESS_HANDLERS,
   context: (ctx) => ctx.openOverlay({ kind: "context" }),
+  view: viewHandler,
   rename: renameHandler,
   color: colorHandler,
   reload: reloadHandler,

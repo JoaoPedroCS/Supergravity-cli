@@ -9,6 +9,8 @@ import { imageFromPastedTextAsync } from "../input/image-path.js";
 import { resolveSessionColorInk } from "./session-colors.js";
 import {
   listWorkspaceEntries as listWorkspaceFiles,
+  probeWorkspacePath as probeWorkspaceFile,
+  type WorkspaceListing,
   type WorkspaceEntry,
 } from "../input/workspace-files.js";
 import type { FileIconMode } from "../store/local-config.js";
@@ -144,7 +146,9 @@ export interface PromptInputProps {
   /** File icon mode for inline `@` mention suggestions. */
   fileIcons?: FileIconMode;
   /** Workspace file lister (injectable for tests). */
-  listWorkspaceEntries?: (root: string) => Promise<WorkspaceEntry[]>;
+  listWorkspaceEntries?: (root: string) => Promise<WorkspaceListing>;
+  /** Exact-path lookup for a readdir listing that stopped early (injectable for tests). */
+  probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
   /** Asynchronous path-image loader (injectable for tests). */
   loadPastedImage?: (
     text: string,
@@ -199,6 +203,7 @@ export const PromptInput = React.memo(function PromptInput({
   sessionKey,
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
+  probeWorkspacePath = probeWorkspaceFile,
   loadPastedImage = imageFromPastedTextAsync,
   historyEntries = EMPTY_HISTORY,
   ref,
@@ -301,6 +306,7 @@ export const PromptInput = React.memo(function PromptInput({
     availableCommands,
     workspaceRoot,
     listWorkspaceEntries,
+    probeWorkspacePath,
     fileIcons,
     commitState,
     resetInput,

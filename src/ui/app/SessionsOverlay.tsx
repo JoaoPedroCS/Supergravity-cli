@@ -29,6 +29,7 @@ import {
   type SessionPreviewInfo,
 } from "../SessionSwitcher.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
+import type { LocalHistoryStore } from "../../store/local-history.js";
 import { ModelPicker, type CustomOrchestratorSelection } from "../ModelPicker.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import { resolveModelDisplayName } from "../../domain/models.js";
@@ -74,6 +75,8 @@ export interface SessionsOverlayProps {
   /** Put text back into the main prompt (Agents-view prompt whose send failed). */
   onRestorePrompt?: (text: string) => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
+  localHistoryStore?: LocalHistoryStore | undefined;
+  onHistoryRecorded?: (() => void) | undefined;
 }
 
 /**
@@ -105,6 +108,8 @@ export function SessionsOverlay({
   onError,
   onRestorePrompt,
   onSessionlessSlash,
+  localHistoryStore,
+  onHistoryRecorded,
 }: SessionsOverlayProps): React.JSX.Element {
   const subscribeBadges = useCallback(
     (listener: () => void) => store.subscribeBadges(listener),
@@ -193,6 +198,7 @@ export function SessionsOverlay({
         ...(meta?.title ? { overrideTitle: meta.title } : {}),
         ...(u.firstPrompt ? { firstPrompt: u.firstPrompt } : {}),
         cwd: u.cwd,
+        ...(store.getCheckout(u.cwd) ? { checkout: store.getCheckout(u.cwd)! } : {}),
         status: "idle",
         badge: "Idle",
         isActive: false,
@@ -201,7 +207,21 @@ export function SessionsOverlay({
       };
     });
     return [...badges, ...restored];
-  }, [badges, unloadedSessions, localMeta]);
+  }, [badges, unloadedSessions, localMeta, store]);
+
+  // Look up checkouts when Agents opens and whenever a row brings a new folder.
+  const checkoutExtras = useMemo(
+    () => [launchFolder, ...unloadedSessions.map((u) => u.cwd)],
+    [launchFolder, unloadedSessions],
+  );
+  const checkoutFolderKey = useMemo(
+    () => [...new Set([...badges.map((b) => b.cwd), ...checkoutExtras])].sort().join("\0"),
+    [badges, checkoutExtras],
+  );
+  useEffect(() => {
+    store.refreshCheckouts(checkoutExtras);
+    // checkoutFolderKey changes only when the set of folders does.
+  }, [store, checkoutFolderKey]);
 
   const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
   // The session whose `session/load` is in flight. A ref, not state, so two Enters in one
@@ -319,6 +339,8 @@ export function SessionsOverlay({
     onError,
     restorePrompt: (text) => onRestorePrompt?.(text),
     ...(onSessionlessSlash ? { onSessionlessSlash } : {}),
+    localHistoryStore,
+    onHistoryRecorded,
   });
 
   const preview = useMemo(

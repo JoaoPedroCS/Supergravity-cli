@@ -2,6 +2,7 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import type { BadgeSummary } from "../../src/types/acp.js";
+import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import { createInMemoryOpenSessionsStore } from "../../src/store/local-open-sessions.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
@@ -1466,5 +1467,139 @@ describe("Agents view input, scrolling and loading", () => {
       expect(narrowRow).not.toContain("…");
       expect(narrowRow).toMatch(/\? (for )?help/);
     });
+  });
+});
+
+describe("Agents rows that share a checkout", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const onGit = (toplevel: string, branch: string | null = "main", commonDir = "/repo/.git"): CheckoutInfo => ({
+    kind: "git",
+    cwd: toplevel,
+    toplevel,
+    commonDir,
+    branch,
+    head: "abc1234",
+  });
+  const row = (sessionId: string, title: string, checkout: CheckoutInfo | undefined, extra: Partial<BadgeSummary> = {}): BadgeSummary => ({
+    sessionId,
+    title,
+    cwd: checkout?.cwd ?? "/repo",
+    ...(checkout ? { checkout } : {}),
+    status: "idle",
+    badge: "Idle",
+    isActive: false,
+    ...extra,
+  });
+  const lineOf = (frame: string, title: string) => frame.split("\n").find((l) => l.includes(title)) ?? "";
+
+  it.each<[string, BadgeSummary[], Record<string, boolean>]>([
+    ["two unrelated sessions in one checkout", [row("a", "Alpha", onGit("/repo")), row("b", "Beta", onGit("/repo"))], { Alpha: true, Beta: true }],
+    ["a Planner and its Builder", [row("p", "Plan", onGit("/repo"), { role: "planner" }), row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: "p" })], { Plan: false, Kid: false }],
+    ["a team and an unrelated session", [row("p", "Plan", onGit("/repo"), { role: "planner" }), row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: "p" }), row("o", "Other", onGit("/repo"))], { Plan: true, Kid: true, Other: true }],
+    ["two linked worktrees of one repository", [row("a", "Alpha", onGit("/repo")), row("b", "Beta", onGit("/repo/.sgy/worktrees/w", "sgy/w"))], { Alpha: false, Beta: false }],
+    ["one folder outside Git", [row("a", "Alpha", { kind: "folder", cwd: "/notes" }), row("b", "Beta", { kind: "folder", cwd: "/notes" })], { Alpha: true, Beta: true }],
+    ["unavailable or unknown checkouts", [row("a", "Alpha", { kind: "unavailable", cwd: "/gone", reason: "missing" }), row("b", "Beta", { kind: "unavailable", cwd: "/gone", reason: "missing" }), row("c", "Gamma", undefined)], { Alpha: false, Beta: false, Gamma: false }],
+  ])("%s", async (_row, badges, shared) => {
+    const { props } = switcherProps({ badges, activeSessionId: null, columns: 100, rows: 30 });
+    const sw = await mountSwitcher(props);
+    for (const [title, isShared] of Object.entries(shared)) {
+      expect(lineOf(sw.frame(), title).includes("shared"), title).toBe(isShared);
+    }
+  });
+
+  it("shows the branch, says which folder is shared with how many others, and drops the branch, then the word, when narrow", async () => {
+    const badges = [
+      row("a", "Alpha work", onGit("/repo", "main")),
+      row("b", "Beta work", onGit("/repo", "main")),
+      row("c", "Gamma", onGit("/repo", null)),
+      row("d", "Delta", onGit("/elsewhere", "dev", "/elsewhere/.git")),
+    ];
+    const { props } = switcherProps({ badges, activeSessionId: null, columns: 100, rows: 30 });
+    const sw = await mountSwitcher(props);
+    expect(lineOf(sw.frame(), "Alpha work")).toMatch(/Alpha work.*main.*⚠ shared/);
+    expect(lineOf(sw.frame(), "Gamma")).toContain("abc1234");
+    expect(lineOf(sw.frame(), "Delta")).toContain("dev");
+    await sw.press(DOWN);
+    expect(sw.frame()).toMatch(/Shares repo with 2 other sessions/);
+    await sw.press(DOWN, DOWN, DOWN);
+    expect(sw.frame()).not.toMatch(/Shares /);
+
+    await sw.rerender({ ...props, columns: 26 });
+    const narrow = lineOf(sw.frame(), "Alpha");
+    expect(narrow).toContain("⚠");
+    expect(narrow).not.toContain("main");
+    expect(narrow).not.toContain("shared");
+  });
+
+  it("drops a wide branch before it crowds out the shared warning", async () => {
+    const checkout = onGit("/repo", "改".repeat(15));
+    const badges = [row("a", "Alpha", checkout), row("b", "Beta", checkout)];
+    const { props } = switcherProps({ badges, activeSessionId: null, columns: 40, rows: 20 });
+    const sw = await mountSwitcher(props);
+    const line = lineOf(sw.frame(), "Alpha");
+    expect(line).toContain("⚠ shared");
+    expect(line).not.toContain("改");
+  });
+
+  it("keeps the tag, the selected row and the footer inside 9 to 30 rows", async () => {
+    const badges = Array.from({ length: 8 }, (_, i) => row(`s-${i}`, `Agent ${i}`, onGit("/repo")));
+    let prevHeader = false;
+    for (let rows = 9; rows <= 30; rows += 1) {
+      const { props } = switcherProps({ badges, activeSessionId: null, columns: 100, rows });
+      const sw = await mountSwitcher(props);
+      await sw.press(DOWN, DOWN);
+      const frame = sw.frame();
+      expect(frame.split("\n").length, `rows=${rows}`).toBeLessThanOrEqual(rows);
+      expect(frame, `rows=${rows}`).toContain("↑/↓ navigate");
+      expect(lineOf(frame, "› Agent 2"), `rows=${rows}`).toContain("shared");
+      const header = frame.includes("Supergravity · Agents");
+      if (frame.includes("Shares repo")) expect(header).toBe(true);
+      if (prevHeader) expect(header, `rows=${rows}`).toBe(true);
+      prevHeader = header;
+      sw.instance.unmount();
+    }
+  });
+
+  it("marks a restored row from the same lookups and refreshes them when Agents opens", async () => {
+    const read = vi.fn(async (cwd: string): Promise<CheckoutInfo> => onGit(cwd === "/elsewhere" ? "/elsewhere" : "/work/repo"));
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: read });
+    const { server, client } = createConnectedClient({}, { store });
+    await client.start();
+    const id = await client.createSession("/work/repo");
+    store.setActiveSession(id);
+    store.setSessionLocalTitle(id, "Live one");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <SessionsOverlay
+          store={store}
+          client={client}
+          workspaceRoot="/work/repo"
+          launchFolder="/launch"
+          activeSessionId={id}
+          mascotState="idle"
+          columns={110}
+          rows={30}
+          localMeta={store.getAllLocalMeta()}
+          persistedSessions={[
+            { sessionId: "saved-1", cwd: "/work/repo", title: "Saved one" },
+            { sessionId: "saved-2", cwd: "/elsewhere", title: "Far one" },
+          ]}
+          onClose={vi.fn()}
+          onError={vi.fn()}
+        />,
+      );
+    });
+    await vi.waitFor(() => expect(lineOf(instance.lastFrame() ?? "", "Saved one")).toContain("shared"));
+    expect(lineOf(instance.lastFrame() ?? "", "Far one")).not.toContain("shared");
+    expect(read.mock.calls.map(([cwd]) => cwd).sort()).toEqual(["/elsewhere", "/launch", "/work/repo"]);
+    await act(async () => instance.unmount());
+    await client.stop();
+    expect(server.invariantErrors).toEqual([]);
   });
 });

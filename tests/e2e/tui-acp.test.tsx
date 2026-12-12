@@ -2170,6 +2170,92 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("> /bogus keep this text"));
     });
 
+    it("records an Agents draft in history with the main prompts, once, and recalls it after a restart", async () => {
+      const file = path.join(mkTemp("sgy-e2e-history-"), "history.json");
+      let failNew = false;
+      let newCount = 0;
+      const folders = { launchFolder: "/workspace/app/pkg", workspaceRoot: "/workspace/app" };
+      const { server, store, instance } = await mountRealApp(
+        {
+          onSessionNew: (msg, child) => {
+            if (failNew) child.respondError(msg.id!, -32000, "new boom");
+            else child.respond(msg.id!, { sessionId: `s-${(newCount += 1)}` });
+          },
+        },
+        { localHistoryStore: createLocalHistoryStore(file), ...folders },
+      );
+      const openAgents = async () => {
+        await writeKeys(instance, ["\u001b[D"]);
+        await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Supergravity · Agents"));
+      };
+
+      await openAgents();
+      failNew = true;
+      await typeAndSubmit(instance, "from agents");
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("new boom"));
+      expect(loadPromptHistory(file)).toEqual([]);
+      // The draft survives the failure; the retry records it once.
+      failNew = false;
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(store.getActiveSession()?.status).toBe("done"));
+      await typeAndSubmit(instance, "from main");
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(2));
+      expect(server.prompts.map((p) => p.prompt)).toEqual([
+        [{ type: "text", text: "from agents" }],
+        [{ type: "text", text: "from main" }],
+      ]);
+      expect(loadPromptHistory(file).map(({ text, cwd }) => ({ text, cwd }))).toEqual([
+        { text: "from agents", cwd: "/workspace/app/pkg" },
+        { text: "from main", cwd: "/workspace/app/pkg" },
+      ]);
+
+      instance.unmount();
+      const again = await mountRealApp({}, { localHistoryStore: createLocalHistoryStore(file), ...folders });
+      await writeKeys(again.instance, ["\u001b[A"]);
+      await waitForFrame(() => again.instance.lastFrame() ?? "", (f) => f.includes("> from main"));
+      await writeKeys(again.instance, ["\u001b[A"]);
+      await waitForFrame(() => again.instance.lastFrame() ?? "", (f) => f.includes("> from agents"));
+      await writeKeys(again.instance, ["\u0015", "\u0012", "agents"]);
+      await waitForFrame(() => again.instance.lastFrame() ?? "", (f) => f.includes("reverse-i-search") && f.includes("from agents"));
+      await writeKeys(again.instance, ["\r"]);
+      await waitForFrame(() => again.instance.lastFrame() ?? "", (f) => f.includes("> from agents"));
+      expect(again.server.prompts).toHaveLength(0);
+      again.instance.unmount();
+
+      const history = createLocalHistoryStore(file);
+      history.record("sibling draft", "/workspace/app/other");
+      const sibling = await mountRealApp({}, {
+        ...folders, launchFolder: "/workspace/app/other", localHistoryStore: history,
+      });
+      await writeKeys(sibling.instance, ["\u001b[A", "\u001b[A"]);
+      await waitForFrame(() => sibling.instance.lastFrame() ?? "", (f) => f.includes("> sibling draft"));
+      expect(sibling.instance.lastFrame()).not.toContain("from agents");
+    });
+
+    it("keeps an Agents draft in history when its send fails, and records nothing for a sessionless command", async () => {
+      const file = path.join(mkTemp("sgy-e2e-history-"), "history.json");
+      const { server, instance } = await mountRealApp(
+        { onSessionPrompt: (msg, child) => child.respondError(msg.id!, -32000, "send boom") },
+        { localHistoryStore: createLocalHistoryStore(file) },
+        { createInitial: false },
+      );
+      const openAgents = async () => {
+        await writeKeys(instance, ["\u001b[D"]);
+        await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Supergravity · Agents"));
+      };
+      await openAgents();
+      await typeAndSubmit(instance, "/help");
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Esc close") && f.includes("Help"));
+      await pressEsc(instance.stdin);
+      expect(loadPromptHistory(file)).toEqual([]);
+      await openAgents();
+      await typeAndSubmit(instance, "will fail");
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("send boom") && f.includes("> will fail"));
+      expect(server.prompts).toHaveLength(1);
+      expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["will fail"]);
+    });
+
     it("never sends a command word with a trailing dot to agy as a prompt", async () => {
       const { server, instance } = await mountRealApp();
 
