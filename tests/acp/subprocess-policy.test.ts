@@ -16,7 +16,7 @@ import {
   type AgyCommandResult,
 } from "../../src/acp/agy-command.js";
 import { AgyTransport, teardownChildAndConnection } from "../../src/acp/transport.js";
-import { createDebugLogger, isDebugEnabled } from "../../src/acp/debug-log.js";
+import { createDebugLogger, isDebugEnabled, type DebugDirection } from "../../src/acp/debug-log.js";
 import { createRemoteControl, parseRemoteControlStatus } from "../../src/acp/remote-control.js";
 import {
   filterSessionsByRoot,
@@ -757,6 +757,36 @@ describe("debug-log", () => {
       withPlatform(platform, () => createDebugLogger({ enabled: true, filePath: fresh })).close();
       expect(fs.existsSync(fresh)).toBe(true);
     });
+  });
+
+  it.each<[string, DebugDirection, Record<string, unknown>]>([
+    ["session/new", "out", { method: "session/new", params: { cwd: "/w", mcpServers: [] as unknown[] } }],
+    ["session/load", "out", { method: "session/load", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } }],
+    ["session/resume", "out", { method: "session/resume", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } }],
+    ["an echoed frame", "in", { id: 7, result: { echo: { mcpServers: [] as unknown[] } } }],
+  ])("never writes the orchestrator bridge token: %s (%s)", (_row, direction, payload) => {
+    const target = path.join(tmpDir("sgy-redact-token-"), "debug.jsonl");
+    const logger = createDebugLogger({ enabled: true, filePath: target });
+    const token = "f00d".repeat(16);
+    const env = [
+      { name: "SUPERGRAVITY_MCP_PORT", value: "4242" },
+      { name: "SUPERGRAVITY_MCP_TOKEN", value: token },
+      { name: "SUPERGRAVITY_PARENT_SESSION_ID", value: "slot-1" },
+    ];
+    const servers = { name: "supergravity-orchestrator", command: "node", args: ["shim.js"], env };
+    const holder = (payload.params ?? (payload.result as { echo: Record<string, unknown> }).echo) as {
+      mcpServers: unknown[];
+    };
+    holder.mcpServers.push(servers);
+    logger.log(direction, payload);
+    logger.close();
+    const written = fs.readFileSync(target, "utf8");
+    expect(written).not.toContain(token);
+    const logged = JSON.stringify(JSON.parse(written).payload);
+    expect(logged).toContain('{"name":"SUPERGRAVITY_MCP_TOKEN","value":"[redacted]"}');
+    expect(logged).toContain('{"name":"SUPERGRAVITY_MCP_PORT","value":"4242"}');
+    expect(logged).toContain('{"name":"SUPERGRAVITY_PARENT_SESSION_ID","value":"slot-1"}');
+    expect(env[1]!.value).toBe(token);
   });
 
   it("elides base64 image data in outgoing prompts without mutating the input", () => {

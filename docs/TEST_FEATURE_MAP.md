@@ -119,6 +119,7 @@ Owner test files: `tests/e2e/cli-process.test.ts`; `tests/acp/protocol.test.ts` 
 | ACP-106 | Debug log file: dir 0700, file 0600, O_EXCL (no reuse, no symlink), path under XDG state dir, log ignored after close | debug-log.ts:36-120 | S › defaults to the XDG state directory…; S › refuses to reuse an existing file or symlink…; S › enables via --debug…; S › Review Focus #3… | yes | unit | S › defaults to the XDG state directory… |
 | ACP-107 | Debug log batching with setImmediate and synchronous flush on close; write errors suppressed | debug-log.ts:69 | S › flushes the latest frames before synchronous shutdown returns; S › suppresses a write error during synchronous shutdown; S › Review Focus #3… | yes | unit | S › flushes the latest frames… |
 | ACP-108 | Base64 image data redacted only in outgoing session/prompt, input not mutated | debug-log.ts:46, 61 | S › elides base64 image data…; S › Review Focus #3… | yes | unit | S › elides base64 image data… |
+| ACP-144 | The orchestrator bridge token in `mcpServers[].env` is never written to the debug log, in any direction; the input is not mutated | src/acp/debug-log.ts | NEW (v0.2.1) | yes | unit | S › never writes the orchestrator bridge token: %s (%s) |
 
 ### Workspace root
 

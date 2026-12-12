@@ -99,7 +99,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - It is turned on with `--debug` or `SUPERGRAVITY_DEBUG=1`. `ANTI_FRICTION_DEBUG=1` is still read as a fallback.
   - It is written to `$XDG_STATE_HOME/supergravity/` (default `~/.local/state/supergravity/`): a 0700 directory, with each file created 0600 with `O_EXCL` and never reused.
   - The path is printed to stderr.
-  - Base64 image `data` is redacted.
+  - Base64 image `data` is redacted. The orchestrator bridge token (`SUPERGRAVITY_MCP_TOKEN` in `mcpServers[].env`) is written as `[redacted]`, in every direction.
   - Writes are batched, and synchronous exit cleanup flushes pending frames before closing the file.
 
 ### State dir (`$XDG_STATE_HOME/supergravity/` on POSIX, `%LOCALAPPDATA%\supergravity` on Windows)
