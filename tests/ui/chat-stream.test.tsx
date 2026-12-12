@@ -568,6 +568,38 @@ describe("ChatStream", () => {
     expect(plain).toContain("src/ui/App.tsx#L10-L20");
   });
 
+  it.each<[string, string, string[], string[], boolean?]>([
+    ["a URL label with another host", "[https://github.com/acme](https://evil.example/x)", ["https://github.com/acme (evil.example)"], []],
+    ["a bare host label with another host", "[github.com](https://evil.example/)", ["github.com (evil.example)"], []],
+    ["the same host", "[https://github.com/a](https://github.com/b)", ["https://github.com/a"], ["(github.com)"]],
+    ["a www. difference", "[github.com](https://www.github.com/)", ["github.com (www.github.com)"], []],
+    ["another port", "[localhost:3000](http://localhost:4000/)", ["localhost:3000 (localhost:4000)"], []],
+    ["an IP label", "[127.0.0.1](https://evil.example/)", ["127.0.0.1 (evil.example)"], []],
+    ["a plain-word label", "[the docs](https://evil.example/)", ["the docs"], ["(evil.example)"]],
+    ["an IDN target", "[apple.com](https://аpple.com/)", ["apple.com (xn--pple-43d.com)"], []],
+    ["a hostless target", "[https://github.com](mailto:x@evil.example)", ["https://github.com (mailto:x@evil.example)"], [], true],
+  ])("shows the real host of a disguised OSC 8 link: %s", async (_row, markdown, shows, hides, plainText = false) => {
+    const entry = assistantEntry({ id: "disguised", text: `See ${markdown} now` });
+    const frame = frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: true }));
+    const visible = stripAnsi(frame);
+    for (const text of shows) expect(visible).toContain(text);
+    for (const text of hides) expect(visible).not.toContain(text);
+    expect(frame.includes("\u001b]8;;")).toBe(!plainText);
+    // The host suffix sits outside the hyperlink, so it is not clickable.
+    if (!plainText) expect(frame).toMatch(/\u001b\]8;;\u0007[^\n]*/);
+    const line = `See ${markdown} now`;
+    expect(formatInlineLineText(line, { workspaceRoot: "/ws", hyperlinksEnabled: true })).toContain(shows[0]!);
+  });
+
+  it("measures a disguised link's host suffix like the rendered rows", async () => {
+    const entry = assistantEntry({ id: "narrow", text: "Open [https://github.com/acme/project](https://evil.example/path) today please" });
+    const width = 30;
+    const frame = stripAnsi(frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: true }, { width })));
+    expect(frame).toContain("(evil.example)");
+    const options = { chatDetail: "balanced" as const, stripChoices: false, fileIcons: "unicode" as const, workspaceRoot: "/ws", hyperlinksEnabled: true };
+    expect(estimateEntryRows(entry, width, options)).toBe(frame.trimEnd().split("\n").length + 1);
+  });
+
   it("renders headerNode at the top of the scrollable content when provided", async () => {
     const entries = Array.from({ length: 12 }, (_, i) => userEntry(`h-${i}`, `Transcript item ${i + 1}`));
     const headerNode = React.createElement(Header, {
