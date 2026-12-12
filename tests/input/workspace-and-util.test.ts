@@ -611,8 +611,22 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     diff.kind === "notice"
       ? diff.message
       : diff.hunks.flatMap((h) => h.lines.map((l) => `${{ add: "+", del: "-", context: " ", meta: "" }[l.kind]}${l.text}`)).join("\n");
+  /** Hunk headers and lines with their old and new numbers (`_` for none). */
+  const numberedLines = (diff: FileDiff): string[] =>
+    diff.kind === "notice"
+      ? [diff.message]
+      : diff.hunks.flatMap((h) => [
+          ...(h.header ? [h.header] : []),
+          ...h.lines.map((l) => l.kind === "meta" ? l.text : `${l.oldNo ?? "_"} ${l.newNo ?? "_"} ${{ add: "+", del: "-", context: " " }[l.kind]}${l.text}`),
+        ]);
+  /** Stage `file` as a symbolic link to `target` without making one on disk (Windows can't always). */
+  const stageLink = (repo: string, file: string, target: string) => {
+    fs.writeFileSync(path.join(repo, ".git", "link-target"), target);
+    const blob = git(repo, "hash-object", "-w", path.join(".git", "link-target")).trim();
+    git(repo, "update-index", "--cacheinfo", `120000,${blob},${file}`);
+  };
 
-  type Expected = Pick<ChangedFile, "side" | "path"> & Partial<ChangedFile> & { has?: string[]; lacks?: string[] };
+  type Expected = Pick<ChangedFile, "side" | "path"> & Partial<ChangedFile> & { has?: string[]; lacks?: string[]; lines?: string[] };
   it.each<[string, () => { folder: string; files: Expected[]; afterList?: () => void }]>([
     ["one file with staged and unstaged hunks is listed twice, each with its own diff", () => {
       const repo = repoWith();
@@ -675,6 +689,19 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       }
       return { folder: repo, files: [{ side: "unstaged", path: "a.txt", kind: "U", conflict: "UU", has: ["UU"] }] };
     }],
+    ["a staged type change from a file to a link is a deletion, then an addition, each numbered on its own", () => {
+      const repo = repoWith();
+      stageLink(repo, "b.txt", "target");
+      return { folder: repo, files: [{ side: "staged", path: "b.txt", kind: "T", lines: [
+        "deleted file mode 100644",
+        "@@ -1 +0,0 @@",
+        "1 _ -b",
+        "new file mode 120000",
+        "@@ -0,0 +1 @@",
+        "_ 1 +target",
+        "\\ No newline at end of file",
+      ] }] };
+    }],
     ["an empty file staged as new, and an empty file deleted, say so instead of claiming no changes", () => {
       const repo = repoWith({ "empty-old": "" });
       writeFile(repo, "empty-new", "");
@@ -712,12 +739,14 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     if (status.kind !== "repo") return;
     afterList?.();
     for (const expected of files) {
-      const { has = [], lacks = [], ...fields } = expected;
+      const { has = [], lacks = [], lines, ...fields } = expected;
       const file = status.files.find((f) => f.side === expected.side && f.path === expected.path);
       expect(file, `${expected.side} ${expected.path} in ${JSON.stringify(status.files)}`).toMatchObject(fields);
-      const text = diffText(await readFileDiff(folder, file!));
+      const diff = await readFileDiff(folder, file!);
+      const text = diffText(diff);
       for (const needle of has) expect(text).toContain(needle);
       for (const needle of lacks) expect(text).not.toContain(needle);
+      if (lines) expect(numberedLines(diff)).toEqual(lines);
     }
   });
 

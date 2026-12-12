@@ -304,38 +304,61 @@ export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TI
   }
 }
 
-const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+/** What Git says about a file outside any hunk: binary, mode, type, rename and submodule changes. */
+const FILE_NOTE = /^(Binary files|old mode|new mode|new file mode|deleted file mode|Subproject commit|similarity index|rename from|rename to)/;
 
-/** Hunks of one file's unified diff; the file header lines before the first hunk are dropped. */
+/**
+ * Hunks of one file's unified diff; file header lines are dropped, except the notes above, kept
+ * in a hunk with no header. A type change is two patches, a deletion and then an addition.
+ */
 export function parsePatch(patch: string): DiffHunk[] {
   const hunks: DiffHunk[] = [];
   let current: DiffHunk | null = null;
   let oldNo = 0;
   let newNo = 0;
+  // The lines the current hunk's header still promises: whatever they start with, they are its own.
+  let oldLeft = 0;
+  let newLeft = 0;
   const lines = patch.split("\n");
   if (lines.at(-1) === "") lines.pop();
   for (const line of lines) {
+    if (current && line.startsWith("\\")) {
+      current.lines.push({ kind: "meta", text: line });
+      continue;
+    }
+    if (current && (oldLeft > 0 || newLeft > 0)) {
+      if (line.startsWith("+")) {
+        current.lines.push({ kind: "add", text: line.slice(1), newNo: newNo++ });
+        newLeft -= 1;
+      } else if (line.startsWith("-")) {
+        current.lines.push({ kind: "del", text: line.slice(1), oldNo: oldNo++ });
+        oldLeft -= 1;
+      } else {
+        current.lines.push({ kind: "context", text: line.slice(1), oldNo: oldNo++, newNo: newNo++ });
+        oldLeft -= 1;
+        newLeft -= 1;
+      }
+      continue;
+    }
     const header = HUNK_HEADER.exec(line);
     if (header) {
       current = { header: line, lines: [] };
       hunks.push(current);
       oldNo = Number(header[1]);
-      newNo = Number(header[2]);
-    } else if (!current) {
-      // A binary file, a mode change, an empty file added or deleted or a submodule has no hunk:
-      // keep what Git says about it.
-      if (/^(Binary files|old mode|new mode|new file mode|deleted file mode|Subproject commit|similarity index|rename from|rename to)/.test(line)) {
-        if (hunks.length === 0) hunks.push({ header: "", lines: [] });
-        hunks[0]!.lines.push({ kind: "meta", text: line });
+      oldLeft = Number(header[2] ?? 1);
+      newNo = Number(header[3]);
+      newLeft = Number(header[4] ?? 1);
+      continue;
+    }
+    current = null;
+    if (FILE_NOTE.test(line)) {
+      let notes = hunks.at(-1);
+      if (!notes || notes.header !== "") {
+        notes = { header: "", lines: [] };
+        hunks.push(notes);
       }
-    } else if (line.startsWith("+")) {
-      current.lines.push({ kind: "add", text: line.slice(1), newNo: newNo++ });
-    } else if (line.startsWith("-")) {
-      current.lines.push({ kind: "del", text: line.slice(1), oldNo: oldNo++ });
-    } else if (line.startsWith("\\")) {
-      current.lines.push({ kind: "meta", text: line });
-    } else {
-      current.lines.push({ kind: "context", text: line.slice(1), oldNo: oldNo++, newNo: newNo++ });
+      notes.lines.push({ kind: "meta", text: line });
     }
   }
   return hunks;
