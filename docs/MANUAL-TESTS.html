@@ -156,12 +156,32 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <li><label><input type="checkbox"> <b>Path case (macOS, Windows):</b> <code>~/Code/Repo</code> vs <code>~/code/repo</code> (or <code>C:</code> vs <code>c:</code>) → history and open sessions not split.</label></li>
 </ul>
 
+<h2>9. 0.4.0 checks (only once 0.4.0 is built; see <code>PDCA/2-Plan/v0.4.0.md</code>)</h2>
+<ul>
+<li><label><input type="checkbox"> <b>Close the window mid-turn (SIGHUP):</b> in Konsole or GNOME Console start <code>sgy</code>, send this, close the window while it runs → no <code>agy</code> left, and <code>stats.jsonl</code> has the turn.</label>
+<pre>Run this shell command: sleep 30; echo done</pre>
+<pre>pgrep -a agy; tail -n 2 ~/.local/state/supergravity/stats.jsonl</pre></li>
+<li><label><input type="checkbox"> <b><code>Ctrl+Z</code> and <code>fg</code>:</b> in bash, zsh, fish and inside tmux → shell prompt back with a clean terminal; <code>fg</code> brings back the same screen and draft.</label>
+<pre>sgy</pre></li>
+<li><label><input type="checkbox"> <b><code>Ctrl+Z</code> with the kitty keyboard protocol:</b> same check in Konsole (sends <code>CSI 122;5u</code>, not the plain byte).</label></li>
+<li><label><input type="checkbox"> <b><code>Ctrl+Z</code> under npm:</b> run from the repo, press <code>Ctrl+Z</code> → the shell prompt comes back (not a blank screen); <code>fg</code> resumes.</label>
+<pre>npm run dev</pre></li>
+<li><label><input type="checkbox"> <b>Windows:</b> <code>Ctrl+Z</code> shows the not-available notice; closing the console window mid-turn leaves no <code>agy</code>/<code>node</code> in Task Manager.</label></li>
+<li><label><input type="checkbox"> <b><code>/diff</code>:</b> run this, then type <code>/diff</code> → <code>a.txt</code> under Staged and Unstaged with different hunks, <code>b.txt</code> deleted, <code>my file.txt</code> untracked.</label>
+<pre>rm -rf /tmp/sgy-diff &amp;&amp; mkdir /tmp/sgy-diff &amp;&amp; cd /tmp/sgy-diff &amp;&amp; git init -q &amp;&amp; printf '1\n2\n3\n' &gt; a.txt &amp;&amp; echo b &gt; b.txt &amp;&amp; git add . &amp;&amp; git commit -qm init &amp;&amp; echo 4 &gt;&gt; a.txt &amp;&amp; git add a.txt &amp;&amp; echo 5 &gt;&gt; a.txt &amp;&amp; rm b.txt &amp;&amp; echo new &gt; 'my file.txt' &amp;&amp; sgy</pre></li>
+<li><label><input type="checkbox"> <b><code>/diff</code> on a large repository</b> (for example a Linux kernel checkout): note how long the list takes; over 5 s it must say it timed out, not hang.</label></li>
+<li><label><input type="checkbox"> <b>Checkpoints and <code>/restore</code>:</b> in <code>/tmp/sgy-diff</code> turn checkpoints on, send this, then <code>/restore</code> the turn → <code>a.txt</code> is back to its dirty version (ends in 5), not the committed one.</label>
+<pre>/config set checkpoints on</pre>
+<pre>Append the line 6 to a.txt</pre></li>
+<li><label><input type="checkbox"> <b>Restore keeps bytes (Windows or <code>core.autocrlf=true</code>):</b> a CRLF file edited by agy and restored → identical bytes (<code>git diff</code> shows nothing).</label></li>
+</ul>
+
 <h2>Finish</h2>
 <ul>
 <li><label><input type="checkbox"> Restore settings.</label>
 <pre>cp ~/supergravity-config.backup.json ~/.local/state/supergravity/config.json</pre></li>
 <li><label><input type="checkbox"> Clean up temp folders.</label>
-<pre>rm -rf /tmp/sgy-dot /tmp/sgy-init /tmp/sgy-x /tmp/sgy-y /tmp/sgy-wt</pre></li>
+<pre>rm -rf /tmp/sgy-dot /tmp/sgy-init /tmp/sgy-x /tmp/sgy-y /tmp/sgy-wt /tmp/sgy-diff</pre></li>
 </ul>
 
 <script>
