@@ -37,7 +37,11 @@ export function describeRejection(reason: unknown): { message: string; stack?: s
     }
     if (typeof reason === "string") return { message: reason };
     if (reason === undefined) return { message: "undefined" };
-    const json = JSON.stringify(reason);
+    if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string") {
+      const message = reason.message;
+      return "stack" in reason && typeof reason.stack === "string" ? { message, stack: reason.stack } : { message };
+    }
+    const json = JSON.stringify(reason, (key, value) => key === "stack" ? undefined : value);
     if (typeof json === "string") return { message: json };
   } catch {
     // Fall through to String().
@@ -90,7 +94,7 @@ export function createInternalErrorChannel(
   return {
     report(message) {
       // Only the first line: a stack never reaches the banner.
-      const text = sanitize(String(message).split("\n", 1)[0] ?? "");
+      const text = sanitize(String(message).split(/[\r\n]/, 1)[0] ?? "");
       if (text.length === 0 || isRepeat(text)) return;
       if (listeners.size === 0) {
         pending.push(text);

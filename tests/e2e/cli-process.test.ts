@@ -1928,6 +1928,17 @@ describe("internal error channel", () => {
     expect(seen.at(-1)).toEqual(["r9"]);
   });
 
+  it("shows the message of a structured rejection and keeps its stack out of the banner", () => {
+    const reason = { message: "failed\n    at inner", stack: "stack trace" };
+    const channel = createInternalErrorChannel();
+    const seen: string[] = [];
+    channel.subscribe((messages) => seen.push(...messages));
+    const report = describeRejection(reason);
+    channel.report(report.message);
+    expect(seen).toEqual(["failed"]);
+    expect(report.stack).toBe(reason.stack);
+  });
+
   it("drops a repeat for five seconds and sanitizes what it shows", () => {
     let now = 1_000;
     const channel = createInternalErrorChannel({ now: () => now });
