@@ -116,3 +116,4 @@ Work moves through five flat stage folders. One plan's files share one name in P
 - **`Check/`:** review the implementation against the plan and the Do log, in `Check/<name>.md`.
 - **`Act/`:** fix what Check flagged, note the fixes in `Act/<name>.md`, and send the work as a PR.
 - **After the PR is merged:** update the permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, `BUGS_FIXED.md`), then delete the plan's files in Plan, Do, Check and Act and remove the ideas it came from in Pre-Plan. Move anything left undone into `Pre-Plan/PENDING.md` with enough context to act on later.
+- **`HR/` (disagreements between agents):** if you can't confirm a finding another agent reported (couldn't reproduce it, or you disagree), don't drop it. Add an `open` entry to `HR/<name>.md` in the format of `HR/README.md`. Only Joao closes an entry.
