@@ -107,8 +107,15 @@ export interface ToolCallRecord {
   diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };
-  /** Text content blocks of the call (errors, results), control codes stripped, capped at 4 KB. */
+  /**
+   * Text content blocks of the call (errors, results), control codes stripped, at most 4096
+   * UTF-16 units. A longer text keeps its first and last 2048 units; `resultTextCut` is then
+   * the offset in `resultText` where the dropped middle was.
+   */
   resultText?: string;
+  resultTextCut?: number;
+  /** The shell command, from the newest input that carried one (`args` or `rawInput`). */
+  command?: string;
   /**
    * Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished.
    * Kept when a later update settles the call; the settled status then wins.

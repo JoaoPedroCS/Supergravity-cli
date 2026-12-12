@@ -1665,6 +1665,9 @@ describe("tool result text", () => {
     const tc = store.getSession("s-res")!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText?.startsWith("Error: file not found\nsrc/x.ts\n")).toBe(true);
     expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
+    // The end survives too: the middle is what is dropped, at a recorded offset.
+    expect(tc.resultText!.endsWith("x".repeat(100))).toBe(true);
+    expect(tc.resultTextCut).toBe(2048);
   });
 
   it("fills the cap with text when most of the output is colour codes", () => {
@@ -1681,6 +1684,62 @@ describe("tool result text", () => {
     });
     const tc = store.getSession("s-col")!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText).toBe("ab".repeat(2048));
+    expect(tc.resultTextCut).toBe(2048);
+  });
+
+  const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  it.each<[string, string, { text?: string; head?: string; tail?: string; cut?: number }]>([
+    ["exactly the cap is kept whole", "y".repeat(4096), { text: "y".repeat(4096) }],
+    ["a failing run keeps its summary line", `${"noise\n".repeat(2000)}FAILED: 3 tests`, { head: "noise\n", tail: "FAILED: 3 tests", cut: 2048 }],
+    ["emoji are never split at either cut", `a${"😀".repeat(3000)}b`, { head: "a😀", tail: "😀b" }],
+    ["a partial escape at the tail cut leaks nothing", `${"z".repeat(4000)}\u001b]8;;http://hidden.example\u0007${"w".repeat(2040)}\nlast line`, { tail: "last line" }],
+  ])("tool result text bounds: %s", (_row, raw, expected) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-b"));
+    store.beginTurn("s-b", "go");
+    store.applySessionUpdate("s-b", {
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      title: "run",
+      status: "failed",
+      content: [{ type: "content", content: { type: "text", text: raw } }],
+    });
+    const tc = store.getSession("s-b")!.activeTurn!.toolCalls[0]!;
+    if (expected.text !== undefined) expect(tc.resultText).toBe(expected.text);
+    if (expected.head !== undefined) expect(tc.resultText!.startsWith(expected.head)).toBe(true);
+    if (expected.tail !== undefined) expect(tc.resultText!.endsWith(expected.tail)).toBe(true);
+    if (expected.cut !== undefined) expect(tc.resultTextCut).toBe(expected.cut);
+    if (expected.text !== undefined) expect(tc.resultTextCut).toBeUndefined();
+    expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
+    expect(tc.resultText).not.toMatch(LONE_SURROGATE);
+    expect(tc.resultText).not.toMatch(/hidden\.example|[\u001b\u0007]/);
+  });
+
+  it("keeps the command from args or rawInput across partial updates, newest input first", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-c"));
+    store.beginTurn("s-c", "go");
+    const tc = () => store.getSession("s-c")!.activeTurn!.toolCalls[0]!;
+    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call", toolCallId: "t", title: "Run", kind: "execute", status: "pending", args: { CommandLine: "npm test -- a.ts" } });
+    expect(tc().command).toBe("npm test -- a.ts");
+    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call_update", toolCallId: "t", status: "in_progress" });
+    expect(tc().command).toBe("npm test -- a.ts");
+    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call_update", toolCallId: "t", rawInput: { command: "npm test -- b.ts" } });
+    expect(tc().command).toBe("npm test -- b.ts");
+  });
+
+  it("keeps a cut result through an update without text and drops the cut on a short replacement", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-u"));
+    store.beginTurn("s-u", "go");
+    const content = (text: string) => [{ type: "content", content: { type: "text", text } }];
+    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call", toolCallId: "t", title: "run", status: "in_progress", content: content("q".repeat(9000)) });
+    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call_update", toolCallId: "t", status: "failed" });
+    expect(store.getSession("s-u")!.activeTurn!.toolCalls[0]!.resultTextCut).toBe(2048);
+    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call_update", toolCallId: "t", content: content("short") });
+    const tc = store.getSession("s-u")!.activeTurn!.toolCalls[0]!;
+    expect(tc.resultText).toBe("short");
+    expect(tc.resultTextCut).toBeUndefined();
   });
 });
 

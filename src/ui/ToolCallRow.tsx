@@ -10,6 +10,10 @@ import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
 import { cellWidth, truncateCells, truncateMiddleCells } from "./text-layout.js";
 import { wrapTextInkCompat } from "./chat-selection.js";
+import wrapAnsi from "wrap-ansi";
+import { commandLines, EXPANDED_MAX_LINES, toolCallCommand, toolOutputPreview } from "./tool-output.js";
+
+export { EXPANDED_MAX_LINES, toolCallCommand } from "./tool-output.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 
 export const TOOL_STATUS_ICONS: Record<ToolCallOutcome, string> = {
@@ -230,79 +234,30 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
   return { label, pathLabel, commandLine, iconPath: pathLabel ? rawPaths[0] : undefined };
 }
 
-const OUTPUT_PREVIEW_LINES = 3;
-const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command output:\s*)?/;
-
-/** Lines of output or diff shown when the transcript is expanded with Ctrl+O. */
-export const EXPANDED_MAX_LINES = 200;
-
-function previewLines(text: string, maxLines: number): string[] {
-  return stripTerminalControls(text, { keepLayout: true })
-    .replace(/\t/g, "  ")
-    .split("\n")
-    .filter((line) => line.trim().length > 0)
-    .slice(0, maxLines);
-}
-
-/** First lines of `rawOutput.output`, defensively: anything but a string yields nothing. */
-export function outputPreviewLines(rawOutput: unknown, maxLines = OUTPUT_PREVIEW_LINES): string[] {
-  if (typeof rawOutput !== "object" || rawOutput === null) return [];
-  const output = (rawOutput as { output?: unknown }).output;
-  if (typeof output !== "string") return [];
-  return previewLines(output.replace(OUTPUT_PREAMBLE_RE, ""), maxLines);
-}
-
 /**
  * Lines shown under a tool row: command output in detailed views, and at every detail level
- * the first lines saying why a failed call failed.
+ * why a failed call failed (see `toolOutputPreview`).
  */
 export function toolResultLines(
   toolCall: ToolCallRecord,
   detailed: boolean,
   expanded: boolean,
 ): string[] {
-  const failed = toolCallOutcome(toolCall) === "failed";
-  if (!detailed && !failed) return [];
-  const output = outputPreviewLines(
-    toolCall.rawOutput,
-    expanded ? EXPANDED_MAX_LINES : OUTPUT_PREVIEW_LINES,
-  );
-  return output.length > 0 || !failed
-    ? output
-    : previewLines(toolCall.resultText ?? "", OUTPUT_PREVIEW_LINES);
+  return toolOutputPreview(toolCall, detailed, expanded).rows;
 }
 
 function rawCommand(toolCall: ToolCallRecord): string {
-  const input = toolCall.rawInput;
-  if (typeof input === "object" && input !== null) {
-    const cmd = (input as { CommandLine?: unknown }).CommandLine;
-    if (typeof cmd === "string" && cmd.trim().length > 0) return cmd;
-  }
-  return toolCall.title || toolCall.name;
+  return toolCallCommand(toolCall) ?? (toolCall.title || toolCall.name);
 }
 
-/** The call's shell command: its input's command, or the title of an execute call; else null. */
-export function toolCallCommand(toolCall: ToolCallRecord): string | null {
-  const input = toolCall.rawInput;
-  if (typeof input === "object" && input !== null) {
-    for (const key of ["CommandLine", "command", "cmd"] as const) {
-      const cmd = (input as Record<string, unknown>)[key];
-      if (typeof cmd === "string" && cmd.trim().length > 0) return cmd;
-    }
-  }
-  return classifyToolCallCategory(toolCall) === "execute" ? toolCall.title || toolCall.name || null : null;
-}
-
-/** Everything the call printed: `rawOutput.output` without agy's preamble, else its result text. */
-export function toolCallFullOutput(toolCall: ToolCallRecord): string | null {
-  const raw = toolCall.rawOutput;
-  if (typeof raw === "object" && raw !== null) {
-    const output = (raw as { output?: unknown }).output;
-    if (typeof output === "string" && output.replace(OUTPUT_PREAMBLE_RE, "").trim().length > 0) {
-      return output.replace(OUTPUT_PREAMBLE_RE, "");
-    }
-  }
-  return toolCall.resultText && toolCall.resultText.trim().length > 0 ? toolCall.resultText : null;
+/** Hard-wrap rows to `width` cells, keeping their indentation. */
+function wrapRows(lines: readonly string[], width: number): string[] {
+  const w = Math.max(1, width);
+  return lines.flatMap((line) =>
+    line.length === 0 || cellWidth(line) <= w
+      ? [line]
+      : wrapAnsi(line, w, { trim: false, hard: true, wordWrap: false }).split("\n"),
+  );
 }
 
 export const CODE_RAIL_BORDER = {
@@ -422,7 +377,12 @@ function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowO
     removed,
     exitText,
     statusWord,
-    commandLine: detailed ? header.commandLine : undefined,
+    commandRows:
+      expanded && style.category === "execute" && toolCallCommand(toolCall) !== null
+        ? wrapRows(commandLines(toolCallCommand(toolCall)!), width - 2)
+        : detailed && header.commandLine
+          ? [header.commandLine]
+          : [],
     diffPreview: diffPreview && diffPreview.lines.length > 0 ? diffPreview : null,
     diffHint: diffPreview ? diffHintText(diffPreview, expanded) : null,
     outputLines: toolResultLines(toolCall, detailed, expanded),
@@ -472,7 +432,7 @@ export function toolCallPlainLines(
   ].filter((part) => part !== undefined && part.length > 0);
   const indentWidth = Math.max(1, width - 2);
   const lines = [truncateCells(header.join(" "), width)];
-  if (row.commandLine) lines.push(`  ${truncateCells(row.commandLine, indentWidth)}`);
+  for (const command of row.commandRows) lines.push(`  ${truncateCells(command, indentWidth)}`);
   if (row.diffPreview) {
     const diffText = row.diffPreview.lines.map((line) => line.text);
     if (row.diffHint) diffText.push(row.diffHint);
@@ -509,7 +469,7 @@ export const ToolCallPill = memo(function ToolCallPill({
     transcriptExpanded,
     colorMode,
   });
-  const { style, label, pathText, added, removed, exitText, statusWord, commandLine } = row;
+  const { style, label, pathText, added, removed, exitText, statusWord, commandRows } = row;
   const { diffPreview, diffHint, outputLines } = row;
 
   return (
@@ -544,17 +504,17 @@ export const ToolCallPill = memo(function ToolCallPill({
           </Text>
         ) : null}
       </Text>
-      {commandLine ? (
-        <Box paddingLeft={2}>
+      {commandRows.map((command, i) => (
+        <Box key={`c-${i}`} paddingLeft={2}>
           <Text
             color={style.category === "execute" ? semantic.command : undefined}
             dimColor
             wrap="truncate-end"
           >
-            {commandLine}
+            {command.length > 0 ? command : " "}
           </Text>
         </Box>
-      ) : null}
+      ))}
       {diffPreview ? (
         <Box
           flexDirection="column"

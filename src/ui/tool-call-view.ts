@@ -11,14 +11,15 @@ import { workspaceRelativePath } from "../util/workspace-path.js";
 import { isHiddenToolCall } from "./ChatEntryView.js";
 import { countCompactDiffRows } from "./permission-details.js";
 import { cellWidth, expandTabsInkCompat } from "./text-layout.js";
+import { classifyToolCallCategory, oneLine, resolveInlineDiffMaxLines } from "./ToolCallRow.js";
 import {
-  classifyToolCallCategory,
-  oneLine,
-  resolveInlineDiffMaxLines,
+  commandLines,
+  OUTPUT_LOSS_TEXT,
+  outputItems,
   toolCallCommand,
-  toolCallFullOutput,
-  toolResultLines,
-} from "./ToolCallRow.js";
+  toolCallOutputSource,
+  toolOutputPreview,
+} from "./tool-output.js";
 import { buildBalancedRenderItems } from "./transcript-groups.js";
 
 /** Which call the viewer shows; resolved against the live session on every render. */
@@ -84,12 +85,12 @@ export function hidesContent(
     const { rows } = countCompactDiffRows(toolCall.diffs);
     if (rows > resolveInlineDiffMaxLines(view.chatDetail, view.expanded)) return true;
   }
-  const output = toolCallFullOutput(toolCall);
-  if (output !== null) {
-    const nonBlank = output.split("\n").filter((line) => line.trim().length > 0);
-    const shown = toolResultLines(toolCall, detailed, view.expanded);
-    if (nonBlank.length > shown.length) return true;
-    if (shown.some((line) => cellWidth(line) > view.width - 2)) return true;
+  const source = toolCallOutputSource(toolCall);
+  if (source !== null) {
+    const preview = toolOutputPreview(toolCall, detailed, view.expanded);
+    // Not shown at all (a success outside detailed views), shortened, or cut at the edge.
+    if (preview.rows.length === 0 || preview.hidden > 0) return true;
+    if (preview.rows.some((line) => cellWidth(line) > view.width - 2)) return true;
   }
   return false;
 }
@@ -171,8 +172,9 @@ export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: 
   const lines: ViewLine[] = [];
   const command = toolCallCommand(toolCall);
   if (command !== null && classifyToolCallCategory(toolCall) === "execute") {
-    const commandLines = cleanLines(command.trim());
-    commandLines.forEach((text, i) => lines.push({ text: `${i === 0 ? "$ " : "  "}${text}`, tone: "command" }));
+    commandLines(command).forEach((text, i) =>
+      lines.push({ text: `${i === 0 ? "$ " : "  "}${text}`, tone: "command" }),
+    );
   }
   for (const diff of toolCall.diffs ?? []) {
     if (lines.length > 0) lines.push({ text: "", tone: "plain" });
@@ -191,10 +193,13 @@ export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: 
       lines.push(...opLines(collapseDiffOps(diffLines(diff.oldText, diff.newText), 3)));
     }
   }
-  const output = toolCallFullOutput(toolCall);
-  if (output !== null && output.trim().length > 0) {
+  const source = toolCallOutputSource(toolCall);
+  if (source !== null) {
     if (lines.length > 0) lines.push({ text: "", tone: "plain" });
-    for (const text of cleanLines(output.replace(/\n+$/, ""))) lines.push({ text, tone: "plain" });
+    const items = outputItems({ ...source, text: source.cut === undefined ? source.text.replace(/\n+$/, "") : source.text }, true);
+    for (const item of items) {
+      lines.push(item.kind === "line" ? { text: item.text, tone: "plain" } : { text: OUTPUT_LOSS_TEXT, tone: "faint" });
+    }
   }
   if (toolCall.exitCode !== undefined) {
     lines.push({ text: `exit ${toolCall.exitCode}`, tone: toolCall.exitCode === 0 ? "faint" : "error" });

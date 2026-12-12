@@ -2156,7 +2156,7 @@ describe("failure reasons under tool rows", () => {
   };
 
   it.each(["minimal", "balanced", "detailed"] as const)(
-    "shows the first lines of a failed call's result in %s mode",
+    "shows the first line and the end of a failed call's result in %s mode",
     (chatDetail) => {
       const frame = renderChat({
         entries: [assistantEntry({ text: "Could not read it.", toolCalls: [failedRead] })],
@@ -2164,9 +2164,75 @@ describe("failure reasons under tool rows", () => {
       });
       expect(frame).toContain("Error: file not found");
       expect(frame).toContain("third line");
-      expect(frame).not.toContain("fourth line");
+      expect(frame).toContain("fourth line");
+      expect(frame).not.toContain("second line");
+      expect(frame).toContain("… +1 line (ctrl+o to expand)");
     },
   );
+
+  const failedRun260 = {
+    toolCallId: "r260",
+    name: "run_command",
+    title: "npm test",
+    kind: "execute" as const,
+    status: "completed" as const,
+    exitCode: 1,
+    rawInput: { CommandLine: "npm test" },
+    rawOutput: { output: Array.from({ length: 260 }, (_, i) => `row ${i + 1}`).join("\n"), exit_code: 1 },
+    locations: [],
+  };
+  const successRun = {
+    ...failedRun260,
+    toolCallId: "ok",
+    exitCode: 0,
+    rawOutput: { output: "first\nsecond\nthird\nfourth\nfifth", exit_code: 0 },
+  };
+
+  it.each([
+    { chatDetail: "minimal" as const, expanded: false, shows: ["row 1", "row 259", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines (ctrl+o to expand · /view for all)" },
+    { chatDetail: "balanced" as const, expanded: false, shows: ["row 1", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines" },
+    { chatDetail: "detailed" as const, expanded: false, shows: ["row 1", "row 259", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines" },
+    { chatDetail: "detailed" as const, expanded: true, shows: ["row 1", "row 62", "row 251", "row 260"], hides: ["row 2", "row 61"], gap: "… +60 lines (/view to see them)" },
+  ])("a failed run of 260 lines in $chatDetail (expanded=$expanded) keeps the first line and the tail", async ({ chatDetail, expanded, shows, hides, gap }) => {
+    const entry = assistantEntry({ text: "Tests failed.", toolCalls: [failedRun260] });
+    const inst = await chat({ entries: [entry], chatDetail, transcriptExpanded: expanded, columns: 80 }, { width: 80, height: 260 }, "none");
+    const frame = stripAnsi(frameOf(inst));
+    for (const text of shows) expect(frame).toMatch(new RegExp(`${text}$`, "m"));
+    for (const text of hides) expect(frame).not.toMatch(new RegExp(`${text}$`, "m"));
+    expect(frame).toContain(gap);
+    const estimated = estimateEntryRows(entry, 80, { chatDetail, fileIcons: "unicode", stripChoices: false, transcriptExpanded: expanded });
+    expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
+  });
+
+  it("keeps the head of a successful run's output and counts the rest", async () => {
+    const entry = assistantEntry({ text: "Ran.", toolCalls: [successRun] });
+    const inst = await chat({ entries: [entry], chatDetail: "detailed", columns: 80 }, { width: 80, height: 40 }, "none");
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame).toMatch(/first\n[^\n]*second\n[^\n]*third\n[^\n]*… \+2 lines \(ctrl\+o to expand\)/);
+    expect(frame).not.toContain("fifth");
+  });
+
+  it("wraps a long expanded command instead of cutting its last argument", async () => {
+    const command = `npx vitest run ${"tests/some/long/path/".repeat(4)}unique-final-arg.test.ts`;
+    const run = { ...successRun, toolCallId: "long", summary: "Run the tests", rawInput: { CommandLine: `${command}\n  --reporter dot` } };
+    const entry = assistantEntry({ text: "Ran.", toolCalls: [run] });
+    const inst = await chat({ entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 60 }, { width: 60, height: 40 }, "none");
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame.replace(/\n\s*/g, "")).toContain("unique-final-arg.test.ts");
+    expect(frame).toContain("--reporter dot");
+    const estimated = estimateEntryRows(entry, 60, { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false, transcriptExpanded: true });
+    expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
+  });
+
+  it("marks the dropped middle of a long result text without inventing a line count", async () => {
+    const cutRead = { ...failedRead, toolCallId: "cut", resultText: "Error head\nmore head\ntail one\ntail end", resultTextCut: 10 };
+    const entry = assistantEntry({ text: "Failed.", toolCalls: [cutRead] });
+    const inst = await chat({ entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 80 }, { width: 80, height: 40 }, "none");
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame).toContain("Error head");
+    expect(frame).toContain("tail end");
+    expect(frame).toContain("… (output too long: middle not kept)");
+  });
 
   it("strips terminal controls from failed command output", () => {
     const failedRun = {

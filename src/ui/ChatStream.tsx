@@ -30,7 +30,6 @@ export { stripTrailingNumberedChoices } from "./chat-markdown.js";
 export { computeUserBubbleMaxWidth, formatToolActivitySummary } from "./ChatEntryView.js";
 export {
   classifyToolCallCategory,
-  outputPreviewLines,
   resolveToolCallPillStyle,
   type ToolCallCategory,
   type ToolCallPillStyle,
