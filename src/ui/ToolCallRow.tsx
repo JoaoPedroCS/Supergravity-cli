@@ -342,21 +342,16 @@ interface ToolRowOptions {
   colorMode: ColorMode;
 }
 
-/** Everything a tool row shows, fitted to `width` columns; shared by the row and its plain text. */
-function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowOptions) {
-  const expanded = options.transcriptExpanded ?? false;
-  const detailed = options.chatDetail === "detailed" || expanded;
+/** Fit the header without building or highlighting a diff when choosing a viewer target. */
+export function fittedToolHeader(
+  toolCall: ToolCallRecord,
+  width: number,
+  options: Pick<ToolRowOptions, "workspaceRoot" | "fileIcons" | "colorMode">,
+  diffPreview?: { added: number; removed: number } | null,
+) {
   const style = resolveToolCallPillStyle(toolCall, options.colorMode);
   const header = toolCallHeader(toolCall, options.workspaceRoot);
   const pathIcon = header.iconPath ? iconForPath(header.iconPath, options.fileIcons) : "";
-  const diffPreview =
-    toolCall.diffs && toolCall.diffs.length > 0
-      ? buildCompactDiffPreview(toolCall.diffs, {
-          maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
-          colorMode: options.colorMode,
-          workspaceRoot: options.workspaceRoot,
-        })
-      : null;
   const added = diffPreview?.added ? `+${diffPreview.added}` : "";
   const removed = diffPreview?.removed ? `−${diffPreview.removed}` : "";
   const exitText = toolCall.exitCode ? `exit ${toolCall.exitCode}` : "";
@@ -377,9 +372,29 @@ function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowO
     removed,
     exitText,
     statusWord,
+    commandLine: header.commandLine,
+  };
+}
+
+/** Everything a tool row shows, fitted to `width` columns; shared by the row and its plain text. */
+function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowOptions) {
+  const expanded = options.transcriptExpanded ?? false;
+  const detailed = options.chatDetail === "detailed" || expanded;
+  const diffPreview =
+    toolCall.diffs && toolCall.diffs.length > 0
+      ? buildCompactDiffPreview(toolCall.diffs, {
+          maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
+          colorMode: options.colorMode,
+          workspaceRoot: options.workspaceRoot,
+        })
+      : null;
+  const header = fittedToolHeader(toolCall, width, options, diffPreview);
+  const command = expanded && header.style.category === "execute" ? toolCallCommand(toolCall) : null;
+  return {
+    ...header,
     commandRows:
-      expanded && style.category === "execute" && toolCallCommand(toolCall) !== null
-        ? wrapRows(commandLines(toolCallCommand(toolCall)!), width - 2)
+      command !== null
+        ? wrapRows(commandLines(command), width - 2)
         : detailed && header.commandLine
           ? [header.commandLine]
           : [],

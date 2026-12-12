@@ -3,7 +3,7 @@
  * pager arithmetic. No React here, so the rules are testable on their own.
  */
 import wrapAnsi from "wrap-ansi";
-import type { ChatDetail } from "../store/local-config.js";
+import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { SessionState, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import { collapseDiffOps, diffLines, type CollapsedDiffOp } from "../util/diff.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
@@ -11,7 +11,7 @@ import { workspaceRelativePath } from "../util/workspace-path.js";
 import { isHiddenToolCall } from "./ChatEntryView.js";
 import { countCompactDiffRows } from "./permission-details.js";
 import { cellWidth, expandTabsInkCompat } from "./text-layout.js";
-import { classifyToolCallCategory, oneLine, resolveInlineDiffMaxLines } from "./ToolCallRow.js";
+import { classifyToolCallCategory, fittedToolHeader, oneLine, resolveInlineDiffMaxLines } from "./ToolCallRow.js";
 import {
   commandLines,
   OUTPUT_LOSS_TEXT,
@@ -34,6 +34,8 @@ export interface TranscriptView {
   /** Columns of a tool row (the assistant block width). */
   width: number;
   chatDetail: ChatDetail;
+  workspaceRoot: string;
+  fileIcons: FileIconMode;
   expanded: boolean;
 }
 
@@ -76,10 +78,16 @@ export function hidesContent(
 ): boolean {
   if (!shownAsRow) return true;
   const detailed = view.chatDetail === "detailed" || view.expanded;
-  const command = toolCallCommand(toolCall);
-  if (command !== null) {
-    const clean = stripTerminalControls(command, { keepLayout: true }).trim();
-    if (!detailed || clean.includes("\n") || cellWidth(clean) > view.width - 2) return true;
+  if (!view.expanded && classifyToolCallCategory(toolCall) === "execute") {
+    const command = toolCallCommand(toolCall);
+    if (command) {
+      const header = fittedToolHeader(toolCall, view.width, {
+        workspaceRoot: view.workspaceRoot, fileIcons: view.fileIcons, colorMode: "none",
+      });
+      const clean = commandLines(command).join("\n");
+      const separate = detailed && header.commandLine === clean && cellWidth(clean) <= view.width - 2;
+      if (!separate && !header.label.includes(clean)) return true;
+    }
   }
   if (toolCall.diffs && toolCall.diffs.length > 0) {
     const { rows } = countCompactDiffRows(toolCall.diffs);
@@ -100,32 +108,23 @@ export function hidesContent(
  * newest call. Stops at the first match.
  */
 export function pickViewTarget(session: SessionState, view: TranscriptView): ToolViewTarget | null {
-  const calls = listViewableCalls(session);
-  if (calls.length === 0) return null;
   const minimal = !view.expanded && view.chatDetail === "minimal";
   const balanced = !view.expanded && view.chatDetail === "balanced";
-  const pills = new Map<string, Set<string>>();
-  for (let i = calls.length - 1; i >= 0; i -= 1) {
-    const { entry, toolCall } = calls[i]!;
-    let shownAsRow = !minimal;
-    if (balanced) {
-      let ids = pills.get(entry.id);
-      if (!ids) {
-        ids = pillIds(entry, entry === session.activeTurn);
-        pills.set(entry.id, ids);
-      }
-      shownAsRow = ids.has(toolCall.toolCallId);
-    }
-    if (hidesContent(toolCall, shownAsRow, view)) {
-      return { sessionId: session.sessionId, entryId: entry.id, toolCallId: toolCall.toolCallId };
+  let newest: ToolViewTarget | null = null;
+  for (let i = session.entries.length; i >= 0; i--) {
+    const entry = i === session.entries.length ? session.activeTurn : session.entries[i];
+    if (!entry || entry.hidden || entry.role !== "assistant") continue;
+    const pills = balanced ? pillIds(entry, entry === session.activeTurn) : null;
+    for (let j = entry.toolCalls.length - 1; j >= 0; j--) {
+      const toolCall = entry.toolCalls[j]!;
+      if (isHiddenToolCall(toolCall)) continue;
+      const target = { sessionId: session.sessionId, entryId: entry.id, toolCallId: toolCall.toolCallId };
+      newest ??= target;
+      const shownAsRow = !minimal && (!pills || pills.has(toolCall.toolCallId));
+      if (hidesContent(toolCall, shownAsRow, view)) return target;
     }
   }
-  const newest = calls.at(-1)!;
-  return {
-    sessionId: session.sessionId,
-    entryId: newest.entry.id,
-    toolCallId: newest.toolCall.toolCallId,
-  };
+  return newest;
 }
 
 /** The target's call in the live session, with its position among the viewable calls. */

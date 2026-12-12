@@ -199,6 +199,20 @@ const DISPATCH: DispatchRow[] = [
     },
     opened: [{ kind: "tool_view", target: { sessionId: "s-1", entryId: "e1", toolCallId: "t2" } }],
   },
+  ...[false, true].map((expanded): DispatchRow => ({
+    input: "/view",
+    setup: (h) => {
+      Object.assign(h.ctx, { transcriptView: { columns: 60, expanded } });
+      const run = { toolCallId: "same", kind: "execute", name: "run", status: "completed", locations: [] as string[] } as const;
+      h.session!.entries = [
+        { ...reply("e1", ""), toolCalls: [{ ...run, title: "Run", rawOutput: { output: "x".repeat(100) } }] },
+        { ...reply("e2", ""), toolCalls: [{ ...run, title: "Run", command: expanded ? "a".repeat(100) : "npm test" }] },
+        { ...reply("e3", ""), toolCalls: [{ ...run, title: "ok", command: "ok" }] },
+        { ...reply("e4", ""), hidden: true, toolCalls: [{ ...run, title: "hidden", command: "b".repeat(100) }] },
+      ];
+    },
+    opened: [{ kind: "tool_view", target: { sessionId: "s-1", entryId: expanded ? "e1" : "e2", toolCallId: "same" } }],
+  })),
   { input: "/resume", opened: [{ kind: "sessions", focus: "resume" }] },
   {
     input: "/resume auth bug",

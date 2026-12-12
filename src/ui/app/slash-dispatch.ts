@@ -629,6 +629,8 @@ const viewHandler: SlashHandler = (ctx, args) => {
   const view = ctx.transcriptView ?? { columns: 80, expanded: false };
   const target = pickViewTarget(ctx.session, {
     width: transcriptToolRowWidth(view.columns),
+    workspaceRoot: ctx.session.cwd || ctx.launchFolder || ctx.workspaceRoot,
+    fileIcons: ctx.localConfig?.fileIcons ?? "unicode",
     chatDetail: ctx.localConfig?.chatDetail ?? "detailed",
     expanded: view.expanded,
   });
