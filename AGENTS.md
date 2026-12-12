@@ -11,7 +11,6 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 | `PDCA/1-Pre-Plan/MANUAL-TESTS.md` | You need, or suggest, a check that a person must do with real agy or a real terminal. |
 | `PDCA/` | Work in progress, by stage. See "PDCA workflow" below. |
 | `TEST_FEATURE_MAP.md` | You add or change a behavior, or need the list of shipped features to preserve: every feature by category with its test(s). |
-| `TEST_WATCHLIST.md` | You touch an area that tests can't fully prove (real agy, Windows, clipboards, terminals): check it by hand as listed. |
 
 When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and record it in `BUGS_FIXED.md` with its commit. When you change a behavior, update its line in `TEST_FEATURE_MAP.md`; record a decision or difficulty in `PROJECT_SCOPE.md`.
 

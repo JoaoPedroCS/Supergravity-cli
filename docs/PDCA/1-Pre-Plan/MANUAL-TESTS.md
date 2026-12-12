@@ -111,7 +111,7 @@ Notes:
 
 Notes:
 
-## 8. Standing checks (`TEST_WATCHLIST.md`)
+## 8. Standing checks (`TEST_FEATURE_MAP.md` §19)
 
 After a change in the area or an agy update:
 
