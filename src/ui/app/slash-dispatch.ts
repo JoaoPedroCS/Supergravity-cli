@@ -1,4 +1,3 @@
-import os from "node:os";
 import path from "node:path";
 import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
@@ -26,6 +25,7 @@ import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
+import { resolveUserPath } from "../../util/workspace-path.js";
 import { fileExistsSync, isDirectorySync } from "../../util/file-system.js";
 import type { AcpClientLike } from "../App.js";
 import { copyNotice, extractCopyTargets, type ClipboardTextWriter } from "../copy-targets.js";
@@ -53,7 +53,10 @@ export interface SlashContext {
   client: AcpClientLike;
   quotaManager?: QuotaManager;
   remoteControl?: RemoteControl;
+  /** The project root. */
   workspaceRoot: string;
+  /** Where new sessions open; the base of `/new`, `/add-dir` and the like when no session has a cwd. */
+  launchFolder?: string;
   openOverlay(o: Overlay): void;
   setBannerError(msg: string | null): void;
   /** Persists the quota toggle (`/quota on|off`) through the App's config handling. */
@@ -70,7 +73,7 @@ export interface SlashContext {
   sendInitPrompt(): void;
   /** Restarts the `agy acp` backend process in-place (`/restart`). */
   restartBackend(): void;
-  /** Checks whether `AGENTS.md` exists in `workspaceRoot` (injectable for tests). */
+  /** Checks whether `AGENTS.md` exists in the session folder or the project root (injectable for tests). */
   agentsFileExists?: () => boolean;
   /** Removes a closed/cleared session from persisted workspace open sessions. */
   onRemovePersistedSession?: (sessionId: string) => void;
@@ -109,7 +112,7 @@ const startFreshSession: SessionlessSlashHandler = (ctx) => {
   void createSessionWithDefaults(
     ctx.client,
     ctx.store,
-    ctx.session?.cwd || ctx.workspaceRoot,
+    ctx.session?.cwd || ctx.launchFolder || ctx.workspaceRoot,
     ctx.newSessionDefaults ?? null,
   )
     .then(({ sessionId, warnings }) => {
@@ -232,18 +235,6 @@ const forkHandler: SlashHandler = (ctx) => {
     .catch((error) => ctx.setBannerError(errorMessage(error)));
 };
 
-/** Resolve `~` and relative paths (against the session workspace) to an absolute path. */
-function resolveAddDirPath(raw: string, cwd: string): string {
-  const home = os.homedir();
-  const expanded =
-    raw === "~"
-      ? home
-      : raw.startsWith("~/") || (process.platform === "win32" && raw.startsWith("~\\"))
-        ? path.join(home, raw.slice(2))
-        : raw;
-  return path.resolve(cwd, expanded);
-}
-
 const addDirHandler: SlashHandler = (ctx, args) => {
   const { store, session } = ctx;
   const input = args.replace(/[\r\n]+/g, " ").trim();
@@ -254,7 +245,7 @@ const addDirHandler: SlashHandler = (ctx, args) => {
     store.appendSystemMessage(session.sessionId, "Usage: /add-dir <path>");
     return;
   }
-  const abs = resolveAddDirPath(raw, session.cwd || ctx.workspaceRoot);
+  const abs = resolveUserPath(raw, session.cwd || ctx.launchFolder || ctx.workspaceRoot);
   if (!isDirectorySync(abs)) {
     store.appendSystemMessage(session.sessionId, `Not a directory: ${raw}`);
     return;
@@ -389,9 +380,13 @@ const initHandler: SlashHandler = (ctx) => {
     ctx.setBannerError("Wait for the turn to finish before /init");
     return;
   }
+  // The init prompt asks agy to write AGENTS.md "in the workspace root"; whether agy reads that
+  // as the session folder or the git root is unverified, so ask when either one has the file.
   const hasAgentsFile = ctx.agentsFileExists
     ? ctx.agentsFileExists()
-    : fileExistsSync(path.join(ctx.workspaceRoot, "AGENTS.md"));
+    : [ctx.session.cwd, ctx.workspaceRoot].some(
+        (dir) => dir && fileExistsSync(path.join(dir, "AGENTS.md")),
+      );
   if (hasAgentsFile) {
     ctx.openOverlay({ kind: "init_confirm" });
     return;

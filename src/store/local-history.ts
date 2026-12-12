@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isResolvedPathUnderRoot } from "../acp/workspace.js";
 import { isRecord } from "../util/guards.js";
 import { writeJsonAtomic } from "./atomic-file.js";
 import { createStateFile } from "./state-file.js";
@@ -12,8 +13,11 @@ export interface PromptHistoryEntry {
 }
 
 export interface LocalHistoryStore {
-  /** Workspace-filtered (or all) entries, oldest → newest. */
-  list(cwd?: string): readonly PromptHistoryEntry[];
+  /**
+   * Entries of one workspace or of several (see `historyReadKeys`), or all of them, in file
+   * order, which is oldest → newest across workspaces.
+   */
+  list(cwd?: string | readonly string[]): readonly PromptHistoryEntry[];
   /**
    * Append a trimmed non-empty prompt; skips consecutive duplicates and prompts longer
    * than MAX_HISTORY_ENTRY_LENGTH; caps the file per workspace and overall.
@@ -139,6 +143,17 @@ export function mergePromptHistory(
   return session.length === 0 ? history : trimmedNonRepeating([...history, ...session]);
 }
 
+/**
+ * The history keys a session reads: its own folder, plus the project root when the session
+ * sits in a subfolder of it. Prompts are always recorded under the session's own folder, so
+ * history from before a launch in a subfolder (recorded at the root) is still recalled.
+ */
+export function historyReadKeys(sessionCwd: string, projectRoot: string): string[] {
+  const win = process.platform === "win32";
+  const same = win ? sessionCwd.toLowerCase() === projectRoot.toLowerCase() : sessionCwd === projectRoot;
+  return !same && isResolvedPathUnderRoot(sessionCwd, projectRoot) ? [sessionCwd, projectRoot] : [sessionCwd];
+}
+
 export function createLocalHistoryStore(
   filePath: string = resolveHistoryPath(),
   now: () => number = () => Date.now(),
@@ -149,11 +164,12 @@ export function createLocalHistoryStore(
   let entries = file.read();
 
   return {
-    list(cwd?: string): readonly PromptHistoryEntry[] {
+    list(cwd?: string | readonly string[]): readonly PromptHistoryEntry[] {
       if (cwd === undefined) {
         return entries.slice();
       }
-      return entries.filter((entry) => entry.cwd === cwd);
+      const keys = typeof cwd === "string" ? [cwd] : cwd;
+      return entries.filter((entry) => keys.includes(entry.cwd));
     },
     record(text: string, cwd: string): void {
       const trimmed = text.trim();

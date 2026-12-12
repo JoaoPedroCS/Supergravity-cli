@@ -131,8 +131,16 @@ export interface PromptInputProps {
   onCopySelection?: (text: string) => void;
   /** Clipboard text writer (injectable for tests when `onCopySelection` is not provided). */
   writeClipboardText?: (text: string) => Promise<void>;
-  /** Workspace root used for inline `@` file/folder mention autocomplete. */
+  /**
+   * The folder of the session being edited: inline `@` mentions list it and a pasted `./` or
+   * `../` image path resolves against it (default: the process cwd).
+   */
   workspaceRoot?: string;
+  /**
+   * Identifies the session and folder being edited. The prompt is not remounted per session,
+   * so a change drops clipboard and image-path reads still in flight (the draft is kept).
+   */
+  sessionKey?: string;
   /** File icon mode for inline `@` mention suggestions. */
   fileIcons?: FileIconMode;
   /** Workspace file lister (injectable for tests). */
@@ -140,7 +148,7 @@ export interface PromptInputProps {
   /** Asynchronous path-image loader (injectable for tests). */
   loadPastedImage?: (
     text: string,
-    options: { imagesSupported: boolean },
+    options: { imagesSupported: boolean; cwd?: string },
   ) => Promise<PromptImage | null>;
   /** Prompt history entries (oldest → newest) for ArrowUp/ArrowDown and Ctrl+R. */
   historyEntries?: readonly string[];
@@ -188,6 +196,7 @@ export const PromptInput = React.memo(function PromptInput({
   onCopySelection,
   writeClipboardText,
   workspaceRoot,
+  sessionKey,
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
   loadPastedImage = imageFromPastedTextAsync,
@@ -260,7 +269,12 @@ export const PromptInput = React.memo(function PromptInput({
     readClipboardContent,
     readClipboardImage,
     loadPastedImage,
+    ...(workspaceRoot ? { cwd: workspaceRoot } : {}),
   });
+  // A session or folder change must not let a read that started in the old one land in the new draft.
+  useEffect(() => {
+    paste.invalidate(); // only bumps a generation ref, so a fresh closure each render is fine
+  }, [sessionKey]);
   /** Replace a draft that is being discarded (clear, submit, picker, completion). */
   const resetInput = (next: InputState): void => {
     paste.invalidate();

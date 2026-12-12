@@ -489,7 +489,7 @@ describe("SessionSwitcher", () => {
       const agentsDraft = useAgentsDraft({
         client,
         store,
-        workspaceRoot: "/repo",
+        launchFolder: "/repo",
         defaults: null,
         closeOverlay: vi.fn(),
         onError: vi.fn(),
@@ -923,6 +923,7 @@ describe("SessionsOverlay", () => {
           store={store}
           client={client}
           workspaceRoot="/work/repo"
+          launchFolder="/work/repo"
           activeSessionId={oldId}
           mascotState="idle"
           columns={110}
@@ -1308,6 +1309,7 @@ describe("Agents view input, scrolling and loading", () => {
           store,
           client,
           workspaceRoot: "/work/repo",
+          launchFolder: "/work/repo",
           activeSessionId: liveId,
           mascotState: "idle",
           columns: 110,

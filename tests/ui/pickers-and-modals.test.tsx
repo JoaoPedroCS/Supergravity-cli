@@ -419,7 +419,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
   return {
     initialTab: "status",
     session: settingsSession(),
-    workspaceRoot: "/workspace/supergravity",
+    launchFolder: "/workspace/supergravity",
     appVersion: "0.1.0",
     agyVersion: "1.5.25",
     localConfig: defaultConfig,

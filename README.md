@@ -30,7 +30,7 @@ With **Gemini 4 Neon** putting Antigravity back on the map — and Google's stud
 
 ## Install
 
-Requires **Node.js 24+** and **`agy`** (Antigravity CLI 1.5.0+) logged in via `agy acp --login`.
+Requires **Node.js 22.15+** (22 LTS or 24+) and **`agy`** (Antigravity CLI 1.5.0+) logged in via `agy acp --login`.
 
 ### From source (recommended until published to npm)
 
@@ -55,16 +55,18 @@ sgy              # start Supergravity
 sgy --isolated   # one agy process per session (--process-per-session)
 sgy --debug      # write JSON-RPC debug log (or set SUPERGRAVITY_DEBUG=1)
 sgy --no-mouse   # disable mouse reporting
+sgy --cwd ../web # open sessions in another folder (default: the folder you launch from)
 sgy --help       # requirements, options, environment, files and in-app keys
 sgy --version
 ```
 
-`supergravity-cli` is also installed as a full alias for `sgy`. It needs an interactive terminal: when stdin or stdout is not a TTY, or an option is unknown, it exits with code 2. A setup error prints its own `sgy:` line and exits with code 1.
+`supergravity-cli` is also installed as a full alias for `sgy`. It needs an interactive terminal: when stdin or stdout is not a TTY, or an option is unknown, it exits with code 2. New sessions open in the folder you launch from, not the repository root; `--cwd` picks another folder (for example the repository root). A setup error prints its own `sgy:` line and exits with code 1.
 
 ### Environment
 
 | Variable | Effect |
 |---|---|
+| `NODE_ENV` | Unset: sgy runs React's production build and gives agy, git and every other child exactly your environment. Any value, even empty, is kept and React applies its own rule; `NODE_ENV=development` runs the slower development build |
 | `NO_COLOR=1` | No colors (bold and inverse stay, so the caret shows); model tiles and animations off |
 | `FORCE_COLOR=0\|1\|2\|3` | No color, 16 colors, or the full palette |
 | `SUPERGRAVITY_DEBUG=1` | Same as `--debug` |

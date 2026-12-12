@@ -45,7 +45,7 @@ export interface SessionSwitcherProps {
   columns?: number;
   /** Optional terminal rows override (defaults to `useWindowSize().rows`). */
   rows?: number;
-  /** Workspace root path displayed in the Agents header bar. */
+  /** The folder a new session opens in (the default preview's cwd). */
   workspaceRoot?: string;
   /** Connected agy CLI version displayed in the Agents header bar. */
   agyVersion?: string;

@@ -63,6 +63,32 @@ export async function resolveWorkspaceRoot(
   return fs.realpathSync(targetCwd);
 }
 
+export interface LaunchFolders {
+  /** Where new sessions open: the launch folder (or `--cwd`), as a real path. */
+  sessionFolder: string;
+  /** The enclosing git toplevel, used to group sessions in `/resume` and the Agents view. */
+  projectRoot: string;
+}
+
+/**
+ * The folder a launch opens sessions in, and the project root that groups them. The root is
+ * worked out from the real path of `dir`: walking up from a symlink's own spelling would group
+ * a link into another repository under the wrong one. When the root does not contain the
+ * folder (an inherited `GIT_DIR` and `GIT_WORK_TREE` can do that), the folder is its own root,
+ * like a folder outside any repository.
+ */
+export async function resolveLaunchFolders(
+  dir: string = process.cwd(),
+  gitRootRunner: GitRootRunner = runGitRoot,
+): Promise<LaunchFolders> {
+  const sessionFolder = fs.realpathSync(dir);
+  const projectRoot = await resolveWorkspaceRoot(sessionFolder, gitRootRunner);
+  return {
+    sessionFolder,
+    projectRoot: isResolvedPathUnderRoot(sessionFolder, projectRoot) ? projectRoot : sessionFolder,
+  };
+}
+
 function safeRealpath(p: string): string {
   const abs = path.resolve(p);
   try {

@@ -13,7 +13,8 @@ export const SLASH_DRAFT_HINT = "Slash commands run inside a session";
 export interface AgentsDraftDeps {
   client: AcpClientLike;
   store: SessionStore;
-  workspaceRoot: string;
+  /** Where the draft's new session opens. */
+  launchFolder: string;
   defaults: NewSessionDefaults | null;
   closeOverlay: () => void;
   onError: (message: string) => void;
@@ -78,7 +79,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
       sessionId = await createAndActivateSession(
         d.client,
         d.store,
-        d.workspaceRoot,
+        d.launchFolder,
         d.defaults,
         (message) => {
           warning.message = message;

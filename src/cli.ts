@@ -8,7 +8,7 @@ import type { AcpClient } from "./acp/client.js";
 import { MINIMUM_AGY_VERSION, type checkAgyAvailability } from "./acp/agy-command.js";
 import { formatStartupError } from "./acp/startup-errors.js";
 import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
-import { resolveWorkspaceRoot } from "./acp/workspace.js";
+import { resolveLaunchFolders, resolveWorkspaceRoot, type LaunchFolders } from "./acp/workspace.js";
 import {
   createLocalSessionMetaStore,
   type LocalSessionMetaStore,
@@ -38,6 +38,15 @@ import {
   createLocalStatsStore,
   type LocalStatsStore,
 } from "./store/local-stats.js";
+import {
+  formatArgumentErrors,
+  parseCliFlags,
+  resolveCwdArg,
+  type CliFlags,
+} from "./cli-args.js";
+import { preloadProductionReact } from "./react-runtime.js";
+
+export { parseCliFlags, type CliFlags };
 import { parseAutoCompactOverride } from "./store/auto-compact.js";
 import type { AcpClientLike } from "./ui/App.js";
 import {
@@ -51,19 +60,12 @@ import {
 import { errorMessage } from "./util/guards.js";
 import { stripTerminalControls } from "./util/terminal-text.js";
 
-export interface CliFlags {
-  isolated: boolean;
-  debug: boolean;
-  noMouse: boolean;
-  help: boolean;
-  version: boolean;
-  /** Arguments that are not a supported flag (typos, positionals). */
-  unknown: string[];
-}
-
 export interface MainDeps {
   checkAgyAvailability?: typeof checkAgyAvailability;
+  /** Test seam: both folders are this root (the launch folder is not told apart from it). */
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
+  /** Test seam: the session folder and the project root of a launch in `dir`. */
+  resolveLaunchFolders?: (dir: string) => Promise<LaunchFolders>;
   createClient?: (
     options: ConstructorParameters<typeof AcpClient>[0],
   ) => AcpClientLike &
@@ -115,29 +117,6 @@ export function formatCliStartupError(error: unknown): string {
   return formatStartupError(error).message;
 }
 
-/**
- * Parse supported CLI flags (`--isolated`, `--debug`, `--no-mouse`) from `argv`.
- */
-export function parseCliFlags(argv: string[]): CliFlags {
-  const known = new Set([
-    "--isolated",
-    "--process-per-session",
-    "--debug",
-    "--no-mouse",
-    "--help",
-    "-h",
-    "--version",
-    "-v",
-  ]);
-  return {
-    unknown: argv.filter((arg) => !known.has(arg)),
-    isolated: argv.includes("--isolated") || argv.includes("--process-per-session"),
-    debug: argv.includes("--debug"),
-    noMouse: argv.includes("--no-mouse"),
-    help: argv.includes("--help") || argv.includes("-h"),
-    version: argv.includes("--version") || argv.includes("-v"),
-  };
-}
 
 const ERASE_LINE = "\r\u001b[2K";
 const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
@@ -162,11 +141,13 @@ export function formatCliHelp(stateDir: string): string {
     "  --isolated, --process-per-session  Run each session in its own agy process",
     "  --debug                            Write a JSON-RPC debug log",
     "  --no-mouse                         Disable mouse reporting (native selection, PgUp/PgDn scroll)",
+    "  --cwd <dir>                        Open sessions in <dir> (default: the current folder)",
     "  -h, --help                         Show this help",
     "  -v, --version                      Show the version",
     "",
     "Environment:",
     "  NO_COLOR=1                         Disable colors",
+    "  NODE_ENV=development               Run React's development build (slower)",
     "  SUPERGRAVITY_DEBUG=1               Same as --debug",
     "  SUPERGRAVITY_REDUCED_MOTION=1      Stop animations (also Settings > Config)",
     "  XDG_STATE_HOME                     Base directory for the state directory below",
@@ -181,12 +162,6 @@ export function formatCliHelp(stateDir: string): string {
     "  ? shortcuts · / commands · Shift+drag selects text · Ctrl+C twice quits",
     "",
   ].join("\n");
-}
-
-/** Two-line error for unrecognized arguments. */
-export function formatUnknownFlagsError(unknown: readonly string[]): string {
-  const list = unknown.map((arg) => `'${arg}'`).join(", ");
-  return `unknown option${unknown.length > 1 ? "s" : ""} ${list}\nRun 'sgy --help' for usage.`;
 }
 
 const RESUME_HINT_TITLE_MAX_CHARS = 60;
@@ -276,8 +251,17 @@ async function runMain(
   };
   const mouseEnabled = !flags.noMouse;
 
-  if (flags.unknown.length > 0) {
-    fail(formatUnknownFlagsError(flags.unknown), 2);
+  // Argument errors win over --help and --version, and happen before anything is written.
+  let launchDir = process.cwd();
+  const problems = [...flags.problems];
+  if (flags.cwd !== undefined) {
+    const cwd = resolveCwdArg(flags.cwd);
+    if ("error" in cwd) problems.push(cwd.error);
+    else launchDir = cwd.folder;
+  }
+  const argumentErrors = formatArgumentErrors({ unknown: flags.unknown, problems });
+  if (argumentErrors !== null) {
+    fail(argumentErrors, 2);
     return;
   }
   if (flags.help) {
@@ -314,9 +298,13 @@ async function runMain(
     fail(formatCliStartupError(error), 1);
   };
 
+  // Before the first import of React or Ink: it picks their production builds, and unsets
+  // NODE_ENV again before anything spawns (see react-runtime.ts).
+  preloadProductionReact();
+
   const [
     availability,
-    workspaceRoot,
+    folders,
     reactModule,
     inkModule,
     clientModule,
@@ -330,7 +318,11 @@ async function runMain(
       : import("./acp/agy-command.js").then(({ checkAgyAvailability }) =>
           checkAgyAvailability(),
         ),
-    (deps.resolveWorkspaceRoot ?? resolveWorkspaceRoot)(process.cwd()),
+    deps.resolveLaunchFolders
+      ? deps.resolveLaunchFolders(launchDir)
+      : deps.resolveWorkspaceRoot
+        ? deps.resolveWorkspaceRoot(launchDir).then((root) => ({ sessionFolder: root, projectRoot: root }))
+        : resolveLaunchFolders(launchDir),
     import("react"),
     import("ink"),
     import("./acp/client.js"),
@@ -339,6 +331,7 @@ async function runMain(
     import("./acp/quota.js"),
     import("./acp/remote-control.js"),
   ]);
+  const { sessionFolder, projectRoot: workspaceRoot } = folders;
   const ReactRuntime = reactModule.default;
   const { render } = inkModule;
   const { AcpClient } = clientModule;
@@ -561,7 +554,7 @@ async function runMain(
     const { sessionId, warnings } = await createSessionWithDefaults(
       client,
       store,
-      workspaceRoot,
+      sessionFolder,
       newSessionDefaultsFromConfig(localConfigStore.get()),
     );
     store.setActiveSession(sessionId);
@@ -573,6 +566,7 @@ async function runMain(
         store,
         client,
         workspaceRoot,
+        launchFolder: sessionFolder,
         mouseEnabled,
         quotaManager,
         remoteControl: rc,

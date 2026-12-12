@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 
 /**
@@ -10,4 +11,19 @@ export function workspaceRelativePath(filePath: string, workspaceRoot?: string):
   const rel = path.relative(workspaceRoot, filePath);
   if (rel.length === 0 || rel.startsWith("..") || path.isAbsolute(rel)) return filePath;
   return filePath.includes("\\") ? rel : rel.split(path.sep).join("/");
+}
+
+/**
+ * Resolve `~`, `~/` (and `~\` on Windows) and relative paths (against `base`) to an absolute
+ * path. `~user` is not expanded.
+ */
+export function resolveUserPath(raw: string, base: string): string {
+  const home = os.homedir();
+  const expanded =
+    raw === "~"
+      ? home
+      : raw.startsWith("~/") || (process.platform === "win32" && raw.startsWith("~\\"))
+        ? path.join(home, raw.slice(2))
+        : raw;
+  return path.resolve(base, expanded);
 }

@@ -22,6 +22,7 @@ import {
   filterSessionsByRoot,
   isResolvedPathUnderRoot,
   isUnderRoot,
+  resolveLaunchFolders,
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
 import { compareSemver, extractVersion } from "../../src/util/semver.js";
@@ -812,6 +813,102 @@ describe("workspace root & filtering", () => {
   it.runIf(!insideGitCheckout(os.tmpdir()))("falls back to the real cwd outside any repository", async () => {
     const nonGit = tmpDir("af-nongit-");
     expect(await resolveWorkspaceRoot(nonGit)).toBe(fs.realpathSync(nonGit));
+  });
+
+  describe("resolveLaunchFolders: the session folder and the project root", () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd,
+        env: gitEnvFor(cwd),
+        stdio: "ignore",
+      });
+    /** A temp area whose git never walks above it, with the real (symlink-free) path. */
+    const area = () => {
+      const tmp = fs.realpathSync.native(tmpDir("sgy-launch-"));
+      vi.stubEnv("GIT_CEILING_DIRECTORIES", gitEnvFor(path.join(tmp, "x")).GIT_CEILING_DIRECTORIES);
+      vi.stubEnv("GIT_DIR", undefined);
+      vi.stubEnv("GIT_WORK_TREE", undefined);
+      return tmp;
+    };
+    const repoWithCommit = (dir: string) => {
+      fs.mkdirSync(dir, { recursive: true });
+      git(dir, "init", "-q");
+      git(dir, "commit", "-q", "--allow-empty", "-m", "x");
+      return dir;
+    };
+    const expectContained = (folders: { sessionFolder: string; projectRoot: string }) =>
+      expect(isResolvedPathUnderRoot(folders.sessionFolder, folders.projectRoot)).toBe(true);
+
+    it.each([
+      {
+        row: "a git subfolder",
+        setup: (tmp: string) => {
+          const repo = repoWithCommit(path.join(tmp, "repo"));
+          fs.mkdirSync(path.join(repo, "pkg", "api"), { recursive: true });
+          return { dir: path.join(repo, "pkg", "api"), root: repo };
+        },
+      },
+      {
+        row: "a folder that is not in a repository",
+        setup: (tmp: string) => {
+          fs.mkdirSync(path.join(tmp, "plain", "sub"), { recursive: true });
+          return { dir: path.join(tmp, "plain", "sub"), root: path.join(tmp, "plain", "sub") };
+        },
+      },
+      {
+        row: "a linked worktree whose .git is a file",
+        setup: (tmp: string) => {
+          const main = repoWithCommit(path.join(tmp, "main"));
+          const wt = path.join(tmp, "wt");
+          git(main, "worktree", "add", "-q", wt, "-b", "side");
+          fs.mkdirSync(path.join(wt, "pkg"), { recursive: true });
+          return { dir: path.join(wt, "pkg"), root: wt };
+        },
+      },
+    ])("$row", async ({ setup }) => {
+      const { dir, root } = setup(area());
+      const folders = await resolveLaunchFolders(dir);
+      expect(folders).toEqual({ sessionFolder: dir, projectRoot: root });
+      expectContained(folders);
+    });
+
+    it.runIf(isPosix).each([
+      { row: "a link in repo A to a subfolder of repo B", linked: "main", root: "B" },
+      { row: "a link in repo A to a subfolder of a linked worktree of B", linked: "worktree", root: "wt" },
+    ])("$row is grouped under the target's repository", async ({ linked, root }) => {
+      const tmp = area();
+      const a = repoWithCommit(path.join(tmp, "A"));
+      const b = repoWithCommit(path.join(tmp, "B"));
+      const wt = path.join(tmp, "wt");
+      git(b, "worktree", "add", "-q", wt, "-b", "side");
+      const target = path.join(linked === "main" ? b : wt, "pkg");
+      fs.mkdirSync(target, { recursive: true });
+      fs.symlinkSync(target, path.join(a, "linkpkg"), "dir");
+      const folders = await resolveLaunchFolders(path.join(a, "linkpkg"));
+      expect(folders).toEqual({
+        sessionFolder: target,
+        projectRoot: root === "B" ? b : wt,
+      });
+      expectContained(folders);
+    });
+
+    it.each([
+      { row: "work tree elsewhere than the folder", session: "src", workTree: "tests", root: "src" },
+      { row: "work tree that contains the folder", session: "tests/inner", workTree: "tests", root: "tests" },
+    ])("inherited GIT_DIR with GIT_WORK_TREE ($row)", async ({ session, workTree, root }) => {
+      const tmp = area();
+      const repo = repoWithCommit(path.join(tmp, "repo"));
+      for (const dir of ["src", "tests/inner"]) fs.mkdirSync(path.join(repo, dir), { recursive: true });
+      vi.stubEnv("GIT_DIR", path.join(repo, ".git"));
+      vi.stubEnv("GIT_WORK_TREE", path.join(repo, workTree));
+      const folders = await resolveLaunchFolders(path.join(repo, session));
+      // A folder outside the work tree is grouped under itself, so /resume does not hide it.
+      expect(folders).toEqual({
+        sessionFolder: path.join(repo, session),
+        projectRoot: path.join(repo, root),
+      });
+      expectContained(folders);
+    });
   });
 
   describe("session filtering by root", () => {

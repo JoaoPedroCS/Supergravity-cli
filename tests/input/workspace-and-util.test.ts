@@ -225,6 +225,31 @@ describe("listWorkspaceEntries", () => {
     );
   });
 
+  it.runIf(hasCommand("git")).each(["work tree", "index"])(
+    "lists only the session folder when the shell points Git at a different %s",
+    async (override) => {
+      const repo = makeTempDir("sgy-ws-override-");
+      const other = makeTempDir("sgy-ws-other-");
+      for (const dir of [repo, other]) {
+        execFileSync("git", ["init", "-q"], { cwd: dir, env: gitEnvFor(dir) });
+      }
+      writeFile(repo, ".gitignore", "*.log\n");
+      writeFile(repo, "pkg/local.txt");
+      writeFile(repo, "pkg/debug.log");
+      writeFile(other, "pkg/foreign.txt");
+      execFileSync("git", ["add", "pkg/foreign.txt"], { cwd: other, env: gitEnvFor(other) });
+      if (override === "work tree") {
+        vi.stubEnv("GIT_DIR", path.join(other, ".git"));
+        vi.stubEnv("GIT_WORK_TREE", other);
+      } else {
+        vi.stubEnv("GIT_INDEX_FILE", path.join(other, ".git", "index"));
+      }
+
+      const entries = await listWorkspaceEntries(path.join(repo, "pkg"));
+      expect(entries.map((entry) => entry.path)).toEqual(["local.txt"]);
+    },
+  );
+
   it.runIf(hasCommand("git"))(
     "respects .gitignore, skips .git and node_modules, includes parent dirs and caps a git repo listing",
     async () => {
