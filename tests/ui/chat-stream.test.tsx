@@ -12,6 +12,7 @@ import { cellWidth as cellWidthOf } from "../../src/ui/text-layout.js";
 import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
+import { toolCallHeader } from "../../src/ui/ToolCallRow.js";
 import { buildToolCallDocument, clampTop, pageRows, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
@@ -2234,6 +2235,13 @@ describe("failure reasons under tool rows", () => {
       expect(buildToolCallDocument(call).map((line) => line.text)).toContain("fourth line");
     },
   );
+
+  it("does not restore terminal controls from a raw path when the sanitized label is empty", () => {
+    const path = "\u001b]52;c;payload\u0007";
+    const call = { ...failedRead, diffPaths: [path], diffs: [{ path, oldText: null, newText: "safe" }] };
+    expect(buildToolCallDocument(call).map((line) => line.text).join(" ")).not.toContain("payload");
+    expect(toolCallHeader(call).pathLabel ?? "").not.toContain("payload");
+  });
 
   it("preserves output indentation and blank lines after the command preamble", () => {
     const output = "Command exited with code 0.\n\nCommand output:\n    start\n\nend\n\n";

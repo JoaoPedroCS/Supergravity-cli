@@ -3,7 +3,7 @@ import { Text, useInput } from "ink";
 import type { SessionState } from "../types/acp.js";
 import { truncateCells } from "./text-layout.js";
 import { useTheme, type SemanticPalette } from "./theme.js";
-import { toolCallHeader, toolCallStatusWord } from "./ToolCallRow.js";
+import { oneLine, toolCallHeader, toolCallStatusWord } from "./ToolCallRow.js";
 import {
   PAGER_START,
   WrappedDocument,
@@ -156,7 +156,7 @@ export function ToolCallViewer({
         : Math.max(1, doc.lineCount - 1 - last.line);
   return (
     <PickerFrame
-      title={truncateCells(title || toolCall.name, Math.max(1, width))}
+      title={truncateCells(title || oneLine(toolCall.name), Math.max(1, width))}
       subtitle={subtitle}
       hint="↑↓ PgUp/PgDn Home/End · [ ] calls · Esc close"
     >

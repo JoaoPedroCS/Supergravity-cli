@@ -215,7 +215,7 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
   const baseLabel = oneLine(toolCall.title || toolCall.name);
   const label = oneLine(toolCall.subagent?.role ?? toolCall.summary ?? baseLabel);
   const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
-  const paths = rawPaths.map((p) => workspaceRelativePath(p, workspaceRoot));
+  const paths = rawPaths.map((p) => oneLine(workspaceRelativePath(p, workspaceRoot)));
   const fullPath =
     paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
   const pathLabel =

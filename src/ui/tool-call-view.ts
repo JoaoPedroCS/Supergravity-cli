@@ -178,7 +178,7 @@ export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: 
   for (const diff of toolCall.diffs ?? []) {
     if (lines.length > 0) lines.push({ text: "", tone: "plain" });
     lines.push({
-      text: oneLine(workspaceRelativePath(diff.path, workspaceRoot)) || diff.path,
+      text: oneLine(workspaceRelativePath(diff.path, workspaceRoot)) || "(unnamed)",
       tone: "path",
       bold: true,
     });
