@@ -8,11 +8,11 @@ const DEFAULT_MAX_CONCURRENT = 2;
  * Checkout lookups for session folders, kept beside `SessionStore` and never persisted.
  * One read per folder at a time: a refresh during a read runs once more after it. Reads are
  * limited to `maxConcurrent`; a result for a folder dropped (or a cache disposed) meanwhile
- * is discarded by generation.
+ * is discarded.
  */
 export class CheckoutCache {
   private readonly results = new Map<string, CheckoutInfo>();
-  private readonly generations = new Map<string, number>();
+  private readonly discarded = new Set<string>();
   private readonly inFlight = new Set<string>();
   private readonly rerun = new Set<string>();
   private readonly queue: string[] = [];
@@ -45,7 +45,7 @@ export class CheckoutCache {
       if (keep.has(cwd)) continue;
       this.results.delete(cwd);
       this.rerun.delete(cwd);
-      this.generations.set(cwd, (this.generations.get(cwd) ?? 0) + 1);
+      if (this.inFlight.has(cwd)) this.discarded.add(cwd);
     }
     for (let i = this.queue.length - 1; i >= 0; i -= 1) {
       if (!keep.has(this.queue[i]!)) this.queue.splice(i, 1);
@@ -66,17 +66,17 @@ export class CheckoutCache {
   }
 
   private start(cwd: string): void {
-    const generation = this.generations.get(cwd) ?? 0;
     this.inFlight.add(cwd);
     const settle = (info: CheckoutInfo): void => {
       this.inFlight.delete(cwd);
       if (this.disposed) return;
-      if ((this.generations.get(cwd) ?? 0) === generation) {
+      if (!this.discarded.delete(cwd)) {
         const previous = this.results.get(cwd);
         this.results.set(cwd, info);
         if (JSON.stringify(previous) !== JSON.stringify(info)) this.onChange();
-        if (this.rerun.delete(cwd)) this.queue.push(cwd);
       }
+      // A folder can be requested again while its discarded read is still in flight.
+      if (this.rerun.delete(cwd)) this.queue.push(cwd);
       this.pump();
     };
     let promise: Promise<CheckoutInfo>;

@@ -2084,6 +2084,22 @@ describe("checkout lookups", () => {
     expect(reader.read).toHaveBeenCalledTimes(1);
   });
 
+  it("refreshes a reopened folder even if its discarded lookup is still running", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("s1"));
+    store.refreshCheckouts();
+    store.removeSession("s1");
+    store.upsertSession(makeSession("s1"));
+    store.refreshCheckouts();
+    expect(reader.calls).toHaveLength(1);
+    reader.calls[0]!.resolve(onBranch("/workspace/s1", "stale"));
+    await vi.waitFor(() => expect(reader.calls).toHaveLength(2));
+    expect(badgeOf(store, "s1")?.checkout).toBeUndefined();
+    reader.calls[1]!.resolve(onBranch("/workspace/s1", "fresh"));
+    await vi.waitFor(() => expect(badgeOf(store, "s1")?.checkout).toMatchObject({ branch: "fresh" }));
+  });
+
   it("limits concurrent reads, keeps extra folders and refreshes a session when its turn completes", async () => {
     const reader = heldReader();
     const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
