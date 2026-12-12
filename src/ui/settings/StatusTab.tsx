@@ -29,6 +29,7 @@ export function StatusTabView({
   agentInfo,
   accountTier,
   remoteStatus,
+  orchestratorText,
   contentBudget,
 }: {
   session: SessionState | null;
@@ -39,6 +40,8 @@ export function StatusTabView({
   agentInfo?: AgentInfo | null;
   accountTier?: AccountTier | null;
   remoteStatus?: RemoteControlStatus | null;
+  /** The active session's orchestrator attachment, when it is a Planner. */
+  orchestratorText?: string | null;
   contentBudget: number | null;
 }): React.JSX.Element {
   const displayTitle = session
@@ -109,7 +112,11 @@ export function StatusTabView({
   } else {
     // Optional rows in priority order; each shows only when a row is free.
     const spare = contentBudget === null ? Infinity : contentBudget - 6;
-    const optional: Array<{ key: "extra" | "plan" | "login" | "remote"; text: string }> = [];
+    type OptionalKey = "orch" | "extra" | "plan" | "login" | "remote";
+    const optional: Array<{ key: OptionalKey; text: string }> = [];
+    if (orchestratorText) {
+      optional.push({ key: "orch", text: `Orchestrator: ${orchestratorText}` });
+    }
     if (extraDirs.length > 0 && (contentBudget === null || contentBudget >= 7)) {
       optional.push({ key: "extra", text: `Extra folders: ${extraDirs.join(", ")}` });
     }
@@ -129,7 +136,7 @@ export function StatusTabView({
       optional.push({ key: "remote", text: `Remote: ${remoteStatus.state}${name} · checked ${when}` });
     }
     const shown = optional.slice(0, Math.max(0, spare));
-    const pick = (key: "extra" | "plan" | "login" | "remote"): string[] =>
+    const pick = (key: OptionalKey): string[] =>
       shown.filter((o) => o.key === key).map((o) => o.text);
     lines = [
       `App: Supergravity ${appVerText}`,
@@ -139,6 +146,7 @@ export function StatusTabView({
       `CWD: ${cwdText}`,
       `Model: ${modelName} · Effort: ${effortName}`,
       `Mode: ${modeName}`,
+      ...pick("orch"),
       ...pick("extra"),
       ...pick("login"),
       ...pick("remote"),

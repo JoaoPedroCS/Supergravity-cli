@@ -105,11 +105,21 @@ export type CwdResult = { folder: string } | { error: string };
  * entry: on Windows `fs.access` can pass a folder whose ACL denies listing it, so the probe
  * is the real check there.
  */
-export function resolveCwdArg(raw: string, base: string = process.cwd()): CwdResult {
+export function resolveCwdArg(
+  raw: string,
+  base: string | (() => string) = () => process.cwd(),
+): CwdResult {
   const shown = stripTerminalControls(raw);
+  let target: string;
+  try {
+    target = resolveUserPath(raw, base);
+  } catch {
+    // Only a relative value reads the current folder, and it is gone.
+    return { error: "--cwd: the current folder no longer exists; use an absolute path" };
+  }
   let real: string;
   try {
-    real = fs.realpathSync(resolveUserPath(raw, base));
+    real = fs.realpathSync(target);
     if (!fs.statSync(real).isDirectory()) return { error: `--cwd: not a folder: ${shown}` };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;

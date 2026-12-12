@@ -18,6 +18,7 @@ import {
   buildDelegateTaskTool,
   OrchestratorMcpServer,
   type DelegateTaskArgs,
+  type DelegateTaskResult,
 } from "../../src/acp/mcp-server.js";
 import { runMcpShim } from "../../src/acp/mcp-shim.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
@@ -2097,10 +2098,181 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect((await nextMessage((message) => message.id === 99)).result).toBeDefined();
     expect(await exited).toBe(0);
   });
+
+  type BridgeRow = {
+    errorIds?: Array<string | number | null>;
+    frames: Array<Record<string, unknown>>;
+    events: Array<Record<string, unknown>>;
+  };
+  it.each<[string, BridgeRow | "bad-token"]>([
+    [
+      "initialize, tools/list, an ok call, then EOF",
+      {
+        frames: [
+          {
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: "2025-06-18", clientInfo: { name: "agy", version: "1" }, capabilities: { roots: {} } },
+          },
+          { method: "notifications/initialized" },
+          { id: "list", method: "tools/list" },
+          { id: 3, method: "tools/call", params: { name: "delegate_task", arguments: { task: "go", effort: "low" } } },
+        ],
+        events: [
+          { event: "connect", status: "ok", id: "slot-7" },
+          {
+            event: "initialize",
+            id: "slot-7",
+            protocolVersion: "2025-06-18",
+            clientInfo: { name: "agy", version: "1" },
+            capabilities: { roots: {} },
+          },
+          { event: "tools/list", id: "slot-7" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task", "effort"], outcome: "ok" },
+          { event: "disconnect", id: "slot-7" },
+        ],
+      },
+    ],
+    [
+      "every tools/call outcome",
+      {
+        frames: [
+          { id: 1, method: "tools/call", params: { name: "invoke_subagent", arguments: { task: "x" } } },
+          { id: 2, method: "tools/call", params: { name: "delegate_task", arguments: { task: "x", bogus: 1 } } },
+          { id: 3, method: "tools/call", params: { name: "delegate_task", arguments: { task: "fail-me" } } },
+          { id: 4, method: "tools/call", params: { name: "delegate_task", arguments: { task: "throw-me" } } },
+          { id: 5, method: "tools/call", params: { name: "delegate_task", arguments: { task: "cancel-me" } } },
+          { id: 6, method: "tools/call", params: { name: "delegate_task", arguments: { task: "escalate-me" } } },
+          { id: 7, method: "tools/call", params: { name: "delegate_task", arguments: { task: "complete-with-error" } } },
+          { id: 8, method: "tools/call", params: { name: "delegate_task", arguments: { task: "complete-clean" } } },
+        ],
+        events: [
+          { event: "connect", status: "ok", id: "slot-7" },
+          { event: "tools/call", id: "slot-7", tool: "invoke_subagent", argumentKeys: ["task"], outcome: "unknown-tool" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task", "bogus"], outcome: "invalid-arguments" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "error" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "handler-threw" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "cancelled" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "escalated" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "completed-with-error" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "ok" },
+          { event: "disconnect", id: "slot-7" },
+        ],
+      },
+    ],
+    [
+      "a malformed tools/list is not readiness",
+      {
+        errorIds: [null, 5, 6, 7.5, 8],
+        frames: [
+          { method: "tools/list" },
+          { id: null, method: "tools/list" },
+          { jsonrpc: "1.0", id: 5, method: "tools/list" },
+          { id: 6, method: "tools/list", params: "invalid" },
+          { id: 7.5, method: "tools/list" },
+          { id: 8, method: "tools/list", params: { cursor: false } },
+          { id: 9, method: "ping" },
+        ],
+        events: [
+          { event: "connect", status: "ok", id: "slot-7" },
+          { event: "disconnect", id: "slot-7" },
+        ],
+      },
+    ],
+    [
+      "metadata, tool names and errors echoing the bridge token",
+      {
+        frames: [
+          { id: 1, method: "initialize", params: { clientInfo: { name: "$TOKEN" } } },
+          { id: 2, method: "tools/call", params: { name: "$TOKEN", arguments: { $TOKEN: true } } },
+          { id: 3, method: "tools/call", params: { name: "delegate_task", arguments: { task: "throw-token" } } },
+        ],
+        events: [
+          { event: "connect", status: "ok", id: "slot-7" },
+          { event: "initialize", id: "slot-7", clientInfo: { name: "[redacted]" } },
+          { event: "tools/call", id: "slot-7", tool: "[redacted]", argumentKeys: ["[redacted]"], outcome: "unknown-tool" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "handler-threw" },
+          { event: "disconnect", id: "slot-7" },
+        ],
+      },
+    ],
+    ["a bad token", "bad-token"],
+  ])("reports bridge events to the sink, never the token: %s", async (_row, row) => {
+    const events: Array<Record<string, unknown>> = [];
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "gemini-4-neon", builderEffort: "medium", maxParallel: 3, availableModels: [] },
+      onDelegateTask: async (_parent, args) => {
+        if (args.task === "throw-me") throw new Error("boom");
+        if (args.task === "throw-token") throw new Error(server.getToken());
+        const results: Record<string, DelegateTaskResult> = {
+          "fail-me": { status: "error", error: "no" },
+          "cancel-me": { status: "cancelled", session_id: "b-1" },
+          "escalate-me": { status: "escalated", session_id: "b-1", last_error: "tool failed" },
+          "complete-with-error": { status: "completed", session_id: "b-1", last_error: "tool failed" },
+          "complete-clean": { status: "completed", session_id: "b-1" },
+        };
+        return results[args.task] ?? { status: "ok" };
+      },
+      onEvent: (event) => {
+        events.push(event as unknown as Record<string, unknown>);
+        throw new Error("a throwing sink is ignored");
+      },
+    });
+    const port = await server.start();
+    cleanups.push(() => server.close());
+    const withoutConnection = () =>
+      events.map(({ connection: _connection, ...rest }) => rest);
+
+    if (row === "bad-token") {
+      const sock = net.createConnection({ host: "127.0.0.1", port }, () => {
+        sock.write(`${JSON.stringify({ type: "auth", token: "wrong", sessionId: "slot-7" })}\n`);
+      });
+      await vi.waitFor(() =>
+        expect(withoutConnection()).toEqual([
+          { event: "connect", status: "rejected" },
+          { event: "disconnect" },
+        ]),
+      );
+      return;
+    }
+
+    const entry = server.buildMcpServerEntry("slot-7");
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const item of entry.env) env[item.name] = item.value;
+    const shim = nodeSpawn(entry.command, entry.args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    cleanups.push(() => {
+      if (shim.exitCode === null && !shim.killed) shim.kill("SIGKILL");
+    });
+    let out = "";
+    shim.stdout!.setEncoding("utf8");
+    shim.stdout!.on("data", (chunk: string) => {
+      out += chunk;
+    });
+    for (const frame of row.frames) {
+      const line = JSON.stringify({ jsonrpc: "2.0", ...frame }).replaceAll("$TOKEN", server.getToken());
+      shim.stdin!.write(`${line}\n`);
+    }
+    const ids = row.frames.filter((frame) => frame.id !== undefined).map((frame) => frame.id);
+    await vi.waitFor(() => {
+      const answered = out.split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { id?: unknown }).id);
+      expect(answered).toEqual(expect.arrayContaining(ids));
+    }, { timeout: 5000 });
+    shim.stdin!.end();
+    expect.soft(out.includes(server.getToken())).toBe(false);
+    if (row.errorIds) {
+      const replies = out.split("\n").filter(Boolean).map((line) => JSON.parse(line) as RpcMessage);
+      expect(replies.filter((reply) => reply.error).map((reply) => reply.id)).toEqual(row.errorIds);
+    }
+    expect(JSON.stringify(events).includes(server.getToken())).toBe(false);
+    await vi.waitFor(() => expect(events.at(-1)?.event).toBe("disconnect"), { timeout: 5000 });
+    expect(withoutConnection()).toEqual(row.events);
+    expect(new Set(events.map((event) => event.connection)).size).toBe(1);
+  });
 });
 
 interface McpTestClient {
   callDelegateTask(args: Record<string, unknown>): Promise<Record<string, unknown>>;
+  listTools(): Promise<unknown>;
   close(): void;
 }
 
@@ -2148,7 +2320,18 @@ async function connectMcpClientFromNewSession(
     }
   });
 
+  const request = (method: string, params?: unknown) => {
+    const id = seq++;
+    return new Promise<Record<string, unknown>>((resolve) => {
+      pending.set(id, resolve);
+      socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) })}\n`);
+    });
+  };
+
   return {
+    async listTools() {
+      return (await request("tools/list")).result;
+    },
     async callDelegateTask(args) {
       const id = seq++;
       const response = await new Promise<Record<string, unknown>>((resolve) => {
@@ -2218,6 +2401,263 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       fs.readFileSync(path.resolve(__dirname, "../fixtures/acp/subagent-tool-calls.json"), "utf8"),
     ) as { updates: Array<Record<string, unknown>> }
   ).updates;
+
+  it.each([
+    {
+      row: "early connect: the shim lists on its slot before session/new answers",
+      run: async () => {
+        const debugPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-mcp-debug-")), "debug.jsonl");
+        const debugLogger = createDebugLogger({ enabled: true, filePath: debugPath });
+        const mcps: McpTestClient[] = [];
+        const ctx = createConnectedClient({
+          onSessionNew: (msg, child) => {
+            void connectMcpClientFromNewSession(msg.params!).then(async (mcp) => {
+              mcps.push(mcp);
+              await mcp.listTools();
+              child.respond(msg.id!, defaultSessionNewPayload("p-early"));
+            });
+          },
+        }, { debugLogger, orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+        cleanups.push(async () => {
+          for (const mcp of mcps) mcp.close();
+          await ctx.client.stop();
+          debugLogger.close();
+          expect(ctx.server.invariantErrors).toEqual([]);
+        });
+        await ctx.client.start();
+        const sid = await ctx.client.createSession("/repo");
+        expect(ctx.store.getSession(sid)?.orchestratorLink).toBe("listed");
+        debugLogger.close();
+        const lines = fs.readFileSync(debugPath, "utf8").trim().split("\n").map((l) => JSON.parse(l) as {
+          direction: string;
+          payload: Record<string, unknown>;
+        });
+        expect(lines.filter((l) => l.direction === "mcp").map((l) => l.payload.event)).toEqual(
+          expect.arrayContaining(["connect", "tools/list"]),
+        );
+        const token = (ctx.server.requests.find((r) => r.method === "session/new")!.params.mcpServers as Array<{
+          env: Array<{ name: string; value: string }>;
+        }>)[0]!.env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
+        expect(fs.readFileSync(debugPath, "utf8").includes(token)).toBe(false);
+      },
+    },
+    {
+      row: "debug log: a token agy echoes inside an error string is scrubbed",
+      run: async () => {
+        const debugPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-mcp-echo-")), "debug.jsonl");
+        const debugLogger = createDebugLogger({ enabled: true, filePath: debugPath });
+        const ctx = createConnectedClient({
+          onSessionNew: (msg, child) => {
+            child.respondError(msg.id!, -32602, `invalid mcpServers: ${JSON.stringify(msg.params!.mcpServers)}`);
+          },
+        }, { debugLogger, orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+        cleanups.push(async () => {
+          await ctx.client.stop();
+          debugLogger.close();
+          expect(ctx.server.invariantErrors).toEqual([]);
+        });
+        await ctx.client.start();
+        const failure = await ctx.client.createSession("/repo").catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(Error);
+        debugLogger.close();
+        const token = (ctx.server.requests.find((r) => r.method === "session/new")!.params.mcpServers as Array<{
+          env: Array<{ name: string; value: string }>;
+        }>)[0]!.env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
+        const written = fs.readFileSync(debugPath, "utf8");
+        expect(written).toContain("invalid mcpServers");
+        expect(written.includes(token)).toBe(false);
+        expect(String(failure).includes(token)).toBe(false);
+        expect(String(failure)).toContain("invalid mcpServers");
+      },
+    },
+    {
+      row: "with debug off an echoed token cannot reach the transcript",
+      run: async () => {
+        let token = "";
+        const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+        cleanups.push(() => { errors.mockRestore(); });
+        const ctx = await startPlanner({
+          onSessionPrompt: (msg, child) => {
+            child.stdout.write(`invalid: ${token}\n`);
+            const colored = `${token.slice(0, 32)}\u001b[31m${token.slice(32)}`;
+            child.notify("session/update", {
+              sessionId: msg.params!.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `diagnostic: ${token} and ${colored}` } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          },
+        });
+        const env = (ctx.server.requests.find((r) => r.method === "session/new")!.params.mcpServers as Array<{
+          env: Array<{ name: string; value: string }>;
+        }>)[0]!.env;
+        token = env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
+        await ctx.client.sendPrompt(ctx.parentId, "test");
+        const transcript = JSON.stringify(ctx.store.getSession(ctx.parentId)!.entries);
+        expect(transcript.includes(token)).toBe(false);
+        expect(transcript).toContain("diagnostic: [redacted] and [redacted]");
+        expect(JSON.stringify(errors.mock.calls).includes(token)).toBe(false);
+      },
+    },
+    {
+      row: "disconnect: a listed Planner falls back to attached",
+      run: async () => {
+        const ctx = await startPlanner();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("connected"));
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+        ctx.mcp.close();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached"));
+      },
+    },
+    {
+      row: "failed new: the slot's facts go to no session",
+      run: async () => {
+        const mcps: McpTestClient[] = [];
+        let fail = true;
+        const ctx = createConnectedClient({
+          onSessionNew: (msg, child) => {
+            if (!fail) {
+              child.respond(msg.id!, defaultSessionNewPayload("p-second"));
+              return;
+            }
+            void connectMcpClientFromNewSession(msg.params!).then(async (mcp) => {
+              mcps.push(mcp);
+              await mcp.listTools();
+              child.respondError(msg.id!, -32603, "no session for you");
+            });
+          },
+        }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+        cleanups.push(async () => {
+          for (const mcp of mcps) mcp.close();
+          await ctx.client.stop();
+          expect(ctx.server.invariantErrors).toEqual([]);
+        });
+        await ctx.client.start();
+        await expect(ctx.client.createSession("/repo")).rejects.toThrow();
+        fail = false;
+        const sid = await ctx.client.createSession("/repo");
+        expect(ctx.store.getSession(sid)?.orchestratorLink).toBe("attached");
+      },
+    },
+    {
+      row: "failed load: a shim that connected for the session does not attach it",
+      run: async () => {
+        const mcps: McpTestClient[] = [];
+        const ctx = createConnectedClient({
+          onSessionLoad: (msg, child) => {
+            void connectMcpClientFromNewSession(msg.params!).then(async (mcp) => {
+              mcps.push(mcp);
+              await mcp.listTools();
+              child.respondError(msg.id!, -32603, "cannot load");
+            });
+          },
+        }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+        cleanups.push(async () => {
+          for (const mcp of mcps) mcp.close();
+          await ctx.client.stop();
+          expect(ctx.server.invariantErrors).toEqual([]);
+        });
+        await ctx.client.start();
+        ctx.store.setSessionRole("p-old", "planner");
+        await expect(ctx.client.loadSession("p-old", "/repo")).rejects.toThrow();
+        expect(ctx.client.orchestrator.getLink("p-old")).toBeUndefined();
+        expect(ctx.store.getSession("p-old")?.orchestratorLink).toBeUndefined();
+      },
+    },
+    {
+      row: "same-ID retry: a load that succeeds after a failed one keeps none of the failed attempt's facts, late connects included",
+      run: async () => {
+        const mcps: McpTestClient[] = [];
+        let attempt = 0;
+        const ctx = createConnectedClient({
+          onSessionLoad: (msg, child) => {
+            attempt += 1;
+            if (attempt === 1) {
+              void connectMcpClientFromNewSession(msg.params!).then(async (mcp) => {
+                mcps.push(mcp);
+                await mcp.listTools();
+                child.respondError(msg.id!, -32603, "cannot load");
+              });
+              return;
+            }
+            child.respond(msg.id!, null);
+          },
+        }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+        cleanups.push(async () => {
+          for (const mcp of mcps) mcp.close();
+          await ctx.client.stop();
+          expect(ctx.server.invariantErrors).toEqual([]);
+        });
+        await ctx.client.start();
+        ctx.store.setSessionRole("p-old", "planner");
+        await expect(ctx.client.loadSession("p-old", "/repo")).rejects.toThrow();
+        // A late shim from the failed attempt connects and lists before the retry.
+        const late = await connectMcpClientFromNewSession(ctx.server.requests.find((r) => r.method === "session/load")!.params);
+        mcps.push(late);
+        await late.listTools();
+        await ctx.client.loadSession("p-old", "/repo");
+        expect(mcps).toHaveLength(2);
+        expect(ctx.client.orchestrator.getLink("p-old")).toBe("attached");
+        // A delayed launch can also arrive after the retry has already succeeded.
+        const loads = ctx.server.requests.filter((r) => r.method === "session/load");
+        const delayed = await connectMcpClientFromNewSession(loads[0]!.params);
+        mcps.push(delayed);
+        await delayed.listTools();
+        expect(ctx.store.getSession("p-old")?.orchestratorLink).toBe("attached");
+        const current = await connectMcpClientFromNewSession(loads[1]!.params);
+        mcps.push(current);
+        await current.listTools();
+        expect(ctx.store.getSession("p-old")?.orchestratorLink).toBe("listed");
+      },
+    },
+    {
+      row: "a failed resume cannot publish readiness from its shim",
+      run: async () => {
+        const ctx = await startPlanner({
+          onSessionResume(msg, child) {
+            child.respondError(msg.id!, -32603, "resume failed");
+          },
+        });
+        await ctx.mcp.listTools();
+        ctx.mcp.close();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached"));
+        await expect(ctx.client.addDirectory(ctx.parentId, "/extra")).rejects.toThrow();
+        const failed = ctx.server.requests.find((r) => r.method === "session/resume")!;
+        const delayed = await connectMcpClientFromNewSession(failed.params);
+        cleanups.push(() => delayed.close());
+        await delayed.listTools();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+      },
+    },
+    {
+      row: "a successful resume attaches a previously unconnected Planner label",
+      run: async () => {
+        const ctx = await startPlanner();
+        const sid = await ctx.client.createSession("/repo", { role: null });
+        ctx.store.setSessionRole(sid, "planner");
+        await ctx.client.addDirectory(sid, "/extra");
+        const resumed = ctx.server.requests.find((r) => r.method === "session/resume")!;
+        const current = await connectMcpClientFromNewSession(resumed.params);
+        cleanups.push(() => current.close());
+        await current.listTools();
+        expect(ctx.store.getSession(sid)?.orchestratorLink).toBe("listed");
+      },
+    },
+    {
+      row: "restart discards listings from the previous process even if its socket stays open",
+      run: async () => {
+        const ctx = await startPlanner();
+        await ctx.mcp.listTools();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+        await ctx.client.restart();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+        await ctx.mcp.listTools();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+      },
+    },
+  ])("attachment facts through the client: $row", async ({ run }) => {
+    await run();
+  });
 
   it.each([
     {

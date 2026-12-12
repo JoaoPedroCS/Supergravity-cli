@@ -9,10 +9,18 @@ const GIT_TIMEOUT_MS = 5_000;
 type GitRootRunner = (cwd: string, timeoutMs: number) => Promise<string>;
 
 async function runGitRoot(cwd: string, timeoutMs: number): Promise<string> {
+  const started = Date.now();
+  const association = await inheritedGitAssociation(cwd, process.env, timeoutMs);
+  if (association === "elsewhere") return cwd;
+  if (typeof association === "object") return association.root;
+  // A linked checkout needs Git for discovery even without GIT_DIR.
+  const env = withoutGitLocation(process.env);
+  const remaining = timeoutMs - (Date.now() - started);
+  if (remaining <= 0) return cwd;
   const { stdout } = await execFileAsync(
     "git",
     ["rev-parse", "--show-toplevel"],
-    { cwd, timeout: timeoutMs },
+    { cwd, env, timeout: remaining },
   );
   return stdout.trim();
 }
@@ -61,6 +69,95 @@ export async function resolveWorkspaceRoot(
     }
   }
   return fs.realpathSync(targetCwd);
+}
+
+const GIT_LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
+
+function isGitLocationVariable(key: string): boolean {
+  return GIT_LOCATION_VARIABLES.includes(process.platform === "win32" ? key.toUpperCase() : key);
+}
+
+function envHas(env: NodeJS.ProcessEnv, name: string): boolean {
+  return Object.keys(env).some(
+    (key) => (process.platform === "win32" ? key.toUpperCase() : key) === name && Boolean(env[key]),
+  );
+}
+
+function withoutGitLocation(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const stripped = { ...env };
+  for (const key of Object.keys(stripped)) {
+    if (isGitLocationVariable(key)) delete stripped[key];
+  }
+  return stripped;
+}
+
+/**
+ * What inherited Git location variables mean for `folder`:
+ * - `none`: no `GIT_DIR`.
+ * - `unassociated`: `GIT_DIR` names no work tree (no `GIT_WORK_TREE`, no `core.worktree`), so
+ *   Git would take the current folder as the work tree of whatever repository it names.
+ * - `{ root }`: the work tree they name contains the folder.
+ * - `elsewhere`: it does not, or Git could not tell in time.
+ */
+async function inheritedGitAssociation(
+  folder: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<"none" | "unassociated" | { root: string } | "elsewhere"> {
+  if (!envHas(env, "GIT_DIR")) return "none";
+  const deadline = Date.now() + timeoutMs;
+  const left = () => deadline - Date.now();
+  try {
+    if (!envHas(env, "GIT_WORK_TREE")) {
+      const timeout = left();
+      if (timeout <= 0) return "elsewhere";
+      const { stdout } = await execFileAsync("git", ["config", "--get", "core.worktree"], {
+        cwd: folder,
+        env,
+        timeout,
+      });
+      if (stdout.trim().length === 0) return "unassociated";
+    }
+  } catch {
+    // `git config --get` exits 1 when the key is unset.
+    return "unassociated";
+  }
+  try {
+    const timeout = left();
+    if (timeout <= 0) return "elsewhere";
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: folder,
+      env,
+      timeout,
+    });
+    const toplevel = stdout.trim();
+    if (!toplevel) return "elsewhere";
+    const root = fs.realpathSync(toplevel);
+    return isResolvedPathUnderRoot(fs.realpathSync(folder), root) ? { root } : "elsewhere";
+  } catch {
+    return "elsewhere";
+  }
+}
+
+/**
+ * The environment for running Git on `folder`. Inherited Git location variables apply only
+ * when `GIT_DIR` is set with a work tree of its own (`GIT_WORK_TREE` or `core.worktree`) and
+ * that work tree contains the folder (a separate git dir, such as a bare "dotfiles"
+ * repository with `GIT_WORK_TREE=~`); otherwise all four are dropped and Git discovers the
+ * folder's own repository. `GIT_DIR` alone is dropped too: Git would treat the current folder
+ * as the work tree of the repository it names, whatever that repository is.
+ * `resolveLaunchFolders` applies the same rule to the project root. Relative values are
+ * resolved by Git against `folder`.
+ */
+export async function gitEnvForFolder(
+  folder: string,
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs: number = GIT_TIMEOUT_MS,
+): Promise<{ env: NodeJS.ProcessEnv; honored: boolean }> {
+  if (timeoutMs > 0 && typeof await inheritedGitAssociation(folder, env, timeoutMs) === "object") {
+    return { env, honored: true };
+  }
+  return { env: withoutGitLocation(env), honored: false };
 }
 
 export interface LaunchFolders {

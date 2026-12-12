@@ -1,9 +1,10 @@
 import React, { act } from "react";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { cleanup, render } from "ink-testing-library";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../src/acp/remote-control.js";
@@ -11,7 +12,7 @@ import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { createInMemoryOpenSessionsStore } from "../../src/store/local-open-sessions.js";
 import { SessionStore } from "../../src/store/session-store.js";
-import { createLocalConfigStore } from "../../src/store/local-config.js";
+import { createLocalConfigStore, DEFAULT_ORCHESTRATOR_CONFIG, type OrchestratorConfig } from "../../src/store/local-config.js";
 import { getModelBigArtLines } from "../../src/mascot/model-art.generated.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
@@ -1292,23 +1293,49 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
     await waitForFrame(frame, (f) => !f.includes("Quota polling"));
 
-    // /model → Orchestrator → Custom Orchestrator, d: saves orchestrator + planner defaults and
-    // switches this session to the planner.
-    await open("/model", "Select Model");
-    await highlight("Orchestrator");
+    // /model → Orchestrator → Custom Orchestrator: Enter saves the orchestrator config only (no
+    // default); d also saves orchestrator + planner defaults. Either way this session keeps its role
+    // and model (it has no delegate_task), and /new opens an attached Planner.
+    const before = { role: session().role, modelId: session().modelId };
+    const setModels = () => server.requests.filter((r) => r.method === "session/set_model").length;
+    const setModelsBefore = setModels();
+    const openCustomOrchestrator = async () => {
+      await open("/model", "Select Model");
+      await highlight("Orchestrator");
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(frame, (f) => f.includes("Orchestrator Presets"));
+      await highlight("Custom Orchestrator");
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(frame, (f) => !f.includes("Orchestrator Presets"));
+    };
+    const defaultsBefore = { model: cfgStore.get().defaultModel, role: cfgStore.get().defaultRole };
+    await openCustomOrchestrator();
     await writeKeys(instance, ["\r"]);
-    await waitForFrame(frame, (f) => f.includes("Orchestrator Presets"));
-    await highlight("Custom Orchestrator");
-    await writeKeys(instance, ["\r"]);
-    await waitForFrame(frame, (f) => !f.includes("Orchestrator Presets"));
-    await writeKeys(instance, ["d"]);
     await vi.waitFor(() => expect(cfgStore.get().orchestrator?.enabled).toBe(true));
+    await waitForFrame(frame, (f) => f.includes("applies to new sessions: Agents"));
+    expect({ model: cfgStore.get().defaultModel, role: cfgStore.get().defaultRole }).toEqual(defaultsBefore);
+    expect(session().role).toBe(before.role);
+    expect(session().modelId).toBe(before.modelId);
+    expect(setModels()).toBe(setModelsBefore);
+
+    await openCustomOrchestrator();
+    await writeKeys(instance, ["d"]);
+    await vi.waitFor(() => expect(cfgStore.get().defaultRole).toBe("planner"));
     const saved = cfgStore.get();
-    expect(saved.defaultRole).toBe("planner");
+    expect(saved.orchestrator?.enabled).toBe(true);
     expect(saved.defaultModel).toBe(saved.orchestrator?.planner?.model);
-    await vi.waitFor(() => expect(session().role).toBe("planner"));
-    expect(session().modelId).toBe(saved.orchestrator?.planner?.model);
-    await waitForFrame(frame, (f) => f.includes("saved as default"));
+    await waitForFrame(frame, (f) => f.includes("saved as default · applies to new sessions"));
+    expect(session().role).toBe(before.role);
+    expect(session().modelId).toBe(before.modelId);
+    expect(setModels()).toBe(setModelsBefore);
+    const newSessions = () => server.requests.filter((r) => r.method === "session/new");
+    const newBefore = newSessions().length;
+    await typeAndSubmit(instance, "/new");
+    await vi.waitFor(() => expect(newSessions().length).toBe(newBefore + 1));
+    expect((newSessions().at(-1)!.params.mcpServers as Array<{ name: string }>).map((m) => m.name)).toEqual([
+      "supergravity-orchestrator",
+    ]);
+    store.setActiveSession(sessionId!);
 
     // A preset mid-session asks for confirmation first; y switches; /effort then shows the fixed notice.
     store.beginTurn(sessionId!, "hi");
@@ -1343,6 +1370,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   });
 
   it("renders Big model art on empty session welcome screen and updates it on /model switch", async () => {
+    vi.stubEnv("NO_COLOR", undefined);
     const { server, store, sessionId, instance } = await mountRealApp();
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
     const artMode =
@@ -1867,6 +1895,99 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  /** Authenticates a raw socket as the shim of the last `session/new`, as agy's shim would. */
+  const connectAsShim = (server: FakeAgyServer, sockets: net.Socket[]): net.Socket => {
+    const env = new Map(
+      (server.requests.filter((r) => r.method === "session/new").at(-1)!.params.mcpServers as Array<{
+        env: Array<{ name: string; value: string }>;
+      }>)[0]!.env.map((e) => [e.name, e.value]),
+    );
+    const socket = net.createConnection({ host: "127.0.0.1", port: Number(env.get("SUPERGRAVITY_MCP_PORT")) });
+    sockets.push(socket);
+    socket.write(`${JSON.stringify({ type: "auth", token: env.get("SUPERGRAVITY_MCP_TOKEN"), sessionId: env.get("SUPERGRAVITY_PARENT_SESSION_ID") })}\n`);
+    return socket;
+  };
+  const listTools = (socket: net.Socket) =>
+    socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+  const openStatusTab = async (instance: Awaited<ReturnType<typeof mountRealApp>>["instance"]) => {
+    const frame = () => instance.lastFrame() ?? "";
+    await typeAndSubmit(instance, "/config");
+    await waitForFrame(frame, (f) => f.includes("Quota polling"));
+    await writeKeys(instance, ["\u001b[Z"]);
+  };
+  const plannerConfig = (enabled: boolean): OrchestratorConfig => ({
+    ...DEFAULT_ORCHESTRATOR_CONFIG,
+    enabled,
+    planner: { model: "gemini-4-neon", effort: "high" },
+    builder: { model: "gemini-4-hydrogen", effort: "medium" },
+    maxParallel: 3,
+  });
+
+  it.each([
+    { row: "off", enabled: false, attach: "label", footer: null, status: "Orchestrator: off" },
+    { row: "labeled, not attached", enabled: true, attach: "label", footer: "Orch: not attached", status: "Orchestrator: not attached" },
+    { row: "attached, agy never starts the shim", enabled: true, attach: "new", footer: "Orch: waiting for agy", status: "Orchestrator: attached · waiting for agy" },
+    { row: "connected, tools not listed", enabled: true, attach: "connect", footer: "Orch: waiting for agy", status: "Orchestrator: connected · tools not listed" },
+    { row: "attached and listed", enabled: true, attach: "list", footer: "0/3 builders", status: "Orchestrator: delegate_task listed" },
+  ] as const)("Footer and Status tell a Planner's attachment: $row", async ({ enabled, attach, footer, status }) => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-link-"), "config.json"));
+    const orchestrator = plannerConfig(enabled);
+    configStore.update({ orchestrator });
+    const { server, store, client, sessionId, instance } = await mountRealApp(
+      {},
+      { localConfigStore: configStore },
+    );
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    let sid = sessionId!;
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+    if (attach === "label") {
+      await act(async () => {
+        store.setSessionRole(sid, "planner");
+      });
+    } else {
+      sid = await client.createSession("/workspace/app", { role: "planner" });
+      await act(async () => {
+        store.setActiveSession(sid);
+      });
+      if (attach === "connect" || attach === "list") {
+        const socket = connectAsShim(server, sockets);
+        if (attach === "list") listTools(socket);
+        else await vi.waitFor(() => expect(store.getSession(sid)?.orchestratorLink).toBe("connected"));
+      }
+    }
+    if (footer) await waitForFrame(frame, (f) => f.includes(footer));
+    else await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
+    if (attach !== "list") expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes(status));
+  });
+
+  it("updates the Status tab's Orchestrator row while it is open: attached → connected → listed → attached", async () => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-live-"), "config.json"));
+    const orchestrator = plannerConfig(true);
+    configStore.update({ orchestrator });
+    const { server, store, client, instance } = await mountRealApp({}, { localConfigStore: configStore });
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+    const sid = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(sid);
+    });
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    const socket = connectAsShim(server, sockets);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: connected · tools not listed"));
+    listTools(socket);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
+    socket.destroy();
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("displays Orch: status in Footer only for planner sessions and clears it when switching to a regular model", async () => {
     const configDir = mkTemp("sgy-e2e-orch-footer-");
     const configStore = createLocalConfigStore(path.join(configDir, "config.json"));
@@ -1889,12 +2010,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").not.toContain("Orch:");
     });
 
-    // Marking the session as planner shows Orch: in the Footer
+    // Labeling the session a planner shows Orch: in the Footer, without a builder count: it has no shim
     await act(async () => {
       store.setSessionRole(sessionId!, "planner");
     });
     await vi.waitFor(() => {
-      expect(instance.lastFrame() ?? "").toContain("Orch:");
+      expect(instance.lastFrame() ?? "").toContain("Orch: not attached");
     });
 
     // Switching back to a regular model via /model clears role and removes Orch: from Footer

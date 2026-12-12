@@ -252,12 +252,13 @@ async function runMain(
   const mouseEnabled = !flags.noMouse;
 
   // Argument errors win over --help and --version, and happen before anything is written.
-  let launchDir = process.cwd();
+  // The current folder is read only when needed: --help and --version work in a removed one.
+  let cwdFolder: string | undefined;
   const problems = [...flags.problems];
   if (flags.cwd !== undefined) {
     const cwd = resolveCwdArg(flags.cwd);
     if ("error" in cwd) problems.push(cwd.error);
-    else launchDir = cwd.folder;
+    else cwdFolder = cwd.folder;
   }
   const argumentErrors = formatArgumentErrors({ unknown: flags.unknown, problems });
   if (argumentErrors !== null) {
@@ -274,6 +275,13 @@ async function runMain(
   }
   if (!(deps.stdin ?? process.stdin).isTTY || !outStream.isTTY) {
     fail(NOT_A_TTY_ERROR, 2);
+    return;
+  }
+  let launchDir: string;
+  try {
+    launchDir = cwdFolder ?? process.cwd();
+  } catch {
+    fail("the current folder no longer exists. cd into a folder, or pass --cwd <dir>", 1);
     return;
   }
   // NO_COLOR is honoured by the theme (colour mode "none"); chalk keeps its level so
@@ -636,10 +644,12 @@ function isMainModule(): boolean {
 
 function isDirectMainModule(): boolean {
   const entry = process.argv[1];
-  return (
-    entry !== undefined &&
-    path.resolve(entry) === fileURLToPath(import.meta.url)
-  );
+  try {
+    // path.resolve reads the current folder for a relative entry, and it may be gone.
+    return entry !== undefined && path.resolve(entry) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
 }
 
 function startMain(): void {

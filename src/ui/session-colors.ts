@@ -105,9 +105,16 @@ export function resolveSessionColorInk(
   return colorMode === "ansi16" ? spec.ansi16 : spec.hex;
 }
 
-/** Readable foreground for a session color pill background. */
+/**
+ * Readable foreground for a session color pill background. With hex colors it is literal
+ * black or white, which neither the terminal palette nor bold brightening can turn gray; in
+ * 16 colors only the palette names exist (draw them without bold, see `SessionLabel`).
+ */
 export function getSessionPillForeground(
   color: SessionAccentColor,
-): "black" | "white" {
-  return SESSION_COLOR_SPECS[color].pillFg;
+  colorMode: ColorMode,
+): string {
+  const fg = SESSION_COLOR_SPECS[color].pillFg;
+  if (colorMode === "ansi16") return fg;
+  return fg === "black" ? "#000000" : "#FFFFFF";
 }

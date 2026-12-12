@@ -19,7 +19,9 @@ import {
   type DelegateTaskArgs,
   type DelegateTaskResult,
   type DelegateTaskToolOptions,
+  type McpBridgeEvent,
 } from "./mcp-server.js";
+import { OrchestratorLinkTracker, type OrchestratorLink } from "./orchestrator-links.js";
 import {
   computeSoftCutoffMs,
   getBuilderWarmRemainingSeconds as computeBuilderWarmRemainingSeconds,
@@ -59,6 +61,10 @@ export interface OrchestratorManagerOptions {
   client: OrchestratorClientBridge;
   config?: OrchestratorConfig;
   now?: () => number;
+  /** Bridge events, for the `--debug` log. A throwing sink is ignored. */
+  onBridgeEvent?: (event: McpBridgeEvent) => void;
+  /** The bridge token, as soon as a bridge exists, so the debug log can scrub it. */
+  onBridgeSecret?: (secret: string) => void;
 }
 
 interface QueuedDelegation {
@@ -167,11 +173,19 @@ export class OrchestratorManager {
   private readonly queue: QueuedDelegation[] = [];
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private activeSlots = 0;
+  private readonly links: OrchestratorLinkTracker;
+  private readonly onBridgeEvent: ((event: McpBridgeEvent) => void) | undefined;
+  private readonly onBridgeSecret: ((secret: string) => void) | undefined;
 
   constructor(options: OrchestratorManagerOptions) {
     this.store = options.store;
     this.client = options.client;
     this.now = options.now ?? Date.now;
+    this.onBridgeEvent = options.onBridgeEvent;
+    this.onBridgeSecret = options.onBridgeSecret;
+    this.links = new OrchestratorLinkTracker((sessionId, link) =>
+      this.store.setOrchestratorLink(sessionId, link),
+    );
     this.config = normalizeOrchestratorConfig(options.config ?? DEFAULT_ORCHESTRATOR_CONFIG);
     if (this.config.enabled) {
       this.ensureSweepTimer();
@@ -225,24 +239,28 @@ export class OrchestratorManager {
     const server = await this.ensureServerStarted();
     this.slotSeq += 1;
     const slotId = `slot-${this.slotSeq}`;
+    this.links.begin(slotId);
     return {
       slotId,
       mcpServers: [server.buildMcpServerEntry(slotId)],
     };
   }
 
-  async getMcpServersForExistingSession(sessionId: string): Promise<McpServerStdio[]> {
-    if (!this.config.enabled || this.stopped || !this.isPlannerSession(sessionId)) {
-      return [];
-    }
-    const server = await this.ensureServerStarted();
-    return [server.buildMcpServerEntry(sessionId)];
-  }
-
   bindParentSession(slotId: string | undefined, sessionId: string): void {
-    if (slotId && this.mcpServer) {
+    if (slotId && this.mcpServer && this.links.bind(slotId, sessionId)) {
       this.mcpServer.bindSession(slotId, sessionId);
     }
+  }
+
+  /** How far this session's bridge got with agy; undefined when it was never attached. */
+  getLink(sessionId: string): OrchestratorLink | undefined {
+    return this.links.get(sessionId);
+  }
+
+  /** agy exited: every shim went with it. */
+  resetLinks(): void {
+    this.mcpServer?.clearSessionBindings();
+    this.links.reset();
   }
 
   registerParentSession(sessionId: string): void {
@@ -253,6 +271,7 @@ export class OrchestratorManager {
 
   unbindSession(sessionId: string): void {
     this.mcpServer?.unbindSession(sessionId);
+    this.links.drop(sessionId);
     this.builders.delete(sessionId);
     this.keepaliveStates.delete(sessionId);
     for (const delegation of this.activeDelegations) {
@@ -393,6 +412,7 @@ export class OrchestratorManager {
     this.cancelAllDelegations();
     this.builders.clear();
     this.keepaliveStates.clear();
+    this.links.reset();
 
     const pending = this.startPromise;
     this.startPromise = null;
@@ -452,7 +472,20 @@ export class OrchestratorManager {
       toolOptions: this.buildToolOptions(),
       onDelegateTask: (parentSessionId, args) =>
         this.handleDelegateTask(parentSessionId, args),
+      onEvent: (event) => {
+        this.links.onBridgeEvent(event);
+        try {
+          this.onBridgeEvent?.(event);
+        } catch {
+          // The debug log never touches the bridge.
+        }
+      },
     });
+    try {
+      this.onBridgeSecret?.(server.getToken());
+    } catch {
+      // The debug log never touches the bridge.
+    }
 
     const promise = server.start().then(() => {
       if (this.stopped || !this.config.enabled) {
