@@ -1167,7 +1167,7 @@ describe("ModelPicker", () => {
     await scrollView.run(DOWN, ENTER, DOWN, DOWN, UP, { sees: ["❯ Neon", "Argon"], lacks: ["Custom Orchestrator"] });
   });
 
-  it("Custom Orchestrator: Tab/←→/[ ] edit Planner and Executor, Enter applies, s saves as default, mid-session confirms, summary matches the view", async () => {
+  it("Custom Orchestrator: Tab/←→/[ ] edit Planner and Executor, Enter applies, s saves as default, mid-session applies without a cache confirm, summary matches the view", async () => {
     const custom = {
       plannerModelId: "gemini-4-carbon",
       plannerEffort: "high",
@@ -1224,7 +1224,7 @@ describe("ModelPicker", () => {
     await view.unmount();
 
     // Without built-in presets the Orchestrator row goes straight to Custom; with history a
-    // Planner model change asks first (n goes back), then applies.
+    // Planner model change applies at once: it is for new sessions, so no cache is lost.
     const mid = picker(
       modelSession({
         modelId: "gemini-4-neon",
@@ -1246,11 +1246,8 @@ describe("ModelPicker", () => {
       DOWN, DOWN, DOWN, ENTER,
       { sees: ["Planner", "Executor"], lacks: ["Orchestrator Presets"] },
       RIGHT, ENTER,
-      { sees: [/uncached/i], quiet: true },
-      "n",
-      { sees: ["Planner", "Executor"], quiet: true },
-      ENTER, "y",
     );
+    expect(midView.frame()).not.toMatch(/uncached/i);
     expect(mid.onSelectCustomOrchestrator.mock.calls).toEqual([
       [
         { plannerModelId: "gemini-4-carbon", plannerEffort: "medium", builderModelId: "gemini-4-hydrogen", builderEffort: "medium" },

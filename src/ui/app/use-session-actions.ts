@@ -35,8 +35,8 @@ export function useSessionActions({
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
 
-  const applyModelAndEffort = useCallback(
-    async (modelId: string, effort: string | undefined, role: "planner" | undefined) => {
+  const selectModelAndEffort = useCallback(
+    async (modelId: string, effort?: string) => {
       setBannerError(null);
       closeOverlay();
       const session = activeSessionRef.current;
@@ -55,9 +55,10 @@ export function useSessionActions({
           return;
         }
       }
-      if ((session.role ?? store.getSessionLocalMeta(sessionId)?.role) !== role) {
+      // A plain model pick drops a Planner label.
+      if ((session.role ?? store.getSessionLocalMeta(sessionId)?.role) !== undefined) {
         try {
-          store.setSessionRole(sessionId, role);
+          store.setSessionRole(sessionId, undefined);
         } catch (error) {
           setBannerError(`Failed to save session role: ${errorMessage(error)}`);
         }
@@ -71,11 +72,6 @@ export function useSessionActions({
       }
     },
     [client, store, setBannerError, closeOverlay],
-  );
-
-  const selectModelAndEffort = useCallback(
-    (modelId: string, effort?: string) => applyModelAndEffort(modelId, effort, undefined),
-    [applyModelAndEffort],
   );
 
   const selectConfig = useCallback(
@@ -250,11 +246,17 @@ export function useSessionActions({
       selection: CustomOrchestratorSelection,
       options: { saveAsDefault: boolean },
     ) => {
-      const notice = applyCustomOrchestratorConfig(selection, options.saveAsDefault);
-      void applyModelAndEffort(selection.plannerModelId, selection.plannerEffort, "planner");
-      showStatusNotice?.(notice);
+      // The open session keeps its role and model: only a new session gets delegate_task.
+      setBannerError(null);
+      closeOverlay();
+      applyCustomOrchestratorConfig(selection, options.saveAsDefault);
+      showStatusNotice?.(
+        options.saveAsDefault
+          ? "Custom Orchestrator saved as default · applies to new sessions: /new"
+          : "Custom Orchestrator applies to new sessions: Agents → + New session",
+      );
     },
-    [applyCustomOrchestratorConfig, applyModelAndEffort, showStatusNotice],
+    [setBannerError, closeOverlay, applyCustomOrchestratorConfig, showStatusNotice],
   );
 
   const selectDefaultModel = useCallback(
