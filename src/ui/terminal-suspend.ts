@@ -60,15 +60,17 @@ export async function suspendToShell(
 ): Promise<SuspendOutcome> {
   if (process.platform === "win32") return "unsupported";
   let continued = false;
-  await suspendTerminal(async () => {
-    modes?.leave();
-    try {
+  try {
+    await suspendTerminal(async () => {
+      modes?.leave();
       beforeStop();
       continued = await stopJob();
-    } finally {
-      modes?.enter();
-    }
-  });
+    });
+  } finally {
+    // Only after Ink has taken raw input back: continued in the background (`bg`), that raised
+    // SIGTTOU and stopped the job again until `fg`, so these modes never reach the shell.
+    modes?.enter();
+  }
   // The terminal sent SIGWINCH to the shell, not to the stopped job: re-read the size.
   if (continued) process.kill(process.pid, "SIGWINCH");
   return continued ? "resumed" : "no-job-control";

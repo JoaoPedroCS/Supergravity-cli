@@ -19,6 +19,7 @@ import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stat
 import type { SessionStore } from "../../src/store/session-store.js";
 import {
   BEGIN_SYNC_OUTPUT,
+  DISABLE_AUTOWRAP,
   DISABLE_SGR_MOUSE,
   ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
@@ -301,6 +302,9 @@ while fds:
                     # (agy included) so a stopped backend can't hang the test.
                     os.tcsetpgrp(slave, proc.pid)
                     os.killpg(proc.pid, signal.SIGCONT)
+                elif parts == ["bg"] and job_control and alive():
+                    # Like a shell's bg: continue the job, keeping the terminal.
+                    os.killpg(proc.pid, signal.SIGCONT)
         else:
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
@@ -401,6 +405,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       report,
       /** Job-control mode only: give the job the terminal and continue it, like `fg`. */
       fg: () => child.stdin?.write("fg\n"),
+      /** Job-control mode only: continue the job without the terminal, like `bg`. */
+      bg: () => child.stdin?.write("bg\n"),
       resize: (columns: number, rows: number) => child.stdin?.write(`resize ${columns} ${rows}\n`),
     };
   }
@@ -1036,7 +1042,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   );
 
   it(
-    "Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; fg brings the same screen and draft back at the new size",
+    "Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; bg changes no terminal mode; fg brings the same screen and draft back at the new size",
     { timeout: 30_000 },
     async () => {
       const { recordFile, env } = makeEnv();
@@ -1062,13 +1068,21 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 
       // The shell owns the terminal while the job is stopped, so this resize never signals it.
       proc.resize(100, 30);
+      // In the background, Ink's raw mode change stops the job again (SIGTTOU) before sgy
+      // switches any mode of its own back on.
       const resumeMark = proc.getStdout().length;
+      const bgReports = proc.controlCount();
+      proc.bg();
+      await proc.report("stopped", bgReports);
+      const fgReports = proc.controlCount();
       proc.fg();
-      await proc.report("continued", reports);
+      await proc.report("continued", fgReports);
       await vi.waitFor(() => {
         const resumed = proc.getStdout().slice(resumeMark);
-        expect(resumed).toContain("\u001b[?1049h");
-        expect(resumed).toContain(ENABLE_SGR_MOUSE);
+        const altScreen = resumed.indexOf("\u001b[?1049h");
+        expect(altScreen).toBeGreaterThanOrEqual(0);
+        expect(resumed.indexOf(ENABLE_SGR_MOUSE)).toBeGreaterThan(altScreen);
+        expect(resumed.indexOf(DISABLE_AUTOWRAP)).toBeGreaterThan(altScreen);
         expect(stripVTControlCharacters(resumed)).toContain("kept draft");
         // Redrawn at the size the terminal got while the job was stopped.
         expect(stripVTControlCharacters(resumed)).toMatch(/─{90}/);
