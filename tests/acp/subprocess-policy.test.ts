@@ -27,6 +27,7 @@ import {
 } from "../../src/acp/workspace.js";
 import { compareSemver, extractVersion } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
+import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 
 vi.mock(import("node:child_process"), { spy: true });
 
@@ -921,6 +922,15 @@ describe("workspace root & filtering", () => {
       });
       expectContained(folders);
     });
+
+    // The rows are shared with IN-023 (the mention listing) in tests/input/workspace-and-util.test.ts.
+    it.runIf(hasCommand("git")).each(GIT_OVERRIDE_ROWS)(
+      "groups the folder under the work tree only when it contains the folder: $row",
+      async ({ setup }) => {
+        const { sessionFolder, projectRoot } = setup(gitOverrideArea(() => tmpDir("sgy-launch-override-")));
+        expect(await resolveLaunchFolders(sessionFolder)).toEqual({ sessionFolder, projectRoot });
+      },
+    );
 
     it.each([
       { row: "work tree elsewhere than the folder", session: "src", workTree: "tests", root: "src" },

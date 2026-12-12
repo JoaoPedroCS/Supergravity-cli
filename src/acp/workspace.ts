@@ -63,6 +63,52 @@ export async function resolveWorkspaceRoot(
   return fs.realpathSync(targetCwd);
 }
 
+const GIT_LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
+
+function isGitLocationVariable(key: string): boolean {
+  return GIT_LOCATION_VARIABLES.includes(process.platform === "win32" ? key.toUpperCase() : key);
+}
+
+/**
+ * The environment for running Git on `folder`. Inherited Git location variables apply only
+ * when `GIT_DIR` is set and the work tree they select contains the folder (a separate git dir,
+ * such as a bare "dotfiles" repository with `GIT_WORK_TREE=~`); otherwise all four are dropped
+ * and Git discovers the folder's own repository. `resolveLaunchFolders` applies the same rule
+ * to the project root. Relative values are resolved by Git against `folder`.
+ */
+export async function gitEnvForFolder(
+  folder: string,
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs: number = GIT_TIMEOUT_MS,
+): Promise<{ env: NodeJS.ProcessEnv; honored: boolean }> {
+  const hasGitDir = Object.keys(env).some(
+    (key) => (process.platform === "win32" ? key.toUpperCase() : key) === "GIT_DIR" && env[key],
+  );
+  if (hasGitDir && timeoutMs > 0) {
+    try {
+      const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], {
+        cwd: folder,
+        env,
+        timeout: timeoutMs,
+      });
+      const toplevel = stdout.trim();
+      if (
+        toplevel.length > 0 &&
+        isResolvedPathUnderRoot(fs.realpathSync(folder), fs.realpathSync(toplevel))
+      ) {
+        return { env, honored: true };
+      }
+    } catch {
+      // No usable work tree from the inherited variables: discover the folder's own.
+    }
+  }
+  const stripped = { ...env };
+  for (const key of Object.keys(stripped)) {
+    if (isGitLocationVariable(key)) delete stripped[key];
+  }
+  return { env: stripped, honored: false };
+}
+
 export interface LaunchFolders {
   /** Where new sessions open: the launch folder (or `--cwd`), as a real path. */
   sessionFolder: string;

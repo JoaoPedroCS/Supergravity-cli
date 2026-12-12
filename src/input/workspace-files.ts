@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { gitEnvForFolder } from "../acp/workspace.js";
 import { fuzzyFilter } from "../util/fuzzy.js";
 
 const execFileAsync = promisify(execFile);
@@ -209,18 +210,18 @@ async function listViaGit(
     return null;
   }
   try {
-    // Let git -C discover the session's repository even when launched from a Git hook.
-    const env = { ...process.env };
-    for (const key of Object.keys(env)) {
-      const name = process.platform === "win32" ? key.toUpperCase() : key;
-      if (["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"].includes(name)) {
-        delete env[key];
-      }
+    // Inherited Git variables count only when their work tree contains the folder (the
+    // project root uses the same rule); otherwise git -C discovers the folder's own repository.
+    const started = Date.now();
+    const { env } = await gitEnvForFolder(workspaceRoot, process.env, timeoutMs);
+    const remainingMs = timeoutMs - (Date.now() - started);
+    if (remainingMs <= 0) {
+      return null;
     }
     const { stdout } = await execFileAsync(
       "git",
       ["-C", workspaceRoot, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-      { env, timeout: timeoutMs, maxBuffer: GIT_MAX_BUFFER_BYTES, encoding: "utf8" },
+      { env, timeout: remainingMs, maxBuffer: GIT_MAX_BUFFER_BYTES, encoding: "utf8" },
     );
     const files = stdout.split("\0").filter((item) => item.length > 0);
     return buildEntriesFromFiles(files, maxEntries);
