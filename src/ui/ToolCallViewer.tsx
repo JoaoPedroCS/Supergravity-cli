@@ -83,9 +83,9 @@ export function ToolCallViewer({
   );
   const doc = useMemo(() => new WrappedDocument(lines, width), [lines, width]);
   const [state, setState] = useState<PagerState>({ top: PAGER_START, follow: false });
-  // Keys can arrive several to a chunk, before a re-render: read the latest layout from refs.
-  const layoutRef = useRef({ doc, height });
-  layoutRef.current = { doc, height };
+  // A second key in the same input chunk acts on the newly selected call.
+  const indexRef = useRef(resolved?.index);
+  indexRef.current = resolved?.index;
 
   // The call went away (reload, a closed session, another session became active).
   const gone = resolved === null;
@@ -100,9 +100,16 @@ export function ToolCallViewer({
       onClose();
       return;
     }
-    if ((input === "[" || input === "]") && resolved) {
-      const next = resolved.calls[resolved.index + (input === "[" ? -1 : 1)];
-      if (next) {
+    if (!resolved || indexRef.current === undefined) return;
+    if (/^[\[\]]+$/.test(input)) {
+      let index = indexRef.current;
+      for (const key of input) {
+        index = Math.max(0, Math.min(resolved.calls.length - 1, index + (key === "[" ? -1 : 1)));
+      }
+      if (index !== indexRef.current) {
+        const next = resolved.calls[index]!;
+        indexRef.current = index;
+        setState({ top: PAGER_START, follow: false });
         onNavigate({
           sessionId: target.sessionId,
           entryId: next.entry.id,
@@ -111,11 +118,16 @@ export function ToolCallViewer({
       }
       return;
     }
+    if (key.home || key.end) {
+      setState({ top: PAGER_START, follow: key.end });
+      return;
+    }
+    const h = height;
+    const d = indexRef.current === resolved.index
+      ? doc
+      : new WrappedDocument(buildToolCallDocument(resolved.calls[indexRef.current]!.toolCall, workspaceRoot), width);
     setState((prev) => {
-      const { doc: d, height: h } = layoutRef.current;
       const from = prev.follow ? endPosition(d, h) : clampTop(d, prev.top, h);
-      if (key.home) return { top: PAGER_START, follow: false };
-      if (key.end) return { top: endPosition(d, h), follow: true };
       const page = Math.max(1, h - 1);
       const step = key.pageUp ? -page : key.pageDown ? page : key.upArrow ? -1 : key.downArrow ? 1 : 0;
       if (step === 0) return prev;
@@ -133,9 +145,8 @@ export function ToolCallViewer({
     status ?? toolCall.status,
   ].join(" · ");
   const rows = pageRows(doc, top, height);
-  let rowsAbove = 0;
-  for (let line = 0; line < top.line; line += 1) rowsAbove += doc.rows(line).length;
-  rowsAbove += top.offset;
+  // Count logical lines on both sides. End must not wrap the entire document.
+  const rowsAbove = top.line + (top.offset > 0 ? 1 : 0);
   const last = rows.at(-1);
   const below =
     last === undefined

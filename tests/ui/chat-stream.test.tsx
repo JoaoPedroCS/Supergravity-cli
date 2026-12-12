@@ -12,7 +12,7 @@ import { cellWidth as cellWidthOf } from "../../src/ui/text-layout.js";
 import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
-import { buildToolCallDocument } from "../../src/ui/tool-call-view.js";
+import { buildToolCallDocument, clampTop, pageRows, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { Header } from "../../src/ui/Header.js";
@@ -2946,13 +2946,23 @@ describe("tool call viewer (/view) over the real App", () => {
   });
   const added = Array.from({ length: 250 }, (_, i) => `added line ${i + 1}`).join("\n");
 
-  async function startViewerApp(opts: { columns?: number; rows?: number } = {}) {
+  async function startViewerApp(opts: { columns?: number; rows?: number; stream?: boolean } = {}) {
+    let finish = () => {};
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-viewer-"));
     const localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
     const { server, store, client } = createConnectedClient({
       onSessionPrompt: (msg, child) => {
         const sessionId = (msg.params as { sessionId: string }).sessionId;
         const u = (update: Record<string, unknown>) => child.notify("session/update", { sessionId, update });
+        if (opts.stream) {
+          u({
+            sessionUpdate: "tool_call", toolCallId: "run", kind: "execute",
+            title: "Stream", status: "in_progress", args: { CommandLine: "watch tests" },
+            rawOutput: { output: added },
+          });
+          finish = () => child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
         u({
           sessionUpdate: "tool_call",
           toolCallId: "e-big",
@@ -3000,7 +3010,9 @@ describe("tool call viewer (/view) over the real App", () => {
       await frame((f) => f.includes(text));
       await type("\r");
     };
-    return { tty, type, frame, submit, server, store, sid };
+    const update = (update: Record<string, unknown>) =>
+      act(async () => { server.children[0]!.notify("session/update", { sessionId: sid, update }); });
+    return { tty, type, frame, submit, server, store, sid, update, finish: () => act(async () => finish()) };
   }
 
   const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
@@ -3027,8 +3039,14 @@ describe("tool call viewer (/view) over the real App", () => {
     await submit("/view");
     const opened = await frame((f) => viewerOpen(f) && f.includes("Edit big.ts"));
     expect(opened).toContain("call 1/2");
-    await type("\u001b[F");
-    await frame((f) => viewerOpen(f) && f.includes("added line 250"));
+    const measured = vi.spyOn(WrappedDocument.prototype, "rows");
+    try {
+      await type("\u001b[F");
+      await frame((f) => viewerOpen(f) && f.includes("added line 250"));
+      expect(measured.mock.calls.map(([index]) => index)).not.toContain(125);
+    } finally {
+      measured.mockRestore();
+    }
     await type("\u001b");
     const back = await frame((f) => !viewerOpen(f));
     expect(firstAdded(back)).toBe(pinned);
@@ -3070,6 +3088,63 @@ describe("tool call viewer (/view) over the real App", () => {
     const taken = await frame((f) => !viewerOpen(f) && f.includes("Run rm"));
     expect(taken).not.toContain("out 5\n");
     expect(store.getSession(sid)?.pendingPermission).not.toBeNull();
+  });
+
+  it("keeps a wrapped line visible when resizing removes its previous top row", () => {
+    const lines = Array.from({ length: 20 }, (_, i) => ({ text: `line ${i}`, tone: "plain" as const }));
+    lines[2]!.text = "wrap ".repeat(18);
+    const position = { line: 2, offset: 2 };
+    for (const width of [30, 100]) {
+      const doc = new WrappedDocument(lines, width);
+      const page = pageRows(doc, clampTop(doc, position, 5), 5);
+      expect(page[0]?.line).toBe(2);
+    }
+  });
+
+  it("composes navigation and End in one input chunk, resetting to the top on the next call", async () => {
+    const { type, frame, submit } = await startViewerApp();
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    await submit("/view");
+    await frame((f) => f.includes("call 2/2"));
+    await type("[\u001b[F");
+    const edit = await frame((f) => f.includes("call 1/2"));
+    expect(edit).toContain("added line 250");
+    await type("]");
+    await frame((f) => f.includes("call 2/2"));
+    await type("[");
+    const first = await frame((f) => f.includes("call 1/2"));
+    expect(first).toContain("added line 1");
+    expect(first).not.toContain("added line 250");
+  });
+
+  it("pins streaming output, follows End through failure and completion, then closes on reset", async () => {
+    const { tty, type, frame, submit, store, sid, update, finish } = await startViewerApp({ stream: true });
+    await submit("go");
+    await frame((f) => f.includes("Stream"));
+    await submit("/view");
+    await frame((f) => viewerOpen(f) && f.includes("$ watch tests"));
+    await type("\u001b[F");
+    await frame((f) => viewerOpen(f) && f.includes("added line 250"));
+    await type(PAGE_UP);
+    const pinned = firstAdded(await frame((f) => viewerOpen(f) && !f.includes("added line 250")));
+    expect(pinned).toBeDefined();
+    const output = `${added}\nfinal failure`;
+    await update({ sessionUpdate: "tool_call_update", toolCallId: "run", rawOutput: { output } });
+    await update({ sessionUpdate: "tool_call", toolCallId: "later", title: "Other", kind: "read", status: "completed" });
+    expect(firstAdded(await frame((f) => f.includes("call 1/2")))).toBe(pinned);
+    await tty.resize(70, 32);
+    await type("\u001b[F");
+    await frame((f) => f.includes("call 1/2") && f.includes("final failure"));
+    await update({ sessionUpdate: "tool_call_update", toolCallId: "run", status: "completed",
+      rawOutput: { output: `${output}\nsummary`, exit_code: 1 } });
+    await finish();
+    await vi.waitFor(() => expect(store.getSession(sid)?.status).toBe("done"));
+    await frame((f) => f.includes("call 1/2") && f.includes("summary") && f.includes("exit 1"));
+    await act(async () => { store.resetTranscript(sid); });
+    await frame((f) => !viewerOpen(f));
+    await type("back in prompt");
+    await frame((f) => f.includes("> back in prompt"));
   });
 
   it("wraps long rows at a narrow width and follows the tail after End", async () => {

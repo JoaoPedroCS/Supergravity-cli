@@ -358,7 +358,6 @@ function OverlayHostContent({
     case "tool_view":
       return (
         <LazyToolCallViewer
-          key={`${overlay.target.entryId}:${overlay.target.toolCallId}`}
           session={session}
           target={overlay.target}
           columns={columns}

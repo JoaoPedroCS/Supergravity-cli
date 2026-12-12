@@ -282,7 +282,9 @@ export function comparePositions(a: PagerPosition, b: PagerPosition): number {
 /** Keep a page full: never scroll past the end position. */
 export function clampTop(doc: WrappedDocument, pos: PagerPosition, height: number): PagerPosition {
   const end = endPosition(doc, height);
-  return comparePositions(pos, end) > 0 ? end : pos;
+  if (comparePositions(pos, end) > 0) return end;
+  // A wider terminal or a shorter replacement line can remove a wrap boundary.
+  return { line: pos.line, offset: Math.min(pos.offset, doc.rows(pos.line).length - 1) };
 }
 
 export function isAtEnd(doc: WrappedDocument, pos: PagerPosition, height: number): boolean {
