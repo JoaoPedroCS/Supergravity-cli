@@ -44,6 +44,8 @@ export function useAgentsSelection({
   getSelectedKey: () => string;
   clearConfirm: () => void;
   handleDraftEscape: () => boolean;
+  /** ↑/↓ from the draft: only an empty draft moves the selection, so the draft decides. */
+  moveSelection: (delta: -1 | 1) => void;
 } {
   const groups = useMemo(() => groupAgentBadges(badges, localMeta), [badges, localMeta]);
   const itemKeys = useMemo(
@@ -148,29 +150,27 @@ export function useAgentsSelection({
     };
   }, []);
 
-  useInput((input, key) => {
-    if (key.upArrow || key.downArrow) {
-      clearConfirm();
-      const delta = key.upArrow ? -1 : 1;
-      const next =
-        (selectedIndexRef.current + delta + itemKeys.length) % itemKeys.length;
-      selectedIndexRef.current = next;
-      const nextKey = itemKeys[next] ?? NEW_KEY;
-      setSelection({
-        key: nextKey,
-        lastIndex: next,
-        userMoved: true,
-        mountedEmpty: false,
-      });
-      const nextPreview =
-        nextKey === NEW_KEY
-          ? fallbackDefaultPreview
-          : (sessionPreviews?.[nextKey] ?? fallbackDefaultPreview);
-      lastHoveredPreviewRef.current = nextPreview;
-      onHoveredPreviewChange?.(nextPreview);
-      return;
-    }
+  const moveSelection = (delta: -1 | 1): void => {
+    clearConfirm();
+    const next =
+      (selectedIndexRef.current + delta + itemKeys.length) % itemKeys.length;
+    selectedIndexRef.current = next;
+    const nextKey = itemKeys[next] ?? NEW_KEY;
+    setSelection({
+      key: nextKey,
+      lastIndex: next,
+      userMoved: true,
+      mountedEmpty: false,
+    });
+    const nextPreview =
+      nextKey === NEW_KEY
+        ? fallbackDefaultPreview
+        : (sessionPreviews?.[nextKey] ?? fallbackDefaultPreview);
+    lastHoveredPreviewRef.current = nextPreview;
+    onHoveredPreviewChange?.(nextPreview);
+  };
 
+  useInput((input, key) => {
     if (input === "x" && key.ctrl) {
       const targetId = getSelectedKey();
       if (targetId === NEW_KEY) {
@@ -203,5 +203,6 @@ export function useAgentsSelection({
     getSelectedKey,
     clearConfirm,
     handleDraftEscape,
+    moveSelection,
   };
 }

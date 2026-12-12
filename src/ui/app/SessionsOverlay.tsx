@@ -13,7 +13,7 @@ import type { SessionStore } from "../../store/session-store.js";
 import type { OrchestratorConfig } from "../../store/local-config.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
-import type { BadgeSummary, SessionState, MascotState } from "../../types/acp.js";
+import type { BadgeSummary, SessionState, MascotState, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
@@ -29,7 +29,8 @@ import {
   type SessionPreviewInfo,
 } from "../SessionSwitcher.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
-import type { LocalHistoryStore } from "../../store/local-history.js";
+import { historyReadKeys, mergePromptHistory, type LocalHistoryStore } from "../../store/local-history.js";
+import { isSessionlessSlashCommand } from "./slash-dispatch.js";
 import { ModelPicker, type CustomOrchestratorSelection } from "../ModelPicker.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import { resolveModelDisplayName } from "../../domain/models.js";
@@ -73,7 +74,9 @@ export interface SessionsOverlayProps {
   onClose: () => void;
   onError: (message: string) => void;
   /** Put text back into the main prompt (Agents-view prompt whose send failed). */
-  onRestorePrompt?: (text: string) => void;
+  onRestorePrompt?: (text: string, images?: PromptImage[]) => void;
+  /** Whether the Agents draft may attach images (`promptCapabilities.image`). */
+  imagesSupported?: boolean;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: (() => void) | undefined;
@@ -107,6 +110,7 @@ export function SessionsOverlay({
   onClose,
   onError,
   onRestorePrompt,
+  imagesSupported = false,
   onSessionlessSlash,
   localHistoryStore,
   onHistoryRecorded,
@@ -337,11 +341,17 @@ export function SessionsOverlay({
     defaults: newSessionDefaults,
     closeOverlay: onClose,
     onError,
-    restorePrompt: (text) => onRestorePrompt?.(text),
+    restorePrompt: (text, images) => onRestorePrompt?.(text, images),
     ...(onSessionlessSlash ? { onSessionlessSlash } : {}),
     localHistoryStore,
     onHistoryRecorded,
   });
+
+  // The launch folder's prompt history, for the draft's Ctrl+R; read when the view opens.
+  const draftHistory = useMemo(
+    () => mergePromptHistory(localHistoryStore?.list(historyReadKeys(launchFolder, workspaceRoot)) ?? [], []),
+    [localHistoryStore, launchFolder, workspaceRoot],
+  );
 
   const preview = useMemo(
     () =>
@@ -619,7 +629,10 @@ export function SessionsOverlay({
       quotaState={quotaState ?? null}
       draftHint={agentsDraft.hint}
       draftNotice={loadingTitle !== null ? `Loading "${loadingTitle}"…` : null}
-      onSubmitPrompt={(text) => agentsDraft.submit(text)}
+      onSubmitPrompt={agentsDraft.submit}
+      historyEntries={draftHistory}
+      imagesSupported={imagesSupported}
+      slashFilter={isSessionlessSlashCommand}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
       onCancelSession={handleCancelSession}

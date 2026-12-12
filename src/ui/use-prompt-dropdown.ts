@@ -62,6 +62,8 @@ interface PromptDropdownOptions {
   commitState: (state: InputState) => void;
   resetInput: (state: InputState) => void;
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
+  /** Keeps only the slash suggestions this returns true for (the Agents draft's sessionless set). */
+  slashFilter?: ((name: string) => boolean) | undefined;
 }
 
 export function usePromptDropdown({
@@ -74,6 +76,7 @@ export function usePromptDropdown({
   commitState,
   resetInput,
   onSubmit,
+  slashFilter,
 }: PromptDropdownOptions): {
   items: DropdownItem[];
   selectedIndex: number;
@@ -135,8 +138,8 @@ export function usePromptDropdown({
   };
 
   const suggestions = useMemo(
-    () => getSlashSuggestions(state.value, availableCommands),
-    [state.value, availableCommands],
+    () => getSlashSuggestions(state.value, availableCommands, slashFilter),
+    [state.value, availableCommands, slashFilter],
   );
   const mentionState = useMemo(
     () =>
@@ -223,7 +226,7 @@ export function usePromptDropdown({
   const getCurrentSuggestions = (current: InputState): SlashSuggestion[] =>
     current.dropdownDismissed
       ? []
-      : getSlashSuggestions(current.value, availableCommands);
+      : getSlashSuggestions(current.value, availableCommands, slashFilter);
   const getCurrentMention = (
     current: InputState,
     currentSuggestions: readonly SlashSuggestion[],
@@ -423,11 +426,13 @@ export function usePromptDropdown({
 function getSlashSuggestions(
   value: string,
   availableCommands: readonly AvailableCommand[],
+  filter?: (name: string) => boolean,
 ): SlashSuggestion[] {
   if (!value.startsWith("/") || /\s/.test(value)) {
     return [];
   }
-  return buildSlashSuggestions(value.slice(1), availableCommands);
+  const suggestions = buildSlashSuggestions(value.slice(1), availableCommands);
+  return filter ? suggestions.filter((suggestion) => filter(suggestion.name)) : suggestions;
 }
 
 function getActiveMention(

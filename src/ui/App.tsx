@@ -302,8 +302,8 @@ export function App({
   }, []);
 
   const restorePrompt = useCallback(
-    (text: string) => {
-      restoreDraft({ text });
+    (text: string, images?: PromptImage[]) => {
+      restoreDraft(images ? { text, images } : { text });
     },
     [restoreDraft],
   );
@@ -715,6 +715,7 @@ export function App({
 
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost
+      imagesSupported={imagesSupported}
       overlay={open}
       session={activeSession}
       store={store}

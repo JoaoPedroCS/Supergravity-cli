@@ -9,7 +9,7 @@ import { usageColor } from "./usage-color.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTerminalSize } from "./text-layout.js";
 import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
-import { AgentsDraftBar } from "./AgentsDraftBar.js";
+import { AgentsDraftBar, type AgentsDraftSubmit } from "./AgentsDraftBar.js";
 import {
   AgentsSessionList,
   type AgentListLine,
@@ -66,8 +66,14 @@ export interface SessionSwitcherProps {
   /** Optional controlled draft, used by focused component tests. */
   draft?: string;
   onDraftChange?: (draft: string) => void;
-  /** Enter with a non-blank draft. */
-  onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
+  /** Enter with a non-blank draft; `false` puts the draft back. */
+  onSubmitPrompt: AgentsDraftSubmit;
+  /** Prompt history for the draft's Ctrl+R (the launch folder's). */
+  historyEntries?: readonly string[];
+  /** Whether the draft may attach images (`promptCapabilities.image`). */
+  imagesSupported?: boolean;
+  /** The slash commands the draft offers (the ones that work without a session). */
+  slashFilter?: (name: string) => boolean;
   /** Yellow hint shown below the prompt row. */
   draftHint?: string | null;
   /** Non-dismissible notice shown in the hint row, e.g. while a session loads. */
@@ -99,6 +105,7 @@ const NEW_KEY = "new";
 
 const PINNED_NEW_SESSION_ROWS = 1;
 const FOOTER_MIN_ROWS = 1;
+/** An empty draft box; a multi-line draft is measured. */
 const DRAFT_BOX_ROWS = 3;
 const DEFAULTS_STRIP_ROWS = 1;
 /**
@@ -133,6 +140,9 @@ export function SessionSwitcher({
   draft,
   onDraftChange,
   onSubmitPrompt,
+  historyEntries,
+  imagesSupported,
+  slashFilter,
   draftHint,
   draftNotice,
   onSelectSession,
@@ -172,6 +182,7 @@ export function SessionSwitcher({
     getSelectedKey,
     clearConfirm,
     handleDraftEscape,
+    moveSelection,
   } = useAgentsSelection({
     badges,
     localMeta,
@@ -185,6 +196,7 @@ export function SessionSwitcher({
   });
   const [windowStart, setWindowStart] = useState(0);
   const [dismissedHint, setDismissedHint] = useState<string | null>(null);
+  const [draftBoxRows, setDraftBoxRows] = useState(DRAFT_BOX_ROWS);
   const hintShown = Boolean(draftNotice || (draftHint && draftHint !== dismissedHint));
 
   const isOrchestratorPreview = Boolean(
@@ -237,12 +249,10 @@ export function SessionSwitcher({
   const pendingLine = lines.findIndex((line) => line.kind === "pending");
   const sessionLines = lines.length - (pendingLine >= 0 ? 1 : 0);
   const minListRows = sessionLines > 0 ? 1 : 0;
-  const coreRows =
-    HOME_BORDER_ROWS +
-    PINNED_NEW_SESSION_ROWS +
-    DRAFT_BOX_ROWS +
-    (hintShown ? 1 : 0) +
-    FOOTER_MIN_ROWS;
+  const rowsBesideDraft = HOME_BORDER_ROWS + PINNED_NEW_SESSION_ROWS + (hintShown ? 1 : 0) + FOOTER_MIN_ROWS;
+  // The draft (and its completion list) may grow into everything but the selected row.
+  const draftMaxRows = Math.max(DRAFT_BOX_ROWS, effectiveRows - rowsBesideDraft - minListRows);
+  const coreRows = rowsBesideDraft + Math.min(draftBoxRows, draftMaxRows);
   let spareRows = effectiveRows - coreRows - minListRows;
   const pendingRows = pendingLine >= 0 && spareRows >= 1 ? 1 : 0;
   spareRows -= pendingRows;
@@ -385,7 +395,7 @@ export function SessionSwitcher({
         ) : null}
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
-          columns={effectiveColumns}
+          columns={Math.max(1, effectiveColumns - 4)}
           hint={draftHint}
           notice={draftNotice}
           dismissedHint={dismissedHint}
@@ -394,6 +404,15 @@ export function SessionSwitcher({
           draft={draft}
           onDraftChange={onDraftChange}
           onSubmitPrompt={onSubmitPrompt}
+          onMoveSelection={moveSelection}
+          maxRows={draftMaxRows}
+          terminalRows={effectiveRows}
+          onBoxRowsChange={setDraftBoxRows}
+          {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
+          {...(historyEntries !== undefined ? { historyEntries } : {})}
+          {...(imagesSupported !== undefined ? { imagesSupported } : {})}
+          {...(mouseEnabled !== undefined ? { mouseEnabled } : {})}
+          {...(slashFilter ? { slashFilter } : {})}
           onActivateSelectedRow={() => {
             clearConfirm();
             const key = getSelectedKey();

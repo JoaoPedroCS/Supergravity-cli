@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LocalHistoryStore } from "../../store/local-history.js";
+import type { PromptAttachments, PromptImage } from "../../types/acp.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
@@ -20,8 +21,8 @@ export interface AgentsDraftDeps {
   defaults: NewSessionDefaults | null;
   closeOverlay: () => void;
   onError: (message: string) => void;
-  /** Put text back into the main prompt (used when `sendPrompt` rejects). */
-  restorePrompt: (text: string) => void;
+  /** Put the draft back into the main prompt (used when `sendPrompt` rejects). */
+  restorePrompt: (text: string, images?: PromptImage[]) => void;
   /** Route slash commands typed in the Agents draft; `"handled"` clears the draft. */
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   /** Where a sent draft is recorded, like a main-prompt submission. */
@@ -37,7 +38,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
   draft: string;
   hint: string | null;
   setDraft: (draft: string) => void;
-  submit: (text: string) => Promise<boolean>;
+  submit: (text: string, attachments?: PromptAttachments) => Promise<boolean>;
 } {
   const [draft, setDraftState] = useState("");
   const [hint, setHint] = useState<string | null>(null);
@@ -55,12 +56,12 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     };
   }, []);
 
+  // The draft bar hides the hint once the user types; a draft put back keeps it.
   const setDraft = useCallback((next: string) => {
     setDraftState(next);
-    setHint(null);
   }, []);
 
-  const submit = useCallback(async (text: string): Promise<boolean> => {
+  const submit = useCallback(async (text: string, attachments?: PromptAttachments): Promise<boolean> => {
     const slash = parseSlashCommand(text);
     if (slash) {
       if (depsRef.current.onSessionlessSlash?.(slash) === "handled") {
@@ -112,9 +113,9 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
       d.onHistoryRecorded,
     );
     try {
-      await d.client.sendPrompt(sessionId, text);
+      await d.client.sendPrompt(sessionId, text, attachments);
     } catch (error) {
-      d.restorePrompt(text);
+      d.restorePrompt(attachments?.displayText ?? text, attachments?.images);
       d.onError(`Failed to send prompt: ${errorMessage(error)}`);
     }
     return true;

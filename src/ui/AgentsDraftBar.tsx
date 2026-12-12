@@ -1,22 +1,32 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste } from "ink";
+import React, { useEffect, useRef, useState } from "react";
+import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
 import { formatModeDisplay } from "./Footer.js";
 import { resolveModelDisplayName } from "../domain/models.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
-import { isSgrMouseSequence } from "./terminal.js";
-import { normalizeNewlines } from "./prompt-editing.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import type { PromptAttachments, PromptImage } from "../types/acp.js";
+import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
 import { promptPlaceholder } from "./prompt-window.js";
 import { cellWidth } from "./text-layout.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
-/** Draft row chrome: round border (2) + paddingX (2) + "›" (1) + gap (1). */
+/** Prompt chrome around the text: round border (2) + paddingX (2) + "> " (2). */
 const DRAFT_ROW_CHROME = 6;
+const ESC_ARMED_NOTICE = "Esc again to clear the draft";
+
+export type AgentsDraftSubmit = (
+  text: string,
+  attachments?: PromptAttachments,
+) => boolean | void | Promise<boolean | void>;
 
 export interface AgentsDraftBarProps {
   defaultPreview: SessionPreviewInfo;
-  /** Terminal columns, so the command hint can pick a wording that fits. */
+  /** Columns the draft box may use. */
   columns?: number;
+  /** Rows the draft box (and its completion list) may take together. */
+  maxRows?: number;
+  /** Terminal rows, for the box's own height cap. */
+  terminalRows?: number;
   hint?: string | null;
   /** Shown in place of the hint until cleared; typing does not dismiss it. */
   notice?: string | null;
@@ -25,53 +35,74 @@ export interface AgentsDraftBarProps {
   onDismissedHintChange?: (hint: string | null) => void;
   /** The 1-line default mode and effort strip; dropped on short terminals. */
   showDefaults?: boolean;
+  /** Draft text set from outside (a parent that keeps the draft); typing reports through `onDraftChange`. */
   draft?: string;
   onDraftChange?: (draft: string) => void;
-  onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
+  /** Sends the draft; `false` puts it back (unless the user typed something new since). */
+  onSubmitPrompt: AgentsDraftSubmit;
   onActivateSelectedRow: () => void;
+  /** ↑/↓ on an empty draft. */
+  onMoveSelection: (delta: -1 | 1) => void;
   onClose: () => void;
   onEscape: () => boolean;
   onActivity: () => void;
+  /** Folder `@` completes in and pasted image paths resolve against. */
+  workspaceRoot?: string;
+  historyEntries?: readonly string[];
+  imagesSupported?: boolean;
+  mouseEnabled?: boolean;
+  /** The slash commands that work without a session. */
+  slashFilter?: (name: string) => boolean;
+  /** The draft box's measured height (it grows with a multi-line draft). */
+  onBoxRowsChange?: (rows: number) => void;
 }
 
+const NO_COMMANDS: [] = [];
+
+/**
+ * The Agents view's draft: the main prompt editor (cursor, word keys, Ctrl+R, `@`, images)
+ * with the view's own chrome. An empty draft hands ↑/↓/→/Enter to the session list.
+ */
 export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   defaultPreview,
   columns = 80,
+  maxRows,
+  terminalRows,
   hint,
   notice,
   dismissedHint: controlledDismissedHint,
   onDismissedHintChange,
   showDefaults = true,
-  draft: controlledDraft,
+  draft,
   onDraftChange,
   onSubmitPrompt,
   onActivateSelectedRow,
+  onMoveSelection,
   onClose,
   onEscape,
   onActivity,
+  workspaceRoot,
+  historyEntries,
+  imagesSupported = false,
+  mouseEnabled = true,
+  slashFilter,
+  onBoxRowsChange,
 }: AgentsDraftBarProps): React.JSX.Element {
-  const [localDraft, setLocalDraft] = useState("");
+  const boxRef = useRef<DOMElement>(null);
+  const box = useBoxMetrics(boxRef);
+  useEffect(() => {
+    if (box.hasMeasured) onBoxRowsChange?.(box.height);
+  }, [box.hasMeasured, box.height, onBoxRowsChange]);
   const [localDismissedHint, setLocalDismissedHint] = useState<string | null>(null);
   const dismissedHint =
     controlledDismissedHint !== undefined ? controlledDismissedHint : localDismissedHint;
   const setDismissedHint = onDismissedHintChange ?? setLocalDismissedHint;
-  const dismissHint = () => setDismissedHint(hint ?? null);
-  const [escArmed, setEscArmed] = useState(false);
-  const draft = controlledDraft ?? localDraft;
-  // Ink delivers every key of one stdin chunk before re-rendering, so edits
-  // build on this ref rather than on the rendered draft.
-  const draftRef = useRef(draft);
-  useLayoutEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
-  const setDraft = (next: string): void => {
-    draftRef.current = next;
-    if (onDraftChange) {
-      onDraftChange(next);
-    } else {
-      setLocalDraft(next);
-    }
-  };
+  const [escArmed, readEscArmed, setEscArmed] = useChunkSafeState(false);
+  const inputRef = useRef<PromptInputHandle>(null);
+  const valueRef = useRef("");
+  // Set while a draft is written in from outside or put back, so it isn't taken for typing.
+  const syncingRef = useRef(false);
+  const submittingRef = useRef(false);
   const theme = useTheme();
   const defaultTheme = resolveModelTheme(defaultPreview.modelId, defaultPreview.effort, {
     colorMode: theme.colorMode,
@@ -95,107 +126,103 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   );
   const effortLabel = defaultPreview.effort?.trim().toLowerCase() || "default";
 
-  const submit = async (): Promise<void> => {
+  // A draft set from outside replaces the editor's text; the editor's own changes come back equal.
+  useEffect(() => {
+    if (draft === undefined || draft === valueRef.current) return;
+    syncingRef.current = true;
+    inputRef.current?.clear();
+    if (draft.length > 0) inputRef.current?.restore({ text: draft });
+    syncingRef.current = false;
+  }, [draft]);
+
+  // Any key but Esc disarms the "Esc again" clear.
+  useInput((_input, key) => {
+    if (!key.escape) setEscArmed(false);
+  });
+
+  const putBack = (snapshot: { text: string; images?: PromptImage[] }): void => {
+    syncingRef.current = true;
+    inputRef.current?.restore(snapshot);
+    syncingRef.current = false;
+  };
+
+  const submit = async (text: string, attachments?: PromptAttachments): Promise<void> => {
+    const snapshot = { text: attachments?.displayText ?? text, ...(attachments ? { images: attachments.images } : {}) };
+    // A second Enter while the first send is still creating its session.
+    if (submittingRef.current) {
+      putBack(snapshot);
+      return;
+    }
     onActivity();
     setDismissedHint(null);
-    const shouldClear = await onSubmitPrompt(draftRef.current);
-    if (shouldClear !== false) {
-      setDraft("");
+    submittingRef.current = true;
+    let accepted: boolean | void;
+    try {
+      accepted = await (attachments ? onSubmitPrompt(text, attachments) : onSubmitPrompt(text));
+    } finally {
+      submittingRef.current = false;
     }
+    // Rejected: put the draft back, unless the user already typed a new one.
+    if (accepted === false) putBack(snapshot);
   };
-
-  const append = (text: string): void => {
-    if (text.length > 0) {
-      onActivity();
-      setDraft(draftRef.current + text);
-      dismissHint();
-    }
-  };
-
-  useInput((input, key) => {
-    const current = draftRef.current;
-    if (key.escape) {
-      if (onEscape()) return;
-      if (current.length === 0) {
-        onClose();
-      } else if (escArmed) {
-        setEscArmed(false);
-        setDraft("");
-        dismissHint();
-      } else {
-        setEscArmed(true);
-      }
-      return;
-    }
-    setEscArmed(false);
-
-    if (key.rightArrow) {
-      if (current.length === 0) {
-        onActivity();
-        onActivateSelectedRow();
-      }
-      return;
-    }
-
-    if (key.return) {
-      if (current.trim().length > 0) {
-        void submit();
-      } else {
-        onActivity();
-        onActivateSelectedRow();
-      }
-      return;
-    }
-
-    if (key.backspace || key.delete) {
-      if (current.length > 0) {
-        setDraft(Array.from(current).slice(0, -1).join(""));
-        dismissHint();
-      }
-      return;
-    }
-
-    if (
-      !key.ctrl &&
-      !key.meta &&
-      !key.tab &&
-      !input.includes("\u001b") &&
-      !isSgrMouseSequence(input)
-    ) {
-      append(stripTerminalControls(input));
-    }
-  });
-
-  usePaste((text) => {
-    setEscArmed(false);
-    append(stripTerminalControls(normalizeNewlines(text), { keepLayout: true }));
-  });
-
-  const escArmedNotice = (
-    <Text color={theme.semantic.statusWarning} wrap="truncate">
-      Esc again to clear the draft
-    </Text>
-  );
 
   return (
     <>
-      <Box
-        flexDirection="row"
-        gap={1}
-        borderStyle="round"
-        borderColor={defaultTheme.accent}
-        paddingX={1}
-      >
-        <Text color={defaultTheme.accent}>›</Text>
-        {escArmed && !showDefaults ? (
-          escArmedNotice
-        ) : draft.length > 0 ? (
-          <Text wrap="truncate-start">{draft.replaceAll("\n", "↵")}</Text>
-        ) : (
-          <Text dimColor wrap="truncate">
-            {placeholder}
-          </Text>
-        )}
+      <Box ref={boxRef} flexDirection="column" flexShrink={0}>
+      <PromptInput
+        ref={inputRef}
+        isTurnRunning={false}
+        availableCommands={NO_COMMANDS}
+        accentColor={defaultTheme.accent}
+        mouseEnabled={mouseEnabled}
+        columns={columns}
+        {...(terminalRows !== undefined ? { rows: terminalRows } : {})}
+        {...(maxRows !== undefined ? { maxRows } : {})}
+        placeholder={placeholder}
+        imagesSupported={imagesSupported}
+        {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
+        {...(historyEntries !== undefined ? { historyEntries } : {})}
+        historyArrows={false}
+        {...(slashFilter ? { slashFilter } : {})}
+        {...(escArmed ? { borderLabel: { text: ESC_ARMED_NOTICE, color: theme.semantic.statusWarning } } : {})}
+        onSubmit={(text, attachments) => void submit(text, attachments)}
+        // A new session has no running turn: force-send is a plain send.
+        onForceSend={(text, attachments) => {
+          if (text.trim().length > 0 || attachments) void submit(text, attachments);
+        }}
+        onSubmitEmpty={() => {
+          if (submittingRef.current) return;
+          onActivity();
+          onActivateSelectedRow();
+        }}
+        onCancel={() => {}}
+        onOpenSwitcher={() => {}}
+        onIdleNavigate={(direction) => {
+          onActivity();
+          if (direction === "right") onActivateSelectedRow();
+          else onMoveSelection(direction === "up" ? -1 : 1);
+          return true;
+        }}
+        onEscapeIdle={() => {
+          if (onEscape()) return;
+          if (valueRef.current.length === 0) {
+            onClose();
+          } else if (readEscArmed()) {
+            setEscArmed(false);
+            inputRef.current?.clear();
+          } else {
+            setEscArmed(true);
+          }
+        }}
+        onValueChange={(value) => {
+          valueRef.current = value;
+          onDraftChange?.(value);
+          if (syncingRef.current) return;
+          onActivity();
+          setEscArmed(false);
+          if (value.length > 0) setDismissedHint(hint ?? null);
+        }}
+      />
       </Box>
       {notice || (hint && hint !== dismissedHint) ? (
         <Text color={theme.semantic.statusWarning} wrap="truncate">
@@ -204,23 +231,17 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       ) : null}
       {showDefaults ? (
         <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
-          {escArmed ? (
-            escArmedNotice
-          ) : (
-            <>
-              <Text
-                color={modeDisplay.color}
-                dimColor={modeDisplay.dim}
-                bold={!modeDisplay.dim}
-                wrap="truncate"
-              >
-                {`${modeDisplay.prefix} ${modeDisplay.label}`}
-              </Text>
-              <Text dimColor wrap="truncate">
-                {` · effort: ${effortLabel}`}
-              </Text>
-            </>
-          )}
+          <Text
+            color={modeDisplay.color}
+            dimColor={modeDisplay.dim}
+            bold={!modeDisplay.dim}
+            wrap="truncate"
+          >
+            {`${modeDisplay.prefix} ${modeDisplay.label}`}
+          </Text>
+          <Text dimColor wrap="truncate">
+            {` · effort: ${effortLabel}`}
+          </Text>
         </Box>
       ) : null}
     </>

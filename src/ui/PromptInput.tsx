@@ -156,9 +156,27 @@ export interface PromptInputProps {
   ) => Promise<PromptImage | null>;
   /** Prompt history entries (oldest → newest) for ArrowUp/ArrowDown and Ctrl+R. */
   historyEntries?: readonly string[];
+  /** false: ↑/↓ stop at the first and last line instead of stepping through history (Ctrl+R still works). */
+  historyArrows?: boolean;
+  /**
+   * ↑, ↓ or → on an empty prompt, once history search and the dropdown declined; true when
+   * the parent used it (the Agents view moves its selection). Decided per key, so a key in
+   * the same stdin chunk as typed text sees the text.
+   */
+  onIdleNavigate?: (direction: "up" | "down" | "right") => boolean;
+  /** Esc that nothing in the prompt used (no dropdown, no selection, no running turn). */
+  onEscapeIdle?: () => void;
+  /** Called with the text whenever it changes. */
+  onValueChange?: (value: string) => void;
+  /** Keeps only the slash suggestions this returns true for. */
+  slashFilter?: (name: string) => boolean;
 }
 
 const EMPTY_HISTORY: readonly string[] = [];
+
+function isEmptyInput(state: InputState): boolean {
+  return state.value.length === 0 && state.images.length === 0;
+}
 
 interface VisualRowsCache {
   value: string;
@@ -206,6 +224,11 @@ export const PromptInput = React.memo(function PromptInput({
   probeWorkspacePath = probeWorkspaceFile,
   loadPastedImage = imageFromPastedTextAsync,
   historyEntries = EMPTY_HISTORY,
+  historyArrows = true,
+  onIdleNavigate,
+  onEscapeIdle,
+  onValueChange,
+  slashFilter,
   ref,
 }: PromptInputProps): React.JSX.Element {
   const { accent, dimAccent, colorMode, semantic } = useTheme();
@@ -256,7 +279,8 @@ export const PromptInput = React.memo(function PromptInput({
     if (!preserveHistoryNav && next.value !== stateRef.current.value) {
       historyNavRef.current = IDLE_HISTORY_NAV;
     }
-    if (next.value !== stateRef.current.value) {
+    const changed = next.value !== stateRef.current.value;
+    if (changed) {
       next = {
         ...next,
         dropdownDismissed: false,
@@ -265,6 +289,7 @@ export const PromptInput = React.memo(function PromptInput({
     }
     stateRef.current = next;
     setState(next);
+    if (changed) onValueChange?.(next.value);
   };
   const paste = usePromptPaste({
     stateRef,
@@ -311,6 +336,7 @@ export const PromptInput = React.memo(function PromptInput({
     commitState,
     resetInput,
     onSubmit,
+    slashFilter,
   });
 
   useEffect(() => {
@@ -502,6 +528,8 @@ export const PromptInput = React.memo(function PromptInput({
         }
         if (isTurnRunning) {
           onCancel();
+        } else {
+          onEscapeIdle?.();
         }
         return;
       }
@@ -558,6 +586,13 @@ export const PromptInput = React.memo(function PromptInput({
         }
         if (
           !key.shift &&
+          isEmptyInput(current) &&
+          onIdleNavigate?.(key.upArrow ? "up" : "down")
+        ) {
+          return;
+        }
+        if (
+          !key.shift &&
           key.upArrow &&
           current.value.length === 0 &&
           current.images.length === 0 &&
@@ -584,7 +619,7 @@ export const PromptInput = React.memo(function PromptInput({
           if (current.cursor !== boundary) {
             commitState(moveCursor(current, boundary, true), false, true);
           }
-        } else {
+        } else if (historyArrows) {
           const stash = stashRef.current;
           const step = stepHistory(
             current,
@@ -621,6 +656,17 @@ export const PromptInput = React.memo(function PromptInput({
         current.value.length === 0
       ) {
         onOpenSwitcher();
+        return;
+      }
+
+      if (
+        key.rightArrow &&
+        !key.ctrl &&
+        !key.shift &&
+        !key.meta &&
+        isEmptyInput(current) &&
+        onIdleNavigate?.("right")
+      ) {
         return;
       }
 
