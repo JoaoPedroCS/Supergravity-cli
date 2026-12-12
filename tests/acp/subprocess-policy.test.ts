@@ -790,6 +790,31 @@ describe("debug-log", () => {
     expect(env[1]!.value).toBe(token);
   });
 
+  it.each<[string, DebugDirection, (token: string) => Record<string, unknown>]>([
+    ["a stringified ACP error", "in", (token) => ({
+      id: 3,
+      error: { code: -32602, message: `bad mcpServers: ${JSON.stringify([{ name: "SUPERGRAVITY_MCP_TOKEN", value: token }])}` },
+    })],
+    ["an error data string", "in", (token) => ({ id: 4, error: { code: -32603, message: "x", data: `env SUPERGRAVITY_MCP_TOKEN=${token}` } })],
+    ["MCP initialize metadata", "mcp", (token) => ({ event: "initialize", connection: 1, id: "s", clientInfo: { name: token }, capabilities: { x: [token] } })],
+    ["a key named after the token", "in", (token) => ({ id: 5, result: { [token]: true } })],
+    ["a frame without the env name", "out", (token) => ({ method: "session/prompt", params: { prompt: [{ type: "text", text: `t=${token}` }] } })],
+  ])("scrubs a registered secret wherever it appears: %s (%s)", (_row, direction, build) => {
+    const target = path.join(tmpDir("sgy-redact-secret-"), "debug.jsonl");
+    const logger = createDebugLogger({ enabled: true, filePath: target });
+    const token = "beef".repeat(16);
+    logger.redact(token);
+    const payload = build(token);
+    const before = JSON.stringify(payload);
+    logger.log(direction, payload);
+    logger.close();
+    const written = fs.readFileSync(target, "utf8");
+    expect(written).not.toContain(token);
+    expect(written).toContain("[redacted]");
+    expect(() => JSON.parse(written)).not.toThrow();
+    expect(JSON.stringify(payload)).toBe(before);
+  });
+
   it("elides base64 image data in outgoing prompts without mutating the input", () => {
     const target = path.join(tmpDir("af-redact-"), "debug.jsonl");
     const logger = createDebugLogger({ enabled: true, filePath: target });

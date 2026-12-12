@@ -63,6 +63,8 @@ export interface OrchestratorManagerOptions {
   now?: () => number;
   /** Bridge events, for the `--debug` log. A throwing sink is ignored. */
   onBridgeEvent?: (event: McpBridgeEvent) => void;
+  /** The bridge token, as soon as a bridge exists, so the debug log can scrub it. */
+  onBridgeSecret?: (secret: string) => void;
 }
 
 interface QueuedDelegation {
@@ -173,12 +175,14 @@ export class OrchestratorManager {
   private activeSlots = 0;
   private readonly links: OrchestratorLinkTracker;
   private readonly onBridgeEvent: ((event: McpBridgeEvent) => void) | undefined;
+  private readonly onBridgeSecret: ((secret: string) => void) | undefined;
 
   constructor(options: OrchestratorManagerOptions) {
     this.store = options.store;
     this.client = options.client;
     this.now = options.now ?? Date.now;
     this.onBridgeEvent = options.onBridgeEvent;
+    this.onBridgeSecret = options.onBridgeSecret;
     this.links = new OrchestratorLinkTracker((sessionId, link) =>
       this.store.setOrchestratorLink(sessionId, link),
     );
@@ -491,6 +495,11 @@ export class OrchestratorManager {
         }
       },
     });
+    try {
+      this.onBridgeSecret?.(server.getToken());
+    } catch {
+      // The debug log never touches the bridge.
+    }
 
     const promise = server.start().then(() => {
       if (this.stopped || !this.config.enabled) {

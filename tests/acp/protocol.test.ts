@@ -2379,6 +2379,32 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       },
     },
     {
+      row: "debug log: a token agy echoes inside an error string is scrubbed",
+      run: async () => {
+        const debugPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-mcp-echo-")), "debug.jsonl");
+        const debugLogger = createDebugLogger({ enabled: true, filePath: debugPath });
+        const ctx = createConnectedClient({
+          onSessionNew: (msg, child) => {
+            child.respondError(msg.id!, -32602, `invalid mcpServers: ${JSON.stringify(msg.params!.mcpServers)}`);
+          },
+        }, { debugLogger, orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+        cleanups.push(async () => {
+          await ctx.client.stop();
+          debugLogger.close();
+          expect(ctx.server.invariantErrors).toEqual([]);
+        });
+        await ctx.client.start();
+        await expect(ctx.client.createSession("/repo")).rejects.toThrow();
+        debugLogger.close();
+        const token = (ctx.server.requests.find((r) => r.method === "session/new")!.params.mcpServers as Array<{
+          env: Array<{ name: string; value: string }>;
+        }>)[0]!.env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
+        const written = fs.readFileSync(debugPath, "utf8");
+        expect(written).toContain("invalid mcpServers");
+        expect(written).not.toContain(token);
+      },
+    },
+    {
       row: "disconnect: a listed Planner falls back to attached",
       run: async () => {
         const ctx = await startPlanner();
