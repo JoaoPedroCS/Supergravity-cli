@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AvailableCommand, PromptAttachments } from "../types/acp.js";
 import {
-  filterWorkspaceEntries,
   findActiveMention,
   formatMentionInsertion,
+  matchWorkspaceListing,
+  normalizeMentionQuery,
   type ActiveMention,
   type WorkspaceEntry,
+  type WorkspaceListing,
 } from "../input/workspace-files.js";
 import type { FileIconMode } from "../store/local-config.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
@@ -21,14 +23,29 @@ import {
 
 const MAX_MENTION_RESULTS = 50;
 const WORKSPACE_REFRESH_MS = 5_000;
-const NO_ENTRIES: WorkspaceEntry[] = [];
+const NO_LISTING: WorkspaceListing = { entries: [], complete: true, source: "readdir" };
 
 /** The listing of one folder. `failed` holds the `@` query it failed on, retried only on a new one. */
 interface WorkspaceIndex {
   root: string;
-  entries: WorkspaceEntry[];
+  listing: WorkspaceListing;
   loadedAt: number;
+  /** Bumped per published listing: a probe result belongs to one revision. */
+  revision: number;
   failed?: string;
+}
+
+/** A path lookup's identity: the folder, its listing revision and the normalized query. */
+const probeKeyOf = (root: string, revision: number, query: string): string =>
+  `${root}\0${revision}\0${query}`;
+
+/** A readdir listing that stopped early may miss an exact path: look that one up on disk. */
+function wantsProbe(listing: WorkspaceListing, query: string): boolean {
+  if (listing.complete || listing.source !== "readdir") return false;
+  const normalized = normalizeMentionQuery(query).replace(/\/+$/, "");
+  if (normalized.length === 0) return false;
+  const lower = normalized.toLowerCase();
+  return !listing.entries.some((entry) => (entry.lowerPath ?? entry.path.toLowerCase()) === lower);
 }
 
 interface ActiveMentionMatches {
@@ -40,7 +57,8 @@ interface PromptDropdownOptions {
   state: InputState;
   availableCommands: readonly AvailableCommand[];
   workspaceRoot?: string;
-  listWorkspaceEntries: (root: string) => Promise<WorkspaceEntry[]>;
+  listWorkspaceEntries: (root: string) => Promise<WorkspaceListing>;
+  probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
   fileIcons: FileIconMode;
   commitState: (state: InputState) => void;
   resetInput: (state: InputState) => void;
@@ -52,6 +70,7 @@ export function usePromptDropdown({
   availableCommands,
   workspaceRoot,
   listWorkspaceEntries,
+  probeWorkspacePath,
   fileIcons,
   commitState,
   resetInput,
@@ -86,8 +105,37 @@ export function usePromptDropdown({
     };
   }, []);
 
-  const entriesOf = (idx: WorkspaceIndex | null): WorkspaceEntry[] =>
-    idx !== null && idx.root === workspaceRoot ? idx.entries : NO_ENTRIES;
+  const revisionRef = useRef(0);
+  // Path lookups: one in flight, the newest wanted one waiting; settled results per key.
+  const probeResultsRef = useRef(new Map<string, WorkspaceEntry | null>());
+  const probeInFlightRef = useRef<string | null>(null);
+  const probeNextRef = useRef<{ key: string; root: string; query: string } | null>(null);
+  const [probeRevision, setProbeRevision] = useState(0);
+  const matchCacheRef = useRef<{ index: WorkspaceIndex | null; query: string; probe: number; matches: WorkspaceEntry[] } | null>(null);
+
+  const indexFor = (idx: WorkspaceIndex | null): WorkspaceIndex | null =>
+    idx !== null && idx.root === workspaceRoot ? idx : null;
+
+  /** One matcher for render and keys, so Enter and Tab pick exactly the row shown. */
+  const matchesFor = (idx: WorkspaceIndex | null, query: string): WorkspaceEntry[] => {
+    const current = indexFor(idx);
+    const probeStamp = probeRevision;
+    const cached = matchCacheRef.current;
+    if (cached && cached.index === current && cached.query === query && cached.probe === probeStamp) {
+      return cached.matches;
+    }
+    const listing = current?.listing ?? NO_LISTING;
+    let matches = matchWorkspaceListing(listing, query, MAX_MENTION_RESULTS);
+    if (current && wantsProbe(listing, query)) {
+      const key = probeKeyOf(current.root, current.revision, normalizeMentionQuery(query).replace(/\/+$/, ""));
+      const hit = probeResultsRef.current.get(key);
+      if (hit) {
+        matches = [hit, ...matches.filter((m) => m.path !== hit.path || m.isDir !== hit.isDir)].slice(0, MAX_MENTION_RESULTS);
+      }
+    }
+    matchCacheRef.current = { index: current, query, probe: probeStamp, matches };
+    return matches;
+  };
 
   const suggestions = useMemo(
     () => getSlashSuggestions(state.value, availableCommands),
@@ -97,9 +145,45 @@ export function usePromptDropdown({
     () =>
       suggestions.length > 0
         ? null
-        : getActiveMentionMatches(state.value, state.cursor, workspaceRoot, entriesOf(index)),
-    [suggestions.length, state.value, state.cursor, workspaceRoot, index],
+        : getActiveMention(state.value, state.cursor, workspaceRoot, (q) => matchesFor(index, q)),
+    [suggestions.length, state.value, state.cursor, workspaceRoot, index, probeRevision],
   );
+
+  // Look up an exact path a partial readdir listing does not hold.
+  const probeKey =
+    mentionState && !state.dropdownDismissed && index !== null && index.root === workspaceRoot && probeWorkspacePath && wantsProbe(index.listing, mentionState.mention.query)
+      ? probeKeyOf(index.root, index.revision, normalizeMentionQuery(mentionState.mention.query).replace(/\/+$/, ""))
+      : null;
+  const probeKeyRef = useRef<string | null>(null);
+  probeKeyRef.current = probeKey;
+  const probePending = probeKey !== null && !probeResultsRef.current.has(probeKey);
+  useEffect(() => {
+    if (probeKey === null || probeResultsRef.current.has(probeKey) || !probeWorkspacePath) return;
+    const [root, , query] = probeKey.split("\0") as [string, string, string];
+    const start = (key: string, probeRoot: string, probeQuery: string): void => {
+      probeInFlightRef.current = key;
+      const settle = (hit: WorkspaceEntry | null): void => {
+        if (!mountedRef.current) return;
+        probeInFlightRef.current = null;
+        // Only the key still wanted is kept; a stale answer is dropped.
+        if (probeKeyRef.current === key) {
+          probeResultsRef.current.set(key, hit);
+          setProbeRevision((n) => n + 1);
+        }
+        const next = probeNextRef.current;
+        probeNextRef.current = null;
+        if (next && next.key === probeKeyRef.current && !probeResultsRef.current.has(next.key)) {
+          start(next.key, next.root, next.query);
+        }
+      };
+      probeWorkspacePath(probeRoot, probeQuery).then(settle, () => settle(null));
+    };
+    if (probeInFlightRef.current !== null) {
+      if (probeInFlightRef.current !== probeKey) probeNextRef.current = { key: probeKey, root, query };
+      return;
+    }
+    start(probeKey, root, query);
+  }, [probeKey, probeWorkspacePath]);
 
   useEffect(() => {
     if (!mentionState || state.dropdownDismissed || workspaceRoot === undefined) {
@@ -126,12 +210,21 @@ export function usePromptDropdown({
       if (rootRef.current !== root) {
         return; // a later visit to this folder lists it again
       }
+      // A new listing starts a new revision: earlier path lookups no longer apply.
+      probeResultsRef.current.clear();
       indexRef.current = next;
       setIndex(next);
     };
     void listWorkspaceEntries(root).then(
-      (entries) => settle({ root, entries, loadedAt: Date.now() }),
-      () => settle({ root, entries: [], loadedAt: 0, failed: query }),
+      (listing) => settle({ root, listing, loadedAt: Date.now(), revision: ++revisionRef.current }),
+      () =>
+        settle({
+          root,
+          listing: { entries: [], complete: false, source: "readdir" },
+          loadedAt: 0,
+          revision: ++revisionRef.current,
+          failed: query,
+        }),
     );
   }, [mentionState, state.dropdownDismissed, workspaceRoot, listWorkspaceEntries]);
 
@@ -145,11 +238,8 @@ export function usePromptDropdown({
   ): ActiveMentionMatches | null =>
     current.dropdownDismissed || currentSuggestions.length > 0
       ? null
-      : getActiveMentionMatches(
-          current.value,
-          current.cursor,
-          workspaceRoot,
-          entriesOf(indexRef.current),
+      : getActiveMention(current.value, current.cursor, workspaceRoot, (q) =>
+          matchesFor(indexRef.current, q),
         );
 
   const applyMentionCompletion = (
@@ -302,12 +392,15 @@ export function usePromptDropdown({
     !state.dropdownDismissed && activeSuggestions.length === 0 && mentionState?.matches.length === 0
       ? mentionState.mention
       : null;
+  const shownIndex = indexFor(index);
   const emptyLabel =
     emptyMention === null
       ? undefined
-      : index?.root === workspaceRoot
-        ? `No files match "${emptyMention.query}"`
-        : "Indexing files…";
+      : shownIndex === null || probePending
+        ? "Indexing files…"
+        : shownIndex.listing.complete
+          ? `No files match "${emptyMention.query}"`
+          : `No indexed file matches "${emptyMention.query}" (the index is incomplete)`;
   const selectedIndex =
     activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
   const items = useMemo<DropdownItem[]>(() => {
@@ -348,11 +441,11 @@ function getSlashSuggestions(
   return buildSlashSuggestions(value.slice(1), availableCommands);
 }
 
-function getActiveMentionMatches(
+function getActiveMention(
   value: string,
   cursor: number,
   workspaceRoot: string | undefined,
-  entries: readonly WorkspaceEntry[],
+  match: (query: string) => WorkspaceEntry[],
 ): ActiveMentionMatches | null {
   if (workspaceRoot === undefined) {
     return null;
@@ -361,10 +454,7 @@ function getActiveMentionMatches(
   if (!mention) {
     return null;
   }
-  return {
-    mention,
-    matches: filterWorkspaceEntries(entries, mention.query, MAX_MENTION_RESULTS),
-  };
+  return { mention, matches: match(mention.query) };
 }
 
 function completionFor(suggestion: SlashSuggestion): string {
