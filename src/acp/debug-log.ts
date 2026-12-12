@@ -103,11 +103,15 @@ export function pruneDebugLogs(dir: string, options: PruneOptions): string[] {
   const currentName = path.basename(options.currentPath);
   const ordered = [...runs.values()].sort((a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : b.pid - a.pid));
   const deleted: string[] = [];
-  let kept = 0;
+  const hasCurrent = ordered.some((run) =>
+    run.files.some((file) => path.basename(file) === currentName),
+  );
+  let remaining = options.keepRuns - Number(hasCurrent);
   for (const run of ordered) {
     const current = run.files.some((file) => path.basename(file) === currentName);
-    if (current || kept < options.keepRuns) {
-      kept += 1;
+    if (current) continue;
+    if (remaining > 0) {
+      remaining -= 1;
       continue;
     }
     if (run.recent || options.isPidAlive(run.pid) !== false) continue;
@@ -258,6 +262,7 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
   const maxPartBytes = Math.max(options.maxPartBytes ?? DEFAULT_MAX_PART_BYTES, MARKER_RESERVE_BYTES * 2);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   let fd: number | null = openPart(targetPath);
+  let currentIdentity = fs.fstatSync(fd);
   pruneDebugLogs(path.dirname(targetPath), {
     keepRuns: options.keepRuns ?? DEFAULT_KEEP_RUNS,
     now: (options.now ?? Date.now)(),
@@ -270,7 +275,11 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
   let partBytes = 0;
   let part = 1;
   // The older part this logger created, so a later rotation replaces only its own file.
-  let olderIdentity: { dev: number; ino: number } | null = null;
+  let olderIdentity: fs.Stats | null = null;
+  const owns = (file: string, identity: fs.Stats | null) => {
+    const stat = lstatOrNull(file);
+    return identity && stat?.isFile() && stat.dev === identity.dev && stat.ino === identity.ino;
+  };
 
   const closeFdSafe = (): void => {
     if (fd === null) {
@@ -306,22 +315,23 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
     }
   };
 
-  // Close, rename to the older part, open a fresh part: the order Windows needs. Any
-  // failure, or an older part this logger didn't create, stops logging.
+  // Close before moving the part on Windows. Stop on any rotation failure.
   const rotate = (): boolean => {
     closeFdSafe();
     try {
-      const existing = lstatOrNull(olderPath);
-      if (existing) {
-        if (!olderIdentity || existing.dev !== olderIdentity.dev || existing.ino !== olderIdentity.ino) return false;
+      if (!owns(targetPath, currentIdentity)) return false;
+      if (olderIdentity) {
+        if (!owns(olderPath, olderIdentity)) return false;
         fs.unlinkSync(olderPath);
       }
-      fs.renameSync(targetPath, olderPath);
-      const moved = fs.lstatSync(olderPath);
-      olderIdentity = { dev: moved.dev, ino: moved.ino };
+      // Linking fails atomically if another file already occupies the destination.
+      fs.linkSync(targetPath, olderPath);
+      olderIdentity = currentIdentity;
+      fs.unlinkSync(targetPath);
       fd = openPart(targetPath);
+      currentIdentity = fs.fstatSync(fd);
     } catch {
-      fd = null;
+      closeFdSafe();
       return false;
     }
     part += 1;
@@ -381,7 +391,10 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
       closeFdSafe();
     },
     survivingPaths(): string[] {
-      return [targetPath, olderPath].filter((file) => lstatOrNull(file)?.isFile());
+      const paths: string[] = [];
+      if (owns(targetPath, currentIdentity)) paths.push(targetPath);
+      if (owns(olderPath, olderIdentity)) paths.push(olderPath);
+      return paths;
     },
   };
 }

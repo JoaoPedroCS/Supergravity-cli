@@ -813,17 +813,20 @@ describe("debug-log", () => {
       }
     });
 
-    it.runIf(isPosix)("stops logging instead of replacing an older part it did not create", () => {
+    it.runIf(isPosix).each(["file", "symlink"])("leaves an unrelated older %s alone", (kind) => {
       const dir = tmpDir("sgy-debug-planted-");
       const target = path.join(dir, "debug.jsonl");
       const outside = path.join(dir, "outside.txt");
       fs.writeFileSync(outside, "keep");
-      fs.symlinkSync(outside, path.join(dir, "debug.1.jsonl"));
+      const older = path.join(dir, "debug.1.jsonl");
+      if (kind === "symlink") fs.symlinkSync(outside, older);
+      else fs.writeFileSync(older, "keep");
       const logger = createDebugLogger({ enabled: true, filePath: target, maxPartBytes: 512 });
       for (let id = 0; id < 6; id += 1) logger.log("in", { id, pad: "x".repeat(120) });
       logger.close();
       expect(fs.readFileSync(outside, "utf8")).toBe("keep");
-      expect(fs.lstatSync(path.join(dir, "debug.1.jsonl")).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(older, "utf8")).toBe("keep");
+      expect(logger.survivingPaths()).toEqual([target]);
       expect(readFrames(target)[0]).toMatchObject({ payload: { id: 0 } });
     });
   });
