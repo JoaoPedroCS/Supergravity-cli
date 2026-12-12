@@ -22,6 +22,7 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
 - `npm run dev`: runs from source. `npm start` runs `dist/cli.js`. Both run React's production build unless `NODE_ENV` is set (`src/react-runtime.ts`).
   - Flags: `--isolated` (alias `--process-per-session`), `--debug`, `--no-mouse`, `--cwd <dir>` (open sessions in `<dir>` instead of the launch folder).
 - `npm run generate:mascot`: regenerates `src/mascot/model-art.generated.ts`.
+- `npm run probe:mcp`: after `npm run build`, checks that the Custom Orchestrator shim reaches its own bridge and lists `delegate_task` (no agy needed; `node --import tsx scripts/mcp-probe.mjs --src` for the dev shim).
 
 ## Map
 - **`src/cli.ts`:** the agy version/auth gate, signals, exit codes and terminal restore. `src/cli-args.ts`: flag parsing and `--cwd` resolution (no UI imports, so `--help` stays fast). `src/react-runtime.ts`: loads React's production build.
