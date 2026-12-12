@@ -330,6 +330,16 @@ export function App({
   const activeTranscriptExpanded = activeSessionId
     ? (expandedBySession.get(activeSessionId) ?? false)
     : false;
+  const transcriptViewRef = useRef({ columns, expanded: activeTranscriptExpanded });
+  transcriptViewRef.current = { columns, expanded: activeTranscriptExpanded };
+  // The tool viewer yields to a permission or a question (they stay pending) and to another session.
+  const viewedSessionId = overlay?.kind === "tool_view" ? overlay.target.sessionId : null;
+  const askingUser = pendingPermission !== null || pendingAskQuestions !== null;
+  useEffect(() => {
+    if (viewedSessionId !== null && (askingUser || viewedSessionId !== activeSessionId)) {
+      setOverlay((current) => (current?.kind === "tool_view" ? null : current));
+    }
+  }, [viewedSessionId, askingUser, activeSessionId]);
   const toggleTranscriptExpanded = useCallback(() => {
     const sid = activeSessionRef.current?.sessionId;
     if (!sid) return;
@@ -426,6 +436,7 @@ export function App({
     newSessionDefaultsRef,
     workspaceRoot,
     launchFolder,
+    transcriptViewRef,
     quotaManager,
     remoteControl,
     launchAutoCompact: activeAutoCompact,
@@ -634,6 +645,7 @@ export function App({
       onConfirmRestart: submission.restartBackend,
       onSessionlessSlash: submission.runSessionlessSlash,
       onHistoryRecorded: bumpHistoryRevision,
+      onNavigateToolView: (target) => setOverlay({ kind: "tool_view", target }),
     }),
     [
       closeOverlay,

@@ -2231,7 +2231,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       };
       await openAgents();
       await typeAndSubmit(instance, "/help");
-      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Show available commands"));
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Esc close") && f.includes("Help"));
       await pressEsc(instance.stdin);
       expect(loadPromptHistory(file)).toEqual([]);
       await openAgents();

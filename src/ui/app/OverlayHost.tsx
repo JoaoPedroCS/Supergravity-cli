@@ -1,4 +1,5 @@
 import React from "react";
+import type { ToolViewTarget } from "../tool-call-view.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
 import { useInput } from "ink";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
@@ -32,6 +33,11 @@ const LazyHelpOverlay = React.lazy(() =>
 const LazyConfigPicker = React.lazy(() =>
   import("../ConfigPicker.js").then(({ ConfigPicker }) => ({
     default: ConfigPicker,
+  })),
+);
+const LazyToolCallViewer = React.lazy(() =>
+  import("../ToolCallViewer.js").then(({ ToolCallViewer }) => ({
+    default: ToolCallViewer,
   })),
 );
 const LazyContextPanel = React.lazy(() =>
@@ -104,6 +110,8 @@ export interface OverlayHandlers {
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   /** A prompt history entry was recorded (the Agents draft). */
   onHistoryRecorded?: () => void;
+  /** `/view`: `[` / `]` moved to another call. */
+  onNavigateToolView: (target: ToolViewTarget) => void;
 }
 
 export interface OverlayHostProps {
@@ -345,6 +353,19 @@ function OverlayHostContent({
           maxHeightRows={overlayBudgetRows}
           columns={columns}
           onClose={handlers.onClose}
+        />
+      );
+    case "tool_view":
+      return (
+        <LazyToolCallViewer
+          key={`${overlay.target.entryId}:${overlay.target.toolCallId}`}
+          session={session}
+          target={overlay.target}
+          columns={columns}
+          maxHeightRows={overlayBudgetRows}
+          workspaceRoot={session?.cwd || launchFolder}
+          onClose={handlers.onClose}
+          onNavigate={handlers.onNavigateToolView}
         />
       );
     case "help":

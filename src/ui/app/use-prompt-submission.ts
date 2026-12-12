@@ -63,6 +63,8 @@ export interface PromptSubmissionDeps {
   workspaceRoot: string;
   /** The folder new sessions open in; also the fallback cwd of a session without one. */
   launchFolder: string;
+  /** How the transcript shows tool rows now (`/view` picks a call it hides content of). */
+  transcriptViewRef?: React.RefObject<{ columns: number; expanded: boolean }>;
   quotaManager?: QuotaManager | undefined;
   remoteControl?: RemoteControl | undefined;
   launchAutoCompact: ParsedAutoCompactOverride | null;
@@ -110,6 +112,7 @@ export function usePromptSubmission({
   newSessionDefaultsRef,
   workspaceRoot,
   launchFolder,
+  transcriptViewRef,
   quotaManager,
   remoteControl,
   launchAutoCompact,
@@ -308,8 +311,10 @@ export function usePromptSubmission({
       ...(onRemovePersistedSession ? { onRemovePersistedSession } : {}),
       localConfig: localConfigRef.current,
       updateConfig,
+      ...(transcriptViewRef ? { transcriptView: transcriptViewRef.current } : {}),
     }),
     [
+      transcriptViewRef,
       store,
       client,
       quotaManager,

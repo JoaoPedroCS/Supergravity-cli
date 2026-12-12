@@ -86,6 +86,8 @@ export interface ToolCallDiff {
     added: number;
     removed: number;
     ops: readonly CollapsedDiffOp[];
+    /** Collapsed ops past the stored ones: dropped on arrival, never shown anywhere. */
+    omittedOps?: number;
   };
 }
 

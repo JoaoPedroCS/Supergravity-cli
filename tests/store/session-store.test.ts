@@ -1377,6 +1377,29 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     expect(bigTc.diffs![0]!.precomputed!.added).toBeGreaterThanOrEqual(1);
   });
 
+  it.each<[string, (old: string) => string, number]>([
+    ["one changed line keeps every collapsed op", (old) => `${old}\nconst addedLine = 9999;\n`, 0],
+    ["every line changed keeps 250 ops and counts the rest", (old) => old.replaceAll("const", "let"), 3_750],
+  ])("a diff over the memory cap: %s", (_row, edit, omitted) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-big"));
+    store.beginTurn("s-big", "go");
+    const old = Array.from({ length: 2_000 }, (_, i) => `const line_${i} = ${i};`).join("\n");
+    store.applySessionUpdate("s-big", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc",
+      title: "Edit huge.ts",
+      kind: "edit",
+      status: "completed",
+      content: [{ type: "diff", path: "/repo/huge.ts", oldText: old, newText: edit(old) }],
+    });
+    const pre = store.getSession("s-big")!.activeTurn!.toolCalls[0]!.diffs![0]!.precomputed!;
+    expect(pre.omittedOps ?? 0).toBe(omitted);
+    expect(pre.ops.length).toBeLessThanOrEqual(250);
+    // No synthetic "more diff lines" op: the loss is a count, not a line.
+    expect(pre.ops.some((op) => /more diff lines/.test(op.line))).toBe(false);
+  });
+
   it("setSessionRole clears parentSessionId for non-builder roles and setSessionMetaBatch mirrors role/parentSessionId", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-role"));

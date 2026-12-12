@@ -157,16 +157,7 @@ function parseToolDiffs(content: unknown): {
           const ops = diffLines(oldText, newText);
           const stats = computeDiffStats(ops);
           const collapsed = collapseDiffOps(ops, 3);
-          const boundedOps =
-            collapsed.length > MAX_PRECOMPUTED_DIFF_OPS
-              ? [
-                  ...collapsed.slice(0, MAX_PRECOMPUTED_DIFF_OPS),
-                  {
-                    op: "…" as const,
-                    line: `… +${collapsed.length - MAX_PRECOMPUTED_DIFF_OPS} more diff lines`,
-                  },
-                ]
-              : collapsed;
+          const omittedOps = Math.max(0, collapsed.length - MAX_PRECOMPUTED_DIFF_OPS);
           diffs.push({
             path: p,
             oldText: null,
@@ -174,7 +165,8 @@ function parseToolDiffs(content: unknown): {
             precomputed: {
               added: stats.added,
               removed: stats.removed,
-              ops: boundedOps,
+              ops: omittedOps > 0 ? collapsed.slice(0, MAX_PRECOMPUTED_DIFF_OPS) : collapsed,
+              ...(omittedOps > 0 ? { omittedOps } : {}),
             },
           });
         } else {

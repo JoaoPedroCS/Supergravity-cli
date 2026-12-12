@@ -8,6 +8,7 @@ import type { SessionState, ToolCallRecord, TranscriptEntry } from "../../src/ty
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { renderTty, waitForFrame } from "../helpers/ui.js";
+import { cellWidth as cellWidthOf } from "../../src/ui/text-layout.js";
 import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
@@ -2835,5 +2836,156 @@ describe("code block language header width", () => {
     expect(formatCodeLangHeader("ts", 7).endsWith("…")).toBe(true);
     expect(formatCodeLangHeader("日本", 10)).toBe("── 日本 ──");
     expect(formatCodeLangHeader("日本", 9).endsWith("…")).toBe(true);
+  });
+});
+
+describe("tool call viewer (/view) over the real App", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!();
+  });
+  const added = Array.from({ length: 250 }, (_, i) => `added line ${i + 1}`).join("\n");
+
+  async function startViewerApp(opts: { columns?: number; rows?: number } = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-viewer-"));
+    const localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        const sessionId = (msg.params as { sessionId: string }).sessionId;
+        const u = (update: Record<string, unknown>) => child.notify("session/update", { sessionId, update });
+        u({
+          sessionUpdate: "tool_call",
+          toolCallId: "e-big",
+          title: "Edit big.ts",
+          kind: "edit",
+          status: "completed",
+          locations: [{ path: "/workspace/app/big.ts" }],
+          content: [{ type: "diff", path: "/workspace/app/big.ts", newText: added }],
+        });
+        u({
+          sessionUpdate: "tool_call",
+          toolCallId: "x-run",
+          title: "npm run lint",
+          kind: "execute",
+          status: "completed",
+          rawInput: { CommandLine: "npm run lint" },
+          rawOutput: { output: "out 1\nout 2\n\tout 3 \u001b[31mred\u001b[0m\nout 4\nout 5\n", exit_code: 0 },
+        });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All done." } });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    await client.start();
+    const sid = await client.createSession("/workspace/app");
+    store.setActiveSession(sid);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore } as never),
+      { columns: opts.columns ?? 100, rows: opts.rows ?? 40 },
+    );
+    cleanups.push(async () => {
+      await tty.unmount();
+      await client.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+      expect(server.invariantErrors).toEqual([]);
+    });
+    const type = async (s: string) => {
+      await act(async () => {
+        tty.stdin.write(s);
+      });
+    };
+    const frame = (predicate: (f: string) => boolean, timeoutMs?: number) =>
+      waitForFrame(tty.getLastFrame, predicate, timeoutMs);
+    const submit = async (text: string) => {
+      await type(text);
+      await frame((f) => f.includes(text));
+      await type("\r");
+    };
+    return { tty, type, frame, submit, server, store, sid };
+  }
+
+  const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
+  const firstAdded = (f: string) => f.split("\n").find((l) => /added line \d+/.test(l))?.match(/added line \d+/)?.[0];
+
+  it("Ctrl+O shows 200 lines and offers /view, which pages to line 250 and Esc gives back the scrolled transcript", async () => {
+    const { type, frame, submit, server } = await startViewerApp();
+    await submit("go");
+    const collapsed = await frame((f) => f.includes("All done."));
+    expect(collapsed).toContain("(ctrl+o to expand · /view for all)");
+
+    await type("\x0f");
+    const expanded = await frame((f) => f.includes("added line 200") && f.includes("more diff lines"));
+    const hint = expanded.split("\n").find((l) => l.includes("more diff lines"))!;
+    expect(hint).toContain("+50 more diff lines (/view to see them)");
+    expect(hint).not.toMatch(/ctrl\+o/i);
+    expect(expanded).not.toContain("added line 201");
+
+    await type(PAGE_UP);
+    const scrolled = await frame((f) => !f.includes("added line 200"));
+    const pinned = firstAdded(scrolled);
+    expect(pinned).toBeDefined();
+
+    await submit("/view");
+    const opened = await frame((f) => viewerOpen(f) && f.includes("Edit big.ts"));
+    expect(opened).toContain("call 1/2");
+    await type("\u001b[F");
+    await frame((f) => viewerOpen(f) && f.includes("added line 250"));
+    await type("\u001b");
+    const back = await frame((f) => !viewerOpen(f));
+    expect(firstAdded(back)).toBe(pinned);
+    expect(server.prompts.map((p) => JSON.stringify(p.prompt))).not.toContain(expect.stringContaining("/view"));
+    expect(server.prompts).toHaveLength(1);
+  });
+
+  it("picks the newest call that hides content, moves with [ and ], keeps blank-free output clean, and reports usage and an empty session", async () => {
+    const { type, frame, submit, store, sid, server } = await startViewerApp();
+    await submit("/view");
+    await frame((f) => f.includes("No tool calls to view yet"));
+    await submit("/view now");
+    await frame((f) => f.includes("Usage: /view"));
+
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    await submit("/view");
+    const run = await frame((f) => viewerOpen(f) && f.includes("out 5"));
+    expect(run).toContain("call 2/2");
+    expect(run).toContain("$ npm run lint");
+    expect(run).toMatch(/ {2,}out 3 red/);
+    await type("[");
+    await frame((f) => viewerOpen(f) && f.includes("call 1/2") && f.includes("added line 1"));
+    await type("]");
+    await frame((f) => viewerOpen(f) && f.includes("call 2/2"));
+    // Several keys in one chunk all apply.
+    await type("[]]");
+    await frame((f) => viewerOpen(f) && f.includes("call 2/2"));
+
+    // A permission request takes over: the viewer closes and the request stays pending.
+    server.children[0]!.requestClient("perm-view", "session/request_permission", {
+      sessionId: sid,
+      toolCall: { toolCallId: "p1", title: "Run rm", name: "run_command", rawInput: { CommandLine: "rm x" } },
+      options: [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    const taken = await frame((f) => !viewerOpen(f) && f.includes("Run rm"));
+    expect(taken).not.toContain("out 5\n");
+    expect(store.getSession(sid)?.pendingPermission).not.toBeNull();
+  });
+
+  it("wraps long rows at a narrow width and follows the tail after End", async () => {
+    const { type, frame, submit } = await startViewerApp({ columns: 40, rows: 30 });
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    await submit("/view");
+    await frame((f) => viewerOpen(f) && f.includes("out 1"));
+    await type("[");
+    await frame((f) => viewerOpen(f) && f.includes("added line 1"));
+    await type("\u001b[F");
+    const end = await frame((f) => f.includes("added line 250"));
+    for (const line of end.split("\n")) expect(cellWidthOf(line)).toBeLessThanOrEqual(40);
+    await type("\u001b[A");
+    await frame((f) => !f.includes("added line 250"));
+    await type("\u001b[H");
+    await frame((f) => f.includes("added line 1\n") || /added line 1\s/.test(f));
   });
 });

@@ -1,6 +1,7 @@
 import type { CopyTarget } from "../copy-targets.js";
 import type { SettingsTab } from "../SettingsModal.js";
 import type { PickerKind } from "../slash-commands.js";
+import type { ToolViewTarget } from "../tool-call-view.js";
 
 /**
  * The single overlay that can be open over the chat. Opening one replaces whatever
@@ -16,7 +17,8 @@ export type Overlay =
   | { kind: "init_confirm" }
   | { kind: "restart_confirm"; activeTurnCount: number }
   | { kind: "settings"; tab: SettingsTab }
-  | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string };
+  | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string }
+  | { kind: "tool_view"; target: ToolViewTarget };
 
 /** Every open overlay takes over input: the prompt is disabled and Ctrl+C must not clear its draft. */
 export function isBlockingOverlay(overlay: Overlay | null): boolean {
