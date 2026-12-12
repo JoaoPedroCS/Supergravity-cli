@@ -9,6 +9,8 @@ export type DebugDirection = "in" | "out" | "mcp";
 export interface DebugLogger {
   readonly filePath: string | null;
   log(direction: DebugDirection, payload: unknown): void;
+  /** Register a secret: every later line has each occurrence replaced by `[redacted]`. */
+  redact(secret: string): void;
   close(): void;
 }
 
@@ -65,23 +67,39 @@ function shouldRedactImages(direction: DebugDirection, payload: unknown): boolea
 
 /** The env entry that carries the orchestrator bridge's secret in `mcpServers`. */
 const BRIDGE_TOKEN_ENV = "SUPERGRAVITY_MCP_TOKEN";
+const REDACTED = "[redacted]";
 
 /** JSON replacer that blanks the bridge token in any `{ name, value }` env entry. */
 function bridgeTokenReplacer(_key: string, value: unknown): unknown {
   if (isRecord(value) && value.name === BRIDGE_TOKEN_ENV && typeof value.value === "string") {
-    return { ...value, value: "[redacted]" };
+    return { ...value, value: REDACTED };
   }
   return value;
 }
 
-function serializeEntry(entry: { direction: DebugDirection; payload: unknown }): string {
-  const line = shouldRedactImages(entry.direction, entry.payload)
+/** Replace every registered secret in a serialized line, wherever and however deep it sits. */
+function scrubSecrets(line: string, secrets: ReadonlySet<string>): string {
+  let scrubbed = line;
+  for (const secret of secrets) {
+    if (scrubbed.includes(secret)) scrubbed = scrubbed.split(secret).join(REDACTED);
+  }
+  return scrubbed;
+}
+
+function serializeEntry(
+  entry: { direction: DebugDirection; payload: unknown },
+  secrets: ReadonlySet<string>,
+): string {
+  let line = shouldRedactImages(entry.direction, entry.payload)
     ? JSON.stringify(entry, imageDataReplacer)
     : JSON.stringify(entry);
-  // Session requests that attach the orchestrator carry the token in `mcpServers[].env`.
-  return line.includes(`"${BRIDGE_TOKEN_ENV}"`)
-    ? JSON.stringify(JSON.parse(line) as unknown, bridgeTokenReplacer)
-    : line;
+  // Session requests that attach the orchestrator carry the token in `mcpServers[].env`,
+  // even a token this logger was never told about.
+  if (line.includes(`"${BRIDGE_TOKEN_ENV}"`)) {
+    line = JSON.stringify(JSON.parse(line) as unknown, bridgeTokenReplacer);
+  }
+  // Anything else (a stringified error, MCP metadata) loses the actual secret value.
+  return scrubSecrets(line, secrets);
 }
 
 /**
@@ -93,6 +111,7 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
     return {
       filePath: null,
       log: () => {},
+      redact: () => {},
       close: () => {},
     };
   }
@@ -114,6 +133,7 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
   const { O_WRONLY, O_CREAT, O_EXCL, O_APPEND } = fs.constants;
   let fd: number | null = fs.openSync(targetPath, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0o600);
   let pending: string[] = [];
+  const secrets = new Set<string>();
   let flushTimer: NodeJS.Immediate | null = null;
 
   const closeFdSafe = (): void => {
@@ -160,13 +180,17 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
         direction,
         payload,
       };
-      const line = serializeEntry(entry);
+      const line = serializeEntry(entry, secrets);
       pending.push(`${line}\n`);
       if (flushTimer === null) {
         // Batch writes outside ACP dispatch while keeping exit cleanup synchronous.
         flushTimer = setImmediate(flush);
         flushTimer.unref?.();
       }
+    },
+    redact(secret: string): void {
+      // A short secret would scrub ordinary text (and could split JSON escapes); tokens are 64 hex.
+      if (secret.length >= 16) secrets.add(secret);
     },
     close(): void {
       if (flushTimer !== null) {

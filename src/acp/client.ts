@@ -143,6 +143,7 @@ export class AcpClient {
       ...(options.orchestratorConfig ? { config: options.orchestratorConfig } : {}),
       ...(options.now ? { now: options.now } : {}),
       onBridgeEvent: (event) => this.debugLogger.log("mcp", event),
+      onBridgeSecret: (secret) => this.debugLogger.redact(secret),
     });
   }
 
