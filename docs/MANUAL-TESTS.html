@@ -167,7 +167,7 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <pre>sgy</pre></li>
 <li><label><input type="checkbox"> <b><code>Ctrl+Z</code> during a running turn:</b> send this, press <code>Ctrl+Z</code> while it runs → the line says agy is paused too; wait 10 s, <code>fg</code> → the turn finishes normally.</label>
 <pre>Run this shell command: sleep 20; echo done</pre></li>
-<li><label><input type="checkbox"> <b><code>Ctrl+Z</code>, then <code>bg</code>, then <code>fg</code>:</b> after <code>bg</code> the job stops again by itself (no garbled screen, no keys stolen from the shell); <code>fg</code> resumes normally.</label></li>
+<li><label><input type="checkbox"> <b><code>Ctrl+Z</code>, then <code>bg</code>, then <code>fg</code>:</b> after <code>bg</code> the job stops again by itself (no garbled screen, mouse clicks print no junk, long lines still wrap, no keys stolen from the shell); <code>fg</code> resumes normally.</label></li>
 <li><label><input type="checkbox"> <b>Resize while suspended:</b> <code>Ctrl+Z</code>, resize the window, <code>fg</code> → the screen is laid out for the new size.</label></li>
 <li><label><input type="checkbox"> <b><code>Ctrl+Z</code> with the kitty keyboard protocol:</b> same check in Konsole or kitty (sends <code>CSI 122;5u</code>, not the plain byte).</label></li>
 <li><label><input type="checkbox"> <b><code>Ctrl+Z</code> under npm:</b> run from the repo, press <code>Ctrl+Z</code> → the shell prompt comes back (not a blank screen); <code>fg</code> resumes.</label>
