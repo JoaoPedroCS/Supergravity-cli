@@ -65,6 +65,8 @@ import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useRedraw } from "./app/use-redraw.js";
+import { useSuspendKey } from "./app/use-suspend-key.js";
+import type { TerminalModes } from "./terminal-suspend.js";
 import { PROMPT_ROWS, useLayoutBudget } from "./app/use-layout-budget.js";
 import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
@@ -150,6 +152,8 @@ export interface AppProps {
   startupWarning?: string;
   /** Internal errors the CLI survived (unhandled rejections), shown as the banner. */
   internalErrors?: InternalErrorChannel;
+  /** The CLI's own terminal modes (mouse, auto-wrap), left and re-entered around Ctrl+Z. */
+  terminalModes?: TerminalModes;
 }
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
@@ -192,6 +196,7 @@ export function App({
   agyVersion,
   startupWarning,
   internalErrors,
+  terminalModes,
 }: AppProps): React.JSX.Element {
   const activeSession = useActiveSession(store);
   const launchFolder = launchFolderProp ?? workspaceRoot;
@@ -284,6 +289,12 @@ export function App({
     timer.unref?.();
     statusNoticeTimerRef.current = timer;
   }, []);
+
+  useSuspendKey(
+    terminalModes,
+    () => store.listSessions().some((session) => isSessionTurnRunning(session.status)),
+    showStatusNotice,
+  );
 
   const restoreDraft = useCallback((draft: Omit<PendingDraft, "id">) => {
     nextDraftIdRef.current += 1;

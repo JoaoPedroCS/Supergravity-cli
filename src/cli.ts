@@ -101,10 +101,21 @@ export const INK_RENDER_OPTIONS: RenderOptions = {
   kittyKeyboard: { mode: "auto", flags: ["disambiguateEscapeCodes"] },
 };
 
-/** Conventional exit codes for termination by SIGINT (Ctrl+C) and SIGTERM. */
+/** Conventional exit codes (128 + signal number) for SIGHUP, SIGINT (Ctrl+C) and SIGTERM. */
+export const EXIT_CODE_SIGHUP = 129;
 export const EXIT_CODE_SIGINT = 130;
 export const EXIT_CODE_SIGTERM = 143;
-/** Hard cap on graceful teardown after a signal before forcing exit. */
+const SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+type ShutdownSignal = (typeof SHUTDOWN_SIGNALS)[number];
+const EXIT_CODE_FOR_SIGNAL: Record<ShutdownSignal, number> = {
+  SIGHUP: EXIT_CODE_SIGHUP,
+  SIGINT: EXIT_CODE_SIGINT,
+  SIGTERM: EXIT_CODE_SIGTERM,
+};
+/**
+ * Hard cap on graceful teardown after a signal before forcing exit. Keep it under 10 s:
+ * Windows ends the process about 10 s after its console window closes (SIGHUP).
+ */
 const SIGNAL_TEARDOWN_DEADLINE_MS = 5000;
 
 /**
@@ -252,6 +263,13 @@ async function runMain(
     process.exitCode = code;
   };
   const mouseEnabled = !flags.noMouse;
+  /**
+   * After a hangup the terminal is gone, and a write to it can fail with EIO. Without an
+   * `error` listener that failure would be an uncaught exception and exit 1.
+   */
+  const ignoreOutputErrors = (): void => {
+    outStream.prependListener("error", () => {});
+  };
 
   // Argument errors win over --help and --version, and happen before anything is written.
   // The current folder is read only when needed: --help and --version work in a removed one.
@@ -290,18 +308,17 @@ async function runMain(
   // bold, dim and inverse (the prompt caret, selection) still render.
   outStream.write(dim("Starting agy acp…"));
   startingLineShown = true;
-  // Until the full signal handlers are installed, Ctrl+C only has to erase the Starting line.
+  // Until the full signal handlers are installed, a signal only has to erase the Starting line.
   const removeEarlySignalHandlers = (): void => {
-    process.off("SIGINT", handleEarlySignal);
-    process.off("SIGTERM", handleEarlySignal);
+    for (const signal of SHUTDOWN_SIGNALS) process.off(signal, handleEarlySignal);
   };
-  function handleEarlySignal(signal: NodeJS.Signals): void {
+  function handleEarlySignal(signal: ShutdownSignal): void {
     removeEarlySignalHandlers();
+    if (signal === "SIGHUP") ignoreOutputErrors();
     clearStartingLine();
-    process.exit(signal === "SIGINT" ? EXIT_CODE_SIGINT : EXIT_CODE_SIGTERM);
+    process.exit(EXIT_CODE_FOR_SIGNAL[signal]);
   }
-  process.on("SIGINT", handleEarlySignal);
-  process.on("SIGTERM", handleEarlySignal);
+  for (const signal of SHUTDOWN_SIGNALS) process.on(signal, handleEarlySignal);
 
   // An unhandled rejection is reported (banner, debug log) and the app keeps running.
   // Registered before any asynchronous startup, so an early one is not lost either.
@@ -539,11 +556,7 @@ async function runMain(
 
   // Unmounting Ink leaves the alternate screen and shows the cursor again; it is
   // safe to call more than once. Also restore mouse reporting and auto-wrap.
-  const restoreTerminal = (): void => {
-    if (resizeController) {
-      resizeController.dispose();
-      resizeController = null;
-    }
+  const restoreModes = (): void => {
     if (mouseReportingActive) {
       mouseReportingActive = false;
       try {
@@ -560,6 +573,15 @@ async function runMain(
         // Ignore teardown write errors; best-effort restore.
       }
     }
+  };
+  let terminalReleased = false;
+  const restoreTerminal = (): void => {
+    terminalReleased = true;
+    if (resizeController) {
+      resizeController.dispose();
+      resizeController = null;
+    }
+    restoreModes();
     try {
       inkInstance?.unmount();
     } catch {
@@ -567,8 +589,28 @@ async function runMain(
     }
   };
 
-  const handleSignal = (signal: NodeJS.Signals): void => {
-    const code = signal === "SIGINT" ? EXIT_CODE_SIGINT : EXIT_CODE_SIGTERM;
+  // Ctrl+Z leaves and re-enters sgy's own modes around a suspend; never after exit began.
+  let suspendedModes: { mouse: boolean; autowrap: boolean } | null = null;
+  const terminalModes = {
+    leave: (): void => {
+      suspendedModes = { mouse: mouseReportingActive, autowrap: autowrapDisabled };
+      restoreModes();
+    },
+    enter: (): void => {
+      const modes = suspendedModes;
+      suspendedModes = null;
+      if (!modes || !inkInstance || terminalReleased) return;
+      outStream.write((modes.autowrap ? DISABLE_AUTOWRAP : "") + (modes.mouse ? ENABLE_SGR_MOUSE : ""));
+      autowrapDisabled = modes.autowrap;
+      mouseReportingActive = modes.mouse;
+    },
+  };
+
+  const handleSignal = (signal: ShutdownSignal): void => {
+    const code = EXIT_CODE_FOR_SIGNAL[signal];
+    if (signal === "SIGHUP") ignoreOutputErrors();
+    // A signal before Ink mounts still has the Starting line on screen.
+    clearStartingLine();
     restoreTerminal();
     if (signalCode !== null) {
       // Second signal: force exit; the `exit` handler still runs the synchronous cleanup.
@@ -597,8 +639,7 @@ async function runMain(
 
   startup.abort = undefined;
   removeEarlySignalHandlers();
-  process.on("SIGINT", handleSignal);
-  process.on("SIGTERM", handleSignal);
+  for (const signal of SHUTDOWN_SIGNALS) process.on(signal, handleSignal);
   process.on("uncaughtException", handleFatal);
   process.on("exit", handleExit);
 
@@ -611,6 +652,8 @@ async function runMain(
       newSessionDefaultsFromConfig(localConfigStore.get()),
     );
     store.setActiveSession(sessionId);
+    // A signal during startup owns shutdown: never mount Ink after it.
+    if (signalCode !== null) return;
 
     const rc = createDefaultRemoteControl();
     remoteControl = rc;
@@ -630,6 +673,7 @@ async function runMain(
         statsStore,
         appVersion,
         internalErrors,
+        terminalModes,
         ...(warnings.length > 0 ? { startupWarning: warnings.join(" · ") } : {}),
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
@@ -659,14 +703,17 @@ async function runMain(
       resizeController = null;
     }
   } catch (error) {
-    fail(formatCliStartupError(error), 1);
+    // Stopping the client after a signal rejects the pending startup; that is not a failure.
+    if (signalCode === null) fail(formatCliStartupError(error), 1);
   } finally {
     restoreTerminal();
-    if (resumeHint) {
+    // Ink's exit can resolve while a hangup's teardown still runs; nobody can read the hint then.
+    if (resumeHint && signalCode !== EXIT_CODE_SIGHUP) {
       outStream.write(resumeHint);
     }
-    process.off("SIGINT", handleSignal);
-    process.off("SIGTERM", handleSignal);
+    // While a signal's teardown runs, a second signal must still force the exit.
+    if (signalCode !== null) await cleanupAsync();
+    for (const signal of SHUTDOWN_SIGNALS) process.off(signal, handleSignal);
     process.off("uncaughtException", handleFatal);
     removeRejectionHandler();
     process.off("exit", handleExit);

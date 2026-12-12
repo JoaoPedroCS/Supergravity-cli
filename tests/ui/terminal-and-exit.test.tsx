@@ -11,6 +11,8 @@ import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js"
 import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
 import { AnimationClock, animationsEnabled, useAnimationTick } from "../../src/ui/animation-clock.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
+import { useSuspendKey } from "../../src/ui/app/use-suspend-key.js";
+import { withPlatform } from "../helpers/env.js";
 import {
   BEGIN_SYNC_OUTPUT,
   CURSOR_HOME,
@@ -577,6 +579,37 @@ describe("useAnimationTick", () => {
       vi.advanceTimersByTime(240);
     });
     expect(instance.lastFrame()).toContain("tick:2");
+  });
+});
+
+describe("Ctrl+Z suspend", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("on Windows shows a notice, leaves no mode and stops nothing", async () => {
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    const modes = { leave: vi.fn(), enter: vi.fn() };
+    function Harness(): React.JSX.Element {
+      const [notice, setNotice] = React.useState("no notice");
+      useSuspendKey(modes, () => false, setNotice);
+      return <Text>{notice}</Text>;
+    }
+    await withPlatform("win32", async () => {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(<Harness />);
+      });
+      await act(async () => {
+        instance.stdin.write("\u001a");
+      });
+      await vi.waitFor(() => expect(instance.lastFrame()).toMatch(/Windows/));
+      await act(async () => {
+        cleanup();
+      });
+    });
+    expect(kill).not.toHaveBeenCalled();
+    expect(modes.leave).not.toHaveBeenCalled();
   });
 });
 

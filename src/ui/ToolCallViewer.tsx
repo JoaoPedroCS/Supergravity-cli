@@ -36,7 +36,7 @@ export interface ToolCallViewerProps {
 const CHROME_ROWS = 6;
 const CHROME_COLUMNS = 4;
 
-function toneColor(tone: ViewTone, semantic: SemanticPalette): { color?: string; dim?: boolean } {
+export function toneColor(tone: ViewTone, semantic: SemanticPalette): { color?: string; dim?: boolean } {
   switch (tone) {
     case "add":
       return { color: semantic.diffAdd };

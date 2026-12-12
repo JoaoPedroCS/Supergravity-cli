@@ -184,6 +184,9 @@ const DISPATCH: DispatchRow[] = [
   { input: "/view", commands: ["view"], system: /No tool calls to view/ },
   { input: "/view last", commands: ["view"], banner: /Usage: \/view/ },
   { input: "/view", mode: "none", result: "needs_session" },
+  // /diff: local even when agy advertises "diff"; arguments show usage
+  { input: "/diff", commands: ["diff"], opened: [{ kind: "diff" }] },
+  { input: "/diff HEAD~1", commands: ["diff"], banner: /Usage: \/diff/ },
   {
     input: "/view",
     setup: (h) => {

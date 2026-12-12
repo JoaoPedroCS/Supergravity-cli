@@ -18,7 +18,8 @@ export type Overlay =
   | { kind: "restart_confirm"; activeTurnCount: number }
   | { kind: "settings"; tab: SettingsTab }
   | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string }
-  | { kind: "tool_view"; target: ToolViewTarget };
+  | { kind: "tool_view"; target: ToolViewTarget }
+  | { kind: "diff" };
 
 /** Every open overlay takes over input: the prompt is disabled and Ctrl+C must not clear its draft. */
 export function isBlockingOverlay(overlay: Overlay | null): boolean {

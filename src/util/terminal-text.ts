@@ -16,3 +16,20 @@ export function stripTerminalControls(text: string, { keepLayout = false } = {})
   const withoutEscapes = text.replace(ESCAPE_SEQUENCE_RE, "");
   return withoutEscapes.replace(keepLayout ? CONTROL_EXCEPT_LAYOUT_RE : CONTROL_RE, "");
 }
+
+// Invisible bidi and zero-width characters that terminals drop or use to reorder text.
+const HIDDEN_FORMAT = "\\u061c\\u200b\\u200c\\u200e\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff";
+const NEEDS_SPELLING_RE = new RegExp(`[\\u0000-\\u001f\\u007f-\\u009f${HIDDEN_FORMAT}]`, "u");
+// JSON escapes C0 controls, but leaves DEL, C1 controls and the hidden characters as they are.
+const LEFT_BY_JSON_RE = new RegExp(`[\\u007f-\\u009f${HIDDEN_FORMAT}]`, "gu");
+
+/**
+ * Spell out control, bidi and zero-width characters (as JSON escapes) so text a person must
+ * judge (an approval, a diff) hides nothing; they are never removed or executed.
+ */
+export function showControls(text: string): string {
+  if (!NEEDS_SPELLING_RE.test(text)) return text;
+  return JSON.stringify(text)
+    .slice(1, -1)
+    .replace(LEFT_BY_JSON_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
