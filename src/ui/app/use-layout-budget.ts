@@ -92,6 +92,7 @@ export interface LayoutBudgetInput {
   chrome?: Chrome;
   /** Measured PromptInput height, its dropdown included (an empty box is `promptRestRows`). */
   promptRows?: number;
+  searching?: boolean;
   /** Rows the activity dock would like (0 when it has nothing to show). */
   dockWantedRows?: number;
   /**
@@ -141,11 +142,13 @@ export function useLayoutBudget({
   headerScrollsWithChat,
   headerSize = "full",
   chrome = "standard",
+  searching = false,
   promptRows = promptRestRows(chrome),
   dockWantedRows = 0,
   permissionDetailLineCount,
 }: LayoutBudgetInput): LayoutBudget {
-  const restRows = promptRestRows(chrome);
+  const restRows = searching ? 1 : promptRestRows(chrome);
+  if (searching) promptRows = restRows;
   const wantsHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
   // The modal with its details hidden: title, tool row, options and hint inside the border.

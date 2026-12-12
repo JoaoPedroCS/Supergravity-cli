@@ -14,11 +14,13 @@ import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
 import { toolCallHeader } from "../../src/ui/ToolCallRow.js";
 import { buildToolCallDocument, clampTop, pageRows, WrappedDocument } from "../../src/ui/tool-call-view.js";
+import { findTranscriptMatches } from "../../src/ui/transcript-search.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { Header } from "../../src/ui/Header.js";
 import {
   ChatStream,
+  type ChatStreamHandle,
   classifyToolCallCategory,
   computeUserBubbleMaxWidth,
   formatToolActivitySummary,
@@ -3086,6 +3088,17 @@ describe("tool call viewer (/view) over the real App", () => {
   const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
   const firstAdded = (f: string) => f.split("\n").find((l) => /added line \d+/.test(l))?.match(/added line \d+/)?.[0];
 
+  it("opens a search hit beyond the preview in a live call", async () => {
+    const { submit, frame, type, finish } = await startViewerApp({ stream: true });
+    await submit("go");
+    await frame((f) => f.includes("Stream"));
+    await submit("/find added line 250");
+    await frame((f) => f.includes("Find:") && f.includes("1/1"));
+    await type("\x1b[C");
+    await frame((f) => viewerOpen(f) && f.includes("added line 250"));
+    await finish();
+  });
+
   it("Ctrl+O shows 200 lines and offers /view, which pages to line 250 and Esc gives back the scrolled transcript", async () => {
     const { type, frame, submit, server } = await startViewerApp();
     await submit("go");
@@ -3260,5 +3273,70 @@ describe("tool call viewer (/view) over the real App", () => {
     await frame((f) => !f.includes("added line 250"));
     await type("\u001b[H");
     await frame((f) => f.includes("added line 1\n") || /added line 1\s/.test(f));
+  });
+});
+
+describe("transcript search", () => {
+  const run: ToolCallRecord = {
+    toolCallId: "a", name: "run_command", title: "Verify", status: "completed", exitCode: 1,
+    locations: [], rawOutput: { output: "ok\n".repeat(249) + "deep result" },
+  };
+  const edit: ToolCallRecord = {
+    toolCallId: "b", name: "edit", title: "Edit", status: "completed", locations: [],
+    diffs: [{ path: "one.ts", oldText: "", newText: "inserted" }],
+  };
+  const entries = [
+    assistantEntry({ id: "hidden", text: "secret", hidden: true }),
+    assistantEntry({ text: "**Foo** bar\n~~~\n**literal**\n~~~", thought: "idea", toolCalls: [run, edit] }),
+    assistantEntry({ id: "user", role: "user", text: "**query**" }),
+  ];
+  it.each([
+    ["foo BAR", "text", "text"],
+    ["idea", "text", "thought"],
+    ["**literal**", "text", "text"],
+    ["**query**", "text", "text"],
+    ["result deep", "text", "output"],
+    ["inserted", "text", "diff"],
+    ["", "failures", "tool"],
+    ["", "edits", "tool"],
+    ["secret", "text", undefined],
+    ["inserted", "failures", undefined],
+    ["deep", "edits", undefined],
+  ] as const)("finds %s in %s", (query, scope, part) => {
+    const hits = findTranscriptMatches(entries, query, scope);
+    expect(hits.map((hit) => hit.part)).toEqual(part ? [part] : []);
+    if (part === "output") expect(hits[0]).toMatchObject({ entryIndex: 0, line: 249 });
+  });
+
+  it("includes the active turn and distinguishes repeats, blocks and calls", () => {
+    const a = { ...run, rawOutput: { output: "again again" } };
+    const activeTurn = assistantEntry({
+      id: "live", thought: "again", text: "again",
+      toolCalls: [a, { ...a, toolCallId: "other" }, { ...a, toolCallId: "hidden", name: "update_steps", hasValidSteps: true }],
+    });
+    const hits = findTranscriptMatches(entries, "again", "text", { activeTurn });
+    expect(hits.map((hit) => hit.toolCallId)).toEqual([undefined, undefined, "a", "a", "other", "other"]);
+    expect(new Set(hits.map((hit) => hit.key)).size).toBe(6);
+  });
+
+  it("positions the viewer inside a long wrapped line", () => {
+    const doc = new WrappedDocument([{ text: "a".repeat(800) + "needle", tone: "plain" }], 20);
+    expect(pageRows(doc, doc.position(0, 800), 1)[0]?.text).toBe("needle");
+  });
+
+  it("jumps offscreen, restores a middle anchor and follows the tail again", async () => {
+    const ref = React.createRef<ChatStreamHandle>();
+    const entries = Array.from({ length: 40 }, (_, i) => assistantEntry({ id: String(i), text: "message-" + i + "." }));
+    const inst = await chat({ ref, entries }, { width: 60, height: 10 });
+    await until(inst, (f) => f.includes("message-39."));
+    await act(async () => ref.current!.scrollToEntry("20", 0));
+    const middle = await until(inst, (f) => f.includes("message-20."));
+    const saved = ref.current!.getScroll();
+    await act(async () => ref.current!.scrollToEntry("2", 0));
+    await until(inst, (f) => f.includes("message-2."));
+    await act(async () => ref.current!.setScroll(saved));
+    await until(inst, (f) => f === middle);
+    await act(async () => ref.current!.setScroll(null));
+    await until(inst, (f) => f.includes("message-39."));
   });
 });

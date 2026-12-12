@@ -83,7 +83,10 @@ export function ToolCallViewer({
     [toolCall, workspaceRoot],
   );
   const doc = useMemo(() => new WrappedDocument(lines, width), [lines, width]);
-  const [state, setState] = useState<PagerState>({ top: PAGER_START, follow: false });
+  const [state, setState] = useState<PagerState>(() => ({
+    top: doc.position(target.initialLine ?? 0, target.initialOffset ?? 0),
+    follow: false,
+  }));
   // A second key in the same input chunk acts on the newly selected call.
   const indexRef = useRef(resolved?.index);
   indexRef.current = resolved?.index;

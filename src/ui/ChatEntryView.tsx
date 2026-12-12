@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { Box, Text } from "ink";
+import { Box, Text, type DOMElement } from "ink";
 import { extractSteps } from "../store/task-steps.js";
 import { isUnfinishedToolCall, toolCallOutcome } from "../store/tool-call-model.js";
 import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
@@ -342,7 +342,11 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
   maxUserWidth,
   contentWidth = 80,
   transcriptExpanded = false,
+  matchBlock,
+  matchRef,
 }: {
+  matchBlock?: string;
+  matchRef?: React.Ref<DOMElement>;
   entry: TranscriptEntry;
   stripChoices: boolean;
   isStreaming?: boolean;
@@ -657,7 +661,12 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
             prev !== undefined &&
             !(prev.kind === "tool_call" && item.kind === "tool_call");
           return (
-            <Box key={item.key} flexDirection="column" marginTop={needsGap ? 1 : 0}>
+            <Box
+              key={item.key}
+              ref={item.key.replace(/^bal-text-/, "blk-text-") === matchBlock ? matchRef : undefined}
+              flexDirection="column"
+              marginTop={needsGap ? 1 : 0}
+            >
               {item.kind === "thought" ? (
                 <ThoughtBlock
                   thought={item.thought}

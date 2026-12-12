@@ -53,6 +53,7 @@ export interface VirtualWindowParams {
   workspaceRoot?: string;
   hyperlinksEnabled?: boolean;
   transcriptExpanded?: boolean;
+  expansionOverrides?: ReadonlyMap<string, boolean>;
   overscanEntries?: number;
 }
 
@@ -351,6 +352,33 @@ function getCachedEntryRows(
   return rows;
 }
 
+type RowParams = Omit<VirtualWindowParams, "scrollTop" | "overscanEntries">;
+
+function entryOptions(entry: TranscriptEntry, last: boolean, params: RowParams): EstimateEntryOptions {
+  return {
+    chatDetail: params.chatDetail,
+    fileIcons: params.fileIcons,
+    stripChoices: entry.hideNumberedChoices === true || (params.holdLastEntry && last),
+    workspaceRoot: params.workspaceRoot,
+    hyperlinksEnabled: params.hyperlinksEnabled,
+    transcriptExpanded: params.expansionOverrides?.get(entry.id) ?? params.transcriptExpanded,
+  };
+}
+
+/** Prefix height shared by virtual spacers, jumps and restoring a saved entry. */
+export function entryRowOffset(
+  entries: readonly TranscriptEntry[], index: number, params: RowParams, offsets?: number[],
+): number {
+  const width = Number.isFinite(params.width) && params.width > 0 ? Math.floor(params.width) : 80;
+  let top = 0;
+  for (let i = 0; i < index; i++) {
+    const entry = entries[i]!;
+    top += getCachedEntryRows(entry, width, entryOptions(entry, i === entries.length - 1, params), params.cache);
+    if (offsets) offsets[i + 1] = top;
+  }
+  return top;
+}
+
 /**
  * Compute the sliced visible entry window `[startIndex, endIndex)` and top/bottom spacer
  * heights for `ChatStream`. Bypasses virtualization when `entries.length <= 12`.
@@ -360,7 +388,6 @@ export function computeVirtualWindow(
   params: VirtualWindowParams,
 ): VirtualWindow {
   const n = entries.length;
-  const safeWidth = Number.isFinite(params.width) && params.width > 0 ? Math.floor(params.width) : 80;
   const safeViewportHeight =
     Number.isFinite(params.viewportHeight) && params.viewportHeight > 0
       ? Math.floor(params.viewportHeight)
@@ -372,25 +399,7 @@ export function computeVirtualWindow(
   const overscan = Math.max(0, params.overscanEntries ?? VIRTUAL_OVERSCAN_ENTRIES);
 
   if (n < VIRTUALIZATION_MIN_ENTRIES) {
-    let totalEntryRows = 0;
-    for (let i = 0; i < n; i += 1) {
-      const entry = entries[i]!;
-      const stripChoices =
-        entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
-      totalEntryRows += getCachedEntryRows(
-        entry,
-        safeWidth,
-        {
-          chatDetail: params.chatDetail,
-          fileIcons: params.fileIcons,
-          stripChoices,
-          workspaceRoot: params.workspaceRoot,
-          hyperlinksEnabled: params.hyperlinksEnabled,
-          transcriptExpanded: params.transcriptExpanded,
-        },
-        params.cache,
-      );
-    }
+    const totalEntryRows = entryRowOffset(entries, n, params);
     return {
       startIndex: 0,
       endIndex: n,
@@ -403,27 +412,7 @@ export function computeVirtualWindow(
 
   const offsets = new Array<number>(n + 1);
   offsets[0] = 0;
-  for (let i = 0; i < n; i += 1) {
-    const entry = entries[i]!;
-    const stripChoices =
-      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
-    const rows = getCachedEntryRows(
-      entry,
-      safeWidth,
-      {
-        chatDetail: params.chatDetail,
-        fileIcons: params.fileIcons,
-        stripChoices,
-        workspaceRoot: params.workspaceRoot,
-        hyperlinksEnabled: params.hyperlinksEnabled,
-        transcriptExpanded: params.transcriptExpanded,
-      },
-      params.cache,
-    );
-    offsets[i + 1] = offsets[i]! + rows;
-  }
-
-  const totalEntryRows = offsets[n]!;
+  const totalEntryRows = entryRowOffset(entries, n, params, offsets);
   const effectiveHeight = Math.max(1, safeViewportHeight);
 
   let entryViewTop: number;
@@ -704,16 +693,7 @@ export function extractUnmountedVirtualRows(
 
   for (let i = 0; i < n; i += 1) {
     const entry = entries[i]!;
-    const stripChoices =
-      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
-    const entryOpts: EstimateEntryOptions = {
-      chatDetail: params.chatDetail,
-      fileIcons: params.fileIcons,
-      stripChoices,
-      workspaceRoot: params.workspaceRoot,
-      hyperlinksEnabled: params.hyperlinksEnabled,
-      transcriptExpanded: params.transcriptExpanded,
-    };
+    const entryOpts = entryOptions(entry, i === n - 1, params);
     const rows = getCachedEntryRows(entry, safeWidth, entryOpts, params.cache);
     const entryTop = rowCursor;
     const entryBottom = entryTop + rows - 1;

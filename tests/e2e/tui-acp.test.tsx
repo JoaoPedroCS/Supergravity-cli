@@ -20,6 +20,7 @@ import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers, type FakeChildProcess } from "../helpers/fake-agy.js";
+import { assistantEntry } from "../helpers/entries.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
 import { gitEnvFor, isPosix } from "../helpers/env.js";
 import { execFileSync } from "node:child_process";
@@ -1065,6 +1066,50 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").not.toContain("gone-model");
       expect(metaStore.getSessionMeta("past-in")?.modelId).toBe("gone-model");
     });
+  });
+
+  it("searches old failures, yields to the viewer and approvals, and keeps the draft local", async () => {
+    const localConfigStore = savedConfig((c) => c.setChatDetail("minimal"));
+    const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
+    const frame = () => instance.lastFrame() ?? "";
+    const keys = (...chunks: string[]) => writeKeys(instance, chunks);
+    const failed = assistantEntry({
+      id: "early", thought: "lost thought", toolCalls: [{
+        toolCallId: "bad", name: "run_command", title: "Verify early", status: "failed", locations: [],
+        rawOutput: { output: "unique failure" },
+      }],
+    });
+    const later = Array.from({ length: 30 }, (_, i) => assistantEntry({
+      id: "later-" + i, text: "response number " + i, thought: "unrelated hidden thought",
+    }));
+    await act(async () => store.upsertSession({
+      ...store.getActiveSession()!, entries: [failed, ...later],
+    }));
+    await waitForFrame(frame, (f) => f.includes("response number 29"));
+    await keys("private draft", "\x14", "\t");
+    await waitForFrame(frame, (f) => f.includes("failures") && f.includes("unique failure") && f.includes("▶"));
+    expect(frame()).not.toContain("unrelated hidden thought");
+    await keys("\x0f");
+    await waitForFrame(frame, (f) => !f.includes("lost thought"));
+    await keys("\x0f", "\x1b[C");
+    await waitForFrame(frame, (f) => f.includes("call 1/1") && f.includes("unique failure"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("Find:") && f.includes("unique failure"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("private draft") && f.includes("response number 29"));
+    await keys("\x15");
+    await typeAndSubmit(instance, "/find lost thought");
+    await waitForFrame(frame, (f) => f.includes("Find: lost thought") && f.includes("▶"));
+    await keys("\x14");
+    await waitForFrame(frame, (f) => !f.includes("Find:") && f.includes("lost thought"));
+    await keys("kept draft", "\x14", "failure");
+    await act(async () => server.children[0]!.requestClient("approval", "session/request_permission", {
+      sessionId, toolCall: { toolCallId: "new", title: "Approval now" },
+      options: [{ optionId: "no", name: "Reject", kind: "reject_once" }],
+    }));
+    await waitForFrame(frame, (f) => f.includes("Approval now") && f.includes("kept draft"));
+    expect(frame()).not.toContain("Find:");
+    expect(server.prompts).toEqual([]);
   });
 
   it("handles inline approvals and ask_question over real JSON-RPC without orphaning permissions on model failure", async () => {
