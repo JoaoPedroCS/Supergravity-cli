@@ -11,7 +11,7 @@ import { render as inkRender } from "ink";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
-import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
+import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
 import { createInternalErrorChannel, describeRejection, type InternalErrorChannel } from "../../src/ui/app/internal-errors.js";
@@ -24,7 +24,7 @@ import {
   ENABLE_SGR_MOUSE,
   END_SYNC_OUTPUT,
 } from "../../src/ui/terminal.js";
-import { FakeAgyServer } from "../helpers/fake-agy.js";
+import { defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { COLOR_SGR, makeSession } from "../helpers/ui.js";
 import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 
@@ -211,6 +211,7 @@ def forward_sig(signum, _frame):
 
 signal.signal(signal.SIGTERM, forward_sig)
 signal.signal(signal.SIGINT, forward_sig)
+signal.signal(signal.SIGHUP, forward_sig)
 
 stdin_fd = sys.stdin.fileno()
 fds = [master, proc.stderr.fileno(), stdin_fd]
@@ -947,6 +948,30 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
         expect(tail).toContain(restore);
       }
+    },
+  );
+
+  it(
+    "SIGHUP (terminal closed) exits 129, restores the terminal and stops agy",
+    { timeout: 15_000 },
+    async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      await waitForPrompt(proc);
+      proc.child.kill("SIGHUP");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGHUP);
+      expect(proc.getStderr()).not.toMatch(/sgy: crashed/);
+      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
+      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+        expect(tail).toContain(restore);
+      }
+      const spawned = fs.readFileSync(recordFile, "utf8").split("\n").filter(Boolean)
+        .map((l) => JSON.parse(l) as { event: string; pid?: number })
+        .filter((r) => r.event === "spawn" && typeof r.pid === "number");
+      expect(spawned.length).toBeGreaterThan(0);
+      await vi.waitFor(() => {
+        for (const r of spawned) expect(isAlive(r.pid!)).toBe(false);
+      });
     },
   );
 
@@ -1689,7 +1714,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
 });
 
 describe("CLI signals and crash teardown (in-process main)", () => {
-  const EVENTS = ["SIGINT", "SIGTERM", "uncaughtException", "unhandledRejection", "exit"] as const;
+  const EVENTS = ["SIGINT", "SIGTERM", "SIGHUP", "uncaughtException", "unhandledRejection", "exit"] as const;
   type Listener = (...args: unknown[]) => void;
   const listenersOf = (event: (typeof EVENTS)[number]) =>
     process.listeners(event as "exit") as unknown as Listener[];
@@ -1718,8 +1743,9 @@ describe("CLI signals and crash teardown (in-process main)", () => {
   };
 
   function startMain(
-    stopImpl?: () => Promise<void>,
+    stopImpl?: (originalStop: () => Promise<void>) => Promise<void>,
     extra: {
+      handlers?: FakeAgyHandlers;
       env?: NodeJS.ProcessEnv;
       checkAgyAvailability?: NonNullable<Parameters<typeof main>[2]>["checkAgyAvailability"];
       onClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => void;
@@ -1733,7 +1759,8 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     vi.spyOn(process, "exit").mockImplementation(((code: number) => {
       exits.push(code);
     }) as never);
-    const server = new FakeAgyServer();
+    const server = new FakeAgyServer(extra.handlers);
+    let renders = 0;
     let releaseInk!: () => void;
     const inkExit = new Promise<number>((r) => (releaseInk = () => r(0)));
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
@@ -1749,7 +1776,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         const origStop = c.stop.bind(c);
         c.stop = async () => {
           events.push("client.stop");
-          await (stopImpl ?? origStop)();
+          await (stopImpl ? stopImpl(origStop) : origStop());
         };
         return c;
       },
@@ -1763,6 +1790,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       stdin: { isTTY: true },
       stdout: stdout as unknown as NodeJS.WriteStream,
       render: (element) => {
+        renders += 1;
         channel = (element as { props: { internalErrors?: InternalErrorChannel } }).props.internalErrors;
         return {
           unmount: () => events.push("unmount"),
@@ -1784,7 +1812,11 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       expect(channel).toBeDefined();
       return channel!;
     };
-    return { done, events, exits, errs, server, releaseInk, rendered, terminalRestored, internalErrors };
+    return {
+      done, events, exits, errs, server, releaseInk, rendered, terminalRestored, internalErrors, stdout,
+      written: () => written,
+      renders: () => renders,
+    };
   }
 
   it("SIGINT restores the terminal, disposes quota before client.stop, exits 130; a second signal forces exit; listeners are removed", async () => {
@@ -1804,6 +1836,66 @@ describe("CLI signals and crash teardown (in-process main)", () => {
 
     t.releaseInk();
     await t.done;
+    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+    expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it("SIGHUP tears down like SIGTERM and exits 129; a write error on the lost terminal does not change the exit code", async () => {
+    const t = startMain();
+    await t.rendered();
+    handlerFor("SIGHUP")("SIGHUP");
+    expect(t.terminalRestored()).toBe(true);
+    // Without a listener, an EIO from the closed terminal would throw (uncaughtException, exit 1).
+    expect(() => t.stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
+    await vi.waitFor(() => expect(t.exits).toEqual([EXIT_CODE_SIGHUP]));
+    expect(t.events.slice(0, 3)).toEqual(["unmount", "quota.dispose", "client.stop"]);
+    t.releaseInk();
+    await t.done;
+    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+    expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it.each([
+    { signal: "SIGTERM", code: EXIT_CODE_SIGTERM, held: "rejected by the teardown" },
+    { signal: "SIGHUP", code: EXIT_CODE_SIGHUP, held: "rejected by the teardown" },
+    { signal: "SIGTERM", code: EXIT_CODE_SIGTERM, held: "answered during the teardown" },
+  ] as const)("$signal while session/new is held ($held): one teardown, Starting line erased, no startup error, never mounts", async ({ signal, code, held }) => {
+    let answerHeld: (() => void) | undefined;
+    let created = false;
+    const t = startMain(
+      async (originalStop) => {
+        if (held === "answered during the teardown") {
+          answerHeld!();
+          await vi.waitFor(() => expect(created).toBe(true));
+        }
+        await originalStop();
+      },
+      {
+        handlers: {
+          onSessionNew: (msg, child) => {
+            answerHeld = () => child.respond(msg.id!, defaultSessionNewPayload("s-late"));
+          },
+        },
+        onClient: (options) => {
+          const setActive = options.store.setActiveSession.bind(options.store);
+          options.store.setActiveSession = (id) => {
+            created = true;
+            setActive(id);
+          };
+        },
+      },
+    );
+    await vi.waitFor(() => expect(answerHeld).toBeDefined());
+    expect(t.written()).toContain("Starting agy acp");
+    handlerFor(signal)(signal);
+    await t.done;
+    expect(t.exits).toEqual([code]);
+    expect(t.events.filter((e) => e === "client.stop")).toHaveLength(1);
+    expect(t.errs).toEqual([]);
+    expect(t.renders()).toBe(0);
+    const afterStarting = t.written().slice(t.written().indexOf("Starting agy acp"));
+    expect(afterStarting).toContain("\r\u001b[2K");
+    expect(created).toBe(held === "answered during the teardown");
     for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
     expect(t.server.invariantErrors).toEqual([]);
   });

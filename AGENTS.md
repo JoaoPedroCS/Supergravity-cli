@@ -90,7 +90,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `/quota off` turns quota polling off. The limits are in `PROJECT_SCOPE.md`.
 - **Debug log:** off by default. When on, it is written to the XDG state dir `supergravity/` as files created 0600 with `O_EXCL`.
 - **Terminal restore:** every exit path restores the primary screen, the cursor, auto-wrap and mouse reporting.
-- **Exit codes:** Ctrl+C pressed twice → 130, SIGTERM → 143.
+- **Exit codes:** Ctrl+C pressed twice → 130, SIGTERM → 143, SIGHUP → 129.
 - **Internal errors:** an unhandled rejection shows a banner and keeps sessions running; an uncaught exception is fatal (restore, exit 1).
 - **Permission modal:** never truncates what is being approved.
 

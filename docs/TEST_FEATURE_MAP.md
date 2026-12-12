@@ -225,7 +225,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 
 ## 17. Terminal, Ctrl+C, alerts and exit (owners: TE, C)
 - Alt screen, hidden cursor, auto-wrap off, SGR mouse (unless `--no-mouse`); restored on every exit path → C "wires TTY alternate-screen"; C "CLI signals and crash teardown"
-- Exit codes: 2×Ctrl+C 130, SIGTERM 143, uncaught exception 1 → C "SIGINT restores the terminal"; C "SIGTERM with a hung client.stop exits 143"; C "an uncaught exception restores the terminal"
+- Exit codes: 2×Ctrl+C 130, SIGTERM 143, SIGHUP (terminal closed) 129, uncaught exception 1 → C "SIGINT restores the terminal"; C "SIGTERM with a hung client.stop exits 143"; C "SIGHUP tears down like SIGTERM"; C "SIGHUP (terminal closed) exits 129"; C "an uncaught exception restores the terminal"
+- A signal during startup (before Ink mounts): Starting line erased, one teardown, no startup error, Ink never mounts → C "while session/new is held"
 - `Session "<title>" saved · resume with…` line after exit → no test
 - Unhandled rejection: banner, sessions keep running, ≤5 queued, repeats dropped 5 s → C "an unhandled rejection is reported to the UI"; C "internal error channel"; C "logs each rejection with debug on"
 - `Ctrl+C`: copy selection → clear draft → 2× exits; notice counts queued prompts → TE "Ctrl+C: copy, clear, then double press to exit"; CL "warns that queued prompts will be lost"
