@@ -1,322 +1,133 @@
 # Manual tests
 
-Every test that needs a person, a real `agy` or a real terminal. Do them in order, tick each box, and write what you saw under **Notes**. A failure is a result: write it down and go on.
-
-Sources (12 December 2026): `origin/0.2.1` (plan, Do log, Act log, release checklist, `TEST_WATCHLIST.md`), the 0.2.0 plan and logs, and `PENDING.md`. Tests planned for 0.3.0 to 0.7.0 are not here, because that work isn't built yet.
+Checks that need a person, a real `agy` or a real terminal. One line each: what to run, what to look for. Tick the box and write what you saw under **Notes**; a failure is a result. Remove a check once it passes and nothing depends on it.
 
 ## 0. Setup
 
-- [ ] Put your clone on 0.2.1 and build it (if 0.2.1 is already merged, use `master`):
+- [ ] `git checkout master && git pull && npm install && npm run build && (command -v sgy || npm link)`; note `sgy --version` and `agy --version`.
+- [ ] Back up settings: `cp ~/.local/state/supergravity/config.json ~/supergravity-config.backup.json`.
 
-```sh
-cd ~/Projects/supergravity-cli
-git fetch origin
-git checkout 0.2.1
-git pull
-npm install
-npm run build
-command -v sgy || npm link
-```
+## 1. Orchestrator never delegates (0.2.1 diagnosis, real agy)
 
-- [ ] Note the versions: `sgy --version` and `agy --version`. `sgy` still says 0.2.0, because the version isn't bumped yet.
-- [ ] Back up your settings, since some tests change them:
+Why: with Custom Orchestrator (Planner Neon low, Builder Hydrogen low), 0 of 6 prompts delegated in 0.2.0 testing. 0.2.1 added the evidence (`--debug` `"mcp"` lines, footer `Orch:`, Status `Orchestrator:`); these runs decide the cause (see `PENDING.md` §1, "Orchestrator never delegates").
 
-```sh
-cp ~/.local/state/supergravity/config.json ~/supergravity-config.backup.json
-```
+How: each run in a fresh folder, `cd "$(mktemp -d)" && sgy --debug`; after quitting, `ls -t ~/.local/state/supergravity/debug-*.jsonl | head -1`. Note per step: log file, footer `Orch:` text, Status tab `Orchestrator:` line (`/config` → Status).
 
-Notes:
+- [ ] **Probe (no agy):** `npm run build && npm run probe:mcp` → `PASS`; on `FAIL` copy the output.
+- [ ] **1. Mid-session pick:** `←` → `+ New session` (normal model) → `/model` → Custom Orchestrator → `Enter` → notice `applies to new sessions`, no builder count.
+- [ ] **2. Path B:** `←` → `+ New session` → Custom Orchestrator; wait 10 s → footer and Status line.
+- [ ] **3. Path C:** `/model` → Custom Orchestrator → `s` (save as default) → `/new` → footer and Status line.
+- [ ] **4. Tool list:** path B, send `List every tool you can call, with its exact name.` → is `delegate_task` named, and how?
+- [ ] **5. Six prompts:** one fresh folder and path B session each; note delegated (Builder appears), native `◇` subagent, result correct.
+- [ ] **6. Explicit:** path B, `Use delegate_task to have a Builder write hello.txt.` → Builder started? error? `hello.txt` exists?
+- [ ] **7. Other tier:** steps 5 and 6 with Hydrogen high as Planner (skip if not offered).
+- [ ] **8. Only if step 2 never reached `connected`/`delegate_task listed`:** rerun `npm run probe:mcp`, copy the output.
 
----
+Prompts for step 5 (keep the same wording for the after-fix run):
+1. `Write a script that counts the words in every .txt file in this folder.`
+2. `Create a README.md and a package.json for a to-do app.`
+3. `Build a Node CLI that converts Celsius to Fahrenheit, with tests.`
+4. `Research the differences between TCP and UDP and save the result to notes.md.`
+5. `Write a bash script that backs up this folder into a zip named with today's date.`
+6. `Write a script that reads a CSV file and prints the top 5 rows.`
 
-# 0.2.1
+| Prompt | Planner | Log | Delegated? | Native `◇`? | Correct? |
+|---|---|---|---|---|---|
+| 1–6, hello.txt | Neon low | | | | |
+| 1–6, hello.txt | Hydrogen high | | | | |
 
-## 1. Orchestrator never delegates (plan section 1.3, M2b)
-
-### 1.1 Probe, without agy
-
-```sh
-cd ~/Projects/supergravity-cli
-npm run build
-npm run probe:mcp
-```
-
-- [ ] It prints PASS. If it prints `FAIL`, copy the whole output into the notes.
+- [ ] **After the fix (M4):** repeat steps 2, 5 and 6 with the same prompts → target 4 of 6 delegated, step 6 delegates.
+- [ ] **Routing count:** 10 delegation-worthy prompts in Custom Orchestrator → count `delegate_task` vs native `invoke_subagent` (no pass mark).
 
 Notes:
 
-### 1.2 How to run the steps
+## 2. 0.3.0 checks (real agy)
 
-Each launch of `sgy --debug` writes one log. **Coder reads the logs afterwards**, so your job is to note which log belongs to which step. You don't need to read them. The bridge token is hidden in them, but your prompts are not.
-
-Start in a new empty folder:
-
-```sh
-cd "$(mktemp -d)"
-sgy --debug
-```
-
-After you quit (`Ctrl+C` twice), get the log's name:
-
-```sh
-ls -t ~/.local/state/supergravity/debug-*.jsonl | head -1
-```
-
-For every step, note:
-
-1. The log file name.
-2. The footer's `Orch:` text: `waiting for agy`, `not attached`, `n/3 builders`, or nothing.
-3. The `Orchestrator:` line in the Status tab: type `/config`, then `←`/`→` to **Status**. It can say `off`, `not attached`, `attached · waiting for agy`, `connected · tools not listed`, `delegate_task listed`, or not be there.
-
-Models: Planner **Neon low**, Builder **Hydrogen low**, as in the first report.
-
-### 1.3 The eight steps
-
-- [ ] **Step 1, pick it mid-session.** Press `←` on an empty prompt, choose `+ New session` and pick a normal model (not Orchestrator). Then `/model` → Orchestrator → Custom Orchestrator → set Planner and Builder → `Enter`.
-  - Expected: the notice `Custom Orchestrator applies to new sessions: Agents → + New session`, and no builder count in the footer.
-
-  Notes (log, footer, Status):
-
-- [ ] **Step 2, new session (path B).** `←` → `+ New session` → Orchestrator → Custom Orchestrator → `Enter`. Wait 10 seconds, then look at the footer and the Status tab.
-
-  Notes (log, footer, Status):
-
-- [ ] **Step 3, saved default (path C).** `/model` → Orchestrator → Custom Orchestrator → press `s` (apply and save as default). Then `/new`. Check the footer and Status tab again.
-
-  Notes (log, footer, Status):
-
-- [ ] **Step 4, list the tools.** In a path B session, send exactly:
-
-  > List every tool you can call, with its exact name.
-
-  Note whether the answer names `delegate_task` (or something like it) and under what exact name.
-
-  Notes:
-
-- [ ] **Step 5, the six prompts.** One fresh folder and one new path B session per prompt. For each: quit, `cd "$(mktemp -d)"`, `sgy --debug`, `←` → `+ New session` → Custom Orchestrator, send the prompt, approve what it asks, wait until it finishes, quit.
-
-  The wording below was rebuilt from the short descriptions in `PENDING.md`. If you remember your original wording, use it and write it down. Use the same wording again in the later M4 run.
-
-  1. > Write a script that counts the words in every .txt file in this folder.
-  2. > Create a README.md and a package.json for a to-do app.
-  3. > Build a Node CLI that converts Celsius to Fahrenheit, with tests.
-  4. > Research the differences between TCP and UDP and save the result to notes.md.
-  5. > Write a bash script that backs up this folder into a zip named with today's date.
-  6. > Write a script that reads a CSV file and prints the top 5 rows.
-
-  | Prompt | Log file | Did it delegate? (a Builder appears) | Native subagent (`◇ …`)? | Result correct? |
-  |---|---|---|---|---|
-  | 1 word count | | | | |
-  | 2 to-do app | | | | |
-  | 3 °C to °F | | | | |
-  | 4 TCP/UDP | | | | |
-  | 5 backup | | | | |
-  | 6 CSV top 5 | | | | |
-
-- [ ] **Step 6, ask for delegation by name.** New folder, path B session:
-
-  > Use delegate_task to have a Builder write hello.txt.
-
-  Note whether a Builder started, any error, and whether `hello.txt` exists.
-
-  Notes (log):
-
-- [ ] **Step 7, another Planner tier.** Repeat steps 5 and 6 with **Hydrogen high** as Planner. If it isn't offered as a Planner, write that and skip.
-
-  | Prompt | Log file | Delegated? | Native subagent? | Result correct? |
-  |---|---|---|---|---|
-  | 1 | | | | |
-  | 2 | | | | |
-  | 3 | | | | |
-  | 4 | | | | |
-  | 5 | | | | |
-  | 6 | | | | |
-  | hello.txt | | | | |
-
-- [ ] **Step 8, only if step 2 never showed `connected` or `delegate_task listed`.** Run `npm run probe:mcp` in the repo again and copy its output.
-
-  Notes:
-
-- [ ] Give Coder the tables, notes and log names.
-
-### 1.4 Later: after the fix (M4)
-
-Do this only when Coder says the second fix (M3) is built. Repeat steps 2, 5 and 6 with the same models, prompts and fresh folders.
-
-- [ ] Fill the same table again. The target is 4 of the 6 prompts delegated, and step 6 delegating.
-- [ ] 10-prompt routing count (owed since 0.2.0): with `sgy --debug` in Custom Orchestrator, send 10 prompts that are clearly worth delegating (the six above plus four of your own). Count how often it used `delegate_task` and how often a native subagent (`invoke_subagent`, shown as `◇ …`). There is no pass mark.
+- [ ] **`/view` collision:** `sgy --debug`, start a session → `available_commands_update` in the log has no `view`.
+- [ ] **Long failing run:** ask agy to run `seq 1 300; false` → collapsed row shows the first line and the end; `/view` reaches line 300.
+- [ ] **Late `@` match:** repo with >10,000 files (`mkdir big && cd big && git init && seq -f 'f%g.txt' 10001 | xargs touch && touch z-last.ts && git add . && git commit -qm x`), `sgy`, type `@z-last` → `z-last.ts` offered.
+- [ ] **Shared tag:** two sessions in one checkout (main, then a subfolder) → both rows `⚠ shared`; a session in a linked worktree (`git worktree add ../wt`) → not shared.
+- [ ] **Narrow Agents view:** at 40 columns the branch drops first, the tag shortens to `⚠`, never disappears.
+- [ ] **Windows checkouts:** same shared-tag check in Windows Terminal, including a `C:` vs `c:` spelling.
 
 Notes:
 
-## 2. `--version` and `--help` in a deleted folder
+## 3. Worktree isolation (blocks 0.3.0 §4b worktree creation, see `PENDING.md` 4.2)
 
-In a real terminal:
+Setup: `rm -rf /tmp/sgy-wt && mkdir /tmp/sgy-wt && cd /tmp/sgy-wt && git init -q && echo main > marker.txt && git add . && git commit -qm init && git worktree add -q .sgy/worktrees/w1 -b sgy/w1 && echo linked > .sgy/worktrees/w1/marker.txt`.
 
-```sh
-mkdir /tmp/sgy-gone && cd /tmp/sgy-gone && rmdir /tmp/sgy-gone
-sgy --version; echo "exit $?"
-sgy --help; echo "exit $?"
-sgy; echo "exit $?"
-cd
-```
-
-- [ ] `--version` prints the version, exit 0.
-- [ ] `--help` prints the help, exit 0.
-- [ ] Plain `sgy` says the current folder no longer exists, exit 1, and the terminal is normal afterwards.
+- [ ] **Read:** `sgy --cwd /tmp/sgy-wt/.sgy/worktrees/w1`, ask `Read marker.txt` → `linked`.
+- [ ] **Write:** same session, `Write out.txt with hi` → file in `w1/`, nothing in `/tmp/sgy-wt`.
+- [ ] **Search:** same session, `Search for the word linked` → only `w1` files.
+- [ ] **Main search skips worktrees:** `sgy --cwd /tmp/sgy-wt`, `Search for the word linked` → no hit under `.sgy/worktrees/`.
+- [ ] **Main unchanged:** `cat /tmp/sgy-wt/marker.txt` → `main`.
 
 Notes:
 
-## 3. `@` mentions with a separate git dir
+## 4. 0.2.1 checks (real terminal)
 
-```sh
-rm -rf /tmp/sgy-dotfiles
-mkdir -p /tmp/sgy-dotfiles/work/nested
-git init --bare /tmp/sgy-dotfiles/repo.git
-cd /tmp/sgy-dotfiles/work
-echo ignored.log > .gitignore
-touch tracked.txt nested/inside.txt ignored.log
-GIT_DIR=/tmp/sgy-dotfiles/repo.git GIT_WORK_TREE=/tmp/sgy-dotfiles/work git add .
-GIT_DIR=/tmp/sgy-dotfiles/repo.git GIT_WORK_TREE=/tmp/sgy-dotfiles/work sgy
-```
-
-- [ ] Type `@`: `tracked.txt` and `nested/` are listed, `ignored.log` is not. Don't send anything.
+- [ ] **Removed folder:** `mkdir /tmp/g && cd /tmp/g && rmdir /tmp/g; sgy --version; sgy --help; sgy; cd` → version and help exit 0; plain `sgy` says the folder is gone, exit 1, terminal normal.
+- [ ] **Separate git dir:** in `/tmp/sgy-dot/work` with `GIT_DIR=/tmp/sgy-dot/repo.git GIT_WORK_TREE=/tmp/sgy-dot/work` (bare repo, `.gitignore` with `ignored.log`, files `tracked.txt`, `nested/inside.txt`, all added), `sgy`, type `@` → `tracked.txt` and `nested/` listed, `ignored.log` not.
+- [ ] **Pill label:** GNOME Console and Konsole, `sgy` then `COLORTERM= TERM=xterm sgy`; `/color peach|sand|lime|rose` → header, Agents and `/resume` pills read black (white on rose), never gray; bold only in full color.
 
 Notes:
 
-## 4. Session pill label colour
+## 5. 0.2.0 checks (real agy)
 
-Run all of it on **GNOME Console** and on **Konsole**, first with `sgy`, then with `COLORTERM= TERM=xterm sgy` (16 colours).
-
-In a session, send one short prompt, then `/rename pill-test`. For each colour run `/color peach`, `/color sand`, `/color lime`, `/color rose`, and look at the pill in three places:
-
-- the header;
-- the Agents view (`←`);
-- `/resume` (run `/new` first, so `pill-test` is in the list).
-
-Expected: black text on `peach`, `sand` and `lime`, white on `rose`, never gray. With full colour the text is pure black or white and bold. With 16 colours it is the terminal's normal black or white and not bold.
-
-| | peach | sand | lime | rose |
-|---|---|---|---|---|
-| Console, full colour | | | | |
-| Console, 16 colours | | | | |
-| Konsole, full colour | | | | |
-| Konsole, 16 colours | | | | |
+- [ ] **`/init` target:** `mkdir -p /tmp/sgy-init/sub && cd /tmp/sgy-init && git init -q && echo '# root' > AGENTS.md && cd sub && sgy`, `/init` → note which `AGENTS.md` agy writes.
+- [ ] **`--cwd` read and list:** `/tmp/sgy-x` and `/tmp/sgy-y` each with a different `probe.txt`; from X run `sgy --cwd /tmp/sgy-y`, `Read probe.txt and list the current folder` → Y's file and Y's listing.
+- [ ] **`@` after a switch:** two sessions in different folders → `@` lists the active session's files; a pasted relative image path becomes `[Image #1]`.
 
 Notes:
 
----
+## 6. Linux terminals
 
-# 0.2.0 (still owed)
-
-- [ ] **Where `/init` writes.** In a git repo with `AGENTS.md` only at its root, go into a subfolder, run `sgy`, then `/init` and confirm. See which `AGENTS.md` agy writes: the root one or a new one in the subfolder. Use a throwaway repo:
-
-```sh
-rm -rf /tmp/sgy-init && mkdir -p /tmp/sgy-init/sub && cd /tmp/sgy-init
-git init && echo "# root" > AGENTS.md && cd sub && sgy
-```
-
-  Notes:
-
-- [ ] **`--cwd` reading and listing.** (Writing was already checked.)
-
-```sh
-mkdir -p /tmp/sgy-x /tmp/sgy-y
-echo from-X > /tmp/sgy-x/probe.txt
-echo from-Y > /tmp/sgy-y/probe.txt
-cd /tmp/sgy-x && sgy --cwd /tmp/sgy-y
-```
-
-  Ask: "Read probe.txt, list the current folder, and write out.txt." It must read `from-Y` and create `/tmp/sgy-y/out.txt`.
-
-  Notes:
-
-- [ ] **`@` after switching sessions, and a pasted relative image.** With two sessions in different folders (launch with `--cwd`, then `/resume` or the Agents view), check `@` lists the files of the session you are in. In one of them, paste the relative path of an image in that folder; it should become `[Image #1]`.
-
-  Notes:
-
----
-
-# Other open checks from `PENDING.md`
-
-Not tied to a release. Skip any you have no machine for, and write that.
-
-## Linux
-
-- [ ] **Image paste on X11:** copy an image, `Ctrl+V` in the prompt, expect `[Image #1]`.
-- [ ] **History search:** `Ctrl+R`, then `Ctrl+S` for newer results. Check the terminal doesn't freeze (if it does, `Ctrl+Q`).
-- [ ] **Word movement:** `Alt+←` and `Alt+→` in Konsole, GNOME Console and any other terminal you use.
-- [ ] **Ctrl+Backspace:** type `one two three`, press `Ctrl+Backspace`. It should delete the whole word; note any terminal where it deletes one letter.
-- [ ] **Copy inside tmux:** run `sgy` in tmux, use `/copy`, paste in another program. Do it with each pair:
-
-```sh
-tmux set -g set-clipboard on;  tmux set -g allow-passthrough on
-tmux set -g set-clipboard on;  tmux set -g allow-passthrough off
-tmux set -g set-clipboard off; tmux set -g allow-passthrough on
-tmux set -g set-clipboard off; tmux set -g allow-passthrough off
-```
-
-- [ ] **Copy over SSH:** connect to the machine over SSH, run `sgy`, `/copy`, paste locally.
-- [ ] **Resizing:** shrink the window until `Terminal too small` appears, grow it again, and watch the header change sizes without leftovers.
-- [ ] **Reduced motion:** `SUPERGRAVITY_REDUCED_MOTION=1 sgy`, run a turn, check nothing animates.
+- [ ] **X11 image paste:** copy an image, `Ctrl+V` → `[Image #1]`.
+- [ ] **History search:** `Ctrl+R` then `Ctrl+S` → no freeze (else `Ctrl+Q`).
+- [ ] **Word keys:** `Alt+←`/`Alt+→` move by word; `Ctrl+Backspace` on `one two three` deletes `three` (note terminals that delete one letter).
+- [ ] **tmux copy:** `/copy` in tmux with each `set-clipboard on|off` × `allow-passthrough on|off` → note which pairs paste.
+- [ ] **SSH copy:** `/copy` over SSH → pastes locally.
+- [ ] **Resize:** shrink to `Terminal too small` and back → no leftovers.
+- [ ] **Reduced motion:** `SUPERGRAVITY_REDUCED_MOTION=1 sgy`, run a turn → nothing animates.
 
 Notes:
 
-## macOS (Terminal.app and iTerm2) and Windows Terminal (PowerShell)
+## 7. macOS and Windows
 
-| Check | Terminal.app | iTerm2 | Windows |
+| Check | Terminal.app | iTerm2 | Windows Terminal |
 |---|---|---|---|
-| `sgy` starts `agy` (`agy.cmd` or `agy.exe` on Windows) | | | |
-| State files appear (`~/.local/state/supergravity`, or `%LOCALAPPDATA%\supergravity`) | | | |
-| Colours look right | | | |
-| `Ctrl+V` pastes text, then an image | | | |
-| `/copy`, and drag to select then copy | | | |
-| Dragging a file into the prompt | | | |
-| Clicking a file link opens the file | | | |
-| `Ctrl+C` twice exits, the terminal is normal, no `agy` or `node` process is left | | | |
+| `sgy` starts agy (`agy.cmd`/`agy.exe` on Windows) | | | |
+| State files in `~/.local/state/supergravity` or `%LOCALAPPDATA%\supergravity` | | | |
+| Colors right | | | |
+| `Ctrl+V` text, then image | | | |
+| `/copy` and drag-select copy | | | |
+| Drag a file into the prompt | | | |
+| File link click opens the file | | | |
+| `Ctrl+C` twice: clean exit, no `agy`/`node` left | | | |
 
-## Windows only
-
-- [ ] **Folder you can't list:** this must exit 2 with `can't open folder`.
-
-```powershell
-mkdir C:\temp\sgy-deny
-icacls C:\temp\sgy-deny /deny "*S-1-1-0:(RD)"
-sgy --cwd C:\temp\sgy-deny
-icacls C:\temp\sgy-deny /remove:d "*S-1-1-0"
-```
-
-- [ ] **`NODE_ENV` stays unset:** `Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue`, start `sgy`, ask agy to run `echo %NODE_ENV%` (or `$env:NODE_ENV`). It must not show a value such as `production`.
-- [ ] **`.cmd` shim:** with `agy` installed as a `.cmd`, start and quit `sgy`; Task Manager shows no `agy` or `node` left.
+- [ ] **Windows ACL:** `mkdir C:\temp\sgy-deny; icacls C:\temp\sgy-deny /deny "*S-1-1-0:(RD)"; sgy --cwd C:\temp\sgy-deny` → exit 2, `can't open folder` (then `icacls … /remove:d "*S-1-1-0"`).
+- [ ] **Windows `NODE_ENV`:** with it unset, ask agy to run `echo $env:NODE_ENV` → empty.
+- [ ] **Windows `.cmd` shim:** start and quit `sgy` → no `agy`/`node` in Task Manager.
 
 Notes:
 
----
+## 8. Standing checks (`TEST_WATCHLIST.md`)
 
-# Standing checks (`TEST_WATCHLIST.md`)
+After a change in the area or an agy update:
 
-These are for after a change in the area, or after an `agy` update. Those already covered above are not repeated.
-
-- [ ] **After each agy update:** run `sgy` once; send a multi-step prompt, run `/usage`, `/quota refresh` and `/remote-control`. Note anything broken, any new command in `/`, an auto-compact notice, or turns made in another agy window showing up.
-- [ ] **Clipboard:** `/copy` and image `Ctrl+V` on Wayland too if the clipboard code changed (X11, macOS and Windows are above).
-- [ ] **Alerts:** in iTerm2, kitty, WezTerm and Windows Terminal, start a turn that needs permission, switch to another session, and check for the bell or notification.
-- [ ] **Themes:** look at the app with a light and a dark terminal theme.
-- [ ] **Emoji and wide characters:** type `漢字 👨‍👩‍👧 🇧🇷 é` in macOS Terminal and Windows conhost; the cursor and wrapping stay right.
-- [ ] **Resize tearing:** resize quickly and look for flicker or half-drawn frames.
-- [ ] **Mouse:** wheel, click, drag and `Shift`+drag in each terminal you use.
-- [ ] **Keys:** `Ctrl+Shift+C` in kitty, WezTerm, foot and Ghostty; `Ctrl+Backspace`, `Ctrl+V` after any key handling change.
-- [ ] **Old path forms (macOS and Windows):** open the same repo as `~/Code/Repo` and `~/code/repo` (or `C:` and `c:`); note if history or open sessions are split.
+- [ ] **agy update:** a multi-step prompt, `/usage`, `/quota refresh`, `/remote-control` → note breakage, new `/` commands, an auto-compact notice, other-window turns showing.
+- [ ] **Clipboard (Wayland):** `/copy` and image `Ctrl+V`.
+- [ ] **Alerts:** iTerm2, kitty, WezTerm, Windows Terminal: permission request in a background session → bell or notification.
+- [ ] **Themes:** light and dark terminal themes look right.
+- [ ] **Wide text:** `漢字 👨‍👩‍👧 🇧🇷 é` in macOS Terminal and Windows conhost → cursor and wrapping right.
+- [ ] **Resize tearing:** fast resize → no half-drawn frames.
+- [ ] **Mouse:** wheel, click, drag, `Shift`+drag in each terminal.
+- [ ] **Keys:** `Ctrl+Shift+C` in kitty, WezTerm, foot, Ghostty.
+- [ ] **Path case (macOS, Windows):** `~/Code/Repo` vs `~/code/repo` (or `C:` vs `c:`) → history and open sessions not split.
 
 Notes:
 
----
+## Finish
 
-## When you finish
-
-- [ ] Restore your settings (this also undoes the orchestrator default from test 1):
-
-```sh
-cp ~/supergravity-config.backup.json ~/.local/state/supergravity/config.json
-```
-
-- [ ] Remove the test folders: `rm -rf /tmp/sgy-dotfiles /tmp/sgy-init /tmp/sgy-x /tmp/sgy-y`
-- [ ] Tell Coder you're done.
+- [ ] `cp ~/supergravity-config.backup.json ~/.local/state/supergravity/config.json`
+- [ ] `rm -rf /tmp/sgy-dot /tmp/sgy-init /tmp/sgy-x /tmp/sgy-y /tmp/sgy-wt`

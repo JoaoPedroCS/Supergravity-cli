@@ -9,6 +9,7 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 | `ROADMAP.md` | You need the history of what was built: the shipped batches. When an item ships, add it to a batch here. |
 | `BUGS_FIXED.md` | You need the history of fixes, with commits. |
 | `PDCA/Pre-Plan/PENDING.md` | You pick up or plan work: every open item in one place (bugs, owner decisions, improvements, polish, manual checks, the agy watch list and ideas). |
+| `PDCA/Pre-Plan/MANUAL-TESTS.md` | You need, or suggest, a check that a person must do with real agy or a real terminal. |
 | `PDCA/` | Work in progress, by stage. See "PDCA workflow" below. |
 | `TEST_FEATURE_MAP.md` | You add or change a behavior: find its owner test, or add a row for it. |
 | `TEST_WATCHLIST.md` | You touch an area that tests can't fully prove (real agy, Windows, clipboards, terminals): check it by hand as listed. |
@@ -117,11 +118,12 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
 - Plans: follow the PDCA workflow below.
 
 ## PDCA workflow (`docs/PDCA/`)
-Work moves through five flat stage folders. One plan's files share one name in Plan, Do, Check and Act (for example `v0.2.0.md`).
+Work moves through five flat stage folders. One plan's files share one name in Plan, Do, Check and Act (for example `v0.4.0.md`).
 - **`Pre-Plan/`:** ideas for features and fixes that aren't structured yet. `PENDING.md` is the backlog; reviews that feed it can sit here too.
 - **`Plan/`:** a concrete plan, with tasks and milestones or checkpoints, usually built from Pre-Plan items.
 - **`Do/`:** implement a plan from `Plan/`, and log anything unforeseen (surprises, deviations, decisions) in `Do/<name>.md` as you go.
 - **`Check/`:** review the implementation against the plan and the Do log, in `Check/<name>.md`.
 - **`Act/`:** fix what Check flagged, note the fixes in `Act/<name>.md`, and send the work as a PR.
 - **After the PR is merged:** update the permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, `BUGS_FIXED.md`), then delete the plan's files in Plan, Do, Check and Act and remove the ideas it came from in Pre-Plan. Move anything left undone into `Pre-Plan/PENDING.md` with enough context to act on later.
+- **Manual tests:** whenever you suggest a test that a person must do before a merge or an npm release (real agy, a real terminal, another OS), add it to `Pre-Plan/MANUAL-TESTS.md`: one short line with the command and what to look for. Remove it once it passes and nothing depends on it.
 - **`HR/` (disagreements between agents):** if you can't confirm a finding another agent reported (couldn't reproduce it, or you disagree), don't drop it. Add an `open` entry to `HR/<name>.md` in the format of `HR/README.md`. Only Joao closes an entry.

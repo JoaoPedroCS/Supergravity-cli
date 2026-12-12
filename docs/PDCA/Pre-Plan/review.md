@@ -8,118 +8,12 @@ Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 lar
 
 | Batch | Version | Theme | Findings | Points |
 | --- | --- | --- | --- | --- |
-| 1 | 0.3.0 | Visibility and safety of concurrent work | TUI H1, TUI H2, TUI H3, TUI H4, Grade M1, Grade M2, Grade M3, TUI M1, TUI M4 | 22 |
 | 2 | 0.4.0 | Reviewing and recovering changes; process lifecycle | TUI H5, TUI H6, Grade L1, Grade L2 | 23 |
 | 3 | 0.5.0 | Everyday friction and transcript safety | TUI M2, TUI M3, TUI M5, TUI M6, Grade L3, Grade L4, Grade L5, Grade L6 | 23 |
 | 4 | 0.6.0 | Editor, shell, tooling and loose ends | TUI L1, Grade L7, Grade L8, Grade S1, Grade S2, Grade S3, Extra E5, Extra E1 | 21 |
 | 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 23 |
 
-Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
-
-## Batch 1: 0.3.0
-
-### TUI H1. Expanded diffs hide changes and give a misleading shortcut
-
-*Points: 3*
-
-Send a completed edit tool call adding 250 lines. In the detailed transcript the preview showed eight lines. Ctrl+O showed 200 and still offered Ctrl+O to reveal the remaining 50. Pressing it again returned to eight lines. This finding concerns the transcript preview, not the permission modal.
-
-**Fix and verify.** Stop offering expansion once the preview reaches its cap. Provide a paged view of the retained diff and clearly identify any content omitted upstream. Check that line 250 is reachable for this fixture and that closing the viewer restores the scroll position.
-
-See `src/ui/ToolCallRow.tsx` (`resolveInlineDiffMaxLines`, `diffOmittedText`), `src/ui/permission-details.ts` and `src/store/tool-call-model.ts`.
-
-### TUI H2. Long tool output can hide the failure summary
-
-*Points: 3*
-
-`previewLines` keeps the first 200 nonempty lines in expanded mode. Output rows also truncate long lines horizontally. A failing test run can lose its final diagnostic from the visible transcript.
-
-**Improve and verify.** Show an omission count, preserve the tail on failures and offer a scrollable view of retained output. Test with a unique failure message on line 251 and a long command whose distinguishing argument is at the end.
-
-See `src/ui/ToolCallRow.tsx` (`previewLines`, `toolResultLines` and the output row renderer).
-
-### TUI H3. File mentions report false negatives in large repositories
-
-*Points: 3*
-
-In a temporary Git repository with 10,000 numbered files and `z-last.ts`, Git listed the final file but typing `@z-last.ts` produced “No files match”. The initial index stops at 10,000 entries, including directories. The dropdown cannot tell a partial index from a complete one.
-
-**Fix and verify.** Track whether indexing finished. On a miss in a partial index, run a bounded query against the current session folder or indicate that results are incomplete. Verify that an exact match beyond the cap is discoverable and a late result cannot appear after switching folders.
-
-See `src/input/workspace-files.ts` and `src/ui/use-prompt-dropdown.ts`.
-
-### TUI H4. Concurrent sessions can edit the same working tree
-
-*Points: 8*
-
-`--isolated` gives each session an agy process. Two sessions opened in the same checkout still share files. One can test or overwrite another’s unfinished work. No overwrite was reproduced during this review.
-
-**Improve and verify.** Show the branch and working directory in Agents, flag sessions sharing a checkout and offer an optional separate Git worktree for new work. Keep parallel execution available. Verify that two sessions in different worktrees of the same repository do not trigger a shared-checkout warning.
-
-See `src/cli.ts`, `src/acp/workspace.ts` and `src/ui/app/SessionsOverlay.tsx`.
-
-### Grade M1. User-message text reaches the terminal without escape stripping.
-
-*Points: 1*
-
-Confidence: reproduced at the store level with a snippet; render path traced end to end.
-
-- **Where:**
-  - Text enters the store unchanged in three places:
-    - `src/store/session-updates.ts:175-216` (`userMessageChunk`) appends `u.content.text` as-is.
-    - `src/store/session-transitions.ts:154-171` (`applyBeginTurn`) stores `userText` as-is.
-    - `src/acp/orchestrator.ts:720` passes the model-written `delegate_task` `task` string to `sendPrompt`, which reaches `beginTurn`.
-  - It is printed in three places:
-    - `src/ui/ChatEntryView.tsx:348-361` prints it as `<Text bold>{displayText}</Text>`.
-    - `Header.tsx:158-163` and `AgentsSessionList.tsx:120-126` print it through `firstPrompt` → `resolveSessionDisplayTitle` → `collapseAndTruncatePrompt` (`session-title.ts:101-102`), which only collapses whitespace.
-- **Why it matters:** Every other untrusted string is stripped, either at store entry (agent chunks, titles, plans, diffs, tool results) or at render time (tool rows, permission modal). AGENTS.md calls `stripTerminalControls` "the one stripper for untrusted text". The snippet stored `"hi \u001b]52;c;cHduZWQ=\u0007\u001b[2J"` (an OSC 52 clipboard write followed by a screen clear) and a hidden OSC 8 link unchanged. The same run turned an agent chunk carrying OSC 52 into `"agent "`.
-- **Realistic sources:**
-  - Replayed history from another client's sessions (`session/load`).
-  - With the opt-in orchestrator, a prompt-injected planner writing a `delegate_task` task. That text shows in the builder's bubble and, until agy sends a title, in its Agents-view row. Trail of Bits documents this attack class against coding agents (screen clears, overwrites, deceptive links).
-- **Not executed:** Ink rendering itself. The codebase's own render-time stripping elsewhere shows it treats Ink as a pass-through.
-- **Fix:**
-  - Apply `stripTerminalControls(…, { keepLayout: true })` in `userMessageChunk` and `applyBeginTurn`, and in `collapseAndTruncatePrompt` as a belt-and-braces step.
-  - Add rows to the existing "agent text reaching the store is free of terminal escapes" table in `tests/store/session-store.test.ts` (about line 1709) for `user_message_chunk` and `beginTurn`.
-
-### Grade M2. The shipped CLI runs React's development build.
-
-*Points: 0*
-
-**Status:** shipped in 0.2.0 (`src/react-runtime.ts`); nothing left to build beyond the re-bench (see E4).
-
-Confidence: traced. There is no `NODE_ENV` anywhere in `src/`, and the authors' own ROADMAP follow-up list says so. The slowdown was not measured here.
-
-- **Where:** `src/cli.ts:349-367` dynamically imports `react` and `ink` with `NODE_ENV` unset.
-- **Why it matters:** The development builds of React and the reconciler add validation work and warnings on every commit. This TUI re-renders on every coalesced stream flush across a large tree.
-- **Fix:** Set `process.env.NODE_ENV ??= "production"` before the dynamic imports. Delete it from the env passed to agy (`transport.ts:254`, `agy-command.ts`) unless the user set it. `mergeEnv` already centralizes this. Then rerun `npm run bench` (it already measures streaming 500 chunks).
-
-### Grade M3. Any unhandled promise rejection kills the whole multi-session app.
-
-*Points: 2*
-
-Confidence: traced. I found no concrete trigger; every UI `void` call site I checked catches.
-
-- **Where:** `src/cli.ts:555-556` routes `unhandledRejection` to `handleFatal`, which calls `process.exit(1)`. Calls such as `void loadPermissionModal()` (`src/ui/App.tsx:235-236`) and `void this.orchestrator.stop()` (`src/acp/client.ts:201`) have no `.catch`.
-- **Why it matters:** One stray rejection, for example a failed lazy import after an upgrade under a running process, ends every parallel session's in-flight turn with no chance to save.
-- **Fix:** Keep the fatal path for `uncaughtException`. For `unhandledRejection`, log it to the debug log and show the error banner instead of exiting. Add `.catch` to the two preloads.
-
-### TUI M1. Agents drafts bypass persistent prompt history
-
-*Points: 1*
-
-Submit a prompt from Agents to start a session, then send another from the main composer. Both reached fake agy. Only the second appeared in `history.json`. The first remained in the session transcript.
-
-**Fix and verify.** Use the same workspace history recording path for both composers. In a fresh session in the same folder, confirm Ctrl+R finds both prompts once, in order, without reopening the original transcript.
-
-See `src/ui/app/use-agents-draft.ts`, `src/ui/app/use-prompt-submission.ts` and `src/store/local-history.ts`.
-
-### TUI M4. Inherited NO_COLOR breaks display tests
-
-*Points: 1*
-
-On Node 24.22.3, `NO_COLOR=1 npm test` produced 10 failures across `tests/ui/chrome-and-layout.test.tsx` and `tests/e2e/tui-acp.test.tsx`. With `env -u NO_COLOR npm test`, 2,158 passed and 3 were skipped. Type checking passed. This establishes an environment-sensitive test failure, not a confirmed runtime rendering defect.
-
-**Fix and verify.** Explicitly set and restore the color environment for tests that depend on it. Keep dedicated no-color coverage and run the suite under both environments.
+Batch 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4) shipped in 0.3.0 and was removed; TUI H4's worktree creation is still open in `PENDING.md` 4.2. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
 
 ## Batch 2: 0.4.0
 

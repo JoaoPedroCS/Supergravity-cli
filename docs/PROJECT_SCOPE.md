@@ -86,7 +86,8 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - A `start()` call waiting on crash recovery receives any initialization failure. Starting after an explicit stop restores the Orchestrator bridge for new sessions.
 - **Terminal:**
   - The app runs in the alternate screen with the cursor hidden, auto-wrap off, and SGR mouse (clicks, wheel, and button-event drag `?1002h`) on unless `--no-mouse` is given.
-  - Every exit path restores the terminal (including `?1002l`, `?1000l`, `?1006l`): normal exit, Ctrl+C, SIGINT/SIGTERM, `uncaughtException`/`unhandledRejection` and `exit`.
+  - Every exit path restores the terminal (including `?1002l`, `?1000l`, `?1006l`): normal exit, Ctrl+C, SIGINT/SIGTERM, `uncaughtException` and `exit`.
+- **Internal errors:** an `unhandledRejection` is not fatal. It shows `Internal error: <first line> · sessions keep running; /restart if something looks stuck` (terminal controls stripped, the bridge token redacted, at most 200 characters, repeats within 5 s dropped, up to 5 queued before the UI mounts) and logs the stack with `--debug` (direction `app`). An `uncaughtException` stays fatal: restore, exit 1.
 - **Shutdown:** `session/cancel` for in-flight turns, then SIGTERM, then SIGKILL after about 2 s (using `taskkill /PID <pid> /T /F` on Windows for wrapped `.cmd`/`.bat` trees or stubborn processes).
 - **Resume hint:** after the terminal is restored, a dim `Session "<title>" saved · resume with: sgy, then /resume` line is printed when the active session has a transcript (also after a double Ctrl+C). The title has terminal controls stripped and is capped at 60 characters. The exit code is unchanged.
 - **Ctrl+C:**
@@ -215,9 +216,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Forward Delete deletes at the cursor.
   - ← on an empty input (with no selection) opens the Agents view.
 - **`@` mentions:**
-  - `@` opens the fuzzy `<PromptDropdown />` over workspace files and folders. It respects `.gitignore` and skips `.git/` and `node_modules/`.
+  - `@` opens the fuzzy `<PromptDropdown />` over workspace files and folders. It respects `.gitignore` and skips `.git/`, `node_modules/` and `.sgy/worktrees/`.
+  - The index holds at most 10,000 entries. Past the cap, a Git listing still offers exact paths, then exact file names, then fuzzy matches, then the shortest substring matches (at most 50); a non-Git listing that stopped early looks up one exact relative path on disk (one lookup at a time, never outside the workspace, `.git`, `node_modules` or `.sgy/worktrees`).
   - `Tab` or `Enter` inserts `@rel/path ` (folders get `@rel/dir/` so you can drill in). Paths with spaces are quoted.
-  - It shows `Indexing files…` until the workspace is indexed, then `No files match "<query>"` when nothing matches.
+  - It shows `Indexing files…` until the workspace is indexed (or a lookup is pending), then `No files match "<query>"` for a complete index, or `No indexed file matches "<query>" (the index is incomplete)` for a partial one.
   - `Esc` dismisses it.
 - **Running turns:**
   - `Esc` (after dismissing any open dropdown) or `Ctrl+X` interrupts the running turn via `session/cancel`, preserves the draft, shows `"Interrupting…"`, and cancels any pending force-send.
@@ -235,6 +237,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 ### Slash commands
 - **Routing:** text starting with `/` goes to agy only if agy advertised it. Local commands run locally. Anything else shows "Unknown command: /x" and stays in prompt history. The one exception is a path: text whose first word holds a second `/` (`/etc/hosts …`, `/tmp/x.log`) is sent as a normal prompt. A dot alone does not make a path, so `/compact.` is an unknown command.
   - `/usage`, `/quota`, `/config`, `/help`, `/commands`, `/resume`, `/restart`, `/logout`, `/remote-control`, `/new` and `/clear` work without an active session (from the "No active session" screen and the Agents view).
+  - Sent prompts are shown without terminal escapes; agy still gets the original bytes. Drafts sent from the Agents view are recorded in prompt history under the new session's folder.
 - **Slash menu:**
   - Grouped under **Supergravity** (local), **agy** (built-ins, listed in `AGY_BUILTIN_COMMANDS`) and **Skills**; group headings show only for an empty query. Every advertised command is shown. Each command takes one row that lists its aliases (`/permissions`, `/mode` → `/permissions-mode`; `/thought` → `/effort`; `/commands` → `/help`); typing an alias matches and runs it.
   - Results are ranked exact > prefix > word prefix > fuzzy, then by fuzzy score, then by catalog order.
@@ -248,6 +251,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `/plan`: with no args, it switches to ACP `plan` mode. With args, it forwards `/plan <task>` to agy.
   - `/usage`, `/quota [refresh|on|off]`, `/config [get|set <key> [value]]`: opens the settings modal, or reads/updates `config.json` keys directly (including `orchestrator.*` and the `subagents.maxParallel` alias; setting builder effort to `xhigh` shows a warning).
   - `/context`: the context panel.
+  - `/view`: a pager over the newest tool call whose command, diff or output the transcript hides (`[`/`]` for older and newer ones; Home/End/PgUp/PgDn/↑/↓; End follows output). It opens in the prompt slot, closes when the call goes away, on a session switch, or when a permission or question arrives (which stays pending). Arguments give a usage error; no such call gives a notice.
   - `/help`, `/commands` (and `?` on an empty prompt): open the help overlay, with or without a session. It lists the Supergravity, agy and Skills commands and the shortcut groups Editing, Navigation, Turns & queue and Input. It scrolls with `↑`/`↓`, PgUp/PgDn and Home/End, closes with Esc, `?` or `q`, and writes nothing to the transcript.
   - `/focus`: toggles chat detail. `/focus`, `/rename` and `/color` confirm with a transient footer notice, not a transcript line.
   - `/rename <name>`: a local title.
@@ -341,6 +345,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Directly above the bottom draft bar sits a compact Gemini-only quota strip (`Gemini · 5h X% · Weekly Y% used` or `Quota off · /quota on`), followed by a model-themed rounded draft box (`New chat with <model>… · ` and the longest prompt placeholder that fits the width, down to `? for help`) and a 1-line default mode and effort strip. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
   - It never calls `session/list`. On a fresh launch, previously open workspace sessions from `open-sessions.json` appear immediately as `Idle` rows with saved model/effort/mode hover previews and are lazily loaded with `session/load` (restoring their original model, effort, and mode) only when selected.
   - The list is windowed so the selection and footer stay visible, with a `↑ N more · ↓ M more` row when it overflows. On a short terminal the optional rows go first, in this order: the spacer above the key hints, the divider, up to 3 extra list rows, the mode and effort strip, the quota strip, then the header bar. Growing the terminal adds them back in reverse and never removes one, and the view is never taller than the terminal. From 9 rows it keeps the selected row, `+ New session`, the draft box, its hint (while shown), the key hints and, while a close is pending, the Ctrl+X confirmation line.
+  - **Shared checkouts:** rows show the branch (or short SHA) and `⚠ shared` when another team (a Planner and its Builders count as one) works in the same Git checkout (same real toplevel; linked worktrees are separate) or the same non-Git folder. The selected shared row adds `⚠ Shares <folder> with N other sessions` to the header. Narrow rows drop the branch first, then shorten the tag to `⚠`. Lookups (`readCheckout`) are bounded Git calls, at most two at a time, refreshed when Agents opens, when its folders change and after each turn, and never persisted.
   - Opening a session that isn't loaded yet shows `Loading "<title>"…` and keeps the view open until `session/load` finishes (it closes on success or failure and ignores a repeated Enter).
   - The draft bar keeps keys that arrive in one chunk, and pasted line breaks and tabs (shown as `↵`). The first Esc on a draft shows "Esc again to clear the draft"; the second clears it; Esc on an empty draft closes the view.
 - **New-session defaults:**
@@ -357,6 +362,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Tool-call parsing:**
   - The typed tool-call model reads `session/update` payloads. A malformed payload falls back to a plain line and never throws.
   - Each call's header is one row: agy's summary (its first line, with ` …` when more follow), a middle-truncated workspace-relative path, and words only for `awaiting approval`, `interrupted` and `failed`; there is no status badge. A completed call with a non-zero exit code counts as failed: it leads with `✗` and reads `exit N`. Up to 3 lines of a failed call's result show at every detail level; successful output stays `detailed`-only. Pills use category-differentiated muted completed styling (edits, commands, reads/searches, subagents) so completed tool logs stay distinct without competing with active `in_progress`/`pending`/`failed` states or assistant prose. A tool with no known kind gets no glyph.
+  - **Long output:** a success keeps its head; a failure keeps its first line and its end (the last 2 rows collapsed, 199 expanded), with a `… +N lines` row in the gap. `Ctrl+O` shows up to 200 lines and the whole command, hard-wrapped. A result over 4,096 characters is stored as its first and last 2,048, with an `(output too long: middle not kept)` marker. Hints point to `/view` when `Ctrl+O` can't show everything.
 - **File icons:** `fileIcons` is `unicode` (default, so there is no tofu without a Nerd Font), `nerd` or `off`.
 - **Activity dock:** pinned above the prompt.
   - It shows the live `update_steps` checklist (`pending`, `in_progress`, `done`/`completed`, `failed`, `skipped`, `cancelled`; unknown statuses fall back to `pending`; optional `id` and `description`) styled with a left accent bar, progress header, muted completed steps (`✓`), and an animated braille spinner (`THINKING_GLYPHS`) on `in_progress` steps, plus a subagent strip.

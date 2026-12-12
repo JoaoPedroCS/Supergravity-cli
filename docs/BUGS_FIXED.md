@@ -305,3 +305,38 @@ Fixes to the prompt, transcript, overlays, layout and terminal handling of the f
 | M6 | A background alert for a session whose local title held only control characters used a generic label instead of agy's title. | `c9fb0a8` |
 
 The merge also settled two behaviors from the batches above: permission requests queue (A2, A7) instead of the newest one cancelling the others, and the Enter guard (A3) is 250 ms and starts again on every early Enter.
+
+## 0.2.0 (PR #6, squashed as `a097357`)
+| # | Fix | Commit |
+|---|---|---|
+| V1 | The shipped CLI ran React's development build. React and Ink now load the production build unless `NODE_ENV` is set, and agy and its children see the user's `NODE_ENV` unchanged. | `d9049d2` |
+| V2 | The Planner could pick native `invoke_subagent` over `delegate_task`; the description now names it (routing guidance only). | `59c3584` |
+| V3 | The job-level PTY guard used `runner.os`, which is unavailable there, so CI jobs could not start. | `af931e9` |
+| V4 | With an inherited `GIT_DIR`/`GIT_WORK_TREE` pointing elsewhere, `@` listed another repository's files. | `e238421` |
+
+## 0.2.1 (PR #7, merged as `183e6f5`)
+| # | Fix | Commit |
+|---|---|---|
+| W1 | `--debug` wrote the orchestrator bridge token to the log; it is now scrubbed from every line, echoed errors, MCP replies and probe output. | `9f4ee70`, `968b86e`, `9a7853b`, `df171d4`, `2d6feec` |
+| W2 | Picking Custom Orchestrator mid-session labeled the session Planner without giving agy `delegate_task`, so the footer showed `0/3` builders for a Planner that could not delegate. The pick now applies to new sessions, and the footer counts builders only once agy listed the tool. | `f67be98`, `8e6aa39`, `488f26e`, `0614163` |
+| W3 | Failed loads and retries could mark a session `listed` from a stale shim connection. | `ca82984`, `488f26e` |
+| W4 | Cancelled, escalated and failed Builder results were logged as `ok`. | `abc793b` |
+| W5 | `sgy --version` and `--help` failed with `ENOENT` in a removed folder. | `3e519a8` |
+| W6 | `@` mentions ignored a legitimate separate Git dir, and a bare `GIT_DIR` listed a foreign index. | `175c833`, `c47fd73`, `4c2a825` |
+| W7 | The session name on a light pill rendered gray (bold palette black). | `71b73f0` |
+| W8 | PTY e2e tests could type before raw mode was on. | `28f93b0` |
+
+The orchestrator's "never delegates" report is not closed: the live diagnosis is in `docs/PDCA/Pre-Plan/MANUAL-TESTS.md` and the rest of the fix in `PENDING.md`.
+
+## 0.3.0 (PR #8, squashed as `3533a2b`)
+| # | Fix | Commit |
+|---|---|---|
+| X1 | Escape sequences in user-message text reached the terminal, live and on replay. | `66563a6` |
+| X2 | An unhandled rejection ended every session; it now shows a banner. A structured rejection's stack no longer leaks into it. | `d8b83b4`, `0f80dbf` |
+| X3 | Drafts sent from the Agents view were missing from prompt history. | `70073ef` |
+| X4 | The diff hint promised content `Ctrl+O` could not show; long failing output hid its end. | `bb63e98`, `306b0f4`, `f484708`, `e6654bf` |
+| X5 | `@` could not find files past the 10,000-entry index. Follow-ups: folder drill-down and exact spelling, exact-path validation against exclusions, stale probes, Esc cancelling a turn while indexing. | `bb5b1fb`, `b6904cb`, `8957f57`, `f535c2c` |
+| X6 | A partial OSC payload in a long result's kept tail could show on screen; tool paths and viewer titles could carry escapes. | `c32fe5b`, `88f8452` |
+| X7 | Pager anchoring through resize, batched keys and End; choosing the newest hidden command. | `028caf8`, `dc3d996` |
+| X8 | Checkout badges: a folder reopened during a read stayed unknown; whitespace in checkout paths; branch width crowding out `⚠ shared`. | `2ac0759`, `d92a39b`, `bfee02d` |
+| X9 | Tests failed under an inherited `NO_COLOR`, `FORCE_COLOR=0` or `TERM=dumb`. | `b9e5ba3` |
