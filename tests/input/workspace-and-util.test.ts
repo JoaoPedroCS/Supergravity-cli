@@ -388,12 +388,20 @@ describe("matching a partial listing", () => {
     ["an exact basename beats 50 fuzzy matches", partial(["deep/z-last.ts"]), "z-last.ts", "deep/z-last.ts"],
     ["an exact path beats them too", partial(["deep/z-last.ts"]), "deep/z-last.ts", "deep/z-last.ts"],
     ["a quoted query matches the same way", partial(["deep/z last.ts"]), '"z last.ts', "deep/z last.ts"],
+    ["a directory query drills into its children", { entries: [entry("src", true), entry("src/ui.ts")], complete: false, source: "git", rest: ["src-other.ts"] }, "src/", "src/ui.ts"],
+    ["a directory with only late children", { entries: [entry("src", true)], complete: false, source: "git", rest: ["src/z.ts", "src/a/b", "src.ts"] }, "src/", "src/z.ts"],
+    ["exact spelling wins on case-sensitive disks", partial(["Test.ts", "test.ts"]), "test.ts", "test.ts"],
     ["a substring of the remainder fills the list", { entries: [entry("a.ts")], complete: false, source: "git", rest: ["lib/needle-long-name.ts", "needle.ts"] }, "needle", "needle.ts"],
   ])("%s", (_row, listing, query, first) => {
     const matches = matchWorkspaceListing(listing, query, 50);
     expect(matches[0]?.path).toBe(first);
     expect(matches.length).toBeLessThanOrEqual(50);
     expect(new Set(matches.map((m) => m.path)).size).toBe(matches.length);
+  });
+
+  it("keeps the shortest distinct remainder matches even when they arrive last", () => {
+    const rest = [...Array.from({ length: 100 }, (_, i) => `needle/long-file-${i}`), "needle/b", "needle/b", "needle/a"];
+    expect(matchWorkspaceListing(partial(rest), "needle", 2).map((e) => e.path)).toEqual(["needle/a", "needle/b"]);
   });
 
   it("matches a complete listing exactly as before", () => {

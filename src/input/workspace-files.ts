@@ -410,6 +410,20 @@ function baseName(relPath: string): string {
   return slash === -1 ? relPath : relPath.slice(slash + 1);
 }
 
+/** Insert a distinct path in length then lexical order, keeping at most the dropdown limit. */
+function keepShortest(paths: string[], file: string, limit: number): void {
+  let i = paths.length;
+  while (i > 0) {
+    const previous = paths[i - 1]!;
+    if (previous === file) return;
+    if (previous.length < file.length || (previous.length === file.length && previous < file)) break;
+    i--;
+  }
+  if (i >= limit) return;
+  paths.splice(i, 0, file);
+  if (paths.length > limit) paths.pop();
+}
+
 /**
  * Matches for an `@` query, in the order the dropdown shows them. A complete listing is
  * filtered as before. A capped git listing also searches the files past the cap: exact
@@ -427,41 +441,56 @@ export function matchWorkspaceListing(
   if (listing.complete || !rest || rest.length === 0 || normalized.length === 0) {
     return fuzzy;
   }
-  const lower = normalized.toLowerCase().replace(/\/+$/, "");
+  const lower = normalized.toLowerCase();
+  const drillDown = lower.endsWith("/");
+  const byName = !lower.includes("/");
+  const directChild = (key: string) => key.startsWith(lower) && !key.includes("/", lower.length);
   const exactPaths: WorkspaceEntry[] = [];
   const exactNames: WorkspaceEntry[] = [];
-  const consider = (entry: WorkspaceEntry) => {
-    const entryLower = entry.lowerPath ?? entry.path.toLowerCase();
-    if (entryLower === lower) exactPaths.push(entry);
-    else if (!lower.includes("/") && baseName(entryLower) === lower) exactNames.push(entry);
+  const consider = (entry: WorkspaceEntry, key: string) => {
+    const group = key === lower ? exactPaths : exactNames;
+    if (group.some((match) => match.path === entry.path)) return;
+    if (entry.path === normalized) group.unshift(entry);
+    else if (group.length < limit) group.push(entry);
   };
-  for (const entry of listing.entries) consider(entry);
+  const exact = (key: string) => key === lower || (byName && baseName(key) === lower);
+  for (const entry of listing.entries) {
+    const key = entry.lowerPath ?? entry.path.toLowerCase();
+    if (exact(key)) consider(entry, key);
+  }
+
+  // Keep only the best remaining candidates. Broad queries can match every file.
+  const children: string[] = [];
   const substring: string[] = [];
   for (const file of rest) {
-    const fileLower = file.toLowerCase();
-    if (fileLower === lower || (!lower.includes("/") && baseName(fileLower) === lower)) {
-      consider(makeEntry(file, false));
-    } else if (fileLower.includes(lower)) {
-      substring.push(file);
+    const key = file.toLowerCase();
+    if (exact(key)) consider(makeEntry(file, false), key);
+    else if (drillDown && directChild(key)) keepShortest(children, file, limit);
+    else if ((drillDown || fuzzy.length < limit) && key.includes(lower)) {
+      keepShortest(substring, file, limit);
     }
   }
-  substring.sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+
   const out: WorkspaceEntry[] = [];
   const seen = new Set<string>();
   const add = (entry: WorkspaceEntry) => {
-    const key = `${entry.isDir ? "d" : "f"}:${entry.path}`;
-    if (out.length < limit && !seen.has(key)) {
-      seen.add(key);
+    if (out.length < limit && !seen.has(entry.path)) {
+      seen.add(entry.path);
       out.push(entry);
     }
   };
   for (const entry of exactPaths) add(entry);
   for (const entry of exactNames) add(entry);
-  for (const entry of fuzzy) add(entry);
-  for (const file of substring) {
-    if (out.length >= limit) break;
-    add(makeEntry(file, false));
+  if (drillDown) {
+    for (const entry of fuzzy) {
+      if (directChild(entry.path.toLowerCase())) add(entry);
+    }
+    for (const file of children) add(makeEntry(file, false));
   }
+  for (const entry of fuzzy) {
+    if (!drillDown || entry.path.toLowerCase() + "/" !== lower) add(entry);
+  }
+  for (const file of substring) add(makeEntry(file, false));
   return out;
 }
 
