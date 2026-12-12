@@ -203,7 +203,8 @@ export class AcpClient {
   stopSync(): void {
     this.stopGeneration += 1;
     this.intentionallyStopped = true;
-    void this.orchestrator.stop();
+    // Fire and forget: synchronous teardown awaits nothing, and a failure is not a rejection.
+    this.orchestrator.stop().catch(() => {});
     this.transport.teardown(true);
   }
 

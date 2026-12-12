@@ -14,6 +14,7 @@ import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
+import { createInternalErrorChannel, describeRejection, type InternalErrorChannel } from "../../src/ui/app/internal-errors.js";
 import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
 import type { SessionStore } from "../../src/store/session-store.js";
 import {
@@ -950,8 +951,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   );
 
   it(
-    "restores the terminal and exits 1 when an unhandled rejection crashes the CLI",
-    { timeout: 15_000 },
+    "an unhandled rejection shows a banner and keeps the CLI running; SIGTERM then exits 143 restoring the terminal",
+    { timeout: 20_000 },
     async () => {
       const { tmp, recordFile, env } = makeEnv();
       const pidFile = path.join(tmp, "sgy.pid");
@@ -966,19 +967,25 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         { ...env, FAKE_AGY_RECORD_FILE: recordFile, SGY_CRASH_PIDFILE: pidFile },
         ["--import", crashInject],
       );
-      await vi.waitFor(
-        () => {
-          expect(fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "").toContain(
-            "session/new",
-          );
-          expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
-        },
-        { timeout: 8000 },
-      );
+      const typeKeys = (bytes: string) =>
+        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      const records = () => (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "");
+      await vi.waitFor(() => expect(records()).toContain("session/new"), { timeout: 8000 });
+      await waitForPrompt(proc);
+      const cliPid = Number(fs.readFileSync(pidFile, "utf8"));
 
-      process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR2");
-      expect((await proc.exited).code).toBe(1);
-      expect(proc.getStderr()).toMatch(/sgy: crashed: .*injected-rejection/);
+      process.kill(cliPid, "SIGUSR2");
+      await vi.waitFor(() => expect(stripVTControlCharacters(proc.getStdout())).toContain("injected-rejection"), {
+        timeout: 8000,
+      });
+      typeKeys("still alive");
+      await waitForPrompt(proc, "still alive");
+      typeKeys("\r");
+      await vi.waitFor(() => expect(records()).toContain("session/prompt"), { timeout: 8000 });
+
+      process.kill(cliPid, "SIGTERM");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
+      expect(proc.getStderr()).not.toMatch(/sgy: crashed/);
       const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
       for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
         expect(tail).toContain(restore);
@@ -1710,7 +1717,14 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     return added[0]!;
   };
 
-  function startMain(stopImpl?: () => Promise<void>) {
+  function startMain(
+    stopImpl?: () => Promise<void>,
+    extra: {
+      env?: NodeJS.ProcessEnv;
+      checkAgyAvailability?: NonNullable<Parameters<typeof main>[2]>["checkAgyAvailability"];
+      onClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => void;
+    } = {},
+  ) {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-signals-"));
     tempDirs.push(stateDir);
     const events: string[] = [];
@@ -1725,10 +1739,12 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     let written = "";
     stdout.on("data", (c: Buffer) => (written += c.toString()));
-    const done = main([], { XDG_STATE_HOME: stateDir }, {
-      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+    let channel: InternalErrorChannel | undefined;
+    const done = main([], { XDG_STATE_HOME: stateDir, ...extra.env }, {
+      checkAgyAvailability: extra.checkAgyAvailability ?? (async () => ({ ok: true, version: "1.5.25" })),
       resolveWorkspaceRoot: async () => "/workspace/app",
       createClient: (options) => {
+        extra.onClient?.(options);
         const c = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
         const origStop = c.stop.bind(c);
         c.stop = async () => {
@@ -1746,15 +1762,17 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       stderr: (m) => errs.push(m),
       stdin: { isTTY: true },
       stdout: stdout as unknown as NodeJS.WriteStream,
-      render: () =>
-        ({
+      render: (element) => {
+        channel = (element as { props: { internalErrors?: InternalErrorChannel } }).props.internalErrors;
+        return {
           unmount: () => events.push("unmount"),
           waitUntilExit: () => inkExit,
           rerender() {},
           cleanup() {},
           clear() {},
           waitUntilRenderFlush: async () => {},
-        }) as never,
+        } as never;
+      },
     });
     const rendered = () => vi.waitFor(() => expect(written).toContain(ENABLE_SGR_MOUSE));
     /** Mouse reporting and auto-wrap are switched back after the last time they were enabled. */
@@ -1762,7 +1780,11 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       const tail = written.slice(written.lastIndexOf(ENABLE_SGR_MOUSE));
       return tail.includes(DISABLE_SGR_MOUSE) && tail.includes(ENABLE_AUTOWRAP);
     };
-    return { done, events, exits, errs, server, releaseInk, rendered, terminalRestored };
+    const internalErrors = (): InternalErrorChannel => {
+      expect(channel).toBeDefined();
+      return channel!;
+    };
+    return { done, events, exits, errs, server, releaseInk, rendered, terminalRestored, internalErrors };
   }
 
   it("SIGINT restores the terminal, disposes quota before client.stop, exits 130; a second signal forces exit; listeners are removed", async () => {
@@ -1802,24 +1824,135 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     expect(t.server.invariantErrors).toEqual([]);
   });
 
-  it.each([
-    ["uncaughtException", new Error("kaboom")],
-    ["unhandledRejection", "plain-reason"],
-  ] as const)("%s restores the terminal, prints the crash and exits 1", async (event, reason) => {
+  it("an uncaught exception restores the terminal, prints the crash and exits 1", async () => {
     const t = startMain();
     await t.rendered();
-    handlerFor(event)(reason);
+    handlerFor("uncaughtException")(new Error("kaboom"));
     expect(t.exits).toEqual([1]);
     expect(t.terminalRestored()).toBe(true);
     expect(t.events).toEqual(["unmount", "quota.dispose"]);
-    expect(t.errs.join("\n")).toMatch(
-      new RegExp(`sgy: crashed: .*${reason instanceof Error ? reason.message : reason}`),
-    );
+    expect(t.errs.join("\n")).toMatch(/sgy: crashed: .*kaboom/);
     t.releaseInk();
     await t.done;
     // The synchronous crash teardown already ran, so the async one does not stop the client again.
     expect(t.events).not.toContain("client.stop");
     for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
     expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it("an unhandled rejection is reported to the UI and the CLI keeps running", async () => {
+    const t = startMain();
+    await t.rendered();
+    handlerFor("unhandledRejection")("plain-reason");
+    expect(t.exits).toEqual([]);
+    expect(t.events).toEqual([]);
+    expect(t.terminalRestored()).toBe(false);
+    const seen: string[][] = [];
+    const unsubscribe = t.internalErrors().subscribe((messages) => seen.push([...messages]));
+    expect(seen).toEqual([["plain-reason"]]);
+    unsubscribe();
+    t.releaseInk();
+    await t.done;
+    expect(t.events).toContain("client.stop");
+    expect(t.exits).toEqual([]);
+    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+    expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it("logs each rejection with debug on, redacted, while the UI sees a repeat once; early ones wait for the logger", async () => {
+    const secret = "s3cr3t-token-0123456789abcdef";
+    let releaseAvailability!: () => void;
+    const held = new Promise<void>((r) => (releaseAvailability = r));
+    const t = startMain(undefined, {
+      env: { SUPERGRAVITY_DEBUG: "1" },
+      checkAgyAvailability: async () => {
+        await held;
+        return { ok: true, version: "1.5.25" };
+      },
+      onClient: (options) => options.debugLogger?.redact(secret),
+    });
+    await vi.waitFor(() => expect(listenersOf("unhandledRejection").length).toBe(before.get("unhandledRejection")!.length + 1));
+    const onRejection = listenersOf("unhandledRejection").at(-1)!;
+    onRejection(new Error("early before the logger"));
+    releaseAvailability();
+    await t.rendered();
+    onRejection(new Error(`leaked ${secret}\n    at stack frame`));
+    onRejection(new Error(`leaked ${secret}\n    at stack frame`));
+    const seen: string[][] = [];
+    t.internalErrors().subscribe((messages) => seen.push([...messages]));
+    t.releaseInk();
+    await t.done;
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toHaveLength(2);
+    expect(seen[0]![0]).toContain("early before the logger");
+    expect(seen[0]![1]).toContain("leaked [redacted]");
+    expect(seen.flat().join("\n")).not.toContain(secret);
+    expect(seen.flat().join("\n")).not.toContain("stack frame");
+    const logPath = t.errs.join("\n").match(/Supergravity debug log: (.+)/)?.[1];
+    const log = fs.readFileSync(logPath!, "utf8");
+    const records = log
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { payload: { event?: string; message?: string; stack?: string } })
+      .filter((r) => r.payload.event === "unhandled_rejection");
+    expect(records).toHaveLength(3);
+    expect(records[0]!.payload.message).toContain("early before the logger");
+    expect(records[1]!.payload.stack).toBeTruthy();
+    expect(log).not.toContain(secret);
+    expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it("removes its rejection handler when agy is unavailable", async () => {
+    const t = startMain(undefined, {
+      checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }),
+    });
+    await t.done;
+    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+  });
+});
+
+describe("internal error channel", () => {
+  it("queues up to five reports before a subscriber, dropping the oldest, and drains them once", () => {
+    const channel = createInternalErrorChannel();
+    for (let i = 1; i <= 7; i++) channel.report(`r${i}`);
+    const seen: string[][] = [];
+    const unsubscribe = channel.subscribe((m) => seen.push([...m]));
+    expect(seen).toEqual([["r3", "r4", "r5", "r6", "r7"]]);
+    channel.report("r8");
+    expect(seen.at(-1)).toEqual(["r8"]);
+    unsubscribe();
+    channel.report("r9");
+    expect(seen).toHaveLength(2);
+    channel.subscribe((m) => seen.push([...m]));
+    expect(seen.at(-1)).toEqual(["r9"]);
+  });
+
+  it("drops a repeat for five seconds and sanitizes what it shows", () => {
+    let now = 1_000;
+    const channel = createInternalErrorChannel({ now: () => now });
+    const seen: string[] = [];
+    channel.subscribe((m) => seen.push(...m));
+    channel.report("same");
+    channel.report("same");
+    now += 4_999;
+    channel.report("same");
+    now += 1;
+    channel.report("same");
+    channel.report(`\u001b]52;c;eA==\u0007colored ${"x".repeat(500)}`);
+    expect(seen.slice(0, 2)).toEqual(["same", "same"]);
+    expect(seen[2]).not.toMatch(/[\u001b\u0007]/);
+    expect(seen[2]!.length).toBeLessThanOrEqual(200);
+  });
+
+  it.each<[string, unknown, string]>([
+    ["an Error", new Error("boom"), "boom"],
+    ["a TypeError", new TypeError("bad"), "TypeError: bad"],
+    ["a string", "plain", "plain"],
+    ["an object", { code: 7 }, '{"code":7}'],
+    ["undefined", undefined, "undefined"],
+    ["a throwing getter", { get message() { throw new Error("x"); } }, "[object Object]"],
+  ])("describes %s as a rejection reason", (_row, reason, message) => {
+    expect(describeRejection(reason).message).toBe(message);
   });
 });

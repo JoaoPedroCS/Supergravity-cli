@@ -7,7 +7,8 @@ import type { Instance, RenderOptions } from "ink";
 import type { AcpClient } from "./acp/client.js";
 import { MINIMUM_AGY_VERSION, type checkAgyAvailability } from "./acp/agy-command.js";
 import { formatStartupError } from "./acp/startup-errors.js";
-import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
+import { createDebugLogger, isDebugEnabled, type DebugLogger } from "./acp/debug-log.js";
+import { createInternalErrorChannel, describeRejection } from "./ui/app/internal-errors.js";
 import { resolveLaunchFolders, resolveWorkspaceRoot, type LaunchFolders } from "./acp/workspace.js";
 import {
   createLocalSessionMetaStore,
@@ -300,9 +301,35 @@ async function runMain(
   }
   process.on("SIGINT", handleEarlySignal);
   process.on("SIGTERM", handleEarlySignal);
+
+  // An unhandled rejection is reported (banner, debug log) and the app keeps running.
+  // Registered before any asynchronous startup, so an early one is not lost either.
+  const internalErrors = createInternalErrorChannel();
+  let rejectionLogger: DebugLogger | null = null;
+  const earlyRejections: Array<{ message: string; stack?: string }> = [];
+  const handleRejection = (reason: unknown): void => {
+    try {
+      const described = describeRejection(reason);
+      if (rejectionLogger) {
+        rejectionLogger.log("app", { event: "unhandled_rejection", ...described });
+      } else {
+        earlyRejections.push(described);
+        if (earlyRejections.length > 5) earlyRejections.shift();
+      }
+      internalErrors.report(described.message);
+    } catch {
+      // Reporting is best-effort: it must never throw from the process handler.
+    }
+  };
+  process.on("unhandledRejection", handleRejection);
+  const removeRejectionHandler = (): void => {
+    process.off("unhandledRejection", handleRejection);
+  };
+
   startup.abort = (error) => {
     startup.abort = undefined;
     removeEarlySignalHandlers();
+    removeRejectionHandler();
     fail(formatCliStartupError(error), 1);
   };
 
@@ -359,6 +386,7 @@ async function runMain(
   if (!availability.ok) {
     startup.abort = undefined;
     removeEarlySignalHandlers();
+    removeRejectionHandler();
     fail(availability.error, 1);
     return;
   }
@@ -376,6 +404,10 @@ async function runMain(
   });
   if (debugLogger.filePath) {
     logError(`Supergravity debug log: ${debugLogger.filePath}`);
+  }
+  rejectionLogger = debugLogger;
+  for (const described of earlyRejections.splice(0)) {
+    debugLogger.log("app", { event: "unhandled_rejection", ...described });
   }
   if (migrationWarning) {
     debugLogger.log("out", {
@@ -412,9 +444,21 @@ async function runMain(
     localConfigStore.get().autoCompactOverride,
   );
   const appVersion = getCliVersion();
+  // Secrets the client registers (the bridge token) stay out of the banner too.
+  const clientDebugLogger: DebugLogger = {
+    get filePath() {
+      return debugLogger.filePath;
+    },
+    log: (direction, payload) => debugLogger.log(direction, payload),
+    redact: (secret) => {
+      debugLogger.redact(secret);
+      internalErrors.redact(secret);
+    },
+    close: () => debugLogger.close(),
+  };
   const client = createClient({
     store,
-    debugLogger,
+    debugLogger: clientDebugLogger,
     isolated: flags.isolated,
     appVersion,
     orchestratorConfig: resolveOrchestratorConfig(localConfigStore.get()),
@@ -554,7 +598,6 @@ async function runMain(
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
   process.on("uncaughtException", handleFatal);
-  process.on("unhandledRejection", handleFatal);
   process.on("exit", handleExit);
 
   try {
@@ -584,6 +627,7 @@ async function runMain(
         launchAutoCompact,
         statsStore,
         appVersion,
+        internalErrors,
         ...(warnings.length > 0 ? { startupWarning: warnings.join(" · ") } : {}),
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
@@ -622,7 +666,7 @@ async function runMain(
     process.off("SIGINT", handleSignal);
     process.off("SIGTERM", handleSignal);
     process.off("uncaughtException", handleFatal);
-    process.off("unhandledRejection", handleFatal);
+    removeRejectionHandler();
     process.off("exit", handleExit);
     await cleanupAsync();
   }

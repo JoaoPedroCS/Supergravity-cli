@@ -4,8 +4,8 @@ import { resolveStateDir } from "../store/state-dir.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { isRecord } from "../util/guards.js";
 
-/** `in`/`out`: ACP frames; `mcp`: orchestrator bridge events. */
-export type DebugDirection = "in" | "out" | "mcp";
+/** `in`/`out`: ACP frames; `mcp`: orchestrator bridge events; `app`: internal errors. */
+export type DebugDirection = "in" | "out" | "mcp" | "app";
 
 export interface DebugLogger {
   readonly filePath: string | null;
