@@ -27,11 +27,12 @@ export function SessionLabel({
     if (colorMode === "none") {
       return <Text bold>{text}</Text>;
     }
+    // Bold palette black is drawn bright (gray) by many terminals, so 16 colors drop bold.
     return (
       <Text
         backgroundColor={resolveSessionColorInk(valid, colorMode)}
-        color={getSessionPillForeground(valid)}
-        bold
+        color={getSessionPillForeground(valid, colorMode)}
+        bold={colorMode !== "ansi16"}
       >
         {` ${text} `}
       </Text>
