@@ -32,8 +32,8 @@ export interface DiffOverlayProps {
   reader?: DiffReader;
 }
 
-/** Border, title, subtitle, spacer and the position line. */
-const CHROME_ROWS = 6;
+/** Border, title, location, attribution warning, spacer and the position line. */
+const CHROME_ROWS = 7;
 const CHROME_COLUMNS = 4;
 /** Below this many columns the file list sits above the diff instead of beside it. */
 const SIDE_BY_SIDE_MIN_COLUMNS = 100;
@@ -155,18 +155,21 @@ export function DiffOverlay({
     }
   });
 
-  const subtitle =
-    status?.kind === "repo"
-      ? `${displayPath(status.root)}${status.branch ? ` · ${displayPath(status.branch)}` : ""} · ${NOT_ATTRIBUTED}`
-      : NOT_ATTRIBUTED;
+  const location =
+    status?.kind === "repo" ? `${displayPath(status.root)}${status.branch ? ` · ${displayPath(status.branch)}` : ""}` : null;
+  // The warning has a row of its own, so a long root can't push it out of view.
   const frame = (body: React.ReactNode, position = "") => (
     <PickerFrame
       title="Working-tree changes"
-      subtitle={truncateCells(subtitle, width)}
+      {...(location ? { subtitle: truncateCells(location, width) } : {})}
       hint="↑↓ files · Enter diff · n/p hunk · r reload · Esc close"
+      showSpacer={false}
     >
-      {body}
-      <Text dimColor wrap="truncate-end">{position || " "}</Text>
+      <Text dimColor wrap="truncate-end">{NOT_ATTRIBUTED}</Text>
+      <Box flexDirection="column" marginTop={1}>
+        {body}
+        <Text dimColor wrap="truncate-end">{position || " "}</Text>
+      </Box>
     </PickerFrame>
   );
 

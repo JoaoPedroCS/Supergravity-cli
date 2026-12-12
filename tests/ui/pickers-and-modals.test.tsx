@@ -3001,12 +3001,14 @@ describe("/diff overlay", () => {
     await failed.unmount();
   });
 
-  it("stacks the list above the diff under 100 columns", async () => {
+  it("stacks the list above the diff under 100 columns, still showing the attribution warning under a long root", async () => {
+    const longRoot: WorkingTreeStatus = { ...REPO, root: `/work/${"deeply-nested-folder/".repeat(8)}repo` };
     const tty = await renderTty(
-      <DiffOverlay folder="/work/repo" columns={80} maxHeightRows={20} onClose={vi.fn()} reader={readerFor(REPO)} />,
+      <DiffOverlay folder="/work/repo" columns={80} maxHeightRows={20} onClose={vi.fn()} reader={readerFor(longRoot)} />,
       { columns: 80, rows: 24 },
     );
     const rows = (await waitForFrame(tty.getLastFrame, (f) => f.includes("+ staged-one"))).split("\n");
+    expect(rows.join("\n")).toMatch(/Not attributed to sessions.*a shell or you/);
     const fileRow = rows.findIndex((row) => row.includes("M a.txt"));
     const diffRow = rows.findIndex((row) => row.includes("+ staged-one"));
     expect(fileRow).toBeGreaterThanOrEqual(0);
