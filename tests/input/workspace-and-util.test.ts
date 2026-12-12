@@ -613,7 +613,7 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       : diff.hunks.flatMap((h) => h.lines.map((l) => `${{ add: "+", del: "-", context: " ", meta: "" }[l.kind]}${l.text}`)).join("\n");
 
   type Expected = Pick<ChangedFile, "side" | "path"> & Partial<ChangedFile> & { has?: string[]; lacks?: string[] };
-  it.each<[string, () => { folder: string; files: Expected[] }]>([
+  it.each<[string, () => { folder: string; files: Expected[]; afterList?: () => void }]>([
     ["one file with staged and unstaged hunks is listed twice, each with its own diff", () => {
       const repo = repoWith();
       append(repo, "a.txt", "4\n");
@@ -675,6 +675,21 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       }
       return { folder: repo, files: [{ side: "unstaged", path: "a.txt", kind: "U", conflict: "UU", has: ["UU"] }] };
     }],
+    ["an empty file staged as new, and an empty file deleted, say so instead of claiming no changes", () => {
+      const repo = repoWith({ "empty-old": "" });
+      writeFile(repo, "empty-new", "");
+      git(repo, "add", "empty-new");
+      fs.rmSync(path.join(repo, "empty-old"));
+      return { folder: repo, files: [
+        { side: "staged", path: "empty-new", kind: "A", has: ["new file mode"], lacks: ["No changes"] },
+        { side: "unstaged", path: "empty-old", kind: "D", has: ["deleted file mode"], lacks: ["No changes"] },
+      ] };
+    }],
+    ["a change undone after the list was read", () => {
+      const repo = repoWith();
+      append(repo, "a.txt", "4\n");
+      return { folder: repo, files: [{ side: "unstaged", path: "a.txt", has: ["No changes left"] }], afterList: () => git(repo, "checkout", "--", "a.txt") };
+    }],
     ["a session folder inside a work tree Git finds through inherited relative variables", () => {
       const parent = real(makeTempDir("sgy-diff-inherited-"));
       const work = path.join(parent, "work");
@@ -691,10 +706,11 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       return { folder: path.join(work, "sub"), files: [{ side: "unstaged", path: "sub/kept.txt", has: ["+changed"] }] };
     }],
   ])("%s", async (_row, setup) => {
-    const { folder, files } = setup();
+    const { folder, files, afterList } = setup();
     const status = await readWorkingTreeStatus(folder);
     expect(status.kind).toBe("repo");
     if (status.kind !== "repo") return;
+    afterList?.();
     for (const expected of files) {
       const { has = [], lacks = [], ...fields } = expected;
       const file = status.files.find((f) => f.side === expected.side && f.path === expected.path);

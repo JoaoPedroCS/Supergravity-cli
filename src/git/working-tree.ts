@@ -322,8 +322,9 @@ export function parsePatch(patch: string): DiffHunk[] {
       oldNo = Number(header[1]);
       newNo = Number(header[2]);
     } else if (!current) {
-      // A binary file, a mode change or a submodule has no hunk: keep what Git says about it.
-      if (/^(Binary files|old mode|new mode|Subproject commit|similarity index|rename from|rename to)/.test(line)) {
+      // A binary file, a mode change, an empty file added or deleted or a submodule has no hunk:
+      // keep what Git says about it.
+      if (/^(Binary files|old mode|new mode|new file mode|deleted file mode|Subproject commit|similarity index|rename from|rename to)/.test(line)) {
         if (hunks.length === 0) hunks.push({ header: "", lines: [] });
         hunks[0]!.lines.push({ kind: "meta", text: line });
       }
