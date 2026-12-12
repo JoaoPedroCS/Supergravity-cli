@@ -612,15 +612,22 @@ export class OrchestratorMcpServer {
     }
 
     if (message.method === "tools/list") {
-      // Readiness only for a request agy can get the tools back from (MCP ids are never null).
-      if (typeof message.id === "string" || typeof message.id === "number") {
-        this.emit({ event: "tools/list", connection: state.connection, id: state.sessionId });
+      if (!hasId) return;
+      if (message.jsonrpc !== "2.0" || (typeof id !== "string" && !Number.isSafeInteger(id))) {
+        this.sendError(state.socket, id, -32600, "Invalid tools/list request");
+        return;
       }
-      if (hasId) {
-        this.sendResult(state.socket, id, {
-          tools: [buildDelegateTaskTool(this.toolOptions)],
-        });
+      const params = message.params;
+      if (params !== undefined && (
+        !isRecord(params) ||
+        (params.cursor !== undefined && typeof params.cursor !== "string") ||
+        (params._meta !== undefined && !isRecord(params._meta))
+      )) {
+        this.sendError(state.socket, id, -32602, "Invalid tools/list parameters");
+        return;
       }
+      this.sendResult(state.socket, id, { tools: [buildDelegateTaskTool(this.toolOptions)] });
+      this.emit({ event: "tools/list", connection: state.connection, id: state.sessionId });
       return;
     }
 
