@@ -95,12 +95,13 @@ export function findActiveMention(value: string, cursor: number): ActiveMention 
     if (line[i] === "@" && line[i + 1] === '"') {
       const closeQuote = line.indexOf('"', i + 2);
       if (closeQuote === -1) {
-        i = line.length;
+        // Keep spaces already typed in the path, but don't swallow prose past the cursor.
+        i = Math.max(i + 2, col);
       } else {
         i = closeQuote + 1;
-        while (i < line.length && !/\s/.test(line[i]!)) {
-          i += 1;
-        }
+      }
+      while (i < line.length && !/\s/.test(line[i]!)) {
+        i += 1;
       }
       const tokenEnd = i;
       if (col >= tokenStart + 1 && col <= tokenEnd) {

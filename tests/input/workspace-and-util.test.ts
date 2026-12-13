@@ -122,6 +122,8 @@ describe("findActiveMention", () => {
       19,
       { start: 5, end: 19, query: '"my dir/a.ts"' },
     ],
+    ["unclosed quote before prose", '@"my fi now', 7, { start: 0, end: 7, query: '"my fi' }],
+    ["unclosed quote mid-word", '@"my file now', 6, { start: 0, end: 9, query: '"my file' }],
     ["with a cursor past the end clamped", "@ab", 99, { start: 0, end: 3, query: "ab" }],
     [
       "quoted with spaces, for folder drill-down",
@@ -171,6 +173,11 @@ describe("parseMentionRange", () => {
     ["partial #L", "a.ts#L", { pathQuery: "a.ts", partialRange: true, literalQuery: "a.ts#L" }],
     ["partial #L10-", "a.ts#L10-", { pathQuery: "a.ts", partialRange: true, literalQuery: "a.ts#L10-" }],
     ["non-numeric suffix rejected", "a.ts#Lx", { pathQuery: "a.ts#Lx", literalQuery: "a.ts#Lx" }],
+    [
+      "overflow rejected",
+      "a#L9007199254740992",
+      { pathQuery: "a#L9007199254740992", literalQuery: "a#L9007199254740992" },
+    ],
     ["zero line rejected", "a.ts#L0", { pathQuery: "a.ts#L0", literalQuery: "a.ts#L0" }],
     ["reversed range rejected", "a.ts#L9-3", { pathQuery: "a.ts#L9-3", literalQuery: "a.ts#L9-3" }],
   ])("%s (%s)", (_label, query, expected) => {
