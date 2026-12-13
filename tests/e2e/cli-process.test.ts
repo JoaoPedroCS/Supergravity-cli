@@ -126,7 +126,8 @@ describe("CLI real subprocess & terminal contract", () => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
       killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
-      fs.rmSync(dir, { recursive: true, force: true });
+      // Windows can keep agy.cmd locked briefly after the child exits.
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
