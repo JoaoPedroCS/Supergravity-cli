@@ -133,7 +133,9 @@ Debug logs can contain prompts and tool output. Logging is off by default. Each 
 ## Platform Support
 
 - **Linux:** Tested on Wayland (Konsole, Zed) and X11 (`wl-clipboard`, `xclip`/`xsel`).
-- **macOS & Windows:** First-class support implemented in Batch 18 (`pbpaste`/`pbcopy`/`pngpaste`/`osascript`, PowerShell clipboard, Windows `PATH`/`PATHEXT` spawn resolution, `%LOCALAPPDATA%\supergravity`, and 3-OS CI), pending additional real-terminal verification.
+- **macOS** uses `pbpaste` and `pbcopy` for text and `pngpaste` or `osascript` for images.
+- **Windows** uses PowerShell for the clipboard and stores state under `%LOCALAPPDATA%\supergravity`. Put agy in an absolute PATH folder. Supergravity checks `.exe`, `.com`, `.cmd` and `.bat` in that order and skips relative folders.
+- CI runs on Linux, macOS and Windows. Real-terminal verification is still pending for some terminals and keyboard combinations.
 - **SSH / tmux:** Copies try the native clipboard tool first, then `tmux load-buffer` inside tmux, then OSC 52 (sent both raw and tmux-wrapped). A copy that only went out by OSC 52 says "Sent to terminal clipboard (OSC 52)", since the terminal can't confirm it.
 
 ## Disclaimers
