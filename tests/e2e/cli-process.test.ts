@@ -984,8 +984,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         () => {
           const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
           expect(text).toContain("session/set_config_option");
+          expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
         },
-        { timeout: 5000 },
+        { timeout: 8000 },
       );
 
       proc.child.kill("SIGTERM");
