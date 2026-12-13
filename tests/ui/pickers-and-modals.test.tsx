@@ -29,6 +29,7 @@ import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
+import { computeDiffStats } from "../../src/util/diff.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
@@ -505,6 +506,49 @@ describe("PermissionModal", () => {
       { op: "+", line: "a" },
       { op: "+", line: "b" },
     ]);
+  });
+
+  const lines = (count: number, name = "line") => Array.from({ length: count }, (_, i) => `${name} ${i}`);
+  const scattered = (old: string[]) => old.map((line, i) => (i % 10 === 0 ? `${line} changed` : line));
+  /** Small gaps around unique anchors, each holding a line repeated everywhere. */
+  const dupGaps = (side: "old" | "new") =>
+    Array.from({ length: 3000 }, (_, i) => [`anchor ${i}`, side === "old" ? `x${i}` : `X${i}`, "dup", side === "old" ? `y${i}` : `Y${i}`]).flat();
+  it.each<{ name: string; old: string[]; next: string[]; workBudget?: number; stats?: { added: number; removed: number }; kept?: string[] }>([
+    { name: "every tenth of 30,000 unique lines changed", old: lines(30_000), next: scattered(lines(30_000)), stats: { added: 3000, removed: 3000 } },
+    {
+      name: "a moved block among scattered edits",
+      old: lines(12_000),
+      next: [...scattered(lines(12_000)).slice(6000), ...scattered(lines(12_000)).slice(0, 6000)],
+    },
+    {
+      name: "unequal offsets from a large insertion at the top",
+      old: lines(9000),
+      next: [...lines(3000, "new"), ...scattered(lines(9000))],
+      stats: { added: 3000 + 900, removed: 900 },
+    },
+    { name: "only repeated lines (no anchors)", old: Array(5000).fill("x"), next: Array(5000).fill("y"), stats: { added: 5000, removed: 5000 } },
+    { name: "two unrelated files (no anchors)", old: lines(3000, "a"), next: lines(3000, "b"), stats: { added: 3000, removed: 3000 } },
+    { name: "small gaps with a full budget keep the repeated line", old: dupGaps("old"), next: dupGaps("new"), stats: { added: 6000, removed: 6000 } },
+    {
+      name: "small gaps after the budget runs out still keep every anchor",
+      old: dupGaps("old"),
+      next: dupGaps("new"),
+      // Enough for the first Myers attempt and the anchor pass, none left for the gaps.
+      workBudget: 40_000,
+      stats: { added: 9000, removed: 9000 },
+      kept: lines(3000, "anchor"),
+    },
+    { name: "a small edit", old: ["a", "b", "c"], next: ["a", "B", "c"], stats: { added: 1, removed: 1 } },
+  ])("diffLines reconstructs both sides: $name", ({ old, next, workBudget, stats, kept }) => {
+    const ops = diffLines(old.join("\n"), next.join("\n"), workBudget === undefined ? {} : { workBudget });
+    expect(ops.filter((o) => o.op !== "+").map((o) => o.line)).toEqual(old);
+    expect(ops.filter((o) => o.op !== "-").map((o) => o.line)).toEqual(next);
+    if (stats) expect(computeDiffStats(ops)).toEqual(stats);
+    if (kept) expect(ops.filter((o) => o.op === " ").map((o) => o.line)).toEqual(kept);
+    // Within each hunk, removals come before additions.
+    for (let i = 1; i < ops.length; i += 1) {
+      if (ops[i]!.op === "-") expect(ops[i - 1]!.op).not.toBe("+");
+    }
   });
 
   it("renders prepared or built details, scrolls with PgDn/PgUp/Home/End, cycles options with ↑/↓ and resolves on Enter or Esc", async () => {

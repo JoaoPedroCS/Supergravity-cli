@@ -14,35 +14,49 @@ export interface DiffStats {
 }
 
 const MAX_MYERS_EDITS = 2_000;
+/**
+ * Work shared by every search in one diff: Myers diagonal and snake steps, and the
+ * per-line scans of the patience fallback. When it runs out, the gaps left are shown
+ * as replaced, but anchors already found are still emitted unchanged.
+ */
+const DEFAULT_WORK_BUDGET = 20_000_000;
+
+interface Budget {
+  left: number;
+}
 
 function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
 }
 
+function pushReplaced(ops: DiffOp[], a: readonly string[], aLo: number, aHi: number, b: readonly string[], bLo: number, bHi: number): void {
+  for (let i = aLo; i < aHi; i += 1) ops.push({ op: "-", line: a[i]! });
+  for (let j = bLo; j < bHi; j += 1) ops.push({ op: "+", line: b[j]! });
+}
+
+/**
+ * Myers O(ND) on `a[aLo..aLo+n)` against `b[bLo..bLo+m)`; false (nothing pushed) if it gives up.
+ * It may spend at most half of what is left, so a patience pass can still find anchors after it.
+ */
 function appendMyersDiff(
   ops: DiffOp[],
   a: readonly string[],
-  b: readonly string[],
-  start: number,
+  aLo: number,
   n: number,
+  b: readonly string[],
+  bLo: number,
   m: number,
-): void {
-  if (n === 0) {
-    for (let j = 0; j < m; j += 1) ops.push({ op: "+", line: b[start + j]! });
-    return;
-  }
-  if (m === 0) {
-    for (let i = 0; i < n; i += 1) ops.push({ op: "-", line: a[start + i]! });
-    return;
-  }
-
+  budget: Budget,
+): boolean {
   const maxD = Math.min(n + m, MAX_MYERS_EDITS);
   const offset = maxD;
   const v = new Int32Array(2 * maxD + 1);
   const trace: Int32Array[] = [];
   let foundD = -1;
+  const limit = budget.left / 2;
+  let spent = 0;
 
-  for (let d = 0; d <= maxD; d += 1) {
+  for (let d = 0; d <= maxD && foundD === -1; d += 1) {
     if (d > 0) {
       trace.push(v.slice(offset - (d - 1), offset + d));
     }
@@ -54,26 +68,22 @@ function appendMyersDiff(
         x = v[offset + k - 1]! + 1;
       }
       let y = x - k;
-      while (x < n && y < m && a[start + x] === b[start + y]) {
+      const from = x;
+      while (x < n && y < m && a[aLo + x] === b[bLo + y]) {
         x += 1;
         y += 1;
       }
+      spent += 1 + x - from;
       v[offset + k] = x;
       if (x >= n && y >= m) {
         foundD = d;
         break;
       }
     }
-    if (foundD !== -1) {
-      break;
-    }
+    if (spent >= limit && foundD === -1) break;
   }
-
-  if (foundD === -1) {
-    for (let i = 0; i < n; i += 1) ops.push({ op: "-", line: a[start + i]! });
-    for (let j = 0; j < m; j += 1) ops.push({ op: "+", line: b[start + j]! });
-    return;
-  }
+  budget.left -= spent;
+  if (foundD === -1) return false;
 
   const revOps: DiffOp[] = [];
   let x = n;
@@ -92,20 +102,20 @@ function appendMyersDiff(
     while (x > prevX && y > prevY) {
       x -= 1;
       y -= 1;
-      revOps.push({ op: " ", line: a[start + x]! });
+      revOps.push({ op: " ", line: a[aLo + x]! });
     }
     if (x === prevX) {
       y -= 1;
-      revOps.push({ op: "+", line: b[start + y]! });
+      revOps.push({ op: "+", line: b[bLo + y]! });
     } else {
       x -= 1;
-      revOps.push({ op: "-", line: a[start + x]! });
+      revOps.push({ op: "-", line: a[aLo + x]! });
     }
   }
   while (x > 0 && y > 0) {
     x -= 1;
     y -= 1;
-    revOps.push({ op: " ", line: a[start + x]! });
+    revOps.push({ op: " ", line: a[aLo + x]! });
   }
 
   // Emit in forward order, placing removals before additions within each changed hunk.
@@ -130,34 +140,133 @@ function appendMyersDiff(
     for (const r of removals) ops.push(r);
     for (const add of additions) ops.push(add);
   }
+  return true;
 }
 
 /**
- * Line diff of `oldText` → `newText` (common prefix/suffix trimmed, Myers O(ND) on the rest).
+ * Lines unique on both sides, as `[oldIndex, newIndex]` pairs in old-line order, reduced to the
+ * longest run whose new indexes increase (patience diff's anchors).
  */
-export function diffLines(oldText: string | null, newText: string): DiffOp[] {
+function patienceAnchors(
+  a: readonly string[],
+  aLo: number,
+  aHi: number,
+  b: readonly string[],
+  bLo: number,
+  bHi: number,
+  budget: Budget,
+): Array<[number, number]> {
+  budget.left -= aHi - aLo + (bHi - bLo);
+  const seen = new Map<string, { inA: number; aIdx: number; inB: number; bIdx: number }>();
+  for (let i = aLo; i < aHi; i += 1) {
+    const entry = seen.get(a[i]!);
+    if (entry) entry.inA += 1;
+    else seen.set(a[i]!, { inA: 1, aIdx: i, inB: 0, bIdx: -1 });
+  }
+  for (let j = bLo; j < bHi; j += 1) {
+    const entry = seen.get(b[j]!);
+    if (entry) {
+      entry.inB += 1;
+      entry.bIdx = j;
+    }
+  }
+  const pairs: Array<[number, number]> = [];
+  for (let i = aLo; i < aHi; i += 1) {
+    const entry = seen.get(a[i]!)!;
+    if (entry.inA === 1 && entry.inB === 1) pairs.push([i, entry.bIdx]);
+  }
+  if (pairs.length === 0) return pairs;
+  // Longest increasing subsequence of new indexes, by patience sorting.
+  const tails: number[] = [];
+  const prev = new Int32Array(pairs.length).fill(-1);
+  for (let p = 0; p < pairs.length; p += 1) {
+    const value = pairs[p]![1];
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pairs[tails[mid]!]![1] < value) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[p] = tails[lo - 1]!;
+    tails[lo] = p;
+  }
+  budget.left -= pairs.length;
+  const anchors: Array<[number, number]> = [];
+  for (let p = tails[tails.length - 1]!; p !== -1; p = prev[p]!) anchors.push(pairs[p]!);
+  return anchors.reverse();
+}
+
+type RangeTask = { aLo: number; aHi: number; bLo: number; bHi: number } | DiffOp;
+
+/**
+ * Diff `a[aLo..aHi)` against `b[bLo..bHi)`: trim, Myers, then patience anchors with the gaps
+ * between them diffed the same way. An explicit stack keeps deep anchor chains off the call stack.
+ */
+function appendRangeDiff(
+  ops: DiffOp[],
+  a: readonly string[],
+  b: readonly string[],
+  budget: Budget,
+): void {
+  const stack: RangeTask[] = [{ aLo: 0, aHi: a.length, bLo: 0, bHi: b.length }];
+  while (stack.length > 0) {
+    const task = stack.pop()!;
+    if ("op" in task) {
+      ops.push(task);
+      continue;
+    }
+    const { aLo, aHi, bLo, bHi } = task;
+    let start = 0;
+    while (aLo + start < aHi && bLo + start < bHi && a[aLo + start] === b[bLo + start]) start += 1;
+    let end = 0;
+    while (aHi - end > aLo + start && bHi - end > bLo + start && a[aHi - end - 1] === b[bHi - end - 1]) end += 1;
+    budget.left -= start + end;
+    for (let i = 0; i < start; i += 1) ops.push({ op: " ", line: a[aLo + i]! });
+    // Pushed first, so it is emitted after everything in the middle.
+    for (let i = aHi - 1; i >= aHi - end; i -= 1) stack.push({ op: " ", line: a[i]! });
+    const midA = aLo + start;
+    const midB = bLo + start;
+    const n = aHi - end - midA;
+    const m = bHi - end - midB;
+    if (n === 0 || m === 0 || budget.left <= 0) {
+      pushReplaced(ops, a, midA, midA + n, b, midB, midB + m);
+      continue;
+    }
+    if (appendMyersDiff(ops, a, midA, n, b, midB, m, budget)) continue;
+    const anchors = budget.left > 0 ? patienceAnchors(a, midA, midA + n, b, midB, midB + m, budget) : [];
+    if (anchors.length === 0) {
+      pushReplaced(ops, a, midA, midA + n, b, midB, midB + m);
+      continue;
+    }
+    // Last gap first: the stack emits in reverse push order.
+    let ai = midA + n;
+    let bi = midB + m;
+    for (let k = anchors.length - 1; k >= 0; k -= 1) {
+      const [anchorA, anchorB] = anchors[k]!;
+      stack.push({ aLo: anchorA + 1, aHi: ai, bLo: anchorB + 1, bHi: bi });
+      stack.push({ op: " ", line: a[anchorA]! });
+      ai = anchorA;
+      bi = anchorB;
+    }
+    stack.push({ aLo: midA, aHi: ai, bLo: midB, bHi: bi });
+  }
+}
+
+/**
+ * Line diff of `oldText` → `newText`: common prefix/suffix trimmed, bounded Myers O(ND) on the
+ * rest, and a patience fallback (lines unique on both sides as anchors) when Myers gives up.
+ * The whole diff shares one work budget; past it, unresolved gaps show as replaced.
+ */
+export function diffLines(
+  oldText: string | null,
+  newText: string,
+  options: { workBudget?: number } = {},
+): DiffOp[] {
   const a = oldText === null ? [] : splitLines(oldText);
   const b = splitLines(newText);
-
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) {
-    start += 1;
-  }
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA -= 1;
-    endB -= 1;
-  }
-
   const ops: DiffOp[] = [];
-  for (let i = 0; i < start; i += 1) {
-    ops.push({ op: " ", line: a[i]! });
-  }
-  appendMyersDiff(ops, a, b, start, endA - start, endB - start);
-  for (let i = endA; i < a.length; i += 1) {
-    ops.push({ op: " ", line: a[i]! });
-  }
+  appendRangeDiff(ops, a, b, { left: options.workBudget ?? DEFAULT_WORK_BUDGET });
   return ops;
 }
 

@@ -19,6 +19,7 @@ import { App, type AcpClientLike } from "../src/ui/App.js";
 import { SearchCache, findTranscriptMatches } from "../src/ui/transcript-search.js";
 import { ChatStream } from "../src/ui/ChatStream.js";
 import { buildPermissionDetailLines } from "../src/ui/permission-details.js";
+import { computeDiffStats, diffLines } from "../src/util/diff.js";
 import { ThemeProvider } from "../src/ui/theme.js";
 import type { SessionState, TranscriptEntry } from "../src/types/acp.js";
 
@@ -67,6 +68,7 @@ interface BenchmarkReport {
   transcriptSearchMs: Record<string, BenchStats>;
   atMention10kMs: BenchStats;
   permissionDiffMs: BenchStats;
+  scatteredDiffMs: BenchStats;
   stats10kMs: BenchStats;
   srcLines: number;
   topSrcFiles: FileLineCount[];
@@ -562,6 +564,20 @@ function benchPermissionDiff(): BenchStats {
   });
 }
 
+/** Every tenth of 30,000 unique lines changed: past Myers' edit cap, so the patience fallback runs. */
+function benchScatteredDiff(): BenchStats {
+  const oldLines = Array.from({ length: 30_000 }, (_, i) => `export const line_${i} = value(${i});`);
+  const newLines = oldLines.map((line, i) => (i % 10 === 0 ? `${line} // changed` : line));
+  const oldText = oldLines.join("\n");
+  const newText = newLines.join("\n");
+  return measureSync(() => {
+    const stats = computeDiffStats(diffLines(oldText, newText));
+    if (stats.added !== 3000 || stats.removed !== 3000) {
+      throw new Error(`Expected 3000 changed lines each way, got ${JSON.stringify(stats)}`);
+    }
+  });
+}
+
 function benchStats10k(): BenchStats {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-bench-stats-"));
   const statsPath = path.join(tmpDir, "stats.jsonl");
@@ -671,6 +687,7 @@ function formatMarkdownTable(report: BenchmarkReport): string {
     ["longChatScrollAndDragMs", `${report.longChatScrollAndDragMs.medianMs} ms`, `${report.longChatScrollAndDragMs.minMs}..${report.longChatScrollAndDragMs.maxMs} ms`],
     ["atMention10kMs", `${report.atMention10kMs.medianMs} ms`, `${report.atMention10kMs.minMs}..${report.atMention10kMs.maxMs} ms`],
     ["permissionDiffMs", `${report.permissionDiffMs.medianMs} ms`, `${report.permissionDiffMs.minMs}..${report.permissionDiffMs.maxMs} ms`],
+    ["scatteredDiffMs", `${report.scatteredDiffMs.medianMs} ms`, `${report.scatteredDiffMs.minMs}..${report.scatteredDiffMs.maxMs} ms`],
     ["stats10kMs", `${report.stats10kMs.medianMs} ms`, `${report.stats10kMs.minMs}..${report.stats10kMs.maxMs} ms`],
     ["srcLines", `${report.srcLines}`, "src/**/*.{ts,tsx}"],
     ["distBytes", `${report.distBytes} B`, `${(report.distBytes / (1024 * 1024)).toFixed(2)} MiB`],
@@ -713,6 +730,7 @@ async function main(): Promise<void> {
   const longChatScrollAndDragMs = await benchLongChatScrollAndDrag();
   const atMention10kMs = benchAtMention10k();
   const permissionDiffMs = benchPermissionDiff();
+  const scatteredDiffMs = benchScatteredDiff();
   const stats10kMs = benchStats10k();
   const codebase = collectCodebaseMetrics();
 
@@ -727,6 +745,7 @@ async function main(): Promise<void> {
     transcriptSearchMs: benchTranscriptSearch(),
     atMention10kMs,
     permissionDiffMs,
+    scatteredDiffMs,
     stats10kMs,
     srcLines: codebase.srcLines,
     topSrcFiles: codebase.topSrcFiles,

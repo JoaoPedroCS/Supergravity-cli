@@ -151,6 +151,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Tool rows: one-row header, non-zero exit failed, ≤3 result lines, `Ctrl+O` up to 200 lines → CS "tool row header"; CS "tool call outcomes"; CS "failure reasons under tool rows"; CS "collapsed command labels"
 - `fileIcons` `unicode`|`nerd`|`off` → PS "local-config"; CS "tool call pills"
 - Inline diffs → CS "inline diffs"; PM "diffLines computes minimal diffs"
+- Large diffs: past Myers' 2,000-edit cap a patience pass anchors lines unique on both sides and diffs the gaps, all under one work budget; past the budget, gaps show as replaced but anchors stay unchanged; both sides always rebuild from the ops, removals before additions → PM "diffLines reconstructs both sides"; timing in `npm run bench` (`scatteredDiffMs`)
 - Finished checklist folded to one line → CS "finished checklists"; CS "hides update_steps pills"
 - `/view` tool call viewer (`[`/`]`, closes on permission/question/switch) → CS "tool call viewer (/view)"; CS "Ctrl+O shows 200 lines and offers /view"
 - Scrolling: `PgUp`/`PgDn` (viewport − 2), wheel 3 lines, `Ctrl+Home`/`Ctrl+End`, tail follow, submit unpins → CS "pages by the viewport height minus two"; CS "jumps to the top with Ctrl+Home"; CS "scrolls 3 lines per SGR mouse wheel"; CS "follows the tail again"
