@@ -71,25 +71,25 @@ export function splitIntoChunksArb(
   sourceArb: fc.Arbitrary<string> = terminalTextArb,
   maxChunks = 8,
 ): fc.Arbitrary<{ full: string; chunks: string[] }> {
-  return fc
-    .tuple(sourceArb, fc.array(fc.double({ min: 0, max: 1, noNaN: true }), { minLength: 0, maxLength: maxChunks - 1 }))
-    .map(([full, ratios]) => {
-      const chars = Array.from(full);
-      if (chars.length <= 1 || ratios.length === 0) {
-        return { full, chunks: [full] };
-      }
-      const cuts = Array.from(new Set(ratios.map((r) => Math.floor(r * chars.length))))
-        .filter((i) => i > 0 && i < chars.length)
-        .sort((a, b) => a - b);
-      const chunks: string[] = [];
-      let prev = 0;
-      for (const cut of cuts) {
-        chunks.push(chars.slice(prev, cut).join(""));
-        prev = cut;
-      }
-      chunks.push(chars.slice(prev).join(""));
-      return { full, chunks };
-    });
+  return sourceArb.chain((full) => {
+    const chars = Array.from(full);
+    if (chars.length <= 1) return fc.constant({ full, chunks: [full] });
+    return fc
+      .uniqueArray(fc.integer({ min: 1, max: chars.length - 1 }), {
+        maxLength: Math.min(maxChunks - 1, chars.length - 1),
+      })
+      .map((cuts) => {
+        cuts.sort((a, b) => a - b);
+        const chunks: string[] = [];
+        let prev = 0;
+        for (const cut of cuts) {
+          chunks.push(chars.slice(prev, cut).join(""));
+          prev = cut;
+        }
+        chunks.push(chars.slice(prev).join(""));
+        return { full, chunks };
+      });
+  });
 }
 
 /** Control character check: allows only `\n` and `\t` among C0/C1/DEL. */
