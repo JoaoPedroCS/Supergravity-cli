@@ -268,20 +268,22 @@ export function extractSubagent(
 export function parseToolCall(update: Record<string, unknown>, existing?: ToolCallRecord): ToolCallRecord {
   const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : (existing?.toolCallId ?? "");
   const name = typeof update.name === "string" ? update.name : (existing?.name ?? "");
-  const rawTitle =
-    typeof update.title === "string"
-      ? cleanTranscriptText(update.title, { scope: "prose" })
-      : undefined;
-  const title = rawTitle ?? existing?.title ?? (typeof update.name === "string" ? cleanTranscriptText(update.name, { scope: "all" }) : "");
+  const rawTitle = typeof update.title === "string" ? cleanTranscriptText(update.title, { scope: "prose" }) : undefined;
+  const title =
+    rawTitle ??
+    existing?.title ??
+    (typeof update.name === "string" ? cleanTranscriptText(update.name, { scope: "all" }) : "");
   const hasInputPayload = update.args !== undefined || update.rawInput !== undefined;
   const isAskQuestion = name === "ask_question" || (name === "" && title === "ask_question");
   const questions = (isAskQuestion && hasInputPayload ? extractQuestions(update) : undefined) ?? existing?.questions;
   const kind =
     typeof update.kind === "string" && TOOL_KINDS.has(update.kind) ? (update.kind as ToolCallKind) : existing?.kind;
   const rawSummary = parseSummary(update);
-  const summary = (rawSummary !== undefined ? cleanTranscriptText(rawSummary, { scope: "prose" }) : undefined) ?? existing?.summary;
+  const summary =
+    (rawSummary !== undefined ? cleanTranscriptText(rawSummary, { scope: "prose" }) : undefined) ?? existing?.summary;
   const rawCommand = parseCommand(update);
-  const command = (rawCommand !== undefined ? cleanTranscriptText(rawCommand, { scope: "all" }) : undefined) ?? existing?.command;
+  const command =
+    (rawCommand !== undefined ? cleanTranscriptText(rawCommand, { scope: "all" }) : undefined) ?? existing?.command;
   const locations = parseLocations(update.locations) ?? existing?.locations ?? [];
   const exitCode = parseExitCode(update.rawOutput) ?? existing?.exitCode;
   const parsedDiffs = parseToolDiffs(update.content);

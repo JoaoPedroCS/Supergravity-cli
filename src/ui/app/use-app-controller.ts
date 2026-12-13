@@ -13,11 +13,7 @@ import { bannerRows } from "../ErrorBanner.js";
 import { Header } from "../Header.js";
 import { MASCOT_MIN_COLUMNS } from "../layout-rect.js";
 import { newSessionDefaultsFromConfig } from "../new-session.js";
-import {
-  buildLiveBuilders,
-  buildOrchestratorArtPair,
-  buildOrchestratorFooterStatus,
-} from "../orchestrator-display.js";
+import { buildLiveBuilders, buildOrchestratorArtPair, buildOrchestratorFooterStatus } from "../orchestrator-display.js";
 import { buildPermissionDetailLines } from "../permission-details.js";
 import type { PromptInputHandle } from "../PromptInput.js";
 import { queuedPromptRows } from "../QueuedPrompts.js";
@@ -47,13 +43,7 @@ import { usePromptWiring } from "./use-prompt-wiring.js";
 import { useQuotaAfterTurn } from "./use-quota-after-turn.js";
 import { useRedraw } from "./use-redraw.js";
 import { useSessionActions } from "./use-session-actions.js";
-import {
-  useActiveSession,
-  useBadges,
-  useLocalMeta,
-  useQuotaState,
-  useRemoteStatus,
-} from "./use-store-snapshots.js";
+import { useActiveSession, useBadges, useLocalMeta, useQuotaState, useRemoteStatus } from "./use-store-snapshots.js";
 import { useSuspendKey } from "./use-suspend-key.js";
 import { useTranscriptSearch } from "./use-transcript-search.js";
 
@@ -440,21 +430,69 @@ export function useAppController(props: AppProps) {
   };
 
   return {
-    store, client, workspaceRoot, launchFolder, sessionFolder, mouseEnabled, columns, rows,
-    activeSession, activeAccentColor, activeMascotState, banner, bannerHeight, footerNotice,
-    overlay, hasOverlay, overlayHandlers, sessionsRows, imagesSupported, editDraft,
-    localConfig, localMeta,
+    store,
+    client,
+    workspaceRoot,
+    launchFolder,
+    sessionFolder,
+    mouseEnabled,
+    columns,
+    rows,
+    activeSession,
+    activeAccentColor,
+    activeMascotState,
+    banner,
+    bannerHeight,
+    footerNotice,
+    overlay,
+    hasOverlay,
+    overlayHandlers,
+    sessionsRows,
+    imagesSupported,
+    editDraft,
+    localConfig,
+    localMeta,
     persistedSessions: openSessions.persistedSessions,
     onRemovePersistedSession: openSessions.removePersistedSession,
-    activeAutoCompact, quotaState, remoteControl, remoteStatus, newSessionDefaults,
-    statsStore: props.statsStore, appVersion: props.appVersion, agyVersion: props.agyVersion,
-    localHistoryStore, themeModelId, themeEffort, themeBackground, themeColorblind, orchestratorPair, effortBorderLabel,
-    headerScrollsWithChat, headerElement, hasMessages, layout, queueRows, activeQueue,
+    activeAutoCompact,
+    quotaState,
+    remoteControl,
+    remoteStatus,
+    newSessionDefaults,
+    statsStore: props.statsStore,
+    appVersion: props.appVersion,
+    agyVersion: props.agyVersion,
+    localHistoryStore,
+    themeModelId,
+    themeEffort,
+    themeBackground,
+    themeColorblind,
+    orchestratorPair,
+    effortBorderLabel,
+    headerScrollsWithChat,
+    headerElement,
+    hasMessages,
+    layout,
+    queueRows,
+    activeQueue,
     queuePaused: activeSession ? submission.isQueuePaused(activeSession.sessionId) : false,
-    liveBuilders, orchestratorStatus, backgroundAttention, isTurnRunning,
-    pendingPermission, permissionDetailLines, pendingAskQuestions, searching, transcript,
-    promptInputRef, askQuestionRef, promptBoxRef, sharedPromptProps,
-    actions, submission, localCommands, showStatusNotice,
+    liveBuilders,
+    orchestratorStatus,
+    backgroundAttention,
+    isTurnRunning,
+    pendingPermission,
+    permissionDetailLines,
+    pendingAskQuestions,
+    searching,
+    transcript,
+    promptInputRef,
+    askQuestionRef,
+    promptBoxRef,
+    sharedPromptProps,
+    actions,
+    submission,
+    localCommands,
+    showStatusNotice,
     handleCopySelection: promptWiring.handleCopySelection,
   };
 }

@@ -13,11 +13,7 @@ import { MainPrompt } from "./app/MainPrompt.js";
 import type { Overlay } from "./app/overlay.js";
 import { OverlayHost } from "./app/OverlayHost.js";
 import { TranscriptSearchHost } from "./app/TranscriptSearchHost.js";
-import {
-  loadAskQuestionPicker,
-  loadPermissionModal,
-  type AppViewModel,
-} from "./app/use-app-controller.js";
+import { loadAskQuestionPicker, loadPermissionModal, type AppViewModel } from "./app/use-app-controller.js";
 import { promptRestRows } from "./app/use-layout-budget.js";
 
 const LazyAskQuestionPicker = React.lazy(loadAskQuestionPicker);

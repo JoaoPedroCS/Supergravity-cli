@@ -140,9 +140,21 @@ export const SHORTCUTS = {
   suspend: { keys: "Ctrl+Z", action: "Suspend to the shell; fg resumes (not on Windows)", terms: "background job" },
   redraw: { keys: "Ctrl+L", action: "Clear and redraw the screen", terms: "repaint refresh" },
   // Lists, pickers and settings
-  listMove: { keys: `${KEYS.upDown} / Ctrl+P / Ctrl+N`, action: "Move in a list or picker", terms: "select picker menu" },
-  listJump: { keys: `${KEYS.pgUpDn} / ${KEYS.homeEnd}`, action: "Page or jump to the ends of a list", terms: "picker menu" },
-  listChoose: { keys: `${KEYS.enter} / ${KEYS.esc}`, action: "Choose / cancel in a picker", terms: "select picker menu" },
+  listMove: {
+    keys: `${KEYS.upDown} / Ctrl+P / Ctrl+N`,
+    action: "Move in a list or picker",
+    terms: "select picker menu",
+  },
+  listJump: {
+    keys: `${KEYS.pgUpDn} / ${KEYS.homeEnd}`,
+    action: "Page or jump to the ends of a list",
+    terms: "picker menu",
+  },
+  listChoose: {
+    keys: `${KEYS.enter} / ${KEYS.esc}`,
+    action: "Choose / cancel in a picker",
+    terms: "select picker menu",
+  },
   settingsTabs: {
     keys: `${KEYS.tab} / ${KEYS.shiftTab}`,
     action: "Switch Settings tabs (r refreshes quota, t cycles the Stats range)",

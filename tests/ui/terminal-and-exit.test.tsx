@@ -420,31 +420,34 @@ describe("palette contrast and colorblind distinguishability", () => {
     ["light", "light", false],
     ["dark-colorblind", "dark", true],
     ["light-colorblind", "light", true],
-  ] as const)("%s truecolor palette meets WCAG contrast on reference background, diff fills, and usage gradient", (_label, background: ThemeBackground, colorblind: boolean) => {
-    const palette = resolveSemanticPalette({ colorMode: "truecolor", background, colorblind });
-    const bg = palette.background!;
-    expect(bg).toMatch(/^#[0-9A-F]{6}$/i);
+  ] as const)(
+    "%s truecolor palette meets WCAG contrast on reference background, diff fills, and usage gradient",
+    (_label, background: ThemeBackground, colorblind: boolean) => {
+      const palette = resolveSemanticPalette({ colorMode: "truecolor", background, colorblind });
+      const bg = palette.background!;
+      expect(bg).toMatch(/^#[0-9A-F]{6}$/i);
 
-    for (const role of TEXT_ROLES) {
-      const fg = palette[role]!;
-      expect(contrastRatio(fg, bg), `${role} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5);
-    }
-    for (const role of BORDER_ROLES) {
-      const border = palette[role]!;
-      expect(contrastRatio(border, bg), `${role} (${border}) on ${bg}`).toBeGreaterThanOrEqual(3.0);
-    }
-    expect(contrastRatio(palette.diffAdd!, palette.diffAddBg!)).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(palette.diffRemove!, palette.diffRemoveBg!)).toBeGreaterThanOrEqual(4.5);
+      for (const role of TEXT_ROLES) {
+        const fg = palette[role]!;
+        expect(contrastRatio(fg, bg), `${role} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const role of BORDER_ROLES) {
+        const border = palette[role]!;
+        expect(contrastRatio(border, bg), `${role} (${border}) on ${bg}`).toBeGreaterThanOrEqual(3.0);
+      }
+      expect(contrastRatio(palette.diffAdd!, palette.diffAddBg!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(palette.diffRemove!, palette.diffRemoveBg!)).toBeGreaterThanOrEqual(4.5);
 
-    for (let pct = 0; pct <= 100; pct += 5) {
-      const color = usageColor(pct, "truecolor", palette)!;
-      expect(contrastRatio(color, bg), `usageColor(${pct}) = ${color} on ${bg}`).toBeGreaterThanOrEqual(4.5);
-    }
-    for (const level of [1, 2, 3] as ContextLevel[]) {
-      const color = contextLevelColor(level, "truecolor", palette)!;
-      expect(contrastRatio(color, bg), `contextLevelColor(${level}) = ${color} on ${bg}`).toBeGreaterThanOrEqual(4.5);
-    }
-  });
+      for (let pct = 0; pct <= 100; pct += 5) {
+        const color = usageColor(pct, "truecolor", palette)!;
+        expect(contrastRatio(color, bg), `usageColor(${pct}) = ${color} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const level of [1, 2, 3] as ContextLevel[]) {
+        const color = contextLevelColor(level, "truecolor", palette)!;
+        expect(contrastRatio(color, bg), `contextLevelColor(${level}) = ${color} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
 
   it("every catalog model accent meets 4.5:1 on light backgrounds across effort levels", () => {
     const modelIds = [
@@ -484,25 +487,29 @@ describe("palette contrast and colorblind distinguishability", () => {
   it.each([
     ["dark-colorblind", "dark"],
     ["light-colorblind", "light"],
-  ] as const)("%s stays distinguishable under Machado 2009 protanopia and deuteranopia", (_label, background: ThemeBackground) => {
-    const palette = resolveSemanticPalette({ colorMode: "truecolor", background, colorblind: true });
-    const pairs: ReadonlyArray<readonly [string, string, string]> = [
-      ["diffAdd/diffRemove", palette.diffAdd!, palette.diffRemove!],
-      ["statusSuccess/statusError", palette.statusSuccess!, palette.statusError!],
-      ["statusWarning/statusError", palette.statusWarning!, palette.statusError!],
-    ];
-    for (const [pairName, a, b] of pairs) {
-      expect(simulatedDeltaE(a, b, MACHADO_PROTAN), `${pairName} protanopia`).toBeGreaterThanOrEqual(20);
-      expect(simulatedDeltaE(a, b, MACHADO_DEUTAN), `${pairName} deuteranopia`).toBeGreaterThanOrEqual(20);
-    }
-  });
+  ] as const)(
+    "%s stays distinguishable under Machado 2009 protanopia and deuteranopia",
+    (_label, background: ThemeBackground) => {
+      const palette = resolveSemanticPalette({ colorMode: "truecolor", background, colorblind: true });
+      const pairs: ReadonlyArray<readonly [string, string, string]> = [
+        ["diffAdd/diffRemove", palette.diffAdd!, palette.diffRemove!],
+        ["statusSuccess/statusError", palette.statusSuccess!, palette.statusError!],
+        ["statusWarning/statusError", palette.statusWarning!, palette.statusError!],
+      ];
+      for (const [pairName, a, b] of pairs) {
+        expect(simulatedDeltaE(a, b, MACHADO_PROTAN), `${pairName} protanopia`).toBeGreaterThanOrEqual(20);
+        expect(simulatedDeltaE(a, b, MACHADO_DEUTAN), `${pairName} deuteranopia`).toBeGreaterThanOrEqual(20);
+      }
+    },
+  );
 
   it("direct callers honor the resolved semantic palette (diffs, tool pills, mode display)", () => {
     const lightCb = resolveSemanticPalette({ colorMode: "truecolor", background: "light", colorblind: true });
-    const preview = buildCompactDiffPreview(
-      [{ path: "a.ts", oldText: "const x = 1;\n", newText: "const x = 2;\n" }],
-      { maxLines: 10, colorMode: "truecolor", semantic: lightCb },
-    );
+    const preview = buildCompactDiffPreview([{ path: "a.ts", oldText: "const x = 1;\n", newText: "const x = 2;\n" }], {
+      maxLines: 10,
+      colorMode: "truecolor",
+      semantic: lightCb,
+    });
     const removeSpan = preview.lines.flatMap((l) => l.spans ?? []).find((s) => s.backgroundColor);
     const addSpan = preview.lines
       .filter((l) => l.text.startsWith("+"))

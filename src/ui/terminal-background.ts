@@ -61,9 +61,7 @@ function channelToLinear(s: number): number {
 }
 
 /** Parse a complete OSC 11 reply (`rgb:RRRR/GGGG/BBBB`, 2- or 4-digit hex, BEL or ST terminated). */
-export function parseOsc11Reply(
-  raw: string,
-): { background: ThemeBackground; start: number; end: number } | null {
+export function parseOsc11Reply(raw: string): { background: ThemeBackground; start: number; end: number } | null {
   const match = OSC_11_REPLY_RE.exec(raw);
   if (!match) return null;
   const r = channelToLinear(parseHexChannel(match[1]!));
@@ -93,9 +91,7 @@ function stripPartialOsc11Tail(buf: Buffer): Buffer {
  * - Hands any non-reply bytes (keys typed during startup) back via `stdin.unshift`.
  * - Falls back to `COLORFGBG`, then `"dark"`.
  */
-export function detectTerminalBackground(
-  options: DetectTerminalBackgroundOptions = {},
-): Promise<ThemeBackground> {
+export function detectTerminalBackground(options: DetectTerminalBackgroundOptions = {}): Promise<ThemeBackground> {
   const env = options.env ?? process.env;
   const fallback: ThemeBackground = detectBackgroundFromColorFgBg(env) ?? "dark";
   const stdin = options.stdin ?? process.stdin;
@@ -103,13 +99,14 @@ export function detectTerminalBackground(
   const timeoutMs = options.timeoutMs ?? OSC_11_TIMEOUT_MS;
   const maxBufferBytes = options.maxBufferBytes ?? OSC_11_MAX_BUFFER_BYTES;
 
+  const on = stdin.on;
   if (
     env.NO_COLOR ||
     env.TERM === "dumb" ||
     env.FORCE_COLOR === "0" ||
     !stdin.isTTY ||
     !stdout.isTTY ||
-    !stdin.on ||
+    !on ||
     !stdin.off
   ) {
     return Promise.resolve(fallback);
@@ -128,11 +125,7 @@ export function detectTerminalBackground(
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const finish = (
-      result: ThemeBackground,
-      leftover: Buffer | null,
-      ctrlC = false,
-    ): void => {
+    const finish = (result: ThemeBackground, leftover: Buffer | null, ctrlC = false): void => {
       if (settled) return;
       settled = true;
       if (timer !== null) {
@@ -140,9 +133,9 @@ export function detectTerminalBackground(
         timer = null;
       }
       stdin.off?.("data", onData);
-      stdin.off?.("end", onStreamEnd);
-      stdin.off?.("error", onStreamEnd);
-      options.signal?.removeEventListener("abort", onAbort);
+      stdin.off?.("end", finishWithFallback);
+      stdin.off?.("error", finishWithFallback);
+      options.signal?.removeEventListener("abort", finishWithFallback);
 
       // Restore raw mode before pausing/unshifting so startup exits leave the terminal sane.
       if (typeof stdin.setRawMode === "function") {
@@ -178,12 +171,7 @@ export function detectTerminalBackground(
       resolve(result);
     };
 
-    const onAbort = (): void => {
-      const combined = chunks.length > 0 ? stripPartialOsc11Tail(Buffer.concat(chunks)) : null;
-      finish(fallback, combined);
-    };
-
-    const onStreamEnd = (): void => {
+    const finishWithFallback = (): void => {
       const combined = chunks.length > 0 ? stripPartialOsc11Tail(Buffer.concat(chunks)) : null;
       finish(fallback, combined);
     };
@@ -235,20 +223,12 @@ export function detectTerminalBackground(
       return;
     }
 
-    const on = stdin.on;
-    if (!on) {
-      resolve(fallback);
-      return;
-    }
     on.call(stdin, "data", onData);
-    on.call(stdin, "end", onStreamEnd);
-    on.call(stdin, "error", onStreamEnd);
-    options.signal?.addEventListener("abort", onAbort, { once: true });
+    on.call(stdin, "end", finishWithFallback);
+    on.call(stdin, "error", finishWithFallback);
+    options.signal?.addEventListener("abort", finishWithFallback, { once: true });
 
-    timer = setTimeout(() => {
-      const combined = chunks.length > 0 ? stripPartialOsc11Tail(Buffer.concat(chunks)) : null;
-      finish(fallback, combined);
-    }, timeoutMs);
+    timer = setTimeout(finishWithFallback, timeoutMs);
     timer.unref?.();
 
     try {

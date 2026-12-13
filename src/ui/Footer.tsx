@@ -396,7 +396,11 @@ export const Footer = React.memo(function Footer({
           </>
         ) : null}
         {/* Bold carries the warning where color cannot (NO_COLOR, ansi16 lookalikes). */}
-        <Text color={contextLevelColor(ctxLevel, theme.colorMode, theme.semantic)} bold={ctxLevel >= 2} dimColor={false}>
+        <Text
+          color={contextLevelColor(ctxLevel, theme.colorMode, theme.semantic)}
+          bold={ctxLevel >= 2}
+          dimColor={false}
+        >
           {ctxText}
         </Text>
       </Text>

@@ -425,13 +425,15 @@ describe("effort-catalog", () => {
   it("compares advertised base IDs against exact normalized catalog IDs", () => {
     const syntheticBaseline = JSON.parse(
       fs.readFileSync(path.join(__dirname, "../fixtures/acp/models-baseline-1.5.25.synthetic.json"), "utf8"),
-    ) as { _synthetic: boolean; agyVersion: string; configOptions: Array<{ id: string; options: Array<{ value: string }> }> };
+    ) as {
+      _synthetic: boolean;
+      agyVersion: string;
+      configOptions: Array<{ id: string; options: Array<{ value: string }> }>;
+    };
     expect(syntheticBaseline._synthetic).toBe(true);
     expect(syntheticBaseline.agyVersion).toBe(CATALOG_VERIFIED_AGY);
 
-    const baselineIds = syntheticBaseline.configOptions
-      .find((o) => o.id === "model")!
-      .options.map((o) => o.value);
+    const baselineIds = syntheticBaseline.configOptions.find((o) => o.id === "model")!.options.map((o) => o.value);
     const baselineDiff = compareCatalog(baselineIds);
     expect(baselineDiff.unknown).toEqual([]);
     for (const id of baselineIds) {

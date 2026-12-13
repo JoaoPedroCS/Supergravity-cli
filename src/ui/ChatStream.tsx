@@ -3,11 +3,7 @@ import { Box, Text, useBoxMetrics, useInput, useStdin, useStdout, type DOMElemen
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMouseWheelEvents } from "./terminal.js";
-import {
-  type SelectionOverlaySlice,
-  type ViewportLine,
-  getSelectionOverlaySlices,
-} from "./chat-selection-model.js";
+import { type SelectionOverlaySlice, type ViewportLine, getSelectionOverlaySlices } from "./chat-selection-model.js";
 import { extractContentRowsFromViewport, extractVisibleRowsFromViewport } from "./chat-selection-paint.js";
 import { useChatMouseSelection } from "./use-chat-mouse-selection.js";
 import type { AnimationClock } from "./animation-clock.js";

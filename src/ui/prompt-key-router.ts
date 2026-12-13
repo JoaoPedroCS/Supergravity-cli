@@ -18,12 +18,7 @@ import {
   splitTrailingEnter,
 } from "./prompt-keys.js";
 import { stepHistory, type HistoryNav } from "./prompt-history.js";
-import {
-  isSoftWrappedRow,
-  moveCursorVerticallyVisual,
-  visualRowOf,
-  type VisualRow,
-} from "./prompt-wrap.js";
+import { isSoftWrappedRow, moveCursorVerticallyVisual, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { extractPrintableInput } from "./terminal.js";
 
 export interface PromptKeyRouteContext {
@@ -137,14 +132,7 @@ export function routePromptKey(
     return { kind: "open_switcher" };
   }
 
-  if (
-    key.rightArrow &&
-    !key.ctrl &&
-    !key.shift &&
-    !key.meta &&
-    isEmptyPromptInput(current) &&
-    ctx.hasIdleNavigate
-  ) {
+  if (key.rightArrow && !key.ctrl && !key.shift && !key.meta && isEmptyPromptInput(current) && ctx.hasIdleNavigate) {
     return { kind: "idle_right" };
   }
 
@@ -162,14 +150,7 @@ export function routePromptKey(
     return killed ? { kind: "edit", next, killed } : { kind: "edit", next };
   }
 
-  if (
-    input === "?" &&
-    !key.ctrl &&
-    !key.meta &&
-    isEmptyPromptInput(current) &&
-    !ctx.shellActive &&
-    ctx.hasOpenHelp
-  ) {
+  if (input === "?" && !key.ctrl && !key.meta && isEmptyPromptInput(current) && !ctx.shellActive && ctx.hasOpenHelp) {
     return { kind: "open_help" };
   }
 
@@ -289,7 +270,12 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
     case "vertical_arrow": {
       const { direction, shift } = action;
       if (deps.dropdownArrow(current, direction, shift)) return;
-      if (!shift && isEmptyPromptInput(current) && !deps.shellActive && deps.onIdleNavigate?.(direction === -1 ? "up" : "down")) {
+      if (
+        !shift &&
+        isEmptyPromptInput(current) &&
+        !deps.shellActive &&
+        deps.onIdleNavigate?.(direction === -1 ? "up" : "down")
+      ) {
         return;
       }
       if (!shift && direction === -1 && isEmptyPromptInput(current) && !deps.shellActive && deps.onRecallQueued?.()) {

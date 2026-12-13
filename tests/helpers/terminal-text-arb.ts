@@ -24,17 +24,11 @@ const BIDI_AND_ZW = [
 const ASTRAL_SAMPLES = ["🚀", "𝌆", "🧪", "日本語", "café", "αβγ"];
 
 const csi7Arb = fc
-  .tuple(
-    fc.stringMatching(/^[0-9;?]{0,6}$/),
-    fc.constantFrom("m", "H", "J", "K", "A", "h", "l", "u", "~"),
-  )
+  .tuple(fc.stringMatching(/^[0-9;?]{0,6}$/), fc.constantFrom("m", "H", "J", "K", "A", "h", "l", "u", "~"))
   .map(([params, fin]) => `\u001b[${params}${fin}`);
 
 const csi8Arb = fc
-  .tuple(
-    fc.stringMatching(/^[0-9;?]{0,6}$/),
-    fc.constantFrom("m", "H", "J", "K", "A", "h", "l"),
-  )
+  .tuple(fc.stringMatching(/^[0-9;?]{0,6}$/), fc.constantFrom("m", "H", "J", "K", "A", "h", "l"))
   .map(([params, fin]) => `\u009b${params}${fin}`);
 
 const oscArb = fc

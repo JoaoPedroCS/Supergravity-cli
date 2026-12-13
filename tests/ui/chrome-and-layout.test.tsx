@@ -2996,7 +2996,8 @@ describe("KeyHints", () => {
     // 3 hints: "↑/↓ navigate · Enter select · Tab switch tab" (44 cols)
     // 2 hints: "↑/↓ navigate · Enter select" (27 cols)
     // 1 hint: "↑/↓ navigate" (12 cols)
-    const renderAt = async (maxWidth: number) => stripAnsi(await frameOf(<KeyHints hints={sampleHints} maxWidth={maxWidth} />));
+    const renderAt = async (maxWidth: number) =>
+      stripAnsi(await frameOf(<KeyHints hints={sampleHints} maxWidth={maxWidth} />));
     expect(await renderAt(56)).toBe("↑/↓ navigate · Enter select · Tab switch tab · Esc close");
     expect(await renderAt(55)).toBe("↑/↓ navigate · Enter select · Tab switch tab");
     expect(await renderAt(43)).toBe("↑/↓ navigate · Enter select");

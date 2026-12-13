@@ -214,13 +214,7 @@ export function SessionSwitcher({
         background: currentTheme.background,
         colorblind: currentTheme.colorblind,
       }),
-    [
-      hoveredThemeModelId,
-      hoveredThemeEffort,
-      currentTheme.colorMode,
-      currentTheme.background,
-      currentTheme.colorblind,
-    ],
+    [hoveredThemeModelId, hoveredThemeEffort, currentTheme.colorMode, currentTheme.background, currentTheme.colorblind],
   );
   const accent = hoveredTheme.accent;
 

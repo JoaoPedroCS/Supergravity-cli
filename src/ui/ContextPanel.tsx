@@ -382,13 +382,7 @@ export function ContextPanel({
         ) : (
           <Box flexDirection="column" overflow="hidden">
             {gridLines.map((line, idx) => (
-              <OccupancyGridRow
-                key={idx}
-                line={line}
-                usedColor={usedColor}
-                colorMode={colorMode}
-                semantic={semantic}
-              />
+              <OccupancyGridRow key={idx} line={line} usedColor={usedColor} colorMode={colorMode} semantic={semantic} />
             ))}
             <Text wrap="truncate">{usedLine}</Text>
             <Text wrap="truncate">{freeLine}</Text>
