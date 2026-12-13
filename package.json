@@ -44,7 +44,7 @@
     "dev": "tsx src/cli.ts",
     "bench": "tsx scripts/bench.ts",
     "probe:mcp": "node scripts/mcp-probe.mjs",
-    "lint": "biome lint",
+    "lint": "biome lint && biome format",
     "format": "biome format --write",
     "coverage": "vitest run --coverage"
   },

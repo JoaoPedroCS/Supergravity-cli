@@ -7,6 +7,7 @@ export default defineConfig({
       provider: "v8",
       include: ["src/**/*.{ts,tsx}"],
       exclude: ["src/mascot/model-art.generated.ts"],
+      thresholds: { lines: 94.56, branches: 87.64, functions: 94.76, statements: 93.64 },
       reporter: ["text-summary", "json-summary"],
     },
     setupFiles: ["tests/helpers/setup.ts"],
