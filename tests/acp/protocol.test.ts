@@ -2480,7 +2480,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     const issuedTokens: string[] = [];
     const server = new OrchestratorMcpServer({
       toolOptions: { builderModel: "gemini-4-neon", builderEffort: "medium", maxParallel: 2, availableModels: [] },
-      onDelegateTask: async (_parent, args) => ({ status: "ok", summary: args.task }),
+      onDelegateTask: async (parent, args) => ({ status: "ok", summary: `${parent}: ${args.task}` }),
       onTokenIssued: (t) => issuedTokens.push(t),
     });
     await server.start();
@@ -2493,21 +2493,25 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
 
     server.bindSession("slot-a", "real-a");
     server.bindSession("slot-b", "real-b");
-    a.sendFrame({ jsonrpc: "2.0", id: 1, method: "ping" });
-    b.sendFrame({ jsonrpc: "2.0", id: 1, method: "ping" });
-    await a.nextMessage((m) => m.id === 1);
-    await b.nextMessage((m) => m.id === 1);
+    const delegate = async (client: typeof a, id: number, task: string, summary: string) => {
+      client.sendFrame({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: { name: "delegate_task", arguments: { task } },
+      });
+      const reply = await client.nextMessage((m) => m.id === id);
+      expect(reply.result).toMatchObject({
+        content: [{ text: JSON.stringify({ status: "ok", summary }) }],
+      });
+      return reply;
+    };
+    await Promise.all([delegate(a, 1, "first", "real-a: first"), delegate(b, 1, "second", "real-b: second")]);
 
     // Revoking session A drops A's live socket while B keeps working and still redacts A's revoked token.
     server.unbindSession("real-a");
     await a.exited;
-    b.sendFrame({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/call",
-      params: { name: "delegate_task", arguments: { task: `echo ${a.token} and ${b.token}` } },
-    });
-    const bReply = await b.nextMessage((m) => m.id === 2);
+    const bReply = await delegate(b, 2, `echo ${a.token} and ${b.token}`, "real-b: echo [redacted] and [redacted]");
     const replyJson = JSON.stringify(bReply);
     expect(replyJson).not.toContain(a.token);
     expect(replyJson).not.toContain(b.token);
@@ -2746,13 +2750,17 @@ interface McpTestClient {
   close(): void;
 }
 
-async function connectMcpClientFromNewSession(newSessionParams: Record<string, unknown>): Promise<McpTestClient> {
+function mcpEnvironment(newSessionParams: Record<string, unknown>) {
   const mcpServers = newSessionParams.mcpServers as Array<{
     name: string;
     env: Array<{ name: string; value: string }>;
   }>;
   expect(mcpServers).toHaveLength(1);
-  const envMap = new Map(mcpServers[0]!.env.map((e) => [e.name, e.value]));
+  return new Map(mcpServers[0]!.env.map((e) => [e.name, e.value]));
+}
+
+async function connectMcpClientFromNewSession(newSessionParams: Record<string, unknown>): Promise<McpTestClient> {
+  const envMap = mcpEnvironment(newSessionParams);
   const port = Number(envMap.get("SUPERGRAVITY_MCP_PORT"));
   const token = envMap.get("SUPERGRAVITY_MCP_TOKEN")!;
   const sessionId = envMap.get("SUPERGRAVITY_PARENT_SESSION_ID")!;
@@ -2959,6 +2967,45 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       },
     },
     {
+      row: "debug log scrubs both closed Planners' tokens from a later agy error",
+      run: async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-mcp-revoked-"));
+        cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+        const debugPath = path.join(dir, "debug.jsonl");
+        const debugLogger = createDebugLogger({ enabled: true, filePath: debugPath });
+        const tokens: string[] = [];
+        const ctx = createConnectedClient(
+          {
+            onSessionNew(msg, child) {
+              if (tokens.length === 2) {
+                child.respondError(msg.id!, -32602, `revoked echo ${tokens.join(" / ")}`);
+                return;
+              }
+              tokens.push(mcpEnvironment(msg.params!).get("SUPERGRAVITY_MCP_TOKEN")!);
+              child.respond(msg.id!, defaultSessionNewPayload(`planner-${tokens.length}`));
+            },
+          },
+          { debugLogger, orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
+        );
+        cleanups.push(async () => {
+          await ctx.client.stop();
+          debugLogger.close();
+          expect(ctx.server.invariantErrors).toEqual([]);
+        });
+        await ctx.client.start();
+        const a = await ctx.client.createSession("/repo");
+        const b = await ctx.client.createSession("/repo");
+        expect(tokens[0]).not.toBe(tokens[1]);
+        await ctx.client.closeSession(a);
+        await ctx.client.closeSession(b);
+        await expect(ctx.client.createSession("/repo")).rejects.toThrow("revoked echo");
+        debugLogger.close();
+        const written = fs.readFileSync(debugPath, "utf8");
+        expect(written).toContain("revoked echo [redacted] / [redacted]");
+        for (const token of tokens) expect(written.includes(token)).toBe(false);
+      },
+    },
+    {
       row: "with debug off an echoed token cannot reach the transcript",
       run: async () => {
         let token = "";
@@ -3150,7 +3197,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       },
     },
     {
-      row: "restart discards listings from the previous process even if its socket stays open",
+      row: "restart revokes the connected shim and reattaches the same Planner on a fresh slot",
       run: async () => {
         const ctx = await startPlanner();
         await ctx.mcp.listTools();
@@ -3159,6 +3206,24 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
         await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+
+        const original = ctx.server.requests.find((r) => r.method === "session/new")!.params;
+        const reload = ctx.server.requests.find((r) => r.method === "session/load")!.params;
+        for (const key of ["SUPERGRAVITY_PARENT_SESSION_ID", "SUPERGRAVITY_MCP_TOKEN"]) {
+          expect(mcpEnvironment(reload).get(key)).not.toBe(mcpEnvironment(original).get(key));
+        }
+        const current = await connectMcpClientFromNewSession(reload);
+        cleanups.push(() => current.close());
+        await current.listTools();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+        const stale = await connectMcpClientFromNewSession(original);
+        cleanups.push(() => stale.close());
+        await expect(stale.listTools()).rejects.toThrow("socket closed");
+        const result = await current.callDelegateTask({ task: "after restart" });
+        expect(result.status).toBe("completed");
+        expect(ctx.client.orchestrator.getBuildersForParent(ctx.parentId)).toMatchObject([
+          { sessionId: result.session_id },
+        ]);
       },
     },
   ])("attachment facts through the client: $row", async ({ run }) => {
