@@ -5,7 +5,7 @@ Everything still to do on Supergravity, in one place: open bugs, decisions waiti
 How to use this file:
 
 - Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
-- A concrete plan (for example `../2-Plan/v0.5.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
+- A concrete plan (for example `../2-Plan/v0.6.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
 - When an item ships, delete it here, add it to its version entry in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#version-history), record the behavior in `TEST_FEATURE_MAP.md`, and for a bug fix add one line to its version's Difficulties in `PROJECT_SCOPE.md` if it could come back.
 - Every item must keep the invariants in `AGENTS.md`.
 - Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.
@@ -19,11 +19,10 @@ Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 lar
 | Batch | Version | Theme | Findings | Points |
 | --- | --- | --- | --- | --- |
 | 2b | 0.4.1 | Recovering changes (split from 0.4.0, plan decision 9) | TUI H6 | 10 |
-| 3 | 0.5.0 | Everyday friction and transcript safety | TUI M2, TUI M3, TUI M5, TUI M6, Grade L3, Grade L4, Grade L5, Grade L6 | 23 |
 | 4 | 0.6.0 | Editor, shell, tooling and loose ends | TUI L1, Grade L7, Grade L8, Grade S1, Grade S2, Grade S3, Extra E5, Extra E1 | 21 |
 | 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 23 |
 
-Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4) and 2 (0.4.0: TUI H5, Grade L1, Grade L2) shipped and were removed; TUI H4's worktree creation is still open in 4.2. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
+Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4), 2 (0.4.0: TUI H5, Grade L1, Grade L2) and 3 (0.5.0: TUI M2, M3, M5, M6, Grade L3–L6) shipped and were removed; TUI H4's worktree creation is still open in 4.2. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
 
 ## 1. Bugs
 
@@ -46,26 +45,6 @@ Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4) and 2 (0.4.0: TUI 
 - **Ctrl+Backspace sent as `^H`:** VTE-style terminals send `\x08` for Ctrl+Backspace, and `PromptInput` deletes one character instead of a word, while `TEST_FEATURE_MAP.md` §6 promises word delete. No `\x08` handling was found in `src/ui/prompt-keys.ts` on 11 December 2026; reproduce first. Treat `\x08` as word delete, or document the limit.
 - **OSC 52 under tmux:** `src/input/clipboard.ts` (about line 394) wraps OSC 52 in a DCS `tmux;` passthrough under `$TMUX`. tmux 3.3+ defaults drop the wrapped form but accept the raw one (verified in tmux 3.4). Emit raw OSC 52, or both. Check by hand with `set-clipboard` and `allow-passthrough` on and off (see `docs/TEST_FEATURE_MAP.md` §19).
 - **`TERM=dumb` still gets the alternate screen and mouse reporting** (verified in tmux). Only color and hyperlink detection look at `TERM=dumb` (`theme.ts`, `terminal.ts`). Skip the alt screen and mouse for `TERM=dumb`, keeping the terminal-restore invariant.
-- **OSC 8 links hide their target** (0.5.0 · Grade L3 · 2 points):
-
-  Confidence: traced.
-
-  - **Where:** `src/ui/chat-markdown.tsx:159-167` (`formatLinkText`) shows only the label when hyperlinks are enabled.
-  - **Why it matters:** The label `[https://github.com/…](https://evil.example)` reads as the safe URL.
-  - **Fix:** When the label differs from the URL and looks like a URL or host, append the real host dimmed.
-- **Bidi and zero-width characters are stripped or spelled out only in the permission modal** (0.5.0 · Grade L4 · 2 points):
-
-  Confidence: reproduced with the regex snippet (`U+202E` survives `stripTerminalControls`).
-
-  - **Where:** `permission-details.ts:79-91` handles them; the transcript doesn't.
-  - **Why it matters:** The transcript can visually reorder file names or commands in agent prose.
-  - **Fix:** Reuse `HIDDEN_FORMAT_RE` in the transcript path and mark matches visibly, as the modal does.
-- **An 8-bit CSI split across chunks leaks its parameters as text** (0.5.0 · Grade L5 · 1 point):
-
-  Confidence: reproduced. Sending `"a\u009b3"` then `"1mb"` produced the visible text `"a31mb"`. This is cosmetic only.
-
-  - **Where:** `UNFINISHED_ESCAPE_RE` in `session-updates.ts:235-236` holds back only 7-bit `ESC` prefixes.
-  - **Fix:** Add `[\u009b\u009d]…$` alternatives to the hold-back regex.
 - **Windows relative `PATH` entries (suspected, unverified)** (0.6.0 · Grade S1 · 1 point):
 
   On Windows, `resolveAgySpawn` (`agy-command.ts:79-112`) doesn't skip relative `PATH` entries, so a `.` entry would resolve `agy.exe` from the current directory.
@@ -131,8 +110,6 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
   - **Ownership:** one creation helper for `startFreshSession`, the Agents picker and `useAgentsDraft`; a request token per initiating view, invalidated on cancel, unmount, another selection or session switch, checked after every await; activation deferred until ownership is confirmed. Keep the draft until creation succeeds (an async completion path for slash commands; restore only into an unchanged empty composer). Git ok but `session/new` failed → keep the checkout and branch, report both, keep the draft. A session created after its request was superseded stays in Agents without switching or sending.
   - **Tests** (from the plan): `readCheckout`/worktree rows in `tests/input/workspace-and-util.test.ts` (unsafe names, existing name, redirected parents and exclude files, concurrent unnamed requests, timeout and partial failure, no `session/new` on Git failure); switcher rows for both creation rows at 9–30 rows; `/new --worktree` parsing in `tests/ui/slash-routing.test.ts`; RPC flows over fake agy in `tests/e2e/tui-acp.test.tsx` (cwd, defaults, one prompt for a draft and none for a command, history, held Git and ACP responses across repeated Enter, cancel and switch, different commits in launch and linked checkouts).
   - **Later, beyond creation:** a close flow offering **keep**, **merge** or **discard** (never discarding uncommitted work without asking), an optional setup command for new worktrees, a changed-file count on the row, and a warning when two live sessions edit the same file (edit paths are already parsed).
-- **Git branch in the header** (P2 · S): the header shows only the folder name; the Agents rows show the branch since 0.3.0 (`readCheckout`, refreshed after each turn), so reuse that cache. Planned with the header row budget rework (0.5.0, TUI M5, section 4.4).
-
 ### 4.3 Reviewing changes and turns
 
 - **`/diff` follow-ups** (left for later by 0.4.0): `/diff <path>`, filtering to the current session's edits, and commenting on a line to add it to the prompt. `/diff` itself shipped in 0.4.0.
@@ -166,32 +143,6 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 ### 4.5 Engineering
 
 - **Release probe for new `agy` versions** (P1 · M): the verified baseline is agy 1.5.25, and one tracker counted 104 releases between 1 June and 3 December 2026, so manual checking won't hold. Turn the watch-list probe (section 7) into `npm run probe` (only `npm run bench` exists): run the steps, save the result as a fixture, and print what changed since the last version. Changes reported by a third-party tracker and not re-checked: 1.5.25 advertises `autoReview` metadata for auto-approved calls (re-check the "undocumented" ruling, then consider marking such calls); 1.5.26's default ACP mode accepts HTTP MCP servers (no action unless MCP servers are passed; the orchestrator passes `mcpServers: []`); 1.5.27 adds audio, video and PDF prompts over ACP (allow PDFs first, once `agy` advertises support).
-- **Agents draft bar parity** with the main prompt editor (history, readline keys, selection) (0.5.0 · TUI M2 · 4 points; decision first):
-
-  Agents drafts lack the main editor’s controls. The draft bar appends text and deletes from the end. It lacks in-place cursor editing, word navigation, history search, file completion and image attachments. Multiline pasted text appears on one row.
-
-  **Improve and verify.** Share editing behavior with the main composer. Check that users can correct a typo in the middle of a draft, complete a file path relative to the launch folder and still navigate sessions when the draft is empty.
-
-  See `src/ui/AgentsDraftBar.tsx` and `src/ui/PromptInput.tsx`.
-- **Long transcripts are difficult to search and navigate** (0.5.0 · TUI M3 · 6 points):
-
-  Ctrl+R searches prompts. Ctrl+O expands several categories across the transcript. Finding one old error or edit can require scrolling through unrelated output.
-
-  **Improve and verify.** Add transcript search, next and previous matches, jumps to failures or edits, and per-call expansion. Test a match outside the rendered window and verify that leaving search restores the previous position. Consider bookmarks and transcript export separately.
-
-  See `src/ui/ChatStream.tsx`, `src/ui/chat-virtual.ts` and `src/ui/shortcuts.ts`.
-- **Header and input take nine rows at 80×24** (0.5.0 · TUI M5 · 3 points):
-
-  The five-row header, three-row composer and one-row footer leave 15 rows for conversation before activity and queue indicators. Agents also uses nested borders.
-
-  **Improve and verify.** Offer compact chrome independently of transcript detail. Compare usable rows at 80×24 and narrower split panes. Keep permission mode, session identity and pending approvals visible.
-- **Shortcuts are difficult to discover** (0.5.0 · TUI M6 · 3 points):
-
-  At 80×24, the first help screen showed nine commands with 54 more rows below. Queue editing, interrupt-and-send and transcript expansion are easy to miss.
-
-  **Improve and verify.** Make help searchable across command names, shortcuts and action descriptions. Verify that searching for “queue” reveals the relevant editing and resume actions.
-
-  See `src/ui/HelpOverlay.tsx` and `src/ui/shortcuts.ts`.
 - **Local `!` shell mode and a native-scrollback dump** (0.6.0 · Extra E5 · 5 points):
 
   Run `!` commands locally without injecting output into context, and dump to native scrollback like Claude Code's `[`. From areas 2 and 8 and recommendation 6. 
@@ -200,13 +151,6 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 - **`@path#Lx-y` line ranges** (0.7.0 · Extra E8 · 2 points):
 
   Support line ranges in file mentions, locally, with no prompt overhead. From area 8.
-- **The debug log is unbounded and never pruned** (0.5.0 · Grade L6 · 2 points):
-
-  Confidence: traced.
-
-  - **Where:** `src/acp/debug-log.ts:92-150`.
-  - **Why it matters:** The log is opt-in and created 0600 with `O_EXCL`, which is good. But it holds full prompts and tool output, and old logs pile up in the state dir.
-  - **Fix:** Cap the size, keep the last N logs, and print the path again on exit.
 - **`heldEscapes` is a hidden global (suspected, unverified)** (0.6.0 · Grade S2 · 1 point):
 
   `heldEscapes` is a module-level `Map` (`session-updates.ts:233`) shared by every `SessionStore` instance. It is cleaned on reset and remove, but this is a hidden global for tests and future multi-store use.
