@@ -1,23 +1,9 @@
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 
 export type SessionStatus =
-  | "idle"
-  | "thinking"
-  | "working"
-  | "waiting_approval"
-  | "waiting_input"
-  | "done"
-  | "interrupted"
-  | "error";
+  "idle" | "thinking" | "working" | "waiting_approval" | "waiting_input" | "done" | "interrupted" | "error";
 
-export type MascotState =
-  | "idle"
-  | "thinking"
-  | "working"
-  | "waiting_approval"
-  | "waiting_input"
-  | "done"
-  | "error";
+export type MascotState = "idle" | "thinking" | "working" | "waiting_approval" | "waiting_input" | "done" | "error";
 
 export interface TurnUsage {
   inputTokens?: number;
@@ -49,23 +35,9 @@ export interface AskQuestionItem {
   is_multi_select?: boolean;
 }
 
-export type ToolCallStatus =
-  | "in_progress"
-  | "pending"
-  | "completed"
-  | "failed"
-  | "answered";
+export type ToolCallStatus = "in_progress" | "pending" | "completed" | "failed" | "answered";
 
-export type ToolCallKind =
-  | "read"
-  | "edit"
-  | "delete"
-  | "move"
-  | "search"
-  | "execute"
-  | "think"
-  | "fetch"
-  | "other";
+export type ToolCallKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "other";
 
 export interface TaskStep {
   id?: string;
@@ -118,6 +90,7 @@ export interface ToolCallRecord {
   resultTextCut?: number;
   /** The shell command, from the newest input that carried one (`args` or `rawInput`). */
   command?: string;
+  local?: true;
   /**
    * Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished.
    * Kept when a later update settles the call; the settled status then wins.
@@ -151,8 +124,7 @@ export interface PromptAttachments {
 
 /** Tool-call content shown in the permission modal (ACP `toolCall.content`). */
 export type PermissionContent =
-  | { kind: "text"; text: string }
-  | { kind: "diff"; path: string; oldText: string | null; newText: string };
+  { kind: "text"; text: string } | { kind: "diff"; path: string; oldText: string | null; newText: string };
 
 export interface PendingPermission {
   sessionId: string;
@@ -194,6 +166,11 @@ export interface TranscriptEntry {
   hidden?: boolean;
   /** System entries only: render as a failure instead of a muted notice. */
   tone?: "error";
+  /**
+   * A `!` command sgy ran itself: a system entry holding one execute call. Never sent to agy,
+   * never matched by agy's tool updates, dropped when the transcript is rebuilt.
+   */
+  local?: true;
 }
 
 export interface AvailableModel {
@@ -263,15 +240,17 @@ export interface SessionState extends SessionMetadata {
   lastActivityAt?: number;
   /** Runtime only, never persisted: set by the orchestrator for attached Planners. */
   orchestratorLink?: OrchestratorLink;
+  /** Runtime only, never persisted: an unfinished escape held back from the active turn's last chunk. */
+  heldEscape?: HeldEscape;
 }
 
-export type SessionBadge =
-  | "Working"
-  | "Needs Approval"
-  | "Needs Input"
-  | "Idle"
-  | "Interrupted"
-  | "Error";
+export interface HeldEscape {
+  turnId: string;
+  kind: "text" | "thought" | "user";
+  tail: string;
+}
+
+export type SessionBadge = "Working" | "Needs Approval" | "Needs Input" | "Idle" | "Interrupted" | "Error";
 
 export interface BadgeSummary {
   sessionId: string;

@@ -4,17 +4,8 @@ import { Box, Text, useInput } from "ink";
 import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
-import {
-  resolveOrchestratorConfig,
-  type LocalConfig,
-  type LocalConfigPatch,
-} from "../store/local-config.js";
-import {
-  summarizeStats,
-  type LocalStatsStore,
-  type StatsRange,
-  type TurnStatRecord,
-} from "../store/local-stats.js";
+import { resolveOrchestratorConfig, type LocalConfig, type LocalConfigPatch } from "../store/local-config.js";
+import { summarizeStats, type LocalStatsStore, type StatsRange, type TurnStatRecord } from "../store/local-stats.js";
 import type { SessionState } from "../types/acp.js";
 import { useStatsTurns } from "./app/use-store-snapshots.js";
 import { describeOrchestratorLink } from "./orchestrator-display.js";
@@ -56,12 +47,7 @@ export interface SettingsModalProps {
 
 const REMOTE_REFRESH_MS = 30_000;
 
-export const SETTINGS_TABS: readonly SettingsTab[] = [
-  "status",
-  "config",
-  "usage",
-  "stats",
-];
+export const SETTINGS_TABS: readonly SettingsTab[] = ["status", "config", "usage", "stats"];
 
 const TAB_LABELS: Record<SettingsTab, string> = {
   status: "Status",
@@ -89,10 +75,7 @@ function StatsTabContainer({
 }): React.JSX.Element {
   const storeTurns = useStatsTurns(statsTurns ? undefined : statsStore);
   const effectiveStatsTurns = statsTurns ?? storeTurns;
-  const summary = useMemo(
-    () => summarizeStats(effectiveStatsTurns, statsRange),
-    [effectiveStatsTurns, statsRange],
-  );
+  const summary = useMemo(() => summarizeStats(effectiveStatsTurns, statsRange), [effectiveStatsTurns, statsRange]);
   return (
     <StatsTabView
       statsTurns={effectiveStatsTurns}
@@ -190,8 +173,7 @@ export function SettingsModal({
   const switchTab = (delta: -1 | 1): void => {
     setActiveTab((prevTab) => {
       const currentIdx = SETTINGS_TABS.indexOf(prevTab);
-      const nextIdx =
-        (currentIdx + delta + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+      const nextIdx = (currentIdx + delta + SETTINGS_TABS.length) % SETTINGS_TABS.length;
       return SETTINGS_TABS[nextIdx]!;
     });
     config.reset();
@@ -223,22 +205,12 @@ export function SettingsModal({
       return;
     }
 
-    if (
-      activeTab === "usage" &&
-      !key.ctrl &&
-      !key.meta &&
-      (input === "r" || input === "R")
-    ) {
+    if (activeTab === "usage" && !key.ctrl && !key.meta && (input === "r" || input === "R")) {
       onRefreshQuota();
       return;
     }
 
-    if (
-      activeTab === "stats" &&
-      !key.ctrl &&
-      !key.meta &&
-      (input === "t" || input === "T")
-    ) {
+    if (activeTab === "stats" && !key.ctrl && !key.meta && (input === "t" || input === "T")) {
       setStatsRange((prev) => {
         const idx = STATS_RANGES.indexOf(prev);
         return STATS_RANGES[(idx + 1) % STATS_RANGES.length]!;
@@ -261,20 +233,12 @@ export function SettingsModal({
     <Box
       flexShrink={0}
       flexDirection="column"
-      {...(layout.showBorder
-        ? { borderStyle: "round" as const, borderColor: semantic.borderSubtle }
-        : {})}
+      {...(layout.showBorder ? { borderStyle: "round" as const, borderColor: semantic.borderSubtle } : {})}
       paddingX={1}
       paddingY={0}
       overflow="hidden"
     >
-      <Box
-        flexDirection="row"
-        justifyContent="space-between"
-        gap={2}
-        flexShrink={0}
-        overflow="hidden"
-      >
+      <Box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} overflow="hidden">
         <Box flexDirection="row" flexShrink={0}>
           {SETTINGS_TABS.map((tab, idx) => {
             const isActive = tab === activeTab;
@@ -313,10 +277,7 @@ export function SettingsModal({
       ) : null}
 
       {layout.contentBudget === 0 ? null : (
-        <Box
-          flexDirection="column"
-          overflow="hidden"
-        >
+        <Box flexDirection="column" overflow="hidden">
           {activeTab === "status" ? (
             <StatusTabView
               session={session}
@@ -327,10 +288,7 @@ export function SettingsModal({
               agentInfo={agentInfo}
               accountTier={accountTier}
               remoteStatus={remoteStatus}
-              orchestratorText={describeOrchestratorLink(
-                session,
-                resolveOrchestratorConfig(localConfig).enabled,
-              )}
+              orchestratorText={describeOrchestratorLink(session, resolveOrchestratorConfig(localConfig).enabled)}
               contentBudget={layout.contentBudget}
             />
           ) : activeTab === "config" ? (
@@ -378,4 +336,3 @@ export function SettingsModal({
     </Box>
   );
 }
-

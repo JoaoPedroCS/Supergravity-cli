@@ -4,11 +4,7 @@ import { getAbsoluteBoxRect } from "./layout-rect.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
 import { promptInsets } from "./prompt-window.js";
 import { promptCharWidth, type InputState } from "./prompt-editing.js";
-import {
-  computeMouseSelection,
-  visualPointToHit,
-  type VisualPointHit,
-} from "./prompt-wrap.js";
+import { computeMouseSelection, visualPointToHit, type VisualPointHit } from "./prompt-wrap.js";
 import { extractSgrMousePointerEvents } from "./terminal.js";
 
 export interface UsePromptMouseSelectionOptions {
@@ -99,9 +95,7 @@ export function usePromptMouseSelection({
       const innerWidth = Math.max(1, rect.width - inset.total);
 
       const clampCell = (evX: number, evY: number) => ({
-        row:
-          latestRef.current.firstVisibleRow +
-          Math.max(0, Math.min(textHeight - 1, evY - 1 - textTop)),
+        row: latestRef.current.firstVisibleRow + Math.max(0, Math.min(textHeight - 1, evY - 1 - textTop)),
         col: Math.max(0, Math.min(innerWidth, evX - 1 - textLeft)),
       });
 
@@ -115,8 +109,7 @@ export function usePromptMouseSelection({
           }
           const rawRow = ev.y - 1 - rect.top;
           const rawCol = ev.x - 1 - rect.left;
-          const insideBox =
-            rawCol >= 0 && rawCol < rect.width && rawRow >= 0 && rawRow < rect.height;
+          const insideBox = rawCol >= 0 && rawCol < rect.width && rawRow >= 0 && rawRow < rect.height;
           if (!insideBox) {
             dragRef.current = { ...IDLE_DRAG };
             if (state.selectionAnchor !== null) {
@@ -155,13 +148,7 @@ export function usePromptMouseSelection({
           if (cell.row !== drag.anchorCell.row || cell.col !== drag.anchorCell.col) {
             drag.isDragging = true;
           }
-          const currentHit = visualPointToHit(
-            state.value,
-            cell.row,
-            cell.col,
-            innerWidth,
-            hitOptions,
-          );
+          const currentHit = visualPointToHit(state.value, cell.row, cell.col, innerWidth, hitOptions);
           const nextSel = computeMouseSelection(state.value, drag.anchorHit, currentHit, drag.isDragging);
           latestRef.current.commitState({
             ...state,
@@ -174,16 +161,8 @@ export function usePromptMouseSelection({
             continue;
           }
           const cell = drag.isDragging ? clampCell(ev.x, ev.y) : (drag.lastCell ?? drag.anchorCell);
-          const didDrag =
-            drag.isDragging &&
-            (cell.row !== drag.anchorCell.row || cell.col !== drag.anchorCell.col);
-          const currentHit = visualPointToHit(
-            state.value,
-            cell.row,
-            cell.col,
-            innerWidth,
-            hitOptions,
-          );
+          const didDrag = drag.isDragging && (cell.row !== drag.anchorCell.row || cell.col !== drag.anchorCell.col);
+          const currentHit = visualPointToHit(state.value, cell.row, cell.col, innerWidth, hitOptions);
           const nextSel = computeMouseSelection(state.value, drag.anchorHit, currentHit, didDrag);
           dragRef.current = { ...IDLE_DRAG };
           latestRef.current.commitState({

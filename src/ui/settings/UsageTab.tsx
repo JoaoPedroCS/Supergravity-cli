@@ -17,11 +17,7 @@ import {
   formatResetTime,
   formatUpdatedAgo,
 } from "../quota-format.js";
-import {
-  formatAutoCompactLine,
-  formatContextPercent,
-  formatTokenCount,
-} from "../token-format.js";
+import { formatAutoCompactLine, formatContextPercent, formatTokenCount } from "../token-format.js";
 
 function formatBucketSummary(
   bucket: NonNullable<QuotaViewState["snapshot"]>["groups"][number]["buckets"][number],
@@ -41,10 +37,7 @@ const BAR_RESERVED_COLUMNS = 2 + BAR_LABEL_WIDTH + 1 + 30;
 /** Bar width that fits the modal's inner width next to the label and reset text. */
 export function usageBarWidth(innerColumns: number | null): number {
   if (innerColumns === null || !Number.isFinite(innerColumns)) return 20;
-  return Math.min(
-    BAR_MAX_WIDTH,
-    Math.max(BAR_MIN_WIDTH, Math.floor(innerColumns) - BAR_RESERVED_COLUMNS),
-  );
+  return Math.min(BAR_MAX_WIDTH, Math.max(BAR_MIN_WIDTH, Math.floor(innerColumns) - BAR_RESERVED_COLUMNS));
 }
 
 function QuotaBarRow({
@@ -76,10 +69,7 @@ function formatSessionTokensText(session: SessionState): string {
   if (!totals || totals.turns <= 0) {
     return "Session tokens: no completed turns yet";
   }
-  const parts = [
-    `${formatTokenCount(totals.inputTokens)} in`,
-    `${formatTokenCount(totals.outputTokens)} out`,
-  ];
+  const parts = [`${formatTokenCount(totals.inputTokens)} in`, `${formatTokenCount(totals.outputTokens)} out`];
   const cachedTotal = totals.cachedReadTokens + totals.cachedWriteTokens;
   if (cachedTotal > 0) {
     parts.push(`${formatTokenCount(cachedTotal)} cached`);
@@ -122,27 +112,17 @@ export function UsageTabView({
     contextLine = `Context window: ${formatTokenCount(used)} / ${formatTokenCount(size)} (${pct}%)`;
     if (size > 0) {
       const autoCompact = resolveAutoCompactWindow(size, launchAutoCompact);
-      const autoPct = computeAutoCompactPercent(
-        session.contextUsage.used,
-        autoCompact.windowTokens,
-      );
+      const autoPct = computeAutoCompactPercent(session.contextUsage.used, autoCompact.windowTokens);
       autoCompactLine = formatAutoCompactLine(autoPct, autoCompact, size);
     }
   }
-  const combinedContextLine = autoCompactLine
-    ? `${contextLine} · ${autoCompactLine}`
-    : contextLine;
+  const combinedContextLine = autoCompactLine ? `${contextLine} · ${autoCompactLine}` : contextLine;
 
   const estimatedFullQuotaRows = quotaState?.snapshot
-    ? quotaState.snapshot.groups.reduce(
-        (sum, g) => sum + 1 + g.buckets.length,
-        1 + (quotaState.error ? 1 : 0),
-      )
+    ? quotaState.snapshot.groups.reduce((sum, g) => sum + 1 + g.buckets.length, 1 + (quotaState.error ? 1 : 0))
     : 1;
-  const estimatedFullRows =
-    estimatedFullQuotaRows + 1 + 2 + (autoCompactLine ? 1 : 0) + (accountTier ? 1 : 0);
-  const isCompact =
-    contentBudget !== null && contentBudget < estimatedFullRows;
+  const estimatedFullRows = estimatedFullQuotaRows + 1 + 2 + (autoCompactLine ? 1 : 0) + (accountTier ? 1 : 0);
+  const isCompact = contentBudget !== null && contentBudget < estimatedFullRows;
   const isUltraCompact = contentBudget !== null && contentBudget < 5;
 
   const quotaNodes: React.JSX.Element[] = [];
@@ -168,9 +148,7 @@ export function UsageTabView({
     const { snapshot } = quotaState;
     if (isUltraCompact) {
       const groupSummaries = snapshot.groups.map((group) => {
-        const bucketsStr = group.buckets
-          .map((b) => formatBucketSummary(b, false))
-          .join(" · ");
+        const bucketsStr = group.buckets.map((b) => formatBucketSummary(b, false)).join(" · ");
         return `${group.name}: ${bucketsStr}`;
       });
       quotaNodes.push(
@@ -180,9 +158,7 @@ export function UsageTabView({
       );
     } else if (isCompact) {
       for (const group of snapshot.groups) {
-        const bucketsStr = group.buckets
-          .map((b) => formatBucketSummary(b, true))
-          .join(" · ");
+        const bucketsStr = group.buckets.map((b) => formatBucketSummary(b, true)).join(" · ");
         quotaNodes.push(
           <Text key={`g-${group.name}`} wrap="truncate">
             <Text bold>{group.name}: </Text>
@@ -256,9 +232,7 @@ export function UsageTabView({
   }
 
   if (isUltraCompact) {
-    const updatedText = quotaState?.snapshot
-      ? ` · ${formatUpdatedAgo(quotaState.snapshot.fetchedAt)}`
-      : "";
+    const updatedText = quotaState?.snapshot ? ` · ${formatUpdatedAgo(quotaState.snapshot.fetchedAt)}` : "";
     const rows: React.JSX.Element[] = [
       ...quotaNodes,
       <Text key="s-tok" wrap="truncate">

@@ -38,9 +38,7 @@ export interface QuotaViewState {
   snapshot: QuotaSnapshot | null;
   error: QuotaErrorKind | null;
 }
-export type QuotaProbeResult =
-  | { ok: true; snapshot: QuotaSnapshot }
-  | { ok: false; error: QuotaErrorKind };
+export type QuotaProbeResult = { ok: true; snapshot: QuotaSnapshot } | { ok: false; error: QuotaErrorKind };
 
 export interface ProbeAgyQuotaOptions {
   /** Detected agy version; below 1.5.22 short-circuits to `too_old`. */
@@ -95,8 +93,7 @@ export function parseAgyUsageOutput(rawJson: string, now: number = Date.now()): 
       const clamped = Math.min(1, Math.max(0, remaining));
       const usedFraction = 1 - clamped;
       const rt = raw.reset_time;
-      const resetTime =
-        typeof rt === "string" && Date.parse(rt) > 0 ? rt : null;
+      const resetTime = typeof rt === "string" && Date.parse(rt) > 0 ? rt : null;
       const bucket: QuotaBucket = {
         id: raw.id,
         window: typeof raw.window === "string" ? raw.window : deriveWindow(raw.id),
@@ -118,8 +115,7 @@ export function parseAgyUsageOutput(rawJson: string, now: number = Date.now()): 
   return groups.length > 0 ? { groups, fetchedAt: now } : null;
 }
 
-const TOO_OLD_RE =
-  /unexpected argument ["']?usage["']?|unknown (?:sub)?command ["']?usage["']?/i;
+const TOO_OLD_RE = /unexpected argument ["']?usage["']?|unknown (?:sub)?command ["']?usage["']?/i;
 
 export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
   promise: Promise<QuotaProbeResult>;
@@ -199,11 +195,7 @@ export function loadCachedQuotaSnapshot(filePath: string): QuotaSnapshot | null 
   if (!Array.isArray(groups) || groups.length === 0) return null;
   for (const group of groups) {
     if (!isRecord(group) || typeof group.name !== "string") return null;
-    if (
-      !Array.isArray(group.buckets) ||
-      group.buckets.length === 0 ||
-      !group.buckets.every(isValidCachedBucket)
-    ) {
+    if (!Array.isArray(group.buckets) || group.buckets.length === 0 || !group.buckets.every(isValidCachedBucket)) {
       return null;
     }
   }
@@ -240,8 +232,7 @@ export class QuotaManager {
     this.state = {
       enabled,
       loading: false,
-      snapshot:
-        enabled && this.cacheFilePath ? loadCachedQuotaSnapshot(this.cacheFilePath) : null,
+      snapshot: enabled && this.cacheFilePath ? loadCachedQuotaSnapshot(this.cacheFilePath) : null,
       error: null,
     };
   }
@@ -266,22 +257,12 @@ export class QuotaManager {
     return this.disposed || !this.state.enabled || this.state.error === "too_old";
   }
 
-  refresh(
-    optionsOrMinAge: { force?: boolean } | number = QUOTA_AUTO_REFRESH_MS,
-  ): Promise<QuotaViewState> {
+  refresh(optionsOrMinAge: { force?: boolean } | number = QUOTA_AUTO_REFRESH_MS): Promise<QuotaViewState> {
     if (this.blocked) return Promise.resolve(this.state);
     if (this.inFlight) return this.inFlight;
     const minAgeMs =
-      typeof optionsOrMinAge === "number"
-        ? optionsOrMinAge
-        : optionsOrMinAge.force
-          ? 0
-          : QUOTA_AUTO_REFRESH_MS;
-    if (
-      minAgeMs > 0 &&
-      this.lastAttemptAt !== null &&
-      this.now() - this.lastAttemptAt < minAgeMs
-    ) {
+      typeof optionsOrMinAge === "number" ? optionsOrMinAge : optionsOrMinAge.force ? 0 : QUOTA_AUTO_REFRESH_MS;
+    if (minAgeMs > 0 && this.lastAttemptAt !== null && this.now() - this.lastAttemptAt < minAgeMs) {
       return Promise.resolve(this.state);
     }
 
@@ -339,10 +320,7 @@ export class QuotaManager {
 
   start(): void {
     if (this.blocked || this.timer) return;
-    this.timer = setInterval(
-      () => void this.refresh(QUOTA_POST_TURN_REFRESH_MS),
-      QUOTA_AUTO_REFRESH_MS,
-    );
+    this.timer = setInterval(() => void this.refresh(QUOTA_POST_TURN_REFRESH_MS), QUOTA_AUTO_REFRESH_MS);
     this.timer.unref?.();
     void this.refresh(QUOTA_POST_TURN_REFRESH_MS);
   }

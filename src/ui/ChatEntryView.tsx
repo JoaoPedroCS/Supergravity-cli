@@ -18,14 +18,13 @@ import { syntaxTokenColor, tokenizeCodeLines } from "./syntax-highlight.js";
 import { formatChecklistSummary, TaskChecklist } from "./TaskChecklist.js";
 import { useTheme } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
-import {
-  CODE_RAIL_BORDER,
-  TOOL_STATUS_ICONS,
-  ToolCallPill,
-  toolOutcomeColor,
-  toolResultLines,
-} from "./ToolCallRow.js";
+import { CODE_RAIL_BORDER, TOOL_STATUS_ICONS, ToolCallPill, toolOutcomeColor, toolResultLines } from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
+
+/** The mark beside an assistant turn, or `!` beside a command sgy ran locally. */
+export function entryGutter(entry: Pick<TranscriptEntry, "local">): string {
+  return entry.local ? "!" : "◆";
+}
 
 /** The mark beside a system line: a failure mark for errors, a dot for notices. */
 export function systemGutter(entry: Pick<TranscriptEntry, "tone">): string {
@@ -98,7 +97,7 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
               ) : null}
               {tokenizedLines.map((tokens, lIdx) =>
                 tokens.length === 0 ? (
-                  <Text key={`c-${lIdx}`}>{" "}</Text>
+                  <Text key={`c-${lIdx}`}> </Text>
                 ) : tokens.length === 1 && tokens[0]!.kind === "plain" ? (
                   <Text key={`c-${lIdx}`}>{tokens[0]!.text}</Text>
                 ) : (
@@ -121,19 +120,13 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
         }
 
         if (block.kind === "table") {
-          const layout = layoutMarkdownTable(
-            block.headers,
-            block.alignments,
-            block.rows,
-            contentWidth,
-            formatCell,
-          );
+          const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, contentWidth, formatCell);
           if (layout.mode === "cards") {
             return (
               <Box key={`b-${bIdx}`} flexDirection="column">
                 {layout.lines.map((line, lIdx) =>
                   line.isSpacer ? (
-                    <Text key={`tc-${lIdx}`}>{" "}</Text>
+                    <Text key={`tc-${lIdx}`}> </Text>
                   ) : (
                     <Text key={`tc-${lIdx}`}>
                       <Text color={semantic.borderSubtle}>{"▎ "}</Text>
@@ -179,9 +172,7 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
 
         return (
           <Box key={`b-${bIdx}`} flexDirection="column">
-            {block.lines.map((line, lIdx) =>
-              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, semantic),
-            )}
+            {block.lines.map((line, lIdx) => renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, semantic))}
           </Box>
         );
       })}
@@ -257,9 +248,7 @@ export interface ToolActivitySummary {
 }
 
 /** One pass over a turn's visible tool calls for the `minimal` summary row. */
-export function summarizeToolActivity(
-  toolCalls: readonly ToolCallRecord[],
-): ToolActivitySummary | null {
+export function summarizeToolActivity(toolCalls: readonly ToolCallRecord[]): ToolActivitySummary | null {
   const counts: Record<ToolSummaryBucket, number> = {
     read: 0,
     search: 0,
@@ -363,12 +352,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
     return (
       <Box width="100%" flexDirection="column" alignItems="flex-end" marginBottom={1}>
-        <Box
-          borderStyle="round"
-          borderColor={dimAccent ?? userBar ?? accent}
-          paddingX={1}
-          maxWidth={maxUserWidth}
-        >
+        <Box borderStyle="round" borderColor={dimAccent ?? userBar ?? accent} paddingX={1} maxWidth={maxUserWidth}>
           <Text bold>{displayText}</Text>
         </Box>
         {timeLabel.length > 0 ? <Text dimColor>{timeLabel}</Text> : null}
@@ -376,10 +360,8 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     );
   }
 
-  if (entry.role === "system") {
-    const displayText = stripChoices
-      ? stripTrailingNumberedChoices(entry.text)
-      : entry.text;
+  if (entry.role === "system" && !entry.local) {
+    const displayText = stripChoices ? stripTrailingNumberedChoices(entry.text) : entry.text;
     const isError = entry.tone === "error";
     return (
       <Box flexDirection="row" marginBottom={1} gap={1}>
@@ -418,15 +400,10 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         {formatChecklistSummary(steps)}
       </Text>
     ) : (
-      <TaskChecklist
-        steps={steps}
-        maxRows={FROZEN_CHECKLIST_ROWS}
-        running={isStreaming}
-        clock={clock}
-      />
+      <TaskChecklist steps={steps} maxRows={FROZEN_CHECKLIST_ROWS} running={isStreaming} clock={clock} />
     );
-  const isMinimal = !transcriptExpanded && linkOptions.chatDetail === "minimal";
-  const isBalanced = !transcriptExpanded && linkOptions.chatDetail === "balanced";
+  const isMinimal = !entry.local && !transcriptExpanded && linkOptions.chatDetail === "minimal";
+  const isBalanced = !entry.local && !transcriptExpanded && linkOptions.chatDetail === "balanced";
   const renderedBlocks: RenderedBlock[] = [];
   if (isBalanced) {
     const balancedItems = buildBalancedRenderItems(entry, { isStreaming, stripChoices });
@@ -472,13 +449,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         renderedBlocks.push({
           key: item.key,
           kind: "text",
-          node: (
-            <FormattedMarkdown
-              text={item.text}
-              linkOptions={linkOptions}
-              contentWidth={blockWidth}
-            />
-          ),
+          node: <FormattedMarkdown text={item.text} linkOptions={linkOptions} contentWidth={blockWidth} />,
         });
       } else if (item.kind === "steps") {
         renderedBlocks.push({
@@ -490,17 +461,12 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   } else if (isMinimal) {
     const visibleToolCalls = entry.toolCalls.filter((tc) => !isHiddenToolCall(tc));
-    const hasThoughts = entry.blocks.some(
-      (b) => b.kind === "thought" && b.text.trim().length > 0,
-    );
+    const hasThoughts = entry.blocks.some((b) => b.kind === "thought" && b.text.trim().length > 0);
 
     if (isStreaming) {
       const activeTool = visibleToolCalls.findLast(isUnfinishedToolCall);
       const textStreaming = entry.blocks.at(-1)?.kind === "text";
-      if (
-        !textStreaming &&
-        (hasThoughts || visibleToolCalls.length > 0 || entry.blocks.length === 0)
-      ) {
+      if (!textStreaming && (hasThoughts || visibleToolCalls.length > 0 || entry.blocks.length === 0)) {
         renderedBlocks.push({
           key: "blk-focused-thinking",
           kind: "focused-thought",
@@ -539,9 +505,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
           node: (
             <Box flexDirection="column">
               <Text dimColor={!failed}>
-                <Text color={toolOutcomeColor(summary.outcome, semantic)}>
-                  {TOOL_STATUS_ICONS[summary.outcome]}
-                </Text>
+                <Text color={toolOutcomeColor(summary.outcome, semantic)}>{TOOL_STATUS_ICONS[summary.outcome]}</Text>
                 {` ${summary.text}`}
               </Text>
               {summary.failureLines.map((line, i) => (
@@ -573,20 +537,12 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         }
       } else if (block.kind === "text") {
         const blockText =
-          stripChoices && i === lastTextBlockIdx
-            ? stripTrailingNumberedChoices(block.text)
-            : block.text;
+          stripChoices && i === lastTextBlockIdx ? stripTrailingNumberedChoices(block.text) : block.text;
         if (blockText.length > 0) {
           renderedBlocks.push({
             key: `blk-text-${i}`,
             kind: "text",
-            node: (
-              <FormattedMarkdown
-                text={blockText}
-                linkOptions={linkOptions}
-                contentWidth={blockWidth}
-              />
-            ),
+            node: <FormattedMarkdown text={blockText} linkOptions={linkOptions} contentWidth={blockWidth} />,
           });
         }
       } else if (block.kind === "steps") {
@@ -641,25 +597,21 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
-  const isEmptyStreaming =
-    isStreaming && renderedBlocks.length === 0 && entry.toolCalls.length === 0;
-  const timeLabel =
-    !isStreaming && entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
+  const isEmptyStreaming = isStreaming && renderedBlocks.length === 0 && entry.toolCalls.length === 0;
+  const timeLabel = !isStreaming && entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
 
   return (
     <Box flexDirection="row" marginBottom={1} gap={1}>
       <Box flexShrink={0}>
         <Text bold color={accent}>
-          ◆
+          {entryGutter(entry)}
         </Text>
       </Box>
       <Box flexDirection="column" flexGrow={1} flexShrink={1} flexBasis={0}>
         {isEmptyStreaming ? <ThinkingIndicator active={true} clock={clock} /> : null}
         {renderedBlocks.map((item, idx) => {
           const prev = idx > 0 ? renderedBlocks[idx - 1] : undefined;
-          const needsGap =
-            prev !== undefined &&
-            !(prev.kind === "tool_call" && item.kind === "tool_call");
+          const needsGap = prev !== undefined && !(prev.kind === "tool_call" && item.kind === "tool_call");
           return (
             <Box
               key={item.key}

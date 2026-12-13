@@ -1,10 +1,6 @@
 import React from "react";
 import { Text } from "ink";
-import {
-  getSessionPillForeground,
-  resolveSessionColorInk,
-  resolveValidSessionColor,
-} from "./session-colors.js";
+import { getSessionPillForeground, resolveSessionColorInk, resolveValidSessionColor } from "./session-colors.js";
 import { useTheme } from "./theme.js";
 
 export interface SessionLabelProps {
@@ -39,11 +35,7 @@ export function SessionLabel({
     );
   }
   return (
-    <Text
-      bold={selected}
-      color={selected ? accent : undefined}
-      dimColor={isPlaceholder}
-    >
+    <Text bold={selected} color={selected ? accent : undefined} dimColor={isPlaceholder}>
       {text}
     </Text>
   );

@@ -162,7 +162,14 @@ describe("local-stats", () => {
     {
       row: "negative counts clamp to 0 and the total derives from usage",
       usage: { inputTokens: 120, outputTokens: 80, thoughtTokens: 40, cachedReadTokens: -10 },
-      expected: { inputTokens: 120, outputTokens: 80, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 40, totalTokens: 240 },
+      expected: {
+        inputTokens: 120,
+        outputTokens: 80,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 40,
+        totalTokens: 240,
+      },
     },
     {
       row: "a reported total is kept",
@@ -369,11 +376,36 @@ describe("local-stats", () => {
       );
 
     it.each([
-      { row: "no default level", turns: [...runs("high", 5, 2000), ...runs("medium", 5, 1000)], target: "high", def: null },
-      { row: "target equals default", turns: [...runs("high", 5, 2000), ...runs("medium", 5, 1000)], target: "medium", def: "medium" },
-      { row: "fewer than 5 default turns", turns: [...runs("high", 5, 2000), ...runs("medium", 4, 1000)], target: "high", def: "medium" },
-      { row: "default level averages 0 tokens", turns: [...runs("high", 5, 2000), ...runs("medium", 5, 0)], target: "high", def: "medium" },
-      { row: "selected level averages 0 tokens", turns: [...runs("medium", 5, 1000), ...runs("high", 5, 0)], target: "high", def: "medium" },
+      {
+        row: "no default level",
+        turns: [...runs("high", 5, 2000), ...runs("medium", 5, 1000)],
+        target: "high",
+        def: null,
+      },
+      {
+        row: "target equals default",
+        turns: [...runs("high", 5, 2000), ...runs("medium", 5, 1000)],
+        target: "medium",
+        def: "medium",
+      },
+      {
+        row: "fewer than 5 default turns",
+        turns: [...runs("high", 5, 2000), ...runs("medium", 4, 1000)],
+        target: "high",
+        def: "medium",
+      },
+      {
+        row: "default level averages 0 tokens",
+        turns: [...runs("high", 5, 2000), ...runs("medium", 5, 0)],
+        target: "high",
+        def: "medium",
+      },
+      {
+        row: "selected level averages 0 tokens",
+        turns: [...runs("medium", 5, 1000), ...runs("high", 5, 0)],
+        target: "high",
+        def: "medium",
+      },
       {
         row: "only other models have turns",
         turns: [...runs("high", 5, 2000, "claude-opus-5-5"), ...runs("medium", 5, 1000, "claude-opus-5-5")],
@@ -480,7 +512,11 @@ describe("local-stats", () => {
     expect(store.getTurns().map((r) => r.sessionId)).toEqual(["on-disk", "pending"]);
     store.flushSync();
     expect(store.getTurns().map((r) => r.sessionId)).toEqual(["on-disk", "pending"]);
-    expect(createLocalStatsStore(filePath).getTurns().map((r) => r.sessionId)).toEqual(["on-disk", "pending"]);
+    expect(
+      createLocalStatsStore(filePath)
+        .getTurns()
+        .map((r) => r.sessionId),
+    ).toEqual(["on-disk", "pending"]);
   });
 
   it("Review Focus #3: recordTurn buffers until a flush, then appends valid JSONL lines after a truncated tail", async () => {
@@ -504,17 +540,13 @@ describe("local-stats", () => {
   it("persists every turn in an oversized batch when the file is writable", () => {
     const filePath = path.join(mk(), "stats.jsonl");
     const store = createLocalStatsStore(filePath);
-    const events = Array.from({ length: 550 }, (_, i) =>
-      makeEvent({ ts: 1000 + i, sessionId: `s-${i}` }),
-    );
+    const events = Array.from({ length: 550 }, (_, i) => makeEvent({ ts: 1000 + i, sessionId: `s-${i}` }));
     for (const event of events) {
       store.recordTurn(event);
     }
 
     store.flushSync();
-    expect(loadLocalStats(filePath).map((record) => record.sessionId)).toEqual(
-      events.map((event) => event.sessionId),
-    );
+    expect(loadLocalStats(filePath).map((record) => record.sessionId)).toEqual(events.map((event) => event.sessionId));
   });
 
   it("caps the pending retry buffer on repeated flushSync failures, dropping oldest", () => {
@@ -541,8 +573,7 @@ describe("local-stats", () => {
 // ---- heatmap ----
 // Wednesday 2026-07-15, local noon.
 const NOW = new Date(2026, 6, 15, 12).getTime();
-const key = (daysAgo: number): string =>
-  formatLocalDateKey(new Date(2026, 6, 15 - daysAgo, 12).getTime());
+const key = (daysAgo: number): string => formatLocalDateKey(new Date(2026, 6, 15 - daysAgo, 12).getTime());
 
 describe("buildHeatmapGrid", () => {
   it("builds 7 rows with future days blank and today's intensity in its weekday row", () => {

@@ -1,10 +1,6 @@
 import React, { useMemo } from "react";
 import { Box, Text } from "ink";
-import type {
-  StatsRange,
-  StatsSummary,
-  TurnStatRecord,
-} from "../../store/local-stats.js";
+import type { StatsRange, StatsSummary, TurnStatRecord } from "../../store/local-stats.js";
 import { padRight, truncateText } from "../slash-menu-layout.js";
 import { formatTokenCount } from "../token-format.js";
 import { useTheme } from "../theme.js";
@@ -19,13 +15,7 @@ const RANGE_LABELS: Record<StatsRange, string> = {
 
 const HEAT_COLORS: Readonly<Record<string, string>> = { "█": "greenBright", "▓": "green", "░": "blue" };
 
-function HeatmapLine({
-  prefix,
-  cells,
-}: {
-  prefix?: string;
-  cells: string;
-}): React.JSX.Element {
+function HeatmapLine({ prefix, cells }: { prefix?: string; cells: string }): React.JSX.Element {
   const { accent, colorMode } = useTheme();
   const segments = groupRuns([...cells], (ch) => ch).map(({ key, items }) => ({
     ch: key,
@@ -71,29 +61,13 @@ export function StatsTabView({
   const prefixW = showDayLabels ? 4 : 0;
   const fullMode = contentBudget === null || contentBudget >= 17;
   const fullGrid = useMemo(
-    () =>
-      fullMode
-        ? buildHeatmapGrid(
-            summary.heatmap,
-            Math.max(1, heatmapWidth - prefixW),
-            7,
-          )
-        : [],
+    () => (fullMode ? buildHeatmapGrid(summary.heatmap, Math.max(1, heatmapWidth - prefixW), 7) : []),
     [fullMode, summary.heatmap, heatmapWidth, prefixW],
   );
-  const stripPrefix =
-    contentBudget !== null && contentBudget > 5
-      ? "Activity (1y): "
-      : `1y (${rangeLabel}): `;
+  const stripPrefix = contentBudget !== null && contentBudget > 5 ? "Activity (1y): " : `1y (${rangeLabel}): `;
   const stripCells = useMemo(
     () =>
-      !fullMode
-        ? (buildHeatmapGrid(
-            summary.heatmap,
-            Math.max(1, heatmapWidth - stripPrefix.length),
-            1,
-          )[0] ?? "")
-        : "",
+      !fullMode ? (buildHeatmapGrid(summary.heatmap, Math.max(1, heatmapWidth - stripPrefix.length), 1)[0] ?? "") : "",
     [fullMode, summary.heatmap, heatmapWidth, stripPrefix],
   );
 
@@ -120,17 +94,13 @@ export function StatsTabView({
   }
 
   const cachedTotal = summary.cachedReadTokens + summary.cachedWriteTokens;
-  const maxPerDay = Math.max(
-    1,
-    ...summary.perModel.map((m) => m.tokensPerDay),
-  );
+  const maxPerDay = Math.max(1, ...summary.perModel.map((m) => m.tokensPerDay));
   const nameColWidth = Math.min(26, Math.max(10, Math.floor(innerCols * 0.36)));
   const barWidth = Math.max(4, Math.min(14, innerCols - nameColWidth - 18));
 
   const formatModelBarLine = (m: (typeof summary.perModel)[number]): string => {
     const ratio = m.tokensPerDay / maxPerDay;
-    const filled =
-      m.tokensPerDay > 0 ? Math.max(1, Math.round(ratio * barWidth)) : 0;
+    const filled = m.tokensPerDay > 0 ? Math.max(1, Math.round(ratio * barWidth)) : 0;
     const bar = "█".repeat(filled) + "░".repeat(Math.max(0, barWidth - filled));
     const name = padRight(truncateText(m.modelId, nameColWidth), nameColWidth);
     const rate = `${formatTokenCount(Math.round(m.tokensPerDay))}/day`;
@@ -143,8 +113,7 @@ export function StatsTabView({
 
   if (fullMode) {
     const dayLabels = ["Sun ", "    ", "Tue ", "    ", "Thu ", "    ", "Sat "];
-    const maxModelRows =
-      contentBudget === null ? 4 : Math.max(1, contentBudget - 15);
+    const maxModelRows = contentBudget === null ? 4 : Math.max(1, contentBudget - 15);
     const shownModels = summary.perModel.slice(0, maxModelRows);
 
     return (
@@ -162,11 +131,7 @@ export function StatsTabView({
 
         <Box flexDirection="column" overflow="hidden">
           {fullGrid.map((rowCells, idx) => (
-            <HeatmapLine
-              key={idx}
-              prefix={showDayLabels ? dayLabels[idx] : undefined}
-              cells={rowCells}
-            />
+            <HeatmapLine key={idx} prefix={showDayLabels ? dayLabels[idx] : undefined} cells={rowCells} />
           ))}
         </Box>
 

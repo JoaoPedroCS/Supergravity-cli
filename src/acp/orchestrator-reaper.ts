@@ -26,11 +26,7 @@ export interface SweepContext {
   config: OrchestratorConfig;
   now: () => number;
   closeBuilderSession: (sessionId: string) => Promise<void>;
-  sendKeepalivePrompt: (
-    sessionId: string,
-    text: string,
-    attachments: PromptAttachments,
-  ) => Promise<void>;
+  sendKeepalivePrompt: (sessionId: string, text: string, attachments: PromptAttachments) => Promise<void>;
 }
 
 const SOFT_CUTOFF_MARGIN_SECONDS = 30;
@@ -38,10 +34,7 @@ const MIN_SOFT_CUTOFF_SECONDS = 30;
 const EXPIRING_WINDOW_MS = 60_000;
 
 export function computeSoftCutoffMs(config: OrchestratorConfig): number {
-  return (
-    Math.max(MIN_SOFT_CUTOFF_SECONDS, config.builderIdleTtlSeconds - SOFT_CUTOFF_MARGIN_SECONDS) *
-    1000
-  );
+  return Math.max(MIN_SOFT_CUTOFF_SECONDS, config.builderIdleTtlSeconds - SOFT_CUTOFF_MARGIN_SECONDS) * 1000;
 }
 
 function isBuilderBusy(record: ReaperBuilderRecord, session: SessionState): boolean {
@@ -134,9 +127,7 @@ export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void
     }
   }
 
-  const tasks: Promise<void>[] = reapIds.map((id) =>
-    ctx.closeBuilderSession(id).catch(() => {}),
-  );
+  const tasks: Promise<void>[] = reapIds.map((id) => ctx.closeBuilderSession(id).catch(() => {}));
 
   const keepalive = config.plannerCacheKeepalive;
   if (config.enabled && keepalive.enabled && keepalive.maxPings > 0) {
@@ -147,16 +138,10 @@ export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void
       if (!session.contextUsage || session.contextUsage.used < keepalive.minContextTokens) {
         continue;
       }
-      if (
-        keepalive.onlyWhileBuildersActive &&
-        !hasActiveChildBuilder(session.sessionId, builders, store)
-      ) {
+      if (keepalive.onlyWhileBuildersActive && !hasActiveChildBuilder(session.sessionId, builders, store)) {
         continue;
       }
-      if (
-        session.lastActivityAt === undefined ||
-        currentTime - session.lastActivityAt < intervalMs
-      ) {
+      if (session.lastActivityAt === undefined || currentTime - session.lastActivityAt < intervalMs) {
         continue;
       }
 

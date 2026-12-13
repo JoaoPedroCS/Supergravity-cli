@@ -56,9 +56,7 @@ export function writeFileAtomic(filePath: string, data: string): void {
 
   let fd: number | null = null;
   try {
-    fd = withEnsuredDir(dir, () =>
-      fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600),
-    );
+    fd = withEnsuredDir(dir, () => fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600));
     fs.writeSync(fd, data, null, "utf8");
     fs.closeSync(fd);
     fd = null;

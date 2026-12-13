@@ -103,9 +103,7 @@ class PixelCanvas {
   constructor(width = BIG_WIDTH, height = BIG_HEIGHT) {
     this.width = width;
     this.height = height;
-    this.grid = Array.from({ length: height }, () =>
-      Array<Pixel>(width).fill(null),
-    );
+    this.grid = Array.from({ length: height }, () => Array<Pixel>(width).fill(null));
   }
 
   inBounds(x: number, y: number): boolean {
@@ -193,13 +191,7 @@ class PixelCanvas {
           for (let ox = -radius; ox <= radius; ox++) {
             const nx = x + ox;
             const ny = y + oy;
-            if (
-              nx >= 0 &&
-              nx < this.width &&
-              ny >= 0 &&
-              ny < this.height &&
-              snapshot[ny]![nx] !== null
-            ) {
+            if (nx >= 0 && nx < this.width && ny >= 0 && ny < this.height && snapshot[ny]![nx] !== null) {
               const d = Math.hypot(ox, oy);
               if (d < bestDist) bestDist = d;
             }
@@ -354,9 +346,7 @@ function drawNeonWordmark(canvas: PixelCanvas): void {
   const glow = hexToRgb("#C81432");
 
   // First pass: paint letter masks onto a temporary boolean buffer for edge/interior tube shading
-  const mask: boolean[][] = Array.from({ length: BIG_HEIGHT }, () =>
-    Array<boolean>(BIG_WIDTH).fill(false),
-  );
+  const mask: boolean[][] = Array.from({ length: BIG_HEIGHT }, () => Array<boolean>(BIG_WIDTH).fill(false));
 
   letters.forEach((ch, idx) => {
     const glyph = NEON_GLYPHS[ch]!;
@@ -481,11 +471,7 @@ function drawHydrogenLogo(canvas: PixelCanvas): void {
   canvas.addOuterGlow(corona, 2, 0.32);
 }
 
-function drawOrchestratorLogo(
-  canvas: PixelCanvas,
-  execSymbol: string,
-  execHex: string,
-): void {
+function drawOrchestratorLogo(canvas: PixelCanvas, execSymbol: string, execHex: string): void {
   const gold = hexToRgb("#F7BC1B");
   const goldBright = hexToRgb("#FFE680");
   const goldDim = hexToRgb("#6E5008");
@@ -509,9 +495,7 @@ function drawOrchestratorLogo(
   canvas.drawLine(17, 3, 22, 3, goldDim);
 
   // PLAN wordmark inside left panel (4*4 + 3*1 = 19px -> x=5..23, y=7..13)
-  drawWord(canvas, "PLAN", FONT_4X7, 5, 7, 1, (_gx, gy) =>
-    gy <= 1 ? goldBright : gold,
-  );
+  drawWord(canvas, "PLAN", FONT_4X7, 5, 7, 1, (_gx, gy) => (gy <= 1 ? goldBright : gold));
 
   // Center flow arrow (x=28..35, y=8..9)
   canvas.drawLine(28, 8, 33, 8, gold);
@@ -528,12 +512,9 @@ function drawOrchestratorLogo(
   canvas.set(62, 1, execBright);
 
   // Executor symbol centered in right panel
-  const symWidth =
-    execSymbol.length === 1 ? 5 : execSymbol.length * 5 + (execSymbol.length - 1);
+  const symWidth = execSymbol.length === 1 ? 5 : execSymbol.length * 5 + (execSymbol.length - 1);
   const symX = 36 + Math.floor((27 - symWidth) / 2);
-  drawWord(canvas, execSymbol, FONT_5X9, symX, 5, 1, (_gx, gy) =>
-    gy <= 2 ? execBright : exec,
-  );
+  drawWord(canvas, execSymbol, FONT_5X9, symX, 5, 1, (_gx, gy) => (gy <= 2 ? execBright : exec));
 
   // Subtle corner spark inside right panel
   canvas.set(59, 3, execBright);
@@ -797,19 +778,13 @@ const MODEL_SPECS: ModelArtSpec[] = [
 function renderSmallTile(spec: ModelArtSpec): string[] {
   const { topText, bottomText, topColor, bottomColor, bgHex } = spec.small;
   const fill = bg(bgHex);
-  return [
-    `${fill}${fg(topColor)}${topText}${RESET}`,
-    `${fill}${fg(bottomColor, true)}${bottomText}${RESET}`,
-  ];
+  return [`${fill}${fg(topColor)}${topText}${RESET}`, `${fill}${fg(bottomColor, true)}${bottomText}${RESET}`];
 }
 
 function renderNormalTile(spec: ModelArtSpec): string[] {
-  const { topText, midSegments, bottomText, topColor, bottomColor, bgHex } =
-    spec.normal;
+  const { topText, midSegments, bottomText, topColor, bottomColor, bgHex } = spec.normal;
   const fill = bg(bgHex);
-  const mid = midSegments
-    .map((seg) => `${fg(seg.color, Boolean(seg.bold))}${seg.text}`)
-    .join("");
+  const mid = midSegments.map((seg) => `${fg(seg.color, Boolean(seg.bold))}${seg.text}`).join("");
   return [
     `${fill}${fg(topColor)}${topText}${RESET}`,
     `${fill}${mid}${RESET}`,
@@ -894,10 +869,7 @@ async function generateAllPreviews(): Promise<void> {
 
     if (PNG) {
       const png = renderGridToPng(PNG, canvas.grid);
-      fs.writeFileSync(
-        path.join(OUT_DIR, `${spec.id}-big.png`),
-        PNG.sync.write(png),
-      );
+      fs.writeFileSync(path.join(OUT_DIR, `${spec.id}-big.png`), PNG.sync.write(png));
     }
 
     gallerySections.push(modelAnsi);

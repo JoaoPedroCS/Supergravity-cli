@@ -14,11 +14,7 @@ import {
   OrchestratorPresetView,
   type OrchestratorPresetEntry,
 } from "./OrchestratorPresetView.js";
-import {
-  getDefaultEffortForModel,
-  getEffortDescription,
-  getEffortLevelsForModel,
-} from "./effort-catalog.js";
+import { getDefaultEffortForModel, getEffortDescription, getEffortLevelsForModel } from "./effort-catalog.js";
 import { formatModelWithEffort } from "./orchestrator-display.js";
 import { collapseWhitespace, resolvePickerChromeLayout } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
@@ -43,10 +39,7 @@ export interface ModelPickerProps {
   maxHeightRows?: number;
   columns?: number;
   onSelect: (modelId: string, effort?: string) => void;
-  onSelectCustomOrchestrator?: (
-    selection: CustomOrchestratorSelection,
-    options: { saveAsDefault: boolean },
-  ) => void;
+  onSelectCustomOrchestrator?: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
   onClose: () => void;
 }
 
@@ -67,12 +60,8 @@ function buildModelPickerItems(
   orchestratorPresets: OrchestratorPresetEntry[];
   nonOrchestratorModels: AvailableModel[];
 } {
-  const orchestratorPresets = createOrchestratorPresets(
-    models.filter((model) => isOrchestratorModel(model.modelId)),
-  );
-  const nonOrchestratorModels = models.filter(
-    (model) => !isOrchestratorModel(model.modelId),
-  );
+  const orchestratorPresets = createOrchestratorPresets(models.filter((model) => isOrchestratorModel(model.modelId)));
+  const nonOrchestratorModels = models.filter((model) => !isOrchestratorModel(model.modelId));
 
   const topLevelItems: ModelPickerItem[] = [];
   let insertedOrchestrator = false;
@@ -139,11 +128,8 @@ export function ModelPicker({
     () => buildModelPickerItems(models, Boolean(onSelectCustomOrchestrator)),
     [models, onSelectCustomOrchestrator],
   );
-  const canConfigureCustom = Boolean(
-    onSelectCustomOrchestrator && nonOrchestratorModels.length > 0,
-  );
-  const hasCustomInPresetView =
-    canConfigureCustom && orchestratorPresets.length > 0;
+  const canConfigureCustom = Boolean(onSelectCustomOrchestrator && nonOrchestratorModels.length > 0);
+  const hasCustomInPresetView = canConfigureCustom && orchestratorPresets.length > 0;
 
   const safeMaxVisibleModels = Number.isFinite(maxVisibleModels)
     ? Math.max(1, Math.floor(maxVisibleModels))
@@ -172,9 +158,7 @@ export function ModelPicker({
         return groupIdx;
       }
     }
-    const idx = topLevelItems.findIndex(
-      (item) => item.kind === "model" && item.model.modelId === session.modelId,
-    );
+    const idx = topLevelItems.findIndex((item) => item.kind === "model" && item.model.modelId === session.modelId);
     return idx >= 0 ? idx : 0;
   }, [topLevelItems, session.modelId, isCustomOrchestratorActive]);
 
@@ -182,9 +166,7 @@ export function ModelPicker({
     if (isCustomOrchestratorActive && hasCustomInPresetView) {
       return 0;
     }
-    const idx = orchestratorPresets.findIndex(
-      (preset) => preset.model.modelId === session.modelId,
-    );
+    const idx = orchestratorPresets.findIndex((preset) => preset.model.modelId === session.modelId);
     if (idx >= 0) {
       return hasCustomInPresetView ? idx + 1 : idx;
     }
@@ -197,8 +179,9 @@ export function ModelPicker({
   const handlePresetIndexChange = useCallback((index: number) => {
     lastPresetIndexRef.current = index;
   }, []);
-  const [effortIndexByModel, readEffortIndexByModel, setEffortIndexByModel] =
-    useChunkSafeState<Record<string, number>>({});
+  const [effortIndexByModel, readEffortIndexByModel, setEffortIndexByModel] = useChunkSafeState<Record<string, number>>(
+    {},
+  );
   const [confirmState, setConfirmState] = useState<PendingConfirmation | null>(null);
 
   const openOrchestratorSubView = () => {
@@ -232,10 +215,7 @@ export function ModelPicker({
       const rawIndex =
         readEffortIndexByModel()[item.model.modelId] ??
         resolveInitialEffortIndex(session, item.model.modelId, levelsForModel);
-      const effortIndex = Math.max(
-        0,
-        Math.min(rawIndex, Math.max(0, levelsForModel.length - 1)),
-      );
+      const effortIndex = Math.max(0, Math.min(rawIndex, Math.max(0, levelsForModel.length - 1)));
       const effort = levelsForModel[effortIndex]?.value;
       if (hasHistory && !defaultOnly && item.model.modelId !== session.modelId) {
         setConfirmState({
@@ -263,35 +243,23 @@ export function ModelPicker({
 
   const levels = useMemo(
     () => (focusedModel ? getEffortLevelsForModel(session, focusedModel.modelId) : []),
-    [
-      session.modelId,
-      session.availableThoughtLevels,
-      session.modelThoughtLevels,
-      focusedModel?.modelId,
-    ],
+    [session.modelId, session.availableThoughtLevels, session.modelThoughtLevels, focusedModel?.modelId],
   );
   const rawEffortIndex = focusedModel
-    ? (effortIndexByModel[focusedModel.modelId] ??
-      resolveInitialEffortIndex(session, focusedModel.modelId, levels))
+    ? (effortIndexByModel[focusedModel.modelId] ?? resolveInitialEffortIndex(session, focusedModel.modelId, levels))
     : 0;
-  const clampedEffortIndex =
-    levels.length > 0 ? Math.max(0, Math.min(rawEffortIndex, levels.length - 1)) : 0;
+  const clampedEffortIndex = levels.length > 0 ? Math.max(0, Math.min(rawEffortIndex, levels.length - 1)) : 0;
   const activeOrchestratorPreset = useMemo(() => {
     if (!isOrchestratorModel(session.modelId)) {
       return null;
     }
-    return (
-      orchestratorPresets.find((preset) => preset.model.modelId === session.modelId) ??
-      null
-    );
+    return orchestratorPresets.find((preset) => preset.model.modelId === session.modelId) ?? null;
   }, [orchestratorPresets, session.modelId]);
 
   const currentOrchestratorBadge = useMemo(() => {
     if (isOrchestratorModel(session.modelId)) {
       const shortName = activeOrchestratorPreset?.info.shortName;
-      return shortName && shortName !== session.modelId
-        ? `(current · ${shortName})`
-        : "(current)";
+      return shortName && shortName !== session.modelId ? `(current · ${shortName})` : "(current)";
     }
     if (isCustomOrchestratorActive) {
       return "● active";
@@ -307,10 +275,7 @@ export function ModelPicker({
       orchestratorConfig?.planner.model,
     );
     const plannerEffort = orchestratorConfig?.planner.effort;
-    const builderId = pickInitialBuilderModel(
-      nonOrchestratorModels,
-      orchestratorConfig?.builder.model,
-    );
+    const builderId = pickInitialBuilderModel(nonOrchestratorModels, orchestratorConfig?.builder.model);
     const builderEffort = orchestratorConfig?.builder.effort ?? "medium";
     const plannerLabel = formatModelWithEffort(plannerId, plannerEffort, models);
     const builderLabel = formatModelWithEffort(builderId, builderEffort, models);
@@ -345,8 +310,7 @@ export function ModelPicker({
         }
         const delta = key.leftArrow ? -1 : 1;
         setEffortIndexByModel((prev) => {
-          const current =
-            prev[modelId] ?? resolveInitialEffortIndex(session, modelId, itemLevels);
+          const current = prev[modelId] ?? resolveInitialEffortIndex(session, modelId, itemLevels);
           const clampedCurrent = Math.max(0, Math.min(current, itemLevels.length - 1));
           const next = Math.max(0, Math.min(itemLevels.length - 1, clampedCurrent + delta));
           if (next === clampedCurrent && prev[modelId] === next) {

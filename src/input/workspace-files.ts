@@ -267,11 +267,7 @@ async function listViaGit(
   }
 }
 
-async function listViaReaddir(
-  workspaceRoot: string,
-  maxEntries: number,
-  timeoutMs: number,
-): Promise<WorkspaceListing> {
+async function listViaReaddir(workspaceRoot: string, maxEntries: number, timeoutMs: number): Promise<WorkspaceListing> {
   const entries: WorkspaceEntry[] = [];
   const queue: string[] = [""];
   const deadline = Date.now() + Math.max(0, timeoutMs);
@@ -288,8 +284,7 @@ async function listViaReaddir(
     head += batch.length;
     const listings = await Promise.all(
       batch.map(async (relDir) => {
-        const absDir =
-          relDir.length === 0 ? workspaceRoot : path.join(workspaceRoot, relDir);
+        const absDir = relDir.length === 0 ? workspaceRoot : path.join(workspaceRoot, relDir);
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<undefined>((resolve) => {
           timer = setTimeout(() => resolve(undefined), remainingMs);
@@ -316,10 +311,7 @@ async function listViaReaddir(
         if (SKIPPED_SEGMENTS.has(dirent.name)) {
           continue;
         }
-        const relPath =
-          listing.relDir.length === 0
-            ? dirent.name
-            : `${listing.relDir}/${dirent.name}`;
+        const relPath = listing.relDir.length === 0 ? dirent.name : `${listing.relDir}/${dirent.name}`;
         if (isManagedWorktreePath(relPath)) {
           continue;
         }
@@ -376,18 +368,8 @@ export async function listWorkspaceEntries(
 
   try {
     const deadline = Date.now() + Math.max(0, timeoutMs);
-    const gitListing = await listViaGit(
-      workspaceRoot,
-      maxEntries,
-      Math.max(0, deadline - Date.now()),
-    );
-    const listing =
-      gitListing ??
-      (await listViaReaddir(
-        workspaceRoot,
-        maxEntries,
-        Math.max(0, deadline - Date.now()),
-      ));
+    const gitListing = await listViaGit(workspaceRoot, maxEntries, Math.max(0, deadline - Date.now()));
+    const listing = gitListing ?? (await listViaReaddir(workspaceRoot, maxEntries, Math.max(0, deadline - Date.now())));
     if (Date.now() < deadline) {
       workspaceCache.set(cacheKey, { listing, expiresAt: Date.now() + CACHE_TTL_MS });
       if (workspaceCache.size > MAX_CACHED_ROOTS) {
@@ -430,11 +412,7 @@ function keepShortest(paths: string[], file: string, limit: number): void {
  * paths first, then exact file names, then the fuzzy matches, then the shortest paths that
  * contain the query.
  */
-export function matchWorkspaceListing(
-  listing: WorkspaceListing,
-  query: string,
-  limit: number,
-): WorkspaceEntry[] {
+export function matchWorkspaceListing(listing: WorkspaceListing, query: string, limit: number): WorkspaceEntry[] {
   const fuzzy = filterWorkspaceEntries(listing.entries, query, limit);
   const rest = listing.rest;
   const normalized = normalizeMentionQuery(query);
@@ -499,10 +477,7 @@ export function matchWorkspaceListing(
  * early). Never follows a path out of the workspace: absolute, drive and `..` paths,
  * skipped folders and symlinks that resolve outside are a miss, like any error.
  */
-export async function probeWorkspacePath(
-  workspaceRoot: string,
-  query: string,
-): Promise<WorkspaceEntry | null> {
+export async function probeWorkspacePath(workspaceRoot: string, query: string): Promise<WorkspaceEntry | null> {
   const rel = normalizeMentionQuery(query).replace(/\\/g, "/").replace(/\/+$/, "");
   if (
     rel.length === 0 ||

@@ -4,12 +4,7 @@ import type { SessionState, TaskStep, ToolCallRecord } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
 import type { AnimationClock } from "./animation-clock.js";
 import { TaskChecklist } from "./TaskChecklist.js";
-import {
-  runningSubagents,
-  SubagentStrip,
-  swarmSubagents,
-  type LiveBuilderItem,
-} from "./SubagentStrip.js";
+import { runningSubagents, SubagentStrip, swarmSubagents, type LiveBuilderItem } from "./SubagentStrip.js";
 
 export interface ActivityDockProps {
   session: SessionState;
@@ -36,8 +31,7 @@ function dockContent(
   const calls = session.activeTurn?.toolCalls ?? [];
   const running = runningSubagents(calls);
   const swarm = swarmSubagents(calls);
-  const subagents =
-    liveBuilders.length + running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
+  const subagents = liveBuilders.length + running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
   return {
     stepCount,
     running,
@@ -48,10 +42,7 @@ function dockContent(
 }
 
 /** Rows the dock wants for `session` (0 when it has nothing to show). */
-export function activityDockRows(
-  session: SessionState,
-  liveBuilders: readonly LiveBuilderItem[] = [],
-): number {
+export function activityDockRows(session: SessionState, liveBuilders: readonly LiveBuilderItem[] = []): number {
   return dockContent(session, liveBuilders).wanted;
 }
 
@@ -67,14 +58,10 @@ function formatDockSummary(
     parts.push(`Tasks ${done}/${total}`);
   }
   if (liveBuilders.length > 0) {
-    parts.push(
-      `${liveBuilders.length} ${liveBuilders.length === 1 ? "builder" : "builders"}`,
-    );
+    parts.push(`${liveBuilders.length} ${liveBuilders.length === 1 ? "builder" : "builders"}`);
   }
   if (swarm.length > 0) {
-    const done = swarm.filter(
-      (tc) => tc.status === "completed" || tc.status === "answered",
-    ).length;
+    const done = swarm.filter((tc) => tc.status === "completed" || tc.status === "answered").length;
     parts.push(`swarm ${done}/${swarm.length}`);
   }
   if (running.length > 0) {
@@ -84,17 +71,9 @@ function formatDockSummary(
 }
 
 /** `Tasks 3/8 · 2 subagents`, the one-line form when rows are short. */
-export function dockSummary(
-  session: SessionState,
-  liveBuilders: readonly LiveBuilderItem[] = [],
-): string {
+export function dockSummary(session: SessionState, liveBuilders: readonly LiveBuilderItem[] = []): string {
   const calls = session.activeTurn?.toolCalls ?? [];
-  return formatDockSummary(
-    session.taskSteps,
-    runningSubagents(calls),
-    swarmSubagents(calls),
-    liveBuilders,
-  );
+  return formatDockSummary(session.taskSteps, runningSubagents(calls), swarmSubagents(calls), liveBuilders);
 }
 
 /** Pinned above the prompt while a turn runs: checklist, then the subagent strip. */
@@ -105,10 +84,7 @@ export const ActivityDock = React.memo(function ActivityDock({
   accentColor,
   clock,
 }: ActivityDockProps): React.JSX.Element | null {
-  const { stepCount, running, swarm, subagents, wanted } = dockContent(
-    session,
-    liveBuilders,
-  );
+  const { stepCount, running, swarm, subagents, wanted } = dockContent(session, liveBuilders);
   if (maxRows < 1 || wanted === 0) return null;
   const fits = wanted <= maxRows;
   // Collapse to one summary line only when almost no rows are left.
@@ -122,12 +98,8 @@ export const ActivityDock = React.memo(function ActivityDock({
     );
   }
   const stripRows =
-    !fits && subagents > 0
-      ? Math.min(subagents, Math.max(1, maxRows - (stepCount > 0 ? 2 : 0)))
-      : subagents;
-  const checklistRows = fits
-    ? stepCount + 1
-    : maxRows - stripRows;
+    !fits && subagents > 0 ? Math.min(subagents, Math.max(1, maxRows - (stepCount > 0 ? 2 : 0))) : subagents;
+  const checklistRows = fits ? stepCount + 1 : maxRows - stripRows;
   return (
     <Box flexDirection="column" flexShrink={0}>
       {stepCount > 0 ? (
@@ -139,12 +111,7 @@ export const ActivityDock = React.memo(function ActivityDock({
           {...(accentColor ? { accentColor } : {})}
         />
       ) : null}
-      <SubagentStrip
-        running={running}
-        swarm={swarm}
-        liveBuilders={liveBuilders}
-        maxRows={stripRows}
-      />
+      <SubagentStrip running={running} swarm={swarm} liveBuilders={liveBuilders} maxRows={stripRows} />
     </Box>
   );
 });

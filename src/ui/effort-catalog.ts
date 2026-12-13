@@ -40,10 +40,7 @@ export interface OrchestratorPresetInfo extends OrchestratorPresetSpec {
   modelId: string;
 }
 
-function resolveUnknownOrchestratorShortName(
-  modelId: string,
-  fallbackName?: string,
-): string {
+function resolveUnknownOrchestratorShortName(modelId: string, fallbackName?: string): string {
   const trimmedName = fallbackName?.trim() ?? "";
   if (trimmedName.length > 0) {
     const parenMatch = /\(([^)]+)\)/.exec(trimmedName);
@@ -60,10 +57,7 @@ function resolveUnknownOrchestratorShortName(
  * Return verified Planner/Executor preset details for an Orchestrator model ID,
  * falling back cleanly without inventing unpublished models or effort levels.
  */
-export function getOrchestratorPresetInfo(
-  modelId: string,
-  fallbackName?: string,
-): OrchestratorPresetInfo {
+export function getOrchestratorPresetInfo(modelId: string, fallbackName?: string): OrchestratorPresetInfo {
   const trimmedId = modelId.trim();
   const known = resolveModelSpec(modelId).orchestratorPreset;
   if (known) {
@@ -112,8 +106,7 @@ export function getEffortDescription(
   const isDefault = defaultLevel !== null && normalized === defaultLevel;
 
   if (!isValidEffortLevel(normalized)) {
-    const fallbackLabel =
-      level.length > 0 ? `${level[0]!.toUpperCase()}${level.slice(1)}` : "Default";
+    const fallbackLabel = level.length > 0 ? `${level[0]!.toUpperCase()}${level.slice(1)}` : "Default";
     return { label: fallbackLabel, description: "", isDefault };
   }
 
@@ -139,10 +132,7 @@ export function getModelUseCase(modelId: string): string | null {
  * Resolve the effort levels supported by `modelId` in `session`.
  * Active model uses `session.availableThoughtLevels`; other models use `session.modelThoughtLevels`.
  */
-export function getEffortLevelsForModel(
-  session: SessionState,
-  modelId: string,
-): AvailableThoughtLevel[] {
+export function getEffortLevelsForModel(session: SessionState, modelId: string): AvailableThoughtLevel[] {
   if (isOrchestratorModel(modelId)) {
     return [];
   }

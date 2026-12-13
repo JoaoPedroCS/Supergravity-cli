@@ -56,9 +56,7 @@ const VALID_COLOR_SET: ReadonlySet<string> = new Set(SESSION_ACCENT_COLORS);
  * canonical names and legacy ANSI aliases to their canonical palette name,
  * and anything else to `null`.
  */
-export function normalizeSessionColor(
-  input: string,
-): SessionAccentColor | "default" | null {
+export function normalizeSessionColor(input: string): SessionAccentColor | "default" | null {
   const normalized = input.trim().toLowerCase();
   if (!normalized) {
     return null;
@@ -76,9 +74,7 @@ export function normalizeSessionColor(
  * Validate a stored local color override from `sessions.json`.
  * Returns the canonical `SessionAccentColor`, or `undefined` if missing, `"default"`, or invalid.
  */
-export function resolveValidSessionColor(
-  color: string | undefined,
-): SessionAccentColor | undefined {
+export function resolveValidSessionColor(color: string | undefined): SessionAccentColor | undefined {
   if (!color) {
     return undefined;
   }
@@ -90,10 +86,7 @@ export function resolveValidSessionColor(
 }
 
 /** Resolve a canonical or legacy session color name to an Ink color for the active colorMode. */
-export function resolveSessionColorInk(
-  color: string | undefined,
-  colorMode: ColorMode,
-): string | undefined {
+export function resolveSessionColorInk(color: string | undefined, colorMode: ColorMode): string | undefined {
   if (colorMode === "none") {
     return undefined;
   }
@@ -110,10 +103,7 @@ export function resolveSessionColorInk(
  * black or white, which neither the terminal palette nor bold brightening can turn gray; in
  * 16 colors only the palette names exist (draw them without bold, see `SessionLabel`).
  */
-export function getSessionPillForeground(
-  color: SessionAccentColor,
-  colorMode: ColorMode,
-): string {
+export function getSessionPillForeground(color: SessionAccentColor, colorMode: ColorMode): string {
   const fg = SESSION_COLOR_SPECS[color].pillFg;
   if (colorMode === "ansi16") return fg;
   return fg === "black" ? "#000000" : "#FFFFFF";

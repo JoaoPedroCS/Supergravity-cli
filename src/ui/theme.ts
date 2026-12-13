@@ -2,10 +2,7 @@ import React, { createContext, useContext, useMemo } from "react";
 import { AGY_DEFAULT_BLUE, resolveModelSpec } from "../domain/models.js";
 import type { MascotState, SessionStatus } from "../types/acp.js";
 import { supportsTruecolor } from "./terminal.js";
-import {
-  resolveSemanticPalette,
-  type SemanticPalette,
-} from "./semantic-colors.js";
+import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
 
 export type ColorMode = "none" | "ansi16" | "truecolor";
 
@@ -35,9 +32,7 @@ const HEX_COLOR_RE = /^#([0-9a-f]{6})$/i;
  * Determine the active terminal color capability, honoring `NO_COLOR`, `TERM=dumb` and
  * `FORCE_COLOR` (0 none, 1 ansi16, 2–3 hex palette that chalk downsamples at level 2).
  */
-export function resolveColorMode(
-  env: NodeJS.ProcessEnv = process.env,
-): ColorMode {
+export function resolveColorMode(env: NodeJS.ProcessEnv = process.env): ColorMode {
   if (env.NO_COLOR || env.TERM === "dumb" || env.FORCE_COLOR === "0") {
     return "none";
   }
@@ -112,10 +107,7 @@ function hslToHex(h: number, s: number, l: number): string {
     g = clampedL;
     b = clampedL;
   } else {
-    const q =
-      clampedL < 0.5
-        ? clampedL * (1 + clampedS)
-        : clampedL + clampedS - clampedL * clampedS;
+    const q = clampedL < 0.5 ? clampedL * (1 + clampedS) : clampedL + clampedS - clampedL * clampedS;
     const p = 2 * clampedL - q;
     r = hueToRgb(p, q, h + 1 / 3);
     g = hueToRgb(p, q, h);
@@ -134,10 +126,7 @@ function hslToHex(h: number, s: number, l: number): string {
 /**
  * Scale a `#RRGGBB` color's saturation and lightness according to effort level.
  */
-export function scaleEffortHex(
-  baseHex: string,
-  effort: string | undefined,
-): string {
+export function scaleEffortHex(baseHex: string, effort: string | undefined): string {
   const normalized = effort?.trim().toLowerCase();
   if (!normalized || normalized === "medium") {
     return baseHex;
@@ -174,17 +163,12 @@ export function scaleEffortHex(
 /**
  * Build the shimmer color sequence for the active color mode.
  */
-export function buildShimmerPalette(
-  baseHex: string,
-  colorMode: ColorMode,
-  ansi16: string,
-): readonly string[] {
+export function buildShimmerPalette(baseHex: string, colorMode: ColorMode, ansi16: string): readonly string[] {
   if (colorMode === "none") {
     return [];
   }
   if (colorMode === "ansi16") {
-    const secondary =
-      ansi16 === "white" || ansi16 === "whiteBright" ? "gray" : "white";
+    const secondary = ansi16 === "white" || ansi16 === "whiteBright" ? "gray" : "white";
     return [ansi16, secondary];
   }
 
@@ -264,9 +248,7 @@ export function resolveModelTheme(
   };
 }
 
-const ThemeContext = createContext<ModelTheme>(
-  resolveModelTheme("", undefined),
-);
+const ThemeContext = createContext<ModelTheme>(resolveModelTheme("", undefined));
 
 /**
  * Provide the active `ModelTheme` to descendant UI components.
@@ -278,20 +260,11 @@ export function ThemeProvider(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   const theme = useMemo(
-    () =>
-      resolveModelTheme(
-        props.modelId,
-        props.effort,
-        props.colorMode ? { colorMode: props.colorMode } : undefined,
-      ),
+    () => resolveModelTheme(props.modelId, props.effort, props.colorMode ? { colorMode: props.colorMode } : undefined),
     [props.modelId, props.effort, props.colorMode],
   );
 
-  return React.createElement(
-    ThemeContext.Provider,
-    { value: theme },
-    props.children,
-  );
+  return React.createElement(ThemeContext.Provider, { value: theme }, props.children);
 }
 
 /**

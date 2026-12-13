@@ -1,8 +1,7 @@
 export const DEFAULT_AUTO_COMPACT_TOKENS = 400_000;
 
 export type ParsedAutoCompactOverride =
-  | { kind: "tokens"; tokens: number; normalized: string }
-  | { kind: "percent"; percent: number; normalized: string };
+  { kind: "tokens"; tokens: number; normalized: string } | { kind: "percent"; percent: number; normalized: string };
 
 const OVERRIDE_RE = /^(\d+(?:\.\d+)?)\s*([kKmM%]?)$/;
 
@@ -65,15 +64,11 @@ export function resolveAutoCompactWindow(
   modelWindowSize: number,
   override: ParsedAutoCompactOverride | null,
 ): { windowTokens: number; label: string; isOverride: boolean } {
-  const safeModelWindow =
-    Number.isFinite(modelWindowSize) && modelWindowSize > 0 ? modelWindowSize : 0;
+  const safeModelWindow = Number.isFinite(modelWindowSize) && modelWindowSize > 0 ? modelWindowSize : 0;
   if (override) {
     const rawWindow =
-      override.kind === "percent"
-        ? Math.round(safeModelWindow * (override.percent / 100))
-        : override.tokens;
-    const windowTokens =
-      safeModelWindow > 0 ? Math.min(safeModelWindow, rawWindow) : rawWindow;
+      override.kind === "percent" ? Math.round(safeModelWindow * (override.percent / 100)) : override.tokens;
+    const windowTokens = safeModelWindow > 0 ? Math.min(safeModelWindow, rawWindow) : rawWindow;
     return { windowTokens, label: override.normalized, isOverride: true };
   }
   const windowTokens = Math.min(safeModelWindow, DEFAULT_AUTO_COMPACT_TOKENS);

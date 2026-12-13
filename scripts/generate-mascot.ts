@@ -59,9 +59,7 @@ function rgbToAnsi256({ r, g, b }: Rgb): number {
 
 function sgr(mode: ColorMode, layer: "fg" | "bg", px: Rgb): string {
   const base = layer === "fg" ? 38 : 48;
-  return mode === "truecolor"
-    ? `\x1b[${base};2;${px.r};${px.g};${px.b}m`
-    : `\x1b[${base};5;${rgbToAnsi256(px)}m`;
+  return mode === "truecolor" ? `\x1b[${base};2;${px.r};${px.g};${px.b}m` : `\x1b[${base};5;${rgbToAnsi256(px)}m`;
 }
 
 /**
@@ -141,9 +139,7 @@ class PixelCanvas {
   constructor(width = MODEL_BIG_WIDTH, height = MODEL_BIG_HEIGHT) {
     this.width = width;
     this.height = height;
-    this.grid = Array.from({ length: height }, () =>
-      Array<Pixel>(width).fill(null),
-    );
+    this.grid = Array.from({ length: height }, () => Array<Pixel>(width).fill(null));
   }
 
   inBounds(x: number, y: number): boolean {
@@ -163,9 +159,7 @@ class PixelCanvas {
     const iy = Math.round(y);
     if (!this.inBounds(ix, iy)) return;
     const existing = this.grid[iy]![ix];
-    this.grid[iy]![ix] = existing
-      ? mixRgb(existing, color, alpha)
-      : mixRgb({ r: 11, g: 13, b: 18 }, color, alpha);
+    this.grid[iy]![ix] = existing ? mixRgb(existing, color, alpha) : mixRgb({ r: 11, g: 13, b: 18 }, color, alpha);
   }
 
   fillRect(x: number, y: number, w: number, h: number, color: Rgb): void {
@@ -223,13 +217,7 @@ class PixelCanvas {
           for (let ox = -radius; ox <= radius; ox++) {
             const nx = x + ox;
             const ny = y + oy;
-            if (
-              nx >= 0 &&
-              nx < this.width &&
-              ny >= 0 &&
-              ny < this.height &&
-              snapshot[ny]![nx] !== null
-            ) {
+            if (nx >= 0 && nx < this.width && ny >= 0 && ny < this.height && snapshot[ny]![nx] !== null) {
               const d = Math.hypot(ox, oy);
               if (d < bestDist) bestDist = d;
             }
@@ -369,9 +357,7 @@ function drawNeonWordmark(canvas: PixelCanvas): void {
   const tubeDark = hexToRgb("#4A0712");
   const glow = hexToRgb("#C81432");
 
-  const mask: boolean[][] = Array.from({ length: MODEL_BIG_HEIGHT }, () =>
-    Array<boolean>(MODEL_BIG_WIDTH).fill(false),
-  );
+  const mask: boolean[][] = Array.from({ length: MODEL_BIG_HEIGHT }, () => Array<boolean>(MODEL_BIG_WIDTH).fill(false));
 
   letters.forEach((ch, idx) => {
     const glyph = NEON_GLYPHS[ch]!;
@@ -515,11 +501,7 @@ function drawArgonLogo(canvas: PixelCanvas): void {
   canvas.addOuterGlow(deep, 2, 0.45);
 }
 
-function drawOrchestratorLogo(
-  canvas: PixelCanvas,
-  execSymbol: string,
-  execHex: string,
-): void {
+function drawOrchestratorLogo(canvas: PixelCanvas, execSymbol: string, execHex: string): void {
   const gold = hexToRgb("#F5B82E");
   const goldBright = hexToRgb("#FFE680");
   const goldDim = hexToRgb("#6E5008");
@@ -540,9 +522,7 @@ function drawOrchestratorLogo(
   canvas.fillRect(14, 3, 2, 2, gold);
   canvas.drawLine(17, 3, 22, 3, goldDim);
 
-  drawWord(canvas, "PLAN", FONT_4X7, 5, 7, 1, (_gx, gy) =>
-    gy <= 1 ? goldBright : gold,
-  );
+  drawWord(canvas, "PLAN", FONT_4X7, 5, 7, 1, (_gx, gy) => (gy <= 1 ? goldBright : gold));
 
   canvas.drawLine(28, 8, 33, 8, gold);
   canvas.drawLine(28, 9, 33, 9, gold);
@@ -556,12 +536,9 @@ function drawOrchestratorLogo(
   canvas.set(36, 1, execBright);
   canvas.set(62, 1, execBright);
 
-  const symWidth =
-    execSymbol.length === 1 ? 5 : execSymbol.length * 5 + (execSymbol.length - 1);
+  const symWidth = execSymbol.length === 1 ? 5 : execSymbol.length * 5 + (execSymbol.length - 1);
   const symX = 36 + Math.floor((27 - symWidth) / 2);
-  drawWord(canvas, execSymbol, FONT_5X9, symX, 5, 1, (_gx, gy) =>
-    gy <= 2 ? execBright : exec,
-  );
+  drawWord(canvas, execSymbol, FONT_5X9, symX, 5, 1, (_gx, gy) => (gy <= 2 ? execBright : exec));
 
   canvas.set(59, 3, execBright);
   canvas.set(58, 4, exec);

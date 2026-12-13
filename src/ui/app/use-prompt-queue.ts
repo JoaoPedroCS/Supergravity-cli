@@ -25,8 +25,18 @@ export interface PromptQueue {
   popLast(sessionId: string): QueuedPrompt | null;
   /** Sends the next queued prompt now if the session is not busy; false when nothing was sent. */
   resume(sessionId: string): boolean;
-  /** Cancels any running turn and dispatches `prompt` (or the queued head) immediately. */
-  forceSend(sessionId: string, prompt?: QueuedPrompt): boolean;
+  /**
+   * Sends `prompt` ahead of the queue without changing its pause state (the client pre-empts a
+   * hidden keepalive for it); false when this session already has a send in flight.
+   */
+  sendFirst(sessionId: string, prompt: QueuedPrompt): boolean;
+  /** The prompt the queue would send next, if any. */
+  peekHead(sessionId: string): QueuedPrompt | undefined;
+  /**
+   * Cancels any running turn and dispatches `prompt` (or the queued head) immediately.
+   * `alreadyCancelled`: the turn's cancel was requested already (`Ctrl+X Ctrl+S`), so not again.
+   */
+  forceSend(sessionId: string, prompt?: QueuedPrompt, alreadyCancelled?: boolean): boolean;
   /** Aborts any pending force-send for `sessionId`. */
   clearPendingForceSend(sessionId: string): void;
 }
@@ -48,9 +58,7 @@ export function usePromptQueue({
 }): PromptQueue {
   const [queues, setQueues] = useState<PromptQueues>(() => new Map());
   const queuesRef = useRef<PromptQueues>(queues);
-  const [pausedSessions, setPausedSessions] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [pausedSessions, setPausedSessions] = useState<ReadonlySet<string>>(() => new Set());
   const pausedRef = useRef<ReadonlySet<string>>(pausedSessions);
   const inFlightRef = useRef(new Set<string>());
   const pendingForceSendRef = useRef<Map<string, QueuedPrompt>>(new Map());
@@ -202,12 +210,26 @@ export function usePromptQueue({
     [store, dispatchNext, setPaused],
   );
 
+  const sendFirst = useCallback(
+    (sessionId: string, prompt: QueuedPrompt): boolean => {
+      if (inFlightRef.current.has(sessionId) || pendingForceSendRef.current.has(sessionId)) return false;
+      dispatchPrompt(sessionId, prompt);
+      return true;
+    },
+    [dispatchPrompt],
+  );
+
   const clearPendingForceSend = useCallback((sessionId: string) => {
     pendingForceSendRef.current.delete(sessionId);
   }, []);
 
+  const peekHead = useCallback(
+    (sessionId: string): QueuedPrompt | undefined => queuesRef.current.get(sessionId)?.[0],
+    [],
+  );
+
   const forceSend = useCallback(
-    (sessionId: string, prompt?: QueuedPrompt): boolean => {
+    (sessionId: string, prompt?: QueuedPrompt, alreadyCancelled = false): boolean => {
       const session = store.getSession(sessionId);
       if (!session) return false;
 
@@ -232,7 +254,7 @@ export function usePromptQueue({
       }
 
       pendingForceSendRef.current.set(sessionId, target);
-      if (isSessionBusy(session.status)) {
+      if (isSessionBusy(session.status) && !alreadyCancelled) {
         void Promise.resolve(cancelTurnRef.current?.(sessionId)).catch(() => {});
       }
       return true;
@@ -246,6 +268,8 @@ export function usePromptQueue({
     enqueue,
     popLast,
     resume,
+    sendFirst,
+    peekHead,
     forceSend,
     clearPendingForceSend,
   };

@@ -17,11 +17,7 @@ async function runGitRoot(cwd: string, timeoutMs: number): Promise<string> {
   const env = withoutGitLocation(process.env);
   const remaining = timeoutMs - (Date.now() - started);
   if (remaining <= 0) return cwd;
-  const { stdout } = await execFileAsync(
-    "git",
-    ["rev-parse", "--show-toplevel"],
-    { cwd, env, timeout: remaining },
-  );
+  const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd, env, timeout: remaining });
   return stdout.replace(/\r?\n$/, "");
 }
 
@@ -174,7 +170,7 @@ export async function gitEnvForFolder(
   env: NodeJS.ProcessEnv = process.env,
   timeoutMs: number = GIT_TIMEOUT_MS,
 ): Promise<{ env: NodeJS.ProcessEnv; honored: boolean }> {
-  if (timeoutMs > 0 && typeof await inheritedGitAssociation(folder, env, timeoutMs) === "object") {
+  if (timeoutMs > 0 && typeof (await inheritedGitAssociation(folder, env, timeoutMs)) === "object") {
     return { env, honored: true };
   }
   return { env: withoutGitLocation(env), honored: false };
@@ -232,19 +228,13 @@ export function isResolvedPathUnderRoot(
   const normCandidate = platform === "win32" ? candidateCwd.toLowerCase() : candidateCwd;
   const normRoot = platform === "win32" ? root.toLowerCase() : root;
   const rel = p.relative(normRoot, normCandidate);
-  return (
-    rel === "" ||
-    (rel !== ".." && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel))
-  );
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel));
 }
 
 /**
  * Filter session descriptors to those whose `cwd` belongs to `root`.
  */
-export function filterSessionsByRoot<T extends { cwd: string }>(
-  sessions: T[],
-  root: string,
-): T[] {
+export function filterSessionsByRoot<T extends { cwd: string }>(sessions: T[], root: string): T[] {
   const resolvedRoot = safeRealpath(root);
   const resolvedCwds = new Map<string, string>();
   return sessions.filter((session) => {

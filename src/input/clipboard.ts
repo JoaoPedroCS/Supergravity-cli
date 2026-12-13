@@ -7,11 +7,7 @@ import { errorMessage } from "../util/guards.js";
 export type CommandRunner = (cmd: string, args: readonly string[]) => Promise<Buffer>;
 
 /** Runs a command with stdin text; rejects on spawn failure or non-zero exit. */
-export type WriteCommandRunner = (
-  cmd: string,
-  args: readonly string[],
-  input: string,
-) => Promise<void>;
+export type WriteCommandRunner = (cmd: string, args: readonly string[], input: string) => Promise<void>;
 
 /** A clipboard read failed in a way the user should see. */
 export type ClipboardErrorCode = "too_large" | "no_tool" | "no_content" | "failed";
@@ -37,9 +33,7 @@ export class ClipboardWriteError extends Error {
 }
 
 /** Result of reading the system clipboard: either a PNG image or UTF-8 text. */
-export type ClipboardContent =
-  | { kind: "image"; image: PromptImage }
-  | { kind: "text"; text: string };
+export type ClipboardContent = { kind: "image"; image: PromptImage } | { kind: "text"; text: string };
 
 export { IMAGES_UNSUPPORTED_MESSAGE };
 
@@ -157,9 +151,7 @@ export const defaultWriteRunner: WriteCommandRunner = (cmd, args, input) =>
       }
       finish(
         new Error(
-          signal
-            ? `Command '${cmd}' killed by ${signal}`
-            : `Command '${cmd}' exited with code ${code ?? "unknown"}`,
+          signal ? `Command '${cmd}' killed by ${signal}` : `Command '${cmd}' exited with code ${code ?? "unknown"}`,
         ),
       );
     });
@@ -181,10 +173,7 @@ function isTimedOut(error: unknown): boolean {
   return Boolean(err?.killed || err?.signal === "SIGTERM");
 }
 
-function classifyReadError(
-  error: unknown,
-  messages: { tooLarge: string; noContent: string },
-): ClipboardError {
+function classifyReadError(error: unknown, messages: { tooLarge: string; noContent: string }): ClipboardError {
   const code = (error as ClipboardExecError | null)?.code;
   if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
     return new ClipboardError(messages.tooLarge, "too_large");
@@ -337,17 +326,11 @@ export async function readClipboardText({
   run = defaultRunner,
   platform = process.platform,
 }: ClipboardOptions = {}): Promise<string> {
-  const { bytes } = await readClipboardBytes(
-    candidatesFor("text", platform, env),
-    platform,
-    env,
-    run,
-    {
-      tooLarge: "Clipboard content is too large",
-      noContent: "Clipboard is empty",
-      noTool: noToolMessage("text", platform),
-    },
-  );
+  const { bytes } = await readClipboardBytes(candidatesFor("text", platform, env), platform, env, run, {
+    tooLarge: "Clipboard content is too large",
+    noContent: "Clipboard is empty",
+    noTool: noToolMessage("text", platform),
+  });
   const text = bytes.toString("utf8");
   if (text.length === 0) {
     throw new ClipboardError("Clipboard is empty", "no_content");
@@ -359,17 +342,12 @@ export async function readClipboardText({
  * Read clipboard content, preferring a PNG image and falling back to UTF-8 text.
  * Throws a `ClipboardError` only when neither image nor text can be read.
  */
-export async function readClipboardContent(
-  options: ClipboardOptions = {},
-): Promise<ClipboardContent> {
+export async function readClipboardContent(options: ClipboardOptions = {}): Promise<ClipboardContent> {
   try {
     const image = await readClipboardImage(options);
     return { kind: "image", image };
   } catch (imageError) {
-    if (
-      imageError instanceof ClipboardError &&
-      imageError.code === "too_large"
-    ) {
+    if (imageError instanceof ClipboardError && imageError.code === "too_large") {
       throw imageError;
     }
     const text = await readClipboardText(options);
@@ -379,14 +357,14 @@ export async function readClipboardContent(
 
 const OSC52_MAX_BYTES = 100 * 1024;
 
-function writeOsc52Fallback(
-  text: string,
-  env: NodeJS.ProcessEnv,
-  writeStdout?: (data: string) => void,
-): boolean {
+function writeOsc52Fallback(text: string, env: NodeJS.ProcessEnv, writeStdout?: (data: string) => void): boolean {
   const writer =
     writeStdout ??
-    (process.stdout.isTTY ? (seq: string) => { process.stdout.write(seq); } : undefined);
+    (process.stdout.isTTY
+      ? (seq: string) => {
+          process.stdout.write(seq);
+        }
+      : undefined);
   if (!writer) return false;
   const buf = Buffer.from(text, "utf8");
   if (buf.byteLength > OSC52_MAX_BYTES) return false;
@@ -403,12 +381,7 @@ function writeOsc52Fallback(
  */
 export async function writeClipboardText(
   text: string,
-  {
-    env = process.env,
-    run = defaultWriteRunner,
-    platform = process.platform,
-    writeStdout,
-  }: ClipboardWriteOptions = {},
+  { env = process.env, run = defaultWriteRunner, platform = process.platform, writeStdout }: ClipboardWriteOptions = {},
 ): Promise<boolean> {
   const candidates = candidatesFor("write", platform, env);
   let lastNonMissingError: unknown = null;

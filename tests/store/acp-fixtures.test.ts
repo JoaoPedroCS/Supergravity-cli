@@ -137,7 +137,13 @@ describe("extractSubagent", () => {
   it.each([
     { row: "TypeName", name: "swarm", title: "", args: { TypeName: "research" }, role: "research" },
     { row: "args.name", name: "swarm", title: "", args: { action: "add", name: "worker-9" }, role: "worker-9" },
-    { row: "blank Role falls to toolSummary", name: "swarm", title: "", args: { Role: "", toolSummary: "Do it" }, role: "Do it" },
+    {
+      row: "blank Role falls to toolSummary",
+      name: "swarm",
+      title: "",
+      args: { Role: "", toolSummary: "Do it" },
+      role: "Do it",
+    },
     { row: "title", name: "run_workflow", title: "Run swarm", args: {}, role: "Run swarm" },
     { row: "tool name last", name: "invoke_subagent", title: "", args: {}, role: "invoke_subagent" },
     { row: "swarm action other than add", name: "swarm", title: "t", args: { action: "title", name: "x" }, role: null },
@@ -260,7 +266,12 @@ describe("task steps in the store", () => {
     for (const u of toolCalls.updates) {
       store.applySessionUpdate("s1", u);
       if (u.sessionUpdate === "tool_call" && u.name === "update_steps") {
-        seen.push(store.getSession("s1")!.taskSteps!.map((s) => s.status[0]).join(""));
+        seen.push(
+          store
+            .getSession("s1")!
+            .taskSteps!.map((s) => s.status[0])
+            .join(""),
+        );
       }
     }
     expect(seen).toEqual(["ipp", "dip", "ddi", "ddd"]);

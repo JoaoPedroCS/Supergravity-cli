@@ -2,17 +2,10 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { TaskStep } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
-import {
-  sharedAnimationClock,
-  useAnimationTick,
-  type AnimationClock,
-} from "./animation-clock.js";
+import { sharedAnimationClock, useAnimationTick, type AnimationClock } from "./animation-clock.js";
 import { THINKING_GLYPHS } from "./ThinkingIndicator.js";
 import { resolveSemanticPalette, useTheme, type ColorMode } from "./theme.js";
-import {
-  resolveSessionColorInk,
-  resolveValidSessionColor,
-} from "./session-colors.js";
+import { resolveSessionColorInk, resolveValidSessionColor } from "./session-colors.js";
 
 export interface TaskChecklistProps {
   steps: TaskStep[];
@@ -25,10 +18,7 @@ export interface TaskChecklistProps {
 }
 
 /** Visible slice `[start, end)` of the steps; the rest collapse into markers. */
-export function checklistWindow(
-  steps: TaskStep[],
-  maxRows: number,
-): { start: number; end: number } {
+export function checklistWindow(steps: TaskStep[], maxRows: number): { start: number; end: number } {
   const n = steps.length;
   if (n + 1 <= maxRows) return { start: 0, end: n };
   let active = steps.findIndex((s) => s.status === "in_progress");
@@ -135,13 +125,7 @@ function renderStep(
   const glyph = step.status === "in_progress" ? activeGlyph : style.glyph!;
   if (style.glyphColor === style.titleColor && style.glyphDim === style.titleDim) {
     return (
-      <Text
-        key={key}
-        bold={style.titleBold}
-        color={style.titleColor}
-        dimColor={style.titleDim}
-        wrap="truncate-end"
-      >
+      <Text key={key} bold={style.titleBold} color={style.titleColor} dimColor={style.titleDim} wrap="truncate-end">
         {`${glyph} ${step.title}`}
       </Text>
     );
@@ -203,20 +187,15 @@ export function TaskChecklist({
 }: TaskChecklistProps): React.JSX.Element | null {
   const { accent, colorMode, semantic } = useTheme();
   const visibleChecklist = steps.length > 0 && maxRows >= 1;
-  const hasInProgress =
-    visibleChecklist && maxRows >= 2 && steps.some((s) => s.status === "in_progress");
+  const hasInProgress = visibleChecklist && maxRows >= 2 && steps.some((s) => s.status === "in_progress");
   const clockEnabled = clock.isEnabled();
   const tick = useAnimationTick(Boolean(running && hasInProgress), clock);
   if (!visibleChecklist) return null;
 
   const resolvedAccentOverride =
-    resolveValidSessionColor(accentColor) !== undefined
-      ? resolveSessionColorInk(accentColor, colorMode)
-      : accentColor;
-  const railColor =
-    resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : semantic.borderSubtle);
-  const headerColor =
-    resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : undefined);
+    resolveValidSessionColor(accentColor) !== undefined ? resolveSessionColorInk(accentColor, colorMode) : accentColor;
+  const railColor = resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : semantic.borderSubtle);
+  const headerColor = resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : undefined);
   const activeGlyph = !running
     ? FROZEN_STEP_GLYPH
     : clockEnabled
@@ -240,7 +219,9 @@ export function TaskChecklist({
       paddingLeft={1}
     >
       <Text wrap="truncate-end">
-        <Text bold color={headerColor}>Tasks</Text>
+        <Text bold color={headerColor}>
+          Tasks
+        </Text>
         {"  "}
         {renderMicroProgressBar(done, total, headerColor, semantic.borderSubtle)}
         {"  "}
@@ -254,9 +235,7 @@ export function TaskChecklist({
       </Text>
       {hidden > 0 && maxRows >= 3 ? (
         <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate-end">
-          {maxRows === 3 && later > 0
-            ? `⋮ ${hidden} earlier · ${later} more`
-            : `⋮ ${hidden} earlier`}
+          {maxRows === 3 && later > 0 ? `⋮ ${hidden} earlier · ${later} more` : `⋮ ${hidden} earlier`}
         </Text>
       ) : null}
       {visible.map((step, i) =>

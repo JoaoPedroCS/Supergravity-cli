@@ -85,10 +85,7 @@ export type McpBridgeEvent =
 
 export interface OrchestratorMcpServerOptions {
   toolOptions: DelegateTaskToolOptions;
-  onDelegateTask: (
-    parentSessionId: string,
-    args: DelegateTaskArgs,
-  ) => Promise<DelegateTaskResult> | DelegateTaskResult;
+  onDelegateTask: (parentSessionId: string, args: DelegateTaskArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
   /** Optional sink for bridge events; a throwing sink never affects the bridge. */
   onEvent?: (event: McpBridgeEvent) => void;
 }
@@ -106,11 +103,7 @@ const ALLOWED_DELEGATE_ARG_KEYS = new Set(["task", "session_id", "model", "effor
 export const HYDROGEN_MODEL_RE = /(?:^|[-_.\s])hydrogen(?:$|[-_.\s])/i;
 const NEON_MODEL_RE = /(?:^|[-_.\s])neon(?:$|[-_.\s])/i;
 
-function resolveGuideModelId(
-  models: readonly string[],
-  pattern: RegExp,
-  fallback: string,
-): string {
+function resolveGuideModelId(models: readonly string[], pattern: RegExp, fallback: string): string {
   return models.find((id) => pattern.test(id)) ?? fallback;
 }
 
@@ -168,9 +161,7 @@ function isDelegateTaskEffort(value: unknown): value is DelegateTaskEffort {
   return value === "low" || value === "medium" || value === "high" || value === "xhigh";
 }
 
-function parseDelegateTaskArgs(
-  raw: unknown,
-): { ok: true; value: DelegateTaskArgs } | { ok: false; error: string } {
+function parseDelegateTaskArgs(raw: unknown): { ok: true; value: DelegateTaskArgs } | { ok: false; error: string } {
   if (!isRecord(raw)) {
     return { ok: false, error: "arguments must be an object" };
   }
@@ -368,9 +359,7 @@ export class OrchestratorMcpServer {
       builderModel: patch.builderModel ?? this.toolOptions.builderModel,
       builderEffort: patch.builderEffort ?? this.toolOptions.builderEffort,
       maxParallel: patch.maxParallel ?? this.toolOptions.maxParallel,
-      availableModels: patch.availableModels
-        ? [...patch.availableModels]
-        : this.toolOptions.availableModels,
+      availableModels: patch.availableModels ? [...patch.availableModels] : this.toolOptions.availableModels,
     };
     const nextSerialized = JSON.stringify(buildDelegateTaskTool(next));
     if (nextSerialized === this.serializedTool) {
@@ -552,12 +541,7 @@ export class OrchestratorMcpServer {
     this.sendJson(socket, { jsonrpc: "2.0", id, result });
   }
 
-  private sendError(
-    socket: net.Socket,
-    id: string | number | null,
-    code: number,
-    message: string,
-  ): void {
+  private sendError(socket: net.Socket, id: string | number | null, code: number, message: string): void {
     this.sendJson(socket, { jsonrpc: "2.0", id, error: { code, message } });
   }
 
@@ -576,9 +560,7 @@ export class OrchestratorMcpServer {
 
     const hasId = message.id !== undefined;
     const id =
-      typeof message.id === "string" || typeof message.id === "number" || message.id === null
-        ? message.id
-        : null;
+      typeof message.id === "string" || typeof message.id === "number" || message.id === null ? message.id : null;
 
     if (message.method === "notifications/initialized") {
       return;
@@ -618,11 +600,12 @@ export class OrchestratorMcpServer {
         return;
       }
       const params = message.params;
-      if (params !== undefined && (
-        !isRecord(params) ||
-        (params.cursor !== undefined && typeof params.cursor !== "string") ||
-        (params._meta !== undefined && !isRecord(params._meta))
-      )) {
+      if (
+        params !== undefined &&
+        (!isRecord(params) ||
+          (params.cursor !== undefined && typeof params.cursor !== "string") ||
+          (params._meta !== undefined && !isRecord(params._meta)))
+      ) {
         this.sendError(state.socket, id, -32602, "Invalid tools/list parameters");
         return;
       }

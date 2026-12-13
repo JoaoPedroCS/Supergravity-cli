@@ -4,10 +4,7 @@ import type { PromptAttachments, PromptImage } from "../../types/acp.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
-import {
-  createAndActivateSession,
-  type NewSessionDefaults,
-} from "../new-session.js";
+import { createAndActivateSession, type NewSessionDefaults } from "../new-session.js";
 import { parseSlashCommand, type ParsedSlashCommand } from "../slash-commands.js";
 import { recordPromptHistory } from "./use-prompt-submission.js";
 
@@ -86,15 +83,9 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     let sessionId: string;
     const warning: { message: string | null } = { message: null };
     try {
-      sessionId = await createAndActivateSession(
-        d.client,
-        d.store,
-        d.launchFolder,
-        d.defaults,
-        (message) => {
-          warning.message = message;
-        },
-      );
+      sessionId = await createAndActivateSession(d.client, d.store, d.launchFolder, d.defaults, (message) => {
+        warning.message = message;
+      });
     } catch (error) {
       busyRef.current = false;
       d.onError(`Failed to create session: ${errorMessage(error)}`);

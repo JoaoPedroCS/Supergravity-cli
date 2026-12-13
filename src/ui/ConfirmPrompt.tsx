@@ -63,13 +63,7 @@ export function ConfirmPrompt({
   );
 
   return (
-    <Box
-      flexShrink={0}
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={semantic.statusWarning}
-      paddingX={1}
-    >
+    <Box flexShrink={0} flexDirection="column" borderStyle="round" borderColor={semantic.statusWarning} paddingX={1}>
       <Text bold>{title}</Text>
       {detail ? <Text dimColor>{detail}</Text> : null}
       <Box gap={3}>

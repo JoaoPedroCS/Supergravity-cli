@@ -3,10 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  filterSessionsByRoot,
-  resolveWorkspaceRoot,
-} from "../../src/acp/workspace.js";
+import { filterSessionsByRoot, resolveWorkspaceRoot } from "../../src/acp/workspace.js";
 import {
   clearWorkspaceFileCache,
   filterWorkspaceEntries,
@@ -28,6 +25,7 @@ import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
+import { editedDraftText, editTextInEditor, resolveEditor, splitCommandLine } from "../../src/input/external-editor.js";
 
 // ---- workspace-files ----
 const tempDirs: string[] = [];
@@ -65,9 +63,7 @@ describe("resolveWorkspaceRoot", () => {
     writeFile(worktree, ".git", "gitdir: ../.git/worktrees/worktree\n");
     const gitRunner = vi.fn(async () => fs.realpathSync(root));
 
-    await expect(resolveWorkspaceRoot(worktree, gitRunner)).resolves.toBe(
-      fs.realpathSync(root),
-    );
+    await expect(resolveWorkspaceRoot(worktree, gitRunner)).resolves.toBe(fs.realpathSync(root));
     expect(gitRunner).toHaveBeenCalledWith(worktree, 5_000);
   });
 });
@@ -110,7 +106,12 @@ describe("findActiveMention", () => {
     ["empty query right after @", "open @", undefined, { start: 5, end: 6, query: "" }],
     ["up to a cursor inside the token", "@abc def", 3, { start: 0, end: 3, query: "ab" }],
     ["with a cursor past the end clamped", "@ab", 99, { start: 0, end: 3, query: "ab" }],
-    ["quoted with spaces, for folder drill-down", 'open @"my dir/', undefined, { start: 5, end: 14, query: '"my dir/' }],
+    [
+      "quoted with spaces, for folder drill-down",
+      'open @"my dir/',
+      undefined,
+      { start: 5, end: 14, query: '"my dir/' },
+    ],
     ["quoted on a later line", 'line one\n@"my dir', undefined, { start: 9, end: 17, query: '"my dir' }],
     ["none for a quote left open on an earlier line", 'see @"old\nnew text', undefined, null],
     ["none once the quote is closed", 'open @"my dir/a.ts" now', undefined, null],
@@ -146,7 +147,12 @@ describe("filterWorkspaceEntries", () => {
   ];
 
   it.each<[string, string, number | undefined, string[]]>([
-    ["a trailing / puts direct children, then deeper ones, first (limit after reordering)", "src/", 3, ["src/ui", "src/cli.ts", "src/ui/App.tsx"]],
+    [
+      "a trailing / puts direct children, then deeper ones, first (limit after reordering)",
+      "src/",
+      3,
+      ["src/ui", "src/cli.ts", "src/ui/App.tsx"],
+    ],
     ["a leading quote is stripped", '"my', undefined, ["my dir/a b.ts"]],
     ["an empty query keeps input order", "", undefined, entries.map((entry) => entry.path)],
     ["an empty query with a limit slices", "", 2, ["README.md", "src"]],
@@ -211,9 +217,7 @@ describe("listWorkspaceEntries", () => {
         returned.push({ path: "injected", isDir: false });
         writeFile(dir, "b.txt");
         // Within the TTL the cached listing is served (no b.txt), untouched by the caller's push.
-        await expect(listEntries(dir)).resolves.toEqual([
-          expect.objectContaining({ path: "a.txt", isDir: false }),
-        ]);
+        await expect(listEntries(dir)).resolves.toEqual([expect.objectContaining({ path: "a.txt", isDir: false })]);
       },
     ]),
     [
@@ -227,10 +231,29 @@ describe("listWorkspaceEntries", () => {
   });
 
   it.each<[string, () => { files: string[]; cap: number }, { entries: number; complete: boolean; rest: string[] }]>([
-    ["10,001 paths: the last one waits in the remainder", () => ({ files: [...Array.from({ length: 10_000 }, (_, i) => `${String(i).padStart(4, "0")}.ts`), "z-last.ts"], cap: 10_000 }), { entries: 10_000, complete: false, rest: ["z-last.ts"] }],
-    ["exactly full is complete", () => ({ files: Array.from({ length: 10_000 }, (_, i) => `${String(i).padStart(4, "0")}.ts`), cap: 10_000 }), { entries: 10_000, complete: true, rest: [] }],
-    ["a file that fits without its parent folder is incomplete", () => ({ files: ["a/b/c.ts"], cap: 2 }), { entries: 2, complete: false, rest: [] }],
-    ["skipped segments never reach the remainder", () => ({ files: ["a.ts", "node_modules/x.js", ".git/HEAD", "b.ts"], cap: 1 }), { entries: 1, complete: false, rest: ["b.ts"] }],
+    [
+      "10,001 paths: the last one waits in the remainder",
+      () => ({
+        files: [...Array.from({ length: 10_000 }, (_, i) => `${String(i).padStart(4, "0")}.ts`), "z-last.ts"],
+        cap: 10_000,
+      }),
+      { entries: 10_000, complete: false, rest: ["z-last.ts"] },
+    ],
+    [
+      "exactly full is complete",
+      () => ({ files: Array.from({ length: 10_000 }, (_, i) => `${String(i).padStart(4, "0")}.ts`), cap: 10_000 }),
+      { entries: 10_000, complete: true, rest: [] },
+    ],
+    [
+      "a file that fits without its parent folder is incomplete",
+      () => ({ files: ["a/b/c.ts"], cap: 2 }),
+      { entries: 2, complete: false, rest: [] },
+    ],
+    [
+      "skipped segments never reach the remainder",
+      () => ({ files: ["a.ts", "node_modules/x.js", ".git/HEAD", "b.ts"], cap: 1 }),
+      { entries: 1, complete: false, rest: ["b.ts"] },
+    ],
   ])("buildEntriesFromFiles: %s", (_row, input, expected) => {
     const { files, cap } = input();
     const built = buildEntriesFromFiles(files, cap);
@@ -304,9 +327,7 @@ describe("listWorkspaceEntries", () => {
           lowerPath: "src/ui/app.tsx",
         }),
       );
-      expect(entries).toContainEqual(
-        expect.objectContaining({ path: "src/cli.ts", isDir: false }),
-      );
+      expect(entries).toContainEqual(expect.objectContaining({ path: "src/cli.ts", isDir: false }));
 
       const paths = entries.map((e) => e.path);
       expect(paths.some((p) => p.startsWith("dist"))).toBe(false);
@@ -330,9 +351,7 @@ describe("listWorkspaceEntries", () => {
 
     const entries = await listEntries(dir);
     expect(entries).toContainEqual(expect.objectContaining({ path: "docs", isDir: true }));
-    expect(entries).toContainEqual(
-      expect.objectContaining({ path: "docs/guide.md", isDir: false }),
-    );
+    expect(entries).toContainEqual(expect.objectContaining({ path: "docs/guide.md", isDir: false }));
     expect(entries).toContainEqual(expect.objectContaining({ path: "empty", isDir: true }));
     expect(entries).toContainEqual(expect.objectContaining({ path: "docs-link", isDir: false }));
 
@@ -383,16 +402,36 @@ describe("listWorkspaceEntries", () => {
 describe("matching a partial listing", () => {
   const entry = (p: string, isDir = false): WorkspaceEntry => ({ path: p, isDir, lowerPath: p.toLowerCase() });
   const fuzzyFodder = Array.from({ length: 60 }, (_, i) => entry(`zz-last-${i}.ts`));
-  const partial = (rest: string[]): WorkspaceListing => ({ entries: fuzzyFodder, complete: false, source: "git", rest });
+  const partial = (rest: string[]): WorkspaceListing => ({
+    entries: fuzzyFodder,
+    complete: false,
+    source: "git",
+    rest,
+  });
 
   it.each<[string, WorkspaceListing, string, string]>([
     ["an exact basename beats 50 fuzzy matches", partial(["deep/z-last.ts"]), "z-last.ts", "deep/z-last.ts"],
     ["an exact path beats them too", partial(["deep/z-last.ts"]), "deep/z-last.ts", "deep/z-last.ts"],
     ["a quoted query matches the same way", partial(["deep/z last.ts"]), '"z last.ts', "deep/z last.ts"],
-    ["a directory query drills into its children", { entries: [entry("src", true), entry("src/ui.ts")], complete: false, source: "git", rest: ["src-other.ts"] }, "src/", "src/ui.ts"],
-    ["a directory with only late children", { entries: [entry("src", true)], complete: false, source: "git", rest: ["src/z.ts", "src/a/b", "src.ts"] }, "src/", "src/z.ts"],
+    [
+      "a directory query drills into its children",
+      { entries: [entry("src", true), entry("src/ui.ts")], complete: false, source: "git", rest: ["src-other.ts"] },
+      "src/",
+      "src/ui.ts",
+    ],
+    [
+      "a directory with only late children",
+      { entries: [entry("src", true)], complete: false, source: "git", rest: ["src/z.ts", "src/a/b", "src.ts"] },
+      "src/",
+      "src/z.ts",
+    ],
     ["exact spelling wins on case-sensitive disks", partial(["Test.ts", "test.ts"]), "test.ts", "test.ts"],
-    ["a substring of the remainder fills the list", { entries: [entry("a.ts")], complete: false, source: "git", rest: ["lib/needle-long-name.ts", "needle.ts"] }, "needle", "needle.ts"],
+    [
+      "a substring of the remainder fills the list",
+      { entries: [entry("a.ts")], complete: false, source: "git", rest: ["lib/needle-long-name.ts", "needle.ts"] },
+      "needle",
+      "needle.ts",
+    ],
   ])("%s", (_row, listing, query, first) => {
     const matches = matchWorkspaceListing(listing, query, 50);
     expect(matches[0]?.path).toBe(first);
@@ -401,7 +440,12 @@ describe("matching a partial listing", () => {
   });
 
   it("keeps the shortest distinct remainder matches even when they arrive last", () => {
-    const rest = [...Array.from({ length: 100 }, (_, i) => `needle/long-file-${i}`), "needle/b", "needle/b", "needle/a"];
+    const rest = [
+      ...Array.from({ length: 100 }, (_, i) => `needle/long-file-${i}`),
+      "needle/b",
+      "needle/b",
+      "needle/a",
+    ];
     expect(matchWorkspaceListing(partial(rest), "needle", 2).map((e) => e.path)).toEqual(["needle/a", "needle/b"]);
   });
 
@@ -427,16 +471,22 @@ describe("probeWorkspacePath", () => {
     await expect(probeWorkspacePath(dir, "deep/missing.ts")).resolves.toBeNull();
   });
 
-  it.each(["../outside.txt", "/etc/hosts", "C:/Windows/win.ini", "node_modules/x.js", ".git/HEAD", "a/../../outside.txt", ".sgy/worktrees/w/a.ts", ""])(
-    "rejects %j",
-    async (query) => {
-      const dir = makeTempDir("sgy-ws-probe-reject-");
-      writeFile(dir, "node_modules/x.js", "");
-      writeFile(dir, ".git/HEAD", "");
-      writeFile(dir, ".sgy/worktrees/w/a.ts", "");
-      await expect(probeWorkspacePath(dir, query)).resolves.toBeNull();
-    },
-  );
+  it.each([
+    "../outside.txt",
+    "/etc/hosts",
+    "C:/Windows/win.ini",
+    "node_modules/x.js",
+    ".git/HEAD",
+    "a/../../outside.txt",
+    ".sgy/worktrees/w/a.ts",
+    "",
+  ])("rejects %j", async (query) => {
+    const dir = makeTempDir("sgy-ws-probe-reject-");
+    writeFile(dir, "node_modules/x.js", "");
+    writeFile(dir, ".git/HEAD", "");
+    writeFile(dir, ".sgy/worktrees/w/a.ts", "");
+    await expect(probeWorkspacePath(dir, query)).resolves.toBeNull();
+  });
 
   it.each([".git", "node_modules", ".sgy/worktrees"])("rejects aliases into %s", async (skipped) => {
     const dir = makeTempDir("sgy-ws-probe-alias-");
@@ -486,49 +536,88 @@ describe.runIf(hasCommand("git"))("readCheckout", () => {
   };
 
   it.each<[string, () => { cwd: string; expected: Partial<CheckoutInfo> & Record<string, unknown> }]>([
-    ["a main checkout", () => {
-      const repo = committedRepo("sgy-co-main-");
-      return { cwd: repo, expected: { kind: "git", toplevel: repo, commonDir: real(path.join(repo, ".git")), branch: "main" } };
-    }],
-    ["a subfolder", () => {
-      const repo = committedRepo("sgy-co-sub-");
-      fs.mkdirSync(path.join(repo, "pkg"));
-      return { cwd: path.join(repo, "pkg"), expected: { kind: "git", toplevel: repo, branch: "main" } };
-    }],
-    ["a linked worktree", () => {
-      const repo = committedRepo("sgy-co-linked-");
-      const wt = path.join(path.dirname(repo), `${path.basename(repo)}-wt`);
-      tempDirs.push(wt);
-      git(repo, "worktree", "add", "-q", "-b", "feat", wt);
-      return { cwd: wt, expected: { kind: "git", toplevel: real(wt), commonDir: real(path.join(repo, ".git")), branch: "feat" } };
-    }],
-    ["a detached HEAD", () => {
-      const repo = committedRepo("sgy-co-detached-");
-      git(repo, "checkout", "-q", "--detach");
-      return { cwd: repo, expected: { kind: "git", branch: null, head: git(repo, "rev-parse", "--short", "HEAD") } };
-    }],
-    ["a separate Git directory", () => {
-      const parent = real(makeTempDir("sgy-co-separate-"));
-      const work = path.join(parent, "work");
-      git(parent, "init", "-q", `--separate-git-dir=${path.join(parent, "store.git")}`, work);
-      return { cwd: work, expected: { kind: "git", toplevel: work, commonDir: path.join(parent, "store.git"), head: null } };
-    }],
-    ["an unborn branch", () => {
-      const repo = real(makeTempDir("sgy-co-unborn-"));
-      git(repo, "init", "-q");
-      git(repo, "symbolic-ref", "HEAD", "refs/heads/first");
-      return { cwd: repo, expected: { kind: "git", branch: "first", head: null } };
-    }],
-    ["a bare repository", () => {
-      const bare = real(makeTempDir("sgy-co-bare-"));
-      git(bare, "init", "-q", "--bare");
-      return { cwd: bare, expected: { kind: "unavailable", reason: "bare" } };
-    }],
-    ["a missing folder", () => ({ cwd: path.join(makeTempDir("sgy-co-gone-"), "missing"), expected: { kind: "unavailable", reason: "missing" } })],
-    ["a folder outside Git", () => {
-      const dir = real(makeTempDir("sgy-co-plain-"));
-      return { cwd: dir, expected: { kind: "folder", cwd: dir } };
-    }],
+    [
+      "a main checkout",
+      () => {
+        const repo = committedRepo("sgy-co-main-");
+        return {
+          cwd: repo,
+          expected: { kind: "git", toplevel: repo, commonDir: real(path.join(repo, ".git")), branch: "main" },
+        };
+      },
+    ],
+    [
+      "a subfolder",
+      () => {
+        const repo = committedRepo("sgy-co-sub-");
+        fs.mkdirSync(path.join(repo, "pkg"));
+        return { cwd: path.join(repo, "pkg"), expected: { kind: "git", toplevel: repo, branch: "main" } };
+      },
+    ],
+    [
+      "a linked worktree",
+      () => {
+        const repo = committedRepo("sgy-co-linked-");
+        const wt = path.join(path.dirname(repo), `${path.basename(repo)}-wt`);
+        tempDirs.push(wt);
+        git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+        return {
+          cwd: wt,
+          expected: { kind: "git", toplevel: real(wt), commonDir: real(path.join(repo, ".git")), branch: "feat" },
+        };
+      },
+    ],
+    [
+      "a detached HEAD",
+      () => {
+        const repo = committedRepo("sgy-co-detached-");
+        git(repo, "checkout", "-q", "--detach");
+        return { cwd: repo, expected: { kind: "git", branch: null, head: git(repo, "rev-parse", "--short", "HEAD") } };
+      },
+    ],
+    [
+      "a separate Git directory",
+      () => {
+        const parent = real(makeTempDir("sgy-co-separate-"));
+        const work = path.join(parent, "work");
+        git(parent, "init", "-q", `--separate-git-dir=${path.join(parent, "store.git")}`, work);
+        return {
+          cwd: work,
+          expected: { kind: "git", toplevel: work, commonDir: path.join(parent, "store.git"), head: null },
+        };
+      },
+    ],
+    [
+      "an unborn branch",
+      () => {
+        const repo = real(makeTempDir("sgy-co-unborn-"));
+        git(repo, "init", "-q");
+        git(repo, "symbolic-ref", "HEAD", "refs/heads/first");
+        return { cwd: repo, expected: { kind: "git", branch: "first", head: null } };
+      },
+    ],
+    [
+      "a bare repository",
+      () => {
+        const bare = real(makeTempDir("sgy-co-bare-"));
+        git(bare, "init", "-q", "--bare");
+        return { cwd: bare, expected: { kind: "unavailable", reason: "bare" } };
+      },
+    ],
+    [
+      "a missing folder",
+      () => ({
+        cwd: path.join(makeTempDir("sgy-co-gone-"), "missing"),
+        expected: { kind: "unavailable", reason: "missing" },
+      }),
+    ],
+    [
+      "a folder outside Git",
+      () => {
+        const dir = real(makeTempDir("sgy-co-plain-"));
+        return { cwd: dir, expected: { kind: "folder", cwd: dir } };
+      },
+    ],
   ])("%s", async (_row, setup) => {
     const { cwd, expected } = setup();
     const info = await readCheckout(cwd);
@@ -593,7 +682,11 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     GIT_COMMITTER_EMAIL: "t@example.invalid",
   };
   const git = (cwd: string, ...args: string[]): string =>
-    execFileSync("git", ["-c", "core.autocrlf=false", ...args], { cwd, env: { ...gitEnvFor(cwd), ...identity }, encoding: "utf8" });
+    execFileSync("git", ["-c", "core.autocrlf=false", ...args], {
+      cwd,
+      env: { ...gitEnvFor(cwd), ...identity },
+      encoding: "utf8",
+    });
   /** A repo with `a.txt` (1..3) and `b.txt` committed, plus `files` committed too. */
   const repoWith = (files: Record<string, string> = {}): string => {
     const repo = real(makeTempDir("sgy-diff-"));
@@ -610,14 +703,20 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
   const diffText = (diff: FileDiff): string =>
     diff.kind === "notice"
       ? diff.message
-      : diff.hunks.flatMap((h) => h.lines.map((l) => `${{ add: "+", del: "-", context: " ", meta: "" }[l.kind]}${l.text}`)).join("\n");
+      : diff.hunks
+          .flatMap((h) => h.lines.map((l) => `${{ add: "+", del: "-", context: " ", meta: "" }[l.kind]}${l.text}`))
+          .join("\n");
   /** Hunk headers and lines with their old and new numbers (`_` for none). */
   const numberedLines = (diff: FileDiff): string[] =>
     diff.kind === "notice"
       ? [diff.message]
       : diff.hunks.flatMap((h) => [
           ...(h.header ? [h.header] : []),
-          ...h.lines.map((l) => l.kind === "meta" ? l.text : `${l.oldNo ?? "_"} ${l.newNo ?? "_"} ${{ add: "+", del: "-", context: " " }[l.kind]}${l.text}`),
+          ...h.lines.map((l) =>
+            l.kind === "meta"
+              ? l.text
+              : `${l.oldNo ?? "_"} ${l.newNo ?? "_"} ${{ add: "+", del: "-", context: " " }[l.kind]}${l.text}`,
+          ),
         ]);
   /** Stage `file` as a symbolic link to `target` without making one on disk (Windows can't always). */
   const stageLink = (repo: string, file: string, target: string) => {
@@ -626,117 +725,189 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     git(repo, "update-index", "--cacheinfo", `120000,${blob},${file}`);
   };
 
-  type Expected = Pick<ChangedFile, "side" | "path"> & Partial<ChangedFile> & { has?: string[]; lacks?: string[]; lines?: string[] };
+  type Expected = Pick<ChangedFile, "side" | "path"> &
+    Partial<ChangedFile> & { has?: string[]; lacks?: string[]; lines?: string[] };
   it.each<[string, () => { folder: string; files: Expected[]; afterList?: () => void }]>([
-    ["one file with staged and unstaged hunks is listed twice, each with its own diff", () => {
-      const repo = repoWith();
-      append(repo, "a.txt", "4\n");
-      git(repo, "add", "a.txt");
-      append(repo, "a.txt", "5\n");
-      return { folder: repo, files: [
-        { side: "staged", path: "a.txt", kind: "M", added: 1, removed: 0, has: ["+4"], lacks: ["+5"] },
-        { side: "unstaged", path: "a.txt", kind: "M", added: 1, removed: 0, has: ["+5", " 4"], lacks: ["+4"] },
-      ] };
-    }],
-    ["a staged rename keeps its source path", () => {
-      const repo = repoWith();
-      git(repo, "mv", "b.txt", "c.txt");
-      return { folder: repo, files: [{ side: "staged", path: "c.txt", kind: "R", origPath: "b.txt", has: ["rename from b.txt"] }] };
-    }],
-    ["an unstaged deletion", () => {
-      const repo = repoWith();
-      fs.rmSync(path.join(repo, "b.txt"));
-      return { folder: repo, files: [{ side: "unstaged", path: "b.txt", kind: "D", added: 0, removed: 1, has: ["-b"] }] };
-    }],
-    ["untracked text and binary files, from a subfolder", () => {
-      const repo = repoWith();
-      writeFile(repo, "sub/new.txt", "x\ny\n");
-      fs.writeFileSync(path.join(repo, "bin.dat"), Buffer.from([1, 0, 2]));
-      return { folder: path.join(repo, "sub"), files: [
-        { side: "untracked", path: "sub/new.txt", kind: "?", has: ["+x", "+y"] },
-        { side: "untracked", path: "bin.dat", has: ["Binary file"] },
-      ] };
-    }],
-    ["paths with a space, and a wildcard name next to the file it would match", () => {
-      const repo = repoWith({ "sp ace.txt": "s\n", "[a].txt": "w\n" });
-      append(repo, "sp ace.txt", "more\n");
-      append(repo, "[a].txt", "wild\n");
-      append(repo, "a.txt", "plain\n");
-      return { folder: repo, files: [
-        { side: "unstaged", path: "sp ace.txt", has: ["+more"] },
-        { side: "unstaged", path: "[a].txt", has: ["+wild"], lacks: ["+plain"] },
-      ] };
-    }],
-    ["an unborn branch with a staged file", () => {
-      const repo = real(makeTempDir("sgy-diff-unborn-"));
-      git(repo, "init", "-q");
-      writeFile(repo, "first.txt", "one\n");
-      git(repo, "add", "first.txt");
-      return { folder: repo, files: [{ side: "staged", path: "first.txt", kind: "A", added: 1, has: ["+one"] }] };
-    }],
-    ["a conflict gets a summary, not a two-column diff", () => {
-      const repo = repoWith();
-      git(repo, "checkout", "-q", "-b", "other");
-      append(repo, "a.txt", "other\n");
-      git(repo, "commit", "-q", "-am", "other");
-      git(repo, "checkout", "-q", "-");
-      append(repo, "a.txt", "mine\n");
-      git(repo, "commit", "-q", "-am", "mine");
-      try {
-        git(repo, "merge", "-q", "other");
-      } catch {
-        // The conflict is the point.
-      }
-      return { folder: repo, files: [{ side: "unstaged", path: "a.txt", kind: "U", conflict: "UU", has: ["UU"] }] };
-    }],
-    ["a staged type change from a file to a link is a deletion, then an addition, each numbered on its own", () => {
-      const repo = repoWith();
-      stageLink(repo, "b.txt", "target");
-      return { folder: repo, files: [{ side: "staged", path: "b.txt", kind: "T", lines: [
-        "deleted file mode 100644",
-        "@@ -1 +0,0 @@",
-        "1 _ -b",
-        "new file mode 120000",
-        "@@ -0,0 +1 @@",
-        "_ 1 +target",
-        "\\ No newline at end of file",
-      ] }] };
-    }],
-    ["an empty file staged as new, and an empty file deleted, say so instead of claiming no changes", () => {
-      const repo = repoWith({ "empty-old": "" });
-      writeFile(repo, "empty-new", "");
-      git(repo, "add", "empty-new");
-      fs.rmSync(path.join(repo, "empty-old"));
-      return { folder: repo, files: [
-        { side: "staged", path: "empty-new", kind: "A", has: ["new file mode"], lacks: ["No changes"] },
-        { side: "unstaged", path: "empty-old", kind: "D", has: ["deleted file mode"], lacks: ["No changes"] },
-      ] };
-    }],
-    ["a change undone after the list was read", () => {
-      const repo = repoWith();
-      append(repo, "a.txt", "4\n");
-      return { folder: repo, files: [{ side: "unstaged", path: "a.txt", has: ["No changes left"] }], afterList: () => git(repo, "checkout", "--", "a.txt") };
-    }],
-    ["an untracked file over the size cap", () => {
-      const repo = repoWith();
-      fs.writeFileSync(path.join(repo, "big.txt"), "x".repeat(1024 * 1024 + 1));
-      return { folder: repo, files: [{ side: "untracked", path: "big.txt", has: ["limit"], lacks: ["+x"] }] };
-    }],
-    ["a session folder inside a work tree Git finds through inherited relative variables", () => {
-      const parent = real(makeTempDir("sgy-diff-inherited-"));
-      const work = path.join(parent, "work");
-      git(parent, "init", "-q", `--separate-git-dir=${path.join(parent, "store.git")}`, work);
-      fs.rmSync(path.join(work, ".git"));
-      writeFile(work, "sub/kept.txt", "k\n");
-      vi.stubEnv("GIT_DIR", path.join(parent, "store.git"));
-      vi.stubEnv("GIT_WORK_TREE", work);
-      git(work, "add", "-A");
-      git(work, "commit", "-q", "-m", "i");
-      append(work, "sub/kept.txt", "changed\n");
-      vi.stubEnv("GIT_DIR", path.join("..", "..", "store.git"));
-      vi.stubEnv("GIT_WORK_TREE", "..");
-      return { folder: path.join(work, "sub"), files: [{ side: "unstaged", path: "sub/kept.txt", has: ["+changed"] }] };
-    }],
+    [
+      "one file with staged and unstaged hunks is listed twice, each with its own diff",
+      () => {
+        const repo = repoWith();
+        append(repo, "a.txt", "4\n");
+        git(repo, "add", "a.txt");
+        append(repo, "a.txt", "5\n");
+        return {
+          folder: repo,
+          files: [
+            { side: "staged", path: "a.txt", kind: "M", added: 1, removed: 0, has: ["+4"], lacks: ["+5"] },
+            { side: "unstaged", path: "a.txt", kind: "M", added: 1, removed: 0, has: ["+5", " 4"], lacks: ["+4"] },
+          ],
+        };
+      },
+    ],
+    [
+      "a staged rename keeps its source path",
+      () => {
+        const repo = repoWith();
+        git(repo, "mv", "b.txt", "c.txt");
+        return {
+          folder: repo,
+          files: [{ side: "staged", path: "c.txt", kind: "R", origPath: "b.txt", has: ["rename from b.txt"] }],
+        };
+      },
+    ],
+    [
+      "an unstaged deletion",
+      () => {
+        const repo = repoWith();
+        fs.rmSync(path.join(repo, "b.txt"));
+        return {
+          folder: repo,
+          files: [{ side: "unstaged", path: "b.txt", kind: "D", added: 0, removed: 1, has: ["-b"] }],
+        };
+      },
+    ],
+    [
+      "untracked text and binary files, from a subfolder",
+      () => {
+        const repo = repoWith();
+        writeFile(repo, "sub/new.txt", "x\ny\n");
+        fs.writeFileSync(path.join(repo, "bin.dat"), Buffer.from([1, 0, 2]));
+        return {
+          folder: path.join(repo, "sub"),
+          files: [
+            { side: "untracked", path: "sub/new.txt", kind: "?", has: ["+x", "+y"] },
+            { side: "untracked", path: "bin.dat", has: ["Binary file"] },
+          ],
+        };
+      },
+    ],
+    [
+      "paths with a space, and a wildcard name next to the file it would match",
+      () => {
+        const repo = repoWith({ "sp ace.txt": "s\n", "[a].txt": "w\n" });
+        append(repo, "sp ace.txt", "more\n");
+        append(repo, "[a].txt", "wild\n");
+        append(repo, "a.txt", "plain\n");
+        return {
+          folder: repo,
+          files: [
+            { side: "unstaged", path: "sp ace.txt", has: ["+more"] },
+            { side: "unstaged", path: "[a].txt", has: ["+wild"], lacks: ["+plain"] },
+          ],
+        };
+      },
+    ],
+    [
+      "an unborn branch with a staged file",
+      () => {
+        const repo = real(makeTempDir("sgy-diff-unborn-"));
+        git(repo, "init", "-q");
+        writeFile(repo, "first.txt", "one\n");
+        git(repo, "add", "first.txt");
+        return { folder: repo, files: [{ side: "staged", path: "first.txt", kind: "A", added: 1, has: ["+one"] }] };
+      },
+    ],
+    [
+      "a conflict gets a summary, not a two-column diff",
+      () => {
+        const repo = repoWith();
+        git(repo, "checkout", "-q", "-b", "other");
+        append(repo, "a.txt", "other\n");
+        git(repo, "commit", "-q", "-am", "other");
+        git(repo, "checkout", "-q", "-");
+        append(repo, "a.txt", "mine\n");
+        git(repo, "commit", "-q", "-am", "mine");
+        try {
+          git(repo, "merge", "-q", "other");
+        } catch {
+          // The conflict is the point.
+        }
+        return { folder: repo, files: [{ side: "unstaged", path: "a.txt", kind: "U", conflict: "UU", has: ["UU"] }] };
+      },
+    ],
+    [
+      "a staged type change from a file to a link is a deletion, then an addition, each numbered on its own",
+      () => {
+        const repo = repoWith();
+        stageLink(repo, "b.txt", "target");
+        return {
+          folder: repo,
+          files: [
+            {
+              side: "staged",
+              path: "b.txt",
+              kind: "T",
+              lines: [
+                "deleted file mode 100644",
+                "@@ -1 +0,0 @@",
+                "1 _ -b",
+                "new file mode 120000",
+                "@@ -0,0 +1 @@",
+                "_ 1 +target",
+                "\\ No newline at end of file",
+              ],
+            },
+          ],
+        };
+      },
+    ],
+    [
+      "an empty file staged as new, and an empty file deleted, say so instead of claiming no changes",
+      () => {
+        const repo = repoWith({ "empty-old": "" });
+        writeFile(repo, "empty-new", "");
+        git(repo, "add", "empty-new");
+        fs.rmSync(path.join(repo, "empty-old"));
+        return {
+          folder: repo,
+          files: [
+            { side: "staged", path: "empty-new", kind: "A", has: ["new file mode"], lacks: ["No changes"] },
+            { side: "unstaged", path: "empty-old", kind: "D", has: ["deleted file mode"], lacks: ["No changes"] },
+          ],
+        };
+      },
+    ],
+    [
+      "a change undone after the list was read",
+      () => {
+        const repo = repoWith();
+        append(repo, "a.txt", "4\n");
+        return {
+          folder: repo,
+          files: [{ side: "unstaged", path: "a.txt", has: ["No changes left"] }],
+          afterList: () => git(repo, "checkout", "--", "a.txt"),
+        };
+      },
+    ],
+    [
+      "an untracked file over the size cap",
+      () => {
+        const repo = repoWith();
+        fs.writeFileSync(path.join(repo, "big.txt"), "x".repeat(1024 * 1024 + 1));
+        return { folder: repo, files: [{ side: "untracked", path: "big.txt", has: ["limit"], lacks: ["+x"] }] };
+      },
+    ],
+    [
+      "a session folder inside a work tree Git finds through inherited relative variables",
+      () => {
+        const parent = real(makeTempDir("sgy-diff-inherited-"));
+        const work = path.join(parent, "work");
+        git(parent, "init", "-q", `--separate-git-dir=${path.join(parent, "store.git")}`, work);
+        fs.rmSync(path.join(work, ".git"));
+        writeFile(work, "sub/kept.txt", "k\n");
+        vi.stubEnv("GIT_DIR", path.join(parent, "store.git"));
+        vi.stubEnv("GIT_WORK_TREE", work);
+        git(work, "add", "-A");
+        git(work, "commit", "-q", "-m", "i");
+        append(work, "sub/kept.txt", "changed\n");
+        vi.stubEnv("GIT_DIR", path.join("..", "..", "store.git"));
+        vi.stubEnv("GIT_WORK_TREE", "..");
+        return {
+          folder: path.join(work, "sub"),
+          files: [{ side: "unstaged", path: "sub/kept.txt", has: ["+changed"] }],
+        };
+      },
+    ],
   ])("%s", async (_row, setup) => {
     const { folder, files, afterList } = setup();
     const status = await readWorkingTreeStatus(folder);
@@ -755,59 +926,74 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     }
   });
 
-  it.runIf(isPosix)("lists a path with a newline, and never reads an untracked file through a link, at its end or on its way", async () => {
-    const repo = repoWith();
-    writeFile(repo, "two\nlines.txt", "n\n");
-    writeFile(repo, "dir/test", "inside\n");
-    const outsideDir = real(makeTempDir("sgy-diff-outside-"));
-    const outside = path.join(outsideDir, "secret.txt");
-    fs.writeFileSync(outside, "outside-content\n");
-    fs.writeFileSync(path.join(outsideDir, "test"), "outside-content\n");
-    fs.symlinkSync(outside, path.join(repo, "link"));
-    const status = await readWorkingTreeStatus(repo);
-    expect(status.kind === "repo" && status.files.map((f) => f.path).sort()).toEqual(["dir/test", "link", "two\nlines.txt"]);
-    if (status.kind !== "repo") return;
-    const open = async (name: string) => diffText(await readFileDiff(repo, status.files.find((f) => f.path === name)!));
-    const link = await open("link");
-    expect(link).toContain(outside);
-    expect(link).not.toContain("outside-content");
-    expect(await open("two\nlines.txt")).toContain("+n");
-    // The folder of a listed file becomes a link to another folder before the file is opened.
-    fs.rmSync(path.join(repo, "dir"), { recursive: true });
-    fs.symlinkSync(outsideDir, path.join(repo, "dir"));
-    expect(await open("dir/test")).not.toContain("outside-content");
-  });
+  it.runIf(isPosix)(
+    "lists a path with a newline, and never reads an untracked file through a link, at its end or on its way",
+    async () => {
+      const repo = repoWith();
+      writeFile(repo, "two\nlines.txt", "n\n");
+      writeFile(repo, "dir/test", "inside\n");
+      const outsideDir = real(makeTempDir("sgy-diff-outside-"));
+      const outside = path.join(outsideDir, "secret.txt");
+      fs.writeFileSync(outside, "outside-content\n");
+      fs.writeFileSync(path.join(outsideDir, "test"), "outside-content\n");
+      fs.symlinkSync(outside, path.join(repo, "link"));
+      const status = await readWorkingTreeStatus(repo);
+      expect(status.kind === "repo" && status.files.map((f) => f.path).sort()).toEqual([
+        "dir/test",
+        "link",
+        "two\nlines.txt",
+      ]);
+      if (status.kind !== "repo") return;
+      const open = async (name: string) =>
+        diffText(await readFileDiff(repo, status.files.find((f) => f.path === name)!));
+      const link = await open("link");
+      expect(link).toContain(outside);
+      expect(link).not.toContain("outside-content");
+      expect(await open("two\nlines.txt")).toContain("+n");
+      // The folder of a listed file becomes a link to another folder before the file is opened.
+      fs.rmSync(path.join(repo, "dir"), { recursive: true });
+      fs.symlinkSync(outsideDir, path.join(repo, "dir"));
+      expect(await open("dir/test")).not.toContain("outside-content");
+    },
+  );
 
-  it.runIf(process.platform === "linux")("keeps two file names that aren't UTF-8 apart from each other and from a name with U+FFFD", async () => {
-    const repo = repoWith();
-    const named = (bytes: number[]) => Buffer.concat([Buffer.from(`${repo}/a`), Buffer.from(bytes), Buffer.from(".txt")]);
-    fs.writeFileSync(named([0xff]), "ff\n");
-    fs.writeFileSync(named([0xfe]), "fe\n");
-    fs.writeFileSync(path.join(repo, "a\ufffd.txt"), "literal\n");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "names");
-    fs.appendFileSync(named([0xff]), "ff2\nff3\nff4\n");
-    fs.appendFileSync(named([0xfe]), "fe2\nfe3\n");
-    fs.appendFileSync(path.join(repo, "a\ufffd.txt"), "literal2\n");
-    const status = await readWorkingTreeStatus(repo);
-    expect(status.kind).toBe("repo");
-    if (status.kind !== "repo") return;
-    const named3 = status.files.filter((f) => f.path === "a\ufffd.txt");
-    expect(named3).toHaveLength(3);
-    const literal = named3.filter((f) => !f.notUtf8);
-    expect(literal).toMatchObject([{ added: 1, removed: 0 }]);
-    expect(diffText(await readFileDiff(repo, literal[0]!))).toContain("+literal2");
-    for (const file of named3.filter((f) => f.notUtf8)) {
-      expect(file).toMatchObject({ added: null, removed: null });
-      expect(diffText(await readFileDiff(repo, file))).toMatch(/UTF-8/);
-    }
-  });
+  it.runIf(process.platform === "linux")(
+    "keeps two file names that aren't UTF-8 apart from each other and from a name with U+FFFD",
+    async () => {
+      const repo = repoWith();
+      const named = (bytes: number[]) =>
+        Buffer.concat([Buffer.from(`${repo}/a`), Buffer.from(bytes), Buffer.from(".txt")]);
+      fs.writeFileSync(named([0xff]), "ff\n");
+      fs.writeFileSync(named([0xfe]), "fe\n");
+      fs.writeFileSync(path.join(repo, "a\ufffd.txt"), "literal\n");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-q", "-m", "names");
+      fs.appendFileSync(named([0xff]), "ff2\nff3\nff4\n");
+      fs.appendFileSync(named([0xfe]), "fe2\nfe3\n");
+      fs.appendFileSync(path.join(repo, "a\ufffd.txt"), "literal2\n");
+      const status = await readWorkingTreeStatus(repo);
+      expect(status.kind).toBe("repo");
+      if (status.kind !== "repo") return;
+      const named3 = status.files.filter((f) => f.path === "a\ufffd.txt");
+      expect(named3).toHaveLength(3);
+      const literal = named3.filter((f) => !f.notUtf8);
+      expect(literal).toMatchObject([{ added: 1, removed: 0 }]);
+      expect(diffText(await readFileDiff(repo, literal[0]!))).toContain("+literal2");
+      for (const file of named3.filter((f) => f.notUtf8)) {
+        expect(file).toMatchObject({ added: null, removed: null });
+        expect(diffText(await readFileDiff(repo, file))).toMatch(/UTF-8/);
+      }
+    },
+  );
 
   it("never runs a configured clean filter, and says which files it can't show", async () => {
     const repo = repoWith();
     const marker = path.join(real(makeTempDir("sgy-diff-marker-")), "ran");
     const script = path.join(path.dirname(marker), "clean.cjs");
-    fs.writeFileSync(script, `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "x"); process.stdin.pipe(process.stdout);`);
+    fs.writeFileSync(
+      script,
+      `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "x"); process.stdin.pipe(process.stdout);`,
+    );
     git(repo, "config", "filter.log.clean", `"${process.execPath}" "${script}"`);
     git(repo, "config", "filter.log.required", "true");
     writeFile(repo, ".gitattributes", "a.txt filter=log\n");
@@ -823,7 +1009,9 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     const unstaged = status.files.find((f) => f.side === "unstaged" && f.path === "a.txt")!;
     expect(unstaged).toMatchObject({ filtered: true, added: null });
     expect(diffText(await readFileDiff(repo, unstaged))).toMatch(/filter/);
-    expect(diffText(await readFileDiff(repo, status.files.find((f) => f.side === "staged" && f.path === "a.txt")!))).toContain("+staged");
+    expect(
+      diffText(await readFileDiff(repo, status.files.find((f) => f.side === "staged" && f.path === "a.txt")!)),
+    ).toContain("+staged");
     const plain = status.files.find((f) => f.path === "b.txt")!;
     expect(diffText(await readFileDiff(repo, plain))).toContain("+plain");
     expect(fs.existsSync(marker)).toBe(false);
@@ -856,18 +1044,32 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
 
   it.each([
     ["a folder outside Git", () => ({ folder: real(makeTempDir("sgy-diff-plain-")) }), { kind: "not-a-repo" }],
-    ["no git on PATH", () => {
-      vi.stubEnv("PATH", real(makeTempDir("sgy-diff-nopath-")));
-      return { folder: real(makeTempDir("sgy-diff-nogit-")) };
-    }, { kind: "error", message: "git was not found" }],
+    [
+      "no git on PATH",
+      () => {
+        vi.stubEnv("PATH", real(makeTempDir("sgy-diff-nopath-")));
+        return { folder: real(makeTempDir("sgy-diff-nogit-")) };
+      },
+      { kind: "error", message: "git was not found" },
+    ],
   ] as const)("%s", async (_row, setup, expected) => {
     await expect(readWorkingTreeStatus(setup().folder)).resolves.toMatchObject(expected);
   });
 
   // A `git` first on PATH that sleeps before running the real one for the commands it names.
   it.runIf(isPosix).each([
-    ["one time limit covers every Git command of a read", "*--show-toplevel*|*status*", 0.6, { kind: "error", message: expect.stringMatching(/git status timed out/) }],
-    ["line counts that time out are reported, not left blank", "*--numstat*", 2, { kind: "repo", countsError: expect.stringMatching(/timed out/) }],
+    [
+      "one time limit covers every Git command of a read",
+      "*--show-toplevel*|*status*",
+      0.6,
+      { kind: "error", message: expect.stringMatching(/git status timed out/) },
+    ],
+    [
+      "line counts that time out are reported, not left blank",
+      "*--numstat*",
+      2,
+      { kind: "repo", countsError: expect.stringMatching(/timed out/) },
+    ],
   ] as const)("%s", async (_row, slowCommands, seconds, expected) => {
     const repo = repoWith();
     append(repo, "a.txt", "4\n");
@@ -928,20 +1130,12 @@ describe("fuzzyFilter", () => {
       { name: "plan" },
     ];
     const result = fuzzyFilter(items, "plan", (item) => item.name);
-    expect(result.map((i) => i.name)).toEqual([
-      "plan",
-      "plan-mode",
-      "my-plan",
-      "p_l_a_n",
-    ]);
+    expect(result.map((i) => i.name)).toEqual(["plan", "plan-mode", "my-plan", "p_l_a_n"]);
   });
 
   it("ranks lowercase-expanding matches with their full folded length", () => {
     const items = [{ name: "İx" }, { name: "abcx" }];
-    expect(fuzzyFilter(items, "x", (item) => item.name).map((item) => item.name)).toEqual([
-      "İx",
-      "abcx",
-    ]);
+    expect(fuzzyFilter(items, "x", (item) => item.name).map((item) => item.name)).toEqual(["İx", "abcx"]);
   });
 
   it("limits ranked results without changing order or empty-query behavior", () => {
@@ -957,20 +1151,12 @@ describe("fuzzyFilter", () => {
     const all = fuzzyFilter(items, "", (item) => item.name);
     expect(all).toEqual(items);
     expect(all).not.toBe(items);
-    expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 3)).toEqual(
-      ranked.slice(0, 3),
-    );
-    expect(fuzzyFilter(items, "", (item) => item.name, undefined, 2)).toEqual(
-      items.slice(0, 2),
-    );
+    expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 3)).toEqual(ranked.slice(0, 3));
+    expect(fuzzyFilter(items, "", (item) => item.name, undefined, 2)).toEqual(items.slice(0, 2));
     expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 0)).toEqual([]);
-    expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 2.7)).toEqual(
-      ranked.slice(0, 2),
-    );
+    expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 2.7)).toEqual(ranked.slice(0, 2));
     expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 0.5)).toEqual([]);
-    expect(fuzzyFilter(items, "", (item) => item.name, undefined, 2.7)).toEqual(
-      items.slice(0, 2),
-    );
+    expect(fuzzyFilter(items, "", (item) => item.name, undefined, 2.7)).toEqual(items.slice(0, 2));
   });
 });
 
@@ -1018,15 +1204,11 @@ describe("stripTerminalControls", () => {
   });
 
   it("keeps the text after a stray OSC opener", () => {
-    expect(stripTerminalControls("Edit \u001b]x src/evil.ts\u0007 README.md")).toBe(
-      "Edit x src/evil.ts README.md",
-    );
+    expect(stripTerminalControls("Edit \u001b]x src/evil.ts\u0007 README.md")).toBe("Edit x src/evil.ts README.md");
   });
 
   it("stops an unterminated OSC at the end of its line", () => {
-    expect(stripTerminalControls("a\u001b]0;t\nline2\nline3", { keepLayout: true })).toBe(
-      "a\nline2\nline3",
-    );
+    expect(stripTerminalControls("a\u001b]0;t\nline2\nline3", { keepLayout: true })).toBe("a\nline2\nline3");
     expect(stripTerminalControls("a\u001b]8;;\u001b]52;c;cHdu\u0007x\u001b]8;;\u001b\\")).toBe("ax");
   });
 });
@@ -1042,5 +1224,110 @@ describe("workspaceRelativePath", () => {
     expect(workspaceRelativePath(path.resolve("/other/b.ts"), root)).toBe(path.resolve("/other/b.ts"));
     expect(workspaceRelativePath(root, root)).toBe(root);
     expect(workspaceRelativePath(path.join(root, "c.ts"))).toBe(path.join(root, "c.ts"));
+  });
+});
+
+describe("external editor (Ctrl+G)", () => {
+  it.each([
+    ["code --wait", ["code", "--wait"]],
+    ['"C:\\Program Files\\ed.exe" --wait', ["C:\\Program Files\\ed.exe", "--wait"]],
+    ["'my editor'  -f", ["my editor", "-f"]],
+    ['emacs ""', ["emacs", ""]],
+    ["  ", []],
+  ])("splitCommandLine(%j)", (line, words) => {
+    expect(splitCommandLine(line)).toEqual(words);
+  });
+
+  it.each([
+    ["VISUAL wins over EDITOR", { VISUAL: "code --wait", EDITOR: "nano" }, "linux", { cmd: "code", args: ["--wait"] }],
+    ["a blank VISUAL falls through to EDITOR", { VISUAL: "  ", EDITOR: "nano" }, "linux", { cmd: "nano", args: [] }],
+    ["nothing set → vi", {}, "darwin", { cmd: "vi", args: [] }],
+    ["nothing set on Windows → notepad.exe", {}, "win32", { cmd: "notepad.exe", args: [] }],
+  ] as const)("resolveEditor: %s", (_name, env, platform, expected) => {
+    expect(resolveEditor({ ...env }, platform)).toEqual(expected);
+  });
+
+  it.each([
+    ["the same bytes", "draft", "draft", { kind: "unchanged" }],
+    ["only an added final newline", "draft", "draft\n", { kind: "unchanged" }],
+    ["CRLF line endings", "a\nb", "a\r\nb\r\nc\r\n", { kind: "edited", text: "a\nb\nc" }],
+    ["a kept final newline", "a\n", "a\nb\n", { kind: "edited", text: "a\nb\n" }],
+    ["one added newline only (a blank last line stays)", "a", "a\n\n", { kind: "edited", text: "a\n" }],
+    ["an emptied file", "draft", "", { kind: "edited", text: "" }],
+  ] as const)("editedDraftText: %s", (_name, original, saved, expected) => {
+    expect(editedDraftText(original, saved)).toEqual(expected);
+  });
+
+  /** A fake editor: a Node script that edits the file it is given as FAKE_EDIT says. */
+  function fakeEditorEnv(mode: string, report?: string): NodeJS.ProcessEnv {
+    const dir = makeTempDir("sg-fake-editor-");
+    const script = path.join(dir, "edit.mjs");
+    fs.writeFileSync(
+      script,
+      `import fs from "node:fs";
+import path from "node:path";
+const file = process.argv.at(-1);
+const mode = process.env.FAKE_EDIT;
+if (process.env.FAKE_REPORT) {
+  fs.writeFileSync(process.env.FAKE_REPORT, JSON.stringify({
+    argv: process.argv.slice(2),
+    fileMode: fs.statSync(file).mode & 0o777,
+    dirMode: fs.statSync(path.dirname(file)).mode & 0o777,
+    file,
+  }));
+}
+if (mode === "append") fs.appendFileSync(file, " edited\\n");
+if (mode === "fail") process.exit(3);
+`,
+    );
+    return {
+      ...process.env,
+      VISUAL: `"${process.execPath}" "${script}"`,
+      FAKE_EDIT: mode,
+      ...(report ? { FAKE_REPORT: report } : {}),
+    };
+  }
+
+  it.each([
+    ["an edit comes back without the editor's final newline", "append", { kind: "edited", text: "draft edited" }],
+    ["a file left alone is unchanged", "none", { kind: "unchanged" }],
+  ] as const)("editTextInEditor: %s", async (_name, mode, expected) => {
+    await expect(editTextInEditor("draft", { env: fakeEditorEnv(mode) })).resolves.toEqual(expected);
+  });
+
+  it("a failing editor leaves the draft alone and says how it ended", async () => {
+    const result = await editTextInEditor("draft", { env: fakeEditorEnv("fail") });
+    expect(result).toMatchObject({ kind: "failed", message: expect.stringContaining("exited with code 3") });
+  });
+
+  it("an editor that can't start names VISUAL and EDITOR", async () => {
+    const env = { ...process.env, VISUAL: path.join(makeTempDir("sg-no-editor-"), "missing-editor") };
+    const result = await editTextInEditor("draft", { env });
+    expect(result).toMatchObject({
+      kind: "failed",
+      message: expect.stringMatching(/Couldn't start .*Set VISUAL or EDITOR/),
+    });
+  });
+
+  async function editorSees(text: string) {
+    const report = path.join(makeTempDir("sg-editor-report-"), "report.json");
+    await editTextInEditor(text, { env: fakeEditorEnv("none", report) });
+    return JSON.parse(fs.readFileSync(report, "utf8")) as {
+      argv: string[];
+      fileMode: number;
+      dirMode: number;
+      file: string;
+    };
+  }
+
+  it("the draft travels only in a file that is removed afterwards", async () => {
+    const seen = await editorSees("private draft text");
+    expect(seen.argv).toEqual([seen.file]);
+    expect(fs.existsSync(path.dirname(seen.file))).toBe(false);
+  });
+
+  it.runIf(isPosix)("the draft file is 0600 in a 0700 folder", async () => {
+    const seen = await editorSees("private draft text");
+    expect([seen.fileMode, seen.dirMode]).toEqual([0o600, 0o700]);
   });
 });

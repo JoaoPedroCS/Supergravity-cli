@@ -51,10 +51,7 @@ export interface ToolCallPillStyle {
   badgeDim: boolean;
 }
 
-function categoryGlyphColor(
-  category: ToolCallCategory,
-  semantic: SemanticPalette,
-): string | undefined {
+function categoryGlyphColor(category: ToolCallCategory, semantic: SemanticPalette): string | undefined {
   switch (category) {
     case "edit":
       return semantic.toolEdit;
@@ -70,9 +67,7 @@ function categoryGlyphColor(
 }
 
 /** Classify a tool call into a visual category for icon and tinting hierarchy. */
-export function classifyToolCallCategory(
-  toolCall: Pick<ToolCallRecord, "kind" | "subagent">,
-): ToolCallCategory {
+export function classifyToolCallCategory(toolCall: Pick<ToolCallRecord, "kind" | "subagent">): ToolCallCategory {
   if (toolCall.subagent !== undefined) return "subagent";
   switch (toolCall.kind) {
     case "edit":
@@ -109,12 +104,7 @@ export function resolveToolCallPillStyle(
   const categoryColor = categoryGlyphColor(category, semantic);
   const outcome = toolCallOutcome(toolCall);
   const statusIcon = TOOL_STATUS_ICONS[outcome];
-  const glyph =
-    category === "subagent"
-      ? "◇"
-      : toolCall.kind
-        ? (TOOL_KIND_GLYPHS[toolCall.kind] ?? "·")
-        : undefined;
+  const glyph = category === "subagent" ? "◇" : toolCall.kind ? (TOOL_KIND_GLYPHS[toolCall.kind] ?? "·") : undefined;
 
   if (outcome === "succeeded" || outcome === "interrupted") {
     return {
@@ -183,8 +173,7 @@ export function toolCallStatusWord(
   }
 }
 
-const normalizeLabel = (text: string): string =>
-  text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+const normalizeLabel = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 function isNearDuplicate(a: string, b: string): boolean {
   const x = normalizeLabel(a);
@@ -216,19 +205,12 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
   const label = oneLine(toolCall.subagent?.role ?? toolCall.summary ?? baseLabel);
   const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
   const paths = rawPaths.map((p) => oneLine(workspaceRelativePath(p, workspaceRoot)));
-  const fullPath =
-    paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
-  const pathLabel =
-    fullPath && !label.includes(fullPath) && !baseLabel.includes(fullPath) ? fullPath : undefined;
-  const command =
-    toolCall.summary !== undefined && baseLabel.length > 0
-      ? oneLine(rawCommand(toolCall))
-      : undefined;
+  const fullPath = paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
+  const pathLabel = fullPath && !label.includes(fullPath) && !baseLabel.includes(fullPath) ? fullPath : undefined;
+  const command = toolCall.summary !== undefined && baseLabel.length > 0 ? oneLine(rawCommand(toolCall)) : undefined;
   const fileName = paths.length > 0 ? normalizeLabel(path.basename(paths[0]!)) : "";
   const commandLine =
-    command &&
-    !isNearDuplicate(command, label) &&
-    !(fileName.length > 0 && normalizeLabel(command).includes(fileName))
+    command && !isNearDuplicate(command, label) && !(fileName.length > 0 && normalizeLabel(command).includes(fileName))
       ? command
       : undefined;
   return { label, pathLabel, commandLine, iconPath: pathLabel ? rawPaths[0] : undefined };
@@ -238,11 +220,7 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
  * Lines shown under a tool row: command output in detailed views, and at every detail level
  * why a failed call failed (see `toolOutputPreview`).
  */
-export function toolResultLines(
-  toolCall: ToolCallRecord,
-  detailed: boolean,
-  expanded: boolean,
-): string[] {
+export function toolResultLines(toolCall: ToolCallRecord, detailed: boolean, expanded: boolean): string[] {
   return toolOutputPreview(toolCall, detailed, expanded).rows;
 }
 
@@ -274,10 +252,7 @@ export const CODE_RAIL_BORDER = {
 const INLINE_DIFF_DETAILED_MAX_LINES = 8;
 const INLINE_DIFF_BALANCED_MAX_LINES = 4;
 
-export function resolveInlineDiffMaxLines(
-  chatDetail: ChatDetail,
-  transcriptExpanded: boolean,
-): number {
+export function resolveInlineDiffMaxLines(chatDetail: ChatDetail, transcriptExpanded: boolean): number {
   if (transcriptExpanded) return EXPANDED_MAX_LINES;
   if (chatDetail === "detailed") return INLINE_DIFF_DETAILED_MAX_LINES;
   return INLINE_DIFF_BALANCED_MAX_LINES;
@@ -316,11 +291,7 @@ const MIN_PATH_WIDTH = 6;
  * Fit label and path into `width` cells: the label keeps at least half the room, the path is
  * cut in the middle, and a path with too little room left is dropped.
  */
-function fitHeader(
-  label: string,
-  pathText: string | undefined,
-  width: number,
-): { label: string; pathText?: string } {
+function fitHeader(label: string, pathText: string | undefined, width: number): { label: string; pathText?: string } {
   const labelWidth = cellWidth(label);
   if (!pathText) return { label: truncateCells(label, width) };
   if (labelWidth + 1 + cellWidth(pathText) <= width) return { label, pathText };
@@ -354,8 +325,8 @@ export function fittedToolHeader(
   const pathIcon = header.iconPath ? iconForPath(header.iconPath, options.fileIcons) : "";
   const added = diffPreview?.added ? `+${diffPreview.added}` : "";
   const removed = diffPreview?.removed ? `−${diffPreview.removed}` : "";
-  const exitText = toolCall.exitCode ? `exit ${toolCall.exitCode}` : "";
-  const statusWord = toolCallStatusWord(toolCall) ?? "";
+  const exitText = toolCall.exitCode || (toolCall.local && toolCall.exitCode === 0) ? `exit ${toolCall.exitCode}` : "";
+  const statusWord = toolCall.local && toolCall.interrupted ? "stopped" : (toolCallStatusWord(toolCall) ?? "");
   const suffix = [added, removed, exitText, statusWord].filter((part) => part.length > 0);
   const prefixWidth = cellWidth(`${style.statusIcon} ${style.glyph ? `${style.glyph} ` : ""}`);
   const suffixWidth = suffix.length > 0 ? 1 + cellWidth(suffix.join(" ")) : 0;
@@ -501,8 +472,7 @@ export const ToolCallPill = memo(function ToolCallPill({
               {style.glyph}
             </Text>
           </>
-        ) : null}
-        {" "}
+        ) : null}{" "}
         <Text color={style.labelColor} dimColor={style.labelDim} bold={style.labelBold}>
           {label}
         </Text>
@@ -522,11 +492,7 @@ export const ToolCallPill = memo(function ToolCallPill({
       </Text>
       {commandRows.map((command, i) => (
         <Box key={`c-${i}`} paddingLeft={2}>
-          <Text
-            color={style.category === "execute" ? semantic.command : undefined}
-            dimColor
-            wrap="truncate-end"
-          >
+          <Text color={style.category === "execute" ? semantic.command : undefined} dimColor wrap="truncate-end">
             {command.length > 0 ? command : " "}
           </Text>
         </Box>

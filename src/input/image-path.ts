@@ -10,12 +10,9 @@ import { ClipboardError, IMAGES_UNSUPPORTED_MESSAGE, MAX_IMAGE_BYTES } from "./c
 const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
 /** Identify PNG, JPEG or WebP from the leading magic bytes; null for anything else. */
-export function detectImageMimeType(
-  bytes: Uint8Array,
-): "image/png" | "image/jpeg" | "image/webp" | null {
+export function detectImageMimeType(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/webp" | null {
   const startsWith = (offset: number, signature: readonly number[]): boolean =>
-    bytes.length >= offset + signature.length &&
-    signature.every((byte, i) => bytes[offset + i] === byte);
+    bytes.length >= offset + signature.length && signature.every((byte, i) => bytes[offset + i] === byte);
   if (startsWith(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
     return "image/png";
   }
@@ -46,8 +43,7 @@ export function parsePastedPath(
   if (quoted) {
     candidate = quoted[2]!;
   }
-  const isWinPath =
-    platform === "win32" || /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith("\\\\");
+  const isWinPath = platform === "win32" || /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith("\\\\");
   const p = isWinPath ? path.win32 : path.posix;
 
   if (!quoted && !candidate.startsWith("file://") && !isWinPath) {
@@ -78,30 +74,18 @@ export function parsePastedPath(
   return null;
 }
 
-function resolveCandidateImagePath(
-  text: string,
-  options: { cwd?: string; home?: string } = {},
-): string | null {
+function resolveCandidateImagePath(text: string, options: { cwd?: string; home?: string } = {}): string | null {
   const filePath = parsePastedPath(text, options);
-  return filePath !== null && IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())
-    ? filePath
-    : null;
+  return filePath !== null && IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase()) ? filePath : null;
 }
 
 function assertImageSize(filePath: string, byteLength: number): void {
   if (byteLength > MAX_IMAGE_BYTES) {
-    throw new ClipboardError(
-      `${path.basename(filePath)} is too large to attach (max 20 MB)`,
-      "too_large",
-    );
+    throw new ClipboardError(`${path.basename(filePath)} is too large to attach (max 20 MB)`, "too_large");
   }
 }
 
-function assertValidImageStat(
-  filePath: string,
-  stat: fs.Stats,
-  imagesSupported?: boolean,
-): boolean {
+function assertValidImageStat(filePath: string, stat: fs.Stats, imagesSupported?: boolean): boolean {
   if (!stat.isFile()) {
     return false;
   }
@@ -116,10 +100,7 @@ function decodeImageBuffer(filePath: string, buf: Buffer): PromptImage {
   assertImageSize(filePath, buf.length);
   const detected = detectImageMimeType(buf);
   if (detected === null) {
-    throw new ClipboardError(
-      `Invalid image: ${path.basename(filePath)} is not a PNG, JPEG or WebP file`,
-      "failed",
-    );
+    throw new ClipboardError(`Invalid image: ${path.basename(filePath)} is not a PNG, JPEG or WebP file`, "failed");
   }
   return { data: buf.toString("base64"), mimeType: detected };
 }

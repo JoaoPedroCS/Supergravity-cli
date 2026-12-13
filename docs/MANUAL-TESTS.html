@@ -208,6 +208,32 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <pre>TMPDIR=/var/tmp npm test -- tests/acp/subprocess-policy.test.ts -t "prunes old debug runs"</pre></li>
 </ul>
 
+<h2>11. Supergravity 0.6.0</h2>
+<ul>
+<li><label><input type="checkbox"> On Linux and macOS, open Ctrl+G, edit in vi, resize and save. Check the unsent draft and usable keys on return.</label>
+<pre>VISUAL=vi npm start</pre>
+<pre>Edit this draft.</pre></li>
+<li><label><input type="checkbox"> Use Ctrl+G in Agents. Check that the GUI editor waits for close and returns the edited draft.</label>
+<pre>VISUAL="code --wait" npm start</pre>
+<pre>Change this line.</pre></li>
+<li><label><input type="checkbox"> In default approval mode, open Ctrl+G during the turn. Check that the pending approval appears in full on return.</label>
+<pre>Run the shell command pwd and report the result.</pre></li>
+<li><label><input type="checkbox"> In tmux or screen, try Ctrl+X Ctrl+S and Ctrl+Enter. Each should send the draft once.</label>
+<pre>Reply with just OK.</pre></li>
+<li><label><input type="checkbox"> On Windows, check that Ctrl+G keeps the draft and explains why editing is unavailable.</label>
+<pre>Preserve this draft.</pre></li>
+<li><label><input type="checkbox"> In Windows PowerShell, check startup from an absolute agy PATH entry and a diagnostic with only relative entries.</label>
+<pre>npm start</pre>
+<pre>$save = $env:Path; $node = (Get-Command node).Source; try { $env:Path = '.'; &amp; $node dist/cli.js } finally { $env:Path = $save }</pre></li>
+<li><label><input type="checkbox"> On Windows, type ! alone, then run the pipeline. Check the quoted words in local output.</label>
+<pre>echo "a b" | findstr "a b"</pre></li>
+<li><label><input type="checkbox"> On POSIX, type ! alone, run the pipeline and press Esc. Check that output stops and the row settles.</label>
+<pre>while true; do echo tick; sleep 1; done | cat</pre></li>
+<li><label><input type="checkbox"> With Planner keepalive enabled and a Builder running, submit during a refresh. Check one reply and continued Builder activity.</label>
+<pre>Delegate a read-only review of README.md to a Builder.</pre>
+<pre>Report progress without stopping the Builder.</pre></li>
+</ul>
+
 <h2>Finish</h2>
 <ul>
 <li><label><input type="checkbox"> Restore settings.</label>

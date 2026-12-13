@@ -3,10 +3,7 @@ import type { DOMElement } from "ink";
 import wrapAnsi from "wrap-ansi";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
-import {
-  extractSgrMousePointerEvents,
-  extractSgrMouseWheelEventsWithCoords,
-} from "./terminal.js";
+import { extractSgrMousePointerEvents, extractSgrMouseWheelEventsWithCoords } from "./terminal.js";
 import { cellWidth, expandTabsInkCompat, truncateCells } from "./text-layout.js";
 
 export interface SelectionPoint {
@@ -62,11 +59,7 @@ function stripSelectionAnsi(text: string): string {
   return text.replace(OSC8_LINK_RE, "").replace(ANSI_SGR_RE, "");
 }
 
-function sliceLineByCells(
-  line: string,
-  startCol: number,
-  endCol: number,
-): { text: string; startCol: number } {
+function sliceLineByCells(line: string, startCol: number, endCol: number): { text: string; startCol: number } {
   if (line.length === 0 || endCol < startCol) {
     return { text: "", startCol };
   }
@@ -105,21 +98,14 @@ export function clipContentSelectionToViewport(
   scrollOffset: number,
   viewportHeight: number,
 ): SelectionRange | null {
-  if (
-    viewportHeight <= 0 ||
-    range.endRow < scrollOffset ||
-    range.startRow >= scrollOffset + viewportHeight
-  ) {
+  if (viewportHeight <= 0 || range.endRow < scrollOffset || range.startRow >= scrollOffset + viewportHeight) {
     return null;
   }
   return {
     startRow: Math.max(0, range.startRow - scrollOffset),
     startCol: range.startRow < scrollOffset ? 0 : range.startCol,
     endRow: Math.min(viewportHeight - 1, range.endRow - scrollOffset),
-    endCol:
-      range.endRow >= scrollOffset + viewportHeight
-        ? Number.POSITIVE_INFINITY
-        : range.endCol,
+    endCol: range.endRow >= scrollOffset + viewportHeight ? Number.POSITIVE_INFINITY : range.endCol,
   };
 }
 
@@ -149,10 +135,7 @@ function resolveSelectionLine(entry: SelectionLine | undefined): { text: string;
  * ANSI escapes, trimming trailing whitespace per row, and trimming leading/trailing
  * empty lines.
  */
-export function extractSelectedText(
-  lines: readonly SelectionLine[],
-  range: SelectionRange,
-): string {
+export function extractSelectedText(lines: readonly SelectionLine[], range: SelectionRange): string {
   if (lines.length === 0) {
     return "";
   }
@@ -170,21 +153,11 @@ export function extractSelectedText(
     let slice: string;
     if (startRow === endRow) {
       const from = Math.max(minCol, range.startCol);
-      slice =
-        range.endCol < from
-          ? ""
-          : sliceLineByCells(plain, from, range.endCol).text;
+      slice = range.endCol < from ? "" : sliceLineByCells(plain, from, range.endCol).text;
     } else if (row === startRow) {
-      slice = sliceLineByCells(
-        plain,
-        Math.max(minCol, range.startCol),
-        Number.POSITIVE_INFINITY,
-      ).text;
+      slice = sliceLineByCells(plain, Math.max(minCol, range.startCol), Number.POSITIVE_INFINITY).text;
     } else if (row === endRow) {
-      slice =
-        range.endCol < minCol
-          ? ""
-          : sliceLineByCells(plain, minCol, range.endCol).text;
+      slice = range.endCol < minCol ? "" : sliceLineByCells(plain, minCol, range.endCol).text;
     } else {
       slice = sliceLineByCells(plain, minCol, Number.POSITIVE_INFINITY).text;
     }
@@ -368,9 +341,7 @@ function paintNodeToGrid(
       rowJoins[targetRow] = joins[rowIdx];
       const line = lines[rowIdx] ?? "";
       if (line.length > 0) {
-        rowMinCols[targetRow] = rightAligned
-          ? Math.min(rowMinCols[targetRow]!, Math.max(clip.x1, x + padLeft))
-          : 0;
+        rowMinCols[targetRow] = rightAligned ? Math.min(rowMinCols[targetRow]!, Math.max(clip.x1, x + padLeft)) : 0;
       }
       let col = x + padLeft;
       let lastWrittenCol = -1;
@@ -415,23 +386,12 @@ function paintNodeToGrid(
   }
 
   const nextRightAligned =
-    rightAligned ||
-    node.style?.justifyContent === "flex-end" ||
-    node.style?.alignItems === "flex-end";
+    rightAligned || node.style?.justifyContent === "flex-end" || node.style?.alignItems === "flex-end";
   const childOffsetX = x - normalizeOffset(node.style?.contentOffsetX);
   const childOffsetY = y - normalizeOffset(node.style?.contentOffsetY);
   for (const child of node.childNodes) {
     if (child.nodeName !== "#text") {
-      paintNodeToGrid(
-        child,
-        childOffsetX,
-        childOffsetY,
-        nextClip,
-        grid,
-        rowMinCols,
-        rowJoins,
-        nextRightAligned,
-      );
+      paintNodeToGrid(child, childOffsetX, childOffsetY, nextClip, grid, rowMinCols, rowJoins, nextRightAligned);
     }
   }
 }
@@ -450,9 +410,7 @@ function paintViewportSlice(
     return [];
   }
 
-  const grid: string[][] = Array.from({ length: rowCount }, () =>
-    Array.from({ length: width }, () => " "),
-  );
+  const grid: string[][] = Array.from({ length: rowCount }, () => Array.from({ length: width }, () => " "));
   const rowMinCols = Array.from({ length: rowCount }, () => Number.POSITIVE_INFINITY);
   const clip: ClipRect = { x1: 0, x2: width, y1: 0, y2: rowCount };
   const childOffsetX = -normalizeOffset(viewportNode.style?.contentOffsetX);
@@ -555,24 +513,13 @@ function isRawEscape(chunk: string): boolean {
   return chunk === "\u001b" || /^\u001b\[27(?:;1(?::1)?)?u$/.test(chunk);
 }
 
-function selectionRangeEqual(
-  a: SelectionRange | null,
-  b: SelectionRange | null,
-): boolean {
+function selectionRangeEqual(a: SelectionRange | null, b: SelectionRange | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return (
-    a.startRow === b.startRow &&
-    a.startCol === b.startCol &&
-    a.endRow === b.endRow &&
-    a.endCol === b.endCol
-  );
+  return a.startRow === b.startRow && a.startCol === b.startCol && a.endRow === b.endRow && a.endCol === b.endCol;
 }
 
-function selectionLineEqual(
-  a: SelectionLine | undefined,
-  b: SelectionLine | undefined,
-): boolean {
+function selectionLineEqual(a: SelectionLine | undefined, b: SelectionLine | undefined): boolean {
   if (a === b) return true;
   if (typeof a === "string" && typeof b === "string") return a === b;
   if (typeof a === "object" && typeof b === "object" && a !== null && b !== null) {
@@ -632,9 +579,7 @@ export function useChatMouseSelection({
   // Mirrors the latest result so no-op updates skip setState entirely (a
   // functional updater that returns `prev` can still cost one render).
   const resultRef = useRef(result);
-  const setResult = (
-    update: (prev: ChatMouseSelectionResult) => ChatMouseSelectionResult,
-  ): void => {
+  const setResult = (update: (prev: ChatMouseSelectionResult) => ChatMouseSelectionResult): void => {
     const next = update(resultRef.current);
     if (next === resultRef.current) return;
     resultRef.current = next;
@@ -736,17 +681,13 @@ export function useChatMouseSelection({
         }
       };
 
-      const readOffset = (): number =>
-        latestRef.current.getScrollOffset?.() ?? scrollOffsetRef.current;
+      const readOffset = (): number => latestRef.current.getScrollOffset?.() ?? scrollOffsetRef.current;
 
       if (wheelEvents.length > 0 && dragRef.current.anchor !== null) {
         const state = dragRef.current;
         if (rect && rect.width > 0 && rect.height > 0) {
           const lastWheel = wheelEvents[wheelEvents.length - 1]!;
-          state.pointerViewport = clamp(
-            lastWheel.x - 1 - rect.left,
-            lastWheel.y - 1 - rect.top,
-          );
+          state.pointerViewport = clamp(lastWheel.x - 1 - rect.left, lastWheel.y - 1 - rect.top);
         }
         if (state.pointerViewport) {
           const postWheelOffset = readOffset();
@@ -755,10 +696,7 @@ export function useChatMouseSelection({
             col: state.pointerViewport.col,
           };
           state.current = nextCurrent;
-          if (
-            nextCurrent.row !== state.anchor!.row ||
-            nextCurrent.col !== state.anchor!.col
-          ) {
+          if (nextCurrent.row !== state.anchor!.row || nextCurrent.col !== state.anchor!.col) {
             state.isDragging = true;
           }
         }
@@ -838,9 +776,7 @@ export function useChatMouseSelection({
                   return { row: currentOffset + vpPoint.row, col: vpPoint.col };
                 })()
               : (state.current ?? state.anchor);
-          const didDrag =
-            state.isDragging &&
-            (endPoint.row !== state.anchor.row || endPoint.col !== state.anchor.col);
+          const didDrag = state.isDragging && (endPoint.row !== state.anchor.row || endPoint.col !== state.anchor.col);
           const contentRange = normalizeSelection(state.anchor, endPoint);
           const cachedVisible = visibleLinesRef.current;
           const cachedVisibleOffset = visibleLinesOffsetRef.current;
@@ -864,10 +800,7 @@ export function useChatMouseSelection({
               return false;
             };
             if (hasMissingRow()) {
-              const fallback = latestRef.current.getFallbackContentRows?.(
-                contentRange.startRow,
-                contentRange.endRow,
-              );
+              const fallback = latestRef.current.getFallbackContentRows?.(contentRange.startRow, contentRange.endRow);
               if (fallback) {
                 for (const [r, line] of fallback) {
                   if (!cachedContent.has(r)) {

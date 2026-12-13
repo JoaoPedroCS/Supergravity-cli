@@ -1,4 +1,5 @@
 import { promptRestRows } from "./app/use-layout-budget.js";
+import type { EditDraft } from "./use-external-editor.js";
 import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text } from "ink";
@@ -19,10 +20,7 @@ import {
   isNestedBuilder,
   resolveBadgeRole,
 } from "./AgentsSessionList.js";
-import {
-  AgentsHeader,
-  type SessionPreviewInfo,
-} from "./AgentsHeader.js";
+import { AgentsHeader, type SessionPreviewInfo } from "./AgentsHeader.js";
 import { useAgentsSelection } from "./app/use-agents-selection.js";
 import { computeCheckoutSharing } from "./checkout-sharing.js";
 import { formatScrollIndicators } from "./use-windowed-list.js";
@@ -75,6 +73,7 @@ export interface SessionSwitcherProps {
   historyEntries?: readonly string[];
   /** Whether the draft may attach images (`promptCapabilities.image`). */
   imagesSupported?: boolean;
+  editDraft?: EditDraft;
   onAttachError?: (message: string) => void;
   /** The slash commands the draft offers (the ones that work without a session). */
   slashFilter?: (name: string) => boolean;
@@ -145,6 +144,7 @@ export function SessionSwitcher({
   onSubmitPrompt,
   historyEntries,
   imagesSupported,
+  editDraft,
   onAttachError,
   slashFilter,
   draftHint,
@@ -161,10 +161,7 @@ export function SessionSwitcher({
   onClose,
 }: SessionSwitcherProps): React.JSX.Element {
   const currentTheme = useTheme();
-  const { columns: effectiveColumns, rows: effectiveRows } = useTerminalSize(
-    columns,
-    rows,
-  );
+  const { columns: effectiveColumns, rows: effectiveRows } = useTerminalSize(columns, rows);
 
   const fallbackDefaultPreview = useMemo<SessionPreviewInfo>(
     () =>
@@ -206,12 +203,8 @@ export function SessionSwitcher({
   const [draftBoxRows, setDraftBoxRows] = useState(promptRestRows(chrome));
   const hintShown = Boolean(draftNotice || (draftHint && draftHint !== dismissedHint));
 
-  const isOrchestratorPreview = Boolean(
-    hoveredPreview.isCustomOrchestrator || hoveredPreview.orchestratorPair,
-  );
-  const hoveredThemeModelId = isOrchestratorPreview
-    ? "orchestrator"
-    : hoveredPreview.modelId;
+  const isOrchestratorPreview = Boolean(hoveredPreview.isCustomOrchestrator || hoveredPreview.orchestratorPair);
+  const hoveredThemeModelId = isOrchestratorPreview ? "orchestrator" : hoveredPreview.modelId;
   const hoveredThemeEffort = isOrchestratorPreview ? undefined : hoveredPreview.effort;
   const hoveredTheme = useMemo(
     () =>
@@ -256,7 +249,8 @@ export function SessionSwitcher({
   const pendingLine = lines.findIndex((line) => line.kind === "pending");
   const sessionLines = lines.length - (pendingLine >= 0 ? 1 : 0);
   const minListRows = sessionLines > 0 ? 1 : 0;
-  const rowsBesideDraft = (compact ? 0 : HOME_BORDER_ROWS) + PINNED_NEW_SESSION_ROWS + (hintShown ? 1 : 0) + FOOTER_MIN_ROWS;
+  const rowsBesideDraft =
+    (compact ? 0 : HOME_BORDER_ROWS) + PINNED_NEW_SESSION_ROWS + (hintShown ? 1 : 0) + FOOTER_MIN_ROWS;
   // The draft (and its completion list) may grow into everything but the selected row.
   const draftMaxRows = Math.max(promptRestRows(chrome), effectiveRows - rowsBesideDraft - minListRows);
   const coreRows = rowsBesideDraft + Math.min(draftBoxRows, draftMaxRows);
@@ -282,25 +276,15 @@ export function SessionSwitcher({
   const reservedList = fits(extraListRows > 0, extraListRows) ? extraListRows : 0;
   const showPinnedDivider = fits(true, 1);
   const showFooterSpacer = fits(true, 1);
-  const listBudget = Math.max(
-    1,
-    minListRows + pendingRows + reservedList + spareRows,
-  );
+  const listBudget = Math.max(1, minListRows + pendingRows + reservedList + spareRows);
   const showMoreRow = lines.length > listBudget && listBudget >= 2 + pendingRows;
   const windowRows = showMoreRow ? listBudget - 1 : listBudget;
 
-  const selectedLine = lines.findIndex(
-    (line) => line.kind === "open" && line.badge.sessionId === resolvedKey,
-  );
+  const selectedLine = lines.findIndex((line) => line.kind === "open" && line.badge.sessionId === resolvedKey);
   const maxStart = Math.max(0, lines.length - windowRows);
   let start =
     selectedLine >= 0
-      ? adjustScrollWindow(
-          windowStart,
-          pendingLine >= 0 ? pendingLine : selectedLine,
-          lines.length,
-          windowRows,
-        )
+      ? adjustScrollWindow(windowStart, pendingLine >= 0 ? pendingLine : selectedLine, lines.length, windowRows)
       : Math.min(windowStart, maxStart);
   if (selectedLine >= 0 && selectedLine < start) start = selectedLine;
   useEffect(() => {
@@ -309,17 +293,12 @@ export function SessionSwitcher({
     }
   }, [start, windowStart]);
   const visible = lines.slice(start, start + windowRows);
-  const countSessions = (part: AgentListLine[]) =>
-    part.filter((line) => line.kind === "open").length;
+  const countSessions = (part: AgentListLine[]) => part.filter((line) => line.kind === "open").length;
   const above = countSessions(lines.slice(0, start));
   const below = countSessions(lines.slice(start + windowRows));
 
   return (
-    <ThemeProvider
-      modelId={hoveredThemeModelId}
-      effort={hoveredThemeEffort}
-      colorMode={currentTheme.colorMode}
-    >
+    <ThemeProvider modelId={hoveredThemeModelId} effort={hoveredThemeEffort} colorMode={currentTheme.colorMode}>
       <Box
         flexDirection="column"
         flexGrow={1}
@@ -329,125 +308,118 @@ export function SessionSwitcher({
         borderColor={accent}
         paddingX={1}
       >
-      {showHeader ? (
-        <AgentsHeader
-          compact={compact}
-          badges={badges}
-          preview={hoveredPreview}
-          mascotState={mascotState}
-          mouseEnabled={mouseEnabled}
-          columns={effectiveColumns}
-          agyVersion={agyVersion}
-          accountTier={accountTier}
-          sharedLine={showSharedLine ? sharedLine : null}
-        />
-      ) : null}
-
-      <Box
-        flexDirection="column"
-        flexGrow={1}
-        flexShrink={1}
-        minHeight={0}
-        overflow="hidden"
-      >
-        <AgentsSessionList
-          lines={visible}
-          start={start}
-          resolvedKey={resolvedKey}
-          activeSessionId={activeSessionId}
-          localMeta={localMeta}
-          stepProgress={stepProgress}
-          sessionPreviews={sessionPreviews}
-          builderTtl={builderTtl}
-          checkoutMarks={sharing.marks}
-          effectiveColumns={effectiveColumns}
-          accent={accent}
-        />
-        {showMoreRow ? (
-          <Text dimColor wrap="truncate">
-            {formatScrollIndicators(above, below)}
-          </Text>
+        {showHeader ? (
+          <AgentsHeader
+            compact={compact}
+            badges={badges}
+            preview={hoveredPreview}
+            mascotState={mascotState}
+            mouseEnabled={mouseEnabled}
+            columns={effectiveColumns}
+            agyVersion={agyVersion}
+            accountTier={accountTier}
+            sharedLine={showSharedLine ? sharedLine : null}
+          />
         ) : null}
-      </Box>
 
-      <Box flexDirection="column" flexShrink={0}>
-        {showPinnedDivider ? (
-          <Text dimColor wrap="truncate">
-            {"─".repeat(innerColumns)}
-          </Text>
-        ) : null}
-        <Box flexDirection="row" gap={1}>
-          <Text color={resolvedKey === NEW_KEY ? accent : undefined}>
-            {resolvedKey === NEW_KEY ? "›" : " "}
-          </Text>
-          <Text
-            bold={resolvedKey === NEW_KEY}
-            color={resolvedKey === NEW_KEY ? currentTheme.semantic.statusSuccess : undefined}
-          >
-            + New session
-          </Text>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden">
+          <AgentsSessionList
+            lines={visible}
+            start={start}
+            resolvedKey={resolvedKey}
+            activeSessionId={activeSessionId}
+            localMeta={localMeta}
+            stepProgress={stepProgress}
+            sessionPreviews={sessionPreviews}
+            builderTtl={builderTtl}
+            checkoutMarks={sharing.marks}
+            effectiveColumns={effectiveColumns}
+            accent={accent}
+          />
+          {showMoreRow ? (
+            <Text dimColor wrap="truncate">
+              {formatScrollIndicators(above, below)}
+            </Text>
+          ) : null}
         </Box>
-      </Box>
 
-      <Box flexDirection="column" flexShrink={0}>
-        {quotaLine && showQuota ? (
-          <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
+        <Box flexDirection="column" flexShrink={0}>
+          {showPinnedDivider ? (
+            <Text dimColor wrap="truncate">
+              {"─".repeat(innerColumns)}
+            </Text>
+          ) : null}
+          <Box flexDirection="row" gap={1}>
+            <Text color={resolvedKey === NEW_KEY ? accent : undefined}>{resolvedKey === NEW_KEY ? "›" : " "}</Text>
             <Text
-              wrap="truncate"
-              color={usageColor(quotaLine.percent, currentTheme.colorMode)}
-              dimColor={quotaLine.dim}
+              bold={resolvedKey === NEW_KEY}
+              color={resolvedKey === NEW_KEY ? currentTheme.semantic.statusSuccess : undefined}
             >
-              {quotaLine.text}
+              + New session
             </Text>
           </Box>
-        ) : null}
-        <AgentsDraftBar
-          defaultPreview={fallbackDefaultPreview}
-          columns={innerColumns}
-          chrome={chrome}
-          hint={draftHint}
-          notice={draftNotice}
-          dismissedHint={dismissedHint}
-          onDismissedHintChange={setDismissedHint}
-          showDefaults={showDefaults}
-          draft={draft}
-          onAttachError={onAttachError}
-          onDraftChange={(value) => {
-            setEditingDraft(value.length > 0);
-            onDraftChange?.(value);
-          }}
-          onSubmitPrompt={onSubmitPrompt}
-          onMoveSelection={moveSelection}
-          maxRows={draftMaxRows}
-          terminalRows={effectiveRows}
-          onBoxRowsChange={setDraftBoxRows}
-          {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
-          {...(historyEntries !== undefined ? { historyEntries } : {})}
-          {...(imagesSupported !== undefined ? { imagesSupported } : {})}
-          {...(mouseEnabled !== undefined ? { mouseEnabled } : {})}
-          {...(slashFilter ? { slashFilter } : {})}
-          onActivateSelectedRow={() => {
-            clearConfirm();
-            const key = getSelectedKey();
-            if (key === NEW_KEY) {
-              onNewSession();
-            } else {
-              onSelectSession(key);
-            }
-          }}
-          onClose={onClose}
-          onEscape={handleDraftEscape}
-          onActivity={clearConfirm}
-        />
-      </Box>
+        </Box>
 
-      <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
-        <Text dimColor wrap="truncate">
-          {editingDraft
-            ? keyHints("historySearch", "agentsCancel", "agentsBack")
-            : keyHints("agentsNavigate", "agentsOpen", "agentsCancel", "agentsBack")}
-        </Text>
-      </Box>
+        <Box flexDirection="column" flexShrink={0}>
+          {quotaLine && showQuota ? (
+            <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
+              <Text
+                wrap="truncate"
+                color={usageColor(quotaLine.percent, currentTheme.colorMode)}
+                dimColor={quotaLine.dim}
+              >
+                {quotaLine.text}
+              </Text>
+            </Box>
+          ) : null}
+          <AgentsDraftBar
+            defaultPreview={fallbackDefaultPreview}
+            columns={innerColumns}
+            chrome={chrome}
+            hint={draftHint}
+            notice={draftNotice}
+            dismissedHint={dismissedHint}
+            onDismissedHintChange={setDismissedHint}
+            showDefaults={showDefaults}
+            draft={draft}
+            onAttachError={onAttachError}
+            onDraftChange={(value) => {
+              setEditingDraft(value.length > 0);
+              onDraftChange?.(value);
+            }}
+            onSubmitPrompt={onSubmitPrompt}
+            onMoveSelection={moveSelection}
+            maxRows={draftMaxRows}
+            terminalRows={effectiveRows}
+            onBoxRowsChange={setDraftBoxRows}
+            {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
+            {...(historyEntries !== undefined ? { historyEntries } : {})}
+            {...(imagesSupported !== undefined ? { imagesSupported } : {})}
+            {...(editDraft ? { editDraft } : {})}
+            {...(mouseEnabled !== undefined ? { mouseEnabled } : {})}
+            {...(slashFilter ? { slashFilter } : {})}
+            onActivateSelectedRow={() => {
+              clearConfirm();
+              const key = getSelectedKey();
+              if (key === NEW_KEY) {
+                onNewSession();
+              } else {
+                onSelectSession(key);
+              }
+            }}
+            onClose={onClose}
+            onEscape={handleDraftEscape}
+            onActivity={clearConfirm}
+          />
+        </Box>
+
+        <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
+          <Text dimColor wrap="truncate">
+            {editingDraft
+              ? keyHints("historySearch", "agentsCancel", "agentsBack")
+              : keyHints("agentsNavigate", "agentsOpen", "agentsCancel", "agentsBack")}
+          </Text>
+        </Box>
       </Box>
     </ThemeProvider>
   );

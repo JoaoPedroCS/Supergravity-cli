@@ -5,11 +5,7 @@ import { cleanTranscriptText } from "../util/terminal-text.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
 import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
-import {
-  PickerFrame,
-  ScrollIndicators,
-  useWindowedList,
-} from "./use-windowed-list.js";
+import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 function printableOtherInput(input: string): string {
@@ -111,9 +107,7 @@ function AskQuestionStep({
   const selectItem = (index: number): void => {
     if (isEditingOther) {
       if (isMultiSelect) {
-        const chosen = options.filter((_, optionIndex) =>
-          selectedIndices.has(optionIndex),
-        );
+        const chosen = options.filter((_, optionIndex) => selectedIndices.has(optionIndex));
         if (otherText.trim().length > 0) {
           chosen.push(otherText.trim());
         }
@@ -127,17 +121,11 @@ function AskQuestionStep({
     }
 
     if (isMultiSelect) {
-      if (
-        index === otherIndex &&
-        otherText.trim().length === 0 &&
-        selectedIndices.size === 0
-      ) {
+      if (index === otherIndex && otherText.trim().length === 0 && selectedIndices.size === 0) {
         setIsEditingOther(true);
         return;
       }
-      const chosen = options.filter((_, optionIndex) =>
-        selectedIndices.has(optionIndex),
-      );
+      const chosen = options.filter((_, optionIndex) => selectedIndices.has(optionIndex));
       if (otherText.trim().length > 0) {
         chosen.push(otherText.trim());
       }
@@ -208,30 +196,19 @@ function AskQuestionStep({
       return;
     }
 
-    if (
-      focused === otherIndex &&
-      printableInput &&
-      !key.ctrl &&
-      !key.meta
-    ) {
+    if (focused === otherIndex && printableInput && !key.ctrl && !key.meta) {
       setIsEditingOther(true);
       setOtherText((prev) => prev + printableInput);
     }
   });
 
-  const keys = isMultiSelect
-    ? "↑/↓ Navigate · Space Toggle · Enter Confirm"
-    : "↑/↓ Navigate · Enter Select";
+  const keys = isMultiSelect ? "↑/↓ Navigate · Space Toggle · Enter Confirm" : "↑/↓ Navigate · Enter Select";
   const hint = `${keys} · Esc ${escLabel}`;
   const visibleCount = Math.min(maxVisible, itemCount - nav.windowStart);
 
   return (
     <PickerFrame
-      title={
-        questionCount > 1
-          ? `Question ${questionIndex + 1} of ${questionCount}`
-          : "Question"
-      }
+      title={questionCount > 1 ? `Question ${questionIndex + 1} of ${questionCount}` : "Question"}
       hint={hint}
       condensed={condensed}
     >
@@ -247,9 +224,7 @@ function AskQuestionStep({
               <Box key="other" flexDirection="row" gap={1}>
                 <Text color={isFocused ? accent : undefined} bold={isFocused}>
                   {isFocused ? "❯" : " "} Other
-                  {isEditingOther || otherText.length > 0
-                    ? `: ${otherText}${isEditingOther ? "▌" : ""}`
-                    : ""}
+                  {isEditingOther || otherText.length > 0 ? `: ${otherText}${isEditingOther ? "▌" : ""}` : ""}
                 </Text>
               </Box>
             );
@@ -284,9 +259,7 @@ export function AskQuestionPicker({
   // One entry per answered question, so Back can restore what was chosen there.
   const [answered, setAnswered] = useState<AnsweredStep[]>([]);
   const [initialFocus, setInitialFocus] = useState(0);
-  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
-    () => new Set(),
-  );
+  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
   const [otherText, readOtherText, setOtherText] = useChunkSafeState("");
   const [isEditingOther, setIsEditingOther] = useState(false);
   const terminal = useTerminalSize(columns);
@@ -307,10 +280,7 @@ export function AskQuestionPicker({
   );
 
   const advanceWithAnswer = (answer: string, focus: number): void => {
-    const nextAnswered = [
-      ...answered,
-      { answer, focus, selectedIndices, otherText: readOtherText() },
-    ];
+    const nextAnswered = [...answered, { answer, focus, selectedIndices, otherText: readOtherText() }];
     if (questionIndex + 1 < questions.length) {
       setAnswered(nextAnswered);
       setQuestionIndex((prev) => prev + 1);

@@ -53,9 +53,7 @@ export interface DiffHunk {
   lines: DiffLine[];
 }
 
-export type FileDiff =
-  | { kind: "patch"; hunks: DiffHunk[] }
-  | { kind: "notice"; message: string };
+export type FileDiff = { kind: "patch"; hunks: DiffHunk[] } | { kind: "notice"; message: string };
 
 /** Each read (the list, or one file's diff) gets this long for all of its Git commands together. */
 const STATUS_TIMEOUT_MS = 5_000;
@@ -89,10 +87,14 @@ interface Repository {
 
 function describeFailure(result: Extract<GitResult, { ok: false }>, what: string, budgetMs: number): string {
   switch (result.reason) {
-    case "missing-git": return "git was not found";
-    case "timeout": return `${what} timed out after ${budgetMs / 1000} s`;
-    case "too-large": return `${what} printed too much to show`;
-    default: return `${what} failed: ${result.stderr.trim().split("\n")[0] ?? ""}`.trim();
+    case "missing-git":
+      return "git was not found";
+    case "timeout":
+      return `${what} timed out after ${budgetMs / 1000} s`;
+    case "too-large":
+      return `${what} printed too much to show`;
+    default:
+      return `${what} failed: ${result.stderr.trim().split("\n")[0] ?? ""}`.trim();
   }
 }
 
@@ -130,13 +132,28 @@ function filterOverrides(configOutput: string): { names: string[]; args: string[
   return { names: [...names], args };
 }
 
-async function openRepository(folder: string, budgetMs: number): Promise<Repository | Exclude<WorkingTreeStatus, { kind: "repo" }>> {
+async function openRepository(
+  folder: string,
+  budgetMs: number,
+): Promise<Repository | Exclude<WorkingTreeStatus, { kind: "repo" }>> {
   const end = performance.now() + budgetMs;
   const timeLeft = () => Math.max(0, Math.floor(end - performance.now()));
   const { env: gitEnv } = await gitEnvForFolder(folder, process.env, timeLeft());
   const env = anchoredEnv(gitEnv, folder);
-  const run = async (cwd: string, args: readonly string[], maxBytes: number, input?: string, prefix: readonly string[] = []): Promise<GitRun> => {
-    const result = await runGit([...prefix, ...args], { cwd, env, timeoutMs: timeLeft(), maxBytes, ...(input !== undefined ? { input } : {}) });
+  const run = async (
+    cwd: string,
+    args: readonly string[],
+    maxBytes: number,
+    input?: string,
+    prefix: readonly string[] = [],
+  ): Promise<GitRun> => {
+    const result = await runGit([...prefix, ...args], {
+      cwd,
+      env,
+      timeoutMs: timeLeft(),
+      maxBytes,
+      ...(input !== undefined ? { input } : {}),
+    });
     if (result.ok) return result;
     return { ...result, message: describeFailure(result, `git ${args.find((arg) => !arg.startsWith("-"))}`, budgetMs) };
   };
@@ -154,7 +171,11 @@ async function openRepository(folder: string, budgetMs: number): Promise<Reposit
     return { kind: "error", message: `${config.message}, so /diff can't switch Git filters off` };
   }
   const overrides = filterOverrides(config.ok ? config.stdout.toString("utf8") : "");
-  if (!overrides) return { kind: "error", message: "a configured Git filter can't be switched off, so /diff won't read the work tree" };
+  if (!overrides)
+    return {
+      kind: "error",
+      message: "a configured Git filter can't be switched off, so /diff won't read the work tree",
+    };
   return {
     root,
     filters: overrides.names,
@@ -235,12 +256,29 @@ function parseStatus(output: Buffer): { branch: string | null; files: ChangedFil
       const orig = renamed ? fields[(i += 1)] : undefined;
       const name = named(exact && (orig?.exact ?? true));
       if (xy[0] !== ".") {
-        files.push({ path: file, side: "staged", kind: xy[0]!, added: null, removed: null, ...(orig ? { origPath: orig.text } : {}), ...name });
+        files.push({
+          path: file,
+          side: "staged",
+          kind: xy[0]!,
+          added: null,
+          removed: null,
+          ...(orig ? { origPath: orig.text } : {}),
+          ...name,
+        });
       }
-      if (xy[1] !== ".") files.push({ path: file, side: "unstaged", kind: xy[1]!, added: null, removed: null, ...name });
+      if (xy[1] !== ".")
+        files.push({ path: file, side: "unstaged", kind: xy[1]!, added: null, removed: null, ...name });
     } else if (record.startsWith("u ")) {
       const parts = record.split(" ");
-      files.push({ path: parts.slice(10).join(" "), side: "unstaged", kind: "U", added: null, removed: null, conflict: parts[1]!, ...named(exact) });
+      files.push({
+        path: parts.slice(10).join(" "),
+        side: "unstaged",
+        kind: "U",
+        added: null,
+        removed: null,
+        conflict: parts[1]!,
+        ...named(exact),
+      });
     } else if (record.startsWith("? ")) {
       files.push({ path: record.slice(2), side: "untracked", kind: "?", added: null, removed: null, ...named(exact) });
     }
@@ -252,7 +290,11 @@ function parseStatus(output: Buffer): { branch: string | null; files: ChangedFil
 async function filteredPaths(repo: Repository, paths: readonly string[]): Promise<Set<string>> {
   const filtered = new Set<string>();
   if (paths.length === 0 || repo.filters.length === 0) return filtered;
-  const result = await repo.git(["check-attr", "-z", "--stdin", "filter"], STATUS_MAX_BYTES, paths.map((p) => `${p}\0`).join(""));
+  const result = await repo.git(
+    ["check-attr", "-z", "--stdin", "filter"],
+    STATUS_MAX_BYTES,
+    paths.map((p) => `${p}\0`).join(""),
+  );
   // Unknown: treat every path as filtered rather than read one through a filter.
   if (!result.ok) return new Set(paths);
   const fields = result.stdout.toString("utf8").split("\0");
@@ -270,18 +312,26 @@ export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TI
   try {
     const repo = await openRepository(folder, budgetMs);
     if ("kind" in repo) return repo;
-    const status = await repo.git(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=dirty"], STATUS_MAX_BYTES);
+    const status = await repo.git(
+      ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=dirty"],
+      STATUS_MAX_BYTES,
+    );
     if (!status.ok) return { kind: "error", message: status.message };
     const { branch, files } = parseStatus(status.stdout);
     const base = await stagedBase(repo);
     const [staged, unstaged] = await Promise.all([
-      typeof base === "string" ? repo.git(["diff-index", "--cached", "--numstat", "-z", ...DIFF_ARGS, base], STATUS_MAX_BYTES) : base,
+      typeof base === "string"
+        ? repo.git(["diff-index", "--cached", "--numstat", "-z", ...DIFF_ARGS, base], STATUS_MAX_BYTES)
+        : base,
       repo.git(["diff-files", "--numstat", "-z", ...DIFF_ARGS], STATUS_MAX_BYTES),
     ]);
     const stagedCounts = staged.ok ? parseNumstat(staged.stdout) : new Map();
     const unstagedCounts = unstaged.ok ? parseNumstat(unstaged.stdout) : new Map();
     const countsFailure = !staged.ok ? staged : !unstaged.ok ? unstaged : null;
-    const filtered = await filteredPaths(repo, files.filter((f) => f.side === "unstaged" && !f.notUtf8).map((f) => f.path));
+    const filtered = await filteredPaths(
+      repo,
+      files.filter((f) => f.side === "unstaged" && !f.notUtf8).map((f) => f.path),
+    );
     for (const file of files) {
       if (file.side === "untracked" || file.notUtf8) continue;
       if (file.side === "unstaged" && filtered.has(file.path)) {
@@ -306,7 +356,8 @@ export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TI
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 /** What Git says about a file outside any hunk: binary, mode, type, rename and submodule changes. */
-const FILE_NOTE = /^(Binary files|old mode|new mode|new file mode|deleted file mode|Subproject commit|similarity index|rename from|rename to)/;
+const FILE_NOTE =
+  /^(Binary files|old mode|new mode|new file mode|deleted file mode|Subproject commit|similarity index|rename from|rename to)/;
 
 /**
  * Hunks of one file's unified diff; file header lines are dropped, except the notes above, kept
@@ -401,17 +452,24 @@ async function readUntracked(root: string, file: string): Promise<FileDiff> {
   try {
     // Read only the file checked above, still reached through the checkout's own folders.
     const opened = await handle.stat();
-    if (opened.ino !== stat.ino || opened.dev !== stat.dev) return { kind: "notice", message: "Not shown: the file was replaced while it was opened" };
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev)
+      return { kind: "notice", message: "Not shown: the file was replaced while it was opened" };
     if (!(await throughOwnFolders())) return outside;
     if (opened.size > UNTRACKED_MAX_BYTES) return tooLarge(opened.size);
     const bytes = await readAtMost(handle, UNTRACKED_MAX_BYTES + 1);
     if (bytes.length > UNTRACKED_MAX_BYTES) return tooLarge(bytes.length);
-    if (bytes.includes(0)) return { kind: "patch", hunks: [{ header: "", lines: [{ kind: "meta", text: "Binary file" }] }] };
+    if (bytes.includes(0))
+      return { kind: "patch", hunks: [{ header: "", lines: [{ kind: "meta", text: "Binary file" }] }] };
     const lines = bytes.toString("utf8").split("\n");
     if (lines.at(-1) === "") lines.pop();
     return {
       kind: "patch",
-      hunks: [{ header: `@@ -0,0 +1,${lines.length} @@`, lines: lines.map((text, i) => ({ kind: "add", text, newNo: i + 1 })) }],
+      hunks: [
+        {
+          header: `@@ -0,0 +1,${lines.length} @@`,
+          lines: lines.map((text, i) => ({ kind: "add", text, newNo: i + 1 })),
+        },
+      ],
     };
   } finally {
     await handle.close();
@@ -422,16 +480,26 @@ async function readUntracked(root: string, file: string): Promise<FileDiff> {
 export async function readFileDiff(folder: string, file: ChangedFile, budgetMs = DIFF_TIMEOUT_MS): Promise<FileDiff> {
   try {
     if (file.conflict) {
-      return { kind: "notice", message: `Unmerged (${file.conflict}): resolve the conflict, then /diff shows its changes` };
+      return {
+        kind: "notice",
+        message: `Unmerged (${file.conflict}): resolve the conflict, then /diff shows its changes`,
+      };
     }
     if (file.filtered) {
-      return { kind: "notice", message: "Not shown: this file goes through a configured Git filter, which /diff doesn't run" };
+      return {
+        kind: "notice",
+        message: "Not shown: this file goes through a configured Git filter, which /diff doesn't run",
+      };
     }
     if (file.notUtf8) {
-      return { kind: "notice", message: "Not shown: this file name isn't valid UTF-8, so /diff can't ask Git for it by name" };
+      return {
+        kind: "notice",
+        message: "Not shown: this file name isn't valid UTF-8, so /diff can't ask Git for it by name",
+      };
     }
     const repo = await openRepository(folder, budgetMs);
-    if ("kind" in repo) return { kind: "notice", message: repo.kind === "error" ? repo.message : "Not a Git repository any more" };
+    if ("kind" in repo)
+      return { kind: "notice", message: repo.kind === "error" ? repo.message : "Not a Git repository any more" };
     if (file.side === "untracked") return await readUntracked(repo.root, file.path);
     const paths = file.origPath !== undefined ? [file.path, file.origPath] : [file.path];
     const base = file.side === "staged" ? await stagedBase(repo) : null;

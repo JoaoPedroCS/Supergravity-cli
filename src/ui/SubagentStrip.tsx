@@ -23,9 +23,7 @@ export function formatRemainingTtl(remainingSeconds: number, cold = false): stri
 export function runningSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRecord[] {
   return toolCalls.filter(
     (tc) =>
-      tc.subagent !== undefined &&
-      tc.name !== "swarm" &&
-      (tc.status === "pending" || tc.status === "in_progress"),
+      tc.subagent !== undefined && tc.name !== "swarm" && (tc.status === "pending" || tc.status === "in_progress"),
   );
 }
 
@@ -52,10 +50,7 @@ export interface SubagentStripProps {
   maxRows: number;
 }
 
-function renderLiveBuilder(
-  builder: LiveBuilderItem,
-  semantic: SemanticPalette,
-): React.JSX.Element {
+function renderLiveBuilder(builder: LiveBuilderItem, semantic: SemanticPalette): React.JSX.Element {
   const effortPart = builder.effort ? `(${builder.effort})` : "";
   if (builder.status === "waiting_approval") {
     return (
@@ -133,8 +128,7 @@ export const SubagentStrip = React.memo(function SubagentStrip({
   const shownBuilders = buildersOverflow
     ? liveBuilders.slice(0, Math.max(0, buildersBudget - 1))
     : liveBuilders.slice(0, buildersBudget);
-  const buildersUsed =
-    shownBuilders.length + (buildersOverflow && buildersBudget > 0 ? 1 : 0);
+  const buildersUsed = shownBuilders.length + (buildersOverflow && buildersBudget > 0 ? 1 : 0);
 
   const remainingRows = Math.max(0, maxRows - buildersUsed);
   const swarmBudget =
@@ -145,19 +139,10 @@ export const SubagentStrip = React.memo(function SubagentStrip({
       : 0;
   const swarmAvail = Math.max(0, swarmBudget - 1);
   const swarmOverflow = swarm.length > swarmAvail;
-  const shownSwarm =
-    swarmBudget <= 1
-      ? []
-      : swarmOverflow
-        ? swarm.slice(0, Math.max(0, swarmAvail - 1))
-        : swarm;
+  const shownSwarm = swarmBudget <= 1 ? [] : swarmOverflow ? swarm.slice(0, Math.max(0, swarmAvail - 1)) : swarm;
   const swarmUsed =
-    swarm.length > 0 && swarmBudget > 0
-      ? 1 + shownSwarm.length + (swarmOverflow && swarmBudget > 1 ? 1 : 0)
-      : 0;
-  const swarmDone = swarm.filter(
-    (tc) => tc.status === "completed" || tc.status === "answered",
-  ).length;
+    swarm.length > 0 && swarmBudget > 0 ? 1 + shownSwarm.length + (swarmOverflow && swarmBudget > 1 ? 1 : 0) : 0;
+  const swarmDone = swarm.filter((tc) => tc.status === "completed" || tc.status === "answered").length;
 
   const runningBudget = Math.max(0, remainingRows - swarmUsed);
   const runningOverflow = running.length > runningBudget;

@@ -51,10 +51,7 @@ export function ResumePicker({
   onClose,
 }: ResumePickerProps): React.JSX.Element {
   const { accent } = useTheme();
-  const { rows: effectiveRows, columns: effectiveColumns } = useTerminalSize(
-    columns,
-    rows,
-  );
+  const { rows: effectiveRows, columns: effectiveColumns } = useTerminalSize(columns, rows);
   // Border (2) + padding (2) + cursor and gap (2) leave the width for one line.
   const rowWidth = Math.max(10, effectiveColumns - 6);
   const [query, readQuery, setQuery] = useChunkSafeState(filter?.trim() ?? "");
@@ -131,21 +128,10 @@ export function ResumePicker({
           ? `Resume Past Session · filter: ${query}▌ · ${items.length}/${candidates.length}`
           : "Resume Past Session"}
       </Text>
-      <Box
-        flexDirection="column"
-        flexGrow={1}
-        flexShrink={1}
-        minHeight={0}
-        overflow="hidden"
-        marginTop={1}
-      >
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden" marginTop={1}>
         {items.length === 0 ? (
           <Text dimColor>
-            {loading
-              ? "Loading past sessions…"
-              : query
-                ? `No past sessions matching "${query}"`
-                : "No past sessions"}
+            {loading ? "Loading past sessions…" : query ? `No past sessions matching "${query}"` : "No past sessions"}
           </Text>
         ) : (
           visible.map(({ session, display, color }, idx) => {
@@ -154,22 +140,14 @@ export function ResumePicker({
             // " " gap + "· " prefix take 3 columns when a cwd is shown.
             const titleBudget = Math.max(
               6,
-              Math.min(
-                Array.from(display.text).length + pillPadding,
-                Math.ceil(rowWidth * 0.6),
-              ),
+              Math.min(Array.from(display.text).length + pillPadding, Math.ceil(rowWidth * 0.6)),
             );
-            const titleText = truncateText(
-              display.text,
-              titleBudget - pillPadding,
-            );
+            const titleText = truncateText(display.text, titleBudget - pillPadding);
             const cwdBudget = rowWidth - titleBudget - 3;
             const cwdText = truncateText(stripTerminalControls(session.cwd), cwdBudget);
             return (
               <Box key={session.sessionId} flexDirection="row" gap={1}>
-                <Text color={isSelected ? accent : undefined}>
-                  {isSelected ? "›" : " "}
-                </Text>
+                <Text color={isSelected ? accent : undefined}>{isSelected ? "›" : " "}</Text>
                 <SessionLabel
                   text={titleText}
                   color={color}
@@ -185,9 +163,7 @@ export function ResumePicker({
             );
           })
         )}
-        {items.length > 0 ? (
-          <ScrollIndicators above={nav.above} below={nav.below} />
-        ) : null}
+        {items.length > 0 ? <ScrollIndicators above={nav.above} below={nav.below} /> : null}
       </Box>
       <Box flexShrink={0} marginTop={1} flexDirection="column">
         <Text dimColor wrap="truncate">

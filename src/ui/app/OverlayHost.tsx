@@ -1,4 +1,5 @@
 import React from "react";
+import type { EditDraft } from "../use-external-editor.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
 import { useInput } from "ink";
@@ -6,11 +7,7 @@ import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
-import {
-  resolveOrchestratorConfig,
-  type LocalConfig,
-  type LocalConfigPatch,
-} from "../../store/local-config.js";
+import { resolveOrchestratorConfig, type LocalConfig, type LocalConfigPatch } from "../../store/local-config.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
@@ -21,10 +18,7 @@ import type { CopyTarget } from "../copy-targets.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
 import type { SessionAccentColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
-import {
-  buildDefaultsTemplateSession,
-  type NewSessionDefaults,
-} from "../new-session.js";
+import { buildDefaultsTemplateSession, type NewSessionDefaults } from "../new-session.js";
 import type { Overlay } from "./overlay.js";
 
 const LazyHelpOverlay = React.lazy(() =>
@@ -85,10 +79,7 @@ export interface OverlayHandlers {
   /** Closes the open overlay and clears the banner error. */
   onClose: () => void;
   onSelectModelAndEffort: (modelId: string, effort?: string) => void | Promise<void>;
-  onSelectCustomOrchestrator: (
-    selection: CustomOrchestratorSelection,
-    options: { saveAsDefault: boolean },
-  ) => void;
+  onSelectCustomOrchestrator: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
   onOpenDefaultModelPicker: () => void;
   onSelectDefaultModel: (modelId: string, effort?: string) => void;
   onSelectDefaultCustomOrchestrator: (
@@ -154,6 +145,7 @@ export interface OverlayHostProps {
   localHistoryStore?: LocalHistoryStore | undefined;
   /** Whether a new session's first prompt may carry images (the Agents draft). */
   imagesSupported?: boolean;
+  editDraft?: EditDraft;
   handlers: OverlayHandlers;
 }
 
@@ -186,6 +178,7 @@ function OverlayHostContent({
   agyVersion,
   localHistoryStore,
   imagesSupported = false,
+  editDraft,
   handlers,
 }: OverlayHostProps): React.JSX.Element {
   switch (overlay.kind) {
@@ -217,9 +210,8 @@ function OverlayHostContent({
           onError={handlers.onError}
           onRestorePrompt={handlers.onRestorePrompt}
           imagesSupported={imagesSupported}
-          {...(handlers.onSessionlessSlash
-            ? { onSessionlessSlash: handlers.onSessionlessSlash }
-            : {})}
+          {...(editDraft ? { editDraft } : {})}
+          {...(handlers.onSessionlessSlash ? { onSessionlessSlash: handlers.onSessionlessSlash } : {})}
           localHistoryStore={localHistoryStore}
           onHistoryRecorded={handlers.onHistoryRecorded}
         />
@@ -306,9 +298,7 @@ function OverlayHostContent({
               .logout()
               .then(handlers.onLogoutResult)
               .catch((error: unknown) =>
-                handlers.onLogoutResult(
-                  error instanceof Error ? error.message : String(error),
-                ),
+                handlers.onLogoutResult(error instanceof Error ? error.message : String(error)),
               );
           }}
           onCancel={handlers.onClose}
@@ -435,13 +425,9 @@ export function SuspenseEscFallback({ onClose }: { onClose: () => void }): null 
   return null;
 }
 
-export const OverlayHost = React.memo(function OverlayHost(
-  props: OverlayHostProps,
-): React.JSX.Element {
+export const OverlayHost = React.memo(function OverlayHost(props: OverlayHostProps): React.JSX.Element {
   const onEscape =
-    props.overlay.kind === "default_model_picker"
-      ? props.handlers.onCloseDefaultModelPicker
-      : props.handlers.onClose;
+    props.overlay.kind === "default_model_picker" ? props.handlers.onCloseDefaultModelPicker : props.handlers.onClose;
   return (
     <React.Suspense fallback={<SuspenseEscFallback onClose={onEscape} />}>
       <OverlayHostContent {...props} />

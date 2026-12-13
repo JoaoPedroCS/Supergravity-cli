@@ -28,11 +28,7 @@ interface PresetLayout {
   maxVisibleItems: number;
 }
 
-function resolvePresetLayout(
-  presetCount: number,
-  maxVisible: number,
-  maxHeightRows?: number,
-): PresetLayout {
+function resolvePresetLayout(presetCount: number, maxVisible: number, maxHeightRows?: number): PresetLayout {
   if (maxHeightRows === undefined || !Number.isFinite(maxHeightRows)) {
     return {
       showBorder: true,
@@ -47,13 +43,69 @@ function resolvePresetLayout(
   }
   const budget = Math.max(1, Math.floor(maxHeightRows));
   const candidates: Array<Omit<PresetLayout, "maxVisibleItems">> = [
-    { showBorder: true, showTitle: true, showListSpacer: true, showFooterSpacer: true, breakdownMode: "full", showIndicators: true, combineIndicators: false },
-    { showBorder: true, showTitle: true, showListSpacer: false, showFooterSpacer: false, breakdownMode: "full", showIndicators: true, combineIndicators: false },
-    { showBorder: false, showTitle: true, showListSpacer: false, showFooterSpacer: false, breakdownMode: "full", showIndicators: true, combineIndicators: false },
-    { showBorder: false, showTitle: true, showListSpacer: false, showFooterSpacer: false, breakdownMode: "compact", showIndicators: true, combineIndicators: false },
-    { showBorder: false, showTitle: true, showListSpacer: false, showFooterSpacer: false, breakdownMode: "compact", showIndicators: true, combineIndicators: true },
-    { showBorder: false, showTitle: false, showListSpacer: false, showFooterSpacer: false, breakdownMode: "compact", showIndicators: true, combineIndicators: true },
-    { showBorder: false, showTitle: false, showListSpacer: false, showFooterSpacer: false, breakdownMode: "compact", showIndicators: false, combineIndicators: false },
+    {
+      showBorder: true,
+      showTitle: true,
+      showListSpacer: true,
+      showFooterSpacer: true,
+      breakdownMode: "full",
+      showIndicators: true,
+      combineIndicators: false,
+    },
+    {
+      showBorder: true,
+      showTitle: true,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      breakdownMode: "full",
+      showIndicators: true,
+      combineIndicators: false,
+    },
+    {
+      showBorder: false,
+      showTitle: true,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      breakdownMode: "full",
+      showIndicators: true,
+      combineIndicators: false,
+    },
+    {
+      showBorder: false,
+      showTitle: true,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      breakdownMode: "compact",
+      showIndicators: true,
+      combineIndicators: false,
+    },
+    {
+      showBorder: false,
+      showTitle: true,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      breakdownMode: "compact",
+      showIndicators: true,
+      combineIndicators: true,
+    },
+    {
+      showBorder: false,
+      showTitle: false,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      breakdownMode: "compact",
+      showIndicators: true,
+      combineIndicators: true,
+    },
+    {
+      showBorder: false,
+      showTitle: false,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      breakdownMode: "compact",
+      showIndicators: false,
+      combineIndicators: false,
+    },
   ];
   for (const candidate of candidates) {
     const breakdown = candidate.breakdownMode === "full" ? 2 : 1;
@@ -88,25 +140,25 @@ function resolvePresetLayout(
 function RoleEffort({ role }: { role: OrchestratorRoleSpec }): React.JSX.Element {
   const color = getEffortLevelColor(role.effort, role.modelId);
   if (!isValidEffortLevel(role.effort)) {
-    return <Text color={color} dimColor>○ preset</Text>;
+    return (
+      <Text color={color} dimColor>
+        ○ preset
+      </Text>
+    );
   }
   const label = getEffortDescription(role.effort, role.modelId).label;
   return (
     <>
       <Text color={color}>●</Text>
       <Text> </Text>
-      <Text color={color} bold>{label}</Text>
+      <Text color={color} bold>
+        {label}
+      </Text>
     </>
   );
 }
 
-function RoleSegment({
-  label,
-  role,
-}: {
-  label: string;
-  role: OrchestratorRoleSpec;
-}): React.JSX.Element {
+function RoleSegment({ label, role }: { label: string; role: OrchestratorRoleSpec }): React.JSX.Element {
   return (
     <>
       <Text dimColor>{label}</Text>
@@ -138,7 +190,9 @@ function PresetBreakdown({
             <RoleSegment label="Executor: " role={executor} />
           </Text>
         </Box>
-        <Box flexShrink={0}><Text dimColor> (read-only)</Text></Box>
+        <Box flexShrink={0}>
+          <Text dimColor> (read-only)</Text>
+        </Box>
       </Box>
     );
   }
@@ -156,9 +210,7 @@ function PresetBreakdown({
   );
 }
 
-export function createOrchestratorPresets(
-  models: readonly AvailableModel[],
-): OrchestratorPresetEntry[] {
+export function createOrchestratorPresets(models: readonly AvailableModel[]): OrchestratorPresetEntry[] {
   return models.map((model) => ({
     model,
     info: getOrchestratorPresetInfo(model.modelId, model.name),
@@ -209,9 +261,7 @@ export function OrchestratorPresetView({
     onCancel: onBack,
   });
   const focusedIsCustom = hasCustom && nav.selectedIndex === 0;
-  const focused = focusedIsCustom
-    ? undefined
-    : presets[hasCustom ? nav.selectedIndex - 1 : nav.selectedIndex];
+  const focused = focusedIsCustom ? undefined : presets[hasCustom ? nav.selectedIndex - 1 : nav.selectedIndex];
   useEffect(() => onIndexChange?.(nav.selectedIndex), [nav.selectedIndex, onIndexChange]);
 
   const visibleIndices: number[] = [];
@@ -228,13 +278,13 @@ export function OrchestratorPresetView({
       showTitle={layout.showTitle}
     >
       {totalCount === 0 ? (
-        <Text dimColor wrap="truncate">No Orchestrator presets available.</Text>
+        <Text dimColor wrap="truncate">
+          No Orchestrator presets available.
+        </Text>
       ) : (
         <>
           <Box flexDirection="column" marginTop={layout.showListSpacer ? 1 : 0}>
-            {layout.showIndicators ? (
-              <ScrollIndicators above={nav.above} below={nav.below} />
-            ) : null}
+            {layout.showIndicators ? <ScrollIndicators above={nav.above} below={nav.below} /> : null}
             {visibleIndices.map((idx) => {
               const selected = idx === nav.selectedIndex;
               if (hasCustom && idx === 0) {
@@ -273,11 +323,7 @@ export function OrchestratorPresetView({
               </Text>
             </Box>
           ) : focused ? (
-            <PresetBreakdown
-              preset={focused}
-              mode={layout.breakdownMode}
-              spacer={layout.showFooterSpacer}
-            />
+            <PresetBreakdown preset={focused} mode={layout.breakdownMode} spacer={layout.showFooterSpacer} />
           ) : null}
         </>
       )}

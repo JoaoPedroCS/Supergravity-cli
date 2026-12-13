@@ -111,16 +111,12 @@ export function EffortPicker({
   const turns = statsTurns ?? storeTurns;
   const levels = useMemo(
     () => getEffortLevelsForModel(session, session.modelId),
-    [
-      session.modelId,
-      session.availableThoughtLevels,
-      session.modelThoughtLevels,
-    ],
+    [session.modelId, session.availableThoughtLevels, session.modelThoughtLevels],
   );
   const modelName =
-    collapseWhitespace(
-      resolveModelDisplayName(session.modelId, session.availableModels),
-    ) || session.modelId || "default";
+    collapseWhitespace(resolveModelDisplayName(session.modelId, session.availableModels)) ||
+    session.modelId ||
+    "default";
   const initialIndex = useMemo(() => {
     const current = levels.findIndex((level) => level.value === session.thoughtLevel);
     if (current >= 0) return current;
@@ -128,8 +124,7 @@ export function EffortPicker({
     const defaultIndex = levels.findIndex((level) => level.value === fallback);
     return defaultIndex >= 0 ? defaultIndex : 0;
   }, [levels, session.thoughtLevel, session.modelId]);
-  const clampIndex = (value: number): number =>
-    levels.length ? Math.max(0, Math.min(value, levels.length - 1)) : 0;
+  const clampIndex = (value: number): number => (levels.length ? Math.max(0, Math.min(value, levels.length - 1)) : 0);
   const [selectedIndex, readSelectedIndex, setSelectedIndexState] = useChunkSafeState(initialIndex);
   const setSelectedIndex = (value: number): void => setSelectedIndexState(clampIndex(value));
   useEffect(() => setSelectedIndex(initialIndex), [initialIndex]);
@@ -138,30 +133,13 @@ export function EffortPicker({
   const defaultLevel = getDefaultEffortForModel(session.modelId);
   const estimate = useMemo(
     () =>
-      selected && turns.length
-        ? computeEffortMultiplier(
-            turns,
-            session.modelId,
-            selected.value,
-            defaultLevel,
-          )
-        : null,
+      selected && turns.length ? computeEffortMultiplier(turns, session.modelId, selected.value, defaultLevel) : null,
     [turns, session.modelId, selected?.value, defaultLevel],
   );
-  const layout = resolveLayout(
-    levels.length === 0,
-    estimate !== null,
-    Boolean(savedDefaultEffort),
-    maxHeightRows,
-  );
+  const layout = resolveLayout(levels.length === 0, estimate !== null, Boolean(savedDefaultEffort), maxHeightRows);
   const safeColumns = useTerminalColumns(columns);
-  const barWidth = Math.max(
-    12,
-    safeColumns - (layout.showBorder ? 4 : 2),
-  );
-  const info = selected
-    ? getEffortDescription(selected.value, session.modelId)
-    : null;
+  const barWidth = Math.max(12, safeColumns - (layout.showBorder ? 4 : 2));
+  const info = selected ? getEffortDescription(selected.value, session.modelId) : null;
   const selectedLabel =
     selected && info
       ? isValidEffortLevel(selected.value.trim().toLowerCase())
@@ -172,9 +150,7 @@ export function EffortPicker({
     ...(info?.isDefault ? ["default"] : []),
     ...(selected?.value === session.thoughtLevel ? ["current"] : []),
   ];
-  const selectedColor = selected
-    ? getEffortLevelColor(selected.value, session.modelId)
-    : undefined;
+  const selectedColor = selected ? getEffortLevelColor(selected.value, session.modelId) : undefined;
 
   useInput((input, key) => {
     if (key.escape) {
@@ -202,20 +178,14 @@ export function EffortPicker({
   return (
     <PickerFrame
       title={`Effort — ${modelName}`}
-      hint={
-        levels.length === 0
-          ? "Enter / Esc Close"
-          : "←/→ or ↑/↓ · Enter Apply · s Save default · Esc Close"
-      }
+      hint={levels.length === 0 ? "Enter / Esc Close" : "←/→ or ↑/↓ · Enter Apply · s Save default · Esc Close"}
       condensed={!layout.showBorder}
       showTitle={layout.showTitle}
       showSpacer={false}
     >
       {levels.length === 0 ? (
         <Box marginTop={layout.showSpacers ? 1 : 0}>
-          <Text wrap="truncate">
-            Effort can't be changed for {modelName}. Use /model to switch models.
-          </Text>
+          <Text wrap="truncate">Effort can't be changed for {modelName}. Use /model to switch models.</Text>
         </Box>
       ) : (
         <>
@@ -232,22 +202,26 @@ export function EffortPicker({
           {layout.showDescription && selected ? (
             <Box marginTop={layout.showSpacers ? 1 : 0}>
               <Text wrap="truncate">
-                <Text bold color={selectedColor}>{selectedLabel}</Text>
+                <Text bold color={selectedColor}>
+                  {selectedLabel}
+                </Text>
                 {effortTags.length > 0 ? <Text dimColor>{` · ${effortTags.join(", ")}`}</Text> : null}
-                {info?.description
-                  ? <Text> — {collapseWhitespace(info.description)}</Text>
-                  : null}
+                {info?.description ? <Text> — {collapseWhitespace(info.description)}</Text> : null}
               </Text>
             </Box>
           ) : null}
           {estimate && layout.showMultiplier ? (
-            <Text dimColor wrap="truncate">{formatMultiplier(estimate)}</Text>
+            <Text dimColor wrap="truncate">
+              {formatMultiplier(estimate)}
+            </Text>
           ) : null}
         </>
       )}
       {savedDefaultEffort && layout.showSavedDefault ? (
         <Box marginTop={levels.length === 0 && layout.showSpacers ? 1 : 0}>
-          <Text dimColor wrap="truncate">Saved default: {savedDefaultEffort}</Text>
+          <Text dimColor wrap="truncate">
+            Saved default: {savedDefaultEffort}
+          </Text>
         </Box>
       ) : null}
     </PickerFrame>

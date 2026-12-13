@@ -16,11 +16,9 @@ import {
 } from "../../src/acp/quota.js";
 import { formatStatusLineQuota } from "../../src/ui/quota-format.js";
 import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
+import { expectedAgyCommand } from "../helpers/env.js";
 
-const fixture = fs.readFileSync(
-  path.join(import.meta.dirname, "../fixtures/agy-usage-sample.json"),
-  "utf8",
-);
+const fixture = fs.readFileSync(path.join(import.meta.dirname, "../fixtures/agy-usage-sample.json"), "utf8");
 
 function usage(groups: unknown, overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } }, ...overrides });
@@ -76,10 +74,7 @@ const cfg = (quotaEnabled: boolean): LocalConfig => ({
 });
 
 /** A config store whose only meaningful operations are get and setQuotaEnabled. */
-function quotaStore(
-  get: () => LocalConfig,
-  setQuotaEnabled: (enabled: boolean) => LocalConfig,
-): LocalConfigStore {
+function quotaStore(get: () => LocalConfig, setQuotaEnabled: (enabled: boolean) => LocalConfig): LocalConfigStore {
   return {
     get,
     update: get,
@@ -124,7 +119,12 @@ describe("parseAgyUsageOutput", () => {
         { id: "x-5h", remaining_fraction: -0.001, name: "N" },
         { id: "x-weekly", remaining_fraction: 1.001 },
       ]),
-      { fetchedAt: 123, groups: [{ name: "G", buckets: [bucket("x-5h", "5h", 0, null, { name: "N" }), bucket("x-weekly", "weekly", 1, null)] }] },
+      {
+        fetchedAt: 123,
+        groups: [
+          { name: "G", buckets: [bucket("x-5h", "5h", 0, null, { name: "N" }), bucket("x-weekly", "weekly", 1, null)] },
+        ],
+      },
     ],
     [
       "an id without a known suffix gets the unknown window",
@@ -142,7 +142,11 @@ describe("parseAgyUsageOutput", () => {
       { fetchedAt: 123, groups: [{ name: "Quota", buckets: [bucket("ok-5h", "5h", 0.25, null)] }] },
     ],
     ["not JSON", "not json", null],
-    ["a non-SUCCESS status", usage([{ name: "G", buckets: [{ id: "a-5h", remaining_fraction: 0.5 }] }], { status: "ERROR" }), null],
+    [
+      "a non-SUCCESS status",
+      usage([{ name: "G", buckets: [{ id: "a-5h", remaining_fraction: 0.5 }] }], { status: "ERROR" }),
+      null,
+    ],
     ["another command", usage([], { command: { name: "x", data: { groups: [] } } }), null],
     ["no command", JSON.stringify({ status: "SUCCESS" }), null],
     ["groups that are not an array", usage({ name: "G" }), null],
@@ -162,7 +166,7 @@ describe("probeAgyQuota", () => {
     const f = fakeSpawn();
     const ok = probeAgyQuota({ spawnImpl: f.spawnImpl, now: () => 7 });
     expect(f.calls[0]).toMatchObject({
-      cmd: "agy",
+      cmd: expectedAgyCommand,
       args: ["usage", "--json"],
       opts: { env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" } },
     });
@@ -184,39 +188,77 @@ describe("probeAgyQuota", () => {
     expect(f.children[2]!.killed[0]).toBe("SIGTERM");
   });
 
-  it.each<{ name: string; options?: ProbeAgyQuotaOptions; spawns?: false; act?: (child: FakeChild) => void; expected: QuotaProbeResult | { ok: true } }>([
-    { name: "agy below 1.5.22 is too_old without spawning", options: { agyVersion: "1.5.20" }, spawns: false, expected: { ok: false, error: "too_old" } },
-    { name: "an unparseable agy version fails closed without spawning", options: { agyVersion: "not-a-version" }, spawns: false, expected: { ok: false, error: "too_old" } },
+  it.each<{
+    name: string;
+    options?: ProbeAgyQuotaOptions;
+    spawns?: false;
+    act?: (child: FakeChild) => void;
+    expected: QuotaProbeResult | { ok: true };
+  }>([
+    {
+      name: "agy below 1.5.22 is too_old without spawning",
+      options: { agyVersion: "1.5.20" },
+      spawns: false,
+      expected: { ok: false, error: "too_old" },
+    },
+    {
+      name: "an unparseable agy version fails closed without spawning",
+      options: { agyVersion: "not-a-version" },
+      spawns: false,
+      expected: { ok: false, error: "too_old" },
+    },
     {
       name: "agy 1.5.22 runs the probe",
       options: { agyVersion: "1.5.22" },
-      act: (c) => { c.stdout.write(fixture); c.exit(0); },
+      act: (c) => {
+        c.stdout.write(fixture);
+        c.exit(0);
+      },
       expected: { ok: true },
     },
     {
       name: "an unexpected-argument error is too_old",
-      act: (c) => { c.stderr.write('error: unexpected argument "usage" found'); c.exit(2); },
+      act: (c) => {
+        c.stderr.write('error: unexpected argument "usage" found');
+        c.exit(2);
+      },
       expected: { ok: false, error: "too_old" },
     },
     {
       name: "an unknown-subcommand error is too_old",
-      act: (c) => { c.stderr.write("error: unknown subcommand 'usage'"); c.exit(2); },
+      act: (c) => {
+        c.stderr.write("error: unknown subcommand 'usage'");
+        c.exit(2);
+      },
       expected: { ok: false, error: "too_old" },
     },
     {
       name: "a login error is auth",
-      act: (c) => { c.stderr.write("Error: not logged in. Please log in."); c.exit(1); },
+      act: (c) => {
+        c.stderr.write("Error: not logged in. Please log in.");
+        c.exit(1);
+      },
       expected: { ok: false, error: "auth" },
     },
     {
       name: "words like author are not auth",
-      act: (c) => { c.stderr.write("boom at /home/author/tmp"); c.exit(1); },
+      act: (c) => {
+        c.stderr.write("boom at /home/author/tmp");
+        c.exit(1);
+      },
       expected: { ok: false, error: "error" },
     },
-    { name: "a spawn failure is error", act: (c) => c.emit("error", new Error("ENOENT")), expected: { ok: false, error: "error" } },
+    {
+      name: "a spawn failure is error",
+      act: (c) => c.emit("error", new Error("ENOENT")),
+      expected: { ok: false, error: "error" },
+    },
     {
       name: "unparseable output is error",
-      act: (c) => { c.stdout.write("garbage"); c.exit(0); },
+      act: (c) => {
+        c.stdout.write("garbage");
+        c.exit(0);
+      },
       expected: { ok: false, error: "error" },
     },
     { name: "a hang past timeoutMs is timeout", options: { timeoutMs: 50 }, expected: { ok: false, error: "timeout" } },
@@ -336,25 +378,28 @@ describe("QuotaManager", () => {
   it.each<[string, (p: (typeof pending)[number]) => void, string]>([
     ["a failed probe", (p) => p.resolve({ ok: false, error: "auth" }), "auth"],
     ["a rejected probe", (p) => p.reject(new Error("probe crashed")), "error"],
-  ])("after %s: throttles plain refresh without a snapshot, then keeps the old snapshot on a later error", async (_name, fail, error) => {
-    const m = make();
-    const p = m.refresh();
-    fail(pending[0]!);
-    await p;
-    expect(m.getState()).toMatchObject({ loading: false, snapshot: null, error });
-    await m.refresh();
-    expect(probe).toHaveBeenCalledTimes(1);
-    clock += 300_000;
-    const q = m.refresh();
-    expect(probe).toHaveBeenCalledTimes(2);
-    pending[1]!.resolve({ ok: true, snapshot: snapshot(clock) });
-    await q;
-    expect(m.getState()).toMatchObject({ snapshot: snapshot(clock), error: null });
-    const f = m.refresh({ force: true });
-    fail(pending[2]!);
-    await f;
-    expect(m.getState()).toMatchObject({ snapshot: snapshot(clock), error });
-  });
+  ])(
+    "after %s: throttles plain refresh without a snapshot, then keeps the old snapshot on a later error",
+    async (_name, fail, error) => {
+      const m = make();
+      const p = m.refresh();
+      fail(pending[0]!);
+      await p;
+      expect(m.getState()).toMatchObject({ loading: false, snapshot: null, error });
+      await m.refresh();
+      expect(probe).toHaveBeenCalledTimes(1);
+      clock += 300_000;
+      const q = m.refresh();
+      expect(probe).toHaveBeenCalledTimes(2);
+      pending[1]!.resolve({ ok: true, snapshot: snapshot(clock) });
+      await q;
+      expect(m.getState()).toMatchObject({ snapshot: snapshot(clock), error: null });
+      const f = m.refresh({ force: true });
+      fail(pending[2]!);
+      await f;
+      expect(m.getState()).toMatchObject({ snapshot: snapshot(clock), error });
+    },
+  );
 
   it("too_old is sticky: stops the timer and blocks force refresh", async () => {
     const m = make();

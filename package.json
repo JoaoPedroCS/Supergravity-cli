@@ -1,6 +1,6 @@
 {
   "name": "supergravity-cli",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "An improved, keyboard-first terminal UI for Google's Antigravity CLI (agy acp)",
   "license": "MIT",
   "author": "JoaoPedroCS",
@@ -43,7 +43,10 @@
     "start": "node dist/cli.js",
     "dev": "tsx src/cli.ts",
     "bench": "tsx scripts/bench.ts",
-    "probe:mcp": "node scripts/mcp-probe.mjs"
+    "probe:mcp": "node scripts/mcp-probe.mjs",
+    "lint": "biome lint && biome format",
+    "format": "biome format --write",
+    "coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.1",
@@ -53,8 +56,10 @@
     "wrap-ansi": "^10.0.2"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@types/node": "22.15.35",
     "@types/react": "^19.3.3",
+    "@vitest/coverage-v8": "5.1.2",
     "chalk": "^6.0.1",
     "ink-testing-library": "^4.0.0",
     "tsx": "^4.23.15",

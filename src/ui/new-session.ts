@@ -1,15 +1,8 @@
 import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
-import type {
-  SessionLocalMeta,
-  SessionSettings,
-} from "../store/local-session-meta.js";
+import type { SessionLocalMeta, SessionSettings } from "../store/local-session-meta.js";
 import type { LocalConfig } from "../store/local-config.js";
-import {
-  applySessionSettings,
-  restoreSessionSettings,
-  type NewSessionDefaults,
-} from "../acp/session-settings.js";
+import { applySessionSettings, restoreSessionSettings, type NewSessionDefaults } from "../acp/session-settings.js";
 import type { AcpClientLike } from "./App.js";
 
 export { applySessionSettings, restoreSessionSettings, type NewSessionDefaults };
@@ -30,8 +23,7 @@ export function resolveNewSessionPreview(
   catalog: SessionState | null,
 ): { modelId: string; effort?: string; modeId: string } {
   const modelId =
-    (defaults.modelId &&
-    catalog?.availableModels.some((m) => m.modelId === defaults.modelId)
+    (defaults.modelId && catalog?.availableModels.some((m) => m.modelId === defaults.modelId)
       ? defaults.modelId
       : undefined) ??
     baseline?.modelId ??
@@ -39,9 +31,7 @@ export function resolveNewSessionPreview(
     "";
   const effort = defaults.effort ?? baseline?.thoughtLevel;
   const modeId =
-    (defaults.modeId && catalog?.availableModes.some((m) => m.id === defaults.modeId)
-      ? defaults.modeId
-      : undefined) ??
+    (defaults.modeId && catalog?.availableModes.some((m) => m.id === defaults.modeId) ? defaults.modeId : undefined) ??
     baseline?.modeId ??
     "default";
   return { modelId, ...(effort ? { effort } : {}), modeId };
@@ -49,16 +39,12 @@ export function resolveNewSessionPreview(
 
 /** The `NewSessionDefaults` saved in `config.json` (unset keys omitted). */
 export function newSessionDefaultsFromConfig(
-  config: Pick<
-    LocalConfig,
-    "defaultModel" | "defaultEffort" | "defaultRole" | "defaultMode" | "orchestrator"
-  >,
+  config: Pick<LocalConfig, "defaultModel" | "defaultEffort" | "defaultRole" | "defaultMode" | "orchestrator">,
 ): NewSessionDefaults {
   const planner = config.orchestrator?.enabled ? config.orchestrator.planner : undefined;
   const modelId = config.defaultModel ?? planner?.model;
   const effort = config.defaultEffort ?? planner?.effort;
-  const role =
-    config.defaultRole === "planner" && config.orchestrator?.enabled ? "planner" : undefined;
+  const role = config.defaultRole === "planner" && config.orchestrator?.enabled ? "planner" : undefined;
   return {
     ...(modelId ? { modelId } : {}),
     ...(effort ? { effort } : {}),
@@ -144,12 +130,7 @@ export async function createAndActivateSession(
   defaults: NewSessionDefaults | null,
   onWarning: (message: string) => void,
 ): Promise<string> {
-  const { sessionId, warnings } = await createSessionWithDefaults(
-    client,
-    store,
-    cwd,
-    defaults,
-  );
+  const { sessionId, warnings } = await createSessionWithDefaults(client, store, cwd, defaults);
   store.setActiveSession(sessionId);
   if (warnings.length > 0) {
     onWarning(warnings.join(" · "));
@@ -175,13 +156,9 @@ export function pickCatalogSession(
 }
 
 /** Session snapshot for `ModelPicker` that shows the current defaults as selected. */
-export function buildDefaultsTemplateSession(
-  source: SessionState,
-  defaults: NewSessionDefaults | null,
-): SessionState {
+export function buildDefaultsTemplateSession(source: SessionState, defaults: NewSessionDefaults | null): SessionState {
   const modelId =
-    defaults?.modelId &&
-    source.availableModels.some((m) => m.modelId === defaults.modelId)
+    defaults?.modelId && source.availableModels.some((m) => m.modelId === defaults.modelId)
       ? defaults.modelId
       : source.modelId;
   const { role: _sourceRole, parentSessionId: _sourceParent, ...rest } = source;

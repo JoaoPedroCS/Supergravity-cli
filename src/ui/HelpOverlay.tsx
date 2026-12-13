@@ -78,7 +78,15 @@ export function HelpOverlay({
       setQuery("");
       return;
     }
-    if (key.ctrl || key.meta || key.tab || key.return || !input || input.startsWith("\u001b") || isSgrMouseSequence(input)) {
+    if (
+      key.ctrl ||
+      key.meta ||
+      key.tab ||
+      key.return ||
+      !input ||
+      input.startsWith("\u001b") ||
+      isSgrMouseSequence(input)
+    ) {
       return;
     }
     const clean = stripTerminalControls(input);
@@ -89,7 +97,11 @@ export function HelpOverlay({
     <PickerFrame title="Help" hint="type to filter · ↑/↓ PgUp/PgDn scroll · Esc clear/close" showSpacer={showSpacer}>
       <Text wrap="truncate">
         <Text dimColor>Search: </Text>
-        {query.length > 0 ? truncateMiddleCells(query, Math.max(1, columns - CHROME_COLUMNS - 8)) : <Text dimColor>type to filter</Text>}
+        {query.length > 0 ? (
+          truncateMiddleCells(query, Math.max(1, columns - CHROME_COLUMNS - 8))
+        ) : (
+          <Text dimColor>type to filter</Text>
+        )}
       </Text>
       {lines.length === 0 && visibleRows > 0 ? <Text dimColor>No matches</Text> : null}
       {lines.slice(top, top + visibleRows).map((line, index) => (

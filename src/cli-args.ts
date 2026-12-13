@@ -105,10 +105,7 @@ export type CwdResult = { folder: string } | { error: string };
  * entry: on Windows `fs.access` can pass a folder whose ACL denies listing it, so the probe
  * is the real check there.
  */
-export function resolveCwdArg(
-  raw: string,
-  base: string | (() => string) = () => process.cwd(),
-): CwdResult {
+export function resolveCwdArg(raw: string, base: string | (() => string) = () => process.cwd()): CwdResult {
   const shown = stripTerminalControls(raw);
   let target: string;
   try {
@@ -125,9 +122,7 @@ export function resolveCwdArg(
     const code = (error as NodeJS.ErrnoException).code;
     return {
       error:
-        code === "EACCES" || code === "EPERM"
-          ? `--cwd: can't open folder: ${shown}`
-          : `--cwd: not a folder: ${shown}`,
+        code === "EACCES" || code === "EPERM" ? `--cwd: can't open folder: ${shown}` : `--cwd: not a folder: ${shown}`,
     };
   }
   try {

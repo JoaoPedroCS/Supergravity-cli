@@ -200,9 +200,7 @@ export function loadLocalStats(
   } catch (error) {
     // Only a missing file triggers the one-time legacy import; other failures
     // (EISDIR, EACCES, ...) must not overwrite whatever sits at `filePath`.
-    return (error as NodeJS.ErrnoException).code === "ENOENT"
-      ? importLegacyStats(filePath, legacyPath)
-      : [];
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? importLegacyStats(filePath, legacyPath) : [];
   }
   return parseJsonLines(raw);
 }
@@ -211,9 +209,7 @@ function appendLinesSync(lines: string, filePath: string): void {
   if (lines.length === 0) {
     return;
   }
-  const fd = withEnsuredDir(path.dirname(filePath), () =>
-    fs.openSync(filePath, "a+", 0o600),
-  );
+  const fd = withEnsuredDir(path.dirname(filePath), () => fs.openSync(filePath, "a+", 0o600));
   try {
     // A crash can leave a last line without "\n"; start on a fresh line so the
     // new record is not glued onto the truncated one.
@@ -234,19 +230,14 @@ function appendLinesSync(lines: string, filePath: string): void {
  * Append one record as a single line (`0o700` dir, `0o600` file). Appending a
  * short line is atomic enough that concurrent processes keep each other's turns.
  */
-export function appendLocalStat(
-  record: TurnStatRecord,
-  filePath: string = resolveStatsPath(),
-): void {
+export function appendLocalStat(record: TurnStatRecord, filePath: string = resolveStatsPath()): void {
   appendLinesSync(`${JSON.stringify(record)}\n`, filePath);
 }
 
 export const MAX_PENDING_STATS = 500;
 
 /** Create a lazy, buffered file-backed stats store for `stats.jsonl`. */
-export function createLocalStatsStore(
-  filePath: string = resolveStatsPath(),
-): LocalStatsStore & { flushSync(): void } {
+export function createLocalStatsStore(filePath: string = resolveStatsPath()): LocalStatsStore & { flushSync(): void } {
   let mutableTurns: TurnStatRecord[] | null = null;
   let snapshot: readonly TurnStatRecord[] | null = null;
   const pending: Array<{ line: string; record: TurnStatRecord }> = [];
@@ -256,10 +247,7 @@ export function createLocalStatsStore(
   const ensureLoaded = (): TurnStatRecord[] => {
     if (mutableTurns === null) {
       const fromDisk = loadLocalStats(filePath);
-      mutableTurns =
-        pending.length > 0
-          ? [...fromDisk, ...pending.map((item) => item.record)]
-          : fromDisk;
+      mutableTurns = pending.length > 0 ? [...fromDisk, ...pending.map((item) => item.record)] : fromDisk;
     }
     return mutableTurns;
   };

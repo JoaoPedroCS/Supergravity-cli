@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": [
+      "src/**/*.ts",
+      "src/**/*.tsx",
+      "tests/**/*.ts",
+      "tests/**/*.tsx",
+      "scripts/**/*.ts",
+      "vitest.config.ts",
+      "!!src/mascot/model-art.generated.ts"
+    ]
+  },
+  "formatter": { "indentStyle": "space", "lineWidth": 120 },
+  "javascript": { "formatter": { "arrowParentheses": "always", "trailingCommas": "all" } },
+  "linter": {
+    "rules": {
+      "preset": "none",
+      "nursery": { "noFloatingPromises": "error" },
+      "correctness": {
+        "noUnusedImports": "error",
+        "noUnusedVariables": "error",
+        "noUnreachable": "error",
+        "noInvalidUseBeforeDeclaration": "error"
+      },
+      "suspicious": { "noDuplicateObjectKeys": "error", "noFallthroughSwitchClause": "error" }
+    }
+  }
+}

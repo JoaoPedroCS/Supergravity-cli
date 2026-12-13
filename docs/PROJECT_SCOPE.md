@@ -132,5 +132,20 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
 - File checkpoints and `/restore` (TUI H6) moved to 0.4.1.
 - **Difficulties:** `git diff` refreshes `.git/index` even with `--no-optional-locks`, so the reader uses `diff-files`/`diff-index`; `--no-ext-diff --no-textconv` don't stop clean filters; a failed filter query must fail closed (only exit 1 means none). Node queues a signal only while it has a listener, so the SIGCONT listener goes in before `kill(0, SIGTSTP)`. Ink resumes raw mode before writing, so sgy's own modes are re-entered after `suspendTerminal` returns (else `bg` writes them to the shell). `stripVTControlCharacters` in tests hides raw C1 sequences: assert on `getLastRawFrame()`. Without `openat`, the untracked-file read is not race-free against an adversary flipping folders.
 
+### 0.5.0 — transcript search, compact chrome, Agents editor, safer text (PR #10, `e5c6028`, 12 December 2026)
+- **Transcript search** (`Ctrl+T`, `/find [text]`): text, failures and edits in one ordered index (session-local LRU, bounded by entries and document size), `Enter`/`↑`/`↓` between hits, `Tab` changes scope, `→` opens the matched call in `/view` at a wrapped offset, `Ctrl+O` toggles that entry. `Esc` restores the saved anchor (entry plus row, or tail); `Ctrl+T` stays at the match. Yields at once to permissions and questions.
+- **Searchable help:** one shortcut catalog keyed by action id (`shortcuts.ts`) feeds help, hints and the queue line. `q` types into the filter; `Esc` clears, then closes. Shortcuts come before commands in the overlay.
+- **Compact chrome** (Settings › Config › Chrome, default standard): a one-line header and a top rule above the prompt; 20 resting chat rows at 80×24 against 15. The header shows the branch or a detached short commit in both modes, dropped first when narrow.
+- **Agents draft = the main editor:** `PromptInput` with history arrows off, idle-only `↑`/`↓` session navigation, sessionless slash filter, launch-folder `@` and `Ctrl+R`. The draft stays until creation is accepted; a failed send restores text and image chips.
+- **Untrusted text:** split 8-bit CSI and OSC/DCS/SOS/PM/APC strings are held across chunks (Grade L5); bidi overrides, isolates and zero-width marks are spelled `\uXXXX` in the transcript, tool rows, `/view` and titles, while recall and answers keep the original (Grade L4; ALM, ZWNJ, LRM and RLM stay in prose); an OSC 8 link whose label names another host shows the real host (Grade L3, canonical `new URL` hosts, no `www.` folding).
+- **Bounded debug log** (Grade L6): two 10 MiB parts per run, an oversize record replaced by a `debug_record_omitted` event, pruning keeps the newest five runs and protects recent, live and indeterminate owners; surviving paths printed again on exit (not after SIGHUP).
+- **Difficulties:**
+  - Rotation must not overwrite a file it did not create: it hard-links the current part to `.1` before unlinking the old name, and stops logging where hard links are refused (to verify on the target systems).
+  - A path found at shutdown can belong to another run, so the logger tracks the identity of each part it created.
+  - An Agents send can outlast a second edit; the draft is cleared only if unchanged since submission. The main prompt's `Ctrl+C` stash must outlive the editor.
+  - A viewport can end inside an entry: search uses the visible prefix to place the first hit, and a single-row highlight uses text measured at the destination (the viewport can still hold the previous frame).
+  - Full-suite load made `waitForFrame` time out with the expected frame already drawn; the helper now evaluates the last frame before failing.
+  - A link labelled `README.md` that points at GitHub shows `(github.com)` (`.md` is a TLD). Accepted.
+
 ## Next
 Planned versions (0.4.1–0.7.0) are in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.

@@ -13,7 +13,13 @@ import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
 import { toolCallHeader } from "../../src/ui/ToolCallRow.js";
-import { buildToolCallDocument, clampTop, pageRows, WrappedDocument } from "../../src/ui/tool-call-view.js";
+import {
+  listViewableCalls,
+  buildToolCallDocument,
+  clampTop,
+  pageRows,
+  WrappedDocument,
+} from "../../src/ui/tool-call-view.js";
 import { findTranscriptMatches } from "../../src/ui/transcript-search.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
@@ -27,18 +33,10 @@ import {
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
 import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
-import {
-  formatInlineLineText,
-  parseInlineSegments,
-  splitMarkdownBlocks,
-} from "../../src/ui/chat-markdown.js";
+import { formatInlineLineText, parseInlineSegments, splitMarkdownBlocks } from "../../src/ui/chat-markdown.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
 import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
-import {
-  computeVirtualWindow,
-  estimateEntryRows,
-  extractUnmountedVirtualRows,
-} from "../../src/ui/chat-virtual.js";
+import { computeVirtualWindow, estimateEntryRows, extractUnmountedVirtualRows } from "../../src/ui/chat-virtual.js";
 import {
   clipContentSelectionToViewport,
   extractSelectedText,
@@ -53,9 +51,8 @@ import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { getModelPaletteEntry, ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
-import { SessionStore } from "../../src/store/session-store.js";
+import { createSessionState, SessionStore } from "../../src/store/session-store.js";
 import { type ChatDetail } from "../../src/store/local-config.js";
-import { test } from "vitest";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 
 type Instance = ReturnType<typeof render>;
@@ -131,10 +128,7 @@ function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
-function tool(
-  id: string,
-  overrides: Partial<ToolCallRecord> = {},
-): ToolCallRecord {
+function tool(id: string, overrides: Partial<ToolCallRecord> = {}): ToolCallRecord {
   return {
     toolCallId: id,
     name: "tool",
@@ -183,16 +177,18 @@ describe("text helpers", () => {
     ["dotted choices", "Pick one:\n1. Alpha\n2. Beta\n", "Pick one:"],
     ["paren choices", "Pick one:\n1) Alpha\n2) Beta", "Pick one:"],
     ["plain prose", "Here is a normal response with no choices.", "Here is a normal response with no choices."],
-    ["non-trailing list", "Steps:\n1. First step\n2. Second step\n\nAll done!", "Steps:\n1. First step\n2. Second step\n\nAll done!"],
+    [
+      "non-trailing list",
+      "Steps:\n1. First step\n2. Second step\n\nAll done!",
+      "Steps:\n1. First step\n2. Second step\n\nAll done!",
+    ],
   ])("stripTrailingNumberedChoices: %s", (_name, input, expected) => {
     expect(stripTrailingNumberedChoices(input)).toBe(expected);
   });
 
   it("parseInlineSegments fast-paths plain lines without markdown delimiters", () => {
     expect(parseInlineSegments("")).toEqual([]);
-    expect(parseInlineSegments("Plain sentence 12345.")).toEqual([
-      { text: "Plain sentence 12345." },
-    ]);
+    expect(parseInlineSegments("Plain sentence 12345.")).toEqual([{ text: "Plain sentence 12345." }]);
     expect(parseInlineSegments("Hi **a** `b` [c](https://x.test)")).toEqual([
       { text: "Hi " },
       { text: "a", bold: true },
@@ -220,16 +216,30 @@ describe("transcript scenario over the real App", () => {
     const { server, store, client } = createConnectedClient({
       onSessionPrompt: (msg, child) => {
         const sessionId = (msg.params as { sessionId: string }).sessionId;
-        const u = (update: Record<string, unknown>) =>
-          child.notify("session/update", { sessionId, update });
+        const u = (update: Record<string, unknown>) => child.notify("session/update", { sessionId, update });
         prompts += 1;
         if (prompts === 1) {
           u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Plan: inspect files first" } });
           u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Looking around." } });
           // The first read streams as in_progress and completes through a tool_call_update.
-          u({ sessionUpdate: "tool_call", toolCallId: "r1", name: "read_file", title: "Read a.ts", kind: "read", status: "in_progress", locations: [{ path: "/workspace/app/a.ts" }] });
+          u({
+            sessionUpdate: "tool_call",
+            toolCallId: "r1",
+            name: "read_file",
+            title: "Read a.ts",
+            kind: "read",
+            status: "in_progress",
+            locations: [{ path: "/workspace/app/a.ts" }],
+          });
           u({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
-          u({ sessionUpdate: "tool_call", toolCallId: "r2", title: "Read b.ts", kind: "read", status: "completed", locations: [{ path: "/workspace/app/b.ts" }] });
+          u({
+            sessionUpdate: "tool_call",
+            toolCallId: "r2",
+            title: "Read b.ts",
+            kind: "read",
+            status: "completed",
+            locations: [{ path: "/workspace/app/b.ts" }],
+          });
           u({
             sessionUpdate: "tool_call",
             toolCallId: "x1",
@@ -237,7 +247,10 @@ describe("transcript scenario over the real App", () => {
             kind: "execute",
             status: "completed",
             rawInput: { CommandLine: "npm test" },
-            rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nl1\r\nl2\r\nl3\r\nl4\r\n", exit_code: 0 },
+            rawOutput: {
+              output: "Command exited with code 0.\n\nCommand output:\nl1\r\nl2\r\nl3\r\nl4\r\n",
+              exit_code: 0,
+            },
           });
           u({
             sessionUpdate: "tool_call",
@@ -348,7 +361,9 @@ describe("transcript scenario over the real App", () => {
     // minimal: one tally line per turn, no thought text, final text kept.
     await submit("/focus minimal");
     await frame((f) => f.includes("Chat detail: minimal"));
-    const minimal = await scrollUpTo((f) => /Read 2 files, edited 1 file, ran 1 shell command/.test(f) && f.includes("All done."));
+    const minimal = await scrollUpTo(
+      (f) => /Read 2 files, edited 1 file, ran 1 shell command/.test(f) && f.includes("All done."),
+    );
     expect(minimal).not.toContain("Plan: inspect files first");
     expect(minimal).not.toContain("Thinking");
     expect(minimal).not.toContain("Read a.ts");
@@ -371,14 +386,18 @@ describe("transcript scenario over the real App", () => {
   it.each([
     ["legacy", "\x0f"],
     ["kitty CSI-u", "\u001b[111;5u"],
-  ])("%s Ctrl+O toggles expanded details exactly once", async (_name, keys) => {
-    const { type, frame, submit } = await startApp();
-    await submit("go");
-    await frame((f) => f.includes("All done."));
-    await type(keys);
-    await frame((f) => f.includes("transcript details"));
-    await frame((f) => f.includes("Expanded transcript details") && !/more diff lines/.test(f), 500);
-  }, 10000);
+  ])(
+    "%s Ctrl+O toggles expanded details exactly once",
+    async (_name, keys) => {
+      const { type, frame, submit } = await startApp();
+      await submit("go");
+      await frame((f) => f.includes("All done."));
+      await type(keys);
+      await frame((f) => f.includes("transcript details"));
+      await frame((f) => f.includes("Expanded transcript details") && !/more diff lines/.test(f), 500);
+    },
+    10000,
+  );
 });
 
 describe("ChatStream", () => {
@@ -571,7 +590,12 @@ describe("ChatStream", () => {
   });
 
   it.each<[string, string, string[], string[], boolean?]>([
-    ["a URL label with another host", "[https://github.com/acme](https://evil.example/x)", ["https://github.com/acme (evil.example)"], []],
+    [
+      "a URL label with another host",
+      "[https://github.com/acme](https://evil.example/x)",
+      ["https://github.com/acme (evil.example)"],
+      [],
+    ],
     ["a bare host label with another host", "[github.com](https://evil.example/)", ["github.com (evil.example)"], []],
     ["the same host", "[https://github.com/a](https://github.com/b)", ["https://github.com/a"], ["(github.com)"]],
     ["a www. difference", "[github.com](https://www.github.com/)", ["github.com (www.github.com)"], []],
@@ -579,7 +603,13 @@ describe("ChatStream", () => {
     ["an IP label", "[127.0.0.1](https://evil.example/)", ["127.0.0.1 (evil.example)"], []],
     ["a plain-word label", "[the docs](https://evil.example/)", ["the docs"], ["(evil.example)"]],
     ["an IDN target", "[apple.com](https://аpple.com/)", ["apple.com (xn--pple-43d.com)"], []],
-    ["a hostless target", "[https://github.com](mailto:x@evil.example)", ["https://github.com (mailto:x@evil.example)"], [], true],
+    [
+      "a hostless target",
+      "[https://github.com](mailto:x@evil.example)",
+      ["https://github.com (mailto:x@evil.example)"],
+      [],
+      true,
+    ],
   ])("shows the real host of a disguised OSC 8 link: %s", async (_row, markdown, shows, hides, plainText = false) => {
     const entry = assistantEntry({ id: "disguised", text: `See ${markdown} now` });
     const frame = frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: true }));
@@ -594,11 +624,22 @@ describe("ChatStream", () => {
   });
 
   it("measures a disguised link's host suffix like the rendered rows", async () => {
-    const entry = assistantEntry({ id: "narrow", text: "Open [https://github.com/acme/project](https://evil.example/path) today please" });
+    const entry = assistantEntry({
+      id: "narrow",
+      text: "Open [https://github.com/acme/project](https://evil.example/path) today please",
+    });
     const width = 30;
-    const frame = stripAnsi(frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: true }, { width })));
+    const frame = stripAnsi(
+      frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: true }, { width })),
+    );
     expect(frame).toContain("(evil.example)");
-    const options = { chatDetail: "balanced" as const, stripChoices: false, fileIcons: "unicode" as const, workspaceRoot: "/ws", hyperlinksEnabled: true };
+    const options = {
+      chatDetail: "balanced" as const,
+      stripChoices: false,
+      fileIcons: "unicode" as const,
+      workspaceRoot: "/ws",
+      hyperlinksEnabled: true,
+    };
     expect(estimateEntryRows(entry, width, options)).toBe(frame.trimEnd().split("\n").length + 1);
   });
 
@@ -701,20 +742,56 @@ describe("tool call pills", () => {
   const read = tool("tc-read", { name: "read_file", title: "Read package.json", kind: "read" });
   const edit = tool("tc-edit", { name: "edit_file", title: "Edit App.tsx", kind: "edit" });
   const exec = tool("tc-exec", { name: "run_command", title: "npm test", kind: "execute" });
-  const sub = tool("tc-sub", { name: "invoke_subagent", title: "Run invoke_subagent", subagent: { role: "Code Reviewer" } });
+  const sub = tool("tc-sub", {
+    name: "invoke_subagent",
+    title: "Run invoke_subagent",
+    subagent: { role: "Code Reviewer" },
+  });
 
   it.each([
     { name: "edit", call: edit, category: "edit", shows: ["✓ ✎ Edit App.tsx"] },
     { name: "execute", call: exec, category: "execute", shows: ["✓ $ npm test"] },
     { name: "read", call: read, category: "read", shows: ["✓ ⌕ Read package.json"] },
-    { name: "subagent role", call: sub, category: "subagent", shows: ["✓ ◇ Code Reviewer"], hides: ["Run invoke_subagent"] },
-    { name: "running command", call: { ...exec, status: "in_progress" as const }, category: "execute", shows: ["● $ npm test"] },
-    { name: "pending read", call: { ...read, status: "pending" as const }, category: "read", shows: ["◐ ⌕ Read package.json awaiting approval"] },
-    { name: "failed edit", call: { ...edit, status: "failed" as const }, category: "edit", shows: ["✗ ✎ Edit App.tsx failed"] },
-    { name: "non-zero exit", call: { ...exec, title: "false", exitCode: 2 }, category: "execute", shows: ["✗ $ false exit 2"] },
+    {
+      name: "subagent role",
+      call: sub,
+      category: "subagent",
+      shows: ["✓ ◇ Code Reviewer"],
+      hides: ["Run invoke_subagent"],
+    },
+    {
+      name: "running command",
+      call: { ...exec, status: "in_progress" as const },
+      category: "execute",
+      shows: ["● $ npm test"],
+    },
+    {
+      name: "pending read",
+      call: { ...read, status: "pending" as const },
+      category: "read",
+      shows: ["◐ ⌕ Read package.json awaiting approval"],
+    },
+    {
+      name: "failed edit",
+      call: { ...edit, status: "failed" as const },
+      category: "edit",
+      shows: ["✗ ✎ Edit App.tsx failed"],
+    },
+    {
+      name: "non-zero exit",
+      call: { ...exec, title: "false", exitCode: 2 },
+      category: "execute",
+      shows: ["✗ $ false exit 2"],
+    },
     {
       name: "edit path relative to the workspace",
-      call: tool("r3", { name: "write_file", title: "File summary.txt", kind: "edit", locations: ["/ws/summary.txt"], diffPaths: ["/ws/summary.txt"] }),
+      call: tool("r3", {
+        name: "write_file",
+        title: "File summary.txt",
+        kind: "edit",
+        locations: ["/ws/summary.txt"],
+        diffPaths: ["/ws/summary.txt"],
+      }),
       category: "edit",
       workspaceRoot: "/ws",
       shows: ["✎ File summary.txt", "summary.txt"],
@@ -736,10 +813,23 @@ describe("tool call pills", () => {
       id: "t-steps",
       role: "assistant",
       text: "",
-      toolCalls: [tool("u1", { name: "update_steps", title: "Run update_steps", kind: undefined, rawInput: { steps: [{ title: "one", status: "done" }] } })],
+      toolCalls: [
+        tool("u1", {
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: undefined,
+          rawInput: { steps: [{ title: "one", status: "done" }] },
+        }),
+      ],
       blocks: [
         { kind: "tool_call", toolCallId: "u1" },
-        { kind: "steps", steps: [{ title: "one", status: "done" }, { title: "two", status: "done" }] },
+        {
+          kind: "steps",
+          steps: [
+            { title: "one", status: "done" },
+            { title: "two", status: "done" },
+          ],
+        },
       ],
     };
     const frame = frameOf(await chat({ entries: [entry] }));
@@ -801,7 +891,11 @@ describe("minimal (focused) and detailed tool activity", () => {
     { name: "hidden update_steps", calls: [tool("u", { name: "update_steps", hasValidSteps: true })], summary: "" },
     {
       name: "failures",
-      calls: [tool("a", { kind: "read" }), tool("b", { kind: "read" }), tool("c", { kind: "execute", status: "failed", exitCode: 1 })],
+      calls: [
+        tool("a", { kind: "read" }),
+        tool("b", { kind: "read" }),
+        tool("c", { kind: "execute", status: "failed", exitCode: 1 }),
+      ],
       summary: "Read 2 files, ran 1 shell command (1 failed)",
     },
   ])("formatToolActivitySummary: $name", ({ calls, summary }) => {
@@ -821,7 +915,11 @@ describe("minimal (focused) and detailed tool activity", () => {
         { kind: "tool_call", toolCallId: "t2" },
         { kind: "tool_call", toolCallId: "t3" },
       ],
-      toolCalls: [mk("t1", "Read a.ts", "read", "completed"), mk("t2", "Read b.ts", "read", "completed"), mk("t3", "Run tests", "execute", "in_progress")],
+      toolCalls: [
+        mk("t1", "Read a.ts", "read", "completed"),
+        mk("t2", "Read b.ts", "read", "completed"),
+        mk("t3", "Run tests", "execute", "in_progress"),
+      ],
     };
     const streaming = frameOf(await chat({ activeTurn: streamingTurn, chatDetail: "minimal" }));
     expect(streaming).toContain("Working…");
@@ -846,14 +944,21 @@ describe("minimal (focused) and detailed tool activity", () => {
         { kind: "tool_call", toolCallId: "t3" },
         { kind: "text", text: "All checks passed." },
       ],
-      toolCalls: [mk("t1", "Read a.ts", "read", "completed"), mk("t2", "Read b.ts", "read", "completed"), mk("t3", "List files", "execute", "completed")],
+      toolCalls: [
+        mk("t1", "Read a.ts", "read", "completed"),
+        mk("t2", "Read b.ts", "read", "completed"),
+        mk("t3", "List files", "execute", "completed"),
+      ],
     };
     const finished = frameOf(await chat({ entries: [finishedTurn], chatDetail: "minimal" }));
     expect(finished).not.toMatch(/Read a\.ts|Read b\.ts|List files/);
     expect(finished.indexOf("Read 2 files, ran 1 shell command")).toBeGreaterThanOrEqual(0);
     expect(finished.indexOf("Read 2 files, ran 1 shell command")).toBeLessThan(finished.indexOf("All checks passed."));
 
-    const toolOnly = assistantEntry({ id: "tool-only", toolCalls: ["a", "b", "c", "d"].map((f, i) => mk(`t${i}`, `Read ${f}.ts`, "read", "completed")) });
+    const toolOnly = assistantEntry({
+      id: "tool-only",
+      toolCalls: ["a", "b", "c", "d"].map((f, i) => mk(`t${i}`, `Read ${f}.ts`, "read", "completed")),
+    });
     expect(frameOf(await chat({ entries: [toolOnly], chatDetail: "minimal" }))).toContain("Read 4 files");
 
     const sixTools = assistantEntry({
@@ -874,38 +979,56 @@ describe("user message bubble", () => {
     { width: 24, maxBubble: 19, minLines: 7 },
     { width: 60, maxBubble: 48, minLines: 9 },
     { width: 100, maxBubble: 80, minLines: 9 },
-  ])("is right-aligned within 80% of a $width-column viewport without overflow", async ({ width, maxBubble, minLines }) => {
-    expect(computeUserBubbleMaxWidth(width)).toBe(maxBubble);
-    const entries = [
-      userEntry("u-paste", "line 1\nline 2\n[Image #1]"),
-      userEntry("u-long", "This is a much longer user prompt that must wrap cleanly inside narrow columns, ending here!!"),
-      assistantEntry({ id: "a1", text: "world" }),
-    ];
-    const lines = stripAnsi(frameOf(await chat({ entries, workspaceRoot: "/ws", hyperlinksEnabled: false }, { width })))
-      .split("\n")
-      .filter((l) => l.trim().length > 0);
-    const bubbleLines = lines.filter((l) => !l.includes("world"));
-    expect(bubbleLines.length).toBeGreaterThanOrEqual(minLines);
-    for (const line of bubbleLines) {
-      expect(Array.from(line).length).toBeLessThanOrEqual(width);
-      expect(line.search(/\S/)).toBeGreaterThan(0);
-      expect(Array.from(line.trimStart()).length).toBeLessThanOrEqual(maxBubble);
-    }
-    expect(bubbleLines.some((l) => /^\s+╭─+╮$/.test(l))).toBe(true);
-    expect(bubbleLines.some((l) => /^\s+╰─+╯$/.test(l))).toBe(true);
-    expect(bubbleLines.find((l) => l.includes("line 1"))!.trim()).toMatch(/^│.*│$/);
-    const joined = bubbleLines.join("\n");
-    for (const word of ["line 2", "[Image #1]", "This", "narrow", "here!!"]) expect(joined).toContain(word);
-    expect(lines.find((l) => l.includes("world"))!.startsWith("◆ world")).toBe(true);
-  });
+  ])(
+    "is right-aligned within 80% of a $width-column viewport without overflow",
+    async ({ width, maxBubble, minLines }) => {
+      expect(computeUserBubbleMaxWidth(width)).toBe(maxBubble);
+      const entries = [
+        userEntry("u-paste", "line 1\nline 2\n[Image #1]"),
+        userEntry(
+          "u-long",
+          "This is a much longer user prompt that must wrap cleanly inside narrow columns, ending here!!",
+        ),
+        assistantEntry({ id: "a1", text: "world" }),
+      ];
+      const lines = stripAnsi(
+        frameOf(await chat({ entries, workspaceRoot: "/ws", hyperlinksEnabled: false }, { width })),
+      )
+        .split("\n")
+        .filter((l) => l.trim().length > 0);
+      const bubbleLines = lines.filter((l) => !l.includes("world"));
+      expect(bubbleLines.length).toBeGreaterThanOrEqual(minLines);
+      for (const line of bubbleLines) {
+        expect(Array.from(line).length).toBeLessThanOrEqual(width);
+        expect(line.search(/\S/)).toBeGreaterThan(0);
+        expect(Array.from(line.trimStart()).length).toBeLessThanOrEqual(maxBubble);
+      }
+      expect(bubbleLines.some((l) => /^\s+╭─+╮$/.test(l))).toBe(true);
+      expect(bubbleLines.some((l) => /^\s+╰─+╯$/.test(l))).toBe(true);
+      expect(bubbleLines.find((l) => l.includes("line 1"))!.trim()).toMatch(/^│.*│$/);
+      const joined = bubbleLines.join("\n");
+      for (const word of ["line 2", "[Image #1]", "This", "narrow", "here!!"]) expect(joined).toContain(word);
+      expect(lines.find((l) => l.includes("world"))!.startsWith("◆ world")).toBe(true);
+    },
+  );
 
   it("draws a hidden mark in the user's prompt spelled out, and measures what it draws", async () => {
     const entry = userEntry("u-bidi", "rename \u202efdp.exe please");
-    const frame = stripAnsi(frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: false }, { width: 30 })));
+    const frame = stripAnsi(
+      frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: false }, { width: 30 })),
+    );
     expect(frame).toContain("\\u202e");
     expect(frame).not.toContain("\u202e");
-    const options = { chatDetail: "balanced" as const, stripChoices: false, fileIcons: "unicode" as const, workspaceRoot: "/ws", hyperlinksEnabled: false };
-    expect(estimateEntryRows(entry, 30, options)).toBe(estimateEntryRows(userEntry("u-plain", "rename \\u202efdp.exe please"), 30, options));
+    const options = {
+      chatDetail: "balanced" as const,
+      stripChoices: false,
+      fileIcons: "unicode" as const,
+      workspaceRoot: "/ws",
+      hyperlinksEnabled: false,
+    };
+    expect(estimateEntryRows(entry, 30, options)).toBe(
+      estimateEntryRows(userEntry("u-plain", "rename \\u202efdp.exe please"), 30, options),
+    );
   });
 
   it.each([12, 10])("uses the whole width when the viewport is only %i columns", (width) => {
@@ -1032,7 +1155,17 @@ describe("thinking and checklist animation", () => {
     );
 
     // A frozen checklist in history never subscribes; its in_progress step shows a static marker.
-    const frozen = await mount(themed(<ChatStream entries={[stepsEntry("f", "Frozen step")]} activeTurn={null} hideTrailingChoices={false} transcriptExpanded clock={clock} />));
+    const frozen = await mount(
+      themed(
+        <ChatStream
+          entries={[stepsEntry("f", "Frozen step")]}
+          activeTurn={null}
+          hideTrailingChoices={false}
+          transcriptExpanded
+          clock={clock}
+        />,
+      ),
+    );
     expect(clock.getSubscriberCount()).toBe(0);
     expect(stripAnsi(frameOf(frozen))).toMatch(/▎ \S Frozen step/);
     await act(async () => {
@@ -1040,8 +1173,17 @@ describe("thinking and checklist animation", () => {
     });
 
     for (const node of [
-      <ChatStream entries={[]} activeTurn={stepsEntry("l", "Streaming step")} hideTrailingChoices={false} clock={clock} />,
-      <ActivityDock session={makeSession({ status: "working", taskSteps: [{ title: "Dock step", status: "in_progress" }] })} maxRows={4} clock={clock} />,
+      <ChatStream
+        entries={[]}
+        activeTurn={stepsEntry("l", "Streaming step")}
+        hideTrailingChoices={false}
+        clock={clock}
+      />,
+      <ActivityDock
+        session={makeSession({ status: "working", taskSteps: [{ title: "Dock step", status: "in_progress" }] })}
+        maxRows={4}
+        clock={clock}
+      />,
     ]) {
       const inst = await mount(themed(node));
       expect(clock.getSubscriberCount()).toBe(1);
@@ -1056,7 +1198,12 @@ describe("thinking and checklist animation", () => {
 
 describe("mouse drag selection", () => {
   it("normalizes and extracts single-line and multi-line selections while stripping ANSI and trailing spaces", () => {
-    const lines = ["\u001b[1mFirst line   \u001b[0m", "  \u001b[32mSecond line here\u001b[0m   ", "  Third line end  ", "   "];
+    const lines = [
+      "\u001b[1mFirst line   \u001b[0m",
+      "  \u001b[32mSecond line here\u001b[0m   ",
+      "  Third line end  ",
+      "   ",
+    ];
     const single = normalizeSelection({ row: 1, col: 2 }, { row: 1, col: 12 });
     expect(extractSelectedText(lines, single)).toBe("Second line");
     expect(getSelectionOverlaySlices(lines, single)).toEqual([{ row: 1, col: 2, text: "Second line" }]);
@@ -1086,8 +1233,16 @@ describe("mouse drag selection", () => {
   });
 
   it.each([
-    ["straddles the top", { startRow: 2, startCol: 4, endRow: 12, endCol: 8 }, { startRow: 0, startCol: 0, endRow: 3, endCol: Number.POSITIVE_INFINITY }],
-    ["inside the viewport", { startRow: 6, startCol: 3, endRow: 8, endCol: 7 }, { startRow: 1, startCol: 3, endRow: 3, endCol: 7 }],
+    [
+      "straddles the top",
+      { startRow: 2, startCol: 4, endRow: 12, endCol: 8 },
+      { startRow: 0, startCol: 0, endRow: 3, endCol: Number.POSITIVE_INFINITY },
+    ],
+    [
+      "inside the viewport",
+      { startRow: 6, startCol: 3, endRow: 8, endCol: 7 },
+      { startRow: 1, startCol: 3, endRow: 3, endCol: 7 },
+    ],
     ["entirely above", { startRow: 0, startCol: 0, endRow: 4, endCol: 5 }, null],
     ["entirely below", { startRow: 9, startCol: 0, endRow: 12, endCol: 5 }, null],
   ])("clipContentSelectionToViewport: %s", (_name, range, expected) => {
@@ -1120,7 +1275,13 @@ describe("mouse drag selection", () => {
       style: { overflow: "hidden", contentOffsetY: 0 },
       yogaNode: yoga(0, 0, 20, 4),
       childNodes: [
-        { nodeName: "ink-text", isHidden: false, style: {}, yogaNode: yoga(0, 1, 20, 1), childNodes: [{ nodeName: "#text", nodeValue: "Visible text" }] },
+        {
+          nodeName: "ink-text",
+          isHidden: false,
+          style: {},
+          yogaNode: yoga(0, 1, 20, 1),
+          childNodes: [{ nodeName: "#text", nodeValue: "Visible text" }],
+        },
         { nodeName: "ink-box", isHidden: false, style: {}, yogaNode: yoga(0, 10, 20, 2), childNodes: [offScreenText] },
       ],
     } as unknown as DOMElement;
@@ -1130,7 +1291,12 @@ describe("mouse drag selection", () => {
 
   it("supports wheel scrolling and drag-to-copy while ignoring plain clicks, out-of-bounds drags and Escape (legacy and kitty)", async () => {
     const onCopy = vi.fn();
-    const entries = [assistantEntry({ id: "sel-1", text: "First row\nHelloWorld123\nThird row\nRow 4\nRow 5\nRow 6\nRow 7\nRow 8\nRow 9\nRow 10" })];
+    const entries = [
+      assistantEntry({
+        id: "sel-1",
+        text: "First row\nHelloWorld123\nThird row\nRow 4\nRow 5\nRow 6\nRow 7\nRow 8\nRow 9\nRow 10",
+      }),
+    ];
     const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { height: 8, width: 60 });
     await press(inst, WHEEL_UP);
     await until(inst, (f) => f.includes("more lines"));
@@ -1196,7 +1362,10 @@ describe("mouse drag selection", () => {
     },
   ])("anchors the selection to its content row: $name", async ({ steps, expected }) => {
     const onCopy = vi.fn();
-    const inst = await chat({ entries: lineEntries("Line", 14), mouseScrollActive: true, onCopySelection: onCopy }, { height: 6, width: 60 });
+    const inst = await chat(
+      { entries: lineEntries("Line", 14), mouseScrollActive: true, onCopySelection: onCopy },
+      { height: 6, width: 60 },
+    );
     await press(inst, ...Array<string>(5).fill(WHEEL_UP));
     await until(inst, (f) => f.includes("Line 01"));
     await press(inst, ...steps);
@@ -1206,7 +1375,10 @@ describe("mouse drag selection", () => {
 
   it("anchors the selection when wheeling up in reverse during a drag", async () => {
     const onCopy = vi.fn();
-    const inst = await chat({ entries: lineEntries("Line", 14), mouseScrollActive: true, onCopySelection: onCopy }, { height: 6, width: 60 });
+    const inst = await chat(
+      { entries: lineEntries("Line", 14), mouseScrollActive: true, onCopySelection: onCopy },
+      { height: 6, width: 60 },
+    );
     // Press near the bottom at the tail, wheel up, release at the top row.
     await press(inst, "\u001b[<0;9;5M", WHEEL_UP, "\u001b[<0;3;1m");
     expect(onCopy).toHaveBeenCalledTimes(1);
@@ -1217,7 +1389,12 @@ describe("mouse drag selection", () => {
 
   it("anchors the selection to original content rows on a same-chunk wheel-up + release", async () => {
     const onCopy = vi.fn();
-    const entries = [assistantEntry({ id: "anchor-1", text: Array.from({ length: 14 }, (_, i) => `Row_${String(i + 1).padStart(2, "0")}_TEXT`).join("\n") })];
+    const entries = [
+      assistantEntry({
+        id: "anchor-1",
+        text: Array.from({ length: 14 }, (_, i) => `Row_${String(i + 1).padStart(2, "0")}_TEXT`).join("\n"),
+      }),
+    ];
     const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { width: 50, height: 6 });
     const row14 = plainLines(inst).findIndex((l) => l.includes("Row_14_TEXT"));
     expect(row14).toBeGreaterThanOrEqual(0);
@@ -1330,8 +1507,18 @@ describe("mouse drag selection", () => {
     expect(onCopy).toHaveBeenCalledWith("User first wrapped line and user second line");
 
     // A drag inside the margin only copies nothing; a mixed drag keeps assistant indentation.
-    await press(inst, `\u001b[<0;2;${firstUserRow + 1}M`, `\u001b[<32;8;${firstUserRow + 1}M`, `\u001b[<0;8;${firstUserRow + 1}m`);
-    await press(inst, `\u001b[<0;1;${assistantRow + 1}M`, `\u001b[<32;49;${secondUserRow + 1}M`, `\u001b[<0;49;${secondUserRow + 1}m`);
+    await press(
+      inst,
+      `\u001b[<0;2;${firstUserRow + 1}M`,
+      `\u001b[<32;8;${firstUserRow + 1}M`,
+      `\u001b[<0;8;${firstUserRow + 1}m`,
+    );
+    await press(
+      inst,
+      `\u001b[<0;1;${assistantRow + 1}M`,
+      `\u001b[<32;49;${secondUserRow + 1}M`,
+      `\u001b[<0;49;${secondUserRow + 1}m`,
+    );
     expect(onCopy).toHaveBeenCalledTimes(2);
     const mixed = (onCopy.mock.calls[1]?.[0] as string).split("\n");
     expect(mixed[0]).toBe("◆ Assistant reply line");
@@ -1362,7 +1549,10 @@ describe("mouse drag selection", () => {
     const entries = [
       assistantEntry({
         id: "clip-1",
-        text: Array.from({ length: 18 }, (_, i) => `Line_${String(i + 1).padStart(2, "0")}_content ${"BLEED_MARKER_".repeat(5)}`).join("\n"),
+        text: Array.from(
+          { length: 18 },
+          (_, i) => `Line_${String(i + 1).padStart(2, "0")}_content ${"BLEED_MARKER_".repeat(5)}`,
+        ).join("\n"),
       }),
     ];
     const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: vi.fn() }, { width: 90, height: 8 });
@@ -1398,6 +1588,38 @@ describe("mouse drag selection", () => {
 });
 
 describe("virtual rows and height estimates", () => {
+  it.each(["minimal", "balanced", "detailed"] as const)(
+    "local command preview, copy, search and pager in %s",
+    async (chatDetail) => {
+      const store = new SessionStore();
+      store.upsertSession(createSessionState("s", "/repo"));
+      const id = store.appendLocalCommand("s", "pwd")!;
+      store.updateLocalCommand("s", id, { status: "completed", exitCode: 0, resultText: "local-output" });
+      const session = store.getSession("s")!;
+      const entry = session.entries[0]!;
+      const rows = extractUnmountedVirtualRows(
+        [entry],
+        virtualOpts(80, { chatDetail }),
+        { startIndex: 1, endIndex: 1, virtualized: true },
+        0,
+        100,
+      );
+      const text = extractSelectedText([...rows.values()], {
+        startRow: 0,
+        startCol: 0,
+        endRow: rows.size - 1,
+        endCol: 79,
+      });
+      const shown = await renderedRows(entry, 80, { chatDetail });
+      expect(rows.size).toBe(shown.length + 1);
+      for (const content of [text, shown.join("\n")]) expect(content).toMatch(/local.*pwd.*exit 0[\s\S]*local-output/i);
+      expect(findTranscriptMatches([entry], "local-output", "text")).toMatchObject([{ entryId: id, part: "output" }]);
+      expect(buildToolCallDocument(listViewableCalls(session)[0]!.toolCall)).toContainEqual(
+        expect.objectContaining({ text: "local-output" }),
+      );
+    },
+  );
+
   const virtualOpts = (width: number, extra: Record<string, unknown> = {}) => ({
     viewportHeight: 8,
     headerRows: 0,
@@ -1410,7 +1632,9 @@ describe("virtual rows and height estimates", () => {
   });
   /** Rendered rows of a lone entry; the frame omits the trailing marginBottom row. */
   const renderedRows = async (entry: TranscriptEntry, width: number, props: Partial<ChatStreamProps> = {}) =>
-    stripAnsi(frameOf(await chat({ entries: [entry], columns: width, ...props }, { width }))).trimEnd().split("\n");
+    stripAnsi(frameOf(await chat({ entries: [entry], columns: width, ...props }, { width })))
+      .trimEnd()
+      .split("\n");
 
   const execCall = tool("x1", {
     name: "run_command",
@@ -1430,7 +1654,9 @@ describe("virtual rows and height estimates", () => {
     },
     {
       name: "table and link label (not the URL)",
-      entry: assistantEntry({ text: "| Label | Value |\n| --- | --- |\n| Item | 42 |\n\n[Details](https://example.com)" }),
+      entry: assistantEntry({
+        text: "| Label | Value |\n| --- | --- |\n| Item | 42 |\n\n[Details](https://example.com)",
+      }),
       width: 60,
       extra: { hyperlinksEnabled: true },
       props: { hyperlinksEnabled: true },
@@ -1439,13 +1665,25 @@ describe("virtual rows and height estimates", () => {
     },
     {
       name: "narrow table card spacer rows",
-      entry: assistantEntry({ text: "| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n|a|b|c|d|e|f|\n|g|h|i|j|k|l|" }),
+      entry: assistantEntry({
+        text: "| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n|a|b|c|d|e|f|\n|g|h|i|j|k|l|",
+      }),
       width: 34,
       copied: /▎ F: f\n\s*\n\s*▎ A: g/,
       alsoShown: true,
     },
-    { name: "user bubble", entry: userEntry("u", "Please summarise the repository layout for me"), width: 40, copied: /Please summarise/ },
-    { name: "system notice", entry: { ...userEntry("s", "Model switched"), role: "system" as const }, width: 40, copied: /· Model switched/ },
+    {
+      name: "user bubble",
+      entry: userEntry("u", "Please summarise the repository layout for me"),
+      width: 40,
+      copied: /Please summarise/,
+    },
+    {
+      name: "system notice",
+      entry: { ...userEntry("s", "Model switched"), role: "system" as const },
+      width: 40,
+      copied: /· Model switched/,
+    },
     {
       name: "minimal tool tally",
       entry: assistantEntry({ text: "Done.", toolCalls: [readCall, execCall] }),
@@ -1462,28 +1700,56 @@ describe("virtual rows and height estimates", () => {
       props: { chatDetail: "balanced" as const },
       copied: /Thought[\s\S]*Done\.[\s\S]*Explored 1 file \(a\.ts\)[\s\S]*Ran 1 command \(npm test\)/,
     },
-  ])("unmounted rows match the mounted render: $name", async ({ entry, width, extra, props, copied, notCopied, alsoShown }) => {
-    const rows = extractUnmountedVirtualRows([entry], virtualOpts(width, extra), { startIndex: 1, endIndex: 1, virtualized: true }, 0, 100);
-    const text = extractSelectedText([...rows.values()], { startRow: 0, startCol: 0, endRow: rows.size - 1, endCol: width - 1 });
-    expect(text).toMatch(copied);
-    if (notCopied) expect(text).not.toContain(notCopied);
-    const shown = await renderedRows(entry, width, props);
-    expect(rows.size).toBe(shown.length + 1);
-    if (alsoShown) expect(shown.join("\n")).toMatch(copied);
-  });
+  ])(
+    "unmounted rows match the mounted render: $name",
+    async ({ entry, width, extra, props, copied, notCopied, alsoShown }) => {
+      const rows = extractUnmountedVirtualRows(
+        [entry],
+        virtualOpts(width, extra),
+        { startIndex: 1, endIndex: 1, virtualized: true },
+        0,
+        100,
+      );
+      const text = extractSelectedText([...rows.values()], {
+        startRow: 0,
+        startCol: 0,
+        endRow: rows.size - 1,
+        endCol: width - 1,
+      });
+      expect(text).toMatch(copied);
+      if (notCopied) expect(text).not.toContain(notCopied);
+      const shown = await renderedRows(entry, width, props);
+      expect(rows.size).toBe(shown.length + 1);
+      if (alsoShown) expect(shown.join("\n")).toMatch(copied);
+    },
+  );
 
   it.each([
     // Ink fills "abc defghijk" before hard-wrapping the long word; a word-first wrapper would use three rows.
     { name: "word-wrapped user bubble", entry: userEntry("u-wordwrap", "abc defghijklmnopq rs"), width: 20 },
-    { name: "thought and answer", entry: assistantEntry({ thought: "a thought that wraps past twenty columns", text: "answer" }), width: 20 },
+    {
+      name: "thought and answer",
+      entry: assistantEntry({ thought: "a thought that wraps past twenty columns", text: "answer" }),
+      width: 20,
+    },
     {
       name: "heading, blockquote, table and code",
-      entry: assistantEntry({ text: "#### Summary\n> Important note\n\n| File | Status |\n| --- | --- |\n| App.tsx | Ready |\n\n```ts\nconst ok = true;\n```" }),
+      entry: assistantEntry({
+        text: "#### Summary\n> Important note\n\n| File | Status |\n| --- | --- |\n| App.tsx | Ready |\n\n```ts\nconst ok = true;\n```",
+      }),
       width: 72,
     },
-    { name: "narrow table cards", entry: assistantEntry({ text: "| A | B | C | D |\n| - | - | - | - |\n| 1 | 2 | 3 | 4 |" }), width: 22 },
+    {
+      name: "narrow table cards",
+      entry: assistantEntry({ text: "| A | B | C | D |\n| - | - | - | - |\n| 1 | 2 | 3 | 4 |" }),
+      width: 22,
+    },
   ])("estimateEntryRows matches the mounted render: $name", async ({ entry, width }) => {
-    const estimated = estimateEntryRows(entry, width, { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false });
+    const estimated = estimateEntryRows(entry, width, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+    });
     expect(estimated).toBe((await renderedRows(entry, width)).length + 1);
   });
 
@@ -1493,27 +1759,45 @@ describe("virtual rows and height estimates", () => {
       id: "rich-1",
       role: "assistant",
       text: "Here is code:\n```ts\nconst x = 1;\nconst y = 2;\n```",
-      toolCalls: [{ ...execCall, toolCallId: "tc-1", locations: ["/ws/src/app.ts"], rawOutput: { output: "line 1\nline 2\nline 3\nline 4" } }],
+      toolCalls: [
+        {
+          ...execCall,
+          toolCallId: "tc-1",
+          locations: ["/ws/src/app.ts"],
+          rawOutput: { output: "line 1\nline 2\nline 3\nline 4" },
+        },
+      ],
       blocks: [
         { kind: "thought", text: "Reasoning line 1\nReasoning line 2" },
         { kind: "tool_call", toolCallId: "tc-1" },
         { kind: "text", text: "Here is code:\n```ts\nconst x = 1;\nconst y = 2;\n```" },
-        { kind: "steps", steps: [{ title: "Step 1", status: "done" }, { title: "Step 2", status: "in_progress" }] },
+        {
+          kind: "steps",
+          steps: [
+            { title: "Step 1", status: "done" },
+            { title: "Step 2", status: "in_progress" },
+          ],
+        },
       ],
     };
     expect(estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "detailed" })).toBeGreaterThan(
       estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "minimal" }),
     );
-    expect(estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "balanced", transcriptExpanded: true })).toBeGreaterThan(
-      estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "balanced", transcriptExpanded: false }),
+    expect(
+      estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "balanced", transcriptExpanded: true }),
+    ).toBeGreaterThan(estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "balanced", transcriptExpanded: false }));
+    const longUser = userEntry(
+      "u-wrap",
+      "This is a deliberately long prompt that wraps across multiple lines inside narrow terminals",
     );
-    const longUser = userEntry("u-wrap", "This is a deliberately long prompt that wraps across multiple lines inside narrow terminals");
     expect(estimateEntryRows(longUser, 30, { ...opts, chatDetail: "detailed" })).toBeGreaterThan(
       estimateEntryRows(longUser, 100, { ...opts, chatDetail: "detailed" }),
     );
 
     const cache = new WeakMap<TranscriptEntry, Map<string, number>>();
-    const entries = Array.from({ length: 20 }, (_, i) => (i === 10 ? richEntry : assistantEntry({ id: `e-${i}`, text: `Row ${i}` })));
+    const entries = Array.from({ length: 20 }, (_, i) =>
+      i === 10 ? richEntry : assistantEntry({ id: `e-${i}`, text: `Row ${i}` }),
+    );
     const win = (chatDetail: "detailed" | "minimal") =>
       computeVirtualWindow(entries, { ...virtualOpts(80), viewportHeight: 10, scrollTop: 0, chatDetail, cache });
     expect(win("detailed").totalEntryRows).toBeGreaterThan(win("minimal").totalEntryRows);
@@ -1525,7 +1809,9 @@ describe("virtual rows and height estimates", () => {
     { count: 13, virtualized: true },
     { count: 200, virtualized: true },
   ])("computeVirtualWindow over $count entries: virtualized=$virtualized", ({ count, virtualized }) => {
-    const entries = Array.from({ length: count }, (_, i) => assistantEntry({ id: `e${i}`, text: `Line ${i}\nDetail ${i}` }));
+    const entries = Array.from({ length: count }, (_, i) =>
+      assistantEntry({ id: `e${i}`, text: `Line ${i}\nDetail ${i}` }),
+    );
     const win = computeVirtualWindow(entries, { ...virtualOpts(80), viewportHeight: 6, scrollTop: null });
     expect(win.virtualized).toBe(virtualized);
     expect(win.endIndex).toBe(count);
@@ -1547,11 +1833,31 @@ describe("virtual rows and height estimates", () => {
         id: `rf-${i}`,
         role: "assistant",
         text,
-        toolCalls: [tool(`tc-${i}`, { name: "run_command", title: `echo ${i}`, summary: `Command ${i}`, kind: "execute", locations: [`/ws/file-${i}.ts`], rawInput: { CommandLine: `echo ${i}` }, rawOutput: { output: `out-a-${i}\nout-b-${i}` } })],
-        blocks: [{ kind: "thought", text: `Thought ${i} reasoning` }, { kind: "tool_call", toolCallId: `tc-${i}` }, { kind: "text", text }],
+        toolCalls: [
+          tool(`tc-${i}`, {
+            name: "run_command",
+            title: `echo ${i}`,
+            summary: `Command ${i}`,
+            kind: "execute",
+            locations: [`/ws/file-${i}.ts`],
+            rawInput: { CommandLine: `echo ${i}` },
+            rawOutput: { output: `out-a-${i}\nout-b-${i}` },
+          }),
+        ],
+        blocks: [
+          { kind: "thought", text: `Thought ${i} reasoning` },
+          { kind: "tool_call", toolCallId: `tc-${i}` },
+          { kind: "text", text },
+        ],
       };
     });
-    const view = (opts: { width: number; chatDetail: "detailed" | "minimal"; fileIcons?: "unicode" | "off"; headerNode?: React.ReactNode; activeTurn?: TranscriptEntry | null }) =>
+    const view = (opts: {
+      width: number;
+      chatDetail: "detailed" | "minimal";
+      fileIcons?: "unicode" | "off";
+      headerNode?: React.ReactNode;
+      activeTurn?: TranscriptEntry | null;
+    }) =>
       React.createElement(
         Box,
         { width: opts.width, height: 20, flexDirection: "column" },
@@ -1585,7 +1891,11 @@ describe("virtual rows and height estimates", () => {
     expect(narrow).toContain("columns cleanly");
     expect(narrow).toContain("Thought 59 reasoning");
     expect(await rerender(view({ width: 40, chatDetail: "minimal" }))).not.toContain("Thought 59 reasoning");
-    const headerNode = React.createElement(Header, { session: makeSession({ title: "Non-sticky Header" }), showMascot: false, mode: "compact" });
+    const headerNode = React.createElement(Header, {
+      session: makeSession({ title: "Non-sticky Header" }),
+      showMascot: false,
+      mode: "compact",
+    });
     await rerender(view({ width: 40, chatDetail: "minimal", fileIcons: "off", headerNode }));
     // A streaming turn growing across wrapped lines stays pinned to the true bottom.
     const activeTurn = assistantEntry({
@@ -1603,8 +1913,14 @@ describe("virtual rows and height estimates", () => {
 
   it("wraps long assistant and system messages inside the viewport without clipping trailing characters", async () => {
     const entries: TranscriptEntry[] = [
-      assistantEntry({ id: "wrap-1", text: "8. Footer at ~30 / 60 / 80 / 120 columns, with sticky header on and off (effort moves to prompt border when off)" }),
-      { ...userEntry("wrap-sys", "This is a long system message that wraps cleanly inside a narrow viewport"), role: "system" },
+      assistantEntry({
+        id: "wrap-1",
+        text: "8. Footer at ~30 / 60 / 80 / 120 columns, with sticky header on and off (effort moves to prompt border when off)",
+      }),
+      {
+        ...userEntry("wrap-sys", "This is a long system message that wraps cleanly inside a narrow viewport"),
+        role: "system",
+      },
     ];
     const collapsed = frameOf(await chat({ entries }, { width: 89, height: 10 })).replace(/\s+/g, " ");
     expect(collapsed).toContain("(effort moves to prompt border when off)");
@@ -1626,7 +1942,12 @@ describe("message HH:MM timestamps", () => {
     const tUser = new Date(2026, 0, 1, 9, 5).getTime();
     const tAsst = new Date(2026, 0, 1, 17, 42).getTime();
     const onCopy = vi.fn();
-    const withText = (id: string, role: TranscriptEntry["role"], text: string, timestamp?: number): TranscriptEntry => ({
+    const withText = (
+      id: string,
+      role: TranscriptEntry["role"],
+      text: string,
+      timestamp?: number,
+    ): TranscriptEntry => ({
       id,
       role,
       text,
@@ -1660,8 +1981,14 @@ describe("message HH:MM timestamps", () => {
     expect(onCopy).toHaveBeenCalledWith("Hello timestamp");
 
     const opts = { stripChoices: false, chatDetail: "detailed" as const, fileIcons: "unicode" as const };
-    for (const [entry, extra] of [[user, 1], [asst, 1], [sys, 0]] as const) {
-      expect(estimateEntryRows(entry, 80, opts)).toBe(estimateEntryRows({ ...entry, timestamp: undefined }, 80, opts) + extra);
+    for (const [entry, extra] of [
+      [user, 1],
+      [asst, 1],
+      [sys, 0],
+    ] as const) {
+      expect(estimateEntryRows(entry, 80, opts)).toBe(
+        estimateEntryRows({ ...entry, timestamp: undefined }, 80, opts) + extra,
+      );
     }
   });
 });
@@ -1673,19 +2000,128 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
       "ts keywords, numbers, calls, types and strings",
       "ts",
       ['function greet(name: string) { return "hi"; } const count = 42;'],
-      [[0, "keyword", "function"], [0, "function", "greet"], [0, "type", "string"], [0, "string", '"hi"'], [0, "keyword", "const"], [0, "number", "42"]],
+      [
+        [0, "keyword", "function"],
+        [0, "function", "greet"],
+        [0, "type", "string"],
+        [0, "string", '"hi"'],
+        [0, "keyword", "const"],
+        [0, "number", "42"],
+      ],
     ],
-    ["string escapes stay inside the string", "js", ['const s = "a\\"b" + `t`;'], [[0, "string", '"a\\"b"'], [0, "string", "`t`"]]],
-    ["python", "py", ["def greet(): return None  # done"], [[0, "keyword", "def"], [0, "function", "greet"], [0, "keyword", "None"], [0, "comment", "# done"]]],
-    ["shell", "bash", ['echo "hi" # note'], [[0, "keyword", "echo"], [0, "string", '"hi"'], [0, "comment", "# note"]]],
-    ["sql keywords in any case and -- comments", "sql", ["select id FROM users -- all rows"], [[0, "keyword", "select"], [0, "keyword", "FROM"], [0, "comment", "-- all rows"]]],
-    ["yaml keys and literals", "yaml", ["port: 8080", "debug: on # dev"], [[0, "type", "port"], [0, "number", "8080"], [1, "type", "debug"], [1, "keyword", "on"], [1, "comment", "# dev"]]],
-    ["toml keys", "toml", ["name = 'app'"], [[0, "type", "name"], [0, "string", "'app'"]]],
-    ["json keys and literals", "json", ['{"name": "x", "ok": true, "n": null}'], [[0, "type", '"name"'], [0, "string", '"x"'], [0, "keyword", "true"], [0, "keyword", "null"]]],
-    ["html tags", "html", ['<div class="a"></div>'], [[0, "keyword", "<div"], [0, "string", '"a"'], [0, "keyword", "</div"]]],
-    ["css block comments", "css", ["/* c */ display: flex;"], [[0, "comment", "/* c */"], [0, "keyword", "flex"]]],
-    ["rust", "rs", ["fn main() -> Vec<u8> {"], [[0, "keyword", "fn"], [0, "function", "main"], [0, "type", "Vec"], [0, "type", "u8"]]],
-    ["diff", "diff", ["--- a/x.ts", "+++ b/x.ts", "@@ -1,2 +1,2 @@", "-old", "+new"], [[0, "comment", "--- a/x.ts"], [2, "diffHunk", "@@ -1,2 +1,2 @@"], [3, "diffRemove", "-old"], [4, "diffAdd", "+new"]]],
+    [
+      "string escapes stay inside the string",
+      "js",
+      ['const s = "a\\"b" + `t`;'],
+      [
+        [0, "string", '"a\\"b"'],
+        [0, "string", "`t`"],
+      ],
+    ],
+    [
+      "python",
+      "py",
+      ["def greet(): return None  # done"],
+      [
+        [0, "keyword", "def"],
+        [0, "function", "greet"],
+        [0, "keyword", "None"],
+        [0, "comment", "# done"],
+      ],
+    ],
+    [
+      "shell",
+      "bash",
+      ['echo "hi" # note'],
+      [
+        [0, "keyword", "echo"],
+        [0, "string", '"hi"'],
+        [0, "comment", "# note"],
+      ],
+    ],
+    [
+      "sql keywords in any case and -- comments",
+      "sql",
+      ["select id FROM users -- all rows"],
+      [
+        [0, "keyword", "select"],
+        [0, "keyword", "FROM"],
+        [0, "comment", "-- all rows"],
+      ],
+    ],
+    [
+      "yaml keys and literals",
+      "yaml",
+      ["port: 8080", "debug: on # dev"],
+      [
+        [0, "type", "port"],
+        [0, "number", "8080"],
+        [1, "type", "debug"],
+        [1, "keyword", "on"],
+        [1, "comment", "# dev"],
+      ],
+    ],
+    [
+      "toml keys",
+      "toml",
+      ["name = 'app'"],
+      [
+        [0, "type", "name"],
+        [0, "string", "'app'"],
+      ],
+    ],
+    [
+      "json keys and literals",
+      "json",
+      ['{"name": "x", "ok": true, "n": null}'],
+      [
+        [0, "type", '"name"'],
+        [0, "string", '"x"'],
+        [0, "keyword", "true"],
+        [0, "keyword", "null"],
+      ],
+    ],
+    [
+      "html tags",
+      "html",
+      ['<div class="a"></div>'],
+      [
+        [0, "keyword", "<div"],
+        [0, "string", '"a"'],
+        [0, "keyword", "</div"],
+      ],
+    ],
+    [
+      "css block comments",
+      "css",
+      ["/* c */ display: flex;"],
+      [
+        [0, "comment", "/* c */"],
+        [0, "keyword", "flex"],
+      ],
+    ],
+    [
+      "rust",
+      "rs",
+      ["fn main() -> Vec<u8> {"],
+      [
+        [0, "keyword", "fn"],
+        [0, "function", "main"],
+        [0, "type", "Vec"],
+        [0, "type", "u8"],
+      ],
+    ],
+    [
+      "diff",
+      "diff",
+      ["--- a/x.ts", "+++ b/x.ts", "@@ -1,2 +1,2 @@", "-old", "+new"],
+      [
+        [0, "comment", "--- a/x.ts"],
+        [2, "diffHunk", "@@ -1,2 +1,2 @@"],
+        [3, "diffRemove", "-old"],
+        [4, "diffAdd", "+new"],
+      ],
+    ],
     ["unknown fence tags stay plain", "brainfuck", ["const x = 1;"], [[0, "plain", "const x = 1;"]]],
   ])("tokenizes %s", (_name, lang, lines, expected) => {
     const tokens = tokenizeCodeLines(lines, lang, "truecolor");
@@ -1731,7 +2167,12 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
   });
 
   it("lays out GFM tables as grids when wide, shrinks the widest column with wrapping, and stacks cards when narrow", () => {
-    const md = ["| Name | Score | Notes |", "| :--- | ---: | :---: |", "| `a | b` | 99 | A\\|B |", "| Beta | 85 | OK |"].join("\n");
+    const md = [
+      "| Name | Score | Notes |",
+      "| :--- | ---: | :---: |",
+      "| `a | b` | 99 | A\\|B |",
+      "| Beta | 85 | OK |",
+    ].join("\n");
     const blocks = splitMarkdownBlocks(md);
     expect(blocks).toHaveLength(1);
     const table = blocks[0]!;
@@ -1770,7 +2211,10 @@ describe("inline diffs", () => {
     id: "diff-1",
     role: "assistant",
     text: "Updated values.",
-    blocks: [{ kind: "tool_call", toolCallId: "tc-edit" }, { kind: "text", text: "Updated values." }],
+    blocks: [
+      { kind: "tool_call", toolCallId: "tc-edit" },
+      { kind: "text", text: "Updated values." },
+    ],
     toolCalls: [
       tool("tc-edit", {
         name: "edit_file",
@@ -1787,24 +2231,45 @@ describe("inline diffs", () => {
     { chatDetail: "detailed" as const, transcriptExpanded: false, shown: 8, hidden: 16 },
     { chatDetail: "balanced" as const, transcriptExpanded: false, shown: 4, hidden: 20 },
     { chatDetail: "detailed" as const, transcriptExpanded: true, shown: 24, hidden: 0 },
-  ])("$chatDetail (expanded=$transcriptExpanded) shows +N −M and $shown of 24 diff lines", async ({ chatDetail, transcriptExpanded, shown, hidden }) => {
-    const inst = await chat({ entries: [entry], workspaceRoot: "/repo", chatDetail, transcriptExpanded, columns: 80 }, { width: 80 }, "truecolor");
-    const frame = stripAnsi(frameOf(inst));
-    expect(frame).toContain("+12 −12");
-    expect(frame).toContain("- const value_0 = 0;");
-    expect(frame.match(/[-+] const value_\d+/g)).toHaveLength(shown);
-    if (hidden > 0) expect(frame).toContain(`+${hidden} more diff lines (ctrl+o to expand)`);
-    else expect(frame).not.toContain("more diff lines");
-    const estimated = estimateEntryRows(entry, 80, { chatDetail, fileIcons: "unicode", stripChoices: false, workspaceRoot: "/repo", transcriptExpanded });
-    expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
-  });
+  ])(
+    "$chatDetail (expanded=$transcriptExpanded) shows +N −M and $shown of 24 diff lines",
+    async ({ chatDetail, transcriptExpanded, shown, hidden }) => {
+      const inst = await chat(
+        { entries: [entry], workspaceRoot: "/repo", chatDetail, transcriptExpanded, columns: 80 },
+        { width: 80 },
+        "truecolor",
+      );
+      const frame = stripAnsi(frameOf(inst));
+      expect(frame).toContain("+12 −12");
+      expect(frame).toContain("- const value_0 = 0;");
+      expect(frame.match(/[-+] const value_\d+/g)).toHaveLength(shown);
+      if (hidden > 0) expect(frame).toContain(`+${hidden} more diff lines (ctrl+o to expand)`);
+      else expect(frame).not.toContain("more diff lines");
+      const estimated = estimateEntryRows(entry, 80, {
+        chatDetail,
+        fileIcons: "unicode",
+        stripChoices: false,
+        workspaceRoot: "/repo",
+        transcriptExpanded,
+      });
+      expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
+    },
+  );
 });
 
 describe("balanced view grouping", () => {
-  const read = (id: string, file: string) => tool(id, { name: "read_file", title: `Read ${file}`, kind: "read", locations: [`/repo/src/${file}`] });
+  const read = (id: string, file: string) =>
+    tool(id, { name: "read_file", title: `Read ${file}`, kind: "read", locations: [`/repo/src/${file}`] });
   const cmd = (id: string, command: string, extra: Partial<ToolCallRecord> = {}) =>
-    tool(id, { name: "run_command", title: `Run ${id}`, kind: "execute", rawInput: { CommandLine: command }, ...extra });
-  const other = (id: string, title: string, extra: Partial<ToolCallRecord> = {}) => tool(id, { name: "lookup", title, kind: "other", ...extra });
+    tool(id, {
+      name: "run_command",
+      title: `Run ${id}`,
+      kind: "execute",
+      rawInput: { CommandLine: command },
+      ...extra,
+    });
+  const other = (id: string, title: string, extra: Partial<ToolCallRecord> = {}) =>
+    tool(id, { name: "lookup", title, kind: "other", ...extra });
   const edit = tool("ed", {
     name: "edit_file",
     title: "Edit Header.tsx",
@@ -1837,8 +2302,26 @@ describe("balanced view grouping", () => {
   it.each([
     {
       name: "thoughts, explores and commands group; edits and failures stay visible",
-      entry: turn(18_000, read("r1", "Header.tsx"), read("r2", "Footer.tsx"), tool("s1", { name: "grep", title: "Search", kind: "search" }), edit, cmd("c1", "npm run build"), cmd("c2", "npm test"), tool("f1", { name: "run_command", title: "Lint failed", kind: "execute", status: "failed", exitCode: 1 }), "Fixed the bug."),
-      shows: ["◦ Thought for 18s", "Explored 2 files, 1 search (Header.tsx, +1)", "Edit Header.tsx", "+1 −1", "Ran 2 commands (+1 · npm test)", "Lint failed", "Fixed the bug."],
+      entry: turn(
+        18_000,
+        read("r1", "Header.tsx"),
+        read("r2", "Footer.tsx"),
+        tool("s1", { name: "grep", title: "Search", kind: "search" }),
+        edit,
+        cmd("c1", "npm run build"),
+        cmd("c2", "npm test"),
+        tool("f1", { name: "run_command", title: "Lint failed", kind: "execute", status: "failed", exitCode: 1 }),
+        "Fixed the bug.",
+      ),
+      shows: [
+        "◦ Thought for 18s",
+        "Explored 2 files, 1 search (Header.tsx, +1)",
+        "Edit Header.tsx",
+        "+1 −1",
+        "Ran 2 commands (+1 · npm test)",
+        "Lint failed",
+        "Fixed the bug.",
+      ],
       hides: ["Analyzing code", "Read Header.tsx"],
     },
     {
@@ -1862,7 +2345,13 @@ describe("balanced view grouping", () => {
     },
     {
       name: "other tools group under the last label, subagents by role",
-      entry: turn(other("o1", "Lookup docs"), other("o2", "Fetch issue", { summary: "Fetch issue #12" }), edit, cmd("sa", "x", { subagent: { role: "Code Reviewer" } }), "Done."),
+      entry: turn(
+        other("o1", "Lookup docs"),
+        other("o2", "Fetch issue", { summary: "Fetch issue #12" }),
+        edit,
+        cmd("sa", "x", { subagent: { role: "Code Reviewer" } }),
+        "Done.",
+      ),
       shows: ["• Ran 2 actions (+1 · Fetch issue #12)", "• Code Reviewer"],
       hides: ["Lookup docs"],
     },
@@ -1876,10 +2365,20 @@ describe("balanced view grouping", () => {
     { name: "thought over a minute", entry: turn(65_000, "Done."), shows: ["◦ Thought for 1m 5s"] },
     { name: "whole-minute thought", entry: turn(120_000, "Done."), shows: ["◦ Thought for 2m"], hides: ["2m 0s"] },
     { name: "untimed thought", entry: turn(null, "Done."), shows: ["◦ Thought\n"] },
-    { name: "a live trailing thought", entry: turn(read("r1", "a.ts"), null), live: true, shows: ["Explored 1 file (a.ts)", "Thinking…"], hides: ["◦ Thought"] },
+    {
+      name: "a live trailing thought",
+      entry: turn(read("r1", "a.ts"), null),
+      live: true,
+      shows: ["Explored 1 file (a.ts)", "Thinking…"],
+      hides: ["◦ Thought"],
+    },
   ])("$name", async ({ entry, expanded = false, live = false, shows, hides = [] }) => {
     const props = live ? { activeTurn: entry } : { entries: [entry] };
-    const inst = await chat({ ...props, workspaceRoot: "/repo", chatDetail: "balanced", transcriptExpanded: expanded }, undefined, "none");
+    const inst = await chat(
+      { ...props, workspaceRoot: "/repo", chatDetail: "balanced", transcriptExpanded: expanded },
+      undefined,
+      "none",
+    );
     const frame = stripAnsi(frameOf(inst));
     for (const text of shows) expect(frame).toContain(text);
     for (const text of hides) expect(frame).not.toContain(text);
@@ -1920,7 +2419,9 @@ describe("system lines", () => {
         </Box>,
       );
       const rows = (inst.lastFrame() ?? "").trimEnd().split("\n").length;
-      expect(estimateEntryRows(entry, 40, { chatDetail: "balanced", fileIcons: "unicode", stripChoices: false })).toBe(rows + 1);
+      expect(estimateEntryRows(entry, 40, { chatDetail: "balanced", fileIcons: "unicode", stripChoices: false })).toBe(
+        rows + 1,
+      );
       inst.unmount();
     }
   });
@@ -1945,7 +2446,9 @@ describe("tool call outcomes", () => {
         ],
       }),
     ];
-    const row = renderChat({ entries }).split("\n").find((l) => l.includes("npm run build"))!;
+    const row = renderChat({ entries })
+      .split("\n")
+      .find((l) => l.includes("npm run build"))!;
     expect(row).toContain("exit 2");
     expect(row).not.toContain("✓");
   });
@@ -1955,7 +2458,15 @@ describe("tool calls settled after an interrupt", () => {
   it("shows a call that completed after its turn was interrupted as succeeded", () => {
     const entry = assistantEntry({
       toolCalls: [
-        { toolCallId: "late", name: "bash", title: "npm run build", kind: "execute", status: "completed", interrupted: true, locations: [] },
+        {
+          toolCallId: "late",
+          name: "bash",
+          title: "npm run build",
+          kind: "execute",
+          status: "completed",
+          interrupted: true,
+          locations: [],
+        },
       ],
     });
     const row = renderChat({ entries: [entry], chatDetail: "detailed" })
@@ -1974,7 +2485,15 @@ describe("minimal tool summary", () => {
         text: "Stopped.",
         toolCalls: [
           { toolCallId: "r", name: "view", title: "Read a.ts", kind: "read", status: "completed", locations: [] },
-          { toolCallId: "e", name: "edit", title: "Edit a.ts", kind: "edit", status: "pending", interrupted: true, locations: [] },
+          {
+            toolCallId: "e",
+            name: "edit",
+            title: "Edit a.ts",
+            kind: "edit",
+            status: "pending",
+            interrupted: true,
+            locations: [],
+          },
         ],
       }),
     ];
@@ -1989,7 +2508,15 @@ describe("minimal tool summary", () => {
       id: "cut",
       text: "",
       toolCalls: [
-        { toolCallId: "a", name: "bash", title: "npm run build", kind: "execute", status: "in_progress", interrupted: true, locations: [] },
+        {
+          toolCallId: "a",
+          name: "bash",
+          title: "npm run build",
+          kind: "execute",
+          status: "in_progress",
+          interrupted: true,
+          locations: [],
+        },
       ],
     });
     const frame = renderChat({ entries: [entry], chatDetail: "minimal" });
@@ -2005,7 +2532,15 @@ describe("collapsed command labels", () => {
     const command = `${"a".repeat(30)}😀😀 and more`;
     const entry = assistantEntry({
       toolCalls: [
-        { toolCallId: "x", name: "bash", title: "Run", kind: "execute", status: "completed", rawInput: { CommandLine: command }, locations: [] },
+        {
+          toolCallId: "x",
+          name: "bash",
+          title: "Run",
+          kind: "execute",
+          status: "completed",
+          rawInput: { CommandLine: command },
+          locations: [],
+        },
       ],
     });
     const frame = renderChat({ entries: [entry], chatDetail: "balanced" });
@@ -2016,7 +2551,14 @@ describe("collapsed command labels", () => {
   it("keeps a collapsed command on one row when its title spans lines", () => {
     const entry = assistantEntry({
       toolCalls: [
-        { toolCallId: "x", name: "bash", title: "cat <<EOF\nhello\nEOF", kind: "execute", status: "completed", locations: [] },
+        {
+          toolCallId: "x",
+          name: "bash",
+          title: "cat <<EOF\nhello\nEOF",
+          kind: "execute",
+          status: "completed",
+          locations: [],
+        },
       ],
     });
     const frame = renderChat({ entries: [entry], chatDetail: "balanced" });
@@ -2170,7 +2712,14 @@ describe("thinking labels", () => {
   });
 
   it("says Working while a tool runs in minimal mode and hides once text streams", () => {
-    const running = { toolCallId: "t", name: "bash", title: "npm test", kind: "execute" as const, status: "in_progress" as const, locations: [] };
+    const running = {
+      toolCallId: "t",
+      name: "bash",
+      title: "npm test",
+      kind: "execute" as const,
+      status: "in_progress" as const,
+      locations: [],
+    };
     const working = renderChat({
       chatDetail: "minimal",
       activeTurn: assistantEntry({ id: "live", toolCalls: [running] }),
@@ -2243,24 +2792,64 @@ describe("failure reasons under tool rows", () => {
   };
 
   it.each([
-    { chatDetail: "minimal" as const, expanded: false, shows: ["row 1", "row 259", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines (ctrl+o to expand · /view for all)" },
-    { chatDetail: "balanced" as const, expanded: false, shows: ["row 1", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines" },
-    { chatDetail: "detailed" as const, expanded: false, shows: ["row 1", "row 259", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines" },
-    { chatDetail: "detailed" as const, expanded: true, shows: ["row 1", "row 62", "row 251", "row 260"], hides: ["row 2", "row 61"], gap: "… +60 lines (/view to see them)" },
-  ])("a failed run of 260 lines in $chatDetail (expanded=$expanded) keeps the first line and the tail", async ({ chatDetail, expanded, shows, hides, gap }) => {
-    const entry = assistantEntry({ text: "Tests failed.", toolCalls: [failedRun260] });
-    const inst = await chat({ entries: [entry], chatDetail, transcriptExpanded: expanded, columns: 80 }, { width: 80, height: 260 }, "none");
-    const frame = stripAnsi(frameOf(inst));
-    for (const text of shows) expect(frame).toMatch(new RegExp(`${text}$`, "m"));
-    for (const text of hides) expect(frame).not.toMatch(new RegExp(`${text}$`, "m"));
-    expect(frame).toContain(gap);
-    const estimated = estimateEntryRows(entry, 80, { chatDetail, fileIcons: "unicode", stripChoices: false, transcriptExpanded: expanded });
-    expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
-  });
+    {
+      chatDetail: "minimal" as const,
+      expanded: false,
+      shows: ["row 1", "row 259", "row 260"],
+      hides: ["row 2", "row 258"],
+      gap: "… +257 lines (ctrl+o to expand · /view for all)",
+    },
+    {
+      chatDetail: "balanced" as const,
+      expanded: false,
+      shows: ["row 1", "row 260"],
+      hides: ["row 2", "row 258"],
+      gap: "… +257 lines",
+    },
+    {
+      chatDetail: "detailed" as const,
+      expanded: false,
+      shows: ["row 1", "row 259", "row 260"],
+      hides: ["row 2", "row 258"],
+      gap: "… +257 lines",
+    },
+    {
+      chatDetail: "detailed" as const,
+      expanded: true,
+      shows: ["row 1", "row 62", "row 251", "row 260"],
+      hides: ["row 2", "row 61"],
+      gap: "… +60 lines (/view to see them)",
+    },
+  ])(
+    "a failed run of 260 lines in $chatDetail (expanded=$expanded) keeps the first line and the tail",
+    async ({ chatDetail, expanded, shows, hides, gap }) => {
+      const entry = assistantEntry({ text: "Tests failed.", toolCalls: [failedRun260] });
+      const inst = await chat(
+        { entries: [entry], chatDetail, transcriptExpanded: expanded, columns: 80 },
+        { width: 80, height: 260 },
+        "none",
+      );
+      const frame = stripAnsi(frameOf(inst));
+      for (const text of shows) expect(frame).toMatch(new RegExp(`${text}$`, "m"));
+      for (const text of hides) expect(frame).not.toMatch(new RegExp(`${text}$`, "m"));
+      expect(frame).toContain(gap);
+      const estimated = estimateEntryRows(entry, 80, {
+        chatDetail,
+        fileIcons: "unicode",
+        stripChoices: false,
+        transcriptExpanded: expanded,
+      });
+      expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
+    },
+  );
 
   it("keeps the head of a successful run's output and counts the rest", async () => {
     const entry = assistantEntry({ text: "Ran.", toolCalls: [successRun] });
-    const inst = await chat({ entries: [entry], chatDetail: "detailed", columns: 80 }, { width: 80, height: 40 }, "none");
+    const inst = await chat(
+      { entries: [entry], chatDetail: "detailed", columns: 80 },
+      { width: 80, height: 40 },
+      "none",
+    );
     const frame = stripAnsi(frameOf(inst));
     expect(frame).toMatch(/first\n[^\n]*second\n[^\n]*third\n[^\n]*… \+2 lines \(ctrl\+o to expand\)/);
     expect(frame).not.toContain("fifth");
@@ -2268,13 +2857,27 @@ describe("failure reasons under tool rows", () => {
 
   it("wraps a long expanded command instead of cutting its last argument", async () => {
     const command = `npx vitest run ${"tests/some/long/path/".repeat(4)}unique-final-arg.test.ts`;
-    const run = { ...successRun, toolCallId: "long", summary: "Run the tests", rawInput: { CommandLine: `${command}\n  --reporter dot` } };
+    const run = {
+      ...successRun,
+      toolCallId: "long",
+      summary: "Run the tests",
+      rawInput: { CommandLine: `${command}\n  --reporter dot` },
+    };
     const entry = assistantEntry({ text: "Ran.", toolCalls: [run] });
-    const inst = await chat({ entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 60 }, { width: 60, height: 40 }, "none");
+    const inst = await chat(
+      { entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 60 },
+      { width: 60, height: 40 },
+      "none",
+    );
     const frame = stripAnsi(frameOf(inst));
     expect(frame.replace(/\n\s*/g, "")).toContain("unique-final-arg.test.ts");
     expect(frame).toContain("--reporter dot");
-    const estimated = estimateEntryRows(entry, 60, { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false, transcriptExpanded: true });
+    const estimated = estimateEntryRows(entry, 60, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      transcriptExpanded: true,
+    });
     expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
   });
 
@@ -2293,7 +2896,9 @@ describe("failure reasons under tool rows", () => {
     const frame = renderChat({ entries: [assistantEntry({ text: "Failed.", toolCalls: [call] })] });
     expect(frame).toContain("\\u202e");
     expect(frame).not.toMatch(/[\u202e\u2066\u2069]/);
-    const doc = buildToolCallDocument(call).map((line) => line.text).join("\n");
+    const doc = buildToolCallDocument(call)
+      .map((line) => line.text)
+      .join("\n");
     expect(doc).toContain("out \\u2066x\\u2069");
     expect(doc).not.toMatch(/[\u2066\u2069]/);
   });
@@ -2301,7 +2906,11 @@ describe("failure reasons under tool rows", () => {
   it("does not restore terminal controls from a raw path when the sanitized label is empty", () => {
     const path = "\u001b]52;c;payload\u0007";
     const call = { ...failedRead, diffPaths: [path], diffs: [{ path, oldText: null, newText: "safe" }] };
-    expect(buildToolCallDocument(call).map((line) => line.text).join(" ")).not.toContain("payload");
+    expect(
+      buildToolCallDocument(call)
+        .map((line) => line.text)
+        .join(" "),
+    ).not.toContain("payload");
     expect(toolCallHeader(call).pathLabel ?? "").not.toContain("payload");
   });
 
@@ -2313,25 +2922,46 @@ describe("failure reasons under tool rows", () => {
 
   it("reports retained and discarded diff lines separately in the row and once in the viewer", () => {
     const call: ToolCallRecord = {
-      ...failedRead, kind: "edit", status: "completed", resultText: "",
-      diffs: [{
-        path: "large.ts", oldText: null, newText: "",
-        precomputed: {
-          ops: Array.from({ length: 250 }, (_, i) => ({ op: "+", line: `line ${i}` })),
-          added: 323, removed: 0, omittedOps: 73,
+      ...failedRead,
+      kind: "edit",
+      status: "completed",
+      resultText: "",
+      diffs: [
+        {
+          path: "large.ts",
+          oldText: null,
+          newText: "",
+          precomputed: {
+            ops: Array.from({ length: 250 }, (_, i) => ({ op: "+", line: `line ${i}` })),
+            added: 323,
+            removed: 0,
+            omittedOps: 73,
+          },
         },
-      }],
+      ],
     };
-    const frame = renderChat({ entries: [assistantEntry({ text: "Edited.", toolCalls: [call] })], transcriptExpanded: true });
+    const frame = renderChat({
+      entries: [assistantEntry({ text: "Edited.", toolCalls: [call] })],
+      transcriptExpanded: true,
+    });
     expect(frame).toMatch(/\+50 more diff lines/);
     expect(frame).toMatch(/73 .*not kept/);
     expect(buildToolCallDocument(call).filter((line) => /73 .*not kept/.test(line.text))).toHaveLength(1);
   });
 
   it("marks the dropped middle of a long result text without inventing a line count", async () => {
-    const cutRead = { ...failedRead, toolCallId: "cut", resultText: "Error head\nmore head\ntail one\ntail end", resultTextCut: 10 };
+    const cutRead = {
+      ...failedRead,
+      toolCallId: "cut",
+      resultText: "Error head\nmore head\ntail one\ntail end",
+      resultTextCut: 10,
+    };
     const entry = assistantEntry({ text: "Failed.", toolCalls: [cutRead] });
-    const inst = await chat({ entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 80 }, { width: 80, height: 40 }, "none");
+    const inst = await chat(
+      { entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 80 },
+      { width: 80, height: 40 },
+      "none",
+    );
     const frame = stripAnsi(frameOf(inst));
     expect(frame).toContain("Error head");
     expect(frame).toContain("tail end");
@@ -2346,7 +2976,9 @@ describe("failure reasons under tool rows", () => {
       kind: "execute" as const,
       status: "completed" as const,
       exitCode: 1,
-      rawOutput: { output: "\u001b[31mFAIL\u001b[0m\u009b2J src/a.test.ts\n\u001b]8;;http://x\u0007link\u001b]8;;\u0007" },
+      rawOutput: {
+        output: "\u001b[31mFAIL\u001b[0m\u009b2J src/a.test.ts\n\u001b]8;;http://x\u0007link\u001b]8;;\u0007",
+      },
       locations: [],
     };
     const frame = renderChat({
@@ -2375,7 +3007,7 @@ describe("finished checklists", () => {
     ],
   });
 
-    const frameFor = (transcriptExpanded: boolean) =>
+  const frameFor = (transcriptExpanded: boolean) =>
     renderChat({ entries: [entry], chatDetail: "detailed", transcriptExpanded });
 
   it("collapses to one summary line and expands with the transcript", () => {
@@ -2456,7 +3088,7 @@ describe("transcript viewport and markdown", () => {
   // The frame is trimmed, so the blank row that separates entries is not in it.
   const ENTRY_GAP_ROWS = 1;
 
-    const expectEstimateMatchesFrame = (entry: TranscriptEntry, width: number, frameRows: readonly string[]) =>
+  const expectEstimateMatchesFrame = (entry: TranscriptEntry, width: number, frameRows: readonly string[]) =>
     expect(estimateEntryRows(entry, width, detailedOptions)).toBe(frameRows.length + ENTRY_GAP_ROWS);
 
   it("keeps one blank row between paragraphs, lists and code blocks, and the estimate agrees", async () => {
@@ -2636,9 +3268,7 @@ describe("transcript viewport and markdown", () => {
   });
 
   it("parses CommonMark fences: tildes, longer runs and unclosed streaming fences", async () => {
-    expect(splitMarkdownBlocks("~~~python\nx = 1\n~~~")).toEqual([
-      { kind: "code", lang: "python", lines: ["x = 1"] },
-    ]);
+    expect(splitMarkdownBlocks("~~~python\nx = 1\n~~~")).toEqual([{ kind: "code", lang: "python", lines: ["x = 1"] }]);
     const nested = "````md\n```js\ninner\n```\n````\nafter";
     expect(splitMarkdownBlocks(nested)).toEqual([
       { kind: "code", lang: "md", lines: ["```js", "inner", "```"] },
@@ -2648,7 +3278,9 @@ describe("transcript viewport and markdown", () => {
       { kind: "code", lang: "ts", lines: ["const a = 1;", "~~~", "``"] },
     ]);
 
-    const targets = extractCopyTargets([assistantEntry({ id: "n", text: `${nested}\n~~~\ntilde\n~~~`, toolCalls: [] })]);
+    const targets = extractCopyTargets([
+      assistantEntry({ id: "n", text: `${nested}\n~~~\ntilde\n~~~`, toolCalls: [] }),
+    ]);
     expect(targets.filter((target) => target.kind === "code").map((target) => target.text)).toEqual([
       "```js\ninner\n```",
       "tilde",
@@ -2678,7 +3310,10 @@ describe("transcript viewport and markdown", () => {
       { text: "cfg file", url: "https://x.test" },
       { text: " for a_b_c" },
     ]);
-    expect(parseInlineSegments("    indented  `a  b`")).toEqual([{ text: "    indented " }, { text: "a  b", code: true }]);
+    expect(parseInlineSegments("    indented  `a  b`")).toEqual([
+      { text: "    indented " },
+      { text: "a  b", code: true },
+    ]);
     const linkOpts = { hyperlinksEnabled: false };
     expect(formatInlineLineText("- **use `x`**", linkOpts)).toBe("• use x");
     expect(formatInlineLineText("2 * 3 * 4 and 5*6", linkOpts)).toBe("2 * 3 * 4 and 5*6");
@@ -2736,8 +3371,12 @@ describe("transcript viewport and markdown", () => {
 
   it("stacks a table as cards rather than splitting words inside a column", async () => {
     const text = "| Status | Description |\n|---|---|\n| ✅ done | emoji rendering works |";
-    expect(layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["✅ done", "emoji rendering works"]], 24).mode).toBe("cards");
-    expect(layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["✅ done", "emoji rendering works"]], 40).mode).toBe("grid");
+    expect(
+      layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["✅ done", "emoji rendering works"]], 24).mode,
+    ).toBe("cards");
+    expect(
+      layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["✅ done", "emoji rendering works"]], 40).mode,
+    ).toBe("grid");
     const longUrl = `https://x.test/${"a".repeat(70)}`;
     expect(layoutMarkdownTable(["Name", "Link"], ["left", "left"], [["docs", longUrl]], 40).mode).toBe("grid");
     const entry = assistantEntry({ id: "cards", text, toolCalls: [] });
@@ -2779,10 +3418,7 @@ describe("transcript viewport and markdown", () => {
       { text: "price is 5*3 and " },
       { text: "em", italic: true },
     ]);
-    expect(parseInlineSegments("[](x) and [a](b)")).toEqual([
-      { text: "[](x) and " },
-      { text: "a", url: "b" },
-    ]);
+    expect(parseInlineSegments("[](x) and [a](b)")).toEqual([{ text: "[](x) and " }, { text: "a", url: "b" }]);
     expect(parseInlineSegments("***both*** done")).toEqual([
       { text: "both", bold: true, italic: true },
       { text: " done" },
@@ -2796,7 +3432,9 @@ describe("transcript viewport and markdown", () => {
     const n = 100_000;
     for (const unit of ["*a ", "_a ", "~~a ", "[a ", "**a ", "*a *b "]) {
       const line = unit.repeat(n / unit.length);
-      const text = parseInlineSegments(line).map((seg) => seg.text).join("");
+      const text = parseInlineSegments(line)
+        .map((seg) => seg.text)
+        .join("");
       expect(text.length).toBeGreaterThan(0);
     }
   });
@@ -2827,7 +3465,11 @@ describe("transcript viewport and markdown", () => {
       width = 80,
       chatDetail = "balanced",
       transcriptExpanded = false,
-    }: { width?: number; chatDetail?: ChatDetail; transcriptExpanded?: boolean }) => (
+    }: {
+      width?: number;
+      chatDetail?: ChatDetail;
+      transcriptExpanded?: boolean;
+    }) => (
       <Box width={width} height={10} flexDirection="column">
         <ChatStream
           entries={entries}
@@ -2893,7 +3535,7 @@ describe("transcript viewport and markdown", () => {
 });
 
 describe("code block language header", () => {
-    const codeEntry = (lang: string): TranscriptEntry =>
+  const codeEntry = (lang: string): TranscriptEntry =>
     assistantEntry({
       id: `code-${lang.length}`,
       text: `Before\n\n\`\`\`${lang}\nconst a = 1;\nconst b = 2;\n\`\`\`\n\nAfter`,
@@ -2923,7 +3565,11 @@ describe("code block language header", () => {
       expect(long.length).toBe(plain.length + 1);
       const header = short[short.findIndex((l) => l.includes("const a")) - 1]!;
       expect(header).toMatch(/\bts\b/);
-      for (const [lang, lines] of [["", plain], ["ts", short], [longLang, long]] as const) {
+      for (const [lang, lines] of [
+        ["", plain],
+        ["ts", short],
+        [longLang, long],
+      ] as const) {
         const estimated = estimateEntryRows(codeEntry(lang), width, {
           chatDetail: "balanced",
           fileIcons: "unicode",
@@ -3026,8 +3672,12 @@ describe("tool call viewer (/view) over the real App", () => {
         const u = (update: Record<string, unknown>) => child.notify("session/update", { sessionId, update });
         if (opts.stream) {
           u({
-            sessionUpdate: "tool_call", toolCallId: "run", kind: "execute",
-            title: "Stream", status: "in_progress", args: { CommandLine: "watch tests" },
+            sessionUpdate: "tool_call",
+            toolCallId: "run",
+            kind: "execute",
+            title: "Stream",
+            status: "in_progress",
+            args: { CommandLine: "watch tests" },
             rawOutput: { output: added },
           });
           finish = () => child.respond(msg.id!, { stopReason: "end_turn" });
@@ -3081,12 +3731,18 @@ describe("tool call viewer (/view) over the real App", () => {
       await type("\r");
     };
     const update = (update: Record<string, unknown>) =>
-      act(async () => { server.children[0]!.notify("session/update", { sessionId: sid, update }); });
+      act(async () => {
+        server.children[0]!.notify("session/update", { sessionId: sid, update });
+      });
     return { tty, type, frame, submit, server, store, client, sid, update, finish: () => act(async () => finish()) };
   }
 
   const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
-  const firstAdded = (f: string) => f.split("\n").find((l) => /added line \d+/.test(l))?.match(/added line \d+/)?.[0];
+  const firstAdded = (f: string) =>
+    f
+      .split("\n")
+      .find((l) => /added line \d+/.test(l))
+      ?.match(/added line \d+/)?.[0];
 
   it("starts at the latest hit in view and keeps it when new matches arrive", async () => {
     const { type, frame, store, sid } = await startViewerApp({ rows: 18 });
@@ -3099,9 +3755,12 @@ describe("tool call viewer (/view) over the real App", () => {
     await type("\x14");
     await type("token");
     await frame((f) => f.includes("1/2") && f.includes("token early"));
-    await act(async () => store.upsertSession({
-      ...store.getSession(sid)!, activeTurn: assistantEntry({ id: "live", text: "token streaming" }),
-    }));
+    await act(async () =>
+      store.upsertSession({
+        ...store.getSession(sid)!,
+        activeTurn: assistantEntry({ id: "live", text: "token streaming" }),
+      }),
+    );
     await frame((f) => f.includes("1/3") && f.includes("token early"));
     await type("\r");
     await frame((f) => f.includes("3/3") && f.includes("token streaming"));
@@ -3111,10 +3770,13 @@ describe("tool call viewer (/view) over the real App", () => {
 
   it("restores a pinned entry after expanding an earlier thought", async () => {
     const { type, submit, frame, store, sid, tty } = await startViewerApp({ rows: 18 });
-    const entries = Array.from({ length: 45 }, (_, i) => assistantEntry({
-      id: "id-" + i, text: "position " + i + ".",
-      thought: i === 2 ? "find this\n" + "detail\n".repeat(40) : undefined,
-    }));
+    const entries = Array.from({ length: 45 }, (_, i) =>
+      assistantEntry({
+        id: "id-" + i,
+        text: "position " + i + ".",
+        thought: i === 2 ? "find this\n" + "detail\n".repeat(40) : undefined,
+      }),
+    );
     await act(async () => store.upsertSession({ ...store.getSession(sid)!, entries }));
     await frame((f) => f.includes("position 44."));
     await submit("/focus minimal");
@@ -3255,17 +3917,29 @@ describe("tool call viewer (/view) over the real App", () => {
     expect(pinned).toBeDefined();
     const output = `${added}\nfinal failure`;
     await update({ sessionUpdate: "tool_call_update", toolCallId: "run", rawOutput: { output } });
-    await update({ sessionUpdate: "tool_call", toolCallId: "later", title: "Other", kind: "read", status: "completed" });
+    await update({
+      sessionUpdate: "tool_call",
+      toolCallId: "later",
+      title: "Other",
+      kind: "read",
+      status: "completed",
+    });
     expect(firstAdded(await frame((f) => f.includes("call 1/2")))).toBe(pinned);
     await tty.resize(70, 32);
     await type("\u001b[F");
     await frame((f) => f.includes("call 1/2") && f.includes("final failure"));
-    await update({ sessionUpdate: "tool_call_update", toolCallId: "run", status: "completed",
-      rawOutput: { output: `${output}\nsummary`, exit_code: 1 } });
+    await update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "run",
+      status: "completed",
+      rawOutput: { output: `${output}\nsummary`, exit_code: 1 },
+    });
     await finish();
     await vi.waitFor(() => expect(store.getSession(sid)?.status).toBe("done"));
     await frame((f) => f.includes("call 1/2") && f.includes("summary") && f.includes("exit 1"));
-    await act(async () => { store.resetTranscript(sid); });
+    await act(async () => {
+      store.resetTranscript(sid);
+    });
     await frame((f) => !viewerOpen(f));
     await type("back in prompt");
     await frame((f) => f.includes("> back in prompt"));
@@ -3278,7 +3952,10 @@ describe("tool call viewer (/view) over the real App", () => {
     await submit("/view");
     await frame(viewerOpen);
     await update({
-      sessionUpdate: "tool_call", toolCallId: "ask", name: "ask_question", status: "pending",
+      sessionUpdate: "tool_call",
+      toolCallId: "ask",
+      name: "ask_question",
+      status: "pending",
       args: { questions: [{ question: "Which color?", options: ["Red", "Blue"] }] },
     });
     await finish();
@@ -3292,10 +3969,14 @@ describe("tool call viewer (/view) over the real App", () => {
     await frame((f) => f.includes("All done."));
     const other = await client.createSession("/workspace/app");
     await client.sendPrompt(other, "another turn");
-    await act(async () => { store.setActiveSession(sid); });
+    await act(async () => {
+      store.setActiveSession(sid);
+    });
     await submit("/view");
     await frame(viewerOpen);
-    await act(async () => { store.setActiveSession(other); });
+    await act(async () => {
+      store.setActiveSession(other);
+    });
     await frame((f) => !viewerOpen(f) && f.includes("another turn"));
     await type("typing again");
     await frame((f) => f.includes("> typing again"));
@@ -3321,11 +4002,20 @@ describe("tool call viewer (/view) over the real App", () => {
 
 describe("transcript search", () => {
   const run: ToolCallRecord = {
-    toolCallId: "a", name: "run_command", title: "Verify", status: "completed", exitCode: 1,
-    locations: [], rawOutput: { output: "ok\n".repeat(249) + "deep result" },
+    toolCallId: "a",
+    name: "run_command",
+    title: "Verify",
+    status: "completed",
+    exitCode: 1,
+    locations: [],
+    rawOutput: { output: "ok\n".repeat(249) + "deep result" },
   };
   const edit: ToolCallRecord = {
-    toolCallId: "b", name: "edit", title: "Edit", status: "completed", locations: [],
+    toolCallId: "b",
+    name: "edit",
+    title: "Edit",
+    status: "completed",
+    locations: [],
     diffs: [{ path: "one.ts", oldText: "", newText: "inserted" }],
   };
   const entries = [
@@ -3354,8 +4044,14 @@ describe("transcript search", () => {
   it("includes the active turn and distinguishes repeats, blocks and calls", () => {
     const a = { ...run, rawOutput: { output: "again again" } };
     const activeTurn = assistantEntry({
-      id: "live", thought: "again", text: "again",
-      toolCalls: [a, { ...a, toolCallId: "other" }, { ...a, toolCallId: "hidden", name: "update_steps", hasValidSteps: true }],
+      id: "live",
+      thought: "again",
+      text: "again",
+      toolCalls: [
+        a,
+        { ...a, toolCallId: "other" },
+        { ...a, toolCallId: "hidden", name: "update_steps", hasValidSteps: true },
+      ],
     });
     const hits = findTranscriptMatches(entries, "again", "text", { activeTurn });
     expect(hits.map((hit) => hit.toolCallId)).toEqual([undefined, undefined, "a", "a", "other", "other"]);

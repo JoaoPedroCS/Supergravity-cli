@@ -2,11 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useStdin, type DOMElement } from "ink";
 import { resolveModelSpec } from "../domain/models.js";
 import type { MascotState } from "../types/acp.js";
-import {
-  AnimationClock,
-  sharedAnimationClock,
-  useAnimationTick,
-} from "../ui/animation-clock.js";
+import { AnimationClock, sharedAnimationClock, useAnimationTick } from "../ui/animation-clock.js";
 import { getAbsoluteBoxRect, isClickInsideRect } from "../ui/layout-rect.js";
 import { subscribeSgrMouse } from "../ui/mouse-events.js";
 import { extractSgrMouseClicks, supportsTruecolor } from "../ui/terminal.js";
@@ -169,11 +165,7 @@ export function CustomOrchestratorBigArt({
 
   return (
     <Box flexDirection="row" alignItems="center" flexShrink={0}>
-      <ThemeProvider
-        modelId={pair.plannerModelId}
-        effort={pair.plannerEffort}
-        colorMode={theme.colorMode}
-      >
+      <ThemeProvider modelId={pair.plannerModelId} effort={pair.plannerEffort} colorMode={theme.colorMode}>
         <SingleModelArt
           modelId={pair.plannerModelId}
           effort={pair.plannerEffort}
@@ -188,11 +180,7 @@ export function CustomOrchestratorBigArt({
           {compact ? "→" : "━━▶"}
         </Text>
       </Box>
-      <ThemeProvider
-        modelId={pair.builderModelId}
-        effort={pair.builderEffort}
-        colorMode={theme.colorMode}
-      >
+      <ThemeProvider modelId={pair.builderModelId} effort={pair.builderEffort} colorMode={theme.colorMode}>
         <SingleModelArt
           modelId={pair.builderModelId}
           effort={pair.builderEffort}
@@ -248,18 +236,11 @@ function SingleModelArt({
 
   const colorDisabled = theme.colorMode === "none";
   const isWorkingState = state === "working" || state === "thinking";
-  const wantSubscription =
-    !colorDisabled &&
-    clock.isEnabled() &&
-    (isWorkingState || clickBurstEndTick !== null);
+  const wantSubscription = !colorDisabled && clock.isEnabled() && (isWorkingState || clickBurstEndTick !== null);
 
   const tick = useAnimationTick(wantSubscription, clock);
-  const clickBurstActive =
-    clickBurstEndTick !== null && tick < clickBurstEndTick;
-  const shouldAnimate =
-    !colorDisabled &&
-    clock.isEnabled() &&
-    (isWorkingState || clickBurstActive);
+  const clickBurstActive = clickBurstEndTick !== null && tick < clickBurstEndTick;
+  const shouldAnimate = !colorDisabled && clock.isEnabled() && (isWorkingState || clickBurstActive);
 
   useEffect(() => {
     if (clickBurstEndTick !== null && tick >= clickBurstEndTick) {
@@ -291,11 +272,7 @@ function SingleModelArt({
   const truecolorSupported = useMemo(() => supportsTruecolor(), []);
   const effectiveSize = resolveEffectiveSize(size, columns);
 
-  const staticAccent = colorDisabled
-    ? undefined
-    : theme.supportsTint
-      ? spec.accentHex
-      : theme.accent;
+  const staticAccent = colorDisabled ? undefined : theme.supportsTint ? spec.accentHex : theme.accent;
   const pulsedAccent = colorDisabled
     ? undefined
     : shouldAnimate && theme.shimmerPalette.length > 0
@@ -384,13 +361,8 @@ function SingleModelArt({
     );
   }
 
-  const bigMode: ModelArtColorMode = colorDisabled
-    ? "none"
-    : truecolorSupported
-      ? "truecolor"
-      : "ansi256";
-  const isHighEffort =
-    effort === "high" || effort === "xhigh" || effort === "max";
+  const bigMode: ModelArtColorMode = colorDisabled ? "none" : truecolorSupported ? "truecolor" : "ansi256";
+  const isHighEffort = effort === "high" || effort === "xhigh" || effort === "max";
   const frameIndex = shouldAnimate ? (isHighEffort ? tick % 4 : tick % 2) : 0;
   const lines = getModelBigArtLines(modelSpec.artKey, bigMode, frameIndex);
 

@@ -78,13 +78,7 @@ export function noSessionBannerRows(columns: number): number {
 export function NoSessionBanner(): React.JSX.Element {
   const { accent, semantic } = useTheme();
   return (
-    <Box
-      flexShrink={0}
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={semantic.borderSubtle}
-      paddingX={1}
-    >
+    <Box flexShrink={0} flexDirection="column" borderStyle="round" borderColor={semantic.borderSubtle} paddingX={1}>
       <Text bold color={accent}>
         Supergravity
       </Text>

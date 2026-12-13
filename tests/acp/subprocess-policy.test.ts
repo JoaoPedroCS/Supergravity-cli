@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   checkAgyAvailability,
+  isWindowsAbsoluteDir,
   markWrappedChild,
   resolveAgySpawn,
   runAgyCommand,
@@ -27,7 +28,14 @@ import {
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
 import { compareSemver, extractVersion } from "../../src/util/semver.js";
-import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
+import {
+  OUTPUT_HEAD_BYTES,
+  OUTPUT_TAIL_BYTES,
+  OutputWindow,
+  resolveLocalShell,
+  startLocalCommand,
+} from "../../src/input/local-shell.js";
+import { expectedAgyCommand, gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 
 vi.mock(import("node:child_process"), { spy: true });
@@ -59,8 +67,8 @@ function recordingSpawn(child: FakeChild, error?: Error) {
 }
 
 const tmpDirs: string[] = [];
-function tmpDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+function tmpDir(prefix: string, parent = os.tmpdir()): string {
+  const dir = fs.mkdtempSync(path.join(parent, prefix));
   tmpDirs.push(dir);
   return dir;
 }
@@ -87,14 +95,20 @@ describe("runAgyCommand", () => {
     {
       name: "exit 0 with stdout",
       output: { maxBytes: 1024, onOverflow: "fail" },
-      act: (c) => { c.stdout.write("hello"); c.emit("close", 0, null); },
+      act: (c) => {
+        c.stdout.write("hello");
+        c.emit("close", 0, null);
+      },
       expected: { kind: "exit", code: 0, signal: null, stdout: "hello", stderr: "" },
       kills: [],
     },
     {
       name: "non-zero exit with stderr",
       output: { maxBytes: 1024, onOverflow: "fail" },
-      act: (c) => { c.stderr.write("bad flag"); c.emit("close", 2, null); },
+      act: (c) => {
+        c.stderr.write("bad flag");
+        c.emit("close", 2, null);
+      },
       expected: { kind: "exit", code: 2, signal: null, stdout: "", stderr: "bad flag" },
       kills: [],
     },
@@ -122,21 +136,34 @@ describe("runAgyCommand", () => {
     {
       name: "onOverflow tail keeps the last maxBytes of each stream",
       output: { maxBytes: 4, onOverflow: "tail" },
-      act: (c) => { c.stdout.write("abcdefgh"); c.stderr.write("zzxyz"); c.emit("close", 0, null); },
+      act: (c) => {
+        c.stdout.write("abcdefgh");
+        c.stderr.write("zzxyz");
+        c.emit("close", 0, null);
+      },
       expected: { kind: "exit", code: 0, signal: null, stdout: "efgh", stderr: "zxyz" },
       kills: [],
     },
     {
       name: "onOverflow tail trims across chunks",
       output: { maxBytes: 4, onOverflow: "tail" },
-      act: (c) => { c.stdout.write("ab"); c.stdout.write("cde"); c.stdout.write("f"); c.emit("close", 0, null); },
+      act: (c) => {
+        c.stdout.write("ab");
+        c.stdout.write("cde");
+        c.stdout.write("f");
+        c.emit("close", 0, null);
+      },
       expected: { kind: "exit", code: 0, signal: null, stdout: "cdef", stderr: "" },
       kills: [],
     },
     {
       name: "onOverflow tail with maxBytes 0 keeps nothing",
       output: { maxBytes: 0, onOverflow: "tail" },
-      act: (c) => { c.stdout.write("abc"); c.stderr.write("def"); c.emit("close", 0, null); },
+      act: (c) => {
+        c.stdout.write("abc");
+        c.stderr.write("def");
+        c.emit("close", 0, null);
+      },
       expected: { kind: "exit", code: 0, signal: null, stdout: "", stderr: "" },
       kills: [],
     },
@@ -169,7 +196,11 @@ describe("runAgyCommand", () => {
     act(child, run);
     await expect(run.promise).resolves.toEqual(expected);
     expect(calls).toEqual([
-      { cmd: "agy", args: ["usage", "--json"], opts: expect.objectContaining({ stdio: ["ignore", "pipe", "pipe"] }) },
+      {
+        cmd: expectedAgyCommand,
+        args: ["usage", "--json"],
+        opts: expect.objectContaining({ stdio: ["ignore", "pipe", "pipe"] }),
+      },
     ]);
     run.abort(); // settles once: a late abort neither re-settles nor signals again
     expect(child.killCalls).toEqual(kills);
@@ -182,24 +213,27 @@ describe("runAgyCommand", () => {
   it.each([
     { exitsInGrace: false, kills: ["SIGTERM", "SIGKILL"] },
     { exitsInGrace: true, kills: ["SIGTERM"] },
-  ])("times out with SIGTERM, then SIGKILL after the grace period (exits in grace: $exitsInGrace)", async ({ exitsInGrace, kills }) => {
-    vi.useFakeTimers();
-    const child = new FakeChild();
-    const { promise } = runAgyCommand(["x"], {
-      timeoutMs: 100,
-      killGraceMs: 50,
-      output: { maxBytes: 1024, onOverflow: "fail" },
-      spawnImpl: recordingSpawn(child).spawnImpl,
-    });
-    await vi.advanceTimersByTimeAsync(99);
-    expect(child.killCalls).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(promise).resolves.toEqual({ kind: "timeout" });
-    expect(child.killCalls).toEqual(["SIGTERM"]);
-    if (exitsInGrace) child.emit("close", null, "SIGTERM");
-    await vi.advanceTimersByTimeAsync(100);
-    expect(child.killCalls).toEqual(kills);
-  });
+  ])(
+    "times out with SIGTERM, then SIGKILL after the grace period (exits in grace: $exitsInGrace)",
+    async ({ exitsInGrace, kills }) => {
+      vi.useFakeTimers();
+      const child = new FakeChild();
+      const { promise } = runAgyCommand(["x"], {
+        timeoutMs: 100,
+        killGraceMs: 50,
+        output: { maxBytes: 1024, onOverflow: "fail" },
+        spawnImpl: recordingSpawn(child).spawnImpl,
+      });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(child.killCalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(promise).resolves.toEqual({ kind: "timeout" });
+      expect(child.killCalls).toEqual(["SIGTERM"]);
+      if (exitsInGrace) child.emit("close", null, "SIGTERM");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(child.killCalls).toEqual(kills);
+    },
+  );
 
   it("preserves multi-byte UTF-8 characters split across pipe chunks", async () => {
     const child = new FakeChild();
@@ -237,27 +271,33 @@ describe("runAgyCommand", () => {
     expect(result.kind === "exit" && result.stdout.length).toBe(payload.length + 1);
   });
 
-  it.each([undefined, 30_000])("returns the exit result when inherited pipes stay open (timeout %s)", async (timeoutMs) => {
-    vi.useFakeTimers();
-    const child = new FakeChild();
-    const run = runAgyCommand(["remote-control", "start"], {
-      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      output: { maxBytes: 1024, onOverflow: "fail" },
-      spawnImpl: recordingSpawn(child).spawnImpl,
-    });
-    child.emit("exit", 0, null);
-    await vi.advanceTimersByTimeAsync(200);
-    child.stderr.write("started\n");
-    await vi.advanceTimersByTimeAsync(200);
-    child.stdout.write("active\n");
-    await vi.advanceTimersByTimeAsync(1_000);
-    run.abort();
-    await expect(run.promise).resolves.toMatchObject({
-      kind: "exit", code: 0, stdout: "active\n", stderr: "started\n",
-    });
-    expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true);
-    expect(child.killCalls).toEqual([]);
-  });
+  it.each([undefined, 30_000])(
+    "returns the exit result when inherited pipes stay open (timeout %s)",
+    async (timeoutMs) => {
+      vi.useFakeTimers();
+      const child = new FakeChild();
+      const run = runAgyCommand(["remote-control", "start"], {
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        output: { maxBytes: 1024, onOverflow: "fail" },
+        spawnImpl: recordingSpawn(child).spawnImpl,
+      });
+      child.emit("exit", 0, null);
+      await vi.advanceTimersByTimeAsync(200);
+      child.stderr.write("started\n");
+      await vi.advanceTimersByTimeAsync(200);
+      child.stdout.write("active\n");
+      await vi.advanceTimersByTimeAsync(1_000);
+      run.abort();
+      await expect(run.promise).resolves.toMatchObject({
+        kind: "exit",
+        code: 0,
+        stdout: "active\n",
+        stderr: "started\n",
+      });
+      expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true);
+      expect(child.killCalls).toEqual([]);
+    },
+  );
 });
 
 describe("Windows termination", () => {
@@ -265,11 +305,41 @@ describe("Windows termination", () => {
   const TASKKILL = ["taskkill", ["/PID", "1234", "/T", "/F"], expect.any(Object), expect.any(Function)];
 
   it.each<{ name: string; wrapped: boolean; taskkill: "ok" | "fails" | "throws"; calls: number; kills: string[] }>([
-    { name: "wrapped batch shim: waits for taskkill /T /F and sends no signal", wrapped: true, taskkill: "ok", calls: 1, kills: [] },
-    { name: "wrapped batch shim: taskkill error falls back to SIGTERM, then SIGKILL", wrapped: true, taskkill: "fails", calls: 1, kills: ["SIGTERM", "SIGKILL"] },
-    { name: "wrapped batch shim: taskkill that cannot start falls back to SIGTERM, then SIGKILL", wrapped: true, taskkill: "throws", calls: 1, kills: ["SIGTERM", "SIGKILL"] },
-    { name: "plain exe: SIGTERM, then taskkill /T /F after the grace period", wrapped: false, taskkill: "ok", calls: 1, kills: ["SIGTERM"] },
-    { name: "plain exe: SIGTERM, then SIGKILL when taskkill fails after the grace period", wrapped: false, taskkill: "fails", calls: 1, kills: ["SIGTERM", "SIGKILL"] },
+    {
+      name: "wrapped batch shim: waits for taskkill /T /F and sends no signal",
+      wrapped: true,
+      taskkill: "ok",
+      calls: 1,
+      kills: [],
+    },
+    {
+      name: "wrapped batch shim: taskkill error falls back to SIGTERM, then SIGKILL",
+      wrapped: true,
+      taskkill: "fails",
+      calls: 1,
+      kills: ["SIGTERM", "SIGKILL"],
+    },
+    {
+      name: "wrapped batch shim: taskkill that cannot start falls back to SIGTERM, then SIGKILL",
+      wrapped: true,
+      taskkill: "throws",
+      calls: 1,
+      kills: ["SIGTERM", "SIGKILL"],
+    },
+    {
+      name: "plain exe: SIGTERM, then taskkill /T /F after the grace period",
+      wrapped: false,
+      taskkill: "ok",
+      calls: 1,
+      kills: ["SIGTERM"],
+    },
+    {
+      name: "plain exe: SIGTERM, then SIGKILL when taskkill fails after the grace period",
+      wrapped: false,
+      taskkill: "fails",
+      calls: 1,
+      kills: ["SIGTERM", "SIGKILL"],
+    },
   ])("terminateChildProcess $name", async ({ wrapped, taskkill, calls, kills }) => {
     vi.useFakeTimers();
     const callbacks: TaskkillCallback[] = [];
@@ -300,11 +370,46 @@ describe("Windows termination", () => {
     expect(exec.mock.calls).toEqual(Array.from({ length: calls }, () => TASKKILL));
   });
 
-  it.each<{ name: string; platform: NodeJS.Platform; wrapped: boolean; taskkillThrows: boolean; taskkill: boolean; kills: string[] }>([
-    { name: "POSIX with a simulated wrapper signals the child directly", platform: "linux", wrapped: true, taskkillThrows: false, taskkill: false, kills: ["SIGTERM"] },
-    { name: "Windows wrapper is ended with taskkill /T /F and no signal", platform: "win32", wrapped: true, taskkillThrows: false, taskkill: true, kills: [] },
-    { name: "Windows wrapper falls back to SIGTERM when taskkill throws", platform: "win32", wrapped: true, taskkillThrows: true, taskkill: true, kills: ["SIGTERM"] },
-    { name: "Windows unwrapped child is signalled without taskkill", platform: "win32", wrapped: false, taskkillThrows: false, taskkill: false, kills: ["SIGTERM"] },
+  it.each<{
+    name: string;
+    platform: NodeJS.Platform;
+    wrapped: boolean;
+    taskkillThrows: boolean;
+    taskkill: boolean;
+    kills: string[];
+  }>([
+    {
+      name: "POSIX with a simulated wrapper signals the child directly",
+      platform: "linux",
+      wrapped: true,
+      taskkillThrows: false,
+      taskkill: false,
+      kills: ["SIGTERM"],
+    },
+    {
+      name: "Windows wrapper is ended with taskkill /T /F and no signal",
+      platform: "win32",
+      wrapped: true,
+      taskkillThrows: false,
+      taskkill: true,
+      kills: [],
+    },
+    {
+      name: "Windows wrapper falls back to SIGTERM when taskkill throws",
+      platform: "win32",
+      wrapped: true,
+      taskkillThrows: true,
+      taskkill: true,
+      kills: ["SIGTERM"],
+    },
+    {
+      name: "Windows unwrapped child is signalled without taskkill",
+      platform: "win32",
+      wrapped: false,
+      taskkillThrows: false,
+      taskkill: false,
+      kills: ["SIGTERM"],
+    },
   ])("transport teardown: $name", ({ platform, wrapped, taskkillThrows, taskkill, kills }) => {
     const execSync = vi.mocked(execFileSync).mockImplementation(() => {
       if (taskkillThrows) throw new Error("taskkill failed");
@@ -319,70 +424,194 @@ describe("Windows termination", () => {
   });
 });
 
-describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
-  it.each([
-    ["a shim path with %", "%build%", ["acp"]],
-    ["a shim path with !", "bang!dir", ["acp"]],
-    ...["a&calc", "a|b", "%PATH%", "a^b", "a>b", "a<b", "a!b", 'a"b', "a\rb", "a\nb", "a\0b"].map(
-      (bad) => [`argument ${JSON.stringify(bad)}`, "bin", ["remote-control", "start", "--name", bad]],
-    ),
-  ] as Array<[string, string, string[]]>)("rejects a batch shim call with cmd.exe metacharacters: %s", (_name, dirName, args) => {
-    const bin = path.join(tmpDir("sgy-win-path-"), dirName);
-    fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "agy.cmd"), "@echo off\n");
-    expect(() => resolveAgySpawn(args, { platform: "win32", env: { PATH: bin } })).toThrow(/cmd\.exe/);
+describe("resolveAgySpawn (Windows absolute PATH lookup)", () => {
+  /** Makes `fs.statSync` report `files` (Windows paths) as regular files and records every probe. */
+  function fakeWindowsFiles(files: readonly string[]): string[] {
+    const probes: string[] = [];
+    const realStat = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+      const name = String(target);
+      probes.push(name);
+      if (files.includes(name)) return { isFile: () => true } as fs.Stats;
+      return (realStat as (...args: unknown[]) => fs.Stats)(target, ...rest);
+    }) as typeof fs.statSync);
+    return probes;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it.each<{ name: string; platform: NodeJS.Platform; files: string[]; env: (dir: string) => NodeJS.ProcessEnv; args: string[]; expected: (dir: string) => unknown }>([
+  it.each([
+    ["C:\\tools", true],
+    ["c:/tools", true],
+    ["\\\\server\\share", true],
+    ["//server/share/bin", true],
+    ["C:tools", false],
+    ["\\tools", false],
+    ["/tools", false],
+    [".", false],
+    ["..", false],
+    [".\\bin", false],
+    ["bin", false],
+    ["", false],
+    ["\\\\server", false],
+    ["\\\\?\\C:\\tools", false],
+    ["\\\\.\\pipe", false],
+  ])("classifies the PATH entry %j as absolute: %s", (entry, expected) => {
+    expect(isWindowsAbsoluteDir(entry)).toBe(expected);
+  });
+
+  it.each([
+    ["a shim path with %", "C:\\%build%", ["acp"]],
+    ["a shim path with !", "C:\\bang!dir", ["acp"]],
+    ...["a&calc", "a|b", "%PATH%", "a^b", "a>b", "a<b", "a!b", 'a"b', "a\rb", "a\nb", "a\0b"].map((bad) => [
+      `argument ${JSON.stringify(bad)}`,
+      "C:\\bin",
+      ["remote-control", "start", "--name", bad],
+    ]),
+  ] as Array<[string, string, string[]]>)(
+    "rejects a batch shim call with cmd.exe metacharacters: %s",
+    (_name, dir, args) => {
+      fakeWindowsFiles([`${dir}\\agy.cmd`]);
+      expect(() => resolveAgySpawn(args, { platform: "win32", env: { PATH: dir } })).toThrow(/cmd\.exe/);
+    },
+  );
+
+  const RELATIVE_ENTRIES = ["", '""', ".", "..", "bin", "C:rel", "\\rooted", "/rooted"];
+  it.each<{
+    name: string;
+    platform: NodeJS.Platform;
+    files: string[];
+    env: NodeJS.ProcessEnv;
+    args: string[];
+    expected: unknown;
+  }>([
     {
       name: "POSIX spawns agy directly with args untouched",
-      platform: "linux", files: [], env: () => ({ PATH: "/usr/bin" }), args: ["acp"],
-      expected: () => ({ cmd: "agy", args: ["acp"], wrapped: false, windowsHide: false }),
+      platform: "linux",
+      files: [],
+      env: { PATH: "/usr/bin" },
+      args: ["acp"],
+      expected: { cmd: "agy", args: ["acp"], wrapped: false, windowsHide: false },
     },
     {
       name: "agy.exe wins over agy.cmd and the Path key is case-insensitive",
-      platform: "win32", files: ["agy.cmd", "agy.exe"], env: (dir) => ({ Path: dir }), args: ["usage", "--json"],
-      expected: (dir) => ({ cmd: path.join(dir, "agy.exe"), args: ["usage", "--json"], wrapped: false, windowsHide: true }),
+      platform: "win32",
+      files: ["C:\\sgy\\agy.cmd", "C:\\sgy\\agy.exe"],
+      env: { Path: "C:\\sgy" },
+      args: ["usage", "--json"],
+      expected: { cmd: "C:\\sgy\\agy.exe", args: ["usage", "--json"], wrapped: false, windowsHide: true },
     },
     {
       name: "agy.cmd runs through ComSpec /d /s /c with a quoted command line",
-      platform: "win32", files: ["agy.cmd"], env: (dir) => ({ Path: dir, ComSpec: "C:\\Windows\\System32\\cmd.exe" }), args: ["acp"],
-      expected: (dir) => ({
+      platform: "win32",
+      files: ["C:\\sgy\\agy.cmd"],
+      env: { Path: "C:\\sgy", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+      args: ["acp"],
+      expected: {
         cmd: "C:\\Windows\\System32\\cmd.exe",
-        args: ["/d", "/s", "/c", `""${path.join(dir, "agy.cmd")}" "acp""`],
-        wrapped: true, windowsHide: true, windowsVerbatimArguments: true,
-      }),
+        args: ["/d", "/s", "/c", '""C:\\sgy\\agy.cmd" "acp""'],
+        wrapped: true,
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      },
     },
     {
       name: "agy.bat without ComSpec uses cmd.exe",
-      platform: "win32", files: ["agy.bat"], env: (dir) => ({ PATH: dir }), args: ["acp"],
-      expected: (dir) => ({
+      platform: "win32",
+      files: ["C:\\sgy\\agy.bat"],
+      env: { PATH: "C:\\sgy" },
+      args: ["acp"],
+      expected: {
         cmd: "cmd.exe",
-        args: ["/d", "/s", "/c", `""${path.join(dir, "agy.bat")}" "acp""`],
-        wrapped: true, windowsHide: true, windowsVerbatimArguments: true,
-      }),
+        args: ["/d", "/s", "/c", '""C:\\sgy\\agy.bat" "acp""'],
+        wrapped: true,
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      },
     },
     {
-      name: "nothing on PATH falls back to plain agy with a hidden window",
-      platform: "win32", files: [], env: (dir) => ({ PATH: path.join(dir, "empty") }), args: ["acp"],
-      expected: () => ({ cmd: "agy", args: ["acp"], wrapped: false, windowsHide: true }),
+      name: "relative, empty, quoted and rooted entries are skipped for a later absolute hit",
+      platform: "win32",
+      files: [...RELATIVE_ENTRIES.map((dir) => path.win32.join(dir.replace(/"/g, ""), "agy.exe")), "C:\\abs\\agy.exe"],
+      env: { PATH: [...RELATIVE_ENTRIES, ' "C:\\abs" '].join(";") },
+      args: ["acp"],
+      expected: { cmd: "C:\\abs\\agy.exe", args: ["acp"], wrapped: false, windowsHide: true },
+    },
+    {
+      name: "a UNC share is searched",
+      platform: "win32",
+      files: ["\\\\srv\\share\\bin\\agy.exe"],
+      env: { PATH: "\\\\srv\\share\\bin" },
+      args: ["acp"],
+      expected: { cmd: "\\\\srv\\share\\bin\\agy.exe", args: ["acp"], wrapped: false, windowsHide: true },
     },
   ])("$name", ({ platform, files, env, args, expected }) => {
-    const dir = tmpDir("sgy-win-path-");
-    for (const file of files) fs.writeFileSync(path.join(dir, file), "");
-    expect(resolveAgySpawn(args, { platform, env: env(dir) })).toEqual(expected(dir));
+    const probes = fakeWindowsFiles(files);
+    expect(resolveAgySpawn(args, { platform, env })).toEqual(expected);
+    expect(probes.every((probe) => isWindowsAbsoluteDir(probe))).toBe(true);
   });
 
+  it("a miss throws ENOENT with a PATH diagnostic instead of spawning a bare agy", () => {
+    const probes = fakeWindowsFiles(RELATIVE_ENTRIES.map((dir) => path.win32.join(dir, "agy.exe")));
+    let error: unknown;
+    try {
+      resolveAgySpawn(["acp"], { platform: "win32", env: { PATH: [...RELATIVE_ENTRIES, "C:\\empty"].join(";") } });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({ code: "ENOENT", message: expect.stringMatching(/absolute PATH folder/) });
+    expect(probes).toEqual(["C:\\empty\\agy.exe", "C:\\empty\\agy.com", "C:\\empty\\agy.cmd", "C:\\empty\\agy.bat"]);
+  });
+
+  it("a real shim behind a relative PATH entry is never used", () => {
+    const shimDir = tmpDir("sgy-win-rel-", process.cwd());
+    fs.writeFileSync(path.join(shimDir, "agy.exe"), "");
+    const relative = path.relative(process.cwd(), shimDir);
+    expect(() => resolveAgySpawn(["acp"], { platform: "win32", env: { PATH: relative } })).toThrow(/absolute PATH/);
+  });
+
+  it.runIf(!isPosix)("finds a real shim in an absolute folder after a relative one", () => {
+    const relDir = tmpDir("sgy-win-rel-", process.cwd());
+    const absDir = tmpDir("sgy-win-abs-");
+    fs.writeFileSync(path.join(relDir, "agy.exe"), "");
+    fs.writeFileSync(path.join(absDir, "agy.cmd"), "@echo off\r\n");
+    const resolved = resolveAgySpawn(["acp"], {
+      platform: "win32",
+      env: { PATH: `${path.relative(process.cwd(), relDir)};${absDir}` },
+    });
+    expect(resolved).toMatchObject({
+      wrapped: true,
+      args: ["/d", "/s", "/c", `""${path.join(absDir, "agy.cmd")}" "acp""`],
+    });
+  });
+
+  function startTransport(spawnImpl: typeof spawn, env: NodeJS.ProcessEnv) {
+    return new AgyTransport().spawnAndInitialize({
+      isolated: false,
+      spawnFn: spawnImpl,
+      debugLogger: createDebugLogger({ enabled: false }),
+      appVersion: "0.1.0",
+      onSessionUpdate: () => {},
+      onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+      onUnexpectedExit: () => {},
+      isStopped: () => true,
+      env,
+      autoCompactOverride: "140000",
+      platform: "win32",
+    });
+  }
+
   it("wires resolveAgySpawn into runAgyCommand and AgyTransport.spawnAndInitialize", async () => {
-    const tmp = tmpDir("sgy-win-spawn-");
-    const cmdPath = path.join(tmp, "agy.cmd");
-    fs.writeFileSync(cmdPath, "@echo off\n");
+    const cmdPath = "C:\\sgy\\agy.cmd";
+    fakeWindowsFiles([cmdPath]);
 
     const child = new FakeChild();
     const { calls, spawnImpl } = recordingSpawn(child);
     const { promise } = runAgyCommand(["usage", "--json"], {
       output: { maxBytes: 1024, onOverflow: "fail" },
-      env: { Path: tmp, ComSpec: "C:\\cmd.exe", browser: "true", agy_cli_disable_auto_update: "false" },
+      env: { Path: "C:\\sgy", ComSpec: "C:\\cmd.exe", browser: "true", agy_cli_disable_auto_update: "false" },
       platform: "win32",
       spawnImpl,
     });
@@ -394,7 +623,7 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
 
     const unsafe = await runAgyCommand(["remote-control", "start", "--name", "x&calc"], {
       output: { maxBytes: 1024, onOverflow: "fail" },
-      env: { Path: tmp },
+      env: { Path: "C:\\sgy" },
       platform: "win32",
       spawnImpl,
     }).promise;
@@ -408,35 +637,37 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
 
     const transport = recordingSpawn(new FakeChild());
     await expect(
-      new AgyTransport().spawnAndInitialize({
-        isolated: false,
-        spawnFn: transport.spawnImpl,
-        debugLogger: createDebugLogger({ enabled: false }),
-        appVersion: "0.1.0",
-        onSessionUpdate: () => {},
-        onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
-        onUnexpectedExit: () => {},
-        isStopped: () => true,
-        env: {
-          Path: tmp,
-          ComSpec: "C:\\cmd.exe",
-          Browser: "true",
-          agy_cli_auto_compact_override: "90000",
-        },
-        autoCompactOverride: "140000",
-        platform: "win32",
+      startTransport(transport.spawnImpl, {
+        Path: "C:\\sgy",
+        ComSpec: "C:\\cmd.exe",
+        Browser: "true",
+        agy_cli_auto_compact_override: "90000",
       }),
     ).rejects.toThrow();
     expect(transport.calls[0]?.cmd).toBe("C:\\cmd.exe");
     expect(transport.calls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "acp""`]);
     expect(transport.calls[0]?.opts.windowsHide).toBe(true);
     expect(transport.calls[0]?.opts.env).toEqual({
-      Path: tmp,
+      Path: "C:\\sgy",
       ComSpec: "C:\\cmd.exe",
       BROWSER: "false",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       AGY_CLI_AUTO_COMPACT_OVERRIDE: "140000",
     });
+  });
+
+  it("a Windows miss never spawns: runAgyCommand reports ENOENT and the transport fails startup with the diagnostic", async () => {
+    fakeWindowsFiles([]);
+    const { calls, spawnImpl } = recordingSpawn(new FakeChild());
+    const result = await runAgyCommand(["usage", "--json"], {
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      env: { PATH: ".;C:\\empty" },
+      platform: "win32",
+      spawnImpl,
+    }).promise;
+    expect(result).toMatchObject({ kind: "spawn_error", error: { code: "ENOENT" } });
+    await expect(startTransport(spawnImpl, { PATH: ".;C:\\empty" })).rejects.toThrow(/absolute PATH folder/);
+    expect(calls).toEqual([]);
   });
 });
 
@@ -456,43 +687,87 @@ describe("semver & checkAgyAvailability policy", () => {
     expect(extractVersion("example: --since 1.2.3")).toBeUndefined();
   });
 
-  const close = (stdout: string, stderr: string, code: number | null, signal: NodeJS.Signals | null = null) =>
+  const close =
+    (stdout: string, stderr: string, code: number | null, signal: NodeJS.Signals | null = null) =>
     (child: FakeChild) => {
       child.stdout.write(stdout);
       child.stderr.write(stderr);
       child.emit("close", code, signal);
     };
 
-  it.each<{ name: string; act?: (child: FakeChild) => void; spawnThrows?: boolean; hang?: boolean; expected: AgyAvailabilityResult }>([
-    { name: "agy >= 1.5.0 is ok with its version", act: close("agy 1.5.25\n", "", 0), expected: { ok: true, version: "1.5.25" } },
-    { name: "an unparseable version is ok without a version", act: close("no version here\n", "", 0), expected: { ok: true } },
-    { name: "agy < 1.5.0 fails", act: close("agy 1.4.0\n", "", 0), expected: { ok: false, error: expect.stringMatching(/v1\.4\.0.*1\.5\.0/) } },
+  it.each<{
+    name: string;
+    act?: (child: FakeChild) => void;
+    spawnThrows?: boolean;
+    hang?: boolean;
+    expected: AgyAvailabilityResult;
+  }>([
+    {
+      name: "agy >= 1.5.0 is ok with its version",
+      act: close("agy 1.5.25\n", "", 0),
+      expected: { ok: true, version: "1.5.25" },
+    },
+    {
+      name: "an unparseable version is ok without a version",
+      act: close("no version here\n", "", 0),
+      expected: { ok: true },
+    },
+    {
+      name: "agy < 1.5.0 fails",
+      act: close("agy 1.4.0\n", "", 0),
+      expected: { ok: false, error: expect.stringMatching(/v1\.4\.0.*1\.5\.0/) },
+    },
     {
       name: "only the last 4 KiB of output is read",
       act: close(`agy 1.4.0\n${"x".repeat(5000)}`, "", 0),
       expected: { ok: true },
     },
-    { name: "a non-zero exit reports stderr", act: close("", "boom on stderr", 2), expected: { ok: false, error: expect.stringMatching(/failed \(boom on stderr\)/) } },
-    { name: "a signal is reported", act: close("", "", null, "SIGKILL"), expected: { ok: false, error: expect.stringMatching(/failed \(signal SIGKILL\)/) } },
-    { name: "a bare exit code is reported", act: close("", "", 3), expected: { ok: false, error: expect.stringMatching(/failed \(exit code 3\)/) } },
-    { name: "spawn throwing cannot launch agy", spawnThrows: true, expected: { ok: false, error: expect.stringMatching(/could not be started: spawn EACCES/) } },
+    {
+      name: "a non-zero exit reports stderr",
+      act: close("", "boom on stderr", 2),
+      expected: { ok: false, error: expect.stringMatching(/failed \(boom on stderr\)/) },
+    },
+    {
+      name: "a signal is reported",
+      act: close("", "", null, "SIGKILL"),
+      expected: { ok: false, error: expect.stringMatching(/failed \(signal SIGKILL\)/) },
+    },
+    {
+      name: "a bare exit code is reported",
+      act: close("", "", 3),
+      expected: { ok: false, error: expect.stringMatching(/failed \(exit code 3\)/) },
+    },
+    {
+      name: "spawn throwing cannot launch agy",
+      spawnThrows: true,
+      expected: { ok: false, error: expect.stringMatching(/could not be started: spawn EACCES/) },
+    },
     {
       name: "ENOENT means agy is not on PATH",
       act: (child) => child.emit("error", Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" })),
       expected: { ok: false, error: expect.stringMatching(/not found on PATH/) },
     },
-    { name: "a hang times out after 10 s", hang: true, expected: { ok: false, error: expect.stringMatching(/did not complete/) } },
+    {
+      name: "a hang times out after 10 s",
+      hang: true,
+      expected: { ok: false, error: expect.stringMatching(/did not complete/) },
+    },
   ])("checkAgyAvailability: $name", async ({ act, spawnThrows, hang, expected }) => {
     vi.useFakeTimers();
     const child = new FakeChild();
     const { calls, spawnImpl } = recordingSpawn(child, spawnThrows ? new Error("spawn EACCES") : undefined);
     let settled = false;
     const pending = checkAgyAvailability(spawnImpl).finally(() => (settled = true));
-    expect(calls).toEqual([{
-      cmd: "agy",
-      args: ["acp", "--help"],
-      opts: expect.objectContaining({ env: expect.objectContaining({ AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" }) }),
-    }]);
+    expect(calls).toEqual([
+      {
+        // On a Windows runner, the placeholder agy.exe from tests/helpers/setup.ts.
+        cmd: expect.stringMatching(/(^|[\\/])agy(\.exe)?$/),
+        args: ["acp", "--help"],
+        opts: expect.objectContaining({
+          env: expect.objectContaining({ AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" }),
+        }),
+      },
+    ]);
     act?.(child);
     if (hang) {
       await vi.advanceTimersByTimeAsync(9_999);
@@ -553,23 +828,43 @@ describe("createRemoteControl", () => {
   it.each<{ name: string; act: (rc: Rc) => Promise<unknown>; status: string; args: string[][]; state: string }>([
     {
       name: "start with a name and --session",
-      act: (rc) => rc.start({ name: "laptop", session: true }), status: ACTIVE,
-      args: [["remote-control", "start", "--name", "laptop", "--session"], ["remote-control", "status"]], state: "active",
+      act: (rc) => rc.start({ name: "laptop", session: true }),
+      status: ACTIVE,
+      args: [
+        ["remote-control", "start", "--name", "laptop", "--session"],
+        ["remote-control", "status"],
+      ],
+      state: "active",
     },
     {
       name: "start with an allowlisted dotted name",
-      act: (rc) => rc.start({ name: "Dev-Box_1.local" }), status: ACTIVE,
-      args: [["remote-control", "start", "--name", "Dev-Box_1.local"], ["remote-control", "status"]], state: "active",
+      act: (rc) => rc.start({ name: "Dev-Box_1.local" }),
+      status: ACTIVE,
+      args: [
+        ["remote-control", "start", "--name", "Dev-Box_1.local"],
+        ["remote-control", "status"],
+      ],
+      state: "active",
     },
     {
       name: "start without options",
-      act: (rc) => rc.start({}), status: ACTIVE,
-      args: [["remote-control", "start"], ["remote-control", "status"]], state: "active",
+      act: (rc) => rc.start({}),
+      status: ACTIVE,
+      args: [
+        ["remote-control", "start"],
+        ["remote-control", "status"],
+      ],
+      state: "active",
     },
     {
       name: "stop",
-      act: (rc) => rc.stop(), status: INACTIVE,
-      args: [["remote-control", "stop"], ["remote-control", "status"]], state: "inactive",
+      act: (rc) => rc.stop(),
+      status: INACTIVE,
+      args: [
+        ["remote-control", "stop"],
+        ["remote-control", "status"],
+      ],
+      state: "inactive",
     },
   ])("$name runs its flags, then status", async ({ act, status, args, state }) => {
     const { run, calls } = fakeRun([exit(""), exit(status)]);
@@ -636,17 +931,20 @@ describe("createRemoteControl", () => {
   it.each<[string, (rc: Rc) => Promise<unknown>]>([
     ["start", (rc) => rc.start({})],
     ["stop", (rc) => rc.stop()],
-  ])("%s turns an active state unknown and notifies subscribers when the follow-up status fails", async (_name, act) => {
-    const { run } = fakeRun([exit(ACTIVE), exit(""), exit("", 1, "status failed")]);
-    const rc = createRemoteControl({ run, now: () => 42 });
-    await rc.status();
-    expect(rc.getLast()?.state).toBe("active");
-    const fn = vi.fn();
-    rc.subscribe(fn);
-    await expect(act(rc)).rejects.toThrow("status failed");
-    expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 42 });
-    expect(fn).toHaveBeenCalledTimes(1);
-  });
+  ])(
+    "%s turns an active state unknown and notifies subscribers when the follow-up status fails",
+    async (_name, act) => {
+      const { run } = fakeRun([exit(ACTIVE), exit(""), exit("", 1, "status failed")]);
+      const rc = createRemoteControl({ run, now: () => 42 });
+      await rc.status();
+      expect(rc.getLast()?.state).toBe("active");
+      const fn = vi.fn();
+      rc.subscribe(fn);
+      await expect(act(rc)).rejects.toThrow("status failed");
+      expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 42 });
+      expect(fn).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each<[string, AgyCommandResult, boolean]>([
     ["the aborted command rejects", { kind: "spawn_error", error: new Error("aborted") }, false],
@@ -689,13 +987,20 @@ describe("debug-log", () => {
     expect(writeSync).not.toHaveBeenCalled();
     logger.close();
     writeSync.mockRestore();
-    const frames = fs.readFileSync(target, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const frames = fs
+      .readFileSync(target, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
     expect(frames.map((frame) => frame.payload.id)).toEqual(Array.from({ length: 51 }, (_, id) => id));
     expect(frames[0]).toMatchObject({ direction: "out" });
   });
 
   it("suppresses a write error during synchronous shutdown", () => {
-    const logger = createDebugLogger({ enabled: true, filePath: path.join(tmpDir("sgy-debug-failure-"), "debug.jsonl") });
+    const logger = createDebugLogger({
+      enabled: true,
+      filePath: path.join(tmpDir("sgy-debug-failure-"), "debug.jsonl"),
+    });
     logger.log("in", { id: 1 });
     const write = vi.spyOn(fs, "writeSync").mockImplementationOnce(() => {
       throw new Error("disk full");
@@ -716,29 +1021,32 @@ describe("debug-log", () => {
     expect(isDebugEnabled(argv, env)).toBe(expected);
   });
 
-  it.runIf(isPosix)("writes nothing when disabled; when enabled, defaults to the XDG state dir (0700) with a 0600 file and ignores log after close", () => {
-    const stateHome = tmpDir("af-state-");
-    const disabledTarget = path.join(stateHome, "disabled.jsonl");
-    const disabled = createDebugLogger({ enabled: false, filePath: disabledTarget });
-    disabled.log("out", { method: "initialize" });
-    disabled.close();
-    expect(disabled.filePath).toBeNull();
-    expect(fs.existsSync(disabledTarget)).toBe(false);
+  it.runIf(isPosix)(
+    "writes nothing when disabled; when enabled, defaults to the XDG state dir (0700) with a 0600 file and ignores log after close",
+    () => {
+      const stateHome = tmpDir("af-state-");
+      const disabledTarget = path.join(stateHome, "disabled.jsonl");
+      const disabled = createDebugLogger({ enabled: false, filePath: disabledTarget });
+      disabled.log("out", { method: "initialize" });
+      disabled.close();
+      expect(disabled.filePath).toBeNull();
+      expect(fs.existsSync(disabledTarget)).toBe(false);
 
-    const logger = createDebugLogger({ enabled: true, env: { XDG_STATE_HOME: stateHome } });
-    const generatedPath = logger.filePath!;
-    expect(path.dirname(generatedPath)).toBe(path.join(stateHome, "supergravity"));
-    expect(fs.statSync(path.dirname(generatedPath)).mode & 0o777).toBe(0o700);
-    expect(fs.statSync(generatedPath).mode & 0o777).toBe(0o600);
-    logger.log("out", { method: "session/new" });
-    logger.close();
-    logger.close();
-    logger.log("in", { ignored: true });
-    const lines = fs.readFileSync(generatedPath, "utf8").trim().split("\n");
-    expect(lines.map((line) => JSON.parse(line))).toEqual([
-      expect.objectContaining({ direction: "out", payload: { method: "session/new" } }),
-    ]);
-  });
+      const logger = createDebugLogger({ enabled: true, env: { XDG_STATE_HOME: stateHome } });
+      const generatedPath = logger.filePath!;
+      expect(path.dirname(generatedPath)).toBe(path.join(stateHome, "supergravity"));
+      expect(fs.statSync(path.dirname(generatedPath)).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(generatedPath).mode & 0o777).toBe(0o600);
+      logger.log("out", { method: "session/new" });
+      logger.close();
+      logger.close();
+      logger.log("in", { ignored: true });
+      const lines = fs.readFileSync(generatedPath, "utf8").trim().split("\n");
+      expect(lines.map((line) => JSON.parse(line))).toEqual([
+        expect.objectContaining({ direction: "out", payload: { method: "session/new" } }),
+      ]);
+    },
+  );
 
   describe.runIf(isPosix)("refuses to reuse an existing path (O_EXCL)", () => {
     it.each<[NodeJS.Platform, "file" | "symlink"]>([
@@ -752,7 +1060,9 @@ describe("debug-log", () => {
       const target = path.join(dir, "target");
       if (kind === "file") fs.writeFileSync(existing, "", { mode: 0o644 });
       else fs.symlinkSync(target, existing);
-      expect(() => withPlatform(platform, () => createDebugLogger({ enabled: true, filePath: existing }))).toThrow(/EEXIST/);
+      expect(() => withPlatform(platform, () => createDebugLogger({ enabled: true, filePath: existing }))).toThrow(
+        /EEXIST/,
+      );
       expect(fs.existsSync(target)).toBe(false);
       expect(fs.lstatSync(existing).isSymbolicLink() || (fs.statSync(existing).mode & 0o777) === 0o644).toBe(true);
       const fresh = path.join(dir, "fresh.jsonl");
@@ -763,7 +1073,11 @@ describe("debug-log", () => {
 
   describe("bounded parts", () => {
     const readFrames = (file: string) =>
-      fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+      fs
+        .readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
 
     it.each([
       { rotations: 1, frames: 7 },
@@ -888,8 +1202,16 @@ describe("debug-log", () => {
 
   it.each<[string, DebugDirection, Record<string, unknown>]>([
     ["session/new", "out", { method: "session/new", params: { cwd: "/w", mcpServers: [] as unknown[] } }],
-    ["session/load", "out", { method: "session/load", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } }],
-    ["session/resume", "out", { method: "session/resume", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } }],
+    [
+      "session/load",
+      "out",
+      { method: "session/load", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } },
+    ],
+    [
+      "session/resume",
+      "out",
+      { method: "session/resume", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } },
+    ],
     ["an echoed frame", "in", { id: 7, result: { echo: { mcpServers: [] as unknown[] } } }],
   ])("never writes the orchestrator bridge token: %s (%s)", (_row, direction, payload) => {
     const target = path.join(tmpDir("sgy-redact-token-"), "debug.jsonl");
@@ -917,14 +1239,39 @@ describe("debug-log", () => {
   });
 
   it.each<[string, DebugDirection, (token: string) => Record<string, unknown>]>([
-    ["a stringified ACP error", "in", (token) => ({
-      id: 3,
-      error: { code: -32602, message: `bad mcpServers: ${JSON.stringify([{ name: "SUPERGRAVITY_MCP_TOKEN", value: token }])}` },
-    })],
-    ["an error data string", "in", (token) => ({ id: 4, error: { code: -32603, message: "x", data: `env SUPERGRAVITY_MCP_TOKEN=${token}` } })],
-    ["MCP initialize metadata", "mcp", (token) => ({ event: "initialize", connection: 1, id: "s", clientInfo: { name: token }, capabilities: { x: [token] } })],
+    [
+      "a stringified ACP error",
+      "in",
+      (token) => ({
+        id: 3,
+        error: {
+          code: -32602,
+          message: `bad mcpServers: ${JSON.stringify([{ name: "SUPERGRAVITY_MCP_TOKEN", value: token }])}`,
+        },
+      }),
+    ],
+    [
+      "an error data string",
+      "in",
+      (token) => ({ id: 4, error: { code: -32603, message: "x", data: `env SUPERGRAVITY_MCP_TOKEN=${token}` } }),
+    ],
+    [
+      "MCP initialize metadata",
+      "mcp",
+      (token) => ({
+        event: "initialize",
+        connection: 1,
+        id: "s",
+        clientInfo: { name: token },
+        capabilities: { x: [token] },
+      }),
+    ],
     ["a key named after the token", "in", (token) => ({ id: 5, result: { [token]: true } })],
-    ["a frame without the env name", "out", (token) => ({ method: "session/prompt", params: { prompt: [{ type: "text", text: `t=${token}` }] } })],
+    [
+      "a frame without the env name",
+      "out",
+      (token) => ({ method: "session/prompt", params: { prompt: [{ type: "text", text: `t=${token}` }] } }),
+    ],
   ])("scrubs a registered secret wherever it appears: %s (%s)", (_row, direction, build) => {
     const target = path.join(tmpDir("sgy-redact-secret-"), "debug.jsonl");
     const logger = createDebugLogger({ enabled: true, filePath: target });
@@ -966,14 +1313,17 @@ describe("mcp probe", () => {
   /** A preload that, only inside the shim (it alone has the token), writes the token and fails. */
   const leakyShimPreload = (colored = false): string => {
     const file = path.join(tmpDir("sgy-probe-leak-"), "leak.mjs");
-    fs.writeFileSync(file, [
-      "const token = process.env.SUPERGRAVITY_MCP_TOKEN;",
-      "if (token) {",
-      colored ? '  const value = token.slice(0, 32) + "\\u001b[31m" + token.slice(32);' : "  const value = token;",
-      "  process.stdout.write(`not json ${value} \\u001b]0;title\\u0007\\n`);",
-      "  process.stderr.write(`env token=${value} \\u001b[31mred\\u001b[0m\\n`, () => process.exit(3));",
-      "}",
-    ].join("\n"));
+    fs.writeFileSync(
+      file,
+      [
+        "const token = process.env.SUPERGRAVITY_MCP_TOKEN;",
+        "if (token) {",
+        colored ? '  const value = token.slice(0, 32) + "\\u001b[31m" + token.slice(32);' : "  const value = token;",
+        "  process.stdout.write(`not json ${value} \\u001b]0;title\\u0007\\n`);",
+        "  process.stderr.write(`env token=${value} \\u001b[31mred\\u001b[0m\\n`, () => process.exit(3));",
+        "}",
+      ].join("\n"),
+    );
     return pathToFileURL(file).href;
   };
 
@@ -987,8 +1337,18 @@ describe("mcp probe", () => {
 
   it.each([
     { row: "NODE_DEBUG=child_process", env: () => ({ NODE_DEBUG: "child_process" }), status: 2, says: "NODE_DEBUG" },
-    { row: "a shim that writes its token and fails", env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload()}` }), status: 1, says: "[redacted]" },
-    { row: "terminal controls inside the token", env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload(true)}` }), status: 1, says: "[redacted]" },
+    {
+      row: "a shim that writes its token and fails",
+      env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload()}` }),
+      status: 1,
+      says: "[redacted]",
+    },
+    {
+      row: "terminal controls inside the token",
+      env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload(true)}` }),
+      status: 1,
+      says: "[redacted]",
+    },
   ])("never prints the token or raw control characters: $row", ({ env, status, says }) => {
     const result = runProbe(env());
     const output = `${result.stdout}${result.stderr}`;
@@ -1011,28 +1371,31 @@ function insideGitCheckout(dir: string): boolean {
 }
 
 describe("workspace root & filtering", () => {
-  it.runIf(hasCommand("git"))("resolves the toplevel with real git for a .git file and falls back to cwd when git fails", async () => {
-    // .native expands Windows 8.3 short names (RUNNER~1), as git does.
-    const tmp = fs.realpathSync.native(tmpDir("af-repo-"));
-    // Keep git inside the temp dir even when TMPDIR lives in a repository; src inherits process.env.
-    vi.stubEnv("GIT_CEILING_DIRECTORIES", gitEnvFor(tmp).GIT_CEILING_DIRECTORIES);
-    vi.stubEnv("GIT_DIR", undefined);
-    vi.stubEnv("GIT_WORK_TREE", undefined);
-    const store = path.join(tmp, "store");
-    execFileSync("git", ["init", "-q", store], { env: gitEnvFor(tmp), stdio: "ignore" });
+  it.runIf(hasCommand("git"))(
+    "resolves the toplevel with real git for a .git file and falls back to cwd when git fails",
+    async () => {
+      // .native expands Windows 8.3 short names (RUNNER~1), as git does.
+      const tmp = fs.realpathSync.native(tmpDir("af-repo-"));
+      // Keep git inside the temp dir even when TMPDIR lives in a repository; src inherits process.env.
+      vi.stubEnv("GIT_CEILING_DIRECTORIES", gitEnvFor(tmp).GIT_CEILING_DIRECTORIES);
+      vi.stubEnv("GIT_DIR", undefined);
+      vi.stubEnv("GIT_WORK_TREE", undefined);
+      const store = path.join(tmp, "store");
+      execFileSync("git", ["init", "-q", store], { env: gitEnvFor(tmp), stdio: "ignore" });
 
-    const linked = path.join(tmp, "linked");
-    fs.mkdirSync(path.join(linked, "docs", "deep"), { recursive: true });
-    fs.writeFileSync(path.join(linked, ".git"), `gitdir: ${path.join(store, ".git")}\n`);
-    expect(await resolveWorkspaceRoot(path.join(linked, "docs", "deep"))).toBe(linked);
+      const linked = path.join(tmp, "linked");
+      fs.mkdirSync(path.join(linked, "docs", "deep"), { recursive: true });
+      fs.writeFileSync(path.join(linked, ".git"), `gitdir: ${path.join(store, ".git")}\n`);
+      expect(await resolveWorkspaceRoot(path.join(linked, "docs", "deep"))).toBe(linked);
 
-    const broken = path.join(tmp, "broken");
-    fs.mkdirSync(path.join(broken, "sub"), { recursive: true });
-    fs.writeFileSync(path.join(broken, ".git"), `gitdir: ${path.join(tmp, "missing")}\n`);
-    expect(await resolveWorkspaceRoot(path.join(broken, "sub"))).toBe(path.join(broken, "sub"));
+      const broken = path.join(tmp, "broken");
+      fs.mkdirSync(path.join(broken, "sub"), { recursive: true });
+      fs.writeFileSync(path.join(broken, ".git"), `gitdir: ${path.join(tmp, "missing")}\n`);
+      expect(await resolveWorkspaceRoot(path.join(broken, "sub"))).toBe(path.join(broken, "sub"));
 
-    expect(await resolveWorkspaceRoot()).toBe(await resolveWorkspaceRoot(process.cwd()));
-  });
+      expect(await resolveWorkspaceRoot()).toBe(await resolveWorkspaceRoot(process.cwd()));
+    },
+  );
 
   it.runIf(!insideGitCheckout(os.tmpdir()))("falls back to the real cwd outside any repository", async () => {
     const nonGit = tmpDir("af-nongit-");
@@ -1163,7 +1526,11 @@ describe("workspace root & filtering", () => {
       ["a nested path", () => ["/proj/Supergravity-cli/src", "/proj/Supergravity-cli"], true],
       ["a sibling with the same prefix", () => ["/proj/Supergravity-cli-other", "/proj/Supergravity-cli"], false],
       ["the parent", () => ["/proj", "/proj/Supergravity-cli"], false],
-      ["a dot-prefixed child under a root with a trailing slash", () => ["/proj/Supergravity-cli/..foo", "/proj/Supergravity-cli/"], true],
+      [
+        "a dot-prefixed child under a root with a trailing slash",
+        () => ["/proj/Supergravity-cli/..foo", "/proj/Supergravity-cli/"],
+        true,
+      ],
       ["a cwd with a trailing slash", () => ["/proj/Supergravity-cli/", "/proj/Supergravity-cli"], true],
       ["a symlinked cwd under its real root", () => [path.join(link, "sub"), real], true],
       ["the real root under a symlinked root", () => [real, link], true],
@@ -1219,7 +1586,104 @@ describe("policy static checks over src/", () => {
 
     // Whole-line and block comments may explain the rule; code and strings may not name these.
     const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-    const forbidden = files.filter(({ text }) => /\.gemini\b|keytar|keyring|libsecret|secret-tool|find-generic-password/i.test(code(text)));
+    const forbidden = files.filter(({ text }) =>
+      /\.gemini\b|keytar|keyring|libsecret|secret-tool|find-generic-password/i.test(code(text)),
+    );
     expect(forbidden.map(({ rel }) => rel)).toEqual([]);
+  });
+});
+
+describe("local ! commands (local-shell)", () => {
+  it.each([
+    ["POSIX uses an absolute $SHELL", { SHELL: "/bin/bash" }, "linux", { cmd: "/bin/bash", args: ["-c", "ls | wc"] }],
+    ["POSIX ignores a relative $SHELL", { SHELL: "bash" }, "darwin", { cmd: "/bin/sh", args: ["-c", "ls | wc"] }],
+    [
+      "Windows uses a fully qualified ComSpec",
+      { ComSpec: "D:\\Tools\\cmd.exe" },
+      "win32",
+      { cmd: "D:\\Tools\\cmd.exe", args: ["/d", "/s", "/c", '"ls | wc"'] },
+    ],
+    [
+      "Windows ignores a relative ComSpec",
+      { ComSpec: "cmd.exe", SystemRoot: "E:\\Win\\" },
+      "win32",
+      { cmd: "E:\\Win\\System32\\cmd.exe", args: ["/d", "/s", "/c", '"ls | wc"'] },
+    ],
+    [
+      "Windows with nothing set",
+      {},
+      "win32",
+      { cmd: "C:\\Windows\\System32\\cmd.exe", args: ["/d", "/s", "/c", '"ls | wc"'] },
+    ],
+  ] as const)("resolveLocalShell: %s", (_name, env, platform, expected) => {
+    expect(resolveLocalShell("ls | wc", { ...env }, platform)).toMatchObject(expected);
+  });
+
+  it("keeps the first 64 KiB and the last 192 KiB without splitting a character", () => {
+    const window = new OutputWindow();
+    const unit = Buffer.from("é", "utf8"); // two bytes, so odd cuts would split it
+    const total = OUTPUT_HEAD_BYTES + OUTPUT_TAIL_BYTES + 10_001;
+    const all = Buffer.concat(Array.from({ length: Math.ceil(total / 2) }, () => unit));
+    for (let i = 0; i < all.length; i += 4093) window.push(all.subarray(i, i + 4093));
+    const { head, tail, omittedBytes } = window.read();
+    expect(head).toMatch(/^é+$/);
+    expect(tail).toMatch(/^é+$/);
+    expect(Buffer.byteLength(head) + Buffer.byteLength(tail) + omittedBytes).toBe(all.length);
+    expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(OUTPUT_TAIL_BYTES);
+  });
+
+  async function run(command: string, cwd = os.tmpdir()) {
+    const output = new OutputWindow();
+    const handle = startLocalCommand({ command, cwd, env: process.env, output, onOutput: () => {} });
+    return { handle, output, result: handle.done };
+  }
+
+  it.runIf(isPosix)("merges stdout and stderr in order and reports a nonzero exit", async () => {
+    const { output, result } = await run("echo one; echo two >&2; echo three; exit 3");
+    await expect(result).resolves.toMatchObject({ exitCode: 3, stopped: false });
+    // The two pipes may become readable in either order. Each pipe preserves its own order.
+    const lines = output.read().head.trim().split("\n");
+    expect(lines.filter((line) => line !== "two")).toEqual(["one", "three"]);
+    expect(lines.filter((line) => line === "two")).toHaveLength(1);
+  });
+
+  it.runIf(isPosix)("runs in the given folder, one shell per command", async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sg-local-cwd-")));
+    try {
+      const { output, result } = await run("pwd; cd / && pwd", dir);
+      await result;
+      expect(output.read().head).toBe(`${dir}\n/\n`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(isPosix)(
+    "stop kills the whole group, even a child that ignores TERM and holds the pipe after the shell exits",
+    async () => {
+      const { handle, output, result } = await run("(trap '' TERM; echo started; sleep 30; echo late) &");
+      await vi.waitFor(() => expect(output.read().head).toContain("started"));
+      handle.stop();
+      await expect(result).resolves.toMatchObject({ stopped: true });
+      expect(output.read().head).not.toContain("late");
+    },
+  );
+
+  it("a shell that can't start settles once with the error", async () => {
+    const output = new OutputWindow();
+    const handle = startLocalCommand({
+      command: "true",
+      cwd: path.join(os.tmpdir(), "sg-no-such-folder-xyz"),
+      env: process.env,
+      output,
+      onOutput: () => {},
+    });
+    await expect(handle.done).resolves.toMatchObject({ exitCode: null, error: expect.any(String) });
+  });
+
+  it.runIf(!isPosix)("Windows runs a quoted pipeline through cmd.exe", async () => {
+    const { output, result } = await run('echo "a b" | findstr "a"');
+    await expect(result).resolves.toMatchObject({ exitCode: 0 });
+    expect(output.read().head).toContain('"a b"');
   });
 });

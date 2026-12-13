@@ -38,10 +38,17 @@ interface SearchOptions {
 function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[] {
   const lines: SearchLine[] = [];
   const strip = entry.hideNumberedChoices;
-  if (entry.role !== "assistant") {
-    const text = entry.role === "user" ? userBubbleText(entry.text, strip)
-      : strip ? stripTrailingNumberedChoices(entry.text) : entry.text;
-    return text.toLowerCase().split(/\r?\n/).map((text, line) => ({ part: "text", block: entry.role, text, line }));
+  if (entry.role !== "assistant" && !entry.local) {
+    const text =
+      entry.role === "user"
+        ? userBubbleText(entry.text, strip)
+        : strip
+          ? stripTrailingNumberedChoices(entry.text)
+          : entry.text;
+    return text
+      .toLowerCase()
+      .split(/\r?\n/)
+      .map((text, line) => ({ part: "text", block: entry.role, text, line }));
   }
 
   const calls = new Map(entry.toolCalls.map((call) => [call.toolCallId, call]));
@@ -50,8 +57,10 @@ function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[
     calls.delete(toolCallId);
     if (isHiddenToolCall(call)) return;
     const meta = {
-      toolCallId, block: "blk-tool-" + toolCallId,
-      failed: toolCallOutcome(call) === "failed", edited: Boolean(call.diffs?.length),
+      toolCallId,
+      block: "blk-tool-" + toolCallId,
+      failed: toolCallOutcome(call) === "failed",
+      edited: Boolean(call.diffs?.length),
     };
     const header = toolCallHeader(call, options.workspaceRoot);
     const title = [header.label, header.pathLabel].filter(Boolean).join(" ");
@@ -59,8 +68,8 @@ function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[
     const document = buildToolCallDocument(call, options.workspaceRoot);
     document.forEach(({ text, tone }, line) => {
       if (!text || (tone === "command" && title === text.slice(2))) return;
-      const part = tone === "command" ? "tool" : tone === "plain" || tone === "error" || tone === "faint"
-        ? "output" : "diff";
+      const part =
+        tone === "command" ? "tool" : tone === "plain" || tone === "error" || tone === "faint" ? "output" : "diff";
       lines.push({ ...meta, part, text: text.toLowerCase(), line });
     });
   }
@@ -79,7 +88,13 @@ function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[
     let line = 0;
     for (const segment of segments) {
       for (const raw of segment.lines) {
-        const visible = segment.kind === "text" ? formatInlineLineText(raw, { workspaceRoot: options.workspaceRoot, hyperlinksEnabled: Boolean(options.hyperlinksEnabled) }) : raw;
+        const visible =
+          segment.kind === "text"
+            ? formatInlineLineText(raw, {
+                workspaceRoot: options.workspaceRoot,
+                hyperlinksEnabled: Boolean(options.hyperlinksEnabled),
+              })
+            : raw;
         lines.push({ part: b.kind, block, line: line++, text: visible.toLowerCase() });
       }
     }
@@ -121,7 +136,10 @@ export class SearchCache {
 
 /** Matches in display order. Empty failure/edit searches stop once per call. */
 export function findTranscriptMatches(
-  entries: readonly TranscriptEntry[], query: string, scope: SearchScope, options: SearchOptions = {},
+  entries: readonly TranscriptEntry[],
+  query: string,
+  scope: SearchScope,
+  options: SearchOptions = {},
 ): Match[] {
   const phrase = query.trim().toLowerCase();
   if (!phrase && scope === "text") return [];
@@ -136,7 +154,7 @@ export function findTranscriptMatches(
     let block = "";
     let occurrence = 0;
     for (const row of lines) {
-      if (scope === "failures" && !row.failed || scope === "edits" && !row.edited) continue;
+      if ((scope === "failures" && !row.failed) || (scope === "edits" && !row.edited)) continue;
       if (block !== row.block) {
         block = row.block;
         occurrence = 0;
@@ -144,11 +162,23 @@ export function findTranscriptMatches(
       if (!phrase && occurrence > 0) continue;
       if (!words.every((word) => row.text.includes(word))) continue;
       const needle = row.text.includes(phrase) ? phrase : words[0]!;
-      for (let offset = row.text.indexOf(needle); offset >= 0; offset = row.text.indexOf(needle, offset + needle.length)) {
+      for (
+        let offset = row.text.indexOf(needle);
+        offset >= 0;
+        offset = row.text.indexOf(needle, offset + needle.length)
+      ) {
         const { part, line, toolCallId } = row;
         hits.push({
           key: JSON.stringify([entry.id, block, part, line, offset, occurrence]),
-          entryId: entry.id, entryIndex, block, part, line, toolCallId, offset, needle, occurrence: occurrence++,
+          entryId: entry.id,
+          entryIndex,
+          block,
+          part,
+          line,
+          toolCallId,
+          offset,
+          needle,
+          occurrence: occurrence++,
         });
         if (!needle) break;
       }

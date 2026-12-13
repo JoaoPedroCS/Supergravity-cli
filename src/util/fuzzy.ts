@@ -17,11 +17,7 @@ function isWordBoundary(candidate: string, index: number): boolean {
   return prev >= "a" && prev <= "z" && curr >= "A" && curr <= "Z";
 }
 
-function isSubsequenceFrom(
-  queryLower: string,
-  candidateLower: string,
-  firstMatch: number,
-): boolean {
+function isSubsequenceFrom(queryLower: string, candidateLower: string, firstMatch: number): boolean {
   let pos = firstMatch + 1;
   for (let qi = 1; qi < queryLower.length; qi += 1) {
     const found = candidateLower.indexOf(queryLower[qi]!, pos);
@@ -33,12 +29,7 @@ function isSubsequenceFrom(
   return true;
 }
 
-function scoreLowered(
-  queryLower: string,
-  candidate: string,
-  candidateLower: string,
-  rows: ScoreRows,
-): number | null {
+function scoreLowered(queryLower: string, candidate: string, candidateLower: string, rows: ScoreRows): number | null {
   const m = queryLower.length;
   if (m === 0) {
     return 0;
@@ -127,12 +118,7 @@ function createRows(length: number): ScoreRows {
  */
 export function fuzzyScore(query: string, candidate: string): number | null {
   const candidateLower = candidate.toLowerCase();
-  return scoreLowered(
-    query.toLowerCase(),
-    candidate,
-    candidateLower,
-    createRows(candidateLower.length),
-  );
+  return scoreLowered(query.toLowerCase(), candidate, candidateLower, createRows(candidateLower.length));
 }
 
 interface ScoredEntry<T> {

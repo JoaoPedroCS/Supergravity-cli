@@ -41,7 +41,7 @@ export function describeRejection(reason: unknown): { message: string; stack?: s
       const message = reason.message;
       return "stack" in reason && typeof reason.stack === "string" ? { message, stack: reason.stack } : { message };
     }
-    const json = JSON.stringify(reason, (key, value) => key === "stack" ? undefined : value);
+    const json = JSON.stringify(reason, (key, value) => (key === "stack" ? undefined : value));
     if (typeof json === "string") return { message: json };
   } catch {
     // Fall through to String().
@@ -53,9 +53,7 @@ export function describeRejection(reason: unknown): { message: string; stack?: s
   }
 }
 
-export function createInternalErrorChannel(
-  options: InternalErrorChannelOptions = {},
-): InternalErrorChannel {
+export function createInternalErrorChannel(options: InternalErrorChannelOptions = {}): InternalErrorChannel {
   const now = options.now ?? Date.now;
   const pending: string[] = [];
   const listeners = new Set<(messages: readonly string[]) => void>();
