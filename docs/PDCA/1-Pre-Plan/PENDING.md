@@ -5,7 +5,7 @@ Everything still to do on Supergravity, in one place: open bugs, decisions waiti
 How to use this file:
 
 - Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
-- A concrete plan (for example `../2-Plan/v0.4.1.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
+- A concrete plan (for example `../2-Plan/v0.8.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
 - When an item ships, delete it here, add it to its version entry in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#version-history), record the behavior in `TEST_FEATURE_MAP.md`, and for a bug fix add one line to its version's Difficulties in `PROJECT_SCOPE.md` if it could come back.
 - Every item must keep the invariants in `AGENTS.md`.
 - Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.
@@ -16,11 +16,7 @@ Two reviews feed this file (context in 9.1 and 9.2): the v0.2.0 TUI review (**TU
 
 Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 large), not by count. These are estimates; re-check each finding against the code before planning it.
 
-| Batch | Version | Theme | Findings | Points |
-| --- | --- | --- | --- | --- |
-| 2b | 0.4.1 | Recovering changes (split from 0.4.0, plan decision 9) | TUI H6 | 10 |
-
-Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4), 2 (0.4.0: TUI H5, Grade L1, Grade L2) and 3 (0.5.0: TUI M2, M3, M5, M6, Grade L3–L6) shipped and were removed; TUI H4's worktree creation is still open in 4.2. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
+Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4), 2 (0.4.0: TUI H5, Grade L1, Grade L2) and 3 (0.5.0: TUI M2, M3, M5, M6, Grade L3–L6) shipped and were removed; TUI H4's worktree creation is still open in 4.2. Batch 2b (TUI H6: file checkpoints and `/restore`, 10 points; split from 0.4.0) was retired from `2-Plan/` back to 4.3. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
 Batch 4 shipped in 0.6.0. The native scrollback part of E5 remains open in 4.5.
 Batch 5 shipped in 0.7.0. Async history writes (E4, awaiting state-file locking) and the README orchestrator section (E7, awaiting live delegation) remain open below.
 
@@ -109,11 +105,19 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 - **[60/100 | Medium] Clearer inline diffs in the unfocused transcript:** consistent file path and change counts on edit summaries; diff previews with aligned line numbers, explicit `+` and `−` markers, and distinct row backgrounds for additions and deletions. Keep wrapped lines aligned with the code column, and make omitted lines and the expand affordance easy to spot.
 - **Per-turn stats** (P2 · S): OpenTUI ends each reply with a line like `Turn 3.2s   first text 420ms   96 out   30 tok/s avg   62.5% cache hit`. Token counts already arrive and are stored in `stats.jsonl`. Show duration and cache hits in `detailed` mode only, and show "n/a" for anything `agy` did not report, never a guess.
 - **Inline images and diagrams** (P3 · L): the Rust TUI draws images, Mermaid, LaTeX and SVG, at the cost of heavy dependencies. Supergravity has five runtime dependencies (the ACP SDK, Ink, React, `string-width`, `wrap-ansi`), which is worth protecting. If you do one piece, make it image previews through the Kitty protocol, so people can check what they pasted.
-- **No turn-based recovery for file edits** (0.4.1 · TUI H6 · 10 points; plan in `../2-Plan/v0.4.1.md`):
+- **No turn-based recovery for file edits — file checkpoints and `/restore`** (TUI H6 · 10 points; retired from `2-Plan/v0.4.1.md`):
 
-  Forking or reloading a conversation does not restore files. After a bad refactor, users may need to separate that turn’s edits from earlier uncommitted changes manually.
+  Forking or reloading a conversation does not restore files, and `agy`'s `/rewind` is not advertised over ACP. After a bad turn, users have to separate that turn's edits from earlier uncommitted work manually.
 
-  **Improve and verify.** Explore before-and-after snapshots with a selective restore preview. Preserve pre-existing edits and flag conflicting changes made after the turn. Test with an already dirty file, an agent edit and a later user edit to the same file. Leave agy history untouched.
+  - **Decisions waiting on Joao (defaults proposed):** `checkpoints: "off" | "on"` off by default; only files written by this session's tool calls ticked by default; `/restore` command name; file-only `/restore` that sends nothing to `agy` (confirm against the E5 rewind rejection); refuse restore while a turn is running in the same checkout.
+  - **Design outline:** one private bare Git object store per working tree (`<state dir>/checkpoints/<sha256>/`, mode `0700`, explicit `GIT_DIR`, clean env with `GIT_CONFIG_NOSYSTEM=1` and empty `GIT_CONFIG_GLOBAL`), `0600` manifests, read-only `git ls-files -z --cached --others --exclude-standard` + `lstat` (5 MiB / 100k files / 200 MiB caps) + stat cache + `git hash-object -w --no-filters`, `turnHooks` (`beforePrompt` with 3 s budget, `afterTurn` in `finally`), `/restore` overlay reusing `/diff`'s right pane, and pruning (50 checkpoints/session, 30-day expiry). Never touch the user's `.git` or `agy`'s history.
+  - **Review findings & safety conditions to resolve before Do (12 Dec review + Astra M6–M8):**
+    - Use unique checkpoint ref IDs across restarts; hash symlinks from `readlink` text (`--stdin`) and handle paths containing `\n` individually; write restored files with a dedicated binary-safe atomic writer that preserves `100644`/`100755` modes and replaces symlinks (not `writeFileAtomic`); decide how orchestrator Builder turns surface from a Planner.
+    - Distinguish absent vs. excluded/oversized files on either side of a diff and skip unsafe ancestor symlinks during capture, preview, restore and undo.
+    - Bind `beforePrompt` and `afterTurn` to one turn token/checkpoint ID inside `sendPromptLifecycle`'s protected region, recheck token/connection after waiting, and suppress premature cancels in `cancelTurn`, `closeSessionLifecycle` and `collectInFlightSessionIds`.
+    - Mark overlapping turns in the same real checkout and leave ambiguous paths unticked; require write evidence for default ticks, not read locations.
+    - Make undo backups durable and pinned before writing, record per-path progress for partial-restore recovery, recheck type/mode/bytes before restore and undo, and coordinate ref publication/pruning across concurrent `sgy` processes before `git gc --prune=now`.
+  - **Manual checks to add back to `docs/MANUAL-TESTS.html` when built:** with checkpoints on in `/tmp/sgy-diff` (`/config set checkpoints on`), send `"Append the line 6 to a.txt"`, then `/restore` the turn → `a.txt` returns to its dirty version (ends in 5); a CRLF file (Windows or `core.autocrlf=true`) edited by `agy` and restored keeps identical bytes.
 ### 4.4 Everyday comfort
 
 - **Alert when work finishes** (P1 · S, decision first): `use-attention.ts` rings the bell and sends OSC 9 only when a *background* session reaches `waiting_approval` or `waiting_input`. Alert when any turn longer than about 30 seconds ends; use focus reporting (`?1004h`) so the visible session alerts only when the window is unfocused; also set the window title with OSC 2. Make the setting three-way: off, needs me, needs me and finished.
