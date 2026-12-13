@@ -89,11 +89,7 @@ export function getOrchestratorPresetInfo(modelId: string, fallbackName?: string
  * effort is fixed by the model (e.g. Orchestrator) or unverified.
  */
 export function getDefaultEffortForModel(modelId: string): EffortLevel | null {
-  const spec = resolveModelSpec(modelId);
-  if (spec.defaultEffort !== null) {
-    return spec.defaultEffort;
-  }
-  return isClaudeModel(modelId) && !isOrchestratorModel(modelId) ? "high" : null;
+  return resolveModelSpec(modelId).defaultEffort;
 }
 
 /** Return the display label, official sourced description, and default marker for a level. */

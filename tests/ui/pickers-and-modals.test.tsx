@@ -3632,14 +3632,16 @@ describe("/diff overlay", () => {
     expect(matchFrame).toContain("medium · default, current");
     await matchEffort.unmount();
 
-    const driftEffort = await renderTty(
-      <EffortPicker session={baseSession} agyVersion="1.6.0" onSelect={vi.fn()} onClose={vi.fn()} />,
-      { columns: 80, rows: 16 },
-    );
-    const driftFrame = await waitForFrame(driftEffort.getLastFrame, (f) => f.includes("medium ·"));
-    expect(driftFrame).toContain("medium · current");
-    expect(driftFrame).not.toContain("medium · default");
-    await driftEffort.unmount();
+    for (const version of ["1.6.0", undefined]) {
+      const driftEffort = await renderTty(
+        <EffortPicker session={baseSession} agyVersion={version} onSelect={vi.fn()} onClose={vi.fn()} />,
+        { columns: 80, rows: 16 },
+      );
+      const driftFrame = await waitForFrame(driftEffort.getLastFrame, (f) => f.includes("medium ·"));
+      expect(driftFrame).toContain("medium · current");
+      expect(driftFrame).not.toContain("medium · default");
+      await driftEffort.unmount();
+    }
 
     const presetTty = await renderTty(
       <OrchestratorPresetView
@@ -3656,6 +3658,20 @@ describe("/diff overlay", () => {
     );
     const presetFrame = await waitForFrame(presetTty.getLastFrame, (f) => f.includes("as documented for agy 1.5.25"));
     expect(presetFrame).toContain("as documented for agy 1.5.25");
+    presetTty.rerender(
+      <OrchestratorPresetView
+        presets={createOrchestratorPresets([
+          { modelId: "gemini-pro-orchestrator-neon-preview", name: "Orchestrator (Preview)" },
+        ])}
+        currentModelId="gemini-pro-orchestrator-neon-preview"
+        initialIndex={0}
+        maxVisible={5}
+        onSelect={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    const unknownFrame = await waitForFrame(presetTty.getLastFrame, (f) => f.includes("Preview"));
+    expect(unknownFrame).not.toContain("1.5.25");
     await presetTty.unmount();
 
     const cleanStatus = await renderTty(
@@ -3673,13 +3689,12 @@ describe("/diff overlay", () => {
     );
     const cleanFrame = await waitForFrame(cleanStatus.getLastFrame, (f) => f.includes("Mode:"));
     expect(cleanFrame).not.toContain("Model catalog:");
-    await cleanStatus.unmount();
 
     const driftSession = settingsSession({
       ...baseSession,
-      availableModels: [...baseSession.availableModels, { modelId: "gemini-5-future", name: "Gemini 5 Future" }],
+      availableModels: [...baseSession.availableModels, { modelId: "gemini-4-neon-preview", name: "Neon Preview" }],
     });
-    const driftStatus = await renderTty(
+    cleanStatus.rerender(
       <SettingsModal
         {...makeProps({
           initialTab: "status",
@@ -3690,11 +3705,10 @@ describe("/diff overlay", () => {
           maxHeightRows: 20,
         })}
       />,
-      { columns: 120, rows: 24 },
     );
-    const driftStatusFrame = await waitForFrame(driftStatus.getLastFrame, (f) => f.includes("Model catalog:"));
+    const driftStatusFrame = await waitForFrame(cleanStatus.getLastFrame, (f) => f.includes("Model catalog:"));
     expect(driftStatusFrame).toContain("verified for agy 1.5.25");
     expect(driftStatusFrame).toContain("1 model from this agy is unknown and shown with default colors");
-    await driftStatus.unmount();
+    await cleanStatus.unmount();
   });
 });

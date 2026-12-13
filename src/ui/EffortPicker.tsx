@@ -155,7 +155,7 @@ export function EffortPicker({
         ? info.label
         : selected.name || info.label
       : "";
-  const showCatalogDefault = agyVersion === undefined ? true : isCatalogVersionMatch(agyVersion);
+  const showCatalogDefault = isCatalogVersionMatch(agyVersion);
   const effortTags = [
     ...(showCatalogDefault && info?.isDefault ? ["default"] : []),
     ...(selected?.value === session.thoughtLevel ? ["current"] : []),

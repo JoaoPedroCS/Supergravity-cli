@@ -121,7 +121,7 @@ export class AcpClient {
   private readonly sessionLoads = new Map<string, Promise<void>>();
   private agentInfo: AgentInfo = parseInitializeResponse(undefined);
   private loggedOutMessage: string | null = null;
-  private catalogLoggedForConn: unknown = null;
+  private catalogLoggedForConn: ClientConnection | null = null;
 
   constructor(options: AcpClientOptions) {
     this.store = options.store;
@@ -335,10 +335,10 @@ export class AcpClient {
   private noteAvailableModels(models: readonly AvailableModel[]): void {
     this.orchestrator.updateAvailableModels(models);
     const conn = this.transport.connection;
-    if (!conn || this.catalogLoggedForConn === conn || models.length === 0) return;
-    this.catalogLoggedForConn = conn;
+    if (!this.debugLogger.filePath || !conn || this.catalogLoggedForConn === conn || models.length === 0) return;
     const diff = compareCatalog(models.map((m) => m.modelId));
     if (diff.unknown.length > 0 || diff.neverAdvertised.length > 0) {
+      this.catalogLoggedForConn = conn;
       this.debugLogger.log("app", {
         event: "catalog_drift",
         verifiedAgy: CATALOG_VERIFIED_AGY,
@@ -430,6 +430,7 @@ export class AcpClient {
       : { slotId: undefined, mcpServers: [] };
     try {
       const conn = this.transport.requireConnection();
+      let forkCatalog: ReturnType<typeof extractSessionMetadata> | undefined;
       const forkedId = await forkSessionLifecycle({
         conn,
         store: this.store,
@@ -437,12 +438,18 @@ export class AcpClient {
         sourceId: sessionId,
         turnActive: this.activeTurns.has(sessionId),
         mcpServers,
-        loadApply: (newId, cwd, additionalDirectories) =>
-          this.runLoad(newId, cwd, { replay: "apply", additionalDirectories, mcpServers }, conn),
+        loadApply: async (newId, cwd, additionalDirectories) => {
+          await this.runLoad(newId, cwd, { replay: "apply", additionalDirectories, mcpServers }, conn);
+          // Some agents supply the catalog only on fork. Prefer any list received during load.
+          if (forkCatalog?.availableModels.length && this.store.getSession(newId)?.availableModels.length === 0) {
+            const { availableModels, modelThoughtLevels } = forkCatalog;
+            this.store.applyConfig(newId, { availableModels, modelThoughtLevels });
+          }
+        },
         onResponse: (response) => {
           this.noteAccountTier(response);
-          const metadata = extractSessionMetadata(response);
-          this.noteAvailableModels(metadata.availableModels);
+          forkCatalog = extractSessionMetadata(response);
+          this.noteAvailableModels(forkCatalog.availableModels);
         },
       });
       if (isPlanner) {
@@ -737,7 +744,13 @@ export class AcpClient {
     ) {
       return;
     }
+    const configUpdate = isRecord(update) && update.sessionUpdate === "config_option_update";
+    const previous = configUpdate ? this.store.getSession(notification.sessionId)?.availableModels : undefined;
     this.store.applySessionUpdate(notification.sessionId, update);
+    if (configUpdate) {
+      const models = this.store.getSession(notification.sessionId)?.availableModels;
+      if (models && models !== previous) this.noteAvailableModels(models);
+    }
   }
 
   private handleUnexpectedExit(deadChild: ChildProcess, deadConn: ClientConnection): void {

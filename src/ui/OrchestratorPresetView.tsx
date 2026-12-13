@@ -182,6 +182,7 @@ function PresetBreakdown({
 }): React.JSX.Element | null {
   if (mode === "none") return null;
   const { planner, executor } = preset.info;
+  const documented = Boolean(planner.modelId && executor.modelId);
   if (mode === "compact") {
     return (
       <Box flexDirection="row" marginTop={spacer ? 1 : 0}>
@@ -192,9 +193,11 @@ function PresetBreakdown({
             <RoleSegment label="Executor: " role={executor} />
           </Text>
         </Box>
-        <Box flexShrink={0}>
-          <Text dimColor>{` (agy ${CATALOG_VERIFIED_AGY})`}</Text>
-        </Box>
+        {documented && (
+          <Box flexShrink={0}>
+            <Text dimColor>{` (agy ${CATALOG_VERIFIED_AGY})`}</Text>
+          </Box>
+        )}
       </Box>
     );
   }
@@ -202,7 +205,7 @@ function PresetBreakdown({
     <Box flexDirection="column" marginTop={spacer ? 1 : 0}>
       <Text wrap="truncate">
         <RoleSegment label="Planner:  " role={planner} />
-        <Text dimColor>{` · as documented for agy ${CATALOG_VERIFIED_AGY}`}</Text>
+        {documented && <Text dimColor>{` · as documented for agy ${CATALOG_VERIFIED_AGY}`}</Text>}
       </Text>
       <Text wrap="truncate">
         <RoleSegment label="Executor: " role={executor} />
