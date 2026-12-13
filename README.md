@@ -1,5 +1,7 @@
 # Supergravity (`sgy`)
 
+[![CI](https://github.com/JoaoPedroCS/Supergravity-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/JoaoPedroCS/Supergravity-cli/actions/workflows/ci.yml)
+
 An improved terminal UI for Google's Antigravity CLI (`agy`).
 
 ![Supergravity start screen with the Gemini 4 Neon theme, showing the model, effort, permission mode and weekly quota](docs/images/start-screen-neon.png)
@@ -137,6 +139,10 @@ Debug logs can contain prompts and tool output. Logging is off by default. Each 
 - **Windows** uses PowerShell for the clipboard and stores state under `%LOCALAPPDATA%\supergravity`. Put agy in an absolute PATH folder. Supergravity checks `.exe`, `.com`, `.cmd` and `.bat` in that order and skips relative folders.
 - CI runs on Linux, macOS and Windows. Real-terminal verification is still pending for some terminals and keyboard combinations.
 - **SSH / tmux:** Copies try the native clipboard tool first, then `tmux load-buffer` inside tmux, then OSC 52 (sent both raw and tmux-wrapped). A copy that only went out by OSC 52 says "Sent to terminal clipboard (OSC 52)", since the terminal can't confirm it.
+
+## Benchmarks
+
+Recorded benchmark reports (JSON artifacts and summary tables per commit on `master`) are available in the [Benchmarks workflow](https://github.com/JoaoPedroCS/Supergravity-cli/actions/workflows/bench.yml). Run locally with `npm run build && npm run bench`.
 
 ## Disclaimers
 

@@ -14,6 +14,7 @@ import {
   summarizeStats,
   type TurnStatRecord,
 } from "../src/store/local-stats.js";
+import { createLocalHistoryStore, type PromptHistoryEntry } from "../src/store/local-history.js";
 import { filterWorkspaceEntries, type WorkspaceEntry } from "../src/input/workspace-files.js";
 import { App, type AcpClientLike } from "../src/ui/App.js";
 import { SearchCache, findTranscriptMatches } from "../src/ui/transcript-search.js";
@@ -39,6 +40,27 @@ interface BenchStats {
   samplesMs: number[];
 }
 
+interface MachineInfo {
+  cpuModel: string;
+  cpuCount: number;
+  totalMemBytes: number;
+  platform: string;
+  release: string;
+  arch: string;
+  nodeVersion: string;
+  commit?: string;
+}
+
+interface HistoryRecordBreakdown {
+  enqueueMs: BenchStats;
+  durableMs: BenchStats;
+}
+
+interface BenchCliOptions {
+  jsonOut?: string;
+  summaryOut?: string;
+}
+
 interface ModuleImportBreakdown {
   cliJsMs: BenchStats;
   inkMs: BenchStats;
@@ -53,6 +75,7 @@ interface FileLineCount {
 }
 
 interface BenchmarkReport {
+  machine: MachineInfo;
   warmupRuns: number;
   runs: number;
   cliVersionMs: BenchStats;
@@ -70,6 +93,7 @@ interface BenchmarkReport {
   permissionDiffMs: BenchStats;
   scatteredDiffMs: BenchStats;
   stats10kMs: BenchStats;
+  historyRecordMs: HistoryRecordBreakdown;
   srcLines: number;
   topSrcFiles: FileLineCount[];
   distBytes: number;
@@ -617,6 +641,112 @@ function benchStats10k(): BenchStats {
   }
 }
 
+function benchHistoryRecord(): HistoryRecordBreakdown {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-bench-history-"));
+  const historyPath = path.join(tmpDir, "history.json");
+  const baseTs = 1_760_000_000_000;
+  const payload = "x".repeat(980);
+
+  try {
+    // Seed ~2 MiB of prompt history across 5 workspaces (400 entries each, under MAX_HISTORY_ENTRIES_PER_CWD).
+    const seed: PromptHistoryEntry[] = [];
+    for (let i = 0; i < 2_000; i += 1) {
+      seed.push({
+        text: `Seed prompt ${i}: ${payload}`,
+        ts: baseTs + i * 1000,
+        cwd: `/bench/workspace-${i % 5}`,
+      });
+    }
+    fs.writeFileSync(historyPath, JSON.stringify(seed), "utf8");
+
+    const store = createLocalHistoryStore(historyPath);
+    let seq = 0;
+    const runOne = (): { enqueue: number; durable: number } => {
+      const prompt = `Bench prompt ${seq++}: analyze module and summarize findings.`;
+      const start = performance.now();
+      store.record(prompt, "/bench/workspace-0");
+      // Synchronous record completes enqueue and durable write together; split when async writes land.
+      const elapsed = performance.now() - start;
+      return { enqueue: elapsed, durable: elapsed };
+    };
+
+    for (let i = 0; i < WARMUP_RUNS; i += 1) {
+      runOne();
+    }
+    const enqueueSamples: number[] = [];
+    const durableSamples: number[] = [];
+    for (let i = 0; i < BENCH_RUNS; i += 1) {
+      const sample = runOne();
+      enqueueSamples.push(sample.enqueue);
+      durableSamples.push(sample.durable);
+    }
+
+    const listed = store.list("/bench/workspace-0");
+    if (listed.length === 0 || !listed[listed.length - 1]!.text.startsWith("Bench prompt ")) {
+      throw new Error("Unexpected historyRecordMs benchmark result");
+    }
+
+    return {
+      enqueueMs: summarizeSamples(enqueueSamples),
+      durableMs: summarizeSamples(durableSamples),
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function collectMachineInfo(): MachineInfo {
+  const cpus = os.cpus();
+  const commit = process.env.GITHUB_SHA || undefined;
+  return {
+    cpuModel: cpus[0]?.model ?? "unknown",
+    cpuCount: cpus.length,
+    totalMemBytes: os.totalmem(),
+    platform: os.platform(),
+    release: os.release(),
+    arch: os.arch(),
+    nodeVersion: process.version,
+    ...(commit ? { commit } : {}),
+  };
+}
+
+function parseArgs(argv: readonly string[]): BenchCliOptions {
+  const options: BenchCliOptions = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === "--json-out") {
+      const value = argv[i + 1];
+      if (!value || value.startsWith("--")) {
+        throw new Error("Missing value for --json-out");
+      }
+      options.jsonOut = value;
+      i += 1;
+    } else if (arg.startsWith("--json-out=")) {
+      const value = arg.slice("--json-out=".length);
+      if (!value) {
+        throw new Error("Missing value for --json-out");
+      }
+      options.jsonOut = value;
+    } else if (arg === "--summary-out") {
+      const value = argv[i + 1];
+      if (!value || value.startsWith("--")) {
+        throw new Error("Missing value for --summary-out");
+      }
+      options.summaryOut = value;
+      i += 1;
+    } else if (arg.startsWith("--summary-out=")) {
+      const value = arg.slice("--summary-out=".length);
+      if (!value) {
+        throw new Error("Missing value for --summary-out");
+      }
+      options.summaryOut = value;
+    } else {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+  }
+  return options;
+}
+
 function walkFiles(dir: string): string[] {
   const out: string[] = [];
   if (!fs.existsSync(dir)) {
@@ -721,11 +851,34 @@ function formatMarkdownTable(report: BenchmarkReport): string {
       `${report.scatteredDiffMs.minMs}..${report.scatteredDiffMs.maxMs} ms`,
     ],
     ["stats10kMs", `${report.stats10kMs.medianMs} ms`, `${report.stats10kMs.minMs}..${report.stats10kMs.maxMs} ms`],
+    ...Object.entries(report.transcriptSearchMs).map<[string, string, string]>(([mode, stats]) => [
+      `transcriptSearchMs (${mode})`,
+      `${stats.medianMs} ms`,
+      `${stats.minMs}..${stats.maxMs} ms`,
+    ]),
+    [
+      "historyRecordMs (enqueue)",
+      `${report.historyRecordMs.enqueueMs.medianMs} ms`,
+      `${report.historyRecordMs.enqueueMs.minMs}..${report.historyRecordMs.enqueueMs.maxMs} ms`,
+    ],
+    [
+      "historyRecordMs (durable)",
+      `${report.historyRecordMs.durableMs.medianMs} ms`,
+      `${report.historyRecordMs.durableMs.minMs}..${report.historyRecordMs.durableMs.maxMs} ms`,
+    ],
     ["srcLines", `${report.srcLines}`, "src/**/*.{ts,tsx}"],
     ["distBytes", `${report.distBytes} B`, `${(report.distBytes / (1024 * 1024)).toFixed(2)} MiB`],
   ];
 
+  const memGiB = (report.machine.totalMemBytes / (1024 * 1024 * 1024)).toFixed(1);
+  const commitPart = report.machine.commit ? ` · **Commit:** \`${report.machine.commit.slice(0, 12)}\`` : "";
   const lines = [
+    "### Benchmarks",
+    "",
+    `- **Machine:** \`${report.machine.cpuModel}\` (${report.machine.cpuCount} CPUs, ${memGiB} GiB RAM)`,
+    `- **OS:** \`${report.machine.platform} ${report.machine.release} (${report.machine.arch})\` · **Node:** \`${report.machine.nodeVersion}\`${commitPart}`,
+    `- **Runs:** ${report.runs} (warmup: ${report.warmupRuns})`,
+    "",
     "| Metric | Median | Range / Notes |",
     "| --- | ---: | ---: |",
     ...rows.map(([metric, median, range]) => `| ${metric} | ${median} | ${range} |`),
@@ -738,6 +891,7 @@ function formatMarkdownTable(report: BenchmarkReport): string {
 }
 
 async function main(): Promise<void> {
+  const options = parseArgs(process.argv.slice(2));
   const cliDistPath = path.join(DIST_DIR, "cli.js");
   if (!fs.existsSync(cliDistPath)) {
     throw new Error("dist/cli.js not found. Run `npm run build` before `npm run bench`.");
@@ -764,9 +918,11 @@ async function main(): Promise<void> {
   const permissionDiffMs = benchPermissionDiff();
   const scatteredDiffMs = benchScatteredDiff();
   const stats10kMs = benchStats10k();
+  const historyRecordMs = benchHistoryRecord();
   const codebase = collectCodebaseMetrics();
 
   const report: BenchmarkReport = {
+    machine: collectMachineInfo(),
     warmupRuns: WARMUP_RUNS,
     runs: BENCH_RUNS,
     cliVersionMs,
@@ -779,13 +935,27 @@ async function main(): Promise<void> {
     permissionDiffMs,
     scatteredDiffMs,
     stats10kMs,
+    historyRecordMs,
     srcLines: codebase.srcLines,
     topSrcFiles: codebase.topSrcFiles,
     distBytes: codebase.distBytes,
   };
 
-  process.stdout.write(`${JSON.stringify(report, null, 2)}\n\n`);
-  process.stdout.write(`${formatMarkdownTable(report)}\n`);
+  const jsonText = `${JSON.stringify(report, null, 2)}\n`;
+  const summaryText = `${formatMarkdownTable(report)}\n`;
+
+  if (options.jsonOut) {
+    fs.mkdirSync(path.dirname(path.resolve(options.jsonOut)), { recursive: true });
+    fs.writeFileSync(options.jsonOut, jsonText, "utf8");
+  }
+  if (options.summaryOut) {
+    fs.mkdirSync(path.dirname(path.resolve(options.summaryOut)), { recursive: true });
+    fs.writeFileSync(options.summaryOut, summaryText, "utf8");
+  }
+  if (!options.jsonOut && !options.summaryOut) {
+    process.stdout.write(`${jsonText}\n`);
+    process.stdout.write(summaryText);
+  }
 }
 
 await main();
