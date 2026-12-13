@@ -2039,8 +2039,10 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         buf = buf.slice(i + 1);
       }
     });
+    const token = server.issueToken("p");
+    server.bindSession("p", "p");
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
-    socket.write(`${authLine ?? JSON.stringify({ type: "auth", token: server.getToken(), sessionId: "p" })}\n`);
+    socket.write(`${authLine ?? JSON.stringify({ type: "auth", token, sessionId: "p" })}\n`);
     return { socket, lines, closed };
   }
 
@@ -2131,7 +2133,8 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         socket.on("error", reject);
         socket.on("close", () => resolve());
         socket.resume();
-        socket.end(`${JSON.stringify({ type: "auth", token: server.getToken(), sessionId: "parent" })}\n`);
+        const token = server.issueToken("parent");
+        socket.end(`${JSON.stringify({ type: "auth", token, sessionId: "parent" })}\n`);
       });
       expect(notifiedAfterEnd).toBe(true);
       expect(onServerError).not.toHaveBeenCalled();
@@ -2175,7 +2178,123 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(exitCode).toBe(1);
   });
 
-  it("round-trips MCP JSON-RPC over the real stdio shim, pushes tools/list_changed, rejects bad auth, and exits cleanly", async () => {
+  function spawnShimFor(server: OrchestratorMcpServer, slotId: string) {
+    const entry = server.buildMcpServerEntry(slotId);
+    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    for (const item of entry.env) {
+      childEnv[item.name] = item.value;
+    }
+    const token = entry.env.find((item) => item.name === "SUPERGRAVITY_MCP_TOKEN")?.value ?? "";
+    const shim = nodeSpawn(entry.command, entry.args, {
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    cleanups.push(() => {
+      if (shim.exitCode === null && !shim.killed) {
+        shim.kill("SIGKILL");
+      }
+    });
+    const received: Array<Record<string, unknown>> = [];
+    let stdoutBuf = "";
+    shim.stdout!.setEncoding("utf8");
+    shim.stdout!.on("data", (chunk: string) => {
+      stdoutBuf += chunk;
+      let idx = stdoutBuf.indexOf("\n");
+      while (idx !== -1) {
+        const line = stdoutBuf.slice(0, idx).trim();
+        stdoutBuf = stdoutBuf.slice(idx + 1);
+        if (line.length > 0) {
+          received.push(JSON.parse(line) as Record<string, unknown>);
+        }
+        idx = stdoutBuf.indexOf("\n");
+      }
+    });
+    const sendFrame = (frame: Record<string, unknown>) => {
+      shim.stdin!.write(`${JSON.stringify(frame)}\n`);
+    };
+    const nextMessage = async (predicate: (msg: Record<string, unknown>) => boolean) => {
+      let found: Record<string, unknown> | undefined;
+      await vi.waitFor(
+        () => {
+          found = received.find(predicate);
+          expect(found).toBeDefined();
+        },
+        { timeout: 5000 },
+      );
+      return found!;
+    };
+    const exited = new Promise<number | null>((resolve) => shim.once("exit", resolve));
+    return { entry, token, shim, received, sendFrame, nextMessage, exited };
+  }
+
+  it.each([
+    ["right token and bound session", "same"],
+    ["session A token claiming session B", "wrong-session"],
+    ["revoked session A token", "revoked"],
+    ["alias bound to real parent", "alias"],
+    ["garbage token", "garbage"],
+  ] as const)("per-session MCP auth: %s", async (_label, mode) => {
+    const calls: Array<{ parentSessionId: string; args: DelegateTaskArgs }> = [];
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "gemini-4-neon", builderEffort: "medium", maxParallel: 2, availableModels: [] },
+      onDelegateTask: async (parentSessionId, args) => {
+        calls.push({ parentSessionId, args });
+        return { status: "ok", session_id: "b-1" };
+      },
+    });
+    const port = await server.start();
+    cleanups.push(() => server.close());
+
+    const tokenA = server.issueToken("slot-a");
+    server.issueToken("slot-b");
+    if (mode === "same") server.bindSession("slot-a", "slot-a");
+    if (mode === "alias") server.bindSession("slot-a", "real-parent-9");
+    if (mode === "revoked") {
+      server.bindSession("slot-a", "real-a");
+      server.unbindSession("real-a");
+    }
+
+    const auth =
+      mode === "wrong-session"
+        ? { type: "auth", token: tokenA, sessionId: "slot-b" }
+        : mode === "garbage"
+          ? { type: "auth", token: "wrong-token", sessionId: "slot-a" }
+          : { type: "auth", token: tokenA, sessionId: "slot-a" };
+
+    const sock = net.createConnection({ host: "127.0.0.1", port });
+    cleanups.push(() => {
+      sock.destroy();
+    });
+    sock.setEncoding("utf8");
+    const replies: Array<Record<string, unknown>> = [];
+    let buf = "";
+    sock.on("data", (chunk: string) => {
+      buf += chunk;
+      for (let i = buf.indexOf("\n"); i !== -1; i = buf.indexOf("\n")) {
+        replies.push(JSON.parse(buf.slice(0, i)) as Record<string, unknown>);
+        buf = buf.slice(i + 1);
+      }
+    });
+    const closed = new Promise<boolean>((resolve) => {
+      sock.once("close", () => resolve(true));
+      sock.once("error", () => resolve(true));
+    });
+    sock.write(`${JSON.stringify(auth)}\n`);
+
+    if (mode === "wrong-session" || mode === "revoked" || mode === "garbage") {
+      expect(await closed).toBe(true);
+      expect(replies).toEqual([]);
+      return;
+    }
+
+    sock.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "delegate_task", arguments: { task: "hi" } } })}\n`,
+    );
+    await vi.waitFor(() => expect(replies[0]?.id).toBe(1));
+    expect(calls[0]?.parentSessionId).toBe(mode === "alias" ? "real-parent-9" : "slot-a");
+  });
+
+  it("round-trips initialize, ping, tools/list, and tools/call over the real stdio shim", async () => {
     const calls: Array<{ parentSessionId: string; args: DelegateTaskArgs }> = [];
     const server = new OrchestratorMcpServer({
       toolOptions: {
@@ -2196,68 +2315,11 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     cleanups.push(() => server.close());
     expect(port).toBeGreaterThan(0);
 
-    // Unauthorized raw socket connection must be closed immediately.
-    const badClosed = await new Promise<boolean>((resolve) => {
-      const sock = net.createConnection({ host: "127.0.0.1", port }, () => {
-        sock.write(`${JSON.stringify({ type: "auth", token: "wrong-token", sessionId: "p-1" })}\n`);
-      });
-      sock.once("close", () => resolve(true));
-      sock.once("error", () => resolve(true));
-    });
-    expect(badClosed).toBe(true);
-
-    // Spawn the real stdio shim using the ACP McpServer descriptor.
-    const entry = server.buildMcpServerEntry("parent-sess-42");
+    const { entry, sendFrame, nextMessage } = spawnShimFor(server, "parent-sess-42");
     expect(entry.name).toBe("supergravity-orchestrator");
     expect(entry.command).toBe(process.execPath);
-    const childEnv: NodeJS.ProcessEnv = { ...process.env };
-    for (const item of entry.env) {
-      childEnv[item.name] = item.value;
-    }
 
-    const shim = nodeSpawn(entry.command, entry.args, {
-      env: childEnv,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    cleanups.push(() => {
-      if (shim.exitCode === null && !shim.killed) {
-        shim.kill("SIGKILL");
-      }
-    });
-
-    const received: Array<Record<string, unknown>> = [];
-    let stdoutBuf = "";
-    shim.stdout!.setEncoding("utf8");
-    shim.stdout!.on("data", (chunk: string) => {
-      stdoutBuf += chunk;
-      let idx = stdoutBuf.indexOf("\n");
-      while (idx !== -1) {
-        const line = stdoutBuf.slice(0, idx).trim();
-        stdoutBuf = stdoutBuf.slice(idx + 1);
-        if (line.length > 0) {
-          received.push(JSON.parse(line) as Record<string, unknown>);
-        }
-        idx = stdoutBuf.indexOf("\n");
-      }
-    });
-
-    const sendFrame = (frame: Record<string, unknown>) => {
-      shim.stdin!.write(`${JSON.stringify(frame)}\n`);
-    };
-
-    const nextMessage = async (predicate: (msg: Record<string, unknown>) => boolean) => {
-      let found: Record<string, unknown> | undefined;
-      await vi.waitFor(
-        () => {
-          found = received.find(predicate);
-          expect(found).toBeDefined();
-        },
-        { timeout: 5000 },
-      );
-      return found!;
-    };
-
-    // 1. initialize + notifications/initialized + ping
+    // Discovery (initialize, ping, tools/list) succeeds before bindSession; delegation requires a live binding.
     sendFrame({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
     const initRes = await nextMessage((m) => m.id === 1);
     expect(initRes.result).toEqual({
@@ -2268,10 +2330,8 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
 
     sendFrame({ jsonrpc: "2.0", method: "notifications/initialized" });
     sendFrame({ jsonrpc: "2.0", id: 2, method: "ping" });
-    const pingRes = await nextMessage((m) => m.id === 2);
-    expect(pingRes.result).toEqual({});
+    expect((await nextMessage((m) => m.id === 2)).result).toEqual({});
 
-    // 2. tools/list
     sendFrame({ jsonrpc: "2.0", id: 3, method: "tools/list" });
     const listRes = await nextMessage((m) => m.id === 3);
     const listedTools = (listRes.result as { tools: Array<{ name: string; description: string }> }).tools;
@@ -2279,7 +2339,18 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(listedTools[0]?.name).toBe("delegate_task");
     expect(listedTools[0]?.description).toContain("gemini-4-neon/medium");
 
-    // 3. tools/call valid + error result + invalid args
+    // Unbound delegation is rejected until bindSession binds the slot.
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 30,
+      method: "tools/call",
+      params: { name: "delegate_task", arguments: { task: "too early" } },
+    });
+    expect((await nextMessage((m) => m.id === 30)).error).toMatchObject({ code: -32000 });
+    expect(calls).toHaveLength(0);
+
+    server.bindSession("parent-sess-42", "parent-sess-42");
+
     sendFrame({
       jsonrpc: "2.0",
       id: 4,
@@ -2308,75 +2379,94 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       content: [{ type: "text", text: JSON.stringify({ status: "ok", session_id: "b-1", summary: "done" }) }],
     });
 
-    sendFrame({
-      jsonrpc: "2.0",
-      id: 5,
-      method: "tools/call",
-      params: {
-        name: "delegate_task",
-        arguments: { task: "fail-me" },
-      },
-    });
-    const callErrResult = await nextMessage((m) => m.id === 5);
-    expect(callErrResult.result).toEqual({
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({ status: "error", error: "builder failed", session_id: "b-err" }),
-        },
-      ],
+    sendFrame({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "delegate_task", arguments: { task: "fail-me" } } });
+    expect((await nextMessage((m) => m.id === 5)).result).toEqual({
+      content: [{ type: "text", text: JSON.stringify({ status: "error", error: "builder failed", session_id: "b-err" }) }],
       isError: true,
     });
 
-    sendFrame({
-      jsonrpc: "2.0",
-      id: 6,
-      method: "tools/call",
-      params: {
-        name: "delegate_task",
-        arguments: { task: "Work", effort: "unknown" },
-      },
-    });
-    const invalidEffort = await nextMessage((m) => m.id === 6);
-    expect((invalidEffort.error as { code: number }).code).toBe(-32602);
+    sendFrame({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "delegate_task", arguments: { task: "Work", effort: "unknown" } } });
+    expect(((await nextMessage((m) => m.id === 6)).error as { code: number }).code).toBe(-32602);
 
-    sendFrame({
-      jsonrpc: "2.0",
-      id: 7,
-      method: "tools/call",
-      params: {
-        name: "delegate_task",
-        arguments: { task: "   " },
-      },
-    });
-    const invalidTask = await nextMessage((m) => m.id === 7);
-    expect((invalidTask.error as { code: number }).code).toBe(-32602);
+    sendFrame({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "delegate_task", arguments: { task: "   " } } });
+    expect(((await nextMessage((m) => m.id === 7)).error as { code: number }).code).toBe(-32602);
+  });
 
-    // 4. updateToolOptions pushes notifications/tools/list_changed only on actual change
+  it("pushes notifications/tools/list_changed on option change and drains in-flight calls at EOF", async () => {
+    const server = new OrchestratorMcpServer({
+      toolOptions: {
+        builderModel: "gemini-4-neon",
+        builderEffort: "medium",
+        maxParallel: 3,
+        availableModels: ["gemini-4-neon", "claude-opus-5-5"],
+      },
+      onDelegateTask: async () => ({ status: "ok", session_id: "b-1", summary: "done" }),
+    });
+    await server.start();
+    cleanups.push(() => server.close());
+
+    const { shim, sendFrame, nextMessage, exited } = spawnShimFor(server, "slot-live");
+    server.bindSession("slot-live", "parent-live");
+    sendFrame({ jsonrpc: "2.0", id: 1, method: "ping" });
+    await nextMessage((m) => m.id === 1);
+
     expect(server.updateToolOptions({ builderModel: "gemini-4-neon" })).toBe(false);
     expect(server.updateToolOptions({ builderModel: "claude-opus-5-5", maxParallel: 5 })).toBe(true);
-    const changedNotif = await nextMessage((m) => m.method === "notifications/tools/list_changed");
-    expect(changedNotif).toEqual({
+    expect(await nextMessage((m) => m.method === "notifications/tools/list_changed")).toEqual({
       jsonrpc: "2.0",
       method: "notifications/tools/list_changed",
     });
 
     sendFrame({ jsonrpc: "2.0", id: 8, method: "tools/list" });
-    const updatedList = await nextMessage((m) => m.id === 8);
-    const updatedDesc = (updatedList.result as { tools: Array<{ description: string }> }).tools[0]?.description;
+    const updatedDesc = ((await nextMessage((m) => m.id === 8)).result as { tools: Array<{ description: string }> }).tools[0]?.description;
     expect(updatedDesc).toContain("claude-opus-5-5/medium");
     expect(updatedDesc).toContain("Max parallel: 5.");
 
-    const exited = new Promise<number | null>((resolve) => shim.once("exit", resolve));
-    sendFrame({
-      jsonrpc: "2.0",
-      id: 99,
-      method: "tools/call",
-      params: { name: "delegate_task", arguments: { task: "drain at EOF" } },
-    });
+    sendFrame({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "delegate_task", arguments: { task: "drain at EOF" } } });
     shim.stdin!.end();
-    expect((await nextMessage((message) => message.id === 99)).result).toBeDefined();
+    expect((await nextMessage((m) => m.id === 99)).result).toBeDefined();
     expect(await exited).toBe(0);
+  });
+
+  it("invalidates connected shims on unbindSession and clearSessionBindings while leaving another live session unaffected", async () => {
+    const issuedTokens: string[] = [];
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "gemini-4-neon", builderEffort: "medium", maxParallel: 2, availableModels: [] },
+      onDelegateTask: async (_parent, args) => ({ status: "ok", summary: args.task }),
+      onTokenIssued: (t) => issuedTokens.push(t),
+    });
+    await server.start();
+    cleanups.push(() => server.close());
+
+    const a = spawnShimFor(server, "slot-a");
+    const b = spawnShimFor(server, "slot-b");
+    expect(issuedTokens).toEqual([a.token, b.token]);
+    expect(a.token).not.toBe(b.token);
+
+    server.bindSession("slot-a", "real-a");
+    server.bindSession("slot-b", "real-b");
+    a.sendFrame({ jsonrpc: "2.0", id: 1, method: "ping" });
+    b.sendFrame({ jsonrpc: "2.0", id: 1, method: "ping" });
+    await a.nextMessage((m) => m.id === 1);
+    await b.nextMessage((m) => m.id === 1);
+
+    // Revoking session A drops A's live socket while B keeps working and still redacts A's revoked token.
+    server.unbindSession("real-a");
+    await a.exited;
+    b.sendFrame({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "delegate_task", arguments: { task: `echo ${a.token} and ${b.token}` } },
+    });
+    const bReply = await b.nextMessage((m) => m.id === 2);
+    const replyJson = JSON.stringify(bReply);
+    expect(replyJson).not.toContain(a.token);
+    expect(replyJson).not.toContain(b.token);
+
+    // Resetting all links drops B's connected shim too.
+    server.clearSessionBindings();
+    await b.exited;
   });
 
   type BridgeRow = {
@@ -2523,11 +2613,12 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     ["a bad token", "bad-token"],
   ])("reports bridge events to the sink, never the token: %s", async (_row, row) => {
     const events: Array<Record<string, unknown>> = [];
+    let slotToken = "";
     const server = new OrchestratorMcpServer({
       toolOptions: { builderModel: "gemini-4-neon", builderEffort: "medium", maxParallel: 3, availableModels: [] },
       onDelegateTask: async (_parent, args) => {
         if (args.task === "throw-me") throw new Error("boom");
-        if (args.task === "throw-token") throw new Error(server.getToken());
+        if (args.task === "throw-token") throw new Error(slotToken);
         const results: Record<string, DelegateTaskResult> = {
           "fail-me": { status: "error", error: "no" },
           "cancel-me": { status: "cancelled", session_id: "b-1" },
@@ -2557,6 +2648,8 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     }
 
     const entry = server.buildMcpServerEntry("slot-7");
+    slotToken = entry.env.find((item) => item.name === "SUPERGRAVITY_MCP_TOKEN")?.value ?? "";
+    server.bindSession("slot-7", "slot-7");
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const item of entry.env) env[item.name] = item.value;
     const shim = nodeSpawn(entry.command, entry.args, { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -2569,7 +2662,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       out += chunk;
     });
     for (const frame of row.frames) {
-      const line = JSON.stringify({ jsonrpc: "2.0", ...frame }).replaceAll("$TOKEN", server.getToken());
+      const line = JSON.stringify({ jsonrpc: "2.0", ...frame }).replaceAll("$TOKEN", slotToken);
       shim.stdin!.write(`${line}\n`);
     }
     const ids = row.frames.filter((frame) => frame.id !== undefined).map((frame) => frame.id);
@@ -2584,7 +2677,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       { timeout: 5000 },
     );
     shim.stdin!.end();
-    expect.soft(out.includes(server.getToken())).toBe(false);
+    expect.soft(out.includes(slotToken)).toBe(false);
     if (row.errorIds) {
       const replies = out
         .split("\n")
@@ -2592,7 +2685,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         .map((line) => JSON.parse(line) as RpcMessage);
       expect(replies.filter((reply) => reply.error).map((reply) => reply.id)).toEqual(row.errorIds);
     }
-    expect(JSON.stringify(events).includes(server.getToken())).toBe(false);
+    expect(JSON.stringify(events).includes(slotToken)).toBe(false);
     await vi.waitFor(() => expect(events.at(-1)?.event).toBe("disconnect"), { timeout: 5000 });
     expect(withoutConnection()).toEqual(row.events);
     expect(new Set(events.map((event) => event.connection)).size).toBe(1);
@@ -2626,7 +2719,20 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
 
   let seq = 1;
   let buf = "";
-  const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+  let closed = false;
+  const pending = new Map<
+    number,
+    { resolve: (msg: Record<string, unknown>) => void; reject: (err: Error) => void }
+  >();
+  const failAll = () => {
+    closed = true;
+    for (const [, waiter] of pending) {
+      waiter.reject(new Error("MCP bridge socket closed"));
+    }
+    pending.clear();
+  };
+  socket.once("close", failAll);
+  socket.once("error", failAll);
   socket.on("data", (chunk: string) => {
     buf += chunk;
     let idx = buf.indexOf("\n");
@@ -2636,10 +2742,10 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
       if (line.length > 0) {
         const msg = JSON.parse(line) as Record<string, unknown>;
         if (typeof msg.id === "number") {
-          const resolve = pending.get(msg.id);
-          if (resolve) {
+          const waiter = pending.get(msg.id);
+          if (waiter) {
             pending.delete(msg.id);
-            resolve(msg);
+            waiter.resolve(msg);
           }
         }
       }
@@ -2648,9 +2754,12 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
   });
 
   const request = (method: string, params?: unknown) => {
+    if (closed || socket.destroyed) {
+      return Promise.reject(new Error("MCP bridge socket closed"));
+    }
     const id = seq++;
-    return new Promise<Record<string, unknown>>((resolve) => {
-      pending.set(id, resolve);
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      pending.set(id, { resolve, reject });
       socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) })}\n`);
     });
   };
@@ -2660,18 +2769,7 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
       return (await request("tools/list")).result;
     },
     async callDelegateTask(args) {
-      const id = seq++;
-      const response = await new Promise<Record<string, unknown>>((resolve) => {
-        pending.set(id, resolve);
-        socket.write(
-          `${JSON.stringify({
-            jsonrpc: "2.0",
-            id,
-            method: "tools/call",
-            params: { name: "delegate_task", arguments: args },
-          })}\n`,
-        );
-      });
+      const response = await request("tools/call", { name: "delegate_task", arguments: args });
       if (response.error) {
         throw new Error((response.error as { message: string }).message);
       }
@@ -2681,6 +2779,7 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
       return JSON.parse(result.content[0]!.text) as Record<string, unknown>;
     },
     close() {
+      pending.clear();
       socket.destroy();
     },
   };
@@ -2951,20 +3050,20 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await ctx.client.start();
         ctx.store.setSessionRole("p-old", "planner");
         await expect(ctx.client.loadSession("p-old", "/repo")).rejects.toThrow();
-        // A late shim from the failed attempt connects and lists before the retry.
+        // A late shim from the failed attempt is rejected because its slot was revoked.
         const late = await connectMcpClientFromNewSession(
           ctx.server.requests.find((r) => r.method === "session/load")!.params,
         );
         mcps.push(late);
-        await late.listTools();
+        await expect(late.listTools()).rejects.toThrow("socket closed");
         await ctx.client.loadSession("p-old", "/repo");
         expect(mcps).toHaveLength(2);
         expect(ctx.client.orchestrator.getLink("p-old")).toBe("attached");
-        // A delayed launch can also arrive after the retry has already succeeded.
+        // A delayed launch after the retry is also rejected.
         const loads = ctx.server.requests.filter((r) => r.method === "session/load");
         const delayed = await connectMcpClientFromNewSession(loads[0]!.params);
         mcps.push(delayed);
-        await delayed.listTools();
+        await expect(delayed.listTools()).rejects.toThrow("socket closed");
         expect(ctx.store.getSession("p-old")?.orchestratorLink).toBe("attached");
         const current = await connectMcpClientFromNewSession(loads[1]!.params);
         mcps.push(current);
@@ -2987,7 +3086,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         const failed = ctx.server.requests.find((r) => r.method === "session/resume")!;
         const delayed = await connectMcpClientFromNewSession(failed.params);
         cleanups.push(() => delayed.close());
-        await delayed.listTools();
+        await expect(delayed.listTools()).rejects.toThrow("socket closed");
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
       },
     },
@@ -3013,7 +3112,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
         await ctx.client.restart();
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
-        await ctx.mcp.listTools();
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
       },
     },

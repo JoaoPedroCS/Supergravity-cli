@@ -62,8 +62,8 @@ const server = new mod.OrchestratorMcpServer({
   onEvent: (event) => events.push(event),
 });
 await server.start();
-token = server.getToken();
 const entry = server.buildMcpServerEntry("probe");
+token = entry.env.find((item) => item.name === "SUPERGRAVITY_MCP_TOKEN")?.value ?? "";
 console.log(clean(`shim: ${entry.command} ${entry.args.join(" ")}`));
 console.log(`env:  ${entry.env.map((item) => item.name).join(", ")} (values not shown)`);
 
