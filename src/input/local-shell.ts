@@ -114,19 +114,15 @@ export function startLocalCommand(options: {
   command: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
   output: OutputWindow;
   onOutput: () => void;
 }): LocalCommandHandle {
-  const platform = options.platform ?? process.platform;
+  const platform = process.platform;
   const shell = resolveLocalShell(options.command, options.env, platform);
   let stopped = false;
   let killTimer: NodeJS.Timeout | undefined;
   let child: ChildProcess | null = null;
-  let settle!: (result: LocalCommandResult) => void;
-  const done = new Promise<LocalCommandResult>((resolve) => {
-    settle = resolve;
-  });
+  const { promise: done, resolve: settle } = Promise.withResolvers<LocalCommandResult>();
 
   const handle: LocalCommandHandle = {
     done,

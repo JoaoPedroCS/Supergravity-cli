@@ -12,7 +12,7 @@ import type { ToolCallRecord } from "../../types/acp.js";
 import { cleanTranscriptText } from "../../util/terminal-text.js";
 
 /** Output updates for a running command are coalesced to at most one per this many ms. */
-export const LOCAL_OUTPUT_FLUSH_MS = 100;
+const LOCAL_OUTPUT_FLUSH_MS = 100;
 
 export interface LocalCommands {
   sessions: Map<string, SessionShellState>;
@@ -34,14 +34,13 @@ interface Running {
 
 export interface LocalCommandDeps {
   gitEnv?: typeof gitEnvForFolder;
-  platform?: NodeJS.Platform;
 }
 
 function settledPatch(result: LocalCommandResult): Partial<ToolCallRecord> {
   if (result.error !== undefined) {
-    return { status: "failed", resultText: cleanTranscriptText(`Couldn't start the shell: ${result.error}`, { scope: "prose" }) };
+    return { status: "failed", resultText: cleanTranscriptText(`Couldn't start the shell: ${result.error}`) };
   }
-  if (result.stopped) return { status: "failed", interrupted: true, ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}) };
+  if (result.stopped) return { status: "failed", interrupted: true };
   if (result.exitCode === 0) return { status: "completed", exitCode: 0 };
   return { status: "failed", ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}) };
 }
@@ -52,7 +51,7 @@ function settledPatch(result: LocalCommandResult): Partial<ToolCallRecord> {
  */
 export function useLocalCommands(
   store: SessionStore,
-  folderFor: (sessionId: string) => string | undefined,
+  launchFolder: string,
   notify: (message: string) => void,
   deps: LocalCommandDeps = {},
 ): LocalCommands {
@@ -60,8 +59,8 @@ export function useLocalCommands(
   const runningRef = useRef(new Map<string, Running>());
   const [, setVersion] = useState(0);
   const bump = (): void => setVersion((v) => v + 1);
-  const latest = useRef({ folderFor, notify, deps });
-  latest.current = { folderFor, notify, deps };
+  const latest = useRef({ launchFolder, notify, deps });
+  latest.current = { launchFolder, notify, deps };
 
   useEffect(
     () =>
@@ -100,7 +99,7 @@ export function useLocalCommands(
     };
 
     const launch = async (sessionId: string, command: string, record: Running): Promise<void> => {
-      const folder = latest.current.folderFor(sessionId) ?? process.cwd();
+      const folder = store.getSession(sessionId)?.cwd || latest.current.launchFolder;
       const gitEnv = latest.current.deps.gitEnv ?? gitEnvForFolder;
       let env: NodeJS.ProcessEnv;
       try {
@@ -120,7 +119,6 @@ export function useLocalCommands(
           cwd: folder,
           env,
           output: record.output,
-          ...(latest.current.deps.platform ? { platform: latest.current.deps.platform } : {}),
           onOutput: () => {
             record.timer ??= setTimeout(() => flush(sessionId, record), LOCAL_OUTPUT_FLUSH_MS);
           },

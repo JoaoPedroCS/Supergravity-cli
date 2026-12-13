@@ -822,7 +822,8 @@ export const PromptInput = React.memo(function PromptInput({
         const typedLine = splitTrailingEnter(input);
         if (typedLine === null) {
           // Terminals without bracketed paste deliver a paste as one raw chunk.
-          if (!shell.handlePaste(extractPastedText(input))) paste.insertPastedText(extractPastedText(input));
+          const text = extractPastedText(input);
+          if (!shell.handlePaste(text)) paste.insertPastedText(text);
           return;
         }
         commitState(insertAt(current, sanitizeInput(extractPrintableInput(typedLine))));

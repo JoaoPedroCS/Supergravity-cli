@@ -59,10 +59,6 @@ export function useShellMode(args: {
     return state;
   };
 
-  const leave = (): void => {
-    setActive(false);
-  };
-
   // A command stays with the session it was typed in: park it on a switch, bring it back on return.
   useEffect(() => {
     const previous = keyRef.current;
@@ -71,7 +67,7 @@ export function useShellMode(args: {
     if (isActive()) {
       const parked = sessions.get(previous ?? "");
       if (parked) parked.draft = stateRef.current.value;
-      leave();
+      setActive(false);
       resetInput(EMPTY_STATE);
     }
     const returning = stateFor(sessionKey);
@@ -86,7 +82,7 @@ export function useShellMode(args: {
   useEffect(() => {
     if (!enabled && isActive()) {
       resetInput(EMPTY_STATE);
-      leave();
+      setActive(false);
     }
   }, [enabled]);
 
@@ -97,7 +93,7 @@ export function useShellMode(args: {
     const state = stateFor(sessionKey);
     state.stash = null;
     if (state.recall.at(-1) !== command) state.recall.push(command);
-    leave();
+    setActive(false);
     resetInput(EMPTY_STATE);
   };
 
@@ -124,7 +120,7 @@ export function useShellMode(args: {
       }
       if (key.escape || ((key.backspace || key.delete) && !key.ctrl && !key.meta)) {
         if (!isEmpty(current)) return false;
-        leave();
+        setActive(false);
         return true;
       }
       // No force-send or completion for a command.
@@ -151,14 +147,14 @@ export function useShellMode(args: {
     clear() {
       if (!isActive()) return false;
       stateFor(sessionKey).stash = stateRef.current.value || null;
-      leave();
+      setActive(false);
       resetInput(EMPTY_STATE);
       return true;
     },
     yieldToPrompt() {
       if (!isActive()) return true;
       if (!isEmpty(stateRef.current)) return false;
-      leave();
+      setActive(false);
       return true;
     },
   };

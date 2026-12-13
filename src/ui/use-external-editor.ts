@@ -68,7 +68,7 @@ export function useExternalEditor(modes: TerminalModes | undefined, edit: EditDr
   return useCallback(
     async (text: string): Promise<EditorResult> => {
       if (busyRef.current) return { kind: "failed", message: "The editor is already open" };
-      // Decision 5: held on Windows until its console signal and input tests pass.
+      // Windows console signal and input ownership still need verification.
       if (process.platform === "win32") {
         return { kind: "failed", message: "The external editor isn't available on Windows yet" };
       }

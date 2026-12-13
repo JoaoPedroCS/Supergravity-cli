@@ -161,7 +161,7 @@ export interface AppProps {
   terminalModes?: TerminalModes;
   /** Runs the external editor on a draft (injectable for tests). */
   editText?: EditDraft;
-  /** Test seam for `!` commands (the Git environment lookup, the platform). */
+  /** Git environment lookup for local commands. */
   localCommandDeps?: LocalCommandDeps;
 }
 
@@ -346,7 +346,7 @@ export function App({
     pendingAskQuestions !== null;
 
   const activeSessionId = activeSession?.sessionId ?? null;
-  const localCommands = useLocalCommands(store, (id) => store.getSession(id)?.cwd || launchFolder, showStatusNotice, localCommandDeps);
+  const localCommands = useLocalCommands(store, launchFolder, showStatusNotice, localCommandDeps);
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
   // The tool viewer yields to a permission or a question (they stay pending) and to another session.
