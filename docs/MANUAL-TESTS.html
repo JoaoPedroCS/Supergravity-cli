@@ -234,6 +234,20 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <pre>Report progress without stopping the Builder.</pre></li>
 </ul>
 
+<h2>12. Supergravity 0.7.0</h2>
+<ul>
+<li><label><input type="checkbox"> <b><code>@file#L10-20</code> with real agy:</b> type <code>@README.md#L10-20</code>, complete with <code>Tab</code>, and send the prompt below → note whether agy reads only lines 10–20 or the whole file (informs decision 12.7).</label>
+<pre>Explain @README.md#L10-20 and state which line numbers you actually read.</pre></li>
+<li><label><input type="checkbox"> <b>Record real model catalog fixture:</b> run <code>sgy --debug</code>, open a session, copy the <code>session/new</code> result's <code>models</code> and <code>configOptions</code> into <code>tests/fixtures/acp/models-1.5.25.json</code> (or current agy version), stripping any account-tier <code>_meta</code> fields, then run the wire-parser catalog test.</label>
+<pre>sgy --debug</pre>
+<pre>npx vitest run tests/acp/wire-parsers.test.ts -t "compares advertised base IDs"</pre></li>
+<li><label><input type="checkbox"> <b>Light terminal &amp; <code>auto</code> detection:</b> on a light terminal (GNOME Console light, Konsole Breeze light, macOS Terminal "Basic") and inside tmux, start <code>sgy</code> with default <code>theme: auto</code> → auto-detects light theme; approval box, inline diffs, usage bar, and session pills are all legible.</label>
+<pre>sgy</pre></li>
+<li><label><input type="checkbox"> <b>Colorblind mode:</b> run the commands below on both dark and light terminals, take a screenshot of diffs, status icons, and warnings, and verify distinguishability with a protanopia/deuteranopia simulator.</label>
+<pre>/config set colorblind true</pre>
+<pre>/config set theme light</pre></li>
+</ul>
+
 <h2>Finish</h2>
 <ul>
 <li><label><input type="checkbox"> Restore settings.</label>

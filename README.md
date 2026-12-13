@@ -71,9 +71,14 @@ sgy --version
 | `NODE_ENV` | Unset: sgy runs React's production build and gives agy, git and every other child exactly your environment. Any value, even empty, is kept and React applies its own rule; `NODE_ENV=development` runs the slower development build |
 | `NO_COLOR=1` | No colors (bold and inverse stay, so the caret shows); model tiles and animations off |
 | `FORCE_COLOR=0\|1\|2\|3` | No color, 16 colors, or the full palette |
+| `COLORFGBG` | Fallback light/dark hint when `theme` is `auto` and the terminal does not answer an OSC 11 background query |
 | `SUPERGRAVITY_DEBUG=1` | Same as `--debug`. Prints surviving log paths again on exit except after SIGHUP |
 | `SUPERGRAVITY_REDUCED_MOTION=1` | Stop animations (also `reducedMotion` in `config.json`, or Settings › Config › Reduced motion) |
 | `XDG_STATE_HOME` | Base directory for the state directory (`%LOCALAPPDATA%` on Windows) |
+
+### Themes
+
+Supergravity supports dark, light, and colorblind-safe palettes via two `config.json` settings — `theme` (`"auto" | "dark" | "light"`, default `"auto"`) and `colorblind` (`true | false`, default `false`). With `theme: "auto"`, Supergravity queries the terminal background at startup via OSC 11 and falls back to `COLORFGBG`, then dark. Change them live in **Settings › Config** (`/config`) or with `/config set theme light` / `/config set colorblind true`.
 
 ## What's new in 0.6.0
 
@@ -103,7 +108,7 @@ Use ↑ or `Ctrl+R` in command mode for that session's in-memory command history
 |---|---|
 | `Shift+Tab` | Cycle permission mode (`default` → `accept-edits` → `auto` → `plan`) |
 | `←` (empty prompt) | Open the Agents view (manage parallel sessions; `⚠ shared` marks sessions editing the same checkout) |
-| `/` · `@` | Fuzzy slash-command menu · workspace file mentions (a prompt that starts with a path like `/etc/hosts` is sent as a prompt) |
+| `/` · `@` | Fuzzy slash-command menu · workspace file mentions including `@path#Lx-y` line ranges (a prompt that starts with a path like `/etc/hosts` is sent as a prompt) |
 | `Ctrl+V` | Paste text or clipboard images (`[Image #N]` chips) |
 | `PgUp` / `PgDn` · Wheel | Scroll chat history (drag to auto-copy) |
 | `Ctrl+Home` / `Ctrl+End` | Jump to the top of the chat / back to the latest output |
