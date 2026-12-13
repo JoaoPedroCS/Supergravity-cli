@@ -410,7 +410,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     // without reopening an activeTurn or overriding the completed session status.
     const updatedEntries = updateLatestEntry(
       session.entries,
-      (entry) => entry.toolCalls.some((tc) => tc.toolCallId === toolCallId),
+      (entry) => !entry.local && entry.toolCalls.some((tc) => tc.toolCallId === toolCallId),
       (entry) => ({
         ...entry,
         toolCalls: entry.toolCalls.map((tc) =>

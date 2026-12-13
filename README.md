@@ -73,6 +73,19 @@ sgy --version
 | `SUPERGRAVITY_REDUCED_MOTION=1` | Stop animations (also `reducedMotion` in `config.json`, or Settings › Config › Reduced motion) |
 | `XDG_STATE_HOME` | Base directory for the state directory (`%LOCALAPPDATA%` on Windows) |
 
+## What's new in 0.6.0
+
+- **Force-send moved from `Ctrl+G` to `Ctrl+X Ctrl+S`.** The first key interrupts a running turn immediately. Press the second within 1.5 seconds to send the draft or the next queued prompt. `Ctrl+Enter` still works in terminals that report it.
+- **Edit with `Ctrl+G`** in chat or Agents on Linux and macOS. Supergravity tries `$VISUAL`, then `$EDITOR` if unset, then `vi`. For a GUI editor, use a wait flag such as `VISUAL="code --wait"`. Save and close to return to the draft. Editing alone never sends it. Keep image labels intact. Windows editing awaits terminal input and signal verification.
+- **Run a local command** by typing `!` alone in an empty session prompt. Check for the `!` marker, type or paste the command, then press Enter separately. The command runs immediately with your permissions. Supergravity sends neither the command nor its output to agy. Use `Esc` to stop it. While it stops, further presses are ignored. A fresh `Esc` then interrupts agy.
+- A real prompt takes priority over a Planner cache refresh. Large diffs keep more unchanged lines between scattered edits.
+
+### Local commands
+
+Each invocation starts in the session folder with no interactive input. It uses an absolute `$SHELL` or `/bin/sh` on POSIX and a fully qualified `ComSpec` or the system `cmd.exe` on Windows. A `cd` lasts for that invocation. Run one command per session alongside an agy turn. Inspect output with `/view` or search with `Ctrl+T`. Supergravity keeps the first 64 KiB and last 192 KiB and marks any missing middle. Reloading the transcript drops local rows.
+
+Use ↑ or `Ctrl+R` in command mode for that session's in-memory command history. It clears on close. Backspace or Esc leaves an empty command. A pasted line starting with `!` in the ordinary prompt stays ordinary text. A batch containing `!command` and Enter waits for another key. Terminals that split an unbracketed paste into individual keystrokes make it indistinguishable from typing. Check the prompt marker before submitting sensitive text.
+
 ## What's new in 0.5.0
 
 - **Find a turn** with `Ctrl+T` or `/find [text]`. Type to filter, press `Enter` or `↑` for older matches and `↓` for newer ones. `Tab` and `Shift+Tab` cycle through text, failures and edits. `Ctrl+U` clears the query.
@@ -99,6 +112,7 @@ sgy --version
 | `Ctrl+Z` | Suspend to the shell (`fg` resumes; agy pauses with it). Not on Windows |
 | `Esc` / `Ctrl+X` | Interrupt the running turn |
 | `Ctrl+X Ctrl+S` / `Ctrl+Enter` | Interrupt and send the draft now (an empty draft sends the next queued prompt) |
+| `!` at an empty session prompt | Enter local command mode. Esc stops a running command |
 | `Ctrl+G` | Edit the draft in `$VISUAL` / `$EDITOR`; nothing is sent until you press `Enter`. Not on Windows yet |
 | `/model` · `/effort` | Switch model and reasoning effort mid-session |
 | `/context` · `/usage` | Inspect context breakdown and account quota |

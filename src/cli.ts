@@ -61,6 +61,7 @@ import {
 } from "./ui/terminal.js";
 import { errorMessage } from "./util/guards.js";
 import { releaseActiveEditor } from "./input/external-editor.js";
+import { stopAllLocalCommands } from "./input/local-shell.js";
 import { stripTerminalControls } from "./util/terminal-text.js";
 
 export interface MainDeps {
@@ -525,6 +526,7 @@ async function runMain(
     }
     syncCleanedUp = true;
     releaseActiveEditor();
+    stopAllLocalCommands();
     client.stopSync?.();
     quotaManager.dispose();
     remoteControl?.dispose();
@@ -543,6 +545,7 @@ async function runMain(
     cleanupPromise = (async () => {
       // Dispose first so a hanging client.stop() cannot keep background probes alive.
       releaseActiveEditor();
+      stopAllLocalCommands();
       quotaManager.dispose();
       remoteControl?.dispose();
       try {

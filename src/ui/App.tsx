@@ -66,6 +66,7 @@ import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useRedraw } from "./app/use-redraw.js";
 import { useSuspendKey } from "./app/use-suspend-key.js";
+import { useLocalCommands, type LocalCommandDeps } from "./app/use-local-commands.js";
 import { useExternalEditor, type EditDraft } from "./use-external-editor.js";
 import type { TerminalModes } from "./terminal-suspend.js";
 import { TranscriptSearchHost } from "./app/TranscriptSearchHost.js";
@@ -160,6 +161,8 @@ export interface AppProps {
   terminalModes?: TerminalModes;
   /** Runs the external editor on a draft (injectable for tests). */
   editText?: EditDraft;
+  /** Test seam for `!` commands (the Git environment lookup, the platform). */
+  localCommandDeps?: LocalCommandDeps;
 }
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
@@ -204,6 +207,7 @@ export function App({
   internalErrors,
   terminalModes,
   editText,
+  localCommandDeps,
 }: AppProps): React.JSX.Element {
   const activeSession = useActiveSession(store);
   const launchFolder = launchFolderProp ?? workspaceRoot;
@@ -342,6 +346,7 @@ export function App({
     pendingAskQuestions !== null;
 
   const activeSessionId = activeSession?.sessionId ?? null;
+  const localCommands = useLocalCommands(store, (id) => store.getSession(id)?.cwd || launchFolder, showStatusNotice, localCommandDeps);
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
   // The tool viewer yields to a permission or a question (they stay pending) and to another session.
@@ -558,7 +563,10 @@ export function App({
     askRef: askQuestionRef,
   });
   const footerNotice =
-    exitNotice ?? statusNotice ?? (activeSession?.activeTurn?.hidden ? "Refreshing the Planner cache…" : null);
+    exitNotice ??
+    statusNotice ??
+    localCommands.footer(activeSessionId) ??
+    (activeSession?.activeTurn?.hidden ? "Refreshing the Planner cache…" : null);
   const exitNoticeLine = footerNotice ? (
     <Box flexShrink={0} paddingX={1}>
       <Text dimColor>{footerNotice}</Text>
@@ -934,6 +942,9 @@ export function App({
               chordKeys
               turnKey={activeSession.activeTurn?.id ?? null}
               onNotice={showStatusNotice}
+              shellSessions={localCommands.sessions}
+              onRunCommand={(command) => localCommands.run(activeSession.sessionId, command)}
+              onEscape={() => localCommands.handleEscape(activeSession.sessionId)}
               onAttachError={setBannerError}
               onCopySelection={handleCopySelection}
               {...(readClipboardContent ? { readClipboardContent } : {})}

@@ -85,8 +85,8 @@ export function toolOutputPreview(
   expanded: boolean,
 ): OutputPreview {
   const failed = toolCallOutcome(toolCall) === "failed";
-  if (!detailed && !failed) return { rows: [], hidden: 0 };
-  const source = toolCallOutputSource(toolCall, failed);
+  if (!toolCall.local && !detailed && !failed) return { rows: [], hidden: 0 };
+  const source = toolCallOutputSource(toolCall, failed || toolCall.local);
   if (!source) return { rows: [], hidden: 0 };
   const items = outputItems(source, false);
   const lines = items.filter((item) => item.kind === "line").length;

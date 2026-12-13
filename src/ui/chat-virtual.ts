@@ -6,6 +6,7 @@ import {
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
   summarizeToolActivity,
+  entryGutter,
   systemGutter,
   type ToolActivitySummary,
   userBubbleText,
@@ -155,7 +156,7 @@ export function estimateEntryRows(
     return textRows + timestampRows + 3;
   }
 
-  if (entry.role === "system") {
+  if (entry.role === "system" && !entry.local) {
     const displayText = options.stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
@@ -179,8 +180,8 @@ export function estimateEntryRows(
   }
 
   const expanded = Boolean(options.transcriptExpanded);
-  const isMinimal = !expanded && options.chatDetail === "minimal";
-  const isBalanced = !expanded && options.chatDetail === "balanced";
+  const isMinimal = !entry.local && !expanded && options.chatDetail === "minimal";
+  const isBalanced = !entry.local && !expanded && options.chatDetail === "balanced";
   const blocks: Array<{ kind: "thought" | "text" | "steps" | "tool_call"; rows: number }> = [];
 
   if (isBalanced) {
@@ -542,7 +543,7 @@ function renderEntryPlainLines(
     return lines;
   }
 
-  if (entry.role === "system") {
+  if (entry.role === "system" && !entry.local) {
     const displayText = options.stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
@@ -565,8 +566,8 @@ function renderEntryPlainLines(
   }
 
   const expanded = Boolean(options.transcriptExpanded);
-  const isMinimal = !expanded && options.chatDetail === "minimal";
-  const isBalanced = !expanded && options.chatDetail === "balanced";
+  const isMinimal = !entry.local && !expanded && options.chatDetail === "minimal";
+  const isBalanced = !entry.local && !expanded && options.chatDetail === "balanced";
   const blocks: Array<{ kind: "thought" | "text" | "steps" | "tool_call"; lines: string[] }> = [];
 
   if (isBalanced) {
@@ -658,7 +659,7 @@ function renderEntryPlainLines(
   }
 
   const prefixed = contentLines.map((line, idx) =>
-    idx === 0 ? `◆ ${line}` : line.length > 0 ? `  ${line}` : "",
+    idx === 0 ? `${entryGutter(entry)} ${line}` : line.length > 0 ? `  ${line}` : "",
   );
   const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
   if (timeLabel.length > 0) {

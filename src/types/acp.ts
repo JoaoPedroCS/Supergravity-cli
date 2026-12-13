@@ -118,6 +118,7 @@ export interface ToolCallRecord {
   resultTextCut?: number;
   /** The shell command, from the newest input that carried one (`args` or `rawInput`). */
   command?: string;
+  local?: true;
   /**
    * Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished.
    * Kept when a later update settles the call; the settled status then wins.
@@ -194,6 +195,11 @@ export interface TranscriptEntry {
   hidden?: boolean;
   /** System entries only: render as a failure instead of a muted notice. */
   tone?: "error";
+  /**
+   * A `!` command sgy ran itself: a system entry holding one execute call. Never sent to agy,
+   * never matched by agy's tool updates, dropped when the transcript is rebuilt.
+   */
+  local?: true;
 }
 
 export interface AvailableModel {

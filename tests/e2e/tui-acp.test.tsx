@@ -104,6 +104,59 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await flushMicrotasks();
   }
 
+  it.runIf(isPosix)("local commands stay in their session alongside a held turn and take Esc first", async () => {
+    const cwd = mkTemp("sg-local-");
+    let finish = () => {};
+    const { instance, server, store, client, sessionId } = await mountRealApp({
+      onSessionPrompt(msg, child) { finish = () => child.respond(msg.id!, { stopReason: "cancelled" }); },
+      onSessionCancel() { finish(); },
+    }, { workspaceRoot: cwd });
+    const frame = () => instance.lastFrame() ?? "";
+    await writeKeys(instance, ["!echo private\r"]);
+    await waitForFrame(frame, f => f.includes("> !echo private"));
+    expect(server.prompts).toHaveLength(0);
+    expect(store.getSession(sessionId!)!.entries).toHaveLength(0);
+    await writeKeys(instance, ["\x15", "held", "\r"]);
+    await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+    await writeKeys(instance, ["!", "pwd; sleep 60", "\r"]);
+    await waitForFrame(frame, f => f.includes(path.basename(cwd)) && /local/i.test(f));
+    await writeKeys(instance, ["!", "echo duplicate", "\r"]);
+    await waitForFrame(frame, f => f.includes("already running") && f.includes("! echo duplicate"));
+    await writeKeys(instance, ["\x15", "\x7f"]);
+    const other = await client.createSession(cwd);
+    await act(async () => store.setActiveSession(other));
+    await writeKeys(instance, ["!", "printf second", "\r"]);
+    await waitForFrame(frame, f => f.includes("exit 0") && f.includes("second"));
+    await act(async () => store.setActiveSession(sessionId!));
+    await waitForFrame(frame, f => f.includes("sleep 60"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, f => /stopped|interrupted/i.test(f));
+    expect(server.notifications.filter(n => n.method === "session/cancel")).toHaveLength(0);
+    await pressEsc(instance.stdin);
+    await vi.waitFor(() => expect(server.notifications.filter(n => n.method === "session/cancel")).toHaveLength(1));
+    expect(server.prompts).toHaveLength(1);
+  });
+
+  it.runIf(isPosix)("close during local command setup prevents spawn and rollback drops the row", async () => {
+    const cwd = mkTemp("sg-stop-");
+    const gate = Promise.withResolvers<{ env: NodeJS.ProcessEnv; honored: boolean }>();
+    const gitEnv = vi.fn(() => gate.promise);
+    const { instance, store, sessionId, server } = await mountRealApp({}, { workspaceRoot: cwd, localCommandDeps: { gitEnv } });
+    await writeKeys(instance, ["!", "touch unexpected", "\r"]);
+    expect(gitEnv).toHaveBeenCalledOnce();
+    const snapshot = store.getSession(sessionId!)!;
+    await act(async () => {
+      store.resetTranscript(sessionId!);
+      store.restoreTranscript(sessionId!, snapshot);
+      expect(store.getSession(sessionId!)!.entries).toEqual([]);
+      store.removeSession(sessionId!);
+      gate.resolve({ env: process.env, honored: false });
+    });
+    await flushMicrotasks();
+    expect(fs.existsSync(path.join(cwd, "unexpected"))).toBe(false);
+    expect(server.prompts).toHaveLength(0);
+  });
+
   it("editing session: multi-line edit, history ↑ and Ctrl+R, image chips, failed-send restore, Shift+Tab guard, ?, copy, Ctrl+C window, ←", async () => {
     let failSend = false;
     let holdModeRpc: ((res: unknown) => void) | null = null;

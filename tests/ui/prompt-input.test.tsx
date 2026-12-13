@@ -854,6 +854,97 @@ describe("PromptInput Ctrl+G external editor", () => {
   });
 });
 
+describe("PromptInput ! command mode", () => {
+  const CTRL_Y = "\u0019";
+  type Row = {
+    keys: Step[];
+    runs?: string[];
+    submits?: string[];
+    frame?: RegExp;
+    notFrame?: RegExp;
+    running?: boolean;
+    accept?: boolean;
+    history?: string[];
+    commands?: AvailableCommand[];
+    cancels?: number;
+  };
+  const ROWS: Record<string, Row> = {
+    "a lone ! enters command mode; Enter runs it and leaves the mode": { keys: ["!", "ls -la", "\r"], runs: ["ls -la"], frame: /> / },
+    "the mode shows ! and a local-only placeholder": { keys: ["!"], frame: /! +a local shell command · never sent to agy/ },
+    "a batched !cmd⏎ on an empty prompt stays text and its Enter is dropped": { keys: ["!echo private\r"], frame: /> !echo private/ },
+    "a batched cmd⏎ after ! is text; only a separate Enter runs it": { keys: ["!", "echo hi\r", { wait: /! echo hi/ }, "\r"], runs: ["echo hi"] },
+    "a space before ! is ordinary text": { keys: [" !ls", "\r"], submits: [" !ls"] },
+    "a mid-line ! is ordinary text": { keys: ["a", "!", "b", "\r"], submits: ["a!b"] },
+    "a pasted ! is ordinary text": { keys: [paste("!ls"), "\r"], submits: ["!ls"] },
+    "Backspace on an empty command leaves the mode": { keys: ["!", BS, "hi", "\r"], submits: ["hi"] },
+    "Esc on an empty command leaves the mode": { keys: ["!", ESC, "hi", "\r"], submits: ["hi"] },
+    "a / command opens no slash menu and runs": {
+      commands: SAMPLE_COMMANDS,
+      keys: ["!", "/usr/bin/true", "\r"],
+      runs: ["/usr/bin/true"],
+      notFrame: /Run an autonomous goal/,
+    },
+    "a paste in command mode is text that waits for Enter": { keys: ["!", paste("echo a\necho b")], frame: /! echo a/ },
+    "Ctrl+Enter and Ctrl+X Ctrl+S never send a command": {
+      running: true,
+      keys: ["!", "ls", CTRL_ENTER, CTRL_X, CTRL_S],
+      cancels: 1,
+      frame: /! ls/,
+    },
+    "Ctrl+R accepts a command without running it": { history: ["prompt"], keys: ["!", "echo saved", "\r", "!", CTRL_R, "saved", "\r"], runs: ["echo saved"], frame: /! echo saved/ },
+    "↑ recalls commands, not prompts": { history: ["prompt one"], keys: ["!", "ls", "\r", "!", UP, "\r"], runs: ["ls", "ls"] },
+    "↑ in a prompt never recalls a command": { keys: ["!", "ls", "\r", UP], runs: ["ls"], notFrame: /> ls/ },
+    "a refused launch keeps the command": { accept: false, keys: ["!", "ls", "\r"], runs: ["ls"], frame: /! ls/ },
+    "Ctrl+U in a command never yanks into a prompt": { keys: ["!", "secret", CTRL_U, BS, CTRL_Y, "\r"], notFrame: /secret/ },
+  };
+
+  it.each(Object.entries(ROWS))("%s", async (_name, row) => {
+    const onRunCommand = vi.fn((_command: string) => row.accept ?? true);
+    const h = await renderInput({
+      isTurnRunning: row.running ?? false,
+      availableCommands: row.commands ?? [],
+      historyEntries: row.history ?? [],
+      chordKeys: true,
+      sessionKey: "s1",
+      onNotice: vi.fn(),
+      onRunCommand,
+    });
+    await h.press(...row.keys);
+    expect(onRunCommand.mock.calls.map((c) => c[0])).toEqual(row.runs ?? []);
+    expect(h.submits().map((c) => c[0])).toEqual(row.submits ?? []);
+    expect(h.props.onForceSend).not.toHaveBeenCalled();
+    expect(h.props.onCancel).toHaveBeenCalledTimes(row.cancels ?? 0);
+    if (row.frame) await vi.waitFor(() => expect(h.frame()).toMatch(row.frame!));
+    if (row.notFrame) expect(h.frame()).not.toMatch(row.notFrame);
+  });
+
+  it("Esc goes to onEscape first, so a running command stops before the turn is cancelled", async () => {
+    const onEscape = vi.fn(() => true);
+    const h = await renderInput({ isTurnRunning: true, onEscape, onRunCommand: () => true });
+    await h.press("draft", ESC);
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(h.props.onCancel).not.toHaveBeenCalled();
+  });
+
+  it("a command typed in one session waits there and never becomes a prompt in another", async () => {
+    const onRunCommand = vi.fn(() => true);
+    const h = await renderInput({ sessionKey: "a", onRunCommand });
+    await h.press("!", "ls");
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} sessionKey="b" onRunCommand={onRunCommand} />);
+    });
+    await vi.waitFor(() => expect(h.frame()).not.toMatch(/ls/));
+    await h.press("\r");
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} sessionKey="a" onRunCommand={onRunCommand} />);
+    });
+    await vi.waitFor(() => expect(h.frame()).toMatch(/! ls/));
+    await h.press("\r");
+    expect(onRunCommand.mock.calls).toEqual([["ls"]]);
+    expect(h.submits()).toEqual([]);
+  });
+});
+
 describe("PromptInput Ctrl+X chord expiry", () => {
   const EXPIRE: Record<string, (h: Rendered) => Promise<void>> = {
     "just under the timeout (control: still armed)": async () => {

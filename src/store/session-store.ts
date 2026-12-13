@@ -6,6 +6,8 @@ import type {
   PendingPermission,
   SessionMetadata,
   SessionState,
+  ToolCallRecord,
+  TranscriptEntry,
   TurnUsage,
 } from "../types/acp.js";
 import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
@@ -85,6 +87,7 @@ export class SessionStore {
   private readonly activeListeners = new Set<() => void>();
   private readonly badgeListeners = new Set<() => void>();
   private readonly localMetaListeners = new Set<() => void>();
+  private readonly transcriptDropListeners = new Set<(sessionId: string) => void>();
   private readonly badgeThrottleMs: number;
   private readonly activeEmitIntervalMs: number;
   private readonly localMetaStore: LocalSessionMetaStore;
@@ -433,6 +436,7 @@ export class SessionStore {
 
   /** Clear the transcript (entries and active turn); keeps metadata, title, color and usage. */
   resetTranscript(sessionId: string): void {
+    this.emitTranscriptDropped(sessionId);
     this.transitionSession(sessionId, (session) => ({
       ...withHeldEscape(session, undefined),
       entries: [],
@@ -446,8 +450,13 @@ export class SessionStore {
     sessionId: string,
     snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">,
   ): void {
-    // A tail held by the failed replay belongs to none of the restored turns.
-    this.transitionSession(sessionId, (session) => ({ ...withHeldEscape(session, undefined), ...snapshot }));
+    // A tail held by the failed replay belongs to none of the restored turns. `!` rows are
+    // left out: their commands were stopped with the reset, so they must not come back running.
+    this.transitionSession(sessionId, (session) => ({
+      ...withHeldEscape(session, undefined),
+      ...snapshot,
+      entries: snapshot.entries.filter((entry) => !entry.local),
+    }));
   }
 
   setActiveSession(id: string): void {
@@ -465,6 +474,7 @@ export class SessionStore {
     if (!this.sessions.has(id)) {
       return;
     }
+    this.emitTranscriptDropped(id);
     const wasActive = this.activeSessionId === id;
     this.sessions.delete(id);
     this.checkouts?.retain(this.checkoutFolders());
@@ -559,6 +569,46 @@ export class SessionStore {
     );
   }
 
+  /** Add a running `!` command row; returns its entry id, or null if the session is gone. */
+  appendLocalCommand(sessionId: string, command: string): string | null {
+    if (!this.sessions.has(sessionId)) return null;
+    const id = this.nextEntryId();
+    const toolCallId = `local-${id}`;
+    const entry: TranscriptEntry = {
+      id,
+      role: "system",
+      local: true,
+      text: "",
+      blocks: [{ kind: "tool_call", toolCallId }],
+      toolCalls: [{ toolCallId, name: "shell", local: true, title: `Local · ${command}`, command, kind: "execute", status: "in_progress", locations: [] }],
+      timestamp: this.now(),
+    };
+    this.transitionSession(sessionId, (session) => ({ ...session, entries: [...session.entries, entry] }));
+    return id;
+  }
+
+  /** Whether a `!` command row is still in the transcript (not reset, reloaded or closed). */
+  hasLocalCommand(sessionId: string, entryId: string): boolean {
+    const entries = this.sessions.get(sessionId)?.entries ?? [];
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      if (entries[i]!.id === entryId) return entries[i]!.local === true;
+    }
+    return false;
+  }
+
+  /** Update a `!` command row's call; a row that is gone stays gone. */
+  updateLocalCommand(sessionId: string, entryId: string, patch: Partial<ToolCallRecord>): void {
+    if (!this.hasLocalCommand(sessionId, entryId)) return;
+    this.transitionSession(sessionId, (session) => ({
+      ...session,
+      entries: session.entries.map((entry) =>
+        entry.id === entryId && entry.local
+          ? { ...entry, toolCalls: entry.toolCalls.map((call) => ({ ...call, ...patch })) }
+          : entry,
+      ),
+    }));
+  }
+
   appendSystemMessage(sessionId: string, text: string): void {
     this.transitionSession(sessionId, (session) =>
       applySystemMessage(session, text, this.nextEntryId()),
@@ -578,6 +628,18 @@ export class SessionStore {
       this.activePending = false;
       this.emitActive();
     }
+  }
+
+  /** Called with a session id when its transcript is reset or the session is removed. */
+  subscribeTranscriptDrops(listener: (sessionId: string) => void): () => void {
+    this.transcriptDropListeners.add(listener);
+    return () => {
+      this.transcriptDropListeners.delete(listener);
+    };
+  }
+
+  private emitTranscriptDropped(sessionId: string): void {
+    for (const listener of [...this.transcriptDropListeners]) listener(sessionId);
   }
 
   subscribeActive(listener: () => void): () => void {

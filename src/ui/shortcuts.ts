@@ -46,6 +46,8 @@ export const SHORTCUTS = {
   submitOrQueue: { keys: "Enter", action: "Send, or queue while a turn runs", terms: "submit queue" },
   forceSend: { keys: "Ctrl+X Ctrl+S / Ctrl+Enter", action: "Interrupt and send now", terms: "send now force interrupt queue chord", hint: "send now" },
   cancelTurn: { keys: "Esc / Ctrl+X", action: "Cancel the running turn", terms: "stop interrupt", hint: "interrupt" },
+  localCommand: { keys: "!", action: "Run a local command from an empty prompt", terms: "shell terminal" },
+  stopCommand: { keys: "Esc", action: "Stop the local command before cancelling the turn", terms: "shell interrupt" },
   externalEditor: { keys: "Ctrl+G", action: "Edit the draft in $VISUAL / $EDITOR (never sends)", terms: "editor vim nano code compose" },
   recallQueued: { keys: "↑", action: "Edit the last queued prompt when the prompt is empty", terms: "queue", hint: "edit" },
   resumeQueue: { keys: "Enter", action: "Resume a paused queue when the prompt is empty", terms: "queue", hint: "sends next" },
@@ -91,7 +93,7 @@ export interface ShortcutGroup {
 export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   {
     title: "Editing",
-    ids: ["lineBreak", "deleteWordBack", "deleteWordForward", "deleteToLineEdge", "deleteChar", "yank", "selectText", "copySelection", "clearPrompt", "externalEditor"],
+    ids: ["lineBreak", "deleteWordBack", "deleteWordForward", "deleteToLineEdge", "deleteChar", "yank", "selectText", "copySelection", "clearPrompt", "externalEditor", "localCommand", "stopCommand"],
   },
   {
     title: "Navigation",

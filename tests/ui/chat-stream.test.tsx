@@ -13,7 +13,7 @@ import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
 import { toolCallHeader } from "../../src/ui/ToolCallRow.js";
-import { buildToolCallDocument, clampTop, pageRows, WrappedDocument } from "../../src/ui/tool-call-view.js";
+import { listViewableCalls, buildToolCallDocument, clampTop, pageRows, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import { findTranscriptMatches } from "../../src/ui/transcript-search.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
@@ -53,7 +53,7 @@ import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { getModelPaletteEntry, ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
-import { SessionStore } from "../../src/store/session-store.js";
+import { createSessionState, SessionStore } from "../../src/store/session-store.js";
 import { type ChatDetail } from "../../src/store/local-config.js";
 import { test } from "vitest";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
@@ -1398,6 +1398,22 @@ describe("mouse drag selection", () => {
 });
 
 describe("virtual rows and height estimates", () => {
+  it.each(["minimal", "balanced", "detailed"] as const)("local command preview, copy, search and pager in %s", async (chatDetail) => {
+    const store = new SessionStore();
+    store.upsertSession(createSessionState("s", "/repo"));
+    const id = store.appendLocalCommand("s", "pwd")!;
+    store.updateLocalCommand("s", id, { status: "completed", exitCode: 0, resultText: "local-output" });
+    const session = store.getSession("s")!;
+    const entry = session.entries[0]!;
+    const rows = extractUnmountedVirtualRows([entry], virtualOpts(80, { chatDetail }), { startIndex: 1, endIndex: 1, virtualized: true }, 0, 100);
+    const text = extractSelectedText([...rows.values()], { startRow: 0, startCol: 0, endRow: rows.size - 1, endCol: 79 });
+    const shown = await renderedRows(entry, 80, { chatDetail });
+    expect(rows.size).toBe(shown.length + 1);
+    for (const content of [text, shown.join("\n")]) expect(content).toMatch(/local.*pwd.*exit 0[\s\S]*local-output/i);
+    expect(findTranscriptMatches([entry], "local-output", "text")).toMatchObject([{ entryId: id, part: "output" }]);
+    expect(buildToolCallDocument(listViewableCalls(session)[0]!.toolCall)).toContainEqual(expect.objectContaining({ text: "local-output" }));
+  });
+
   const virtualOpts = (width: number, extra: Record<string, unknown> = {}) => ({
     viewportHeight: 8,
     headerRows: 0,

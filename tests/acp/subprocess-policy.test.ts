@@ -28,6 +28,13 @@ import {
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
 import { compareSemver, extractVersion } from "../../src/util/semver.js";
+import {
+  OUTPUT_HEAD_BYTES,
+  OUTPUT_TAIL_BYTES,
+  OutputWindow,
+  resolveLocalShell,
+  startLocalCommand,
+} from "../../src/input/local-shell.js";
 import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 
@@ -1314,5 +1321,76 @@ describe("policy static checks over src/", () => {
     const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     const forbidden = files.filter(({ text }) => /\.gemini\b|keytar|keyring|libsecret|secret-tool|find-generic-password/i.test(code(text)));
     expect(forbidden.map(({ rel }) => rel)).toEqual([]);
+  });
+});
+
+describe("local ! commands (local-shell)", () => {
+  it.each([
+    ["POSIX uses an absolute $SHELL", { SHELL: "/bin/bash" }, "linux", { cmd: "/bin/bash", args: ["-c", "ls | wc"] }],
+    ["POSIX ignores a relative $SHELL", { SHELL: "bash" }, "darwin", { cmd: "/bin/sh", args: ["-c", "ls | wc"] }],
+    ["Windows uses a fully qualified ComSpec", { ComSpec: "D:\\Tools\\cmd.exe" }, "win32", { cmd: "D:\\Tools\\cmd.exe", args: ["/d", "/s", "/c", '"ls | wc"'] }],
+    ["Windows ignores a relative ComSpec", { ComSpec: "cmd.exe", SystemRoot: "E:\\Win\\" }, "win32", { cmd: "E:\\Win\\System32\\cmd.exe", args: ["/d", "/s", "/c", '"ls | wc"'] }],
+    ["Windows with nothing set", {}, "win32", { cmd: "C:\\Windows\\System32\\cmd.exe", args: ["/d", "/s", "/c", '"ls | wc"'] }],
+  ] as const)("resolveLocalShell: %s", (_name, env, platform, expected) => {
+    expect(resolveLocalShell("ls | wc", { ...env }, platform)).toMatchObject(expected);
+  });
+
+  it("keeps the first 64 KiB and the last 192 KiB without splitting a character", () => {
+    const window = new OutputWindow();
+    const unit = Buffer.from("é", "utf8"); // two bytes, so odd cuts would split it
+    const total = OUTPUT_HEAD_BYTES + OUTPUT_TAIL_BYTES + 10_001;
+    const all = Buffer.concat(Array.from({ length: Math.ceil(total / 2) }, () => unit));
+    for (let i = 0; i < all.length; i += 4093) window.push(all.subarray(i, i + 4093));
+    const { head, tail, omittedBytes } = window.read();
+    expect(head).toMatch(/^é+$/);
+    expect(tail).toMatch(/^é+$/);
+    expect(Buffer.byteLength(head) + Buffer.byteLength(tail) + omittedBytes).toBe(all.length);
+    expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(OUTPUT_TAIL_BYTES);
+  });
+
+  async function run(command: string, cwd = os.tmpdir()) {
+    const output = new OutputWindow();
+    const handle = startLocalCommand({ command, cwd, env: process.env, output, onOutput: () => {} });
+    return { handle, output, result: handle.done };
+  }
+
+  it.runIf(isPosix)("merges stdout and stderr in order and reports a nonzero exit", async () => {
+    const { output, result } = await run("echo one; echo two >&2; echo three; exit 3");
+    await expect(result).resolves.toMatchObject({ exitCode: 3, stopped: false });
+    // The two pipes may become readable in either order. Each pipe preserves its own order.
+    const lines = output.read().head.trim().split("\n");
+    expect(lines.filter(line => line !== "two")).toEqual(["one", "three"]);
+    expect(lines.filter(line => line === "two")).toHaveLength(1);
+  });
+
+  it.runIf(isPosix)("runs in the given folder, one shell per command", async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sg-local-cwd-")));
+    try {
+      const { output, result } = await run("pwd; cd / && pwd", dir);
+      await result;
+      expect(output.read().head).toBe(`${dir}\n/\n`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(isPosix)("stop kills the whole group, even a child that ignores TERM and holds the pipe after the shell exits", async () => {
+    const { handle, output, result } = await run("(trap '' TERM; echo started; sleep 30; echo late) &");
+    await vi.waitFor(() => expect(output.read().head).toContain("started"));
+    handle.stop();
+    await expect(result).resolves.toMatchObject({ stopped: true });
+    expect(output.read().head).not.toContain("late");
+  });
+
+  it("a shell that can't start settles once with the error", async () => {
+    const output = new OutputWindow();
+    const handle = startLocalCommand({ command: "true", cwd: path.join(os.tmpdir(), "sg-no-such-folder-xyz"), env: process.env, output, onOutput: () => {} });
+    await expect(handle.done).resolves.toMatchObject({ exitCode: null, error: expect.any(String) });
+  });
+
+  it.runIf(!isPosix)("Windows runs a quoted pipeline through cmd.exe", async () => {
+    const { output, result } = await run('echo "a b" | findstr "a"');
+    await expect(result).resolves.toMatchObject({ exitCode: 0 });
+    expect(output.read().head).toContain('"a b"');
   });
 });

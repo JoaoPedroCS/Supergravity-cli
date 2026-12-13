@@ -354,8 +354,8 @@ export function fittedToolHeader(
   const pathIcon = header.iconPath ? iconForPath(header.iconPath, options.fileIcons) : "";
   const added = diffPreview?.added ? `+${diffPreview.added}` : "";
   const removed = diffPreview?.removed ? `−${diffPreview.removed}` : "";
-  const exitText = toolCall.exitCode ? `exit ${toolCall.exitCode}` : "";
-  const statusWord = toolCallStatusWord(toolCall) ?? "";
+  const exitText = toolCall.exitCode || (toolCall.local && toolCall.exitCode === 0) ? `exit ${toolCall.exitCode}` : "";
+  const statusWord = toolCall.local && toolCall.interrupted ? "stopped" : toolCallStatusWord(toolCall) ?? "";
   const suffix = [added, removed, exitText, statusWord].filter((part) => part.length > 0);
   const prefixWidth = cellWidth(`${style.statusIcon} ${style.glyph ? `${style.glyph} ` : ""}`);
   const suffixWidth = suffix.length > 0 ? 1 + cellWidth(suffix.join(" ")) : 0;

@@ -57,7 +57,7 @@ export function listViewableCalls(session: SessionState): ViewableCall[] {
   const out: ViewableCall[] = [];
   const entries = session.activeTurn ? [...session.entries, session.activeTurn] : session.entries;
   for (const entry of entries) {
-    if (entry.hidden || entry.role !== "assistant") continue;
+    if (entry.hidden || (entry.role !== "assistant" && !entry.local)) continue;
     for (const toolCall of entry.toolCalls) {
       if (!isHiddenToolCall(toolCall)) out.push({ entry, toolCall });
     }
@@ -80,7 +80,7 @@ export function hidesContent(
   view: TranscriptView,
 ): boolean {
   if (!shownAsRow) return true;
-  const detailed = view.chatDetail === "detailed" || view.expanded;
+  const detailed = toolCall.local || view.chatDetail === "detailed" || view.expanded;
   if (!view.expanded && classifyToolCallCategory(toolCall) === "execute") {
     const command = toolCallCommand(toolCall);
     if (command) {
@@ -114,10 +114,10 @@ export function pickViewTarget(session: SessionState, view: TranscriptView): Too
   let newest: ToolViewTarget | null = null;
   for (let i = session.entries.length; i >= 0; i--) {
     const entry = i === session.entries.length ? session.activeTurn : session.entries[i];
-    if (!entry || entry.hidden || entry.role !== "assistant") continue;
+    if (!entry || entry.hidden || (entry.role !== "assistant" && !entry.local)) continue;
     const expanded = view.overrides?.get(entry.id) ?? view.expanded;
-    const minimal = !expanded && view.chatDetail === "minimal";
-    const balanced = !expanded && view.chatDetail === "balanced";
+    const minimal = !entry.local && !expanded && view.chatDetail === "minimal";
+    const balanced = !entry.local && !expanded && view.chatDetail === "balanced";
     const pills = balanced ? pillIds(entry, entry === session.activeTurn) : null;
     for (let j = entry.toolCalls.length - 1; j >= 0; j--) {
       const toolCall = entry.toolCalls[j]!;

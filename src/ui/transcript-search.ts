@@ -38,7 +38,7 @@ interface SearchOptions {
 function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[] {
   const lines: SearchLine[] = [];
   const strip = entry.hideNumberedChoices;
-  if (entry.role !== "assistant") {
+  if (entry.role !== "assistant" && !entry.local) {
     const text = entry.role === "user" ? userBubbleText(entry.text, strip)
       : strip ? stripTrailingNumberedChoices(entry.text) : entry.text;
     return text.toLowerCase().split(/\r?\n/).map((text, line) => ({ part: "text", block: entry.role, text, line }));

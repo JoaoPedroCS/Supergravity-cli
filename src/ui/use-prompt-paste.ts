@@ -9,6 +9,7 @@ import { isCandidateImagePath } from "../input/image-path.js";
 import {
   attachImage,
   insertPasted,
+  insertAt,
   normalizeNewlines,
   sanitizeInput,
   type InputState,
@@ -32,11 +33,12 @@ interface PromptPasteOptions {
 
 export interface PromptPaste {
   /** Read the clipboard (Ctrl+V or an empty bracketed paste) into the draft. */
-  pasteClipboard: () => void;
+  pasteClipboard: (textOnly?: boolean) => void;
   /**
    * Insert pasted text, or attach it as an image when it is a path to a .png/.jpg/.webp
    * file (pasted or dragged in). Without image support the path stays as text.
    */
+  insertCommandText: (raw: string) => void;
   insertPastedText: (raw: string) => void;
   /** Drop every clipboard or image read still in flight. */
   invalidate: () => void;
@@ -72,6 +74,11 @@ export function usePromptPaste({
     onAttachError?.(error instanceof Error ? error.message : String(error));
   };
 
+  const insertCommandText = (raw: string): void => {
+    const text = sanitizeInput(stripTerminalControls(normalizeNewlines(raw), { keepLayout: true }));
+    if (text) commitState(insertAt(stateRef.current, text));
+  };
+
   const insertPastedText = (raw: string): void => {
     // Pasted logs carry colour codes and BEL/BS; keep only text, newlines and tabs.
     const text = sanitizeInput(stripTerminalControls(normalizeNewlines(raw), { keepLayout: true }));
@@ -100,7 +107,7 @@ export function usePromptPaste({
     );
   };
 
-  const pasteClipboard = (): void => {
+  const pasteClipboard = (textOnly = false): void => {
     if (!readClipboardContent && readClipboardImage && !imagesSupported) {
       onAttachError?.(IMAGES_UNSUPPORTED_MESSAGE);
       return;
@@ -119,7 +126,9 @@ export function usePromptPaste({
         if (isStale()) {
           return;
         }
-        if (content.kind === "text") {
+        if (textOnly) {
+          if (content.kind === "text") insertCommandText(content.text);
+        } else if (content.kind === "text") {
           insertPastedText(content.text);
         } else if (imagesSupported) {
           commitState(attachImage(stateRef.current, content.image));
@@ -137,6 +146,7 @@ export function usePromptPaste({
 
   return {
     pasteClipboard,
+    insertCommandText,
     insertPastedText,
     invalidate: () => {
       genRef.current += 1;

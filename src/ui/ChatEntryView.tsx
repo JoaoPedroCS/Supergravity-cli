@@ -27,6 +27,11 @@ import {
 } from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
+/** The mark beside an assistant turn, or `!` beside a command sgy ran locally. */
+export function entryGutter(entry: Pick<TranscriptEntry, "local">): string {
+  return entry.local ? "!" : "◆";
+}
+
 /** The mark beside a system line: a failure mark for errors, a dot for notices. */
 export function systemGutter(entry: Pick<TranscriptEntry, "tone">): string {
   return entry.tone === "error" ? "✗" : "·";
@@ -376,7 +381,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     );
   }
 
-  if (entry.role === "system") {
+  if (entry.role === "system" && !entry.local) {
     const displayText = stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
@@ -425,8 +430,8 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         clock={clock}
       />
     );
-  const isMinimal = !transcriptExpanded && linkOptions.chatDetail === "minimal";
-  const isBalanced = !transcriptExpanded && linkOptions.chatDetail === "balanced";
+  const isMinimal = !entry.local && !transcriptExpanded && linkOptions.chatDetail === "minimal";
+  const isBalanced = !entry.local && !transcriptExpanded && linkOptions.chatDetail === "balanced";
   const renderedBlocks: RenderedBlock[] = [];
   if (isBalanced) {
     const balancedItems = buildBalancedRenderItems(entry, { isStreaming, stripChoices });
@@ -650,7 +655,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     <Box flexDirection="row" marginBottom={1} gap={1}>
       <Box flexShrink={0}>
         <Text bold color={accent}>
-          ◆
+          {entryGutter(entry)}
         </Text>
       </Box>
       <Box flexDirection="column" flexGrow={1} flexShrink={1} flexBasis={0}>

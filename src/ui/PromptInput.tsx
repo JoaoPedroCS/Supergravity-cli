@@ -57,6 +57,7 @@ import { useTerminalSize } from "./text-layout.js";
 import { usePromptPaste } from "./use-prompt-paste.js";
 import { useDraftEditor, type EditDraft } from "./use-external-editor.js";
 import { useKeyChord } from "./use-key-chord.js";
+import { useShellMode, type SessionShellState } from "./use-shell-mode.js";
 import { useTheme } from "./theme.js";
 
 /** Imperative handle the App uses for Ctrl+C. */
@@ -185,7 +186,23 @@ export interface PromptInputProps {
   turnKey?: string | null;
   /** Shows a short-lived hint (the chord's continuations). */
   onNotice?: (message: string) => void;
+  /** The active-session prompt: `!` enters command mode, Enter runs it here (false keeps the draft). */
+  shellSessions?: Map<string, SessionShellState>;
+  onRunCommand?: (command: string) => boolean;
+  /** Runs first on a prompt-level Esc; true when it was used (stopping a `!` command). */
+  onEscape?: () => boolean;
 }
+
+/** A command has no slash menu or `@` mentions. */
+const NO_DROPDOWN = {
+  items: [],
+  selectedIndex: 0,
+  emptyLabel: undefined,
+  handleEscape: () => false,
+  handleEnter: () => false,
+  handleTab: () => {},
+  handleArrow: () => false,
+} as const;
 
 const CHORD_HINT = "Ctrl+X pressed · Ctrl+S sends the draft now";
 const CHORD_HINT_RUNNING = "Interrupting… · Ctrl+S sends the draft now";
@@ -254,6 +271,9 @@ export const PromptInput = React.memo(function PromptInput({
   chordKeys = false,
   turnKey = null,
   onNotice,
+  shellSessions,
+  onRunCommand,
+  onEscape,
   ref,
 }: PromptInputProps): React.JSX.Element {
   const { accent, dimAccent, colorMode, semantic } = useTheme();
@@ -275,7 +295,8 @@ export const PromptInput = React.memo(function PromptInput({
   // The draft Ctrl+C last cleared: the newest entry ↑ recalls until the next submit.
   const localStash = useRef<string | null>(null);
   const stashRef = stash ?? localStash;
-  const killRef = useRef("");
+  // Kill/yank text, kept apart for prompts and `!` commands.
+  const promptKillRef = useRef("");
   const consumedDraftIdRef = useRef<number | null>(null);
   const visualRowsRef = useRef<VisualRowsCache | null>(null);
   const windowStartRef = useRef(0);
@@ -327,11 +348,13 @@ export const PromptInput = React.memo(function PromptInput({
     loadPastedImage,
     ...(workspaceRoot ? { cwd: workspaceRoot } : {}),
   });
-  const chord = useKeyChord(chordKeys && !disabled, turnKey);
+  const shell = useShellMode({ sessions: shellSessions, insertCommandText: paste.insertCommandText, enabled: onRunCommand !== undefined, sessionKey, stateRef, commitState, resetInput: (next) => resetInput(next), onRun: onRunCommand });
+  const chord = useKeyChord(chordKeys && !disabled && !shell.active, turnKey);
   // A session or folder change must not let a read that started in the old one land in the new draft.
   useEffect(() => {
     paste.invalidate(); // only bumps a generation ref, so a fresh closure each render is fine
     chord.disarm();
+    if (historySearchRef.current.isActive()) historySearchRef.current.close();
   }, [sessionKey]);
   /** Replace a draft that is being discarded (clear, submit, picker, completion). */
   const resetInput = (next: InputState): void => {
@@ -342,7 +365,7 @@ export const PromptInput = React.memo(function PromptInput({
   };
 
   const historySearch = useHistorySearch({
-    entries: historyEntries,
+    entries: shell.active ? shell.memory.recall : historyEntries,
     onAccept: (text, cursor) => {
       resetInput({ ...EMPTY_STATE, value: text, cursor });
     },
@@ -362,7 +385,7 @@ export const PromptInput = React.memo(function PromptInput({
     onError: onAttachError,
   });
 
-  const dropdown = usePromptDropdown({
+  const promptDropdown = usePromptDropdown({
     state,
     availableCommands,
     workspaceRoot,
@@ -377,6 +400,7 @@ export const PromptInput = React.memo(function PromptInput({
     },
     slashFilter,
   });
+  const dropdown = shell.active ? NO_DROPDOWN : promptDropdown;
 
   useEffect(() => {
     if (!pendingDraft || consumedDraftIdRef.current === pendingDraft.id) {
@@ -384,7 +408,7 @@ export const PromptInput = React.memo(function PromptInput({
     }
     consumedDraftIdRef.current = pendingDraft.id;
     const current = stateRef.current;
-    if (current.value.length === 0 && current.images.length === 0) {
+    if (current.value.length === 0 && current.images.length === 0 && shell.yieldToPrompt()) {
       resetInput(draftToState(pendingDraft.text, pendingDraft.images ?? []));
     }
     onPendingDraftConsumed?.(pendingDraft.id);
@@ -400,6 +424,9 @@ export const PromptInput = React.memo(function PromptInput({
         if (searching) {
           historySearch.close();
         }
+        if (shell.clear()) {
+          return true;
+        }
         const current = stateRef.current;
         if (current.value.length === 0 && current.images.length === 0) {
           return searching;
@@ -411,7 +438,7 @@ export const PromptInput = React.memo(function PromptInput({
       },
       restore: (draft) => {
         const current = stateRef.current;
-        if (current.value.length > 0 || current.images.length > 0) {
+        if (current.value.length > 0 || current.images.length > 0 || !shell.yieldToPrompt()) {
           return false;
         }
         resetInput(draftToState(draft.text, draft.images ?? []));
@@ -440,6 +467,7 @@ export const PromptInput = React.memo(function PromptInput({
   };
 
   const handleReturn = (current: InputState): void => {
+    if (shell.isActive()) return;
     if (
       getSelectionRange(current) === null &&
       current.cursor > 0 &&
@@ -470,7 +498,7 @@ export const PromptInput = React.memo(function PromptInput({
   const triggerForceSendRef = useRef<(fromChord?: boolean) => void>(() => {});
   /** `chord`: the second key of `Ctrl+X Ctrl+S`, which may come after the interrupt settled. */
   triggerForceSendRef.current = (fromChord = false) => {
-    if (!onForceSend) {
+    if (!onForceSend || shell.isActive()) {
       return;
     }
     const current = stateRef.current;
@@ -547,6 +575,10 @@ export const PromptInput = React.memo(function PromptInput({
         historySearch.handleKey(input, key);
         return;
       }
+      if (shell.handleKey(input, key, current)) {
+        return;
+      }
+      const killRef = shell.isActive() ? shell.memory.kill : promptKillRef;
 
       if (chord.isArmed()) {
         chord.disarm();
@@ -575,6 +607,9 @@ export const PromptInput = React.memo(function PromptInput({
           commitState({ ...current, selectionAnchor: null });
           return;
         }
+        if (onEscape?.()) {
+          return;
+        }
         if (isTurnRunning) {
           onCancel();
         } else {
@@ -587,7 +622,7 @@ export const PromptInput = React.memo(function PromptInput({
         if (isTurnRunning) {
           onCancel();
         }
-        if (chordKeys) {
+        if (chordKeys && !shell.isActive()) {
           chord.arm();
           onNotice?.(isTurnRunning ? CHORD_HINT_RUNNING : CHORD_HINT);
         }
@@ -644,7 +679,7 @@ export const PromptInput = React.memo(function PromptInput({
         if (
           !key.shift &&
           isEmptyInput(current) &&
-          onIdleNavigate?.(key.upArrow ? "up" : "down")
+          !shell.isActive() && onIdleNavigate?.(key.upArrow ? "up" : "down")
         ) {
           return;
         }
@@ -653,7 +688,7 @@ export const PromptInput = React.memo(function PromptInput({
           key.upArrow &&
           current.value.length === 0 &&
           current.images.length === 0 &&
-          onRecallQueued?.()
+          !shell.isActive() && onRecallQueued?.()
         ) {
           return;
         }
@@ -677,14 +712,13 @@ export const PromptInput = React.memo(function PromptInput({
             commitState(moveCursor(current, boundary, true), false, true);
           }
         } else if (historyArrows) {
-          const stash = stashRef.current;
+          const stash = shell.isActive() ? shell.memory.stash : stashRef.current;
+          const history = shell.isActive() ? shell.memory.recall : historyEntries;
           const step = stepHistory(
             current,
             direction,
             historyNavRef.current,
-            stash === null || stash === historyEntries.at(-1)
-              ? historyEntries
-              : [...historyEntries, stash],
+            stash === null || stash === history.at(-1) ? history : [...history, stash],
           );
           if (step) {
             historyNavRef.current = step.nav;
@@ -700,7 +734,8 @@ export const PromptInput = React.memo(function PromptInput({
       }
 
       if (key.ctrl && !key.shift && !key.meta && input === "v") {
-        paste.pasteClipboard();
+        // A command takes typed or pasted text only, never a clipboard image.
+        paste.pasteClipboard(shell.isActive());
         return;
       }
 
@@ -763,7 +798,7 @@ export const PromptInput = React.memo(function PromptInput({
         !key.meta &&
         current.value.length === 0 &&
         current.images.length === 0 &&
-        onOpenHelp
+        !shell.isActive() && onOpenHelp
       ) {
         onOpenHelp();
         return;
@@ -787,7 +822,7 @@ export const PromptInput = React.memo(function PromptInput({
         const typedLine = splitTrailingEnter(input);
         if (typedLine === null) {
           // Terminals without bracketed paste deliver a paste as one raw chunk.
-          paste.insertPastedText(extractPastedText(input));
+          if (!shell.handlePaste(extractPastedText(input))) paste.insertPastedText(extractPastedText(input));
           return;
         }
         commitState(insertAt(current, sanitizeInput(extractPrintableInput(typedLine))));
@@ -804,6 +839,13 @@ export const PromptInput = React.memo(function PromptInput({
       chord.disarm();
       if (historySearch.isActive()) {
         historySearch.appendQuery(text);
+        return;
+      }
+      if (shell.isActive() && !text) {
+        paste.pasteClipboard(true);
+        return;
+      }
+      if (shell.handlePaste(text)) {
         return;
       }
       // An empty bracketed paste is how terminals report a non-text (image) clipboard.
@@ -915,7 +957,7 @@ export const PromptInput = React.memo(function PromptInput({
       >
         <Box flexShrink={0}>
           <Text color={caretColor} bold>
-            {"> "}
+            {shell.active ? "! " : "> "}
           </Text>
         </Box>
         <PromptWindow
@@ -933,7 +975,7 @@ export const PromptInput = React.memo(function PromptInput({
         />
         {state.value.length === 0 && state.images.length === 0 ? (
           <Text dimColor wrap="truncate-end">
-            {placeholder ?? promptPlaceholder(innerWidth - 1 /* caret cell */)}
+            {shell.active ? "a local shell command · never sent to agy" : (placeholder ?? promptPlaceholder(innerWidth - 1 /* caret cell */))}
           </Text>
         ) : null}
       </Box>
