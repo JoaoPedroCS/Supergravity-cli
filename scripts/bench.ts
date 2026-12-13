@@ -329,7 +329,7 @@ async function benchStreaming500Chunks(): Promise<{
   const chunks = buildStreamingChunks(500);
   const client = createStubClient();
 
-  const { stats, results } = await measureAsync(async () => {
+  const { results } = await measureAsync(async () => {
     const store = new SessionStore({ badgeThrottleMs: 100 });
     store.upsertSession(createPrePopulatedSession("bench-stream", 40, 14));
     store.setActiveSession("bench-stream");

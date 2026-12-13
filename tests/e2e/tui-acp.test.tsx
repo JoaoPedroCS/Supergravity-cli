@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import { cleanup, render } from "ink-testing-library";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { AcpClient } from "../../src/acp/client.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../src/acp/remote-control.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";

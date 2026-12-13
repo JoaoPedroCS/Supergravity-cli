@@ -20,11 +20,8 @@ import {
 } from "../../src/domain/models.js";
 import { type SessionState } from "../../src/types/acp.js";
 import {
-  getDefaultEffortForModel,
   getEffortDescription,
-  getEffortLevelColor,
   getEffortLevelsForModel,
-  getModelUseCase,
   getOrchestratorPresetInfo,
 } from "../../src/ui/effort-catalog.js";
 

@@ -18,7 +18,6 @@ import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import {
   createLocalConfigStore,
   DEFAULT_ORCHESTRATOR_CONFIG,
-  type LocalConfig,
   type LocalConfigPatch,
 } from "../../src/store/local-config.js";
 import { SessionStore, createSessionState } from "../../src/store/session-store.js";
@@ -64,7 +63,6 @@ import {
   MIN_MODAL_DETAIL_ROWS,
   MIN_PERMISSION_DETAIL_ROWS,
   permissionModalRows,
-  PROMPT_ROWS,
   promptRestRows,
   useLayoutBudget,
 } from "../../src/ui/app/use-layout-budget.js";
@@ -87,7 +85,6 @@ import { render as inkRender, Text } from "ink";
 import { PassThrough } from "node:stream";
 import { resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
 import { formatAutoCompactLine, formatModelWindow, formatTokenCount } from "../../src/ui/token-format.js";
-import { type LocalConfigStore } from "../../src/store/local-config.js";
 import { type BadgeSummary } from "../../src/types/acp.js";
 import { type AcpClientLike, type AppProps } from "../../src/ui/App.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";

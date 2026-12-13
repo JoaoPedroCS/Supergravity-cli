@@ -55,7 +55,6 @@ import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { getModelPaletteEntry, ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { createSessionState, SessionStore } from "../../src/store/session-store.js";
 import { type ChatDetail } from "../../src/store/local-config.js";
-import { test } from "vitest";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 
 type Instance = ReturnType<typeof render>;

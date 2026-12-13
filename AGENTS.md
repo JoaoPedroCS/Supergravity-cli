@@ -15,6 +15,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
 
 ## Commands
 - `npm test`: runs the vitest suite.
+- `npm run lint` checks TypeScript and TSX with Biome. `npm run format` rewrites those files. Generated mascot data and build and coverage output are excluded.
 - `npm run typecheck`: typechecks `src/` and `tests/`. Keep it at 0 errors. `npx tsc --noEmit` checks `src/` only.
 - `npm run build`: compiles `src/` to `dist/`.
 - `npm run dev`: runs from source. `npm start` runs `dist/cli.js`. Both run React's production build unless `NODE_ENV` is set (`src/react-runtime.ts`).
