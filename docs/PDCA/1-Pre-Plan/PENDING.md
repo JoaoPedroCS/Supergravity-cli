@@ -5,7 +5,7 @@ Everything still to do on Supergravity, in one place: open bugs, decisions waiti
 How to use this file:
 
 - Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
-- A concrete plan (for example `../2-Plan/v0.6.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
+- A concrete plan (for example `../2-Plan/v0.7.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
 - When an item ships, delete it here, add it to its version entry in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#version-history), record the behavior in `TEST_FEATURE_MAP.md`, and for a bug fix add one line to its version's Difficulties in `PROJECT_SCOPE.md` if it could come back.
 - Every item must keep the invariants in `AGENTS.md`.
 - Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.
@@ -19,10 +19,10 @@ Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 lar
 | Batch | Version | Theme | Findings | Points |
 | --- | --- | --- | --- | --- |
 | 2b | 0.4.1 | Recovering changes (split from 0.4.0, plan decision 9) | TUI H6 | 10 |
-| 4 | 0.6.0 | Editor, shell, tooling and loose ends | TUI L1, Grade L7, Grade L8, Grade S1, Grade S2, Grade S3, Extra E5, Extra E1 | 21 |
 | 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 23 |
 
 Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4), 2 (0.4.0: TUI H5, Grade L1, Grade L2) and 3 (0.5.0: TUI M2, M3, M5, M6, Grade L3–L6) shipped and were removed; TUI H4's worktree creation is still open in 4.2. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
+Batch 4 shipped in 0.6.0. The native scrollback part of E5 remains open in 4.5.
 
 ## 1. Bugs
 
@@ -45,12 +45,6 @@ Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4), 2 (0.4.0: TUI H5,
 - **Ctrl+Backspace sent as `^H`:** VTE-style terminals send `\x08` for Ctrl+Backspace, and `PromptInput` deletes one character instead of a word, while `TEST_FEATURE_MAP.md` §6 promises word delete. No `\x08` handling was found in `src/ui/prompt-keys.ts` on 11 December 2026; reproduce first. Treat `\x08` as word delete, or document the limit.
 - **OSC 52 under tmux:** `src/input/clipboard.ts` (about line 394) wraps OSC 52 in a DCS `tmux;` passthrough under `$TMUX`. tmux 3.3+ defaults drop the wrapped form but accept the raw one (verified in tmux 3.4). Emit raw OSC 52, or both. Check by hand with `set-clipboard` and `allow-passthrough` on and off (see `docs/TEST_FEATURE_MAP.md` §19).
 - **`TERM=dumb` still gets the alternate screen and mouse reporting** (verified in tmux). Only color and hyperlink detection look at `TERM=dumb` (`theme.ts`, `terminal.ts`). Skip the alt screen and mouse for `TERM=dumb`, keeping the terminal-restore invariant.
-- **Windows relative `PATH` entries (suspected, unverified)** (0.6.0 · Grade S1 · 1 point):
-
-  On Windows, `resolveAgySpawn` (`agy-command.ts:79-112`) doesn't skip relative `PATH` entries, so a `.` entry would resolve `agy.exe` from the current directory.
-- **Hidden keepalive turns can queue a user prompt (suspected, unverified)** (0.6.0 · Grade S3 · 2 points):
-
-  Hidden planner keepalive turns (`orchestrator-reaper.ts:179-188`, opt-in) can collide with a user's Enter, so the user's prompt is queued behind a `"."` turn they can't see. The queue should cover this, but I did not trace it end to end.
 
 ## 2. Code and docs disagree
 
@@ -60,12 +54,11 @@ Found by the test redesign (PR #4; plan recoverable with `git show 34901f3:docs/
 - **`delegate_task` effort:** `DELEGATE_TASK_EFFORTS` in `src/acp/mcp-server.ts` accepts `xhigh` (the old `FEATURES.md` said `low|medium|high`; `TEST_FEATURE_MAP.md` §14 now follows the code). Confirm `xhigh` is intended, or fix the code and the map.
 - **`/config get|set` keys:** it accepts only 8 `orchestrator.*` keys (`src/ui/app/slash-dispatch.ts`), while the docs imply any key. Fix the doc or extend the command.
 - **Dead code:** `SessionStore.flushActive` and `isUnderRoot` are only called from tests; `computeToolDiffStats` (`permission-details.ts`) has no callers. Delete them with their tests, or find a use.
-- **README platform section uses internal jargon** (0.6.0 · Grade L8 · 1 point): `README.md` calls macOS and Windows "First-class support implemented in Batch 18". Rewrite the platform section without the batch name. (The other two L8 bullets are done: `docs/TEST_REDESIGN_PLAN.md` was deleted, and `TEST_FEATURE_MAP.md` no longer pins line numbers.)
 
 ## 3. Decisions waiting on the owner
 
 Left out of the TUI UX overhaul on purpose. Each needs an owner decision before anyone builds it. Items that also need real work are in section 4 and marked "decision first".
-- **Key remaps** (still open): make `Ctrl+C` interrupt a running turn, add `Ctrl+X Ctrl+E` / `Ctrl+X Ctrl+S` fallbacks. Today `Ctrl+C` keeps its meaning.
+- **Key remaps** (still open). Decide whether Ctrl+C should interrupt a running turn and whether to add Ctrl+X Ctrl+E as an editor shortcut. Ctrl+X Ctrl+S already force-sends.
 - **Esc Esc on the prompt:** clear the draft, or offer a rewind-style menu.
 - **`Ctrl+D` on an empty prompt exits:** today `Ctrl+D` only deletes forward and does nothing on an empty prompt. (`Ctrl+Z` suspend shipped in 0.4.0.)
 - **`←` on an empty prompt opens the Agents view,** and `←` means different things across overlays: keep it, or move it behind another key.
@@ -121,42 +114,22 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
   Forking or reloading a conversation does not restore files. After a bad refactor, users may need to separate that turn’s edits from earlier uncommitted changes manually.
 
   **Improve and verify.** Explore before-and-after snapshots with a selective restore preview. Preserve pre-existing edits and flag conflicting changes made after the turn. Test with an already dirty file, an agent edit and a later user edit to the same file. Leave agy history untouched.
-- **Large diffs fall back to "everything removed, everything added"** (0.6.0 · Grade L7 · 3 points):
-
-  Confidence: reproduced. A 30k-line file with 3,000 scattered one-line edits produced 59,991 ops in about 40 ms. The bound protects responsiveness, but the preview is useless.
-
-  - **Where:** `src/util/diff.ts:16, 39, 72-77`.
-  - **Fix:** After the bound is hit, fall back to a patience or histogram diff over unique lines, or show stats only.
-
 ### 4.4 Everyday comfort
 
 - **Light and colorblind themes** (P1 · M; 0.7.0 · Extra E6 · 6 points; **decided**: yes, a light theme plus a daltonized theme alongside it; Decided by Joao, 12 December 2026; also style key hints consistently; from blind grade area 3 and recommendation 10): one truecolor palette, tuned for dark backgrounds. On white most colors fall far below WCAG's 4.5:1 for text, measured at review time: `#86EFAC` strings 1.4, `#5EEAD4` paths 1.5, `#4ADE80` added lines 1.7, `#FBBF24` approval box and warnings 1.7, `#F87171` removed lines 2.8, `#E2F1FF` Hydrogen accent 1.2. The approval box matters most for safety. Add a light `SemanticPalette` and light model accents, detect the background with OSC 11 behind a `theme: auto | dark | light` setting, and test the contrast of every text color in both palettes. Skip a big theme catalogue; two correct palettes are worth more. The daltonized theme ships with it. Related polish: `borderSubtle` contrast of at least 3:1 and an `ansi256` color tier (section 5).
 - **Alert when work finishes** (P1 · S, decision first): `use-attention.ts` rings the bell and sends OSC 9 only when a *background* session reaches `waiting_approval` or `waiting_input`. Alert when any turn longer than about 30 seconds ends; use focus reporting (`?1004h`) so the visible session alerts only when the window is unfocused; also set the window title with OSC 2. Make the setting three-way: off, needs me, needs me and finished.
 - **Better resume picker** (P1 · S): `/resume` filters as you type but shows only title and folder. `updatedAt` is fetched (`src/acp/session-lifecycle.ts`) and typed in `ResumePicker.tsx`, yet never shown or used. Sort newest first and show relative time; `Tab` switches between this project and all projects; add an error state with `r` to retry when `session/list` fails.
 - **One-key approvals** (P2 · S, decision first): `PermissionModal.tsx` handles only arrows and Enter. Use `y` for allow once, `n` for reject, and number keys for the rest (OpenTUI separates once `a`/`d` from always `A`/`D`). Match on the option's `kind`, not its position, and apply the same 250 ms guard that protects Enter.
-- **External editor** (P2 · S; 0.6.0 · TUI L1 · 4 points; **decided**: yes, on `Ctrl+G`; Decided by Joao, 12 December 2026): open the draft in `$VISUAL`/`$EDITOR`. Native `agy` and the Rust TUI use `Ctrl+G`, which Supergravity uses for "send now"; force-send moves to the `Ctrl+X Ctrl+S` chord, as in Claude Code. Configurable keybindings were not part of the decision.
-
-  Consider remappable shortcuts and an editor action using `VISUAL` or `EDITOR`. Check for conflicting bindings, update help from the active bindings and return edited text to the composer without sending it. Preserve the draft if launching the editor fails.
 - **[45/100 | Medium] `/handoff [focus]` command:** distill the session's relevant context (goal, key decisions, touched files, next steps, optionally steered by `[focus]`) and start a fresh session (`session/new`) seeded with it. No hidden prompt overhead; local-only slash handling unless `agy acp` advertises it.
 - **[40/100 | Easy] Setting to hide hints:** a `showHints` option in `/config` that hides `(shift+tab to cycle)` and `? for shortcuts` (`Esc to interrupt` and notices stay).
 
 ### 4.5 Engineering
 
 - **Release probe for new `agy` versions** (P1 · M): the verified baseline is agy 1.5.25, and one tracker counted 104 releases between 1 June and 3 December 2026, so manual checking won't hold. Turn the watch-list probe (section 7) into `npm run probe` (only `npm run bench` exists): run the steps, save the result as a fixture, and print what changed since the last version. Changes reported by a third-party tracker and not re-checked: 1.5.25 advertises `autoReview` metadata for auto-approved calls (re-check the "undocumented" ruling, then consider marking such calls); 1.5.26's default ACP mode accepts HTTP MCP servers (no action unless MCP servers are passed; the orchestrator passes `mcpServers: []`); 1.5.27 adds audio, video and PDF prompts over ACP (allow PDFs first, once `agy` advertises support).
-- **Local `!` shell mode and a native-scrollback dump** (0.6.0 · Extra E5 · 5 points):
-
-  Run `!` commands locally without injecting output into context, and dump to native scrollback like Claude Code's `[`. From areas 2 and 8 and recommendation 6. 
-
-  **Decided** (Decided by Joao, 12 December 2026): yes to `!` shell mode, run locally and never sent to agy. Injecting shell output into the context, and a rewind command, are rejected (prompt overhead, and no ACP RPC).
+- **Native scrollback dump** (Extra E5, deferred). Decide how to export the transcript to terminal scrollback from the alternate screen and return to the active session. Keep local output out of ACP.
 - **`@path#Lx-y` line ranges** (0.7.0 · Extra E8 · 2 points):
 
   Support line ranges in file mentions, locally, with no prompt overhead. From area 8.
-- **`heldEscapes` is a hidden global (suspected, unverified)** (0.6.0 · Grade S2 · 1 point):
-
-  `heldEscapes` is a module-level `Map` (`session-updates.ts:233`) shared by every `SessionStore` instance. It is cleaned on reset and remove, but this is a hidden global for tests and future multi-store use.
-- **Lint, stricter types and a coverage gate** (0.6.0 · Extra E1 · 4 points):
-
-  Add ESLint or Biome and a formatter, enable `noUncheckedIndexedAccess` (214 non-null assertions today) and add a coverage gate in CI. From blind grade areas 5 and 6 and recommendation 8.
 - **Property tests and shorter scenario tests** (0.7.0 · Extra E2 · 3 points):
 
   Add property or fuzz tests for the sanitizer and markdown parser covering every store ingress, and split the long multi-behavior tests (for example `tui-acp.test.tsx:101`). From areas 6 and 9 and recommendation 8.

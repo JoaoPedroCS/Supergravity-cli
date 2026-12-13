@@ -147,5 +147,16 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Full-suite load made `waitForFrame` time out with the expected frame already drawn; the helper now evaluates the last frame before failing.
   - A link labelled `README.md` that points at GitHub shows `(github.com)` (`.md` is a TLD). Accepted.
 
+### 0.6.0 — external editor, local commands and reliability (PR #11, `968b8d5`, 13 December 2026)
+
+- Ctrl+G opens the chat or Agents draft in the external editor on Linux and macOS. Keep image labels intact and discard stale edits. Windows editing awaits console verification. Ctrl+X Ctrl+S and Ctrl+Enter force-send.
+- A standalone `!` in an empty chat prompt enters local command mode. Each session can run one command alongside agy. Command history and output stay local. Transcript replacement stops the child and removes its rows.
+- Windows resolves agy only from absolute drive or UNC folders. The README documents platform limits. Large diffs use patience anchors when bounded Myers runs out of work.
+- Enabled Biome, strict indexed access and a coverage gate on Ubuntu with Node 24.
+- **Difficulties**
+  - A partial terminal escape leaked between stores with matching turn IDs. Each session now owns its pending escape.
+  - A late Planner ping could dispatch a waiting prompt after a session error. Recheck the session after cancellation before sending.
+  - Startup RPCs can precede mouse reporting. The SIGTERM test now waits for both. On Windows, relative fixtures must share the checkout drive and cleanup retries transient locks on `agy.cmd`.
+
 ## Next
 Planned versions (0.4.1–0.7.0) are in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
