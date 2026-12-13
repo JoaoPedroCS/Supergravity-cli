@@ -35,7 +35,7 @@ import {
   resolveLocalShell,
   startLocalCommand,
 } from "../../src/input/local-shell.js";
-import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
+import { expectedAgyCommand, gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 
 vi.mock(import("node:child_process"), { spy: true });
@@ -67,8 +67,8 @@ function recordingSpawn(child: FakeChild, error?: Error) {
 }
 
 const tmpDirs: string[] = [];
-function tmpDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+function tmpDir(prefix: string, parent = os.tmpdir()): string {
+  const dir = fs.mkdtempSync(path.join(parent, prefix));
   tmpDirs.push(dir);
   return dir;
 }
@@ -196,7 +196,11 @@ describe("runAgyCommand", () => {
     act(child, run);
     await expect(run.promise).resolves.toEqual(expected);
     expect(calls).toEqual([
-      { cmd: "agy", args: ["usage", "--json"], opts: expect.objectContaining({ stdio: ["ignore", "pipe", "pipe"] }) },
+      {
+        cmd: expectedAgyCommand,
+        args: ["usage", "--json"],
+        opts: expect.objectContaining({ stdio: ["ignore", "pipe", "pipe"] }),
+      },
     ]);
     run.abort(); // settles once: a late abort neither re-settles nor signals again
     expect(child.killCalls).toEqual(kills);
@@ -562,14 +566,14 @@ describe("resolveAgySpawn (Windows absolute PATH lookup)", () => {
   });
 
   it("a real shim behind a relative PATH entry is never used", () => {
-    const shimDir = tmpDir("sgy-win-rel-");
+    const shimDir = tmpDir("sgy-win-rel-", process.cwd());
     fs.writeFileSync(path.join(shimDir, "agy.exe"), "");
     const relative = path.relative(process.cwd(), shimDir);
     expect(() => resolveAgySpawn(["acp"], { platform: "win32", env: { PATH: relative } })).toThrow(/absolute PATH/);
   });
 
   it.runIf(!isPosix)("finds a real shim in an absolute folder after a relative one", () => {
-    const relDir = tmpDir("sgy-win-rel-");
+    const relDir = tmpDir("sgy-win-rel-", process.cwd());
     const absDir = tmpDir("sgy-win-abs-");
     fs.writeFileSync(path.join(relDir, "agy.exe"), "");
     fs.writeFileSync(path.join(absDir, "agy.cmd"), "@echo off\r\n");

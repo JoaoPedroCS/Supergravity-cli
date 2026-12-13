@@ -16,6 +16,7 @@ import {
 } from "../../src/acp/quota.js";
 import { formatStatusLineQuota } from "../../src/ui/quota-format.js";
 import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
+import { expectedAgyCommand } from "../helpers/env.js";
 
 const fixture = fs.readFileSync(path.join(import.meta.dirname, "../fixtures/agy-usage-sample.json"), "utf8");
 
@@ -165,7 +166,7 @@ describe("probeAgyQuota", () => {
     const f = fakeSpawn();
     const ok = probeAgyQuota({ spawnImpl: f.spawnImpl, now: () => 7 });
     expect(f.calls[0]).toMatchObject({
-      cmd: "agy",
+      cmd: expectedAgyCommand,
       args: ["usage", "--json"],
       opts: { env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" } },
     });
