@@ -61,6 +61,8 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     localHistoryStore,
     themeModelId,
     themeEffort,
+    themeBackground,
+    themeColorblind,
     orchestratorPair,
     effortBorderLabel,
     headerScrollsWithChat,
@@ -132,17 +134,24 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
 
   if (overlay?.kind === "sessions") {
     return (
-      <Box flexDirection="column" width={columns} height={rows}>
-        {banner ? <ErrorBanner banner={banner} columns={columns} /> : null}
-        {renderOverlay(overlay)}
-        {exitNoticeLine}
-      </Box>
+      <ThemeProvider
+        modelId={themeModelId}
+        effort={themeEffort}
+        background={themeBackground}
+        colorblind={themeColorblind}
+      >
+        <Box flexDirection="column" width={columns} height={rows}>
+          {banner ? <ErrorBanner banner={banner} columns={columns} /> : null}
+          {renderOverlay(overlay)}
+          {exitNoticeLine}
+        </Box>
+      </ThemeProvider>
     );
   }
 
   if (!activeSession) {
     return (
-      <ThemeProvider modelId="" effort={undefined}>
+      <ThemeProvider modelId="" effort={undefined} background={themeBackground} colorblind={themeColorblind}>
         <Box flexDirection="column" width={columns} height={rows}>
           {banner ? <ErrorBanner banner={banner} columns={columns} fixedHeight={false} /> : null}
           <NoSessionBanner />
@@ -164,7 +173,12 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
   }
 
   return (
-    <ThemeProvider modelId={themeModelId} effort={themeEffort}>
+    <ThemeProvider
+      modelId={themeModelId}
+      effort={themeEffort}
+      background={themeBackground}
+      colorblind={themeColorblind}
+    >
       <Box flexDirection="column" width={columns} height={rows}>
         {layout.tooSmall ? (
           <Box flexGrow={1} paddingX={1}>

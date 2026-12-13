@@ -11,6 +11,7 @@ import type { LocalStatsStore } from "../store/local-stats.js";
 import type { SessionStore } from "../store/session-store.js";
 import type { PromptImage } from "../types/acp.js";
 import type { ClipboardTextWriter } from "./copy-targets.js";
+import type { ThemeBackground } from "./semantic-colors.js";
 import type { TerminalModes } from "./terminal-suspend.js";
 import type { EditDraft } from "./use-external-editor.js";
 import type { InternalErrorChannel } from "./app/internal-errors.js";
@@ -87,6 +88,8 @@ export interface AppProps {
   editText?: EditDraft;
   /** Git environment lookup for local commands. */
   localCommandDeps?: LocalCommandDeps;
+  /** Detected terminal background from OSC 11 / `COLORFGBG` (used when `config.theme === "auto"`). */
+  detectedBackground?: ThemeBackground;
 }
 
 /**

@@ -22,7 +22,13 @@ import { buildPermissionDetailLines } from "../permission-details.js";
 import type { PromptInputHandle } from "../PromptInput.js";
 import { queuedPromptRows } from "../QueuedPrompts.js";
 import { resolveValidSessionColor } from "../session-colors.js";
-import { mapStatusToMascot, resolveColorMode, resolveModelTheme } from "../theme.js";
+import {
+  mapStatusToMascot,
+  resolveColorMode,
+  resolveModelTheme,
+  resolveSemanticPalette,
+  type ThemeBackground,
+} from "../theme.js";
 import { useTerminalSize } from "../text-layout.js";
 import { useExternalEditor } from "../use-external-editor.js";
 import type { MainPromptSharedProps } from "./MainPrompt.js";
@@ -130,18 +136,6 @@ export function useAppController(props: AppProps) {
   const pendingAskQuestions = useMemo(() => findPendingAskQuestions(activeSession), [activeSession]);
   const pendingPermission = activeSession?.pendingPermission ?? null;
   const colorMode = useMemo(() => resolveColorMode(), []);
-  const permissionDetailLines = useMemo(
-    () =>
-      pendingPermission === null
-        ? []
-        : buildPermissionDetailLines(
-            pendingPermission,
-            Math.max(10, columns - 6),
-            colorMode,
-            activeSession?.cwd || launchFolder,
-          ),
-    [pendingPermission, columns, colorMode, activeSession?.cwd, launchFolder],
-  );
 
   const activeSessionId = activeSession?.sessionId ?? null;
   const localCommands = useLocalCommands(store, launchFolder, showStatusNotice, props.localCommandDeps);
@@ -183,6 +177,27 @@ export function useAppController(props: AppProps) {
   const { localConfig } = config;
   const localConfigRef = useRef(localConfig);
   localConfigRef.current = localConfig;
+
+  const themeBackground: ThemeBackground =
+    localConfig.theme === "auto" ? (props.detectedBackground ?? "dark") : localConfig.theme;
+  const themeColorblind = localConfig.colorblind;
+  const themeSemantic = useMemo(
+    () => resolveSemanticPalette({ colorMode, background: themeBackground, colorblind: themeColorblind }),
+    [colorMode, themeBackground, themeColorblind],
+  );
+  const permissionDetailLines = useMemo(
+    () =>
+      pendingPermission === null
+        ? []
+        : buildPermissionDetailLines(
+            pendingPermission,
+            Math.max(10, columns - 6),
+            colorMode,
+            activeSession?.cwd || launchFolder,
+            themeSemantic,
+          ),
+    [pendingPermission, columns, colorMode, activeSession?.cwd, launchFolder, themeSemantic],
+  );
 
   const backgroundAttention = useAttention(badges, localConfig.notifications, overlay !== null);
   const newSessionDefaults = useMemo(
@@ -334,7 +349,15 @@ export function useAppController(props: AppProps) {
     () => buildOrchestratorArtPair(activeSession, localConfig.orchestrator),
     [activeSession, localConfig.orchestrator],
   );
-  const modelAccent = useMemo(() => resolveModelTheme(themeModelId, themeEffort).accent, [themeModelId, themeEffort]);
+  const modelAccent = useMemo(
+    () =>
+      resolveModelTheme(themeModelId, themeEffort, {
+        colorMode,
+        background: themeBackground,
+        colorblind: themeColorblind,
+      }).accent,
+    [themeModelId, themeEffort, colorMode, themeBackground, themeColorblind],
+  );
   const effortBorderLabel = useMemo(() => {
     if (!headerScrollsWithChat || !sessionThoughtLevel) {
       return undefined;
@@ -425,7 +448,7 @@ export function useAppController(props: AppProps) {
     onRemovePersistedSession: openSessions.removePersistedSession,
     activeAutoCompact, quotaState, remoteControl, remoteStatus, newSessionDefaults,
     statsStore: props.statsStore, appVersion: props.appVersion, agyVersion: props.agyVersion,
-    localHistoryStore, themeModelId, themeEffort, orchestratorPair, effortBorderLabel,
+    localHistoryStore, themeModelId, themeEffort, themeBackground, themeColorblind, orchestratorPair, effortBorderLabel,
     headerScrollsWithChat, headerElement, hasMessages, layout, queueRows, activeQueue,
     queuePaused: activeSession ? submission.isQueuePaused(activeSession.sessionId) : false,
     liveBuilders, orchestratorStatus, backgroundAttention, isTurnRunning,

@@ -3,12 +3,20 @@ import { cleanup, render } from "ink-testing-library";
 import { Box, render as inkRender } from "ink";
 import React from "react";
 import { act } from "react";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { QuotaBucket, QuotaViewState } from "../../src/acp/quota.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
-import { DEFAULT_ORCHESTRATOR_CONFIG, type LocalConfig } from "../../src/store/local-config.js";
+import {
+  createLocalConfigStore,
+  DEFAULT_ORCHESTRATOR_CONFIG,
+  loadLocalConfig,
+  type LocalConfig,
+} from "../../src/store/local-config.js";
 import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
@@ -417,6 +425,8 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     stickyHeader: true,
     headerSize: "full",
     chrome: "standard",
+    theme: "auto",
+    colorblind: false,
   };
   return {
     initialTab: "status",
@@ -1764,6 +1774,8 @@ describe("<SettingsModal />", () => {
     stickyHeader: true,
     headerSize: "full",
     chrome: "standard",
+    theme: "auto",
+    colorblind: false,
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
@@ -1939,12 +1951,11 @@ describe("<SettingsModal />", () => {
       [{ headerSize: "full" }],
     ],
     ["Chrome standard -> compact", {}, [{ sees: ["Chrome"] }, "chrome", ENTER], [{ chrome: "compact" }]],
-    [
-      "Chrome compact -> standard",
-      { chrome: "compact" },
-      [{ sees: ["compact"] }, "chrome", ENTER],
-      [{ chrome: "standard" }],
-    ],
+    ["Chrome compact -> standard", { chrome: "compact" }, [{ sees: ["compact"] }, "chrome", ENTER], [{ chrome: "standard" }]],
+    ["Theme auto -> dark", {}, [{ sees: ["Theme"] }, "theme", ENTER], [{ theme: "dark" }]],
+    ["Theme dark -> light", { theme: "dark" }, ["theme", ENTER], [{ theme: "light" }]],
+    ["Theme light -> auto", { theme: "light" }, ["theme", ENTER], [{ theme: "auto" }]],
+    ["Colorblind palette toggle", {}, ["colorblind", ENTER], [{ colorblind: true }]],
     ["File icons cycle", {}, ["file icons", ENTER], [{ fileIcons: "nerd" }]],
     ["Chat view cycles", {}, ["chat view", ENTER], [{ chatDetail: "balanced" }]],
     ["Notifications toggle", {}, ["notifications", ENTER], [{ notifications: false }]],
@@ -2392,6 +2403,119 @@ describe("SettingsModal tabs, colors and motion", () => {
     expect(valueColumn("Quota polling", "on")).toBeGreaterThan(0);
     expect(valueColumn("Quota polling", "on")).toBe(valueColumn("Session header", "pinned"));
     expect(lines.filter((l) => l.includes("Esc")).length).toBe(1);
+  });
+
+  it("persists theme and colorblind changes from Settings and /config and re-themes live without restart", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-theme-live-"));
+    const configPath = path.join(tmpDir, "config.json");
+    const prevColorterm = process.env.COLORTERM;
+    const prevChalkLevel = chalk.level;
+    process.env.COLORTERM = "truecolor";
+    chalk.level = 3;
+    const { server, client, store } = await createConnectedClient();
+    const localConfigStore = createLocalConfigStore(configPath);
+    let view: Awaited<ReturnType<typeof renderTty>> | undefined;
+    try {
+      await client.start();
+      const sessionId = await client.createSession(tmpDir);
+      await client.setConfigOption(sessionId, "mode", "auto");
+      store.setActiveSession(sessionId);
+      view = await renderTty(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: tmpDir,
+          localConfigStore,
+          detectedBackground: "dark",
+        }),
+        { columns: 100, rows: 30 },
+      );
+
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("? for shortcuts"));
+      // Dark statusWarning (#FBBF24 -> 251;191;36) is used for "▸▸ auto" in the footer.
+      await waitForFrame(view.getLastRawFrame, (raw) => raw.includes("38;2;251;191;36"));
+
+      // Open Settings › Config via /config, filter to "theme", cycle auto -> dark -> light.
+      await act(async () => {
+        view!.stdin.write("/config");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("/config"));
+      await act(async () => {
+        view!.stdin.write("\r");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("Quota polling"));
+      await act(async () => {
+        view!.stdin.write("theme");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("Theme:"));
+      await act(async () => {
+        view!.stdin.write("\r");
+      });
+      await waitForFrame(view.getLastFrame, () => loadLocalConfig(configPath).theme === "dark");
+      await act(async () => {
+        view!.stdin.write("\r");
+      });
+      await waitForFrame(view.getLastFrame, () => loadLocalConfig(configPath).theme === "light");
+      // Close Settings (clear search, then close modal).
+      await pressEsc(view.stdin);
+      await pressEsc(view.stdin);
+      await waitForFrame(view.getLastFrame, (frame) => !frame.includes("Quota polling"));
+
+      // Light statusWarning (#9A5B00 -> 154;91;0) is now rendered live without restart.
+      await waitForFrame(view.getLastRawFrame, (raw) => raw.includes("38;2;154;91;0"));
+
+      // Toggle colorblind via /config set and verify live re-theming and /config get.
+      await act(async () => {
+        view!.stdin.write("/config set colorblind true");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("/config set colorblind true"));
+      await act(async () => {
+        view!.stdin.write("\r");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("Set colorblind = true"));
+      expect(loadLocalConfig(configPath).colorblind).toBe(true);
+      // Light colorblind statusWarning (#946200 -> 148;98;0) is rendered live.
+      await waitForFrame(view.getLastRawFrame, (raw) => raw.includes("38;2;148;98;0"));
+
+      await act(async () => {
+        view!.stdin.write("/config set theme dark");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("/config set theme dark"));
+      await act(async () => {
+        view!.stdin.write("\r");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("Set theme = dark"));
+      expect(loadLocalConfig(configPath).theme).toBe("dark");
+      // Dark colorblind statusWarning (#F0E442 -> 240;228;66) is rendered live.
+      await waitForFrame(view.getLastRawFrame, (raw) => raw.includes("38;2;240;228;66"));
+
+      await act(async () => {
+        view!.stdin.write("/config get theme");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("/config get theme"));
+      await act(async () => {
+        view!.stdin.write("\r");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("theme = dark"));
+
+      await act(async () => {
+        view!.stdin.write("/config get colorblind");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("/config get colorblind"));
+      await act(async () => {
+        view!.stdin.write("\r");
+      });
+      await waitForFrame(view.getLastFrame, (frame) => frame.includes("colorblind = true"));
+
+      expect(server.invariantErrors).toEqual([]);
+    } finally {
+      await view?.unmount();
+      await client.stop();
+      if (prevColorterm === undefined) delete process.env.COLORTERM;
+      else process.env.COLORTERM = prevColorterm;
+      chalk.level = prevChalkLevel;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -3176,6 +3300,8 @@ describe("SettingsModal Config tab keys in one chunk", () => {
           stickyHeader: true,
           headerSize: "full",
           chrome: "standard",
+          theme: "auto",
+          colorblind: false,
         },
       });
       let instance!: ReturnType<typeof render>;

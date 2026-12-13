@@ -27,6 +27,7 @@ import { preloadProductionReact } from "./react-runtime.js";
 export { parseCliFlags, type CliFlags };
 import { parseAutoCompactOverride } from "./store/auto-compact.js";
 import type { AcpClientLike } from "./ui/App.js";
+import type { detectTerminalBackground, TerminalBackgroundStdin } from "./ui/terminal-background.js";
 import {
   createSmoothResizeStdout,
   DISABLE_AUTOWRAP,
@@ -50,8 +51,9 @@ export interface MainDeps {
     options: ConstructorParameters<typeof AcpClient>[0],
   ) => AcpClientLike & Pick<AcpClient, "start" | "stop"> & Partial<Pick<AcpClient, "stopSync">>;
   stderr?: (message: string) => void;
-  stdin?: Pick<NodeJS.ReadStream, "isTTY">;
+  stdin?: TerminalBackgroundStdin;
   stdout?: Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "isTTY" | "prependListener" | "off">;
+  detectTerminalBackground?: typeof detectTerminalBackground;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
   localMetaStore?: LocalSessionMetaStore;
   openSessionsStore?: LocalOpenSessionsStore;
@@ -258,7 +260,8 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     outStream.write(`sgy ${getCliVersion()}\n`);
     return;
   }
-  if (!(deps.stdin ?? process.stdin).isTTY || !outStream.isTTY) {
+  const inStream = deps.stdin ?? process.stdin;
+  if (!inStream.isTTY || !outStream.isTTY) {
     fail(NOT_A_TTY_ERROR, 2);
     return;
   }
@@ -273,11 +276,13 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
   // bold, dim and inverse (the prompt caret, selection) still render.
   outStream.write(dim("Starting agy acp…"));
   startingLineShown = true;
+  const backgroundAbort = new AbortController();
   // Until the full signal handlers are installed, a signal only has to erase the Starting line.
   const removeEarlySignalHandlers = (): void => {
     for (const signal of SHUTDOWN_SIGNALS) process.off(signal, handleEarlySignal);
   };
   function handleEarlySignal(signal: ShutdownSignal): void {
+    backgroundAbort.abort();
     removeEarlySignalHandlers();
     if (signal === "SIGHUP") ignoreOutputErrors();
     clearStartingLine();
@@ -310,6 +315,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
   };
 
   startup.abort = (error) => {
+    backgroundAbort.abort();
     startup.abort = undefined;
     removeEarlySignalHandlers();
     removeRejectionHandler();
@@ -321,6 +327,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
   preloadProductionReact();
 
   const [
+    detectedBackground,
     availability,
     folders,
     reactModule,
@@ -331,6 +338,23 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     quotaModule,
     remoteControlModule,
   ] = await Promise.all([
+    deps.detectTerminalBackground
+      ? deps.detectTerminalBackground({
+          stdin: inStream,
+          stdout: outStream,
+          env,
+          signal: backgroundAbort.signal,
+          onCtrlC: () => handleEarlySignal("SIGINT"),
+        })
+      : import("./ui/terminal-background.js").then(({ detectTerminalBackground: detect }) =>
+          detect({
+            stdin: inStream,
+            stdout: outStream,
+            env,
+            signal: backgroundAbort.signal,
+            onCtrlC: () => handleEarlySignal("SIGINT"),
+          }),
+        ),
     deps.checkAgyAvailability
       ? deps.checkAgyAvailability()
       : import("./acp/agy-command.js").then(({ checkAgyAvailability }) => checkAgyAvailability()),
@@ -644,6 +668,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
         appVersion,
         internalErrors,
         terminalModes,
+        detectedBackground,
         ...(warnings.length > 0 ? { startupWarning: warnings.join(" · ") } : {}),
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });

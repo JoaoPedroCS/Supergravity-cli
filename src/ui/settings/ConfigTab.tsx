@@ -67,6 +67,8 @@ export interface ConfigSettingRow {
     | "header"
     | "headersize"
     | "chrome"
+    | "theme"
+    | "colorblind"
     | "fileicons"
     | "chatdetail"
     | "autocompact"
@@ -196,6 +198,20 @@ export function buildConfigRows(
         ? `Forced on by ${motionForced}; the toggle has no effect`
         : "Stop the mascot pulse and effort shimmer",
       searchText: "reduced motion animation accessibility",
+    },
+    {
+      id: "theme",
+      label: "Theme",
+      value: localConfig.theme,
+      note: "auto (detect terminal), dark or light",
+      searchText: "theme dark light auto background appearance color",
+    },
+    {
+      id: "colorblind",
+      label: "Colorblind palette",
+      value: localConfig.colorblind ? "on" : "off",
+      note: "Okabe-Ito colors for diffs and statuses",
+      searchText: "colorblind palette accessibility okabe ito deuteranopia protanopia",
     },
     {
       id: "orchestrator",

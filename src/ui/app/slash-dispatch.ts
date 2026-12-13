@@ -9,8 +9,8 @@ import {
   type ChatDetail,
   type LocalConfig,
   type LocalConfigPatch,
-  type OrchestratorConfig,
   type OrchestratorConfigPatch,
+  type ThemePreference,
 } from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
@@ -384,7 +384,7 @@ const helpHandler: SessionlessSlashHandler = (ctx) => {
 
 const CONFIG_USAGE = "Usage: /config [get <key> | set <key> <value>]";
 
-type ConfigKey =
+type OrchestratorConfigKey =
   | "orchestrator.enabled"
   | "orchestrator.maxParallel"
   | "orchestrator.planner.model"
@@ -394,7 +394,11 @@ type ConfigKey =
   | "orchestrator.builderIdleTtlSeconds"
   | "orchestrator.plannerCacheKeepalive.enabled";
 
+type ConfigKey = "theme" | "colorblind" | OrchestratorConfigKey;
+
 const CONFIG_KEY_ALIASES: Readonly<Record<string, ConfigKey>> = {
+  theme: "theme",
+  colorblind: "colorblind",
   "orchestrator.enabled": "orchestrator.enabled",
   "orchestrator.maxParallel": "orchestrator.maxParallel",
   "subagents.maxParallel": "orchestrator.maxParallel",
@@ -413,6 +417,12 @@ function parseConfigBoolean(raw: string): boolean | undefined {
   return undefined;
 }
 
+function parseConfigTheme(raw: string): ThemePreference | undefined {
+  const lower = raw.toLowerCase();
+  if (lower === "auto" || lower === "dark" || lower === "light") return lower;
+  return undefined;
+}
+
 function parseConfigInt(raw: string, min: number): number | undefined {
   if (!/^\d+$/.test(raw)) return undefined;
   const n = Number(raw);
@@ -424,7 +434,10 @@ function isClearToken(raw: string): boolean {
   return lower === "default" || lower === "unset" || lower === "none";
 }
 
-function formatConfigValue(orch: OrchestratorConfig, key: ConfigKey): string {
+function formatConfigValue(localConfig: LocalConfig | undefined, key: ConfigKey): string {
+  if (key === "theme") return localConfig?.theme ?? "auto";
+  if (key === "colorblind") return String(localConfig?.colorblind ?? false);
+  const orch = resolveOrchestratorConfig(localConfig ?? {});
   switch (key) {
     case "orchestrator.enabled":
       return String(orch.enabled);
@@ -446,7 +459,7 @@ function formatConfigValue(orch: OrchestratorConfig, key: ConfigKey): string {
 }
 
 function parseOrchestratorSetPatch(
-  key: ConfigKey,
+  key: OrchestratorConfigKey,
   rawValue: string,
   availableModelIds?: readonly string[],
 ): { patch: OrchestratorConfigPatch; formatted: string; note?: string } | { error: string } {
@@ -525,6 +538,30 @@ function resolveConfigKey(rawKey: string): ConfigKey | undefined {
   return Object.hasOwn(CONFIG_KEY_ALIASES, rawKey) ? CONFIG_KEY_ALIASES[rawKey] : undefined;
 }
 
+function parseConfigSetPatch(
+  key: ConfigKey,
+  rawValue: string,
+  availableModelIds?: readonly string[],
+): { patch: LocalConfigPatch; formatted: string; note?: string } | { error: string } {
+  if (key === "theme") {
+    const val = parseConfigTheme(rawValue);
+    if (val === undefined) return { error: "theme expects auto|dark|light" };
+    return { patch: { theme: val }, formatted: val };
+  }
+  if (key === "colorblind") {
+    const val = parseConfigBoolean(rawValue);
+    if (val === undefined) return { error: "colorblind expects true|false|on|off" };
+    return { patch: { colorblind: val }, formatted: String(val) };
+  }
+  const orch = parseOrchestratorSetPatch(key, rawValue, availableModelIds);
+  if ("error" in orch) return orch;
+  return {
+    patch: { orchestrator: orch.patch },
+    formatted: orch.formatted,
+    ...(orch.note ? { note: orch.note } : {}),
+  };
+}
+
 const configHandler: SessionlessSlashHandler = (ctx, args) => {
   const trimmed = args.trim();
   if (!trimmed) {
@@ -540,9 +577,8 @@ const configHandler: SessionlessSlashHandler = (ctx, args) => {
       ctx.setBannerError(`Unknown config key: ${rawKey}`);
       return;
     }
-    const orch = resolveOrchestratorConfig(ctx.localConfig ?? {});
     ctx.setBannerError(null);
-    reportConfigFeedback(ctx, `${rawKey} = ${formatConfigValue(orch, resolved)}`);
+    reportConfigFeedback(ctx, `${rawKey} = ${formatConfigValue(ctx.localConfig, resolved)}`);
     return;
   }
   if (sub === "set" && tokens.length >= 3) {
@@ -556,7 +592,7 @@ const configHandler: SessionlessSlashHandler = (ctx, args) => {
       ctx.setBannerError("Config updates are unavailable");
       return;
     }
-    const parsed = parseOrchestratorSetPatch(
+    const parsed = parseConfigSetPatch(
       resolved,
       tokens.slice(2).join(" "),
       ctx.session?.availableModels?.map((m) => m.modelId),
@@ -566,7 +602,7 @@ const configHandler: SessionlessSlashHandler = (ctx, args) => {
       return;
     }
     ctx.setBannerError(null);
-    ctx.updateConfig({ orchestrator: parsed.patch });
+    ctx.updateConfig(parsed.patch);
     const suffix = parsed.note ? ` (${parsed.note})` : "";
     reportConfigFeedback(ctx, `Set ${rawKey} = ${parsed.formatted}${suffix}`);
     return;

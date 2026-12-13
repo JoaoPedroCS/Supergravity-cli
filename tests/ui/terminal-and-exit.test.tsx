@@ -46,6 +46,13 @@ import {
   resolveSessionColorInk,
   SESSION_ACCENT_COLORS,
 } from "../../src/ui/session-colors.js";
+import {
+  detectBackgroundFromColorFgBg,
+  detectTerminalBackground,
+  OSC_11_QUERY,
+  OSC_11_TIMEOUT_MS,
+  parseOsc11Reply,
+} from "../../src/ui/terminal-background.js";
 import { resolveColorMode, resolveModelTheme } from "../../src/ui/theme.js";
 import { resolveToolCallPillStyle } from "../../src/ui/ToolCallRow.js";
 import { contextLevelColor, usageColor, type ContextLevel } from "../../src/ui/usage-color.js";
@@ -519,6 +526,142 @@ describe("palette contrast and colorblind distinguishability", () => {
 
     const mode = formatModeDisplay("accept-edits", [], { colorMode: "truecolor", semantic: lightCb });
     expect(mode.color).toBe(lightCb.statusSuccess);
+  });
+});
+
+describe("terminal background detection (OSC 11 and COLORFGBG)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function makeFakeOscStreams(initialRaw = false) {
+    const rawTransitions: boolean[] = [];
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      isRaw: initialRaw,
+      setRawMode(mode: boolean) {
+        stdin.isRaw = mode;
+        rawTransitions.push(mode);
+        return stdin;
+      },
+    });
+    const writes: string[] = [];
+    const stdout = {
+      isTTY: true,
+      write(data: string) {
+        writes.push(data);
+        return true;
+      },
+    };
+    const readBuffered = (): string => {
+      const received: Buffer[] = [];
+      for (let chunk = stdin.read(); chunk !== null; chunk = stdin.read()) {
+        received.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+      }
+      return Buffer.concat(received).toString("utf8");
+    };
+    return { stdin, stdout, writes, rawTransitions, readBuffered };
+  }
+
+  it.each([
+    ["4-digit black BEL", ["\x1b]11;rgb:0000/0000/0000\x07"], "dark", ""],
+    ["4-digit white BEL", ["\x1b]11;rgb:ffff/ffff/ffff\x07"], "light", ""],
+    ["2-digit dark BEL", ["\x1b]11;rgb:0b/0f/17\x07"], "dark", ""],
+    ["2-digit light BEL", ["\x1b]11;rgb:ff/ff/ff\x07"], "light", ""],
+    ["4-digit light ST", ["\x1b]11;rgb:f0f0/f0f0/f0f0\x1b\\"], "light", ""],
+    ["4-digit dark ST", ["\x1b]11;rgb:1010/1414/1c1c\x1b\\"], "dark", ""],
+    ["split across chunks", ["\x1b]11;rg", "b:ffff/ff", "ff/ffff\x07"], "light", ""],
+    ["typed keys before and after reply", ["hi", "\x1b]11;rgb:ffff/ffff/ffff\x07", "!"], "light", "hi!"],
+    ["keys interleaved with split reply", ["a\x1b]11;rgb:0000/", "0000/0000\x07b"], "dark", "ab"],
+  ] as const)("parses %s -> %s and hands back %j", async (_label, chunks, expected, expectedLeftover) => {
+    const { stdin, stdout, writes, rawTransitions, readBuffered } = makeFakeOscStreams(false);
+    const pending = detectTerminalBackground({ stdin, stdout, env: {} });
+    expect(writes).toEqual([OSC_11_QUERY]);
+    expect(stdin.isRaw).toBe(true);
+
+    for (const chunk of chunks) {
+      stdin.write(chunk);
+    }
+
+    expect(await pending).toBe(expected);
+    expect(stdin.isRaw).toBe(false);
+    expect(rawTransitions).toEqual([true, false]);
+    expect(readBuffered()).toBe(expectedLeftover);
+  });
+
+  it("times out after 200 ms, restores raw mode, falls back to COLORFGBG, and hands back typed keys", async () => {
+    vi.useFakeTimers();
+    const { stdin, stdout, rawTransitions, readBuffered } = makeFakeOscStreams(false);
+    const pending = detectTerminalBackground({ stdin, stdout, env: { COLORFGBG: "0;15" } });
+
+    // Typed key followed by an incomplete OSC 11 prefix that never finishes before timeout.
+    stdin.write("x\x1b]11;rgb:ffff/");
+    vi.advanceTimersByTime(OSC_11_TIMEOUT_MS);
+
+    expect(await pending).toBe("light");
+    expect(stdin.isRaw).toBe(false);
+    expect(rawTransitions).toEqual([true, false]);
+    expect(readBuffered()).toBe("x");
+  });
+
+  it("bounds the reply buffer so noisy input does not grow unbounded", async () => {
+    const { stdin, stdout } = makeFakeOscStreams(false);
+    const pending = detectTerminalBackground({ stdin, stdout, env: {}, maxBufferBytes: 32 });
+    stdin.write("a".repeat(64));
+    expect(await pending).toBe("dark");
+    expect(stdin.isRaw).toBe(false);
+  });
+
+  it("handles raw-mode Ctrl+C by restoring raw mode before invoking onCtrlC", async () => {
+    const { stdin, stdout } = makeFakeOscStreams(false);
+    let rawAtCallback: boolean | undefined;
+    const onCtrlC = vi.fn(() => {
+      rawAtCallback = stdin.isRaw;
+    });
+    const pending = detectTerminalBackground({ stdin, stdout, env: {}, onCtrlC });
+    expect(stdin.isRaw).toBe(true);
+
+    stdin.write("\x03");
+    expect(await pending).toBe("dark");
+    expect(onCtrlC).toHaveBeenCalledTimes(1);
+    expect(rawAtCallback).toBe(false);
+    expect(stdin.isRaw).toBe(false);
+  });
+
+  it("restores raw mode when aborted by an early signal", async () => {
+    const { stdin, stdout } = makeFakeOscStreams(false);
+    const ac = new AbortController();
+    const pending = detectTerminalBackground({ stdin, stdout, env: {}, signal: ac.signal });
+    expect(stdin.isRaw).toBe(true);
+    ac.abort();
+    expect(await pending).toBe("dark");
+    expect(stdin.isRaw).toBe(false);
+  });
+
+  it.each([
+    [{ COLORFGBG: "15;0" }, "dark"],
+    [{ COLORFGBG: "0;15" }, "light"],
+    [{ COLORFGBG: "0;7" }, "light"],
+    [{ COLORFGBG: "0;default;15" }, "light"],
+    [{ COLORFGBG: "invalid" }, null],
+    [{}, null],
+  ] as const)("COLORFGBG %o -> %s", (env, expected) => {
+    expect(detectBackgroundFromColorFgBg(env)).toBe(expected);
+  });
+
+  it.each([
+    ["NO_COLOR=1", { NO_COLOR: "1", COLORFGBG: "0;15" }, true, "light"],
+    ["TERM=dumb", { TERM: "dumb" }, true, "dark"],
+    ["FORCE_COLOR=0", { FORCE_COLOR: "0" }, true, "dark"],
+    ["non-TTY", { COLORFGBG: "0;15" }, false, "light"],
+  ] as const)("skips OSC 11 under %s without writing or changing raw mode", async (_label, env, isTTY, expected) => {
+    const { stdin, stdout, writes, rawTransitions } = makeFakeOscStreams(false);
+    stdin.isTTY = isTTY;
+    stdout.isTTY = isTTY;
+    expect(await detectTerminalBackground({ stdin, stdout, env })).toBe(expected);
+    expect(writes).toEqual([]);
+    expect(rawTransitions).toEqual([]);
+    expect(parseOsc11Reply("not-an-osc")).toBeNull();
   });
 });
 
