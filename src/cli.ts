@@ -326,6 +326,17 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
   // NODE_ENV again before anything spawns (see react-runtime.ts).
   preloadProductionReact();
 
+  let handoffInput: (() => void) | undefined;
+  const backgroundOptions = {
+    stdin: inStream,
+    stdout: outStream,
+    env,
+    signal: backgroundAbort.signal,
+    onCtrlC: () => handleEarlySignal("SIGINT"),
+    beforeInk: (handoff: () => void) => {
+      handoffInput = handoff;
+    },
+  };
   const [
     detectedBackground,
     availability,
@@ -339,22 +350,8 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     remoteControlModule,
   ] = await Promise.all([
     deps.detectTerminalBackground
-      ? deps.detectTerminalBackground({
-          stdin: inStream,
-          stdout: outStream,
-          env,
-          signal: backgroundAbort.signal,
-          onCtrlC: () => handleEarlySignal("SIGINT"),
-        })
-      : import("./ui/terminal-background.js").then(({ detectTerminalBackground: detect }) =>
-          detect({
-            stdin: inStream,
-            stdout: outStream,
-            env,
-            signal: backgroundAbort.signal,
-            onCtrlC: () => handleEarlySignal("SIGINT"),
-          }),
-        ),
+      ? deps.detectTerminalBackground(backgroundOptions)
+      : import("./ui/terminal-background.js").then(({ detectTerminalBackground: detect }) => detect(backgroundOptions)),
     deps.checkAgyAvailability
       ? deps.checkAgyAvailability()
       : import("./acp/agy-command.js").then(({ checkAgyAvailability }) => checkAgyAvailability()),
@@ -675,6 +672,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
 
     clearStartingLine();
     resizeController = createSmoothResizeStdout(outStream);
+    handoffInput?.();
     inkInstance = renderApp(makeAppElement(), {
       ...INK_RENDER_OPTIONS,
       stdout: resizeController.stdout,

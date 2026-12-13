@@ -608,27 +608,47 @@ describe("terminal background detection (OSC 11 and COLORFGBG)", () => {
     expect(readBuffered()).toBe(expectedLeftover);
   });
 
-  it("times out after 200 ms, restores raw mode, falls back to COLORFGBG, and hands back typed keys", async () => {
+  it.each([
+    ["x\x1b]11;rgb:ffff/", "x"],
+    ["x\x1b]11;rgb:ffff/typing\x1b[A", "xtyping\x1b[A"],
+    ["x\x1b]11;unrelated", "x\x1b]11;unrelated"],
+  ])("restores raw mode, falls back to COLORFGBG and returns keys on timeout for %j", async (input, keys) => {
     vi.useFakeTimers();
     const { stdin, stdout, rawTransitions, readBuffered } = makeFakeOscStreams(false);
     const pending = detectTerminalBackground({ stdin, stdout, env: { COLORFGBG: "0;15" } });
 
-    // Typed key followed by an incomplete OSC 11 prefix that never finishes before timeout.
-    stdin.write("x\x1b]11;rgb:ffff/");
+    stdin.write(input);
     vi.advanceTimersByTime(OSC_11_TIMEOUT_MS);
 
     expect(await pending).toBe("light");
     expect(stdin.isRaw).toBe(false);
     expect(rawTransitions).toEqual([true, false]);
-    expect(readBuffered()).toBe("x");
+    expect(readBuffered()).toBe(keys);
   });
 
-  it("bounds the reply buffer so noisy input does not grow unbounded", async () => {
-    const { stdin, stdout } = makeFakeOscStreams(false);
+  it.each([
+    ["large paste", "a".repeat(31) + "🌞".repeat(100), "dark", "a".repeat(31) + "🌞".repeat(100)],
+    ["reply followed by paste", "a\x1b]11;rgb:ff/ff/ff\x07" + "z".repeat(80), "light", "a" + "z".repeat(80)],
+    ["reply crossing cap", "a".repeat(24) + "\x1b]11;rgb:ff/ff/ff\x07!", "dark", "a".repeat(24) + "!"],
+  ])("bounds reply detection without losing input on %s", async (_, input, expected, keys) => {
+    const { stdin, stdout, readBuffered } = makeFakeOscStreams();
     const pending = detectTerminalBackground({ stdin, stdout, env: {}, maxBufferBytes: 32 });
-    stdin.write("a".repeat(64));
-    expect(await pending).toBe("dark");
+    stdin.write(input);
+    expect(await pending).toBe(expected);
     expect(stdin.isRaw).toBe(false);
+    expect(readBuffered()).toBe(keys);
+  });
+
+  it("reads a pre-paused raw stream and restores its state and listeners", async () => {
+    const { stdin, stdout, readBuffered, rawTransitions } = makeFakeOscStreams(true);
+    stdin.pause();
+    const pending = detectTerminalBackground({ stdin, stdout, env: {} });
+    stdin.write("a\x1b]11;rgb:ff/ff/ff\x07z");
+    expect(await pending).toBe("light");
+    expect(stdin.isPaused()).toBe(true);
+    expect(rawTransitions).toEqual([]);
+    for (const event of ["data", "end", "error"]) expect(stdin.listenerCount(event)).toBe(0);
+    expect(readBuffered()).toBe("az");
   });
 
   it("handles raw-mode Ctrl+C by restoring raw mode before invoking onCtrlC", async () => {

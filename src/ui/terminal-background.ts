@@ -6,8 +6,9 @@ export const OSC_11_MAX_BUFFER_BYTES = 1024;
 
 // Matches OSC 11 reply `ESC ] 11 ; rgb:RR(RR)/GG(GG)/BB(BB) (BEL | ST)` in latin1 byte view.
 const OSC_11_REPLY_RE = /\x1b\]11;rgb:([0-9a-f]{2,4})\/([0-9a-f]{2,4})\/([0-9a-f]{2,4})(?:\x07|\x1b\\)/i;
-// Trailing incomplete OSC 11 reply prefix if timeout/cap cuts it off mid-sequence.
-const PARTIAL_OSC_11_TAIL_RE = /\x1b\]11;[^\x07\x1b]*\x1b?$/;
+// Only consume a plausible reply prefix. An arrow key or text after it belongs to Ink.
+const PARTIAL_OSC_11_RE = /^\x1b\]11;(?:r(?:gb?)?$|$|rgb:(?:[0-9a-f]{2,4}\/){0,2}[0-9a-f]{0,4})/i;
+const MAX_REPLY_LENGTH = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\".length;
 const CTRL_C_BYTE = 0x03;
 
 export interface TerminalBackgroundStdin {
@@ -17,6 +18,8 @@ export interface TerminalBackgroundStdin {
   setRawMode?: (mode: boolean) => unknown;
   on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
   off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  read?: () => unknown;
+  resume?: () => unknown;
   pause?: () => unknown;
   unshift?: (chunk: Buffer | string) => unknown;
 }
@@ -33,6 +36,8 @@ export interface DetectTerminalBackgroundOptions {
   timeoutMs?: number;
   maxBufferBytes?: number;
   signal?: AbortSignal;
+  /** Run once immediately before Ink starts reading, to discard a late reply after fallback. */
+  beforeInk?: (handoff: () => void) => void;
   /** Invoked after stream state is restored if Ctrl+C (`0x03`) arrives in raw mode. */
   onCtrlC?: () => void;
 }
@@ -75,11 +80,17 @@ export function parseOsc11Reply(raw: string): { background: ThemeBackground; sta
   };
 }
 
-function stripPartialOsc11Tail(buf: Buffer): Buffer {
-  const latin1 = buf.toString("latin1");
-  const match = PARTIAL_OSC_11_TAIL_RE.exec(latin1);
-  if (!match) return buf;
-  return buf.subarray(0, match.index);
+function stripPendingReply(buf: Buffer): Buffer {
+  const start = buf.indexOf("\x1b]11;");
+  if (start < 0) return buf;
+  // The input may include an arbitrarily large paste. Decode only the candidate reply.
+  const candidate = buf.subarray(start, start + MAX_REPLY_LENGTH).toString("latin1");
+  const complete = OSC_11_REPLY_RE.exec(candidate);
+  const reply = complete ?? PARTIAL_OSC_11_RE.exec(candidate);
+  if (!reply || reply.index !== 0) return buf;
+  let end = start + reply[0].length;
+  if (!complete && end === buf.length - 1 && buf[end] === 0x1b) end++;
+  return Buffer.concat([buf.subarray(0, start), buf.subarray(end)]);
 }
 
 /**
@@ -125,7 +136,7 @@ export function detectTerminalBackground(options: DetectTerminalBackgroundOption
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const finish = (result: ThemeBackground, leftover: Buffer | null, ctrlC = false): void => {
+    const finish = (result: ThemeBackground, leftover: Buffer | null, ctrlC = false, overflow?: Buffer): void => {
       if (settled) return;
       settled = true;
       if (timer !== null) {
@@ -157,12 +168,12 @@ export function detectTerminalBackground(options: DetectTerminalBackgroundOption
         }
       }
 
-      if (leftover && leftover.length > 0) {
-        try {
-          stdin.unshift?.(leftover);
-        } catch {
-          // Ignore unshift errors on non-unshiftable test doubles.
-        }
+      try {
+        // unshift prepends, so put the unread part of the chunk back first.
+        if (overflow?.length) stdin.unshift?.(overflow);
+        if (leftover?.length) stdin.unshift?.(leftover);
+      } catch {
+        // Best-effort handoff if the TTY closed mid-query.
       }
 
       if (ctrlC) {
@@ -171,10 +182,23 @@ export function detectTerminalBackground(options: DetectTerminalBackgroundOption
       resolve(result);
     };
 
-    const finishWithFallback = (): void => {
-      const combined = chunks.length > 0 ? stripPartialOsc11Tail(Buffer.concat(chunks)) : null;
-      finish(fallback, combined);
+    const fallbackWithInput = (input: Buffer, overflow?: Buffer): void => {
+      if (!wasFlowing && stdin.read && stdin.unshift && options.beforeInk) {
+        // Keep a split reply intact until the last moment. No second listener competes with Ink.
+        options.beforeInk(() => {
+          const queued = stdin.read?.();
+          if (Buffer.isBuffer(queued) || typeof queued === "string") {
+            const keys = stripPendingReply(Buffer.isBuffer(queued) ? queued : Buffer.from(queued));
+            if (keys.length) stdin.unshift?.(keys);
+          }
+        });
+        finish(fallback, input, false, overflow);
+      } else {
+        finish(fallback, stripPendingReply(overflow?.length ? Buffer.concat([input, overflow]) : input));
+      }
     };
+
+    const finishWithFallback = (): void => fallbackWithInput(Buffer.concat(chunks));
 
     const onData = (rawChunk: unknown): void => {
       const chunk = Buffer.isBuffer(rawChunk)
@@ -192,6 +216,7 @@ export function detectTerminalBackground(options: DetectTerminalBackgroundOption
       }
 
       const remaining = maxBufferBytes - totalBytes;
+      const overflow = chunk.subarray(remaining);
       if (remaining > 0) {
         const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
         chunks.push(slice);
@@ -204,12 +229,12 @@ export function detectTerminalBackground(options: DetectTerminalBackgroundOption
         const before = combined.subarray(0, parsed.start);
         const after = combined.subarray(parsed.end);
         const leftover = Buffer.concat([before, after]);
-        finish(parsed.background, leftover);
+        finish(parsed.background, leftover, false, overflow);
         return;
       }
 
       if (totalBytes >= maxBufferBytes) {
-        finish(fallback, stripPartialOsc11Tail(combined));
+        fallbackWithInput(combined, overflow);
       }
     };
 
@@ -232,9 +257,10 @@ export function detectTerminalBackground(options: DetectTerminalBackgroundOption
     timer.unref?.();
 
     try {
+      if (stdin.readableFlowing === false) stdin.resume?.();
       stdout.write(OSC_11_QUERY);
     } catch {
-      finish(fallback, null);
+      finishWithFallback();
     }
   });
 }
