@@ -108,6 +108,10 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `Esc`/`Ctrl+X` cancel, `Enter` queues, `↑` pops newest, per-session drain, pause/resume, `Ctrl+X Ctrl+S`/`Ctrl+Enter` force-send, failed send restores draft → PQ "running turn: queue, ↑ recall"; PQ "a running queue is not paused"; PI "PromptInput turn and submit keys"
 - `Ctrl+X` chord: one chunk or two, expires after 1.5 s, on a new turn, focus or session change; never inside `Ctrl+R` search → PI "PromptInput turn and submit keys"; PI "PromptInput Ctrl+X chord expiry"; PI "PromptInput Ctrl+R reverse search"
 - `Ctrl+G` external editor: expanded pastes, image labels kept or refused, stale draft wins, never sends; session prompt and Agents draft bar; `$VISUAL`/`$EDITOR`/`vi`, private file removed; cooked terminal with signal keys off, editor gets every key, agy survives a typed Ctrl+C → PI "PromptInput Ctrl+G external editor"; A "Ctrl+G edits the draft"; WU "external editor (Ctrl+G)"; C "Ctrl+G hands a cooked terminal"
+- Windows Ctrl+G preserves the draft and shows the platform limitation → A "Ctrl+G on Windows keeps the draft"
+- Standalone `!`, separate command recall, paste handling and explicit Enter → PI "PromptInput ! command mode"
+- Local execution, output limits, cancellation, per-session isolation and transcript replacement → SP "local ! commands (local-shell)", A "local commands stay in their session", A "close during local command setup"
+- Local output in every detail mode → CS "local command preview, copy, search and pager"
 - Background queues drain independently → PQ "drains a background session's queue"
 - Queue rows (≤3 + overflow), narrow title → PQ "queuedPromptRows counts"; PQ "shortens the queue title"
 
