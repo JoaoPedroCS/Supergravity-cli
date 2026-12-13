@@ -2039,12 +2039,14 @@ describe("agent text reaching the store is free of terminal escapes", () => {
       title: "Edit",
       kind: "edit",
       status: "completed",
-      content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: `b ${OSC52_IN_LINK}\n` }],
+      content: [{ type: "diff", path: `a${OSC52_IN_LINK}.ts`, oldText: "a\n", newText: `b ${OSC52_IN_LINK}\n` }],
     });
     const session = store.getSession("s-1")!;
     expect(session.title).toBe("Title X");
     expect(session.taskSteps?.[0]?.title).toBe("Step HID");
     const diff = session.activeTurn!.toolCalls[0]!.diffs![0]!;
+    expect(diff.path).toBe("aX.ts");
+    expect(session.activeTurn!.toolCalls[0]!.diffPaths).toEqual(["aX.ts"]);
     expect(diff.newText).toBe("b X\n");
   });
 

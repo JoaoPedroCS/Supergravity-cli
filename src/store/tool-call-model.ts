@@ -201,8 +201,9 @@ function parseToolDiffs(content: unknown): {
   const diffs: ToolCallDiff[] = [];
   for (const item of content) {
     if (isRecord(item) && item.type === "diff") {
-      const p = nonEmptyString(item.path);
-      if (!p) continue;
+      const rawPath = nonEmptyString(item.path);
+      if (!rawPath) continue;
+      const p = cleanTranscriptText(rawPath);
       if (!paths.includes(p)) paths.push(p);
       if (typeof item.newText === "string") {
         const oldText = typeof item.oldText === "string" ? item.oldText : null;
