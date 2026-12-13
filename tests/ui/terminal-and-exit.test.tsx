@@ -89,6 +89,7 @@ describe("createSmoothResizeStdout", () => {
           (fn: () => void) => () => void
         >
       )[RESIZE_SUBSCRIBE_SYMBOL];
+      if (!subscribe) throw new Error("Missing resize subscription");
       const unsubscribeReact = subscribe(reactResizeListener);
 
       const instance = {

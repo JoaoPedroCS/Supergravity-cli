@@ -2295,7 +2295,7 @@ describe("permission modal decisions", () => {
     expect(onSelect).toHaveBeenCalledWith("once", expect.anything());
   });
 
-  it.each([
+  it.each<[[string, string][], string]>([
     [[["aa", "allow_always"], ["ra", "reject_always"]], "ra"],
     [[["ro", "reject_once"]], "ro"],
     [[["x", "custom"], ["aa", "allow_always"]], "x"],
