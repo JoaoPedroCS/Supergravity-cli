@@ -263,6 +263,14 @@ export interface SessionState extends SessionMetadata {
   lastActivityAt?: number;
   /** Runtime only, never persisted: set by the orchestrator for attached Planners. */
   orchestratorLink?: OrchestratorLink;
+  /** Runtime only, never persisted: an unfinished escape held back from the active turn's last chunk. */
+  heldEscape?: HeldEscape;
+}
+
+export interface HeldEscape {
+  turnId: string;
+  kind: "text" | "thought" | "user";
+  tail: string;
 }
 
 export type SessionBadge =

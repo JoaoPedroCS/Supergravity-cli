@@ -2121,6 +2121,60 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
   });
 
+  type HeldRow = "user" | "agent_message_chunk" | "agent_thought_chunk";
+  const heldUpdate = (kind: HeldRow, chunk: string) =>
+    kind === "user" ? userChunk(text(chunk)) : { sessionUpdate: kind, content: { type: "text", text: chunk } };
+  const shownText = (store: SessionStore, kind: HeldRow) => {
+    const turn = store.getSession("s-1")!.activeTurn!;
+    return kind === "agent_thought_chunk"
+      ? turn.blocks.filter((b) => b.kind === "thought").map((b) => b.text).join("")
+      : turn.text;
+  };
+  const storeFor = (kind: HeldRow) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    if (kind !== "user") store.beginTurn("s-1", "go");
+    return store;
+  };
+
+  it.each<[HeldRow, "nothing" | "reset" | "remove"]>([
+    ["user", "nothing"],
+    ["agent_message_chunk", "nothing"],
+    ["agent_thought_chunk", "nothing"],
+    ["user", "reset"],
+    ["agent_message_chunk", "remove"],
+  ])("keeps a %s tail to its own store when another store with the same ids does %s", (kind, other) => {
+    const a = storeFor(kind);
+    const b = storeFor(kind);
+    a.applySessionUpdate("s-1", heldUpdate(kind, "x \u001b["));
+    b.applySessionUpdate("s-1", heldUpdate(kind, "31mred"));
+    expect(shownText(b, kind)).toBe("31mred");
+    if (other === "reset") b.resetTranscript("s-1");
+    if (other === "remove") b.removeSession("s-1");
+    a.applySessionUpdate("s-1", heldUpdate(kind, "31mok"));
+    expect(shownText(a, kind)).toBe("x ok");
+  });
+
+  it.each<HeldRow>(["user", "agent_message_chunk", "agent_thought_chunk"])(
+    "a %s chunk that only finishes a held escape keeps the next first character",
+    (kind) => {
+      const store = storeFor(kind);
+      for (const chunk of ["a \u001b[", "31m", "red"]) store.applySessionUpdate("s-1", heldUpdate(kind, chunk));
+      expect(shownText(store, kind)).toBe("a red");
+    },
+  );
+
+  it("a failed reload drops the replay's held tail when the snapshot comes back", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.resetTranscript("s-1");
+    store.applySessionUpdate("s-1", userChunk(text("q \u001b[")));
+    const replayTurn = store.getSession("s-1")!.activeTurn!;
+    store.restoreTranscript("s-1", { entries: [], activeTurn: { ...replayTurn, text: "" }, taskSteps: null });
+    store.applySessionUpdate("s-1", userChunk(text("31mb")));
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
+  });
+
   it("forgets a held escape when the transcript is reset", () => {
     const store = storeWithSession();
     const send = (text: string) =>

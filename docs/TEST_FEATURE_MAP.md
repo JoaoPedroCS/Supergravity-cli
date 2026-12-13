@@ -59,7 +59,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Background updates isolated, badges throttled, bursts coalesced → SS "isolates background chunk updates"; SS "Review Focus #2"
 - Status transitions, commands, usage, mode, config updates → SS "applies commands, usage, mode, config options"; SS "a thought chunk during an approval"
 - Usage summed; invalid `usage_update` rejected → SS "sums token usage"; SS "rejects invalid usage_update"
-- agy text stripped of terminal controls once at store entry, split 7-bit and 8-bit escapes joined, incomplete CSI dropped at turn end → SS "agent text reaching the store is free of terminal escapes"; WU "stripTerminalControls"
+- agy text stripped of terminal controls once at store entry, split 7-bit and 8-bit escapes joined (the held tail lives on its session, so stores with equal ids never share one; a failed reload drops the replay's tail), incomplete CSI dropped at turn end → SS "agent text reaching the store is free of terminal escapes"; WU "stripTerminalControls"
 - Tool-call parser (malformed → plain line) → FX "parseToolCall"
 - Tool output kept as first and last 2,048 chars with a marker → SS "tool result text"; CS "marks the dropped middle"
 - Bounded diffs, >64 KB precomputed → SS "captures bounded tool call diffs"

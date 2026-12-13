@@ -33,9 +33,9 @@ import {
   mapStatusToBadge,
 } from "./session-transitions.js";
 import {
-  dropHeldEscapes,
   SESSION_UPDATE_HANDLERS,
   unwrapSessionUpdate,
+  withHeldEscape,
   type UpdateContext,
 } from "./session-updates.js";
 
@@ -433,9 +433,8 @@ export class SessionStore {
 
   /** Clear the transcript (entries and active turn); keeps metadata, title, color and usage. */
   resetTranscript(sessionId: string): void {
-    dropHeldEscapes(sessionId);
     this.transitionSession(sessionId, (session) => ({
-      ...session,
+      ...withHeldEscape(session, undefined),
       entries: [],
       activeTurn: null,
       taskSteps: null,
@@ -447,7 +446,8 @@ export class SessionStore {
     sessionId: string,
     snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">,
   ): void {
-    this.transitionSession(sessionId, (session) => ({ ...session, ...snapshot }));
+    // A tail held by the failed replay belongs to none of the restored turns.
+    this.transitionSession(sessionId, (session) => ({ ...withHeldEscape(session, undefined), ...snapshot }));
   }
 
   setActiveSession(id: string): void {
@@ -462,7 +462,6 @@ export class SessionStore {
 
   removeSession(id: string): void {
     this.loadingSessions.delete(id);
-    dropHeldEscapes(id);
     if (!this.sessions.has(id)) {
       return;
     }

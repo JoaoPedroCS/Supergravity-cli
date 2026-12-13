@@ -1,5 +1,6 @@
 import type {
   AvailableCommand,
+  HeldEscape,
   SessionMetadata,
   SessionState,
   SessionStatus,
@@ -71,16 +72,22 @@ export function updateLatestEntry(
   return entries;
 }
 
+/**
+ * The turn that `role`'s next update lands in, and the session to build on: when the role
+ * changes, the previous turn's held tail is released into it and cleared from `session`.
+ */
 export function prepareActiveTurn(
   session: SessionState,
   role: "user" | "assistant",
   ctx: UpdateContext,
-): { entries: TranscriptEntry[]; turn: TranscriptEntry } {
+): { session: SessionState; entries: TranscriptEntry[]; turn: TranscriptEntry } {
   if (session.activeTurn && session.activeTurn.role === role) {
-    return { entries: session.entries, turn: session.activeTurn };
+    return { session, entries: session.entries, turn: session.activeTurn };
   }
+  const released = releaseHeldEscape(session);
   return {
-    entries: flushActiveTurn(session.entries, releaseHeldEscape(session).activeTurn),
+    session: released,
+    entries: flushActiveTurn(session.entries, released.activeTurn),
     turn: {
       id: ctx.nextEntryId(),
       role,
@@ -197,9 +204,7 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
     rawSession.activeTurn?.role === "assistant" ? freezeTaskSteps(rawSession) : rawSession;
   const prepared = prepareActiveTurn(session, "user", ctx);
   const { entries } = prepared;
-  const key = heldEscapeKey(session.sessionId, prepared.turn.id);
-  const held = heldEscapes.get(key);
-  heldEscapes.delete(key);
+  const held = heldFor(prepared.session, prepared.turn.id);
   let turn = prepared.turn;
   let appended = "";
   let tail = "";
@@ -211,7 +216,7 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
     tail = rest;
     appended = stripTerminalControls(complete, { keepLayout: true });
   }
-  if (tail.length > 0) heldEscapes.set(key, { kind: "user", tail });
+  const heldEscape = holdTail(turn.id, "user", tail);
   const meta = replayImageState.get(turn);
   let nextMeta: ReplayImageMeta | undefined = meta;
   if (isImage) {
@@ -228,30 +233,24 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
       nextMeta = { imageCount: meta.imageCount, endsWithImage: false };
     }
   }
-  // Keep a new turn whose only content so far is a held tail, so the next
-  // chunk finds the tail under the same turn id.
-  if (appended.length === 0 && turn === prepared.turn && tail.length === 0) {
-    return turn === session.activeTurn && session.entries === entries ? null : { ...session, entries, activeTurn: turn };
+  // A chunk that changes nothing, not even a held tail, is not an update.
+  if (appended.length === 0 && turn === prepared.turn && !held && !heldEscape) {
+    return turn === session.activeTurn && session.entries === entries ? null : { ...prepared.session, entries, activeTurn: turn };
   }
   const nextTurn: TranscriptEntry = appended.length > 0 ? { ...turn, text: `${turn.text}${appended}` } : turn;
   if (nextMeta) {
     replayImageState.set(nextTurn, nextMeta);
   }
-  return {
-    ...session,
-    entries,
-    activeTurn: nextTurn,
-  };
+  return withHeldEscape({ ...prepared.session, entries, activeTurn: nextTurn }, heldEscape);
 };
 
 /**
  * An escape sequence can arrive split across two chunks. Only a genuinely
- * unfinished trailing sequence is held back (per session and turn id, so other
- * updates in between keep it) and joined to the next chunk before stripping, so
+ * unfinished trailing sequence is held back (on the session, tagged with the turn id,
+ * so other updates in between keep it) and joined to the next chunk before stripping, so
  * no fragment of a sequence leaks into the transcript. The turn's end releases it.
  */
-type HeldKind = "text" | "thought" | "user";
-const heldEscapes = new Map<string, { kind: HeldKind; tail: string }>();
+type HeldKind = HeldEscape["kind"];
 // A held string body can wait across many chunks, up to this many characters.
 const MAX_HELD_ESCAPE_CHARS = 512;
 // An unfinished CSI, OSC or DCS/SOS/PM/APC (7- or 8-bit introducer, the same body rules as
@@ -263,16 +262,20 @@ const UNFINISHED_ESCAPE_RE =
 // stripper consumes a CSI only with its final byte, so it would leave the parameters.
 const UNFINISHED_CSI_OR_ESC_RE = /^(?:(?:\u001b\[|\u009b)[0-?]*[ -/]*|\u001b[\x20-\x2f]*)$/;
 
-function heldEscapeKey(sessionId: string, turnId: string): string {
-  return `${sessionId}\u0000${turnId}`;
+function heldFor(session: SessionState, turnId: string): HeldEscape | undefined {
+  return session.heldEscape?.turnId === turnId ? session.heldEscape : undefined;
 }
 
-/** Forget any held tails of a session whose transcript is reset or removed. */
-export function dropHeldEscapes(sessionId: string): void {
-  const prefix = `${sessionId}\u0000`;
-  for (const key of heldEscapes.keys()) {
-    if (key.startsWith(prefix)) heldEscapes.delete(key);
-  }
+function holdTail(turnId: string, kind: HeldKind, tail: string): HeldEscape | undefined {
+  return tail.length > 0 ? { turnId, kind, tail } : undefined;
+}
+
+/** `session` with its held tail replaced by `held`, or without one. */
+export function withHeldEscape(session: SessionState, held: HeldEscape | undefined): SessionState {
+  if (held) return { ...session, heldEscape: held };
+  if (!session.heldEscape) return session;
+  const { heldEscape: _dropped, ...rest } = session;
+  return rest;
 }
 
 function splitUnfinishedEscape(text: string): [complete: string, tail: string] {
@@ -311,16 +314,15 @@ function takeHeldTail(turn: TranscriptEntry, kind: HeldKind, tail: string): Tran
   return next;
 }
 
-/** Ends the active turn's held escape tail, stripping it into the turn's text. */
+/** Ends the active turn's held escape tail, stripping it into the turn's text, and clears it. */
 export function releaseHeldEscape(session: SessionState): SessionState {
-  const turn = session.activeTurn;
-  if (!turn) return session;
-  const key = heldEscapeKey(session.sessionId, turn.id);
-  const held = heldEscapes.get(key);
+  const held = session.heldEscape;
   if (!held) return session;
-  heldEscapes.delete(key);
+  const cleared = withHeldEscape(session, undefined);
+  const turn = session.activeTurn;
+  if (!turn || held.turnId !== turn.id) return cleared;
   const released = takeHeldTail(turn, held.kind, held.tail);
-  return released === turn ? session : { ...session, activeTurn: released };
+  return released === turn ? cleared : { ...cleared, activeTurn: released };
 }
 
 function safeSteps(steps: TaskStep[] | null): TaskStep[] | null {
@@ -370,20 +372,17 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
     }
     const prepared = prepareActiveTurn(session, "assistant", ctx);
     const { entries } = prepared;
-    const key = heldEscapeKey(session.sessionId, prepared.turn.id);
-    const held = heldEscapes.get(key);
-    heldEscapes.delete(key);
+    const held = heldFor(prepared.session, prepared.turn.id);
     // A tail held for the other block kind ends with that block.
     const turn =
       held && held.kind !== kind ? takeHeldTail(prepared.turn, held.kind, held.tail) : prepared.turn;
     const [complete, tail] = splitUnfinishedEscape(
       held?.kind === kind ? held.tail + u.content.text : u.content.text,
     );
-    if (tail.length > 0) heldEscapes.set(key, { kind, tail });
+    const heldEscape = holdTail(prepared.turn.id, kind, tail);
     const chunk = cleanTranscriptText(complete, { keepLayout: true, scope: "prose" });
-    // Keep a new turn whose only content so far is a held tail, so the next
-    // chunk finds the tail under the same turn id.
-    if (chunk.length === 0 && turn === prepared.turn && tail.length === 0) {
+    // A chunk that changes nothing, not even a held tail, is not an update.
+    if (chunk.length === 0 && turn === prepared.turn && !held && !heldEscape) {
       return null;
     }
     const nextTurn = chunk.length > 0 ? appendChunk(turn, kind, chunk, ctx.now?.()) : turn;
@@ -393,7 +392,7 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
         : session.activeTurn === prepared.turn && session.status === "working"
           ? "working"
           : "thinking";
-    return { ...session, status, entries, activeTurn: nextTurn };
+    return withHeldEscape({ ...prepared.session, status, entries, activeTurn: nextTurn }, heldEscape);
   };
 }
 
@@ -422,7 +421,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     return updatedEntries === session.entries ? null : { ...session, entries: updatedEntries };
   }
 
-  const { entries, turn } = prepareActiveTurn(session, "assistant", ctx);
+  const { session: base, entries, turn } = prepareActiveTurn(session, "assistant", ctx);
   const existingIndex = turn.toolCalls.findIndex((tc) => tc.toolCallId === toolCallId);
   const existing = existingIndex >= 0 ? turn.toolCalls[existingIndex] : undefined;
   const updatedRecord = safeToolCall(parseToolCall(u, existing), existing);
@@ -444,7 +443,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
   const taskSteps =
     steps === null ? session.taskSteps : steps.length > 0 ? steps : null;
   return {
-    ...session,
+    ...base,
     status,
     entries,
     taskSteps,
@@ -464,9 +463,9 @@ const planUpdate: SessionUpdateHandler = (session, u, ctx) => {
   if (steps === null) {
     return null;
   }
-  const { entries, turn } = prepareActiveTurn(session, "assistant", ctx);
+  const { session: base, entries, turn } = prepareActiveTurn(session, "assistant", ctx);
   return {
-    ...session,
+    ...base,
     entries,
     activeTurn: turn,
     taskSteps: steps.length > 0 ? steps : null,
