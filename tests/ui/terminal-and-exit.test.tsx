@@ -31,7 +31,24 @@ import {
 } from "../../src/ui/terminal.js";
 import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
-import { resolveColorMode } from "../../src/ui/theme.js";
+import { MODEL_CATALOG, VALID_EFFORT_LEVELS } from "../../src/domain/models.js";
+import { formatModeDisplay } from "../../src/ui/Footer.js";
+import { buildCompactDiffPreview, buildPermissionDetailLines } from "../../src/ui/permission-details.js";
+import {
+  contrastRatio,
+  parseHexRgb,
+  resolveSemanticPalette,
+  type SemanticPalette,
+  type ThemeBackground,
+} from "../../src/ui/semantic-colors.js";
+import {
+  getSessionPillForeground,
+  resolveSessionColorInk,
+  SESSION_ACCENT_COLORS,
+} from "../../src/ui/session-colors.js";
+import { resolveColorMode, resolveModelTheme } from "../../src/ui/theme.js";
+import { resolveToolCallPillStyle } from "../../src/ui/ToolCallRow.js";
+import { contextLevelColor, usageColor, type ContextLevel } from "../../src/ui/usage-color.js";
 import { main } from "../../src/cli.js";
 import { DEFAULT_ANIMATION_INTERVAL_MS } from "../../src/ui/animation-clock.js";
 import { createInMemoryConfigStore } from "../../src/store/local-config.js";
@@ -319,6 +336,189 @@ describe("terminal capabilities", () => {
     expect(resolveColorMode(env)).toBe(colorMode);
     expect(supportsHyperlinks(env)).toBe(hyperlinks);
     expect(animationsEnabled(env, tty)).toBe(animations);
+  });
+});
+
+// Machado, Oliveira & Fernandes (2009) severity-1.0 dichromacy matrices in linear sRGB.
+const MACHADO_PROTAN: readonly (readonly [number, number, number])[] = [
+  [0.152286, 1.052583, -0.204868],
+  [0.114503, 0.786281, 0.099216],
+  [-0.003882, -0.048116, 1.051998],
+];
+const MACHADO_DEUTAN: readonly (readonly [number, number, number])[] = [
+  [0.367322, 0.860646, -0.227968],
+  [0.280085, 0.672501, 0.047413],
+  [-0.01182, 0.04294, 0.968881],
+];
+
+function simulatedDeltaE(hexA: string, hexB: string, matrix: readonly (readonly [number, number, number])[]): number {
+  const toLab = (hex: string): readonly [number, number, number] => {
+    const rgb = parseHexRgb(hex);
+    if (!rgb) throw new Error(`Invalid hex: ${hex}`);
+    const lin = rgb.map((c) => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    const sim = matrix.map((row) =>
+      Math.max(0, Math.min(1, row[0]! * lin[0]! + row[1]! * lin[1]! + row[2]! * lin[2]!)),
+    );
+    const x = (0.4124564 * sim[0]! + 0.3575761 * sim[1]! + 0.1804375 * sim[2]!) / 0.95047;
+    const y = (0.2126729 * sim[0]! + 0.7151522 * sim[1]! + 0.072175 * sim[2]!) / 1.0;
+    const z = (0.0193339 * sim[0]! + 0.119192 * sim[1]! + 0.9503041 * sim[2]!) / 1.08883;
+    const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+    const fx = f(x);
+    const fy = f(y);
+    const fz = f(z);
+    return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+  };
+  const a = toLab(hexA);
+  const b = toLab(hexB);
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+describe("palette contrast and colorblind distinguishability", () => {
+  const TEXT_ROLES: ReadonlyArray<keyof SemanticPalette> = [
+    "codeInline",
+    "link",
+    "filePath",
+    "command",
+    "toolEdit",
+    "toolExecute",
+    "toolRead",
+    "toolSubagent",
+    "toolOther",
+    "diffAdd",
+    "diffRemove",
+    "statusSuccess",
+    "statusWorking",
+    "statusWarning",
+    "statusInput",
+    "statusError",
+    "textMuted",
+    "textFaint",
+    "syntaxKeyword",
+    "syntaxString",
+    "syntaxNumber",
+    "syntaxComment",
+    "syntaxType",
+    "syntaxFunction",
+    "usageLow",
+    "usageMid",
+    "usageHigh",
+  ];
+  const BORDER_ROLES: ReadonlyArray<keyof SemanticPalette> = ["border", "borderSubtle", "borderStrong"];
+
+  it.each([
+    ["dark", "dark", false],
+    ["light", "light", false],
+    ["dark-colorblind", "dark", true],
+    ["light-colorblind", "light", true],
+  ] as const)("%s truecolor palette meets WCAG contrast on reference background, diff fills, and usage gradient", (_label, background: ThemeBackground, colorblind: boolean) => {
+    const palette = resolveSemanticPalette({ colorMode: "truecolor", background, colorblind });
+    const bg = palette.background!;
+    expect(bg).toMatch(/^#[0-9A-F]{6}$/i);
+
+    for (const role of TEXT_ROLES) {
+      const fg = palette[role]!;
+      expect(contrastRatio(fg, bg), `${role} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const role of BORDER_ROLES) {
+      const border = palette[role]!;
+      expect(contrastRatio(border, bg), `${role} (${border}) on ${bg}`).toBeGreaterThanOrEqual(3.0);
+    }
+    expect(contrastRatio(palette.diffAdd!, palette.diffAddBg!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(palette.diffRemove!, palette.diffRemoveBg!)).toBeGreaterThanOrEqual(4.5);
+
+    for (let pct = 0; pct <= 100; pct += 5) {
+      const color = usageColor(pct, "truecolor", palette)!;
+      expect(contrastRatio(color, bg), `usageColor(${pct}) = ${color} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const level of [1, 2, 3] as ContextLevel[]) {
+      const color = contextLevelColor(level, "truecolor", palette)!;
+      expect(contrastRatio(color, bg), `contextLevelColor(${level}) = ${color} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("every catalog model accent meets 4.5:1 on light backgrounds across effort levels", () => {
+    const modelIds = [
+      ...MODEL_CATALOG.map((entry) => entry.officialModelId ?? entry.aliases?.[0] ?? entry.spec.family),
+      "unknown-future-model",
+    ];
+    for (const modelId of modelIds) {
+      for (const effort of [undefined, ...VALID_EFFORT_LEVELS]) {
+        const theme = resolveModelTheme(modelId, effort, { colorMode: "truecolor", background: "light" });
+        expect(contrastRatio(theme.accent!, "#FFFFFF"), `${modelId} (${effort ?? "default"})`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        expect(contrastRatio(theme.baseAccent!, "#FFFFFF"), `${modelId} base`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(theme.dimAccent!, "#FFFFFF"), `${modelId} dim`).toBeGreaterThanOrEqual(4.5);
+        for (const stop of theme.shimmerPalette) {
+          expect(contrastRatio(stop, "#FFFFFF"), `${modelId} shimmer ${stop}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it("session pill foreground meets 4.5:1 against every session color and ANSI16 light avoids white", () => {
+    for (const color of SESSION_ACCENT_COLORS) {
+      const bg = resolveSessionColorInk(color, "truecolor")!;
+      const fg = getSessionPillForeground(color, "truecolor");
+      expect(contrastRatio(fg, bg), `${color} pill ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+
+      const ansiLight = resolveSessionColorInk(color, "ansi16", "light")!;
+      expect(ansiLight).not.toBe("white");
+      expect(ansiLight.endsWith("Bright")).toBe(false);
+    }
+    const ansiLightPalette = resolveSemanticPalette({ colorMode: "ansi16", background: "light" });
+    expect(ansiLightPalette.borderStrong).toBe("black");
+    expect(ansiLightPalette.link).toBe("blue");
+  });
+
+  it.each([
+    ["dark-colorblind", "dark"],
+    ["light-colorblind", "light"],
+  ] as const)("%s stays distinguishable under Machado 2009 protanopia and deuteranopia", (_label, background: ThemeBackground) => {
+    const palette = resolveSemanticPalette({ colorMode: "truecolor", background, colorblind: true });
+    const pairs: ReadonlyArray<readonly [string, string, string]> = [
+      ["diffAdd/diffRemove", palette.diffAdd!, palette.diffRemove!],
+      ["statusSuccess/statusError", palette.statusSuccess!, palette.statusError!],
+      ["statusWarning/statusError", palette.statusWarning!, palette.statusError!],
+    ];
+    for (const [pairName, a, b] of pairs) {
+      expect(simulatedDeltaE(a, b, MACHADO_PROTAN), `${pairName} protanopia`).toBeGreaterThanOrEqual(20);
+      expect(simulatedDeltaE(a, b, MACHADO_DEUTAN), `${pairName} deuteranopia`).toBeGreaterThanOrEqual(20);
+    }
+  });
+
+  it("direct callers honor the resolved semantic palette (diffs, tool pills, mode display)", () => {
+    const lightCb = resolveSemanticPalette({ colorMode: "truecolor", background: "light", colorblind: true });
+    const preview = buildCompactDiffPreview(
+      [{ path: "a.ts", oldText: "const x = 1;\n", newText: "const x = 2;\n" }],
+      { maxLines: 10, colorMode: "truecolor", semantic: lightCb },
+    );
+    const removeSpan = preview.lines.flatMap((l) => l.spans ?? []).find((s) => s.backgroundColor);
+    const addSpan = preview.lines
+      .filter((l) => l.text.startsWith("+"))
+      .flatMap((l) => l.spans ?? [])
+      .find((s) => s.backgroundColor);
+    expect(removeSpan?.backgroundColor).toBe(lightCb.diffRemoveBg);
+    expect(addSpan?.backgroundColor).toBe(lightCb.diffAddBg);
+
+    const permLines = buildPermissionDetailLines(
+      { content: [{ kind: "diff", path: "a.ts", oldText: "foo\n", newText: "bar\n" }] },
+      80,
+      "truecolor",
+      undefined,
+      lightCb,
+    );
+    expect(permLines.some((l) => l.color === lightCb.diffAdd)).toBe(true);
+    expect(permLines.some((l) => l.color === lightCb.diffRemove)).toBe(true);
+
+    const pill = resolveToolCallPillStyle({ status: "failed", kind: "execute" }, "truecolor", lightCb);
+    expect(pill.statusColor).toBe(lightCb.statusError);
+
+    const mode = formatModeDisplay("accept-edits", [], { colorMode: "truecolor", semantic: lightCb });
+    expect(mode.color).toBe(lightCb.statusSuccess);
   });
 });
 

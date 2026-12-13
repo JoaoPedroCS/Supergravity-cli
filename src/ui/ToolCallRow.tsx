@@ -98,8 +98,9 @@ export function toolOutcomeColor(
 export function resolveToolCallPillStyle(
   toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent" | "interrupted" | "exitCode">,
   colorMode: ColorMode = "truecolor",
+  palette?: SemanticPalette,
 ): ToolCallPillStyle {
-  const semantic = resolveSemanticPalette(colorMode);
+  const semantic = palette ?? resolveSemanticPalette(colorMode);
   const category = classifyToolCallCategory(toolCall);
   const categoryColor = categoryGlyphColor(category, semantic);
   const outcome = toolCallOutcome(toolCall);
@@ -311,16 +312,17 @@ interface ToolRowOptions {
   chatDetail: ChatDetail;
   transcriptExpanded?: boolean;
   colorMode: ColorMode;
+  semantic?: SemanticPalette;
 }
 
 /** Fit the header without building or highlighting a diff when choosing a viewer target. */
 export function fittedToolHeader(
   toolCall: ToolCallRecord,
   width: number,
-  options: Pick<ToolRowOptions, "workspaceRoot" | "fileIcons" | "colorMode">,
+  options: Pick<ToolRowOptions, "workspaceRoot" | "fileIcons" | "colorMode" | "semantic">,
   diffPreview?: { added: number; removed: number } | null,
 ) {
-  const style = resolveToolCallPillStyle(toolCall, options.colorMode);
+  const style = resolveToolCallPillStyle(toolCall, options.colorMode, options.semantic);
   const header = toolCallHeader(toolCall, options.workspaceRoot);
   const pathIcon = header.iconPath ? iconForPath(header.iconPath, options.fileIcons) : "";
   const added = diffPreview?.added ? `+${diffPreview.added}` : "";
@@ -356,6 +358,7 @@ function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowO
       ? buildCompactDiffPreview(toolCall.diffs, {
           maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
           colorMode: options.colorMode,
+          ...(options.semantic ? { semantic: options.semantic } : {}),
           workspaceRoot: options.workspaceRoot,
         })
       : null;
@@ -455,6 +458,7 @@ export const ToolCallPill = memo(function ToolCallPill({
     chatDetail,
     transcriptExpanded,
     colorMode,
+    semantic,
   });
   const { style, label, pathText, added, removed, exitText, statusWord, commandRows } = row;
   const { diffPreview, diffHint, outputLines } = row;

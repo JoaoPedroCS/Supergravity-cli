@@ -253,8 +253,8 @@ export const PromptInput = React.memo(function PromptInput({
   onEscape,
   ref,
 }: PromptInputProps): React.JSX.Element {
-  const { accent, dimAccent, colorMode, semantic } = useTheme();
-  const explicitSessionColor = resolveSessionColorInk(accentColor, colorMode);
+  const { accent, dimAccent, colorMode, background, semantic } = useTheme();
+  const explicitSessionColor = resolveSessionColorInk(accentColor, colorMode, background);
   const { columns: terminalColumns, rows: terminalRows } = useTerminalSize(columns, rows);
   const { stdin } = useStdin();
 

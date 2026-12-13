@@ -165,7 +165,13 @@ export function CustomOrchestratorBigArt({
 
   return (
     <Box flexDirection="row" alignItems="center" flexShrink={0}>
-      <ThemeProvider modelId={pair.plannerModelId} effort={pair.plannerEffort} colorMode={theme.colorMode}>
+      <ThemeProvider
+        modelId={pair.plannerModelId}
+        effort={pair.plannerEffort}
+        colorMode={theme.colorMode}
+        background={theme.background}
+        colorblind={theme.colorblind}
+      >
         <SingleModelArt
           modelId={pair.plannerModelId}
           effort={pair.plannerEffort}
@@ -180,7 +186,13 @@ export function CustomOrchestratorBigArt({
           {compact ? "→" : "━━▶"}
         </Text>
       </Box>
-      <ThemeProvider modelId={pair.builderModelId} effort={pair.builderEffort} colorMode={theme.colorMode}>
+      <ThemeProvider
+        modelId={pair.builderModelId}
+        effort={pair.builderEffort}
+        colorMode={theme.colorMode}
+        background={theme.background}
+        colorblind={theme.colorblind}
+      >
         <SingleModelArt
           modelId={pair.builderModelId}
           effort={pair.builderEffort}

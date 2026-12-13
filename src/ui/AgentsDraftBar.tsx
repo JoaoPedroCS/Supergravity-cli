@@ -112,6 +112,8 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const theme = useTheme();
   const defaultTheme = resolveModelTheme(defaultPreview.modelId, defaultPreview.effort, {
     colorMode: theme.colorMode,
+    background: theme.background,
+    colorblind: theme.colorblind,
   });
   const modelName =
     defaultPreview.modelName ?? resolveModelDisplayName(defaultPreview.modelId, defaultPreview.availableModels ?? []);
@@ -122,7 +124,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const modeDisplay = formatModeDisplay(
     defaultPreview.modeId,
     defaultPreview.modeName ? [{ id: defaultPreview.modeId, name: defaultPreview.modeName }] : [],
-    { customColor: defaultTheme.accent, colorMode: defaultTheme.colorMode },
+    { customColor: defaultTheme.accent, colorMode: defaultTheme.colorMode, semantic: defaultTheme.semantic },
   );
   const effortLabel = defaultPreview.effort?.trim().toLowerCase() || "default";
 

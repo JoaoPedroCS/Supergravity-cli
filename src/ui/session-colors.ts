@@ -1,3 +1,4 @@
+import { ansi16ForLight, contrastRatio, type ThemeBackground } from "./semantic-colors.js";
 import type { ColorMode } from "./theme.js";
 
 export const SESSION_ACCENT_COLORS = [
@@ -86,7 +87,11 @@ export function resolveValidSessionColor(color: string | undefined): SessionAcce
 }
 
 /** Resolve a canonical or legacy session color name to an Ink color for the active colorMode. */
-export function resolveSessionColorInk(color: string | undefined, colorMode: ColorMode): string | undefined {
+export function resolveSessionColorInk(
+  color: string | undefined,
+  colorMode: ColorMode,
+  background: ThemeBackground = "dark",
+): string | undefined {
   if (colorMode === "none") {
     return undefined;
   }
@@ -95,16 +100,27 @@ export function resolveSessionColorInk(color: string | undefined, colorMode: Col
     return undefined;
   }
   const spec = SESSION_COLOR_SPECS[valid];
-  return colorMode === "ansi16" ? spec.ansi16 : spec.hex;
+  if (colorMode === "ansi16") {
+    return background === "light" ? ansi16ForLight(spec.ansi16) : spec.ansi16;
+  }
+  return spec.hex;
 }
 
 /**
- * Readable foreground for a session color pill background. With hex colors it is literal
- * black or white, which neither the terminal palette nor bold brightening can turn gray; in
- * 16 colors only the palette names exist (draw them without bold, see `SessionLabel`).
+ * Readable foreground for a session color pill background. In truecolor, picks literal
+ * black or white by WCAG contrast ratio against the pill hex (>= 4.5:1 for every swatch);
+ * in 16 colors only palette names exist (draw them without bold, see `SessionLabel`).
  */
-export function getSessionPillForeground(color: SessionAccentColor, colorMode: ColorMode): string {
-  const fg = SESSION_COLOR_SPECS[color].pillFg;
-  if (colorMode === "ansi16") return fg;
-  return fg === "black" ? "#000000" : "#FFFFFF";
+export function getSessionPillForeground(
+  color: SessionAccentColor,
+  colorMode: ColorMode,
+  background: ThemeBackground = "dark",
+): string {
+  const spec = SESSION_COLOR_SPECS[color];
+  if (colorMode === "ansi16") {
+    const bgName = background === "light" ? ansi16ForLight(spec.ansi16) : spec.ansi16;
+    if (bgName === "black" || bgName === "blue" || bgName === "red") return "white";
+    return spec.pillFg;
+  }
+  return contrastRatio("#000000", spec.hex) >= contrastRatio("#FFFFFF", spec.hex) ? "#000000" : "#FFFFFF";
 }

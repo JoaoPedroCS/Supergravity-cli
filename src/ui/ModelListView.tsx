@@ -5,6 +5,7 @@ import type { AvailableModel, AvailableThoughtLevel, SessionState } from "../typ
 import { EffortBar } from "./EffortBar.js";
 import { getModelUseCase } from "./effort-catalog.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
+import { ansi16ForLight, type ThemeBackground } from "./semantic-colors.js";
 import { useTheme, type ColorMode } from "./theme.js";
 import type { OrchestratorPresetEntry } from "./OrchestratorPresetView.js";
 
@@ -54,15 +55,23 @@ function ElementBadge({
   modelId,
   symbolOverride,
   colorMode,
+  background,
 }: {
   modelId: string;
   symbolOverride?: string;
   colorMode: ColorMode;
+  background: ThemeBackground;
 }): React.JSX.Element {
   const spec = resolveModelSpec(modelId);
   const sym = (symbolOverride ?? spec.tileSymbol).slice(0, 2).padStart(2, " ");
   const fg =
-    colorMode === "none" ? undefined : colorMode === "truecolor" ? (spec.symbolHex ?? spec.accentHex) : spec.ansi16;
+    colorMode === "none"
+      ? undefined
+      : colorMode === "truecolor"
+        ? (spec.symbolHex ?? spec.accentHex)
+        : background === "light"
+          ? ansi16ForLight(spec.ansi16)
+          : spec.ansi16;
   const bg = colorMode === "truecolor" ? spec.bgHex : undefined;
   return (
     <Text color={fg} backgroundColor={bg} bold={colorMode !== "none"}>
@@ -102,7 +111,7 @@ export function ModelListView({
   effortBarMaxWidth: number;
   compactEffortBar: boolean;
 }): React.JSX.Element {
-  const { accent, colorMode, semantic } = useTheme();
+  const { accent, colorMode, background, semantic } = useTheme();
   const focused = items[selectedIndex];
   const focusedModel = focused?.kind === "model" ? focused.model : undefined;
   return (
@@ -129,7 +138,12 @@ export function ModelListView({
                   <Box key="__orchestrator__" flexDirection="row" gap={1}>
                     <Box flexShrink={0}>
                       <Text color={selected ? accent : undefined}>{`${rail} `}</Text>
-                      <ElementBadge modelId="orchestrator" symbolOverride="OR" colorMode={colorMode} />
+                      <ElementBadge
+                        modelId="orchestrator"
+                        symbolOverride="OR"
+                        colorMode={colorMode}
+                        background={background}
+                      />
                       <Text bold={selected} color={selected ? accent : undefined}>
                         {" Orchestrator"}
                       </Text>
@@ -160,7 +174,7 @@ export function ModelListView({
                 <Box key={item.model.modelId} flexDirection="row" gap={1}>
                   <Box flexShrink={0}>
                     <Text color={selected ? accent : undefined}>{`${rail} `}</Text>
-                    <ElementBadge modelId={item.model.modelId} colorMode={colorMode} />
+                    <ElementBadge modelId={item.model.modelId} colorMode={colorMode} background={background} />
                     <Text bold={selected} color={selected ? accent : undefined}>
                       {` ${modelName}`}
                     </Text>

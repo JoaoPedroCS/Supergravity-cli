@@ -107,10 +107,10 @@ export function PermissionModal({
   const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
   const compact = form === "compact";
   const detailLines = useMemo(() => {
-    const lines = preparedDetailLines ?? buildPermissionDetailLines(permission, detailWidth, colorMode, cwd);
+    const lines = preparedDetailLines ?? buildPermissionDetailLines(permission, detailWidth, colorMode, cwd, semantic);
     // The first row may be the only one on screen: it must show the command, not its label.
     return compact ? withoutLeadingLabel(lines) : lines;
-  }, [preparedDetailLines, permission, detailWidth, colorMode, cwd, compact]);
+  }, [preparedDetailLines, permission, detailWidth, colorMode, cwd, semantic, compact]);
   const viewportRows = Math.max(0, maxDetailRows ?? Math.max(3, Math.floor(rows / 2)));
   const overflows = detailLines.length > viewportRows;
   // Reserve two rows for the "above"/"below" indicators when scrolling. Two rows share one

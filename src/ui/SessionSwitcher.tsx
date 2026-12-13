@@ -210,8 +210,16 @@ export function SessionSwitcher({
     () =>
       resolveModelTheme(hoveredThemeModelId, hoveredThemeEffort, {
         colorMode: currentTheme.colorMode,
+        background: currentTheme.background,
+        colorblind: currentTheme.colorblind,
       }),
-    [hoveredThemeModelId, hoveredThemeEffort, currentTheme.colorMode],
+    [
+      hoveredThemeModelId,
+      hoveredThemeEffort,
+      currentTheme.colorMode,
+      currentTheme.background,
+      currentTheme.colorblind,
+    ],
   );
   const accent = hoveredTheme.accent;
 
@@ -298,7 +306,13 @@ export function SessionSwitcher({
   const below = countSessions(lines.slice(start + windowRows));
 
   return (
-    <ThemeProvider modelId={hoveredThemeModelId} effort={hoveredThemeEffort} colorMode={currentTheme.colorMode}>
+    <ThemeProvider
+      modelId={hoveredThemeModelId}
+      effort={hoveredThemeEffort}
+      colorMode={currentTheme.colorMode}
+      background={currentTheme.background}
+      colorblind={currentTheme.colorblind}
+    >
       <Box
         flexDirection="column"
         flexGrow={1}
@@ -365,7 +379,7 @@ export function SessionSwitcher({
             <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
               <Text
                 wrap="truncate"
-                color={usageColor(quotaLine.percent, currentTheme.colorMode)}
+                color={usageColor(quotaLine.percent, currentTheme.colorMode, currentTheme.semantic)}
                 dimColor={quotaLine.dim}
               >
                 {quotaLine.text}
