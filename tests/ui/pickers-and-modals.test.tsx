@@ -34,6 +34,7 @@ import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { CustomOrchestratorView } from "../../src/ui/CustomOrchestratorView.js";
+import { createOrchestratorPresets, OrchestratorPresetView } from "../../src/ui/OrchestratorPresetView.js";
 import { PermissionModal } from "../../src/ui/PermissionModal.js";
 import { ResumePicker } from "../../src/ui/ResumePicker.js";
 import { SettingsModal, type SettingsModalProps, type SettingsTab } from "../../src/ui/SettingsModal.js";
@@ -3477,5 +3478,97 @@ describe("/diff overlay", () => {
     expect(diffRow).toBeGreaterThan(fileRow);
     expect(rows[fileRow]).not.toContain("@@");
     await tty.unmount();
+  });
+
+  it("labels catalog facts by verified agy version in EffortPicker, OrchestratorPresetView, and StatusTab", async () => {
+    const baseSession = settingsSession({
+      modelId: "gemini-4-neon",
+      thoughtLevel: "medium",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-pro-orchestrator-neon", name: "Gemini Pro Orchestrator (Neon)" },
+      ],
+      availableThoughtLevels: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+    });
+
+    const matchEffort = await renderTty(
+      <EffortPicker session={baseSession} agyVersion="1.5.25" onSelect={vi.fn()} onClose={vi.fn()} />,
+      { columns: 80, rows: 16 },
+    );
+    const matchFrame = await waitForFrame(matchEffort.getLastFrame, (f) => f.includes("medium ·"));
+    expect(matchFrame).toContain("medium · default, current");
+    await matchEffort.unmount();
+
+    const driftEffort = await renderTty(
+      <EffortPicker session={baseSession} agyVersion="1.6.0" onSelect={vi.fn()} onClose={vi.fn()} />,
+      { columns: 80, rows: 16 },
+    );
+    const driftFrame = await waitForFrame(driftEffort.getLastFrame, (f) => f.includes("medium ·"));
+    expect(driftFrame).toContain("medium · current");
+    expect(driftFrame).not.toContain("medium · default");
+    await driftEffort.unmount();
+
+    const presetTty = await renderTty(
+      <OrchestratorPresetView
+        presets={createOrchestratorPresets([
+          { modelId: "gemini-pro-orchestrator-neon", name: "Gemini Pro Orchestrator (Neon)" },
+        ])}
+        currentModelId="gemini-pro-orchestrator-neon"
+        initialIndex={0}
+        maxVisible={5}
+        onSelect={vi.fn()}
+        onBack={vi.fn()}
+      />,
+      { columns: 100, rows: 16 },
+    );
+    const presetFrame = await waitForFrame(presetTty.getLastFrame, (f) => f.includes("as documented for agy 1.5.25"));
+    expect(presetFrame).toContain("as documented for agy 1.5.25");
+    await presetTty.unmount();
+
+    const cleanStatus = await renderTty(
+      <SettingsModal
+        {...makeProps({
+          initialTab: "status",
+          session: baseSession,
+          launchFolder: "/repo",
+          quotaState: null,
+          columns: 120,
+          maxHeightRows: 20,
+        })}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    const cleanFrame = await waitForFrame(cleanStatus.getLastFrame, (f) => f.includes("Mode:"));
+    expect(cleanFrame).not.toContain("Model catalog:");
+    await cleanStatus.unmount();
+
+    const driftSession = settingsSession({
+      ...baseSession,
+      availableModels: [
+        ...baseSession.availableModels,
+        { modelId: "gemini-5-future", name: "Gemini 5 Future" },
+      ],
+    });
+    const driftStatus = await renderTty(
+      <SettingsModal
+        {...makeProps({
+          initialTab: "status",
+          session: driftSession,
+          launchFolder: "/repo",
+          quotaState: null,
+          columns: 120,
+          maxHeightRows: 20,
+        })}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    const driftStatusFrame = await waitForFrame(driftStatus.getLastFrame, (f) => f.includes("Model catalog:"));
+    expect(driftStatusFrame).toContain("verified for agy 1.5.25");
+    expect(driftStatusFrame).toContain("1 model from this agy is unknown and shown with default colors");
+    await driftStatus.unmount();
   });
 });

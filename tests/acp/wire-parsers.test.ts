@@ -11,11 +11,17 @@ import {
 } from "../../src/acp/session-config.js";
 import {
   baseModelId,
+  CATALOG_VERIFIED_AGY,
+  compareCatalog,
   extractModelThoughtLevels,
+  isCatalogVersionMatch,
   isClaudeModel,
   isOrchestratorModel,
   isValidEffortLevel,
+  LEGACY_MODEL_IDS,
+  MODEL_CATALOG,
   quotaPoolForModel,
+  resolveModelSpec,
   VALID_EFFORT_LEVELS,
 } from "../../src/domain/models.js";
 import { type SessionState } from "../../src/types/acp.js";
@@ -414,5 +420,40 @@ describe("effort-catalog", () => {
         expect(getEffortDescription(level, model).description).not.toMatch(/\d+(\.\d+)?\s*[x×]/i);
       }
     }
+  });
+
+  it("compares advertised base IDs against exact normalized catalog IDs", () => {
+    const syntheticBaseline = JSON.parse(
+      fs.readFileSync(path.join(__dirname, "../fixtures/acp/models-baseline-1.5.25.synthetic.json"), "utf8"),
+    ) as { _synthetic: boolean; agyVersion: string; configOptions: Array<{ id: string; options: Array<{ value: string }> }> };
+    expect(syntheticBaseline._synthetic).toBe(true);
+    expect(syntheticBaseline.agyVersion).toBe(CATALOG_VERIFIED_AGY);
+
+    const baselineIds = syntheticBaseline.configOptions
+      .find((o) => o.id === "model")!
+      .options.map((o) => o.value);
+    const baselineDiff = compareCatalog(baselineIds);
+    expect(baselineDiff.unknown).toEqual([]);
+    for (const id of baselineIds) {
+      expect(resolveModelSpec(id).family).not.toBe("unknown");
+    }
+    const legacySet = new Set(LEGACY_MODEL_IDS);
+    for (const id of baselineDiff.neverAdvertised) {
+      expect(legacySet.has(id)).toBe(true);
+    }
+    for (const entry of MODEL_CATALOG) {
+      if (!entry.officialModelId) continue;
+      expect(baselineIds.includes(entry.officialModelId) || legacySet.has(entry.officialModelId)).toBe(true);
+    }
+
+    // Broad substring lookalikes (e.g. a future opus-6 or neon-2) must still report as unknown.
+    const drift = compareCatalog(["gemini-4-neon-high", "claude-opus-6-0-medium", "gemini-5-neon"]);
+    expect(drift.unknown).toEqual(["claude-opus-6-0", "gemini-5-neon"]);
+    expect(drift.neverAdvertised).toContain("claude-opus-5-5");
+
+    expect(isCatalogVersionMatch("1.5.25")).toBe(true);
+    expect(isCatalogVersionMatch("1.5.99")).toBe(true);
+    expect(isCatalogVersionMatch("1.6.0")).toBe(false);
+    expect(isCatalogVersionMatch(undefined)).toBe(false);
   });
 });

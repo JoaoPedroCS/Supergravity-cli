@@ -10,6 +10,12 @@ export const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")}
 
 export const AGY_DEFAULT_BLUE = "#4285F4";
 
+/** The agy version whose model catalog, default efforts, and Orchestrator presets were last verified. */
+export const CATALOG_VERIFIED_AGY = "1.5.25";
+
+/** Catalog IDs kept for older or account-specific sessions rather than the 1.5.25 8-model baseline. */
+export const LEGACY_MODEL_IDS: readonly string[] = ["gemini-4-argon", "claude-fable-5-2", "claude-haiku-5-5"];
+
 export type ModelFamily =
   "neon" | "hydrogen" | "argon" | "carbon" | "orchestrator" | "opus" | "fable" | "sonnet" | "haiku" | "unknown";
 
@@ -49,6 +55,7 @@ export interface ModelSpec {
 export interface ModelCatalogEntry {
   match: (baseId: string) => boolean;
   officialModelId?: string;
+  aliases?: readonly string[];
   spec: ModelSpec;
 }
 
@@ -247,6 +254,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   },
   {
     match: (b) => b.includes("gemini-4-argon"),
+    officialModelId: "gemini-4-argon",
     spec: {
       family: "argon",
       artKey: "argon",
@@ -397,6 +405,60 @@ export function resolveModelSpec(modelId: string): ModelSpec {
 /** Return true when `value` is one of the supported discrete effort levels. */
 export function isValidEffortLevel(value: unknown): value is EffortLevel {
   return typeof value === "string" && VALID_EFFORT_SET.has(value);
+}
+
+export interface CatalogComparison {
+  /** Normalized advertised base IDs not present as an exact official ID or explicit alias in `MODEL_CATALOG`. */
+  unknown: string[];
+  /** Catalog `officialModelId`s absent from this advertised list (may reflect account tier, not retirement). */
+  neverAdvertised: string[];
+}
+
+/**
+ * Compare advertised model IDs against exact normalized catalog IDs and explicit aliases
+ * (never broad substring matchers, so a new model ID cannot silently inherit known artwork).
+ */
+export function compareCatalog(advertisedIds: readonly string[]): CatalogComparison {
+  const knownIds = new Set<string>();
+  const officialIds: string[] = [];
+  for (const entry of MODEL_CATALOG) {
+    if (entry.officialModelId) {
+      const normalized = baseModelId(entry.officialModelId);
+      if (!knownIds.has(normalized)) {
+        knownIds.add(normalized);
+        officialIds.push(normalized);
+      }
+    }
+    for (const alias of entry.aliases ?? []) {
+      knownIds.add(baseModelId(alias));
+    }
+  }
+
+  const advertisedSet = new Set<string>();
+  const unknown: string[] = [];
+  for (const rawId of advertisedIds) {
+    const base = baseModelId(rawId);
+    if (!base || advertisedSet.has(base)) continue;
+    advertisedSet.add(base);
+    if (!knownIds.has(base)) {
+      unknown.push(base);
+    }
+  }
+
+  const neverAdvertised = officialIds.filter((id) => !advertisedSet.has(id));
+  return { unknown, neverAdvertised };
+}
+
+/** Return true when `agyVersion` has the same `major.minor` as `CATALOG_VERIFIED_AGY`. */
+export function isCatalogVersionMatch(agyVersion: string | undefined): boolean {
+  if (!agyVersion) return false;
+  const parseMajorMinor = (v: string): [number, number] | null => {
+    const match = /^v?(\d+)\.(\d+)/.exec(v.trim());
+    return match ? [Number(match[1]), Number(match[2])] : null;
+  };
+  const actual = parseMajorMinor(agyVersion);
+  const verified = parseMajorMinor(CATALOG_VERIFIED_AGY);
+  return actual !== null && verified !== null && actual[0] === verified[0] && actual[1] === verified[1];
 }
 
 /** Trim, lowercase and strip one trailing `-<effort>` suffix from a model ID. */

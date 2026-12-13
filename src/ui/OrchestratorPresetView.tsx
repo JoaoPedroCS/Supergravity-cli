@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { Box, Text } from "ink";
-import { isValidEffortLevel } from "../domain/models.js";
+import { CATALOG_VERIFIED_AGY, isValidEffortLevel } from "../domain/models.js";
 import type { AvailableModel } from "../types/acp.js";
 import {
   getEffortDescription,
@@ -191,7 +191,7 @@ function PresetBreakdown({
           </Text>
         </Box>
         <Box flexShrink={0}>
-          <Text dimColor> (read-only)</Text>
+          <Text dimColor>{` (agy ${CATALOG_VERIFIED_AGY})`}</Text>
         </Box>
       </Box>
     );
@@ -200,7 +200,7 @@ function PresetBreakdown({
     <Box flexDirection="column" marginTop={spacer ? 1 : 0}>
       <Text wrap="truncate">
         <RoleSegment label="Planner:  " role={planner} />
-        <Text dimColor> (read-only)</Text>
+        <Text dimColor>{` · as documented for agy ${CATALOG_VERIFIED_AGY}`}</Text>
       </Text>
       <Text wrap="truncate">
         <RoleSegment label="Executor: " role={executor} />

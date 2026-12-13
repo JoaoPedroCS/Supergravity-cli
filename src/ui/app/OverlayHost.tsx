@@ -227,6 +227,7 @@ function OverlayHostContent({
             session={session}
             savedDefaultEffort={localConfig.defaultEffort}
             statsStore={statsStore}
+            agyVersion={agyVersion}
             maxHeightRows={overlayBudgetRows}
             columns={columns}
             onSelect={handlers.onSelectEffort}

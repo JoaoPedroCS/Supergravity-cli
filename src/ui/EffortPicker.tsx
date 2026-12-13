@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo } from "react";
 import { Box, Text, useInput } from "ink";
-import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
+import {
+  isCatalogVersionMatch,
+  isValidEffortLevel,
+  resolveModelDisplayName,
+  type EffortLevel,
+} from "../domain/models.js";
 import {
   computeEffortMultiplier,
   type EffortMultiplierEstimate,
@@ -27,6 +32,7 @@ export interface EffortPickerProps {
   savedDefaultEffort?: EffortLevel;
   statsTurns?: readonly TurnStatRecord[];
   statsStore?: LocalStatsStore | undefined;
+  agyVersion?: string | undefined;
   maxHeightRows?: number;
   columns?: number;
   onSelect: (level: string, options: { saveAsDefault: boolean }) => void;
@@ -102,6 +108,7 @@ export function EffortPicker({
   savedDefaultEffort,
   statsTurns,
   statsStore,
+  agyVersion,
   maxHeightRows,
   columns,
   onSelect,
@@ -146,8 +153,9 @@ export function EffortPicker({
         ? info.label
         : selected.name || info.label
       : "";
+  const showCatalogDefault = agyVersion === undefined ? true : isCatalogVersionMatch(agyVersion);
   const effortTags = [
-    ...(info?.isDefault ? ["default"] : []),
+    ...(showCatalogDefault && info?.isDefault ? ["default"] : []),
     ...(selected?.value === session.thoughtLevel ? ["current"] : []),
   ];
   const selectedColor = selected ? getEffortLevelColor(selected.value, session.modelId) : undefined;

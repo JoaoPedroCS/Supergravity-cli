@@ -6,6 +6,7 @@ import {
   type RequestPermissionOutcome,
   type SessionNotification,
 } from "@agentclientprotocol/sdk/unstable";
+import { CATALOG_VERIFIED_AGY, compareCatalog } from "../domain/models.js";
 import { checkAgyAvailability, type AgyAvailabilityResult } from "./agy-command.js";
 import { parseAccountTier, parseInitializeResponse, type AccountTier, type AgentInfo } from "./agent-info.js";
 import type { DebugLogger } from "./debug-log.js";
@@ -32,7 +33,7 @@ import { AgyTransport } from "./transport.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import { createSessionState, type SessionStore } from "../store/session-store.js";
-import type { PromptAttachments } from "../types/acp.js";
+import type { AvailableModel, PromptAttachments } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
 
 export { checkAgyAvailability, normalizePermissionContent };
@@ -120,6 +121,7 @@ export class AcpClient {
   private readonly sessionLoads = new Map<string, Promise<void>>();
   private agentInfo: AgentInfo = parseInitializeResponse(undefined);
   private loggedOutMessage: string | null = null;
+  private catalogLoggedForConn: unknown = null;
 
   constructor(options: AcpClientOptions) {
     this.store = options.store;
@@ -326,8 +328,24 @@ export class AcpClient {
       this.orchestrator.bindParentSession(slotId, response.sessionId);
       this.orchestrator.registerParentSession(response.sessionId);
     }
-    this.orchestrator.updateAvailableModels(metadata.availableModels);
+    this.noteAvailableModels(metadata.availableModels);
     return response.sessionId;
+  }
+
+  private noteAvailableModels(models: readonly AvailableModel[]): void {
+    this.orchestrator.updateAvailableModels(models);
+    const conn = this.transport.connection;
+    if (!conn || this.catalogLoggedForConn === conn || models.length === 0) return;
+    this.catalogLoggedForConn = conn;
+    const diff = compareCatalog(models.map((m) => m.modelId));
+    if (diff.unknown.length > 0 || diff.neverAdvertised.length > 0) {
+      this.debugLogger.log("app", {
+        event: "catalog_drift",
+        verifiedAgy: CATALOG_VERIFIED_AGY,
+        unknown: diff.unknown,
+        neverAdvertised: diff.neverAdvertised,
+      });
+    }
   }
 
   async createBuilderSession(cwd: string): Promise<string> {
@@ -340,7 +358,7 @@ export class AcpClient {
     const metadata = extractSessionMetadata(response);
     this.store.upsertSession(createSessionState(response.sessionId, cwd, metadata));
     this.noteAccountTier(response);
-    this.orchestrator.updateAvailableModels(metadata.availableModels);
+    this.noteAvailableModels(metadata.availableModels);
     return response.sessionId;
   }
 
@@ -424,7 +442,7 @@ export class AcpClient {
         onResponse: (response) => {
           this.noteAccountTier(response);
           const metadata = extractSessionMetadata(response);
-          this.orchestrator.updateAvailableModels(metadata.availableModels);
+          this.noteAvailableModels(metadata.availableModels);
         },
       });
       if (isPlanner) {
@@ -679,7 +697,7 @@ export class AcpClient {
       onResponse: (response) => {
         this.noteAccountTier(response);
         const metadata = extractSessionMetadata(response, this.store.getSession(sessionId));
-        this.orchestrator.updateAvailableModels(metadata.availableModels);
+        this.noteAvailableModels(metadata.availableModels);
       },
     });
   }
