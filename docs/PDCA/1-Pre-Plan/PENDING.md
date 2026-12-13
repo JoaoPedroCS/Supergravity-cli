@@ -284,6 +284,7 @@ Re-check on every agy update with an ACP probe:
 
 Not scheduled, and not decided.
 
+- **`$` skills picker and a three-trigger prompt hint:** `@` already mentions files and `/` already opens commands (skills are listed there, in their own group). New: typing `$` opens a picker of agy's advertised skills only, and the empty-prompt placeholder names all three, like "Ask anything. @ files, $ skills, / commands" (today `/commands to see available commands`, with shorter fallbacks for narrow terminals). Check first what picking a skill sends: agy advertises skills as `/` commands, so it has to reach agy as `/name`, with no added prompt text.
 - **[30/100 | Hard] Voice input (speech-to-text):** explore transcription in the TUI, weighing feasibility, startup weight, and local versus external dependencies.
 - **[30/100 | Very Hard] Custom secure web remote-control UI:** our own web interface for remote control, replacing or supplementing `agy`'s, hosted from the user's PC and reachable from phones (with a good mobile UI) and other computers, with a strong focus on authentication, transport security and safe command exposure.
 - **Later, from the TUI UX overhaul:** screen-reader or linear mode, mouse polish, rebindable keys, a `Ctrl+S` draft stash, vim mode, a configurable status line, a command palette, inline dimmed queued prompts.
