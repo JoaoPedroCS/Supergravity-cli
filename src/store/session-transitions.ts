@@ -218,11 +218,13 @@ export function applyCompleteTurn(
     }
   }
 
+  // A hidden keepalive that was cancelled or failed ends quietly, so a queued prompt can follow.
+  const quiet = activeTurn?.hidden === true;
   const nextStatus: SessionStatus = hasPendingAsk
     ? "waiting_input"
-    : isCancelled
+    : isCancelled && !quiet
       ? "interrupted"
-      : isError
+      : isError && !quiet
         ? "error"
         : "done";
 

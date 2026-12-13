@@ -552,7 +552,8 @@ export function App({
     promptRef: promptInputRef,
     askRef: askQuestionRef,
   });
-  const footerNotice = exitNotice ?? statusNotice;
+  const footerNotice =
+    exitNotice ?? statusNotice ?? (activeSession?.activeTurn?.hidden ? "Refreshing the Planner cache…" : null);
   const exitNoticeLine = footerNotice ? (
     <Box flexShrink={0} paddingX={1}>
       <Text dimColor>{footerNotice}</Text>

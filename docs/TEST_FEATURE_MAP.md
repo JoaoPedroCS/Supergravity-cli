@@ -208,6 +208,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Parent cancel cascades → P "cascades parent cancellation"
 - Reaper (soft TTL − 30 s, hard 300 s, exemptions) → P "reaper timeline"
 - Planner cache keepalive (opt-in) → P "keeps planner cache keepalive off by default"; P "backs off failed planner keepalives"
+- A keepalive ping is cancelled once and never cancels Builders; a cancelled, failed or rejected ping ends quietly in `done`; a real prompt pre-empts it (one cancel, then one send; the pre-empted ping is not counted as activity), a ping waiting behind a load yields to a waiting prompt; a visible Planner cancel still stops Builders; the footer says "Refreshing the Planner cache…" → P "a hidden Planner ping that", "a real prompt pre-empts a held Planner ping", "a visible Planner cancellation", "a ping that reaches sendPrompt while a real prompt waits"; PQ "a prompt typed during a hidden Planner ping goes first"
 - Footer `Orch:`, live builder strip → CL "Orchestrator footer status and live builders"; A "displays Orch: status in Footer"
 - Config patches → PS "merges partial orchestrator patches"
 - Bridge attach state across resume/restart; native `invoke_subagent` shown with its normal permission flow → P "X-020"

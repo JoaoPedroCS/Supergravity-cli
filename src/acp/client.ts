@@ -31,6 +31,7 @@ import {
   logoutLifecycle,
   rehydrateSessionsLifecycle,
   reloadSessionLifecycle,
+  preemptHiddenTurn,
   sendPromptLifecycle,
   setConfigOptionLifecycle,
   type ActiveTurnEntry,
@@ -80,6 +81,7 @@ const MAX_CONSECUTIVE_CRASHES = 3;
  */
 const STABLE_AFTER_RECOVERY_MS = 60_000;
 const DEFAULT_KILL_GRACE_MS = 2000;
+const KEEPALIVE_YIELDED = "The keepalive yielded to a prompt.";
 
 const REPLAY_CONTENT_UPDATES: ReadonlySet<string> = new Set([
   "agent_message_chunk",
@@ -121,6 +123,8 @@ export class AcpClient {
   private readonly rehydratingSessions = new Set<string>();
   /** Sessions closed via `session/close`; crash recovery must never reload them. */
   private readonly closedSessions = new Set<string>();
+  /** Real prompts per session still waiting for recovery, a load or a keepalive to yield. */
+  private readonly realPromptsWaiting = new Map<string, number>();
   private imagePromptsSupported = false;
   private readonly sessionLoads = new Map<string, Promise<void>>();
   private agentInfo: AgentInfo = parseInitializeResponse(undefined);
@@ -491,18 +495,29 @@ export class AcpClient {
     attachments: PromptAttachments = {},
   ): Promise<void> {
     if (this.loggedOutMessage) throw new Error(this.loggedOutMessage);
-    if (this.activeTurns.has(sessionId)) {
-      throw new Error("A turn is already active for this session.");
-    }
-    await this.waitForSessionRecovery(sessionId);
-    if (this.sessionLoads.has(sessionId)) {
-      // A replay would mix into the new turn, and its end would drop the turn.
-      await this.waitForSessionLoads(sessionId);
+    const internal = attachments.internalKeepalive === true;
+    const waiting = this.realPromptsWaiting;
+    if (internal && (waiting.get(sessionId) ?? 0) > 0) throw new Error(KEEPALIVE_YIELDED);
+    if (!internal) waiting.set(sessionId, (waiting.get(sessionId) ?? 0) + 1);
+    try {
+      // Waiting only when a keepalive must yield keeps the recovery check synchronous otherwise.
+      if (this.activeTurns.has(sessionId)) await this.claimTurnSlot(sessionId, internal);
+      await this.waitForSessionRecovery(sessionId);
+      if (this.sessionLoads.has(sessionId)) {
+        // A replay would mix into the new turn, and its end would drop the turn.
+        await this.waitForSessionLoads(sessionId);
+      }
       if (this.closedSessions.has(sessionId)) throw new Error("The session was closed.");
-    }
-    if (this.loggedOutMessage) throw new Error(this.loggedOutMessage);
-    if (this.activeTurns.has(sessionId)) {
-      throw new Error("A turn is already active for this session.");
+      if (this.loggedOutMessage) throw new Error(this.loggedOutMessage);
+      // A keepalive that waited behind recovery or a load yields to a real prompt waiting too.
+      if (internal && (waiting.get(sessionId) ?? 0) > 0) throw new Error(KEEPALIVE_YIELDED);
+      if (this.activeTurns.has(sessionId)) await this.claimTurnSlot(sessionId, internal);
+    } finally {
+      if (!internal) {
+        const left = (waiting.get(sessionId) ?? 1) - 1;
+        if (left > 0) waiting.set(sessionId, left);
+        else waiting.delete(sessionId);
+      }
     }
     const conn = this.transport.requireConnection();
     if (!attachments.internalKeepalive) {
@@ -522,8 +537,28 @@ export class AcpClient {
     });
   }
 
+  /** Throws when a turn holds the session, except a keepalive, which a real prompt pre-empts. */
+  private async claimTurnSlot(sessionId: string, internal: boolean): Promise<void> {
+    const token = this.activeTurns.get(sessionId);
+    if (!token) return;
+    if (!internal && token.hidden) {
+      await preemptHiddenTurn(token, () => this.cancelTurn(sessionId));
+      if (!this.activeTurns.has(sessionId)) return;
+    }
+    throw new Error("A turn is already active for this session.");
+  }
+
   async cancelTurn(sessionId: string): Promise<void> {
     this.permissions.cancelSession(sessionId);
+    const token = this.activeTurns.get(sessionId);
+    if (token?.hidden) {
+      // A keepalive never owns its Builders' work; cancel it once and leave them running.
+      if (token.cancelSent) return;
+      token.cancelSent = true;
+      const conn = this.transport.connection;
+      if (conn && !conn.signal.aborted) await conn.agent.notify(methods.agent.session.cancel, { sessionId });
+      return;
+    }
     const cancelChildren = this.orchestrator.cancelChildrenOf(sessionId);
     const conn = this.transport.connection;
     if (conn && !conn.signal.aborted) {

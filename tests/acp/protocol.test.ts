@@ -3508,6 +3508,130 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  /** A Planner with one held Builder; every Planner prompt is held until the test answers it. */
+  async function plannerWithBuilder() {
+    const held = new Map<string, (result: { stopReason?: string; error?: string }) => void>();
+    const ctx = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          const text = (msg.params?.prompt as Array<{ text?: string }>)[0]?.text ?? "";
+          held.set(text === "long-builder-task" ? "builder" : text, ({ stopReason, error }) => {
+            if (error) child.respondError(msg.id!, -32603, error);
+            else child.respond(msg.id!, { stopReason });
+          });
+          void sid;
+        },
+      },
+      { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
+    );
+    cleanups.push(() => ctx.client.stop());
+    await ctx.client.start();
+    const parentId = await ctx.client.createSession("/repo");
+    const mcp = await connectMcpClientFromNewSession(ctx.server.requests.find((r) => r.method === "session/new")!.params);
+    cleanups.push(() => mcp.close());
+    const builderCall = mcp.callDelegateTask({ task: "long-builder-task" });
+    await vi.waitFor(() => expect(held.has("builder")).toBe(true));
+    const builderId = ctx.server.prompts.find((p) => p.sessionId !== parentId)!.sessionId;
+    const cancels = () => ctx.server.notifications.filter((n) => n.method === "session/cancel").map((n) => n.params.sessionId);
+    const answer = async (key: string, result: { stopReason?: string; error?: string }) => {
+      await vi.waitFor(() => expect(held.has(key)).toBe(true));
+      const respond = held.get(key)!;
+      held.delete(key);
+      respond(result);
+    };
+    const finishBuilder = async () => {
+      await answer("builder", { stopReason: "end_turn" });
+      await builderCall;
+    };
+    return { ...ctx, parentId, builderId, cancels, answer, finishBuilder };
+  }
+
+  it.each<[string, "end_turn" | "cancelled" | "refusal-error" | "rejected"]>([
+    ["is cancelled by Esc", "cancelled"],
+    ["ends in an error stop", "refusal-error"],
+    ["is rejected by agy", "rejected"],
+  ])("a hidden Planner ping that %s returns quietly to done and leaves the Builder working", async (_name, ending) => {
+    const { server, store, client, parentId, builderId, cancels, answer, finishBuilder } = await plannerWithBuilder();
+    const ping = client.sendPrompt(parentId, ".", { internalKeepalive: true });
+    await vi.waitFor(() => expect(store.getSession(parentId)?.activeTurn?.hidden).toBe(true));
+    if (ending === "cancelled") {
+      await client.cancelTurn(parentId);
+      expect(cancels()).toEqual([parentId]);
+      await answer(".", { stopReason: "cancelled" });
+    } else if (ending === "refusal-error") {
+      await answer(".", { stopReason: "error" });
+    } else {
+      await answer(".", { error: "ping refused" });
+    }
+    await ping.catch(() => {});
+    const planner = store.getSession(parentId)!;
+    expect(planner.status).toBe("done");
+    expect(planner.errorMessage).toBeUndefined();
+    expect(planner.entries.filter((e) => !e.hidden)).toEqual([]);
+    expect(cancels()).not.toContain(builderId);
+    expect(store.getSession(builderId)?.status).not.toBe("interrupted");
+    await finishBuilder();
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("a real prompt pre-empts a held Planner ping with one cancel, then sends once, and the Builder keeps running", async () => {
+    const { server, store, client, parentId, builderId, cancels, answer, finishBuilder } = await plannerWithBuilder();
+    const ping = client.sendPrompt(parentId, ".", { internalKeepalive: true });
+    ping.catch(() => {});
+    await vi.waitFor(() => expect(store.getSession(parentId)?.activeTurn?.hidden).toBe(true));
+    const real = client.sendPrompt(parentId, "real work");
+    await vi.waitFor(() => expect(cancels()).toEqual([parentId]));
+    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(1);
+    await answer(".", { stopReason: "cancelled" });
+    // A pre-empted ping is not a successful keepalive.
+    await expect(ping).rejects.toThrow(/pre-empted/);
+    await answer("real work", { stopReason: "end_turn" });
+    await real;
+    expect(server.prompts.filter((p) => p.sessionId === parentId).map((p) => p.prompt[0]?.text)).toEqual([".", "real work"]);
+    expect(cancels()).toEqual([parentId]);
+    expect(store.getSession(builderId)?.status).not.toBe("interrupted");
+    expect(store.getSession(parentId)?.entries.filter((e) => !e.hidden).map((e) => e.text)).toContain("real work");
+    await finishBuilder();
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("a visible Planner cancellation still stops its Builders", async () => {
+    const { server, store, client, parentId, builderId, cancels, answer } = await plannerWithBuilder();
+    const turn = client.sendPrompt(parentId, "visible");
+    await vi.waitFor(() => expect(store.getSession(parentId)?.activeTurn).not.toBeNull());
+    await client.cancelTurn(parentId);
+    expect(cancels()).toEqual(expect.arrayContaining([parentId, builderId]));
+    await answer("visible", { stopReason: "cancelled" });
+    await answer("builder", { stopReason: "cancelled" });
+    await turn;
+    expect(store.getSession(parentId)?.status).toBe("interrupted");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("a ping that reaches sendPrompt while a real prompt waits for a load yields to it", async () => {
+    let releaseLoad!: () => void;
+    const { server, store, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        releaseLoad = () => child.respond(msg.id!, {});
+      },
+    });
+    cleanups.push(() => client.stop());
+    await client.start();
+    const sessionId = await client.createSession("/repo");
+    const load = client.reloadSession(sessionId).catch(() => {});
+    await vi.waitFor(() => expect(releaseLoad).toBeTypeOf("function"));
+    const real = client.sendPrompt(sessionId, "real");
+    const ping = client.sendPrompt(sessionId, ".", { internalKeepalive: true }).then(() => "sent", () => "yielded");
+    releaseLoad();
+    await load;
+    await real;
+    expect(await ping).toBe("yielded");
+    expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["real"]);
+    expect(store.getSession(sessionId)?.status).toBe("done");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   type AttachCtx = ReturnType<typeof createConnectedClient> & {
     request: (method: string, sessionId: string) => Record<string, unknown>;
     delegateFrom: (params: Record<string, unknown>) => Promise<string>;

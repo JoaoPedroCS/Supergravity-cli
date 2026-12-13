@@ -399,7 +399,10 @@ export function usePromptSubmission({
         return;
       }
       if (isSessionTurnRunning(session.status)) {
-        promptQueue.enqueue(sessionId, prompt);
+        // The first real prompt goes ahead of a hidden Planner keepalive instead of behind it.
+        if (!session.activeTurn?.hidden || !promptQueue.sendFirst(sessionId, prompt)) {
+          promptQueue.enqueue(sessionId, prompt);
+        }
         return;
       }
       void sendPromptNow(sessionId, text, attachments, true);
@@ -412,6 +415,7 @@ export function usePromptSubmission({
       buildSlashContext,
       sendPromptNow,
       promptQueue.enqueue,
+      promptQueue.sendFirst,
       promptQueue.forceSend,
       localHistoryStore,
       onHistoryRecorded,

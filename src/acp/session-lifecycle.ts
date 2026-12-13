@@ -34,6 +34,7 @@ import {
   restoreSessionSettings,
   type SessionSettingsClient,
 } from "./session-settings.js";
+import { isAuthError } from "./startup-errors.js";
 import { normalizeTurnUsage } from "./usage.js";
 
 export const FORK_UNSUPPORTED_MESSAGE = "This agy version can't fork sessions";
@@ -48,6 +49,19 @@ export const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionSta
 export interface ActiveTurnEntry {
   closed: boolean;
   finishOnClose: () => void;
+  /** An internal Planner keepalive: it never owns Builders, and a real prompt pre-empts it. */
+  hidden?: boolean;
+  cancelSent?: boolean;
+  preempted?: boolean;
+  /** Settles once the token leaves `activeTurns`, before store listeners hear the turn's end. */
+  released?: Promise<void>;
+}
+
+/** Cancel a hidden keepalive turn at most once and wait until its slot is free. */
+export async function preemptHiddenTurn(token: ActiveTurnEntry, cancel: () => Promise<void>): Promise<void> {
+  token.preempted = true;
+  if (!token.cancelSent) await cancel().catch(() => {});
+  await token.released;
 }
 
 function isRequestCancelledError(error: unknown): boolean {
@@ -372,7 +386,15 @@ export async function sendPromptLifecycle(args: {
     resolveClosed = resolve;
   });
 
-  const turnToken: ActiveTurnEntry = { closed: false, finishOnClose: resolveClosed };
+  let markReleased!: () => void;
+  const turnToken: ActiveTurnEntry = {
+    closed: false,
+    finishOnClose: resolveClosed,
+    released: new Promise<void>((resolve) => {
+      markReleased = resolve;
+    }),
+    ...(attachments.internalKeepalive ? { hidden: true } : {}),
+  };
   activeTurns.set(sessionId, turnToken);
   store.beginTurn(
     sessionId,
@@ -402,6 +424,7 @@ export async function sendPromptLifecycle(args: {
     if (activeTurns.get(sessionId) === turnToken) {
       activeTurns.delete(sessionId);
     }
+    markReleased();
   };
 
   try {
@@ -433,6 +456,13 @@ export async function sendPromptLifecycle(args: {
       store.completeTurn(sessionId, "cancelled");
       return;
     }
+    if (turnToken.hidden && !isAuthError(error)) {
+      // A failed keepalive ends quietly so the queue can drain; sign-in problems stay visible.
+      cancelPermissions(sessionId);
+      releaseActiveTurn();
+      store.completeTurn(sessionId, "error");
+      throw error;
+    }
     // Never drop a pending permission from the store without settling it.
     cancelPermissions(sessionId);
     releaseActiveTurn();
@@ -441,6 +471,8 @@ export async function sendPromptLifecycle(args: {
   } finally {
     releaseActiveTurn();
   }
+  // A pre-empted keepalive is not a successful one: the reaper must not count it as activity.
+  if (turnToken.preempted) throw new Error("The keepalive was pre-empted by a prompt.");
 }
 
 /**

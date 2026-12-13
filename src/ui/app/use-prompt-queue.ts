@@ -25,6 +25,11 @@ export interface PromptQueue {
   popLast(sessionId: string): QueuedPrompt | null;
   /** Sends the next queued prompt now if the session is not busy; false when nothing was sent. */
   resume(sessionId: string): boolean;
+  /**
+   * Sends `prompt` ahead of the queue without changing its pause state (the client pre-empts a
+   * hidden keepalive for it); false when this session already has a send in flight.
+   */
+  sendFirst(sessionId: string, prompt: QueuedPrompt): boolean;
   /** Cancels any running turn and dispatches `prompt` (or the queued head) immediately. */
   forceSend(sessionId: string, prompt?: QueuedPrompt): boolean;
   /** Aborts any pending force-send for `sessionId`. */
@@ -202,6 +207,15 @@ export function usePromptQueue({
     [store, dispatchNext, setPaused],
   );
 
+  const sendFirst = useCallback(
+    (sessionId: string, prompt: QueuedPrompt): boolean => {
+      if (inFlightRef.current.has(sessionId) || pendingForceSendRef.current.has(sessionId)) return false;
+      dispatchPrompt(sessionId, prompt);
+      return true;
+    },
+    [dispatchPrompt],
+  );
+
   const clearPendingForceSend = useCallback((sessionId: string) => {
     pendingForceSendRef.current.delete(sessionId);
   }, []);
@@ -246,6 +260,7 @@ export function usePromptQueue({
     enqueue,
     popLast,
     resume,
+    sendFirst,
     forceSend,
     clearPendingForceSend,
   };
