@@ -40,12 +40,12 @@ import { computeVirtualWindow, estimateEntryRows, extractUnmountedVirtualRows } 
 import {
   clipContentSelectionToViewport,
   extractSelectedText,
-  extractVisibleLinesFromViewport,
   getSelectionOverlaySlices,
   normalizeSelection,
-  useChatMouseSelection,
   type ViewportLine,
-} from "../../src/ui/chat-selection.js";
+} from "../../src/ui/chat-selection-model.js";
+import { extractVisibleLinesFromViewport } from "../../src/ui/chat-selection-paint.js";
+import { useChatMouseSelection } from "../../src/ui/use-chat-mouse-selection.js";
 import { ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { ActivityDock } from "../../src/ui/ActivityDock.js";

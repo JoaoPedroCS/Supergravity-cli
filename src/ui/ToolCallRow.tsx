@@ -9,7 +9,7 @@ import { workspaceRelativePath } from "../util/workspace-path.js";
 import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
 import { cellWidth, truncateCells, truncateMiddleCells } from "./text-layout.js";
-import { wrapTextInkCompat } from "./chat-selection.js";
+import { wrapTextInkCompat } from "./chat-selection-paint.js";
 import wrapAnsi from "wrap-ansi";
 import { commandLines, EXPANDED_MAX_LINES, toolCallCommand, toolOutputPreview } from "./tool-output.js";
 

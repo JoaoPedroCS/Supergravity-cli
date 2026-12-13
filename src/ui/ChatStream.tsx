@@ -4,13 +4,12 @@ import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMouseWheelEvents } from "./terminal.js";
 import {
-  extractContentRowsFromViewport,
-  extractVisibleRowsFromViewport,
   type SelectionOverlaySlice,
   type ViewportLine,
   getSelectionOverlaySlices,
-  useChatMouseSelection,
-} from "./chat-selection.js";
+} from "./chat-selection-model.js";
+import { extractContentRowsFromViewport, extractVisibleRowsFromViewport } from "./chat-selection-paint.js";
+import { useChatMouseSelection } from "./use-chat-mouse-selection.js";
 import type { AnimationClock } from "./animation-clock.js";
 import type { TranscriptEntry } from "../types/acp.js";
 import { supportsHyperlinks, type LinkRenderOptions } from "./chat-markdown.js";
