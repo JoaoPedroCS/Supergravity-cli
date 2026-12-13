@@ -1909,13 +1909,16 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     }
   });
 
-  it("strips escapes and controls from available_commands_update names, descriptions, and hints", () => {
+  it("rejects altered command identifiers and cleans descriptions and hints", () => {
     const store = storeWithSession();
     store.applySessionUpdate("s-1", {
       sessionUpdate: "available_commands_update",
       availableCommands: [
+        { name: "pl\u0000an", description: "invalid" },
+        { name: "pl\u001b[31man", description: "invalid" },
+        { name: "pl\u202ean", description: "invalid" },
         {
-          name: `plan\u001b[31m\u0000`,
+          name: "plan",
           description: `Run ${CONCEAL} plan\u0007`,
           input: { hint: `arg ${OSC52_IN_LINK}` },
         },
