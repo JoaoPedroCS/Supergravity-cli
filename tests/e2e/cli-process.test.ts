@@ -1152,12 +1152,15 @@ const report = ${JSON.stringify(report)};
       const proc = spawnCliTty([], {
         ...env,
         FAKE_AGY_RECORD_FILE: recordFile,
+        FAKE_AGY_HOLD_PROMPT: "1",
         SGY_PTY_JOB_CONTROL: "1",
         VISUAL: `"${process.execPath}" "${editor}"`,
       });
       const typeKeys = (bytes: string) =>
         proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
       await waitForPrompt(proc);
+      typeKeys("hold\r");
+      await vi.waitFor(() => expect(fs.readFileSync(recordFile, "utf8")).toContain('"session/prompt"'));
       typeKeys("my draft");
       await waitForPrompt(proc, "my draft");
       const agyPid = (JSON.parse(
@@ -1166,12 +1169,18 @@ const report = ${JSON.stringify(report)};
       const mark = proc.getStdout().length;
       typeKeys("\u0007");
       await vi.waitFor(() => expect(proc.getStdout().slice(mark)).toContain("EDITOR READY"), { timeout: 10_000 });
-      typeKeys("\u0003hello\r");
+      proc.resize(100, 30);
+      typeKeys("\u0003");
+      process.kill(agyPid, "SIGUSR2");
+      await vi.waitFor(() => expect(fs.readFileSync(recordFile, "utf8")).toContain(`"finished","pid":${agyPid}`));
+      typeKeys("hello\r");
       await vi.waitFor(
         () => expect(stripVTControlCharacters(proc.getStdout().slice(mark))).toContain("edited ^Chello"),
         { timeout: 10_000 },
       );
       const seen = JSON.parse(fs.readFileSync(report, "utf8")) as { stty: string; draft: string; line: string };
+      await waitForPrompt(proc, "held response");
+      expect(stripVTControlCharacters(proc.getStdout().slice(mark))).toMatch(/─{90}/);
       expect(seen.draft).toBe("my draft");
       expect(seen.line).toBe("\u0003hello");
       expect(seen.stty).toMatch(/(^|\s)-isig(\s|$)/);
@@ -1186,7 +1195,36 @@ const report = ${JSON.stringify(report)};
       typeKeys("\u0003");
       expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
       const rpcs = fs.readFileSync(recordFile, "utf8").split("\n").filter((l) => l.includes('"session/prompt"'));
-      expect(rpcs).toEqual([]);
+      expect(rpcs).toHaveLength(1);
+    },
+  );
+
+  it.each([["SIGHUP", EXIT_CODE_SIGHUP], ["SIGTERM", EXIT_CODE_SIGTERM]] as const)(
+    "%s during Ctrl+G removes the private draft and stops the editor with --no-mouse",
+    async (signal, code) => {
+      const { tmp, env } = makeEnv();
+      const editor = path.join(tmp, "hold-editor.mjs");
+      const report = path.join(tmp, "editor.json");
+      fs.writeFileSync(editor, `import fs from "node:fs";
+process.on("SIGTERM", () => {});
+fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({ pid: process.pid, file: process.argv.at(-1) }));
+process.stdin.resume();`);
+      const proc = spawnCliTty(["--no-mouse"], { ...env, VISUAL: `"${process.execPath}" "${editor}"` });
+      await waitForPrompt(proc);
+      proc.child.stdin?.write("send 07\n");
+      await vi.waitFor(() => expect(fs.existsSync(report)).toBe(true), { timeout: 5000 });
+      const { pid, file } = JSON.parse(fs.readFileSync(report, "utf8")) as { pid: number; file: string };
+      try {
+        proc.child.kill(signal);
+        await vi.waitFor(() => expect(fs.existsSync(path.dirname(file))).toBe(false), { timeout: 5000 });
+        await vi.waitFor(() => expect(isAlive(pid)).toBe(false));
+        expect((await proc.exited).code).toBe(code);
+        expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
+        expect(proc.getStdout()).toContain("\u001b[?1049l");
+      } finally {
+        if (isAlive(pid)) process.kill(pid, "SIGKILL");
+        fs.rmSync(path.dirname(file), { recursive: true, force: true });
+      }
     },
   );
 

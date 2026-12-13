@@ -70,7 +70,7 @@ export function editedDraftText(original: string, saved: string): EditorResult {
   return text === original ? { kind: "unchanged" } : { kind: "edited", text };
 }
 
-let activeEditor: ChildProcess | null = null;
+let activeEditor: { child: ChildProcess; dir: string } | null = null;
 let restoreSignalKeys: (() => void) | null = null;
 
 /**
@@ -95,10 +95,15 @@ export function withoutSignalKeys(): (() => void) | null {
 
 /** sgy is exiting with the editor open: stop the editor and give the terminal its signal keys back. */
 export function releaseActiveEditor(): void {
-  try {
-    activeEditor?.kill("SIGTERM");
-  } catch {
-    // Already gone.
+  const editor = activeEditor;
+  if (editor) {
+    // A fatal exit cannot wait for the child's exit event or the async finally block.
+    editor.child.kill("SIGKILL");
+    try {
+      fs.rmSync(editor.dir, { recursive: true, force: true });
+    } catch {
+      // Continue restoring the terminal even if the filesystem is unavailable.
+    }
   }
   restoreSignalKeys?.();
 }
@@ -124,7 +129,8 @@ export async function editTextInEditor(text: string, options: EditTextOptions = 
   try {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-edit-"));
     fs.chmodSync(dir, 0o700);
-    const file = path.join(dir, "prompt.md");
+    const folder = dir;
+    const file = path.join(folder, "prompt.md");
     fs.writeFileSync(file, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
     const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null } | { error: unknown }>(
       (resolve) => {
@@ -135,12 +141,11 @@ export async function editTextInEditor(text: string, options: EditTextOptions = 
           resolve({ error });
           return;
         }
-        activeEditor = child;
+        activeEditor = { child, dir: folder };
         child.once("error", (error) => resolve({ error }));
         child.once("exit", (code, signal) => resolve({ code, signal }));
       },
     );
-    activeEditor = null;
     if ("error" in exit) {
       return { kind: "failed", message: `Couldn't start ${editor.cmd}: ${errorMessage(exit.error)}. ${SET_EDITOR_HINT}.` };
     }

@@ -129,7 +129,16 @@ process.stdin.on("data", (chunk) => {
       } else if (msg.method === "session/set_config_option" && msg.id != null) {
         send({ id: msg.id, result: {} });
       } else if (msg.method === "session/prompt" && msg.id != null) {
-        send({ id: msg.id, result: { stopReason: "end_turn" } });
+        const finish = () => send({ id: msg.id, result: { stopReason: "end_turn" } });
+        if (process.env.FAKE_AGY_HOLD_PROMPT) {
+          process.once("SIGUSR2", () => {
+            send({ method: "session/update", params: { sessionId: msg.params.sessionId, update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "held response" },
+            } } });
+            finish();
+            record({ event: "finished", pid: process.pid });
+          });
+        } else finish();
       } else if (msg.method === "session/close" && msg.id != null) {
         send({ id: msg.id, result: {} });
       }
