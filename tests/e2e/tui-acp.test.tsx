@@ -176,115 +176,153 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.prompts).toHaveLength(0);
   });
 
-  it("editing session: multi-line edit, history ↑ and Ctrl+R, image chips, failed-send restore, Shift+Tab guard, ?, copy, Ctrl+C window, ←", async () => {
-    let failSend = false;
-    let holdModeRpc: ((res: unknown) => void) | null = null;
-    const writeClipboardText = vi.fn(async (_text: string) => {});
-    const { server, store, sessionId, instance } = await mountRealApp(
-      {
-        onSetConfigOption: (msg, child) => {
-          if (msg.params?.configId === "mode") holdModeRpc = (res) => child.respond(msg.id!, res);
-          else child.respond(msg.id!, {});
-        },
-        onSessionPrompt: (msg, child) => {
-          if (failSend) child.respondError(msg.id!, -32000, "send failed");
-          else child.respond(msg.id!, { stopReason: "end_turn" });
-        },
-      },
-      {
-        readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
-        writeClipboardText,
-        ctrlCExitWindowMs: 60_000,
-      },
-    );
-    const frame = () => instance.lastFrame() ?? "";
+  describe("editing session", () => {
     const UP = "\u001b[A";
-    const sent = async (n: number) => {
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(n));
-      return server.prompts[n - 1]!.prompt;
-    };
 
-    // Alt+Enter inserts a line break; ↑ moves to the first line, Ctrl+A to its start.
-    await writeKeys(instance, ["hello", "\u001b\r", "wo\u202erld", UP, "\u0001", "X", "\r"]);
-    expect(await sent(1)).toEqual([{ type: "text", text: "Xhello\nwo\u202erld" }]);
-    await waitForFrame(frame, (f) => f.includes("wo\\u202erld"));
+    async function mountEditingSession(opts: { failSend?: () => boolean; holdMode?: boolean } = {}) {
+      let holdModeRpc: ((res: unknown) => void) | null = null;
+      const writeClipboardText = vi.fn(async (_text: string) => {});
+      const mounted = await mountRealApp(
+        {
+          onSetConfigOption: (msg, child) => {
+            if (opts.holdMode && msg.params?.configId === "mode") {
+              holdModeRpc = (res) => child.respond(msg.id!, res);
+            } else {
+              child.respond(msg.id!, {});
+            }
+          },
+          onSessionPrompt: (msg, child) => {
+            if (opts.failSend?.()) child.respondError(msg.id!, -32000, "send failed");
+            else child.respond(msg.id!, { stopReason: "end_turn" });
+          },
+        },
+        {
+          readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
+          writeClipboardText,
+          ctrlCExitWindowMs: 60_000,
+        },
+      );
+      const frame = () => mounted.instance.lastFrame() ?? "";
+      const sent = async (n: number) => {
+        await vi.waitFor(() => expect(mounted.server.prompts).toHaveLength(n));
+        return mounted.server.prompts[n - 1]!.prompt;
+      };
+      return {
+        ...mounted,
+        frame,
+        sent,
+        writeClipboardText,
+        resolveHeldMode: (res: unknown) => holdModeRpc!(res),
+      };
+    }
 
-    // ↑ on the empty prompt recalls the last prompt; Ctrl+C clears it without the exit notice.
-    await writeKeys(instance, [UP]);
-    await waitForFrame(frame, (f) => f.includes("Xhello"));
-    await writeKeys(instance, ["\u0003"]);
-    await waitForFrame(frame, (f) => !f.includes("> Xhello"));
-    expect(frame()).not.toContain("Press Ctrl+C again");
+    it("edits multi-line prompts with Alt+Enter while revealing bidi controls in the transcript", async () => {
+      const { instance, frame, sent } = await mountEditingSession();
+      await writeKeys(instance, ["hello", "\u001b\r", "wo\u202erld", UP, "\u0001", "X", "\r"]);
+      expect(await sent(1)).toEqual([{ type: "text", text: "Xhello\nwo\u202erld" }]);
+      await waitForFrame(frame, (f) => f.includes("wo\\u202erld"));
+    });
 
-    // Ctrl+R finds it again: Enter accepts the match, the next Enter sends it.
-    await writeKeys(instance, ["\u0012", "hel"]);
-    await writeKeys(instance, ["\r"]);
-    await writeKeys(instance, ["\r"]);
-    expect(await sent(2)).toEqual([{ type: "text", text: "Xhello\nwo\u202erld" }]);
+    it("recalls the previous prompt with ↑ then clears it with Ctrl+C without arming exit", async () => {
+      const { instance, frame, sent } = await mountEditingSession();
+      await writeKeys(instance, ["hello", "\u001b\r", "wo\u202erld", UP, "\u0001", "X", "\r"]);
+      await sent(1);
+      await writeKeys(instance, [UP]);
+      await waitForFrame(frame, (f) => f.includes("Xhello"));
+      await writeKeys(instance, ["\u0003"]);
+      await waitForFrame(frame, (f) => !f.includes("> Xhello"));
+      expect(frame()).not.toContain("Press Ctrl+C again");
+    });
 
-    // An image chip before a path-like prompt: the image block goes first, the text verbatim.
-    await writeKeys(instance, ["\u0016"]);
-    await waitForFrame(frame, (f) => f.includes("[Image #1]"));
-    await typeAndSubmit(instance, "/etc/hosts explain");
-    expect(await sent(3)).toEqual([
-      { type: "image", data: "QUFB", mimeType: "image/png" },
-      { type: "text", text: "/etc/hosts explain" },
-    ]);
+    it("finds a previous prompt via Ctrl+R reverse history search", async () => {
+      const { instance, sent } = await mountEditingSession();
+      await writeKeys(instance, ["hello", "\u001b\r", "wo\u202erld", UP, "\u0001", "X", "\r"]);
+      await sent(1);
+      await writeKeys(instance, ["\u0012", "hel"]);
+      await writeKeys(instance, ["\r"]);
+      await writeKeys(instance, ["\r"]);
+      expect(await sent(2)).toEqual([{ type: "text", text: "Xhello\nwo\u202erld" }]);
+    });
 
-    // A failed send restores the draft and its chip.
-    failSend = true;
-    await writeKeys(instance, ["keep me ", "\u0016"]);
-    await waitForFrame(frame, (f) => f.includes("keep me [Image #1]"));
-    await writeKeys(instance, ["\r"]);
-    await vi.waitFor(() => expect(frame()).toContain("send failed"));
-    expect(frame()).toContain("keep me [Image #1]");
-    failSend = false;
+    it("sends a pasted image chip ahead of a path-like prompt verbatim", async () => {
+      const { instance, frame, sent } = await mountEditingSession();
+      await writeKeys(instance, ["\u0016"]);
+      await waitForFrame(frame, (f) => f.includes("[Image #1]"));
+      await typeAndSubmit(instance, "/etc/hosts explain");
+      expect(await sent(1)).toEqual([
+        { type: "image", data: "QUFB", mimeType: "image/png" },
+        { type: "text", text: "/etc/hosts explain" },
+      ]);
+    });
 
-    // Shift+Tab twice while the first mode change is in flight sends one change; the draft stays.
-    await writeKeys(instance, ["\u001b[Z", "\u001b[Z"]);
-    expect(server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(1);
-    holdModeRpc!({});
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.modeId).toBe("plan"));
-    expect(frame()).toContain("keep me [Image #1]");
-    await writeKeys(instance, ["\u0003"]);
-    await waitForFrame(frame, (f) => !f.includes("> keep me"));
+    it("restores the draft with its image chip after a failed send", async () => {
+      const { instance, frame } = await mountEditingSession({ failSend: () => true });
+      await writeKeys(instance, ["keep me ", "\u0016"]);
+      await waitForFrame(frame, (f) => f.includes("keep me [Image #1]"));
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(frame()).toContain("send failed"));
+      expect(frame()).toContain("keep me [Image #1]");
+    });
 
-    // ? on the empty prompt opens the help overlay and sends nothing.
-    await writeKeys(instance, ["?"]);
-    await waitForFrame(frame, (f) => f.includes("Esc clear/close"));
-    await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => !f.includes("Esc clear/close"));
-    expect(server.prompts).toHaveLength(4);
+    it("coalesces duplicate Shift+Tab mode changes in flight while keeping the draft", async () => {
+      const { instance, server, store, sessionId, frame, resolveHeldMode } = await mountEditingSession({
+        holdMode: true,
+      });
+      await writeKeys(instance, ["keep me ", "\u0016"]);
+      await waitForFrame(frame, (f) => f.includes("keep me [Image #1]"));
+      await writeKeys(instance, ["\u001b[Z", "\u001b[Z"]);
+      expect(server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(1);
+      resolveHeldMode({});
+      await vi.waitFor(() => expect(store.getSession(sessionId!)?.modeId).toBe("plan"));
+      expect(frame()).toContain("keep me [Image #1]");
+    });
 
-    // Shift+Left selects; kitty Ctrl+Shift+C copies the selection and keeps the draft.
-    await writeKeys(instance, ["copy me", "\u001b[1;2D", "\u001b[1;2D", "\u001b[1;2D", "\u001b[99;6u"]);
-    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith(" me"));
-    expect(frame()).toContain("copy me");
+    it("opens the help overlay on ? from an empty prompt without sending", async () => {
+      const { instance, server, frame } = await mountEditingSession();
+      await writeKeys(instance, ["?"]);
+      await waitForFrame(frame, (f) => f.includes("Esc clear/close"));
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => !f.includes("Esc clear/close"));
+      expect(server.prompts).toHaveLength(0);
+    });
 
-    // Legacy Ctrl+C copies while a selection exists; with none (→) it clears the draft; the next one
-    // arms exit; once the window has passed, Ctrl+C re-arms instead of exiting.
-    await writeKeys(instance, ["\u0003"]);
-    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledTimes(2));
-    expect(frame()).toContain("> copy me");
-    await writeKeys(instance, ["\u001b[C", "\u0003"]);
-    await waitForFrame(frame, (f) => !f.includes("> copy me"));
-    expect(writeClipboardText).toHaveBeenCalledTimes(2);
-    expect(frame()).not.toContain("Press Ctrl+C again");
-    await writeKeys(instance, ["\u0003"]);
-    await waitForFrame(frame, (f) => f.includes("Press Ctrl+C again"));
-    const realNow = Date.now();
-    vi.spyOn(Date, "now").mockReturnValue(realNow + 60_001);
-    await writeKeys(instance, ["\u0003"]);
-    await writeKeys(instance, ["still here"]);
-    await waitForFrame(frame, (f) => f.includes("still here") && f.includes("Press Ctrl+C again"));
-    vi.mocked(Date.now).mockRestore();
-    await writeKeys(instance, ["\u0003"]);
-    await waitForFrame(frame, (f) => !f.includes("> still here"));
+    it("copies selected draft text with Ctrl+Shift+C or Ctrl+C before clearing without a selection", async () => {
+      const { instance, frame, writeClipboardText } = await mountEditingSession();
+      // Shift+Left selects; kitty Ctrl+Shift+C copies the selection and keeps the draft.
+      await writeKeys(instance, ["copy me", "\u001b[1;2D", "\u001b[1;2D", "\u001b[1;2D", "\u001b[99;6u"]);
+      await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith(" me"));
+      expect(frame()).toContain("copy me");
 
-    // ← on the empty prompt opens the Agents view.
-    await writeKeys(instance, ["\u001b[D"]);
-    await waitForFrame(frame, (f) => f.includes("Supergravity · Agents"));
-    expect(server.prompts).toHaveLength(4);
+      // Legacy Ctrl+C copies while a selection exists; with none (→) it clears the draft without arming exit.
+      await writeKeys(instance, ["\u0003"]);
+      await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledTimes(2));
+      expect(frame()).toContain("> copy me");
+      await writeKeys(instance, ["\u001b[C", "\u0003"]);
+      await waitForFrame(frame, (f) => !f.includes("> copy me"));
+      expect(writeClipboardText).toHaveBeenCalledTimes(2);
+      expect(frame()).not.toContain("Press Ctrl+C again");
+    });
+
+    it("re-arms Ctrl+C exit once the exit window expires", async () => {
+      const { instance, frame } = await mountEditingSession();
+      await writeKeys(instance, ["\u0003"]);
+      await waitForFrame(frame, (f) => f.includes("Press Ctrl+C again"));
+      const realNow = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(realNow + 60_001);
+      await writeKeys(instance, ["\u0003"]);
+      await writeKeys(instance, ["still here"]);
+      await waitForFrame(frame, (f) => f.includes("still here") && f.includes("Press Ctrl+C again"));
+      vi.mocked(Date.now).mockRestore();
+      await writeKeys(instance, ["\u0003"]);
+      await waitForFrame(frame, (f) => !f.includes("> still here"));
+    });
+
+    it("opens the Agents view on ← from an empty prompt without sending", async () => {
+      const { instance, server, frame } = await mountEditingSession();
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(frame, (f) => f.includes("Supergravity · Agents"));
+      expect(server.prompts).toHaveLength(0);
+    });
   });
 
   describe("slash command matrix (fresh App per row)", () => {
@@ -929,127 +967,158 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
   });
 
-  it("multiplexes parallel background sessions, switches via Agents view & /resume, handles double Ctrl+X and + New session picker", async () => {
-    let closeReject = false;
-    let modelReject = false;
-    const activeTurnIds = new Map<string, number | string>();
-    const { server, store, instance } = await mountRealApp({
-      onSessionList: (msg, child) => {
-        child.respond(msg.id!, {
-          sessions: [
-            {
-              sessionId: "past-in",
-              cwd: "/workspace/app/sub",
-              title: "In-workspace",
+  describe("Agents view and session switching", () => {
+    async function mountAgentsApp(opts: { closeReject?: () => boolean; modelReject?: () => boolean } = {}) {
+      return mountRealApp({
+        onSessionList: (msg, child) => {
+          child.respond(msg.id!, {
+            sessions: [
+              {
+                sessionId: "past-in",
+                cwd: "/workspace/app/sub",
+                title: "In-workspace",
+              },
+              {
+                sessionId: "past-out",
+                cwd: "/workspace/other",
+                title: "Other project",
+              },
+            ],
+          });
+        },
+        onSessionLoad: (msg, child) => {
+          child.notify("session/update", {
+            sessionId: msg.params?.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Past reply" },
             },
-            {
-              sessionId: "past-out",
-              cwd: "/workspace/other",
-              title: "Other project",
+          });
+          child.respond(msg.id!, {});
+        },
+        onSessionClose: (msg, child) => {
+          if (opts.closeReject?.()) child.respondError(msg.id!, -32000, "close failed");
+          else child.respond(msg.id!, {});
+        },
+        onSetModel: (msg, child) => {
+          if (opts.modelReject?.()) child.respondError(msg.id!, -32000, "model rejected");
+          else child.respond(msg.id!, {});
+        },
+        onSessionPrompt: (msg, child) => {
+          const sid = msg.params?.sessionId as string;
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: `stream:${sid}` },
             },
-          ],
-        });
-      },
-      onSessionLoad: (msg, child) => {
-        child.notify("session/update", {
-          sessionId: msg.params?.sessionId,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: "Past reply" },
-          },
-        });
-        child.respond(msg.id!, {});
-      },
-      onSessionClose: (msg, child) => {
-        if (closeReject) child.respondError(msg.id!, -32000, "close failed");
-        else child.respond(msg.id!, {});
-      },
-      onSetModel: (msg, child) => {
-        if (modelReject) child.respondError(msg.id!, -32000, "model rejected");
-        else child.respond(msg.id!, {});
-      },
-      onSessionPrompt: (msg, child) => {
-        const sid = msg.params?.sessionId as string;
-        activeTurnIds.set(sid, msg.id!);
-        child.notify("session/update", {
-          sessionId: sid,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: `stream:${sid}` },
-          },
-        });
-        if (!msg.params?.prompt || JSON.stringify(msg.params.prompt).includes("explain")) {
-          child.respond(msg.id!, { stopReason: "end_turn" });
-        }
-      },
+          });
+          if (!msg.params?.prompt || JSON.stringify(msg.params.prompt).includes("explain")) {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          }
+        },
+      });
+    }
+
+    it("opens the Agents view on ← without calling session/list", async () => {
+      const { server, instance } = await mountAgentsApp();
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("+ New session"),
+      );
+      expect(instance.lastFrame() ?? "").not.toContain("New sessions use:");
+      expect(instance.lastFrame() ?? "").toContain("+ New session");
+      expect(server.requests.some((r) => r.method === "session/list")).toBe(false);
     });
 
-    // Left arrow opens Agents view without calling session/list; + New session opens ModelPicker and Esc restores focus
-    await writeKeys(instance, ["\u001b[D"]);
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("+ New session"),
-    );
-    expect(instance.lastFrame() ?? "").not.toContain("New sessions use:");
-    expect(instance.lastFrame() ?? "").toContain("+ New session");
-    expect(server.requests.some((r) => r.method === "session/list")).toBe(false);
+    it("restores focus to + New session when Esc closes its model picker", async () => {
+      const { instance } = await mountAgentsApp();
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("+ New session"),
+      );
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("New session — Select model & effort"),
+      );
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("› + New session"),
+      );
+    });
 
-    // Move to "+ New session" -> open ModelPicker -> Esc back restores focus on + New session
-    await writeKeys(instance, ["\u001b[B", "\r"]);
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("New session — Select model & effort"),
-    );
-    await pressEsc(instance.stdin);
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("› + New session"),
-    );
+    it("shows a hint when submitting a slash command in the Agents draft", async () => {
+      const { instance } = await mountAgentsApp();
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("+ New session"),
+      );
+      await typeAndSubmit(instance, "/model");
+      expect(instance.lastFrame() ?? "").toContain("Slash commands run inside a session");
+    });
 
-    // Typing a slash in Agents draft shows hint without creating a session
-    await typeAndSubmit(instance, "/model");
-    expect(instance.lastFrame() ?? "").toContain("Slash commands run inside a session");
+    it("creates a new session before sending a prompt submitted from the Agents view", async () => {
+      const { server, store, instance } = await mountAgentsApp();
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("+ New session"),
+      );
+      server.requests.length = 0;
+      await typeAndSubmit(instance, "explain parallel");
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
+      const seqMethods = server.requests.map((r) => r.method);
+      expect(seqMethods.slice(0, 2)).toEqual(["session/new", "session/prompt"]);
+      expect(store.getSession("s-1")?.entries).toHaveLength(0);
+    });
 
-    // Clear slash draft (Ctrl+C never clears a draft under an overlay) and submit a real
-    // prompt from the Agents view: createSession -> sendPrompt
-    await writeKeys(
-      instance,
-      Array.from({ length: "/model".length }, () => "\u007f"),
-    );
-    server.requests.length = 0;
-    await typeAndSubmit(instance, "explain parallel");
-    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
-    const seqMethods = server.requests.map((r) => r.method);
-    expect(seqMethods.slice(0, 2)).toEqual(["session/new", "session/prompt"]);
-    expect(store.getSession("s-1")?.entries).toHaveLength(0);
+    it("keeps a failed model-selection warning visible after + New session closes the overlay", async () => {
+      const { instance } = await mountAgentsApp({ modelReject: () => true });
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("+ New session"),
+      );
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("New session — Select model & effort"),
+      );
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await vi.waitFor(() =>
+        expect(instance.lastFrame() ?? "").toContain("Failed to apply default model: model rejected"),
+      );
+    });
 
-    // Warning from failed model selection survives closeOverlay() when + New session creates a session
-    modelReject = true;
-    await writeKeys(instance, ["\u001b[D"]);
-    await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
-    await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").toContain("Failed to apply default model: model rejected"),
-    );
-    modelReject = false;
+    it("retries closing a session with double Ctrl+X after a close failure", async () => {
+      let closeReject = true;
+      const { store, instance } = await mountAgentsApp({ closeReject: () => closeReject });
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("+ New session"),
+      );
+      await writeKeys(instance, ["\u0018", "\u0018"]);
+      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("close failed"));
+      closeReject = false;
+      await writeKeys(instance, ["\u0018", "\u0018"]);
+      await vi.waitFor(() => expect(store.getSession("s-1")).toBeUndefined());
+    });
 
-    // Double Ctrl+X on s-2: first cancels turn, second closes (after failing once cleanly)
-    await writeKeys(instance, ["\u001b[D"]);
-    closeReject = true;
-    await writeKeys(instance, ["\u0018", "\u0018"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("close failed"));
-    closeReject = false;
-    await writeKeys(instance, ["\u0018", "\u0018"]);
-    await vi.waitFor(() => expect(store.getSession("s-1")).toBeUndefined());
-    await pressEsc(instance.stdin);
-
-    // /resume lists once, filters to workspace, and loads chosen session
-    await typeAndSubmit(instance, "/resume in-work");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("In-workspace"));
-    expect(instance.lastFrame() ?? "").not.toContain("Other project");
-    expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(1);
-    await writeKeys(instance, ["\r"]);
-    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+    it("filters /resume to the current workspace after one session/list call before loading", async () => {
+      const { server, store, instance } = await mountAgentsApp();
+      await typeAndSubmit(instance, "/resume in-work");
+      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("In-workspace"));
+      expect(instance.lastFrame() ?? "").not.toContain("Other project");
+      expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(1);
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+    });
   });
 
   describe("resume restores saved settings", () => {
@@ -1222,9 +1291,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.prompts).toEqual([]);
   });
 
-  it("handles inline approvals and ask_question over real JSON-RPC without orphaning permissions on model failure", async () => {
+  describe("inline approvals and ask_question", () => {
     const longCommand = Array.from({ length: 80 }, (_, i) => `echo step-${i}`).join("\n") + "\necho TAIL-MARKER";
-    const permission = (child: FakeChildProcess, id: string, sid: unknown, rawInput?: unknown) =>
+
+    const sendPermission = (child: FakeChildProcess, id: string, sid: unknown, rawInput?: unknown) =>
       child.requestClient(id, "session/request_permission", {
         sessionId: sid,
         toolCall: { toolCallId: `tc-${id}`, title: "Run shell", name: "bash", ...(rawInput ? { rawInput } : {}) },
@@ -1234,7 +1304,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           { optionId: "reject_once", name: "Reject", kind: "reject_once" },
         ],
       });
-    const ask = (child: FakeChildProcess, sid: unknown, question: Record<string, unknown>) => {
+
+    const sendAsk = (child: FakeChildProcess, sid: unknown, question: Record<string, unknown>) => {
       child.notify("session/update", {
         sessionId: sid,
         update: {
@@ -1258,158 +1329,186 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         },
       });
     };
-    let activePromptId: number | string | null = null;
-    const { server, store, sessionId, instance } = await mountRealApp({
-      onSetModel: (msg, child) => child.respondError(msg.id!, -32000, "model down"),
-      onSessionCancel: (_msg, child) => {
-        if (activePromptId != null) child.respond(activePromptId, { stopReason: "cancelled" });
-        activePromptId = null;
-      },
-      onSessionPrompt: (msg, child) => {
-        const sid = msg.params?.sessionId;
-        const text = (msg.params?.prompt as Array<{ text?: string }>)[0]?.text ?? "";
-        activePromptId = msg.id!;
-        if (text === "run check") return permission(child, "perm-1", sid, { command: longCommand });
-        if (text === "esc check") return permission(child, "perm-2", sid);
-        if (text === "pick color") ask(child, sid, { question: "Color?", options: ["Red", "B\u202elue"] });
-        if (text === "pick many")
-          ask(child, sid, { question: "Which?", options: ["A", "B", "C"], is_multi_select: true });
-        if (text === "pick other") ask(child, sid, { question: "Name?", options: ["Red", "Blue"] });
-        if (text === "pick later") ask(child, sid, { question: "Size?", options: ["Small", "Large"] });
-        child.respond(msg.id!, { stopReason: "end_turn" });
-        activePromptId = null;
-      },
-    });
-    const frame = () => instance.lastFrame() ?? "";
-    const status = () => store.getSession(sessionId!)?.status;
-    const promptTexts = () => server.prompts.map((p) => (p.prompt[0] as { text?: string }).text);
-    const answer = (id: string) => server.clientResponses.find((r) => r.id === id)?.result;
-    // The approval modal ignores Enter right after a request opens; the clock jumps past that.
-    const realNow = performance.now.bind(performance);
-    let skew = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => realNow() + skew);
-    const passEnterGuard = () => {
-      skew += PERMISSION_ENTER_GUARD_MS;
-    };
 
-    // A permission arrives while /model is open (wait for the lazy picker first); the failed
-    // switch only shows a banner, and the permission stays pending and answerable.
-    await typeAndSubmit(instance, "/model");
-    await waitForFrame(frame, (f) => f.includes("Select model"));
-    permission(server.children[0]!, "perm-0", sessionId!);
-    await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
-    await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(frame()).toContain("model down"));
-    // Shift+Tab never changes the permission mode while an approval is pending.
-    await writeKeys(instance, ["\u001b[Z"]);
-    expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
-    expect(status()).toBe("waiting_approval");
-    expect(frame()).toContain("Allow once");
-    passEnterGuard();
-    await writeKeys(instance, ["\r"]);
-    await vi.waitFor(() =>
+    async function mountApprovalApp() {
+      let activePromptId: number | string | null = null;
+      const mounted = await mountRealApp({
+        onSetModel: (msg, child) => child.respondError(msg.id!, -32000, "model down"),
+        onSessionCancel: (_msg, child) => {
+          if (activePromptId != null) child.respond(activePromptId, { stopReason: "cancelled" });
+          activePromptId = null;
+        },
+        onSessionPrompt: (msg, child) => {
+          const sid = msg.params?.sessionId;
+          const text = (msg.params?.prompt as Array<{ text?: string }>)[0]?.text ?? "";
+          activePromptId = msg.id!;
+          if (text === "run check") return sendPermission(child, "perm-1", sid, { command: longCommand });
+          if (text === "esc check") return sendPermission(child, "perm-2", sid);
+          if (text === "pick color") sendAsk(child, sid, { question: "Color?", options: ["Red", "B\u202elue"] });
+          if (text === "pick many")
+            sendAsk(child, sid, { question: "Which?", options: ["A", "B", "C"], is_multi_select: true });
+          if (text === "pick other") sendAsk(child, sid, { question: "Name?", options: ["Red", "Blue"] });
+          if (text === "pick later") sendAsk(child, sid, { question: "Size?", options: ["Small", "Large"] });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+          activePromptId = null;
+        },
+      });
+      const frame = () => mounted.instance.lastFrame() ?? "";
+      const status = () => mounted.store.getSession(mounted.sessionId!)?.status;
+      const promptTexts = () => mounted.server.prompts.map((p) => (p.prompt[0] as { text?: string }).text);
+      const answer = (id: string) => mounted.server.clientResponses.find((r) => r.id === id)?.result;
+      // The approval modal ignores Enter right after a request opens; the clock jumps past that.
+      const realNow = performance.now.bind(performance);
+      let skew = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => realNow() + skew);
+      const passEnterGuard = () => {
+        skew += PERMISSION_ENTER_GUARD_MS;
+      };
+      const finishActivePrompt = () => {
+        mounted.server.children[0]!.respond(activePromptId!, { stopReason: "end_turn" });
+        activePromptId = null;
+      };
+      return {
+        ...mounted,
+        frame,
+        status,
+        promptTexts,
+        answer,
+        passEnterGuard,
+        finishActivePrompt,
+      };
+    }
+
+    it("keeps a pending permission answerable after a failed /model switch while ignoring Shift+Tab", async () => {
+      const { server, sessionId, instance, frame, status, passEnterGuard } = await mountApprovalApp();
+      await typeAndSubmit(instance, "/model");
+      await waitForFrame(frame, (f) => f.includes("Select model"));
+      sendPermission(server.children[0]!, "perm-0", sessionId!);
+      await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await vi.waitFor(() => expect(frame()).toContain("model down"));
+      // Shift+Tab never changes the permission mode while an approval is pending.
+      await writeKeys(instance, ["\u001b[Z"]);
+      expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
+      expect(status()).toBe("waiting_approval");
+      expect(frame()).toContain("Allow once");
+      passEnterGuard();
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() =>
+        expect(server.clientResponses).toContainEqual({
+          jsonrpc: "2.0",
+          id: "perm-0",
+          result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+        }),
+      );
+    });
+
+    it("queues overlapping permissions unselected over a draft, answering them in order without losing the draft", async () => {
+      const { server, sessionId, instance, frame, answer, passEnterGuard } = await mountApprovalApp();
+      await writeKeys(instance, ["my draft"]);
+      sendPermission(server.children[0]!, "perm-q1", sessionId!);
+      sendPermission(server.children[0]!, "perm-q2", sessionId!);
+      await waitForFrame(frame, (f) => f.includes("Run shell (1 of 2)"));
+      passEnterGuard();
+      await writeKeys(instance, ["\r", "\u001b[B", "\u001b[B", "\r"]);
+      await vi.waitFor(() =>
+        expect(answer("perm-q1")).toEqual({ outcome: { outcome: "selected", optionId: "allow_always" } }),
+      );
+      expect(answer("perm-q2")).toBeUndefined();
+      await waitForFrame(frame, (f) => f.includes("Run shell") && !f.includes("1 of 2"));
+      passEnterGuard();
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await vi.waitFor(() =>
+        expect(answer("perm-q2")).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } }),
+      );
+      await waitForFrame(frame, (f) => f.includes("my draft") && !f.includes("Allow once"));
+      await writeKeys(instance, ["\u0003"]);
+      await waitForFrame(frame, (f) => !f.includes("my draft"));
+    });
+
+    it("scrolls a long approval command with PgDn/End before answering with the third option", async () => {
+      const { server, instance, frame, status, passEnterGuard, finishActivePrompt } = await mountApprovalApp();
+      await typeAndSubmit(instance, "run check");
+      await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
+      const below = () => Number(/▼ (\d+) more lines/.exec(frame())?.[1] ?? 0);
+      const initiallyBelow = below();
+      expect(initiallyBelow).toBeGreaterThan(0);
+      expect(frame()).not.toContain("TAIL-MARKER");
+      await writeKeys(instance, ["\u001b[6~"]);
+      await vi.waitFor(() => expect(below()).toBeLessThan(initiallyBelow));
+      expect(below()).toBeGreaterThan(0);
+      await writeKeys(instance, ["\u001b[F"]);
+      await waitForFrame(frame, (f) => f.includes("TAIL-MARKER") && !f.includes("▼"));
+      passEnterGuard();
+      await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
+      await vi.waitFor(() =>
+        expect(server.clientResponses).toContainEqual({
+          jsonrpc: "2.0",
+          id: "perm-1",
+          result: { outcome: { outcome: "selected", optionId: "reject_once" } },
+        }),
+      );
+      finishActivePrompt();
+      await vi.waitFor(() => expect(status()).not.toBe("waiting_approval"));
+    });
+
+    it("cancels the pending permission along with the turn on Esc", async () => {
+      const { server, instance, status } = await mountApprovalApp();
+      await typeAndSubmit(instance, "esc check");
+      await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
+      await pressEsc(instance.stdin);
+      await vi.waitFor(() => expect(status()).toBe("interrupted"));
       expect(server.clientResponses).toContainEqual({
         jsonrpc: "2.0",
-        id: "perm-0",
-        result: { outcome: { outcome: "selected", optionId: "allow_once" } },
-      }),
-    );
-
-    // Two overlapping requests queue as "1 of 2" and are answered in order. With a draft in the
-    // prompt each opens unselected, so a stray Enter approves nothing: Enter ↓ ↓ Enter picks option 2.
-    await writeKeys(instance, ["my draft"]);
-    permission(server.children[0]!, "perm-q1", sessionId!);
-    permission(server.children[0]!, "perm-q2", sessionId!);
-    await waitForFrame(frame, (f) => f.includes("Run shell (1 of 2)"));
-    passEnterGuard();
-    await writeKeys(instance, ["\r", "\u001b[B", "\u001b[B", "\r"]);
-    await vi.waitFor(() =>
-      expect(answer("perm-q1")).toEqual({ outcome: { outcome: "selected", optionId: "allow_always" } }),
-    );
-    expect(answer("perm-q2")).toBeUndefined();
-    await waitForFrame(frame, (f) => f.includes("Run shell") && !f.includes("1 of 2"));
-    passEnterGuard();
-    await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() =>
-      expect(answer("perm-q2")).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } }),
-    );
-    // The draft survives both approvals; Ctrl+C clears it.
-    await waitForFrame(frame, (f) => f.includes("my draft") && !f.includes("Allow once"));
-    await writeKeys(instance, ["\u0003"]);
-    await waitForFrame(frame, (f) => !f.includes("my draft"));
-
-    // A long command: PgDn/End scroll to its tail; ↓↓ Enter answers with the third option.
-    await typeAndSubmit(instance, "run check");
-    await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
-    const below = () => Number(/▼ (\d+) more lines/.exec(frame())?.[1] ?? 0);
-    const initiallyBelow = below();
-    expect(initiallyBelow).toBeGreaterThan(0);
-    expect(frame()).not.toContain("TAIL-MARKER");
-    await writeKeys(instance, ["\u001b[6~"]);
-    await vi.waitFor(() => expect(below()).toBeLessThan(initiallyBelow));
-    expect(below()).toBeGreaterThan(0);
-    await writeKeys(instance, ["\u001b[F"]);
-    await waitForFrame(frame, (f) => f.includes("TAIL-MARKER") && !f.includes("▼"));
-    passEnterGuard();
-    await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
-    await vi.waitFor(() =>
-      expect(server.clientResponses).toContainEqual({
-        jsonrpc: "2.0",
-        id: "perm-1",
-        result: { outcome: { outcome: "selected", optionId: "reject_once" } },
-      }),
-    );
-    server.children[0]!.respond(activePromptId!, { stopReason: "end_turn" });
-    activePromptId = null;
-    await vi.waitFor(() => expect(status()).not.toBe("waiting_approval"));
-
-    // Esc during waiting_approval cancels both the permission and the turn.
-    await typeAndSubmit(instance, "esc check");
-    await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
-    await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(status()).toBe("interrupted"));
-    expect(server.clientResponses).toContainEqual({
-      jsonrpc: "2.0",
-      id: "perm-2",
-      result: { outcome: { outcome: "cancelled" } },
+        id: "perm-2",
+        result: { outcome: { outcome: "cancelled" } },
+      });
+      expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1);
     });
-    expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1);
 
-    // The displayed option reveals the mark. Only the original value goes back to agy.
-    await typeAndSubmit(instance, "pick color");
-    await vi.waitFor(() => expect(status()).toBe("waiting_input"));
-    await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc dismiss"));
-    expect(frame()).not.toContain("[1] Red");
-    await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
+    it("reveals bidi controls in ask_question options while sending the raw value back to agy", async () => {
+      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      await typeAndSubmit(instance, "pick color");
+      await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+      await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc dismiss"));
+      expect(frame()).not.toContain("[1] Red");
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
+    });
 
-    // Multi-select: Space, ↓, Space, Enter sends "A, B".
-    await typeAndSubmit(instance, "pick many");
-    await vi.waitFor(() => expect(status()).toBe("waiting_input"));
-    await waitForFrame(frame, (f) => f.includes("Space toggle"));
-    await writeKeys(instance, [" ", "\u001b[B", " ", "\r"]);
-    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("A, B"));
+    it("submits comma-joined options for a multi-select ask_question", async () => {
+      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      await typeAndSubmit(instance, "pick many");
+      await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+      await waitForFrame(frame, (f) => f.includes("Space toggle"));
+      await writeKeys(instance, [" ", "\u001b[B", " ", "\r"]);
+      await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("A, B"));
+    });
 
-    // Other: typed text, Ctrl+C clears it without leaving, then the retyped text goes verbatim.
-    await typeAndSubmit(instance, "pick other");
-    await vi.waitFor(() => expect(status()).toBe("waiting_input"));
-    await waitForFrame(frame, (f) => f.includes("Name?"));
-    await writeKeys(instance, ["\u001b[B", "\u001b[B", "x", "y", "z"]);
-    await waitForFrame(frame, (f) => f.includes("Other: xyz"));
-    await writeKeys(instance, ["\u0003"]);
-    await waitForFrame(frame, (f) => !f.includes("xyz") && f.includes("Name?"));
-    await writeKeys(instance, ["n", "e", "w", " ", "o", "n", "e", "\r"]);
-    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("new one"));
+    it("clears ask_question Other input on Ctrl+C without dismissing before sending retyped text", async () => {
+      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      await typeAndSubmit(instance, "pick other");
+      await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+      await waitForFrame(frame, (f) => f.includes("Name?"));
+      await writeKeys(instance, ["\u001b[B", "\u001b[B", "x", "y", "z"]);
+      await waitForFrame(frame, (f) => f.includes("Other: xyz"));
+      await writeKeys(instance, ["\u0003"]);
+      await waitForFrame(frame, (f) => !f.includes("xyz") && f.includes("Name?"));
+      await writeKeys(instance, ["n", "e", "w", " ", "o", "n", "e", "\r"]);
+      await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("new one"));
+    });
 
-    // Esc dismisses the question: the choices come back in the transcript and nothing is sent.
-    const sentBefore = server.prompts.length;
-    await typeAndSubmit(instance, "pick later");
-    await vi.waitFor(() => expect(status()).toBe("waiting_input"));
-    expect(frame()).not.toContain("[2] Large");
-    await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => f.includes("[2] Large") && !f.includes("Esc Dismiss"));
-    expect(status()).toBe("idle");
-    expect(server.prompts).toHaveLength(sentBefore + 1);
+    it("dismisses ask_question on Esc, restoring choices in the transcript without sending", async () => {
+      const { server, instance, frame, status } = await mountApprovalApp();
+      const sentBefore = server.prompts.length;
+      await typeAndSubmit(instance, "pick later");
+      await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+      expect(frame()).not.toContain("[2] Large");
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => f.includes("[2] Large") && !f.includes("Esc Dismiss"));
+      expect(status()).toBe("idle");
+      expect(server.prompts).toHaveLength(sentBefore + 1);
+    });
   });
 
   it("applies every picker through the App: /model, /effort, /thought s, /permissions, /color, Config default model, Custom Orchestrator d, preset confirm", async () => {

@@ -1368,137 +1368,135 @@ describe("ModelPicker", () => {
     await scrollView.run(DOWN, ENTER, DOWN, DOWN, UP, { sees: ["❯ Neon", "Argon"], lacks: ["Custom Orchestrator"] });
   });
 
-  it("Custom Orchestrator: Tab/←→/[ ] edit Planner and Executor, Enter applies, s saves as default, mid-session applies without a cache confirm, summary matches the view", async () => {
-    const custom = {
-      plannerModelId: "gemini-4-carbon",
-      plannerEffort: "high",
-      builderModelId: "gemini-4-hydrogen",
-      builderEffort: "xhigh",
-    };
-    const p = picker(
-      modelSession({
-        modelId: "gemini-4-neon",
-        thoughtLevel: "medium",
-        availableModels: [
-          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-          { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
-          { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-          { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
-        ],
-        availableThoughtLevels: [
-          { value: "low", name: "Low" },
-          { value: "medium", name: "Medium" },
-          { value: "high", name: "High" },
-        ],
-        modelThoughtLevels: {
-          "gemini-4-neon": ["low", "medium", "high"],
-          "gemini-4-carbon": ["medium", "high", "xhigh"],
-          "gemini-4-hydrogen": ["low", "medium", "xhigh"],
-        },
-      }),
-      { columns: 100 },
-    );
-    const view = await mount(p.element);
-    await view.run(
-      // Neon, Carbon, Hydrogen, then Orchestrator: Enter opens presets, Enter again opens Custom.
-      DOWN,
-      DOWN,
-      DOWN,
-      ENTER,
-      { sees: ["Custom Orchestrator"] },
-      ENTER,
-      {
-        sees: [
-          "Custom Orchestrator",
-          "Planner",
-          "Executor",
-          "1 of 3",
-          "Effort",
-          "Tab model/effort",
-          "s save default",
-          "[Gemini 4 Neon]",
-        ],
-      },
-      RIGHT,
-      { sees: ["[Gemini 4 Carbon]", "2 of 3"] },
-      TAB,
-      RIGHT,
-      { sees: ["[high]"] },
-      // Executor row starts on Hydrogen (medium); → cycles its effort, [ and ] step it.
-      DOWN,
-      RIGHT,
-      { sees: [/xhigh/i] },
-      "[",
-      { sees: [/\[medium\]/i] },
-      "]",
-      { sees: [/\[xhigh\]/i] },
-      ENTER,
-    );
-    expect(p.onSelectCustomOrchestrator).toHaveBeenLastCalledWith(custom, { saveAsDefault: false });
-    await view.run("s");
-    expect(p.onSelectCustomOrchestrator).toHaveBeenLastCalledWith(custom, { saveAsDefault: true });
-    expect(p.onSelectCustomOrchestrator).toHaveBeenCalledTimes(2);
-    await view.unmount();
+  describe("Custom Orchestrator", () => {
+    const customModels = [
+      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+    ];
 
-    // Without built-in presets the Orchestrator row goes straight to Custom; with history a
-    // Planner model change applies at once: it is for new sessions, so no cache is lost.
-    const mid = picker(
-      modelSession({
-        modelId: "gemini-4-neon",
-        availableModels: [
-          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-          { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
-          { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-        ],
-        modelThoughtLevels: {
-          "gemini-4-neon": ["low", "medium", "high"],
-          "gemini-4-carbon": ["medium", "high"],
-          "gemini-4-hydrogen": ["low", "medium"],
-        },
-      }),
-      { hasHistory: true, columns: 100 },
-    );
-    const midView = await mount(mid.element, mid.callbacks);
-    await midView.run(
-      DOWN,
-      DOWN,
-      DOWN,
-      ENTER,
-      { sees: ["Planner", "Executor"], lacks: ["Orchestrator presets"] },
-      RIGHT,
-      ENTER,
-    );
-    expect(midView.frame()).not.toMatch(/uncached/i);
-    expect(mid.onSelectCustomOrchestrator.mock.calls).toEqual([
-      [
+    it.each([
+      ["Enter applies without saving as default", ENTER, false],
+      ["s saves the edited setup as default", "s", true],
+    ] as const)("%s", async (_label, commitKey, saveAsDefault) => {
+      const custom = {
+        plannerModelId: "gemini-4-carbon",
+        plannerEffort: "high",
+        builderModelId: "gemini-4-hydrogen",
+        builderEffort: "xhigh",
+      };
+      const p = picker(
+        modelSession({
+          modelId: "gemini-4-neon",
+          thoughtLevel: "medium",
+          availableModels: [...customModels, { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" }],
+          availableThoughtLevels: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+          modelThoughtLevels: {
+            "gemini-4-neon": ["low", "medium", "high"],
+            "gemini-4-carbon": ["medium", "high", "xhigh"],
+            "gemini-4-hydrogen": ["low", "medium", "xhigh"],
+          },
+        }),
+        { columns: 100 },
+      );
+      const view = await mount(p.element);
+      await view.run(
+        // Neon, Carbon, Hydrogen, then Orchestrator: Enter opens presets, Enter again opens Custom.
+        DOWN,
+        DOWN,
+        DOWN,
+        ENTER,
+        { sees: ["Custom Orchestrator"] },
+        ENTER,
         {
-          plannerModelId: "gemini-4-carbon",
-          plannerEffort: "medium",
-          builderModelId: "gemini-4-hydrogen",
-          builderEffort: "medium",
+          sees: [
+            "Custom Orchestrator",
+            "Planner",
+            "Executor",
+            "1 of 3",
+            "Effort",
+            "Tab model/effort",
+            "s save default",
+            "[Gemini 4 Neon]",
+          ],
         },
-        { saveAsDefault: false },
-      ],
-    ]);
-    await midView.unmount();
+        RIGHT,
+        { sees: ["[Gemini 4 Carbon]", "2 of 3"] },
+        TAB,
+        RIGHT,
+        { sees: ["[high]"] },
+        // Executor row starts on Hydrogen (medium); → cycles its effort, [ and ] step it.
+        DOWN,
+        RIGHT,
+        { sees: [/xhigh/i] },
+        "[",
+        { sees: [/\[medium\]/i] },
+        "]",
+        { sees: [/\[xhigh\]/i] },
+        commitKey,
+      );
+      expect(p.onSelectCustomOrchestrator).toHaveBeenLastCalledWith(custom, { saveAsDefault });
+      expect(p.onSelectCustomOrchestrator).toHaveBeenCalledTimes(1);
+    });
 
-    // A built-in preset is current and no config is saved: the Custom row's summary uses the
-    // same Planner/Executor defaults as CustomOrchestratorView, never the preset itself.
-    const preset = picker(
-      modelSession({
-        modelId: "gemini-pro-orchestrator-neon",
-        availableModels: [
-          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-          { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-          { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    it("opens Custom directly without built-in presets, applying mid-session without cache confirmation", async () => {
+      const mid = picker(
+        modelSession({
+          modelId: "gemini-4-neon",
+          availableModels: customModels,
+          modelThoughtLevels: {
+            "gemini-4-neon": ["low", "medium", "high"],
+            "gemini-4-carbon": ["medium", "high"],
+            "gemini-4-hydrogen": ["low", "medium"],
+          },
+        }),
+        { hasHistory: true, columns: 100 },
+      );
+      const midView = await mount(mid.element, mid.callbacks);
+      await midView.run(
+        DOWN,
+        DOWN,
+        DOWN,
+        ENTER,
+        { sees: ["Planner", "Executor"], lacks: ["Orchestrator presets"] },
+        RIGHT,
+        ENTER,
+      );
+      expect(midView.frame()).not.toMatch(/uncached/i);
+      expect(mid.onSelectCustomOrchestrator.mock.calls).toEqual([
+        [
+          {
+            plannerModelId: "gemini-4-carbon",
+            plannerEffort: "medium",
+            builderModelId: "gemini-4-hydrogen",
+            builderEffort: "medium",
+          },
+          { saveAsDefault: false },
         ],
-      }),
-      { columns: 110 },
-    );
-    const presetView = await mount(preset.element);
-    await presetView.run(ENTER, {
-      sees: ["Custom Orchestrator", "Neon → Hydrogen(med)", "● active"],
-      lacks: ["Orch·Ne →"],
+      ]);
+    });
+
+    it("summarizes Custom Orchestrator with default Planner/Executor rather than the active preset", async () => {
+      const preset = picker(
+        modelSession({
+          modelId: "gemini-pro-orchestrator-neon",
+          availableModels: [
+            { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+            { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+          ],
+        }),
+        { columns: 110 },
+      );
+      const presetView = await mount(preset.element);
+      await presetView.run(ENTER, {
+        sees: ["Custom Orchestrator", "Neon → Hydrogen(med)", "● active"],
+        lacks: ["Orch·Ne →"],
+      });
     });
   });
 
@@ -1951,7 +1949,12 @@ describe("<SettingsModal />", () => {
       [{ headerSize: "full" }],
     ],
     ["Chrome standard -> compact", {}, [{ sees: ["Chrome"] }, "chrome", ENTER], [{ chrome: "compact" }]],
-    ["Chrome compact -> standard", { chrome: "compact" }, [{ sees: ["compact"] }, "chrome", ENTER], [{ chrome: "standard" }]],
+    [
+      "Chrome compact -> standard",
+      { chrome: "compact" },
+      [{ sees: ["compact"] }, "chrome", ENTER],
+      [{ chrome: "standard" }],
+    ],
     ["Theme auto -> dark", {}, [{ sees: ["Theme"] }, "theme", ENTER], [{ theme: "dark" }]],
     ["Theme dark -> light", { theme: "dark" }, ["theme", ENTER], [{ theme: "light" }]],
     ["Theme light -> auto", { theme: "light" }, ["theme", ENTER], [{ theme: "auto" }]],
@@ -3674,10 +3677,7 @@ describe("/diff overlay", () => {
 
     const driftSession = settingsSession({
       ...baseSession,
-      availableModels: [
-        ...baseSession.availableModels,
-        { modelId: "gemini-5-future", name: "Gemini 5 Future" },
-      ],
+      availableModels: [...baseSession.availableModels, { modelId: "gemini-5-future", name: "Gemini 5 Future" }],
     });
     const driftStatus = await renderTty(
       <SettingsModal

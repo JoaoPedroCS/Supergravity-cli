@@ -908,184 +908,209 @@ describe("ACP protocol & AcpClient", () => {
     },
   );
 
-  it("multiplexes concurrent sendPrompt turns in parallel and handles list, load, modelThoughtLevels, and accountTier", async () => {
-    const activeIds = new Map<string, number | string>();
-    let seq = 0;
-    const { server, store, client } = createConnectedClient({
-      onSessionNew: (msg, child) => {
-        const id = msg.id!;
-        seq += 1;
-        const sid = `s${seq}`;
-        child.respond(id, {
-          sessionId: sid,
-          _meta: { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier" } } },
-          modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] },
-          models: {
-            currentModelId: "gemini-4-neon-medium",
-            availableModels: [
-              { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
-              { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
-              { modelId: "claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)" },
-              { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+  describe("multiplexed turns, list, load, and session metadata", () => {
+    async function startSessionClient(extraHandlers: FakeAgyHandlers = {}) {
+      let seq = 0;
+      const { server, store, client } = createConnectedClient({
+        onSessionNew: (msg, child) => {
+          seq += 1;
+          child.respond(msg.id!, {
+            sessionId: `s${seq}`,
+            _meta: { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier" } } },
+            modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] },
+            models: {
+              currentModelId: "gemini-4-neon-medium",
+              availableModels: [
+                { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+                { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
+                { modelId: "claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)" },
+                { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "model",
+                category: "model",
+                type: "select",
+                currentValue: "gemini-4-neon",
+                options: [
+                  { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                  { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+                  { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+                ],
+              },
+              {
+                id: "thought_level",
+                category: "thought_level",
+                type: "select",
+                currentValue: "medium",
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "high", name: "High" },
+                ],
+              },
             ],
-          },
-          configOptions: [
-            {
-              id: "model",
-              category: "model",
-              type: "select",
-              currentValue: "gemini-4-neon",
-              options: [
-                { value: "gemini-4-neon", name: "Gemini 4 Neon" },
-                { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
-                { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
-              ],
-            },
-            {
-              id: "thought_level",
-              category: "thought_level",
-              type: "select",
-              currentValue: "medium",
-              options: [
-                { value: "low", name: "Low" },
-                { value: "high", name: "High" },
-              ],
-            },
-          ],
-        });
-      },
-      onSessionList: (msg, child) => {
-        if (!msg.params?.cursor) {
-          child.respond(msg.id!, {
-            sessions: [{ sessionId: "old-1", cwd: "/proj", title: "Fi\u001b]52;c;aGk=\u0007rst", updatedAt: null }],
-            nextCursor: "p2",
           });
-        } else {
-          child.respond(msg.id!, {
-            sessions: [{ sessionId: "old-2", cwd: "/proj/sub", updatedAt: "2026-12-05T00:00:00Z" }],
-            nextCursor: null,
-          });
-        }
-      },
-      onSessionLoad: (msg, child) => {
-        const sid = msg.params?.sessionId as string;
-        if (sid === "missing") {
-          child.respondError(msg.id!, -32002, "Session not found");
-          return;
-        }
-        child.notify("session/update", {
-          sessionId: sid,
-          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Resumed" } },
-        });
-        child.respond(msg.id!, {
-          configOptions: [
-            {
-              id: "model",
-              category: "model",
-              type: "select",
-              currentValue: "gemini-pro-orchestrator-neon",
-              options: [{ value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" }],
-            },
-          ],
-        });
-      },
-      onSessionPrompt: (msg, child) => {
-        const sid = msg.params?.sessionId as string;
-        activeIds.set(sid, msg.id!);
-        if (activeIds.size === 2) {
-          child.notify("session/update", {
-            sessionId: "s1",
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "One-" } },
-          });
-          child.notify("session/update", {
-            sessionId: "s2",
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Two!" } },
-          });
-          child.notify("session/update", {
-            sessionId: "s1",
-            update: {
-              sessionUpdate: "tool_call",
-              toolCallId: "tc-ask",
-              name: "ask_question",
-              title: "Ask",
-              status: "pending",
-              args: { questions: [{ question: "Color?", options: ["Red", "Blue"] }] },
-            },
-          });
-          child.notify("session/update", {
-            sessionId: "s1",
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "DoneOne" } },
-          });
-          child.respond(activeIds.get("s2")!, {
-            stopReason: "end_turn",
-            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-          });
-          setTimeout(() => {
-            child.respond(activeIds.get("s1")!, {
-              stopReason: "end_turn",
-              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+        },
+        onSessionList: (msg, child) => {
+          if (!msg.params?.cursor) {
+            child.respond(msg.id!, {
+              sessions: [{ sessionId: "old-1", cwd: "/proj", title: "Fi\u001b]52;c;aGk=\u0007rst", updatedAt: null }],
+              nextCursor: "p2",
             });
-          }, 15);
-        }
-      },
-    });
-    track(client, server);
-    await client.start();
+          } else {
+            child.respond(msg.id!, {
+              sessions: [{ sessionId: "old-2", cwd: "/proj/sub", updatedAt: "2026-12-05T00:00:00Z" }],
+              nextCursor: null,
+            });
+          }
+        },
+        onSessionLoad: (msg, child) => {
+          const sid = msg.params?.sessionId as string;
+          if (sid === "missing") {
+            child.respondError(msg.id!, -32002, "Session not found");
+            return;
+          }
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Resumed" } },
+          });
+          child.respond(msg.id!, {
+            configOptions: [
+              {
+                id: "model",
+                category: "model",
+                type: "select",
+                currentValue: "gemini-pro-orchestrator-neon",
+                options: [{ value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" }],
+              },
+            ],
+          });
+        },
+        ...extraHandlers,
+      });
+      track(client, server);
+      await client.start();
+      return { server, store, client };
+    }
 
-    expect(await client.listSessions()).toEqual([
-      { sessionId: "old-1", cwd: "/proj", title: "First" },
-      { sessionId: "old-2", cwd: "/proj/sub", updatedAt: "2026-12-05T00:00:00Z" },
-    ]);
-
-    // Existing session with stale thoughtLevel clears it when load omits thought_level
-    store.upsertSession({
-      sessionId: "old-1",
-      cwd: "/proj",
-      additionalDirectories: [],
-      status: "idle",
-      modelId: "gemini-4-neon",
-      availableModels: [],
-      modeId: "default",
-      availableModes: [],
-      thoughtLevel: "high",
-      availableThoughtLevels: [{ value: "high", name: "High" }],
-      availableCommands: [],
-      entries: [],
-      activeTurn: null,
-      taskSteps: null,
-      pendingPermission: null,
-      turnUsage: null,
-      contextUsage: null,
-    });
-    await client.loadSession("old-1", "/proj");
-    expect(store.getSession("old-1")?.thoughtLevel).toBe("");
-    expect(store.getSession("old-1")?.availableThoughtLevels).toEqual([]);
-    await expect(client.loadSession("missing", "/proj")).rejects.toThrow(/Session not found/);
-    expect(store.getSession("missing")).toBeUndefined();
-
-    const s1 = await client.createSession("/proj");
-    const s2 = await client.createSession("/proj");
-    expect(client.getAccountTier()).toEqual({ name: "Google AI Pro", id: "g1-pro-tier" });
-    expect(store.getSession(s1)?.modelThoughtLevels).toEqual({
-      "gemini-4-neon": ["low", "high"],
-      "claude-opus-5-5": ["low"],
-      "gemini-pro-orchestrator-neon": [],
+    it("paginates session/list while stripping terminal escapes from titles", async () => {
+      const { client } = await startSessionClient();
+      expect(await client.listSessions()).toEqual([
+        { sessionId: "old-1", cwd: "/proj", title: "First" },
+        { sessionId: "old-2", cwd: "/proj/sub", updatedAt: "2026-12-05T00:00:00Z" },
+      ]);
     });
 
-    const updateSpy = vi.spyOn(store, "applySessionUpdate");
-    await client.setModel(s1, "claude-opus-5-5");
-    await client.setConfigOption(s1, "thought_level", "low");
-    expect(updateSpy).not.toHaveBeenCalled();
+    it("clears stale thoughtLevel when session/load omits thought_level", async () => {
+      const { store, client } = await startSessionClient();
+      store.upsertSession({
+        sessionId: "old-1",
+        cwd: "/proj",
+        additionalDirectories: [],
+        status: "idle",
+        modelId: "gemini-4-neon",
+        availableModels: [],
+        modeId: "default",
+        availableModes: [],
+        thoughtLevel: "high",
+        availableThoughtLevels: [{ value: "high", name: "High" }],
+        availableCommands: [],
+        entries: [],
+        activeTurn: null,
+        taskSteps: null,
+        pendingPermission: null,
+        turnUsage: null,
+        contextUsage: null,
+      });
+      await client.loadSession("old-1", "/proj");
+      expect(store.getSession("old-1")?.thoughtLevel).toBe("");
+      expect(store.getSession("old-1")?.availableThoughtLevels).toEqual([]);
+    });
 
-    const order: string[] = [];
-    await Promise.all([
-      client.sendPrompt(s1, "p1").then(() => order.push(s1)),
-      client.sendPrompt(s2, "p2").then(() => order.push(s2)),
-    ]);
-    expect(order).toEqual([s2, s1]);
-    expect(store.getSession(s2)?.entries.at(-1)?.text).toBe("Two!");
-    expect(store.getSession(s1)?.status).toBe("waiting_input");
-    expect(store.getSession(s1)?.entries.at(-1)?.text).toBe("One-DoneOne");
+    it("rejects session/load for a missing session without storing it", async () => {
+      const { store, client } = await startSessionClient();
+      await expect(client.loadSession("missing", "/proj")).rejects.toThrow(/Session not found/);
+      expect(store.getSession("missing")).toBeUndefined();
+    });
+
+    it("parses accountTier with per-model thought levels from session/new", async () => {
+      const { store, client } = await startSessionClient();
+      const s1 = await client.createSession("/proj");
+      expect(client.getAccountTier()).toEqual({ name: "Google AI Pro", id: "g1-pro-tier" });
+      expect(store.getSession(s1)?.modelThoughtLevels).toEqual({
+        "gemini-4-neon": ["low", "high"],
+        "claude-opus-5-5": ["low"],
+        "gemini-pro-orchestrator-neon": [],
+      });
+    });
+
+    it("skips applySessionUpdate when setModel or setConfigOption returns no configOptions", async () => {
+      const { store, client } = await startSessionClient();
+      const s1 = await client.createSession("/proj");
+      const updateSpy = vi.spyOn(store, "applySessionUpdate");
+      await client.setModel(s1, "claude-opus-5-5");
+      await client.setConfigOption(s1, "thought_level", "low");
+      expect(updateSpy).not.toHaveBeenCalled();
+    });
+
+    it("multiplexes concurrent sendPrompt turns in parallel across sessions", async () => {
+      const activeIds = new Map<string, number | string>();
+      let finishS1: (() => void) | null = null;
+      const { store, client } = await startSessionClient({
+        onSessionPrompt: (msg, child) => {
+          const sid = msg.params?.sessionId as string;
+          activeIds.set(sid, msg.id!);
+          if (activeIds.size === 2) {
+            child.notify("session/update", {
+              sessionId: "s1",
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "One-" } },
+            });
+            child.notify("session/update", {
+              sessionId: "s2",
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Two!" } },
+            });
+            child.notify("session/update", {
+              sessionId: "s1",
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-ask",
+                name: "ask_question",
+                title: "Ask",
+                status: "pending",
+                args: { questions: [{ question: "Color?", options: ["Red", "Blue"] }] },
+              },
+            });
+            child.notify("session/update", {
+              sessionId: "s1",
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "DoneOne" } },
+            });
+            child.respond(activeIds.get("s2")!, {
+              stopReason: "end_turn",
+              usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            });
+            finishS1 = () =>
+              child.respond(activeIds.get("s1")!, {
+                stopReason: "end_turn",
+                usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+              });
+          }
+        },
+      });
+      const s1 = await client.createSession("/proj");
+      const s2 = await client.createSession("/proj");
+      const order: string[] = [];
+      const p1 = client.sendPrompt(s1, "p1").then(() => order.push(s1));
+      const p2 = client.sendPrompt(s2, "p2").then(() => {
+        order.push(s2);
+        finishS1!();
+      });
+      await Promise.all([p1, p2]);
+      expect(order).toEqual([s2, s1]);
+      expect(store.getSession(s2)?.entries.at(-1)?.text).toBe("Two!");
+      expect(store.getSession(s1)?.status).toBe("waiting_input");
+      expect(store.getSession(s1)?.entries.at(-1)?.text).toBe("One-DoneOne");
+    });
   });
 
   it("decodes tolerant session/update variants without SDK Zod errors and logs unmodified method name", async () => {
@@ -2379,16 +2404,33 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       content: [{ type: "text", text: JSON.stringify({ status: "ok", session_id: "b-1", summary: "done" }) }],
     });
 
-    sendFrame({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "delegate_task", arguments: { task: "fail-me" } } });
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "delegate_task", arguments: { task: "fail-me" } },
+    });
     expect((await nextMessage((m) => m.id === 5)).result).toEqual({
-      content: [{ type: "text", text: JSON.stringify({ status: "error", error: "builder failed", session_id: "b-err" }) }],
+      content: [
+        { type: "text", text: JSON.stringify({ status: "error", error: "builder failed", session_id: "b-err" }) },
+      ],
       isError: true,
     });
 
-    sendFrame({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "delegate_task", arguments: { task: "Work", effort: "unknown" } } });
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "delegate_task", arguments: { task: "Work", effort: "unknown" } },
+    });
     expect(((await nextMessage((m) => m.id === 6)).error as { code: number }).code).toBe(-32602);
 
-    sendFrame({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "delegate_task", arguments: { task: "   " } } });
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "delegate_task", arguments: { task: "   " } },
+    });
     expect(((await nextMessage((m) => m.id === 7)).error as { code: number }).code).toBe(-32602);
   });
 
@@ -2418,11 +2460,17 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     });
 
     sendFrame({ jsonrpc: "2.0", id: 8, method: "tools/list" });
-    const updatedDesc = ((await nextMessage((m) => m.id === 8)).result as { tools: Array<{ description: string }> }).tools[0]?.description;
+    const updatedDesc = ((await nextMessage((m) => m.id === 8)).result as { tools: Array<{ description: string }> })
+      .tools[0]?.description;
     expect(updatedDesc).toContain("claude-opus-5-5/medium");
     expect(updatedDesc).toContain("Max parallel: 5.");
 
-    sendFrame({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "delegate_task", arguments: { task: "drain at EOF" } } });
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: { name: "delegate_task", arguments: { task: "drain at EOF" } },
+    });
     shim.stdin!.end();
     expect((await nextMessage((m) => m.id === 99)).result).toBeDefined();
     expect(await exited).toBe(0);
@@ -2720,10 +2768,7 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
   let seq = 1;
   let buf = "";
   let closed = false;
-  const pending = new Map<
-    number,
-    { resolve: (msg: Record<string, unknown>) => void; reject: (err: Error) => void }
-  >();
+  const pending = new Map<number, { resolve: (msg: Record<string, unknown>) => void; reject: (err: Error) => void }>();
   const failAll = () => {
     closed = true;
     for (const [, waiter] of pending) {
