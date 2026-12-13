@@ -4,7 +4,7 @@ import type { TaskStep } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
 import { sharedAnimationClock, useAnimationTick, type AnimationClock } from "./animation-clock.js";
 import { THINKING_GLYPHS } from "./ThinkingIndicator.js";
-import { resolveSemanticPalette, useTheme, type ColorMode } from "./theme.js";
+import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 import { resolveSessionColorInk, resolveValidSessionColor } from "./session-colors.js";
 
 export interface TaskChecklistProps {
@@ -68,8 +68,9 @@ export function resolveTaskStepStyle(
   status: TaskStep["status"],
   accentOverride: string | undefined,
   colorMode: ColorMode = "truecolor",
+  palette?: SemanticPalette,
 ): TaskStepStyle {
-  const semantic = resolveSemanticPalette(colorMode);
+  const semantic = palette ?? resolveSemanticPalette(colorMode);
   const noColor = colorMode === "none";
   switch (status) {
     case "done":
@@ -120,8 +121,9 @@ function renderStep(
   activeColor: string | undefined,
   activeGlyph: string,
   colorMode: ColorMode,
+  semantic: SemanticPalette,
 ): React.JSX.Element {
-  const style = resolveTaskStepStyle(step.status, activeColor, colorMode);
+  const style = resolveTaskStepStyle(step.status, activeColor, colorMode, semantic);
   const glyph = step.status === "in_progress" ? activeGlyph : style.glyph!;
   if (style.glyphColor === style.titleColor && style.glyphDim === style.titleDim) {
     return (
@@ -185,7 +187,7 @@ export function TaskChecklist({
   accentColor,
   clock = sharedAnimationClock,
 }: TaskChecklistProps): React.JSX.Element | null {
-  const { accent, colorMode, semantic } = useTheme();
+  const { accent, colorMode, background, semantic } = useTheme();
   const visibleChecklist = steps.length > 0 && maxRows >= 1;
   const hasInProgress = visibleChecklist && maxRows >= 2 && steps.some((s) => s.status === "in_progress");
   const clockEnabled = clock.isEnabled();
@@ -193,7 +195,9 @@ export function TaskChecklist({
   if (!visibleChecklist) return null;
 
   const resolvedAccentOverride =
-    resolveValidSessionColor(accentColor) !== undefined ? resolveSessionColorInk(accentColor, colorMode) : accentColor;
+    resolveValidSessionColor(accentColor) !== undefined
+      ? resolveSessionColorInk(accentColor, colorMode, background)
+      : accentColor;
   const railColor = resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : semantic.borderSubtle);
   const headerColor = resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : undefined);
   const activeGlyph = !running
@@ -239,7 +243,7 @@ export function TaskChecklist({
         </Text>
       ) : null}
       {visible.map((step, i) =>
-        renderStep(step, `${hidden + i}`, resolvedAccentOverride ?? accent, activeGlyph, colorMode),
+        renderStep(step, `${hidden + i}`, resolvedAccentOverride ?? accent, activeGlyph, colorMode, semantic),
       )}
       {later > 0 && (maxRows >= 4 || (maxRows === 3 && hidden === 0)) ? (
         <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate-end">

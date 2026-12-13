@@ -67,8 +67,10 @@ export type ChatDetail = "minimal" | "balanced" | "detailed";
 export type HeaderSize = "full" | "small";
 /** `compact` trades borders for rows: a one-line header and a top-rule-only prompt. */
 export type Chrome = "standard" | "compact";
+export type ThemePreference = "auto" | "dark" | "light";
 
 export const CHAT_DETAIL_CYCLE: readonly ChatDetail[] = ["detailed", "balanced", "minimal"];
+export const THEME_CYCLE: readonly ThemePreference[] = ["auto", "dark", "light"];
 
 function parseChatDetail(value: unknown): ChatDetail | undefined {
   if (value === "focused") return "minimal";
@@ -85,6 +87,8 @@ export interface LocalConfig {
   stickyHeader: boolean;
   headerSize: HeaderSize;
   chrome: Chrome;
+  theme: ThemePreference;
+  colorblind: boolean;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   defaultModel?: string;
@@ -220,6 +224,11 @@ const FIELDS = {
     default: "standard" as Chrome,
     parse: oneOf<Chrome>(["standard", "compact"]),
   },
+  theme: {
+    default: "auto" as ThemePreference,
+    parse: oneOf<ThemePreference>(["auto", "dark", "light"]),
+  },
+  colorblind: { default: false, parse: bool },
   fileIcons: {
     default: "unicode" as FileIconMode,
     parse: oneOf<FileIconMode>(["nerd", "unicode", "off"]),
@@ -254,6 +263,8 @@ export interface LocalConfigStore {
   setStickyHeader(sticky: boolean): LocalConfig;
   setHeaderSize(size: HeaderSize): LocalConfig;
   setChrome(chrome: Chrome): LocalConfig;
+  setTheme?(theme: ThemePreference): LocalConfig;
+  setColorblind?(colorblind: boolean): LocalConfig;
   setFileIcons(mode: FileIconMode): LocalConfig;
   setChatDetail(detail: ChatDetail): LocalConfig;
   setAutoCompactOverride(override: string | undefined): LocalConfig;
@@ -273,6 +284,8 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     stickyHeader: FIELDS.stickyHeader.parse(raw.stickyHeader) ?? FIELDS.stickyHeader.default,
     headerSize: FIELDS.headerSize.parse(raw.headerSize) ?? FIELDS.headerSize.default,
     chrome: FIELDS.chrome.parse(raw.chrome) ?? FIELDS.chrome.default,
+    theme: FIELDS.theme.parse(raw.theme) ?? FIELDS.theme.default,
+    colorblind: FIELDS.colorblind.parse(raw.colorblind) ?? FIELDS.colorblind.default,
     fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
     defaultMode: FIELDS.defaultMode.parse(raw.defaultMode) ?? FIELDS.defaultMode.default,
@@ -287,7 +300,16 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
 }
 
 function resolveRequiredField<
-  K extends "quotaEnabled" | "stickyHeader" | "headerSize" | "chrome" | "fileIcons" | "chatDetail" | "defaultMode",
+  K extends
+    | "quotaEnabled"
+    | "stickyHeader"
+    | "headerSize"
+    | "chrome"
+    | "theme"
+    | "colorblind"
+    | "fileIcons"
+    | "chatDetail"
+    | "defaultMode",
 >(key: K, base: LocalConfig, patch: LocalConfigPatch): LocalConfig[K] {
   if (!(key in patch)) {
     return base[key];
@@ -335,6 +357,8 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     stickyHeader: resolveRequiredField("stickyHeader", base, patch),
     headerSize: resolveRequiredField("headerSize", base, patch),
     chrome: resolveRequiredField("chrome", base, patch),
+    theme: resolveRequiredField("theme", base, patch),
+    colorblind: resolveRequiredField("colorblind", base, patch),
     fileIcons: resolveRequiredField("fileIcons", base, patch),
     chatDetail: resolveRequiredField("chatDetail", base, patch),
     defaultMode: resolveRequiredField("defaultMode", base, patch),
@@ -410,6 +434,8 @@ function buildConfigStore(
     setStickyHeader: (stickyHeader) => update({ stickyHeader }),
     setHeaderSize: (headerSize) => update({ headerSize }),
     setChrome: (chrome) => update({ chrome }),
+    setTheme: (theme) => update({ theme }),
+    setColorblind: (colorblind) => update({ colorblind }),
     setFileIcons: (fileIcons) => update({ fileIcons }),
     setChatDetail: (chatDetail) => update({ chatDetail }),
     setAutoCompactOverride: (autoCompactOverride) => update({ autoCompactOverride }),

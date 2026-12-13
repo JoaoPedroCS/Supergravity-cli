@@ -2,6 +2,8 @@ import React, { useMemo } from "react";
 import { Text, useInput } from "ink";
 import type { AvailableCommand } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { buildHelpItems, filterHelpItems, formatHelpItem } from "./slash-commands.js";
 import { truncateMiddleCells, wrapCells } from "./text-layout.js";
@@ -31,6 +33,12 @@ function wrapHelpLine(line: string, width: number, heading: boolean): HelpLine[]
   const indent = " ".repeat(line.length - line.trimStart().length);
   return wrapCells(line, Math.max(1, width - indent.length)).map((piece) => ({ text: indent + piece, heading }));
 }
+
+const HELP_HINTS: readonly KeyHint[] = [
+  { keys: `${KEYS.upDown} ${KEYS.pgUpDn}`, action: "scroll" },
+  { keys: KEYS.esc, action: "clear/close" },
+  { keys: "Type", action: "to filter" },
+];
 
 /** Searchable list of keys and commands: typing filters, Esc clears and then closes. */
 export function HelpOverlay({
@@ -94,7 +102,7 @@ export function HelpOverlay({
   });
 
   return (
-    <PickerFrame title="Help" hint="type to filter · ↑/↓ PgUp/PgDn scroll · Esc clear/close" showSpacer={showSpacer}>
+    <PickerFrame title="Help" hint={HELP_HINTS} columns={columns} showSpacer={showSpacer}>
       <Text wrap="truncate">
         <Text dimColor>Search: </Text>
         {query.length > 0 ? (

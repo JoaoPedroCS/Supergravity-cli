@@ -232,8 +232,10 @@ export function EffortBar({
     () =>
       resolveModelTheme(modelId, selected?.value, {
         colorMode: contextTheme.colorMode,
+        background: contextTheme.background,
+        colorblind: contextTheme.colorblind,
       }),
-    [modelId, selected?.value, contextTheme.colorMode],
+    [modelId, selected?.value, contextTheme.colorMode, contextTheme.background, contextTheme.colorblind],
   );
   const strength = shimmerStrengthForEffort(selected?.value);
   const animate =

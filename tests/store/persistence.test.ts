@@ -74,6 +74,8 @@ const CONFIG_DEFAULTS: LocalConfig = {
   stickyHeader: true,
   headerSize: "full",
   chrome: "standard",
+  theme: "auto",
+  colorblind: false,
   fileIcons: "unicode",
   chatDetail: "detailed",
   // Decided by the owner (ST-020): with nothing saved, new sessions start in auto.
@@ -350,6 +352,22 @@ describe("local-config", () => {
       valid: "compact",
       stored: "compact",
       invalid: ["slim", 1],
+    },
+    {
+      field: "theme",
+      setter: "setTheme",
+      def: "auto",
+      valid: "light",
+      stored: "light",
+      invalid: ["solarized", 1],
+    },
+    {
+      field: "colorblind",
+      setter: "setColorblind",
+      def: false,
+      valid: true,
+      stored: true,
+      invalid: ["yes", 1],
     },
     { field: "fileIcons", setter: "setFileIcons", def: "unicode", valid: "nerd", stored: "nerd", invalid: ["emoji"] },
     {

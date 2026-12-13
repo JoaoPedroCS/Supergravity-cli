@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo } from "react";
 import { Box, Text, useInput } from "ink";
-import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
+import {
+  isCatalogVersionMatch,
+  isValidEffortLevel,
+  resolveModelDisplayName,
+  type EffortLevel,
+} from "../domain/models.js";
 import {
   computeEffortMultiplier,
   type EffortMultiplierEstimate,
@@ -18,7 +23,10 @@ import {
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
+import { useTheme } from "./theme.js";
 import { EffortBar } from "./EffortBar.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { PickerFrame } from "./use-windowed-list.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
@@ -27,6 +35,7 @@ export interface EffortPickerProps {
   savedDefaultEffort?: EffortLevel;
   statsTurns?: readonly TurnStatRecord[];
   statsStore?: LocalStatsStore | undefined;
+  agyVersion?: string | undefined;
   maxHeightRows?: number;
   columns?: number;
   onSelect: (level: string, options: { saveAsDefault: boolean }) => void;
@@ -102,11 +111,13 @@ export function EffortPicker({
   savedDefaultEffort,
   statsTurns,
   statsStore,
+  agyVersion,
   maxHeightRows,
   columns,
   onSelect,
   onClose,
 }: EffortPickerProps): React.JSX.Element {
+  const theme = useTheme();
   const storeTurns = useStatsTurns(statsTurns ? undefined : statsStore);
   const turns = statsTurns ?? storeTurns;
   const levels = useMemo(
@@ -146,11 +157,12 @@ export function EffortPicker({
         ? info.label
         : selected.name || info.label
       : "";
+  const showCatalogDefault = isCatalogVersionMatch(agyVersion);
   const effortTags = [
-    ...(info?.isDefault ? ["default"] : []),
+    ...(showCatalogDefault && info?.isDefault ? ["default"] : []),
     ...(selected?.value === session.thoughtLevel ? ["current"] : []),
   ];
-  const selectedColor = selected ? getEffortLevelColor(selected.value, session.modelId) : undefined;
+  const selectedColor = selected ? getEffortLevelColor(selected.value, session.modelId, theme) : undefined;
 
   useInput((input, key) => {
     if (key.escape) {
@@ -175,10 +187,21 @@ export function EffortPicker({
     }
   });
 
+  const effortHints: readonly KeyHint[] =
+    levels.length === 0
+      ? [{ keys: `${KEYS.enter}/${KEYS.esc}`, action: "close" }]
+      : [
+          { keys: `${KEYS.leftRight} ${KEYS.upDown}`, action: "select" },
+          { keys: KEYS.enter, action: "apply" },
+          { keys: "s", action: "save default" },
+          { keys: KEYS.esc, action: "close" },
+        ];
+
   return (
     <PickerFrame
       title={`Effort — ${modelName}`}
-      hint={levels.length === 0 ? "Enter / Esc Close" : "←/→ or ↑/↓ · Enter Apply · s Save default · Esc Close"}
+      hint={effortHints}
+      columns={safeColumns}
       condensed={!layout.showBorder}
       showTitle={layout.showTitle}
       showSpacer={false}

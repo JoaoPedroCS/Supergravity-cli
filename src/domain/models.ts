@@ -10,6 +10,12 @@ export const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")}
 
 export const AGY_DEFAULT_BLUE = "#4285F4";
 
+/** The agy version whose model catalog, default efforts, and Orchestrator presets were last verified. */
+export const CATALOG_VERIFIED_AGY = "1.5.25";
+
+/** Catalog IDs kept for older or account-specific sessions rather than the 1.5.25 8-model baseline. */
+export const LEGACY_MODEL_IDS: readonly string[] = ["gemini-4-argon", "claude-fable-5-2", "claude-haiku-5-5"];
+
 export type ModelFamily =
   "neon" | "hydrogen" | "argon" | "carbon" | "orchestrator" | "opus" | "fable" | "sonnet" | "haiku" | "unknown";
 
@@ -47,8 +53,8 @@ export interface ModelSpec {
 }
 
 export interface ModelCatalogEntry {
-  match: (baseId: string) => boolean;
   officialModelId?: string;
+  aliases?: readonly string[];
   spec: ModelSpec;
 }
 
@@ -72,8 +78,8 @@ const UNKNOWN_MODEL_SPEC: ModelSpec = {
 function claudeEntry(opts: {
   family: ModelFamily;
   artKey: ModelArtKey;
-  match: (baseId: string) => boolean;
-  officialModelId: string;
+  officialModelId?: string;
+  aliases?: readonly string[];
   accentHex: string;
   symbolHex: string;
   ansi16: string;
@@ -85,8 +91,8 @@ function claudeEntry(opts: {
   useCase: string;
 }): ModelCatalogEntry {
   return {
-    match: opts.match,
-    officialModelId: opts.officialModelId,
+    ...(opts.officialModelId ? { officialModelId: opts.officialModelId } : {}),
+    ...(opts.aliases ? { aliases: opts.aliases } : {}),
     spec: {
       family: opts.family,
       artKey: opts.artKey,
@@ -109,11 +115,9 @@ function claudeEntry(opts: {
 /**
  * Single authoritative catalog for model families, palettes, tiles, art keys,
  * default efforts, official use-cases, and Orchestrator presets.
- * Ordered most-specific first (Orchestrator variants before standalone elements).
  */
 export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   {
-    match: (b) => b.includes("orchestrator-neon"),
     officialModelId: "gemini-pro-orchestrator-neon",
     spec: {
       family: "orchestrator",
@@ -138,7 +142,6 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     },
   },
   {
-    match: (b) => b.includes("orchestrator-argon"),
     officialModelId: "gemini-pro-orchestrator-argon",
     spec: {
       family: "orchestrator",
@@ -163,7 +166,6 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     },
   },
   {
-    match: (b) => b === "gemini-pro-orchestrator",
     officialModelId: "gemini-pro-orchestrator",
     spec: {
       family: "orchestrator",
@@ -188,7 +190,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     },
   },
   {
-    match: (b) => b.includes("orchestrator"),
+    aliases: ["orchestrator"],
     spec: {
       family: "orchestrator",
       artKey: "orch-carbon",
@@ -206,7 +208,6 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     },
   },
   {
-    match: (b) => b.includes("gemini-4-neon"),
     officialModelId: "gemini-4-neon",
     spec: {
       family: "neon",
@@ -226,7 +227,6 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     },
   },
   {
-    match: (b) => b.includes("gemini-4-hydrogen"),
     officialModelId: "gemini-4-hydrogen",
     spec: {
       family: "hydrogen",
@@ -246,7 +246,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     },
   },
   {
-    match: (b) => b.includes("gemini-4-argon"),
+    officialModelId: "gemini-4-argon",
     spec: {
       family: "argon",
       artKey: "argon",
@@ -265,7 +265,6 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     },
   },
   {
-    match: (b) => b.includes("gemini-4-carbon"),
     officialModelId: "gemini-4-carbon",
     spec: {
       family: "carbon",
@@ -287,8 +286,8 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   claudeEntry({
     family: "opus",
     artKey: "opus",
-    match: (b) => /opus[-.]?5[-.]?5/.test(b),
     officialModelId: "claude-opus-5-5",
+    aliases: ["claude-opus-5.5"],
     accentHex: "#E06D3B",
     symbolHex: "#FDBA8C",
     ansi16: "yellow",
@@ -302,8 +301,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   claudeEntry({
     family: "opus",
     artKey: "opus",
-    match: (b) => b.includes("opus"),
-    officialModelId: "claude-opus-5-5",
+    aliases: ["claude-opus"],
     accentHex: "#E06D3B",
     symbolHex: "#FDBA8C",
     ansi16: "yellow",
@@ -317,8 +315,8 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   claudeEntry({
     family: "fable",
     artKey: "default",
-    match: (b) => b.includes("fable"),
     officialModelId: "claude-fable-5-2",
+    aliases: ["claude-fable-5.2", "claude-fable"],
     accentHex: "#F4726A",
     symbolHex: "#FECACA",
     ansi16: "magenta",
@@ -332,8 +330,8 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   claudeEntry({
     family: "sonnet",
     artKey: "sonnet",
-    match: (b) => b.includes("sonnet"),
     officialModelId: "claude-sonnet-5-5",
+    aliases: ["claude-sonnet-5.5", "claude-sonnet"],
     accentHex: "#F59E0B",
     symbolHex: "#FDE68A",
     ansi16: "yellow",
@@ -347,8 +345,8 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   claudeEntry({
     family: "haiku",
     artKey: "default",
-    match: (b) => /haiku[-.]?5[-.]?5/.test(b),
     officialModelId: "claude-haiku-5-5",
+    aliases: ["claude-haiku-5.5"],
     accentHex: "#FB923C",
     symbolHex: "#FFEDD5",
     ansi16: "yellowBright",
@@ -362,8 +360,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   claudeEntry({
     family: "haiku",
     artKey: "default",
-    match: (b) => b.includes("haiku"),
-    officialModelId: "claude-haiku-5-5",
+    aliases: ["claude-haiku", "claude-haiku-4-5"],
     accentHex: "#FB923C",
     symbolHex: "#FFEDD5",
     ansi16: "yellowBright",
@@ -376,27 +373,66 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   }),
 ];
 
-/**
- * Resolve the unified `ModelSpec` (family, palette, tile, art key, effort, and
- * preset metadata) for any model ID.
- */
-export function resolveModelSpec(modelId: string): ModelSpec {
-  const base = baseModelId(modelId);
-  for (const entry of MODEL_CATALOG) {
-    if (!entry.match(base)) {
-      continue;
-    }
-    if (entry.officialModelId && entry.officialModelId !== base && entry.spec.useCase !== null) {
-      return { ...entry.spec, useCase: null };
-    }
-    return entry.spec;
+const catalogById = new Map<string, ModelSpec>();
+const officialIds: string[] = [];
+for (const { officialModelId, aliases, spec } of MODEL_CATALOG) {
+  if (officialModelId) {
+    const id = baseModelId(officialModelId);
+    officialIds.push(id);
+    catalogById.set(id, spec);
   }
-  return UNKNOWN_MODEL_SPEC;
+  // Aliases retain the model's presentation but have no published use-case of their own.
+  for (const alias of aliases ?? []) {
+    catalogById.set(baseModelId(alias), { ...spec, useCase: null });
+  }
+}
+
+export function resolveModelSpec(modelId: string): ModelSpec {
+  return catalogById.get(baseModelId(modelId)) ?? UNKNOWN_MODEL_SPEC;
 }
 
 /** Return true when `value` is one of the supported discrete effort levels. */
 export function isValidEffortLevel(value: unknown): value is EffortLevel {
   return typeof value === "string" && VALID_EFFORT_SET.has(value);
+}
+
+export interface CatalogComparison {
+  /** Normalized advertised base IDs not present as an exact official ID or explicit alias in `MODEL_CATALOG`. */
+  unknown: string[];
+  /** Catalog `officialModelId`s absent from this advertised list (may reflect account tier, not retirement). */
+  neverAdvertised: string[];
+}
+
+/**
+ * Compare advertised model IDs against exact normalized catalog IDs and explicit aliases
+ * (never broad substring matchers, so a new model ID cannot silently inherit known artwork).
+ */
+export function compareCatalog(advertisedIds: readonly string[]): CatalogComparison {
+  const advertisedSet = new Set<string>();
+  const unknown: string[] = [];
+  for (const rawId of advertisedIds) {
+    const base = baseModelId(rawId);
+    if (!base || advertisedSet.has(base)) continue;
+    advertisedSet.add(base);
+    if (!catalogById.has(base)) {
+      unknown.push(base);
+    }
+  }
+
+  const neverAdvertised = officialIds.filter((id) => !advertisedSet.has(id));
+  return { unknown, neverAdvertised };
+}
+
+/** Return true when `agyVersion` has the same `major.minor` as `CATALOG_VERIFIED_AGY`. */
+export function isCatalogVersionMatch(agyVersion: string | undefined): boolean {
+  if (!agyVersion) return false;
+  const parseMajorMinor = (v: string): [number, number] | null => {
+    const match = /^v?(\d+)\.(\d+)/.exec(v.trim());
+    return match ? [Number(match[1]), Number(match[2])] : null;
+  };
+  const actual = parseMajorMinor(agyVersion);
+  const verified = parseMajorMinor(CATALOG_VERIFIED_AGY);
+  return actual !== null && verified !== null && actual[0] === verified[0] && actual[1] === verified[1];
 }
 
 /** Trim, lowercase and strip one trailing `-<effort>` suffix from a model ID. */

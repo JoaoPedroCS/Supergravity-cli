@@ -20,6 +20,8 @@ import { collapseWhitespace, resolvePickerChromeLayout } from "./slash-menu-layo
 import { useTerminalColumns } from "./text-layout.js";
 import { ConfirmPrompt } from "./ConfirmPrompt.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { PickerFrame, useWindowedList } from "./use-windowed-list.js";
 import { ModelListView, type ModelPickerItem } from "./ModelListView.js";
 
@@ -333,8 +335,13 @@ export function ModelPicker({
 
   const showOuterBorder = confirmState ? false : listLayout.showBorder;
   const showHeaderRow = confirmState ? false : listLayout.showTitle;
-  const headerTitle = title ?? "Select Model";
-  const headerHint = "↑/↓ Model · ←/→ Effort · Enter Select · Esc Close";
+  const headerTitle = title ?? "Select model";
+  const headerHints: readonly KeyHint[] = [
+    { keys: KEYS.upDown, action: "model" },
+    { keys: KEYS.leftRight, action: "effort" },
+    { keys: KEYS.enter, action: "select" },
+    { keys: KEYS.esc, action: "close" },
+  ];
 
   if (view === "custom_orchestrator" && !confirmState && canConfigureCustom) {
     return (
@@ -395,7 +402,8 @@ export function ModelPicker({
   return (
     <PickerFrame
       title={headerTitle}
-      hint={headerHint}
+      hint={headerHints}
+      columns={safeColumns}
       condensed={!showOuterBorder}
       showTitle={showHeaderRow}
       showSpacer={false}

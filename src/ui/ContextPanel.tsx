@@ -15,7 +15,9 @@ import {
 } from "./token-format.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
-import { useTerminalColumns } from "./text-layout.js";
+import { KeyHints, type KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
+import { cellWidth, useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { contextLevelColor } from "./usage-color.js";
 import { groupRuns } from "./use-windowed-list.js";
@@ -49,9 +51,10 @@ export type GridCell = "used" | "threshold" | "free";
 export function contextPanelUsageColor(
   percent: number,
   colorMode: ReturnType<typeof useTheme>["colorMode"],
+  semantic?: ReturnType<typeof useTheme>["semantic"],
 ): string | undefined {
   const level = percent >= 95 ? 3 : percent >= 80 ? 1 : 0;
-  return contextLevelColor(level, colorMode);
+  return contextLevelColor(level, colorMode, semantic);
 }
 
 const GRID_GLYPHS: Record<GridCell, string> = {
@@ -189,10 +192,12 @@ function OccupancyGridRow({
   line,
   usedColor,
   colorMode,
+  semantic,
 }: {
   line: readonly GridCell[];
   usedColor: string | undefined;
   colorMode: ReturnType<typeof useTheme>["colorMode"];
+  semantic: ReturnType<typeof useTheme>["semantic"];
 }): React.JSX.Element {
   const segments = groupRuns(line, (cell) => cell).map(({ key, items }) => ({
     kind: key,
@@ -205,7 +210,11 @@ function OccupancyGridRow({
         <Text
           key={idx}
           color={
-            seg.kind === "used" ? usedColor : seg.kind === "threshold" ? contextLevelColor(1, colorMode) : undefined
+            seg.kind === "used"
+              ? usedColor
+              : seg.kind === "threshold"
+                ? contextLevelColor(1, colorMode, semantic)
+                : undefined
           }
           dimColor={seg.kind === "free"}
         >
@@ -215,6 +224,8 @@ function OccupancyGridRow({
     </Box>
   );
 }
+
+const CONTEXT_PANEL_HINTS: readonly KeyHint[] = [{ keys: KEYS.esc, action: "close" }];
 
 /**
  * Height-aware, Esc-closable `/context` pop-up panel displaying real ACP context
@@ -251,7 +262,7 @@ export function ContextPanel({
     maxHeightRows,
   });
 
-  const { accent, colorMode } = useTheme();
+  const { accent, colorMode, semantic } = useTheme();
   let gridLines: GridCell[][] = [];
   let usedLine = "";
   let freeLine = "";
@@ -273,7 +284,7 @@ export function ContextPanel({
     usedLine = `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${usedPct}%)`;
     freeLine = `Free: ${formatExactTokens(free)} tokens (${freePct}%)`;
     autoCompactLine = formatAutoCompactLine(autoPct, autoCompact, size);
-    autoCompactColor = contextPanelUsageColor(autoPct, colorMode);
+    autoCompactColor = contextPanelUsageColor(autoPct, colorMode, semantic);
     usedColor = autoCompactColor ?? accent;
     compactSummaryLine = layout.showAutoCompact
       ? `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} (${usedPct}%) · Free: ${formatExactTokens(free)} (${freePct}%)`
@@ -296,11 +307,17 @@ export function ContextPanel({
         <Box flexDirection="row" justifyContent="space-between" gap={2} overflow="hidden">
           <Box flexShrink={1} overflow="hidden">
             <Text bold color={accent} wrap="truncate">
-              {`Context Usage — ${modelName}`}
+              {`Context usage — ${modelName}`}
             </Text>
           </Box>
           <Box flexShrink={0}>
-            <Text dimColor>Esc Close</Text>
+            <KeyHints
+              hints={CONTEXT_PANEL_HINTS}
+              maxWidth={Math.max(
+                0,
+                safeColumns - (layout.showBorder ? 4 : 2) - cellWidth(`Context usage — ${modelName}`) - 2,
+              )}
+            />
           </Box>
         </Box>
       ) : null}
@@ -314,14 +331,24 @@ export function ContextPanel({
           <>
             {layout.inlineGridWithUsed ? (
               <Box flexDirection="row" gap={2} overflow="hidden">
-                <OccupancyGridRow line={gridLines[0] ?? []} usedColor={usedColor} colorMode={colorMode} />
+                <OccupancyGridRow
+                  line={gridLines[0] ?? []}
+                  usedColor={usedColor}
+                  colorMode={colorMode}
+                  semantic={semantic}
+                />
                 <Box flexShrink={1} overflow="hidden">
                   <Text wrap="truncate">{compactSummaryLine}</Text>
                 </Box>
               </Box>
             ) : (
               <>
-                <OccupancyGridRow line={gridLines[0] ?? []} usedColor={usedColor} colorMode={colorMode} />
+                <OccupancyGridRow
+                  line={gridLines[0] ?? []}
+                  usedColor={usedColor}
+                  colorMode={colorMode}
+                  semantic={semantic}
+                />
                 <Text wrap="truncate">{compactSummaryLine}</Text>
               </>
             )}
@@ -335,7 +362,13 @@ export function ContextPanel({
           <Box flexDirection="row" gap={2} overflow="hidden">
             <Box flexDirection="column" flexShrink={0}>
               {gridLines.map((line, idx) => (
-                <OccupancyGridRow key={idx} line={line} usedColor={usedColor} colorMode={colorMode} />
+                <OccupancyGridRow
+                  key={idx}
+                  line={line}
+                  usedColor={usedColor}
+                  colorMode={colorMode}
+                  semantic={semantic}
+                />
               ))}
             </Box>
             <Box flexDirection="column" flexShrink={1} overflow="hidden">
@@ -349,7 +382,7 @@ export function ContextPanel({
         ) : (
           <Box flexDirection="column" overflow="hidden">
             {gridLines.map((line, idx) => (
-              <OccupancyGridRow key={idx} line={line} usedColor={usedColor} colorMode={colorMode} />
+              <OccupancyGridRow key={idx} line={line} usedColor={usedColor} colorMode={colorMode} semantic={semantic} />
             ))}
             <Text wrap="truncate">{usedLine}</Text>
             <Text wrap="truncate">{freeLine}</Text>

@@ -17,7 +17,7 @@ export function SessionLabel({
   isPlaceholder = false,
   selected = false,
 }: SessionLabelProps): React.JSX.Element {
-  const { accent, colorMode } = useTheme();
+  const { accent, colorMode, background } = useTheme();
   const valid = resolveValidSessionColor(color);
   if (valid) {
     if (colorMode === "none") {
@@ -26,8 +26,8 @@ export function SessionLabel({
     // Bold palette black is drawn bright (gray) by many terminals, so 16 colors drop bold.
     return (
       <Text
-        backgroundColor={resolveSessionColorInk(valid, colorMode)}
-        color={getSessionPillForeground(valid, colorMode)}
+        backgroundColor={resolveSessionColorInk(valid, colorMode, background, "pill")}
+        color={getSessionPillForeground(valid, colorMode, background)}
         bold={colorMode !== "ansi16"}
       >
         {` ${text} `}

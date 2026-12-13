@@ -1591,6 +1591,21 @@ describe("policy static checks over src/", () => {
     );
     expect(forbidden.map(({ rel }) => rel)).toEqual([]);
   });
+
+  it("keeps overlay key hints in KeyHints.tsx and shortcuts.ts", () => {
+    const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const WORD_KEY = "(?:Enter|Esc|Tab|Space|PgUp(?:\\/PgDn)?|Ctrl\\+[A-Z])";
+    const ARROW_KEY = "(?:↑\\/?↓|←\\/?→)";
+    const MANUAL_HINT_RE = new RegExp(
+      `·\\s*(?:${WORD_KEY}\\b|${ARROW_KEY})|(?:\\b${WORD_KEY}|${ARROW_KEY})\\s+[^"'\\n\`·]+·`,
+    );
+    const ALLOWED = new Set(["ui/KeyHints.tsx", "ui/shortcuts.ts"]);
+    const offenders = files
+      .filter(({ rel }) => rel.startsWith("ui/") && !ALLOWED.has(rel))
+      .filter(({ text }) => MANUAL_HINT_RE.test(code(text)))
+      .map(({ rel }) => rel);
+    expect(offenders).toEqual([]);
+  });
 });
 
 describe("local ! commands (local-shell)", () => {

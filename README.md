@@ -1,5 +1,7 @@
 # Supergravity (`sgy`)
 
+[![CI](https://github.com/JoaoPedroCS/Supergravity-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/JoaoPedroCS/Supergravity-cli/actions/workflows/ci.yml)
+
 An improved terminal UI for Google's Antigravity CLI (`agy`).
 
 ![Supergravity start screen with the Gemini 4 Neon theme, showing the model, effort, permission mode and weekly quota](docs/images/start-screen-neon.png)
@@ -69,9 +71,14 @@ sgy --version
 | `NODE_ENV` | Unset: sgy runs React's production build and gives agy, git and every other child exactly your environment. Any value, even empty, is kept and React applies its own rule; `NODE_ENV=development` runs the slower development build |
 | `NO_COLOR=1` | No colors (bold and inverse stay, so the caret shows); model tiles and animations off |
 | `FORCE_COLOR=0\|1\|2\|3` | No color, 16 colors, or the full palette |
+| `COLORFGBG` | Fallback light/dark hint when `theme` is `auto` and the terminal does not answer an OSC 11 background query |
 | `SUPERGRAVITY_DEBUG=1` | Same as `--debug`. Prints surviving log paths again on exit except after SIGHUP |
 | `SUPERGRAVITY_REDUCED_MOTION=1` | Stop animations (also `reducedMotion` in `config.json`, or Settings › Config › Reduced motion) |
 | `XDG_STATE_HOME` | Base directory for the state directory (`%LOCALAPPDATA%` on Windows) |
+
+### Themes
+
+Supergravity supports dark, light, and colorblind-safe palettes via two `config.json` settings — `theme` (`"auto" | "dark" | "light"`, default `"auto"`) and `colorblind` (`true | false`, default `false`). With `theme: "auto"`, Supergravity queries the terminal background at startup via OSC 11 and falls back to `COLORFGBG`, then dark. Change them live in **Settings › Config** (`/config`) or with `/config set theme light` / `/config set colorblind true`.
 
 ## What's new in 0.6.0
 
@@ -101,7 +108,7 @@ Use ↑ or `Ctrl+R` in command mode for that session's in-memory command history
 |---|---|
 | `Shift+Tab` | Cycle permission mode (`default` → `accept-edits` → `auto` → `plan`) |
 | `←` (empty prompt) | Open the Agents view (manage parallel sessions; `⚠ shared` marks sessions editing the same checkout) |
-| `/` · `@` | Fuzzy slash-command menu · workspace file mentions (a prompt that starts with a path like `/etc/hosts` is sent as a prompt) |
+| `/` · `@` | Fuzzy slash-command menu · workspace file mentions including `@path#Lx-y` line ranges (a prompt that starts with a path like `/etc/hosts` is sent as a prompt) |
 | `Ctrl+V` | Paste text or clipboard images (`[Image #N]` chips) |
 | `PgUp` / `PgDn` · Wheel | Scroll chat history (drag to auto-copy) |
 | `Ctrl+Home` / `Ctrl+End` | Jump to the top of the chat / back to the latest output |
@@ -137,6 +144,10 @@ Debug logs can contain prompts and tool output. Logging is off by default. Each 
 - **Windows** uses PowerShell for the clipboard and stores state under `%LOCALAPPDATA%\supergravity`. Put agy in an absolute PATH folder. Supergravity checks `.exe`, `.com`, `.cmd` and `.bat` in that order and skips relative folders.
 - CI runs on Linux, macOS and Windows. Real-terminal verification is still pending for some terminals and keyboard combinations.
 - **SSH / tmux:** Copies try the native clipboard tool first, then `tmux load-buffer` inside tmux, then OSC 52 (sent both raw and tmux-wrapped). A copy that only went out by OSC 52 says "Sent to terminal clipboard (OSC 52)", since the terminal can't confirm it.
+
+## Benchmarks
+
+Recorded benchmark reports (JSON artifacts and summary tables per commit on `master`) are available in the [Benchmarks workflow](https://github.com/JoaoPedroCS/Supergravity-cli/actions/workflows/bench.yml). Run locally with `npm run build && npm run bench`.
 
 ## Disclaimers
 

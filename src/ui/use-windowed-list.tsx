@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text, useInput, type Key } from "ink";
+import { KeyHints, type KeyHint } from "./KeyHints.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
+import { cellWidth, useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
@@ -126,7 +128,8 @@ export function useWindowedList({
 export interface PickerFrameProps {
   title: string;
   subtitle?: string;
-  hint?: string;
+  hint?: readonly KeyHint[];
+  columns?: number;
   condensed?: boolean;
   showTitle?: boolean;
   showSpacer?: boolean;
@@ -137,22 +140,26 @@ export function PickerFrame({
   title,
   subtitle,
   hint,
+  columns,
   condensed = false,
   showTitle = true,
   showSpacer = true,
   children,
 }: PickerFrameProps): React.JSX.Element {
   const { accent } = useTheme();
+  const safeColumns = useTerminalColumns(columns);
+  const chromeColumns = condensed ? 2 : 4;
+  const hintMaxWidth = Math.max(0, safeColumns - chromeColumns - cellWidth(title) - 2);
   const chromeRows = showTitle
     ? [
         <Box key="title" flexDirection="row" justifyContent="space-between" gap={2}>
           <Text bold color={accent} wrap="truncate">
             {title}
           </Text>
-          {hint && (!condensed || !subtitle) ? (
-            <Text dimColor wrap="truncate">
-              {hint}
-            </Text>
+          {hint && hint.length > 0 && (!condensed || !subtitle) ? (
+            <Box flexShrink={0}>
+              <KeyHints hints={hint} maxWidth={hintMaxWidth} />
+            </Box>
           ) : null}
         </Box>,
         ...(subtitle

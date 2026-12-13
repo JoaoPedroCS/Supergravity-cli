@@ -68,6 +68,8 @@ const cfg = (quotaEnabled: boolean): LocalConfig => ({
   stickyHeader: true,
   headerSize: "full",
   chrome: "standard",
+  theme: "auto",
+  colorblind: false,
   fileIcons: "unicode",
   chatDetail: "detailed",
   defaultMode: "auto",

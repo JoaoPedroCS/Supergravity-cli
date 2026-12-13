@@ -10,7 +10,7 @@ import {
 import { formatStatusLineQuota } from "./quota-format.js";
 import { cellWidth, truncateCells, useTerminalColumns } from "./text-layout.js";
 import { formatModelWindow, formatTokenCount } from "./token-format.js";
-import { AGY_DEFAULT_BLUE, resolveSemanticPalette, useTheme, type ColorMode } from "./theme.js";
+import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "./usage-color.js";
 
 const REMOTE_TEXT = "⇄ remote";
@@ -40,15 +40,20 @@ const BUILTIN_MODES = new Map<string, BuiltinModeStyle>([
   ["default", { prefix: "▸", label: "default", dim: true }],
 ]);
 
-function builtinModeColor(tone: NonNullable<BuiltinModeStyle["tone"]>, colorMode: ColorMode): string | undefined {
-  if (tone === "plan") return colorMode === "ansi16" ? "blue" : AGY_DEFAULT_BLUE;
-  return resolveSemanticPalette(colorMode)[tone];
+function builtinModeColor(
+  tone: NonNullable<BuiltinModeStyle["tone"]>,
+  colorMode: ColorMode,
+  semantic?: SemanticPalette,
+): string | undefined {
+  const palette = semantic ?? resolveSemanticPalette(colorMode);
+  if (tone === "plan") return colorMode === "ansi16" ? "blue" : palette.link;
+  return palette[tone];
 }
 
 export function formatModeDisplay(
   modeId: string,
   availableModes: readonly AvailableMode[],
-  options?: { customColor?: string; colorMode?: ColorMode },
+  options?: { customColor?: string; colorMode?: ColorMode; semantic?: SemanticPalette },
 ): ModeDisplay {
   const colorMode = options?.colorMode ?? "truecolor";
   const builtin = BUILTIN_MODES.get(modeId);
@@ -56,7 +61,8 @@ export function formatModeDisplay(
     if (builtin.dim) {
       return { prefix: builtin.prefix, label: builtin.label, dim: true };
     }
-    const color = colorMode === "none" || !builtin.tone ? undefined : builtinModeColor(builtin.tone, colorMode);
+    const color =
+      colorMode === "none" || !builtin.tone ? undefined : builtinModeColor(builtin.tone, colorMode, options?.semantic);
     return { prefix: builtin.prefix, label: builtin.label, color };
   }
   const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
@@ -287,6 +293,7 @@ export const Footer = React.memo(function Footer({
   const display = formatModeDisplay(modeId, availableModes, {
     customColor: theme.accent,
     colorMode: theme.colorMode,
+    semantic: theme.semantic,
   });
   const { text: ctxText, level: ctxLevel } = formatStatusLineContext(contextUsage, launchAutoCompact);
   const quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
@@ -380,7 +387,7 @@ export const Footer = React.memo(function Footer({
         ) : null}
         {plan.showUsage && quota ? (
           <>
-            <Text color={usageColor(quota.percent, theme.colorMode)} dimColor={quota.dim}>
+            <Text color={usageColor(quota.percent, theme.colorMode, theme.semantic)} dimColor={quota.dim}>
               {quota.text}
             </Text>
             <Text color={sepColor} dimColor={!sepColor}>
@@ -389,7 +396,11 @@ export const Footer = React.memo(function Footer({
           </>
         ) : null}
         {/* Bold carries the warning where color cannot (NO_COLOR, ansi16 lookalikes). */}
-        <Text color={contextLevelColor(ctxLevel, theme.colorMode)} bold={ctxLevel >= 2} dimColor={false}>
+        <Text
+          color={contextLevelColor(ctxLevel, theme.colorMode, theme.semantic)}
+          bold={ctxLevel >= 2}
+          dimColor={false}
+        >
           {ctxText}
         </Text>
       </Text>

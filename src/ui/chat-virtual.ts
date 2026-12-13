@@ -18,7 +18,8 @@ import {
   stripTrailingNumberedChoices,
 } from "./chat-markdown.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
-import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
+import type { ViewportLine } from "./chat-selection-model.js";
+import { wrapTextInkCompat } from "./chat-selection-paint.js";
 import { TOOL_STATUS_ICONS, toolCallPlainLines } from "./ToolCallRow.js";
 import { formatChecklistSummary } from "./TaskChecklist.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";

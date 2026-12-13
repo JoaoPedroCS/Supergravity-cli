@@ -234,6 +234,22 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <pre>Report progress without stopping the Builder.</pre></li>
 </ul>
 
+<h2>12. Supergravity 0.7.0</h2>
+<ul>
+<li><label><input type="checkbox"> <b><code>@file#L10-20</code> with real agy:</b> type <code>@README.md#L10-20</code>, complete with <code>Tab</code>, and send the prompt below → note whether agy reads only lines 10–20 or the whole file (informs decision 12.7).</label>
+<pre>Explain @README.md#L10-20 and state which line numbers you actually read.</pre></li>
+<li><label><input type="checkbox"> <b>Record the model catalog from real agy.</b> Open a session with debug logging and save the full <code>models</code> and <code>configOptions</code> from the <code>session/new</code> result as two top-level JSON fields in <code>tests/fixtures/acp/models-1.5.25.json</code>. Use the installed agy version in the filename and strip account-tier <code>_meta</code> fields. Run the test below and confirm your filename appears in a passing row. A <code>.synthetic.json</code> row alone means the capture was missed.</label>
+<pre>sgy --debug</pre>
+<pre>npx vitest run tests/acp/wire-parsers.test.ts -t "compares advertised base IDs" --reporter=verbose</pre></li>
+<li><label><input type="checkbox"> <b>Automatic theme detection.</b> Set the theme to <code>auto</code> in a running session, then relaunch on dark and light terminals, both directly and inside tmux. Check that the palette matches each background and the approval box, inline diffs, usage bar, and session pills are legible.</label>
+<pre>/config set theme auto</pre>
+<pre>sgy</pre></li>
+<li><label><input type="checkbox"> <b>Colorblind mode.</b> Enable colorblind mode. On a dark terminal run the dark command, then on a light terminal run the light command. Capture diffs, status icons, and warnings in each palette and check that they remain distinguishable under both protanopia and deuteranopia simulation.</label>
+<pre>/config set colorblind true</pre>
+<pre>/config set theme dark</pre>
+<pre>/config set theme light</pre></li>
+</ul>
+
 <h2>Finish</h2>
 <ul>
 <li><label><input type="checkbox"> Restore settings.</label>

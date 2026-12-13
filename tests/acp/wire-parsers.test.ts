@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseAccountTier, parseInitializeResponse } from "../../src/acp/agent-info.js";
 import {
   extractSessionMetadata,
@@ -11,19 +11,27 @@ import {
 } from "../../src/acp/session-config.js";
 import {
   baseModelId,
+  CATALOG_VERIFIED_AGY,
+  compareCatalog,
   extractModelThoughtLevels,
+  isCatalogVersionMatch,
   isClaudeModel,
   isOrchestratorModel,
   isValidEffortLevel,
+  LEGACY_MODEL_IDS,
   quotaPoolForModel,
+  resolveModelSpec,
   VALID_EFFORT_LEVELS,
 } from "../../src/domain/models.js";
 import { type SessionState } from "../../src/types/acp.js";
 import {
+  getDefaultEffortForModel,
   getEffortDescription,
   getEffortLevelsForModel,
   getOrchestratorPresetInfo,
 } from "../../src/ui/effort-catalog.js";
+
+import { createConnectedClient } from "../helpers/fake-agy.js";
 
 // ---- agent-info ----
 const recorded = JSON.parse(fs.readFileSync(path.join(__dirname, "../fixtures/acp/fork-and-resume.json"), "utf8")) as {
@@ -414,5 +422,114 @@ describe("effort-catalog", () => {
         expect(getEffortDescription(level, model).description).not.toMatch(/\d+(\.\d+)?\s*[x×]/i);
       }
     }
+  });
+
+  it.each([
+    "gemini-4-neon-preview-high",
+    "custom-gemini-4-carbon",
+    "claude-opus-6-0-medium",
+    "claude-sonnet-5-5-preview",
+    "gemini-pro-orchestrator-neon-2",
+  ])("uses the fallback spec and no catalog default for %s", (id) => {
+    expect(compareCatalog([id, baseModelId(id)]).unknown).toEqual([baseModelId(id)]);
+    expect(resolveModelSpec(id)).toEqual(resolveModelSpec(""));
+    expect(getDefaultEffortForModel(id)).toBeNull();
+  });
+
+  it.each([
+    [" CLAUDE-OPUS-5-5-MAX ", "opus", "medium"],
+    ["claude-opus", "opus", "high"],
+    ["claude-haiku-4-5", "haiku", "high"],
+    ["claude-fable", "fable", "high"],
+    ["orchestrator", "orchestrator", null],
+  ] as const)("recognizes the supported spelling %s in both catalog paths", (id, family, effort) => {
+    expect(compareCatalog([id]).unknown).toEqual([]);
+    expect(resolveModelSpec(id).family).toBe(family);
+    expect(getDefaultEffortForModel(id)).toBe(effort);
+  });
+
+  it("keeps fork and live model lists session-local while logging drift once per connection", async () => {
+    const log = vi.fn();
+    const catalog = (value: string) => ({
+      configOptions: [{ id: "model", type: "select", currentValue: value, options: [{ value, name: value }] }],
+    });
+    const { client, server, store } = createConnectedClient(
+      {
+        onSessionNew: (msg, child) => child.respond(msg.id!, { sessionId: "source" }),
+        onSessionFork: (msg, child) =>
+          child.respond(msg.id!, {
+            sessionId: "copy",
+            ...catalog("gemini-4-neon-preview"),
+            models: { availableModels: [{ modelId: "gemini-4-neon-preview-low", name: "Preview (low)" }] },
+          }),
+        onSessionLoad: (msg, child) =>
+          child.respond(msg.id!, msg.params?.sessionId === "copy" ? {} : catalog("gemini-4-carbon")),
+      },
+      { debugLogger: { filePath: "test", log, close: vi.fn(), redact: vi.fn() } },
+    );
+    await client.start();
+    try {
+      const source = await client.createSession("/repo");
+      server.children[0]!.notify("session/update", {
+        sessionId: source,
+        update: { sessionUpdate: "config_option_update", ...catalog("claude-opus-6-0") },
+      });
+      await vi.waitFor(() => expect(store.getSession(source)?.availableModels[0]?.modelId).toBe("claude-opus-6-0"));
+      const copy = await client.forkSession(source);
+      await client.loadSession("loaded", "/repo");
+      expect(store.getSession("loaded")?.availableModels[0]?.modelId).toBe("gemini-4-carbon");
+      expect(store.getSession(copy)?.availableModels[0]?.modelId).toBe("gemini-4-neon-preview");
+      expect(store.getSession(copy)?.modelThoughtLevels?.["gemini-4-neon-preview"]).toEqual(["low"]);
+      expect(log.mock.calls.filter(([, payload]) => payload.event === "catalog_drift")).toEqual([
+        ["app", expect.objectContaining({ unknown: ["claude-opus-6-0"] })],
+      ]);
+    } finally {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    }
+  });
+
+  const fixtureDir = path.join(__dirname, "../fixtures/acp");
+  const captures = fs.readdirSync(fixtureDir).filter((name) => /^models-\d+\.\d+\.\d+\.json$/.test(name));
+  const baseline = `models-baseline-${CATALOG_VERIFIED_AGY}.synthetic.json`;
+  it.each(captures.length ? captures : [baseline])("compares advertised base IDs in %s", (filename) => {
+    const fixture = JSON.parse(fs.readFileSync(path.join(fixtureDir, filename), "utf8")) as {
+      _synthetic?: boolean;
+      agyVersion?: string;
+      models: { availableModels: Array<{ modelId: string }> };
+      configOptions: Array<{ id: string; options: Array<{ value: string }> }>;
+    };
+    if (filename === baseline) {
+      expect(fixture._synthetic).toBe(true);
+      expect(fixture.agyVersion).toBe(CATALOG_VERIFIED_AGY);
+    } else {
+      expect(fixture._synthetic).not.toBe(true);
+    }
+
+    // Check each list separately so a model present in one cannot mask a gap in the other.
+    const sources = {
+      "models.availableModels": fixture.models.availableModels.map((model) => model.modelId),
+      configOptions: fixture.configOptions.find((option) => option.id === "model")?.options.map((o) => o.value) ?? [],
+    };
+    const legacySet = new Set(LEGACY_MODEL_IDS);
+    for (const [source, ids] of Object.entries(sources)) {
+      const { unknown, neverAdvertised } = compareCatalog(ids);
+      expect.soft(unknown, `${source} unknown`).toEqual([]);
+      const missing = neverAdvertised.filter((id) => !legacySet.has(id));
+      expect.soft(missing, `${source} missing`).toEqual([]);
+      for (const id of ids) {
+        expect.soft(resolveModelSpec(id).family, `${source} ${id}`).not.toBe("unknown");
+      }
+    }
+
+    // Broad substring lookalikes (e.g. a future opus-6 or neon-2) must still report as unknown.
+    const drift = compareCatalog(["gemini-4-neon-high", "claude-opus-6-0-medium", "gemini-5-neon"]);
+    expect(drift.unknown).toEqual(["claude-opus-6-0", "gemini-5-neon"]);
+    expect(drift.neverAdvertised).toContain("claude-opus-5-5");
+
+    expect(isCatalogVersionMatch("1.5.25")).toBe(true);
+    expect(isCatalogVersionMatch("1.5.99")).toBe(true);
+    expect(isCatalogVersionMatch("1.6.0")).toBe(false);
+    expect(isCatalogVersionMatch(undefined)).toBe(false);
   });
 });

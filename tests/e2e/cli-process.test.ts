@@ -971,6 +971,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           stickyHeader: true,
           headerSize: "full",
           chrome: "standard",
+          theme: "auto",
+          colorblind: false,
           defaultEffort: "high",
           autoCompactOverride: "600K",
         },
@@ -1520,6 +1522,8 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
           stickyHeader: true,
           headerSize: "full",
           chrome: "standard",
+          theme: "auto",
+          colorblind: false,
           fileIcons: "unicode",
           chatDetail: "detailed",
           defaultMode: "auto",
@@ -1646,6 +1650,9 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       ref: () => stdin,
       unref: () => stdin,
     });
+    stdout.on("data", (chunk: Buffer) => {
+      if (chunk.toString().includes("\x1b]11;?")) stdin.write("early\x1b]11;rgb:ffff/");
+    });
     const server = new FakeAgyServer();
     const quotaState = {
       enabled: true,
@@ -1670,6 +1677,8 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
         resolveWorkspaceRoot: async () => "/workspace/app",
         createClient: (options) => {
+          // Detection timed out while agy was starting. The remaining bytes arrive before Ink mounts.
+          stdin.write("ffff/ffff\x07keys");
           capturedStore = options.store;
           const c = new AcpClient({
             ...options,
@@ -1701,6 +1710,9 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       timeout: 5000,
     });
     expect(written).toContain("\u001b[?25l");
+
+    await vi.waitFor(() => expect(stripVTControlCharacters(written)).toContain("earlykeys"));
+    stdin.write("\x15");
 
     capturedStore.beginTurn("s-1", "hi");
     capturedStore.completeTurn("s-1", "end_turn", {
@@ -1908,12 +1920,43 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       expect(errors.join("\n").split(hint)).toHaveLength(2);
     });
 
+    it("releases startup stdin when the agy check rejects during OSC 11", async () => {
+      const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+      const availability = Promise.withResolvers<never>();
+      const errors: string[] = [];
+      await main(
+        [],
+        {},
+        {
+          stdin,
+          stdout: fakeTtyStdout((chunk) => {
+            if (chunk.includes("\x1b]11;?")) {
+              stdin.write("keys");
+              availability.reject(new Error("startup failed"));
+            }
+          }),
+          checkAgyAvailability: () => availability.promise,
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          stderr: (message) => errors.push(message),
+        },
+      );
+      expect(errors.join("")).toContain("startup failed");
+      expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
+      expect(stdin.isPaused()).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(0);
+      expect(stdin.read().toString()).toBe("keys");
+    });
+
     it("erases the Starting line when Ctrl+C arrives during the agy check", async () => {
       const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
       const { stateHome } = makeEnv();
       let written = "";
+      const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+      stdin.pause();
+      const queried = Promise.withResolvers<void>();
       const stdout = fakeTtyStdout((chunk) => {
         written += chunk;
+        if (chunk.includes("\x1b]11;?")) queried.resolve();
       });
       void main(
         [],
@@ -1921,12 +1964,16 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         {
           checkAgyAvailability: () => new Promise(() => {}),
           resolveWorkspaceRoot: async () => "/workspace/app",
-          stdin: { isTTY: true },
+          stdin,
           stdout,
         },
       );
-      await vi.waitFor(() => expect(written).toContain("Starting agy acp"));
+      await queried.promise;
+      expect(stdin.setRawMode).toHaveBeenCalledWith(true);
       process.emit("SIGINT", "SIGINT");
+      expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
+      expect(stdin.isPaused()).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(0);
       expect(written.endsWith("\r\u001b[2K")).toBe(true);
       expect(exit).toHaveBeenCalledWith(EXIT_CODE_SIGINT);
     });

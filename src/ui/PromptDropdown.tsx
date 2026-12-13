@@ -15,6 +15,7 @@ export interface DropdownItem {
   id: string;
   label: string;
   description?: string;
+  descriptionTone?: "warning";
   group?: string;
 }
 
@@ -235,8 +236,14 @@ export const PromptDropdown = React.memo(function PromptDropdown({
               </Box>
               <Box flexShrink={0}>
                 <Text
-                  color={!isSelected ? semantic.textMuted : undefined}
-                  dimColor={!isSelected && !semantic.textMuted}
+                  color={
+                    item.descriptionTone === "warning"
+                      ? semantic.statusWarning
+                      : !isSelected
+                        ? semantic.textMuted
+                        : undefined
+                  }
+                  dimColor={item.descriptionTone !== "warning" && !isSelected && !semantic.textMuted}
                   wrap="truncate"
                 >
                   {formatSingleLineDescription(item.description ?? "", widths.descColWidth)}
@@ -255,7 +262,11 @@ export const PromptDropdown = React.memo(function PromptDropdown({
         </Text>
       ) : null}
       {showFooter ? (
-        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
+        <Text
+          color={items[selected]!.descriptionTone === "warning" ? semantic.statusWarning : semantic.textMuted}
+          dimColor={items[selected]!.descriptionTone !== "warning" && !semantic.textMuted}
+          wrap="truncate-end"
+        >
           {collapseWhitespace(items[selected]!.description ?? "") || " "}
         </Text>
       ) : null}

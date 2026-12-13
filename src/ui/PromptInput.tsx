@@ -8,6 +8,7 @@ import { resolveSessionColorInk } from "./session-colors.js";
 import {
   listWorkspaceEntries as listWorkspaceFiles,
   probeWorkspacePath as probeWorkspaceFile,
+  readWorkspaceFileLineCount as readWorkspaceLineCount,
   type WorkspaceListing,
   type WorkspaceEntry,
 } from "../input/workspace-files.js";
@@ -21,35 +22,18 @@ import {
   draftToState,
   expandPastes,
   getSelectionRange,
-  handleEditingKey,
   insertAt,
-  isCtrlShiftC,
-  moveCursor,
   nextGraphemeBoundary,
-  prevGraphemeBoundary,
   promptCharWidth,
-  sanitizeInput,
   type InputState,
 } from "./prompt-editing.js";
-import {
-  extractPastedText,
-  isCtrlEnterSequence,
-  isEnterReleaseSequence,
-  isShiftEnterSequence,
-  splitTrailingEnter,
-} from "./prompt-keys.js";
+import { isEnterReleaseSequence } from "./prompt-keys.js";
+import { dispatchPromptKeyAction, routePromptKey } from "./prompt-key-router.js";
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
-import {
-  computeVisualRows,
-  isSoftWrappedRow,
-  moveCursorVerticallyVisual,
-  visualRowOf,
-  type VisualRow,
-} from "./prompt-wrap.js";
-import { IDLE_HISTORY_NAV, stepHistory, type HistoryNav } from "./prompt-history.js";
+import { computeVisualRows, visualRowOf, type VisualRow } from "./prompt-wrap.js";
+import { IDLE_HISTORY_NAV, type HistoryNav } from "./prompt-history.js";
 import { PromptWindow, promptInsets, promptBodyRows, promptPlaceholder } from "./prompt-window.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
-import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { usePromptPaste } from "./use-prompt-paste.js";
 import { useDraftEditor, type EditDraft } from "./use-external-editor.js";
@@ -154,6 +138,8 @@ export interface PromptInputProps {
   listWorkspaceEntries?: (root: string) => Promise<WorkspaceListing>;
   /** Exact-path lookup for a readdir listing that stopped early (injectable for tests). */
   probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
+  /** Bounded line-count reader for `@path#Lx-y` ranges (injectable for tests). */
+  readWorkspaceFileLineCount?: (root: string, relPath: string) => Promise<number | null>;
   /** Asynchronous path-image loader (injectable for tests). */
   loadPastedImage?: (text: string, options: { imagesSupported: boolean; cwd?: string }) => Promise<PromptImage | null>;
   /** Prompt history entries (oldest → newest) for ArrowUp/ArrowDown and Ctrl+R. */
@@ -198,14 +184,10 @@ const NO_DROPDOWN = {
   handleArrow: () => false,
 } as const;
 
-const CHORD_HINT = "Ctrl+X pressed · Ctrl+S sends the draft now";
-const CHORD_HINT_RUNNING = "Interrupting… · Ctrl+S sends the draft now";
+const CHORD_HINT = "Ctrl+X pressed — Ctrl+S sends the draft now";
+const CHORD_HINT_RUNNING = "Interrupting… — Ctrl+S sends the draft now";
 
 const EMPTY_HISTORY: readonly string[] = [];
-
-function isEmptyInput(state: InputState): boolean {
-  return state.value.length === 0 && state.images.length === 0;
-}
 
 interface VisualRowsCache {
   value: string;
@@ -254,6 +236,7 @@ export const PromptInput = React.memo(function PromptInput({
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
   probeWorkspacePath = probeWorkspaceFile,
+  readWorkspaceFileLineCount = readWorkspaceLineCount,
   loadPastedImage = imageFromPastedTextAsync,
   historyEntries = EMPTY_HISTORY,
   historyArrows = true,
@@ -270,8 +253,8 @@ export const PromptInput = React.memo(function PromptInput({
   onEscape,
   ref,
 }: PromptInputProps): React.JSX.Element {
-  const { accent, dimAccent, colorMode, semantic } = useTheme();
-  const explicitSessionColor = resolveSessionColorInk(accentColor, colorMode);
+  const { accent, dimAccent, colorMode, background, semantic } = useTheme();
+  const explicitSessionColor = resolveSessionColorInk(accentColor, colorMode, background);
   const { columns: terminalColumns, rows: terminalRows } = useTerminalSize(columns, rows);
   const { stdin } = useStdin();
 
@@ -385,6 +368,7 @@ export const PromptInput = React.memo(function PromptInput({
     workspaceRoot,
     listWorkspaceEntries,
     probeWorkspacePath,
+    readWorkspaceFileLineCount,
     fileIcons,
     commitState,
     resetInput,
@@ -575,237 +559,62 @@ export const PromptInput = React.memo(function PromptInput({
         // Any other key ends the chord and does its usual job.
       }
 
-      if (key.ctrl && !key.shift && !key.meta && input === "r") {
-        historySearch.open({
-          value: current.value,
-          cursor: current.cursor,
-          images: current.images,
-          pastes: current.pastes,
-        });
+      const action = routePromptKey(current, input, key, {
+        shellActive: shell.isActive(),
+        hasOpenHelp: onOpenHelp !== undefined,
+        hasIdleNavigate: onIdleNavigate !== undefined,
+      });
+      if (!action) {
         return;
       }
 
-      if (key.escape) {
-        if (dropdown.handleEscape(current)) {
-          return;
-        }
-        if (!isTurnRunning && getSelectionRange(current) !== null) {
-          commitState({ ...current, selectionAnchor: null });
-          return;
-        }
-        if (onEscape?.()) {
-          return;
-        }
-        if (isTurnRunning) {
-          onCancel();
-        } else {
-          onEscapeIdle?.();
-        }
-        return;
-      }
-
-      if (key.ctrl && input === "x") {
-        if (isTurnRunning) {
-          onCancel();
-        }
-        if (chordKeys && !shell.isActive()) {
-          chord.arm();
-          onNotice?.(isTurnRunning ? CHORD_HINT_RUNNING : CHORD_HINT);
-        }
-        return;
-      }
-
-      if (key.ctrl && !key.shift && !key.meta && input === "g") {
-        openEditor();
-        return;
-      }
-
-      if ((key.return && key.ctrl && !key.shift && !key.meta) || isCtrlEnterSequence(input)) {
-        triggerForceSendRef.current();
-        return;
-      }
-
-      if (
-        (key.return && key.shift && !key.ctrl && !key.meta) ||
-        isShiftEnterSequence(input) ||
-        (input === "\n" && !key.return && !key.ctrl && !key.shift && !key.meta)
-      ) {
-        commitState(insertAt(current, "\n"));
-        return;
-      }
-
-      if (key.return && key.meta) {
-        commitState(insertAt(current, "\n"));
-        return;
-      }
-
-      if (key.return) {
-        handleReturn(current);
-        return;
-      }
-
-      if (key.tab && key.shift) {
-        onCycleMode?.();
-        return;
-      }
-
-      if (key.tab) {
-        dropdown.handleTab(current);
-        return;
-      }
-
-      if (key.upArrow || key.downArrow) {
-        const direction = key.upArrow ? -1 : 1;
-        if (dropdown.handleArrow(current, direction, key.shift)) {
-          return;
-        }
-        if (!key.shift && isEmptyInput(current) && !shell.isActive() && onIdleNavigate?.(key.upArrow ? "up" : "down")) {
-          return;
-        }
-        if (
-          !key.shift &&
-          key.upArrow &&
-          current.value.length === 0 &&
-          current.images.length === 0 &&
-          !shell.isActive() &&
-          onRecallQueued?.()
-        ) {
-          return;
-        }
-        const moved = moveCursorVerticallyVisual(current.value, current.cursor, direction, innerWidth, {
-          desiredCol: desiredColRef.current ?? undefined,
-          charWidth: promptCharWidth(current.pastes),
-          rows: visualRowsOf(current),
-        });
-        if (moved !== null) {
-          desiredColRef.current = moved.desiredCol;
-          commitState(moveCursor(current, moved.cursor, key.shift), true, true);
-        } else if (key.shift) {
-          const boundary = direction === 1 ? current.value.length : 0;
-          if (current.cursor !== boundary) {
-            commitState(moveCursor(current, boundary, true), false, true);
-          }
-        } else if (historyArrows) {
-          const stash = shell.isActive() ? shell.memory.stash : stashRef.current;
-          const history = shell.isActive() ? shell.memory.recall : historyEntries;
-          const step = stepHistory(
-            current,
-            direction,
-            historyNavRef.current,
-            stash === null || stash === history.at(-1) ? history : [...history, stash],
-          );
-          if (step) {
-            historyNavRef.current = step.nav;
-            commitState(step.state, false, true);
-          }
-        }
-        return;
-      }
-
-      if (isCtrlShiftC(input, key)) {
-        copySelectedTextRef.current();
-        return;
-      }
-
-      if (key.ctrl && !key.shift && !key.meta && input === "v") {
-        // A command takes typed or pasted text only, never a clipboard image.
-        paste.pasteClipboard(shell.isActive());
-        return;
-      }
-
-      if (
-        key.leftArrow &&
-        !key.ctrl &&
-        !key.shift &&
-        !key.meta &&
-        getSelectionRange(current) === null &&
-        current.value.length === 0
-      ) {
-        onOpenSwitcher();
-        return;
-      }
-
-      if (
-        key.rightArrow &&
-        !key.ctrl &&
-        !key.shift &&
-        !key.meta &&
-        isEmptyInput(current) &&
-        onIdleNavigate?.("right")
-      ) {
-        return;
-      }
-
-      if ((key.home || key.end) && !key.ctrl && !key.meta) {
-        const rows = visualRowsOf(current);
-        const rowIndex = visualRowOf(rows, current.cursor);
-        const row = rows[rowIndex]!;
-        const target = key.home
-          ? row.start
-          : isSoftWrappedRow(rows, rowIndex)
-            ? prevGraphemeBoundary(current.value, row.end)
-            : row.end;
-        commitState(moveCursor(current, target, key.shift));
-        return;
-      }
-
-      if (key.ctrl && !key.shift && !key.meta && input === "y") {
-        if (killRef.current.length > 0) {
-          commitState(insertAt(current, killRef.current));
-        }
-        return;
-      }
-
-      const edited = handleEditingKey(current, input, key);
-      if (edited !== null) {
-        const { killed, ...next } = edited;
-        if (killed) {
-          killRef.current = sanitizeInput(killed);
-        }
-        commitState(next);
-        return;
-      }
-
-      if (
-        input === "?" &&
-        !key.ctrl &&
-        !key.meta &&
-        current.value.length === 0 &&
-        current.images.length === 0 &&
-        !shell.isActive() &&
-        onOpenHelp
-      ) {
-        onOpenHelp();
-        return;
-      }
-
-      if (key.ctrl || key.meta || !input) {
-        return;
-      }
-
-      // Enter presses batched into one chunk (key repeat, `send-keys Enter Enter`).
-      if (/^\r+$/.test(input)) {
-        handleReturn(current);
-        return;
-      }
-
-      const printableInput = extractPrintableInput(input);
-      if (!printableInput) {
-        return;
-      }
-      if (input.length > 1) {
-        const typedLine = splitTrailingEnter(input);
-        if (typedLine === null) {
-          // Terminals without bracketed paste deliver a paste as one raw chunk.
-          const text = extractPastedText(input);
-          if (!shell.handlePaste(text)) paste.insertPastedText(text);
-          return;
-        }
-        commitState(insertAt(current, sanitizeInput(extractPrintableInput(typedLine))));
-        handleReturn(stateRef.current);
-        return;
-      }
-      commitState(insertAt(current, sanitizeInput(printableInput)));
+      dispatchPromptKeyAction(action, {
+        current,
+        stateRef,
+        killRef,
+        desiredColRef,
+        historyNavRef,
+        stashRef,
+        innerWidth,
+        isTurnRunning,
+        chordKeys,
+        historyArrows,
+        historyEntries,
+        shellActive: shell.isActive(),
+        shellStash: shell.memory.stash,
+        shellRecall: shell.memory.recall,
+        visualRowsOf,
+        commitState,
+        openHistorySearch: () =>
+          historySearch.open({
+            value: current.value,
+            cursor: current.cursor,
+            images: current.images,
+            pastes: current.pastes,
+          }),
+        dropdownEscape: dropdown.handleEscape,
+        dropdownTab: dropdown.handleTab,
+        dropdownArrow: dropdown.handleArrow,
+        armChord: chord.arm,
+        openEditor,
+        triggerForceSend: () => triggerForceSendRef.current(),
+        handleReturn,
+        copySelection: () => copySelectedTextRef.current(),
+        pasteClipboard: paste.pasteClipboard,
+        handleShellPaste: shell.handlePaste,
+        insertPastedText: paste.insertPastedText,
+        onCancel,
+        ...(onEscape ? { onEscape } : {}),
+        ...(onEscapeIdle ? { onEscapeIdle } : {}),
+        ...(onCycleMode ? { onCycleMode } : {}),
+        ...(onIdleNavigate ? { onIdleNavigate } : {}),
+        ...(onRecallQueued ? { onRecallQueued } : {}),
+        onOpenSwitcher,
+        ...(onOpenHelp ? { onOpenHelp } : {}),
+        ...(onNotice ? { onNotice } : {}),
+        chordHint: CHORD_HINT,
+        chordHintRunning: CHORD_HINT_RUNNING,
+      });
     },
     { isActive: !disabled },
   );

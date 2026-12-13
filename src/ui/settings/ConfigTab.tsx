@@ -10,6 +10,9 @@ import {
   type LocalConfig,
 } from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
+import { fitKeyHints, KeyHints, type KeyHint } from "../KeyHints.js";
+import { KEYS } from "../shortcuts.js";
+import { cellWidth } from "../text-layout.js";
 import { useTheme } from "../theme.js";
 
 export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [undefined, ...VALID_EFFORT_LEVELS];
@@ -67,6 +70,8 @@ export interface ConfigSettingRow {
     | "header"
     | "headersize"
     | "chrome"
+    | "theme"
+    | "colorblind"
     | "fileicons"
     | "chatdetail"
     | "autocompact"
@@ -198,6 +203,20 @@ export function buildConfigRows(
       searchText: "reduced motion animation accessibility",
     },
     {
+      id: "theme",
+      label: "Theme",
+      value: localConfig.theme,
+      note: "auto (detect terminal), dark or light",
+      searchText: "theme dark light auto background appearance color",
+    },
+    {
+      id: "colorblind",
+      label: "Colorblind palette",
+      value: localConfig.colorblind ? "on" : "off",
+      note: "Okabe-Ito colors for diffs and statuses",
+      searchText: "colorblind palette accessibility okabe ito deuteranopia protanopia",
+    },
+    {
       id: "orchestrator",
       label: "Orchestrator",
       value: orchestrator.enabled ? "on" : "off",
@@ -235,7 +254,31 @@ export function buildConfigRows(
   ];
 }
 
+const AUTO_COMPACT_EDIT_HINTS: readonly KeyHint[] = [
+  { keys: KEYS.enter, action: "save" },
+  { keys: KEYS.esc, action: "cancel" },
+];
+
+const EDIT_LABEL = "Auto-compact threshold: ";
+const LAUNCH_NOTICE = " · Applies on next launch";
+
+function AutoCompactHints({ remaining }: { remaining: number }): React.JSX.Element | null {
+  const hintBudget = remaining - cellWidth(" ()");
+  if (fitKeyHints(AUTO_COMPACT_EDIT_HINTS, hintBudget).length === 0) return null;
+  const showNotice =
+    fitKeyHints(AUTO_COMPACT_EDIT_HINTS, hintBudget - cellWidth(LAUNCH_NOTICE)).length ===
+    AUTO_COMPACT_EDIT_HINTS.length;
+  return (
+    <>
+      <Text dimColor>{" ("}</Text>
+      <KeyHints hints={AUTO_COMPACT_EDIT_HINTS} maxWidth={hintBudget} />
+      <Text dimColor>{showNotice ? `${LAUNCH_NOTICE})` : ")"}</Text>
+    </>
+  );
+}
+
 export function ConfigTabView({
+  innerColumns,
   rows,
   selectedIndex,
   windowStart,
@@ -247,6 +290,7 @@ export function ConfigTabView({
   contentBudget,
   listLayout,
 }: {
+  innerColumns: number;
   rows: readonly ConfigSettingRow[];
   selectedIndex: number;
   windowStart: number;
@@ -301,13 +345,13 @@ export function ConfigTabView({
         editingAutoCompact ? (
           <Box flexDirection="column" overflow="hidden">
             <Text wrap="truncate">
-              <Text bold>Auto-compact threshold: </Text>
+              <Text bold>{EDIT_LABEL}</Text>
               <Text>{editBuffer}</Text>
               <Text inverse> </Text>
               {editError && contentBudget === 1 ? (
                 <Text color={semantic.statusError}>{` · ${editError}`}</Text>
               ) : (
-                <Text dimColor>{"  (Enter save · Esc cancel · Applies on next launch)"}</Text>
+                <AutoCompactHints remaining={innerColumns - cellWidth(EDIT_LABEL) - cellWidth(editBuffer) - 1} />
               )}
             </Text>
             {editError && (contentBudget === null || contentBudget >= 2) ? (

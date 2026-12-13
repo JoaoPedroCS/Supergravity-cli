@@ -69,8 +69,6 @@ export function withoutLeadingLabel(lines: readonly PermissionDetailLine[]): Per
 }
 
 const DIFF_CONTEXT_LINES = 3;
-const DIFF_REMOVE_BG = "#3F1D24";
-const DIFF_ADD_BG = "#143322";
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function splitLines(text: string): string[] {
@@ -190,8 +188,8 @@ function collapsedOpsToDetailLines(
     }
 
     const pairCount = Math.min(removals.length, additions.length);
-    const removeBg = colorMode === "truecolor" ? DIFF_REMOVE_BG : undefined;
-    const addBg = colorMode === "truecolor" ? DIFF_ADD_BG : undefined;
+    const removeBg = colorMode === "truecolor" ? semantic.diffRemoveBg : undefined;
+    const addBg = colorMode === "truecolor" ? semantic.diffAddBg : undefined;
 
     for (let i = 0; i < removals.length; i += 1) {
       const line = removals[i]!;
@@ -276,11 +274,12 @@ export function buildCompactDiffPreview(
   options: {
     maxLines: number;
     colorMode: ColorMode;
+    semantic?: SemanticPalette;
     workspaceRoot?: string;
     contextLines?: number;
   },
 ): CompactDiffPreview {
-  const semantic = resolveSemanticPalette(options.colorMode);
+  const semantic = options.semantic ?? resolveSemanticPalette(options.colorMode);
   const contextLines = options.contextLines ?? 2;
   let added = 0;
   let removed = 0;
@@ -500,10 +499,11 @@ export function buildPermissionDetailLines(
   width: number,
   colorMode: ColorMode = "truecolor",
   workspaceRoot?: string,
+  semantic?: SemanticPalette,
 ): DetailLine[] {
-  const semantic = resolveSemanticPalette(colorMode);
-  const { command, input } = inputToLines(permission.rawInput, semantic);
-  const content = contentToLines(permission.content ?? [], semantic, colorMode, workspaceRoot);
+  const palette = semantic ?? resolveSemanticPalette(colorMode);
+  const { command, input } = inputToLines(permission.rawInput, palette);
+  const content = contentToLines(permission.content ?? [], palette, colorMode, workspaceRoot);
   const logical = [command, content, input]
     .filter((group) => group.length > 0)
     .flatMap((group, index) => (index === 0 ? group : [{ text: "" }, ...group]));

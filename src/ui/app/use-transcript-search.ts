@@ -8,7 +8,7 @@ import { findTranscriptMatches, SEARCH_SCOPES, SearchCache, type SearchScope } f
 import { useChunkSafeState } from "../use-chunk-safe-state.js";
 import type { Overlay } from "./overlay.js";
 
-interface Search {
+export interface Search {
   sessionId: string;
   saved: ScrollAnchor | null;
   end: ReturnType<ChatStreamHandle["viewEnd"]>;

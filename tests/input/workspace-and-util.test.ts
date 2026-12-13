@@ -12,8 +12,12 @@ import {
   buildEntriesFromFiles,
   listWorkspaceEntries,
   matchWorkspaceListing,
+  parseMentionRange,
   probeWorkspacePath,
+  readWorkspaceFileLineCount,
   type ActiveMention,
+  type MentionRange,
+  type ParsedMentionQuery,
   type WorkspaceEntry,
   type WorkspaceListing,
 } from "../../src/input/workspace-files.js";
@@ -104,7 +108,22 @@ describe("findActiveMention", () => {
     ["at the start of input", "@src/ui", undefined, { start: 0, end: 7, query: "src/ui" }],
     ["after whitespace", "check @app.ts", undefined, { start: 6, end: 13, query: "app.ts" }],
     ["empty query right after @", "open @", undefined, { start: 5, end: 6, query: "" }],
-    ["up to a cursor inside the token", "@abc def", 3, { start: 0, end: 3, query: "ab" }],
+    ["full token for a cursor inside the token", "@abc def", 3, { start: 0, end: 4, query: "abc" }],
+    ["full token for a cursor mid-range", "@src/a.ts#L2-4 next", 6, { start: 0, end: 14, query: "src/a.ts#L2-4" }],
+    [
+      "quoted path with a line range",
+      'open @"my file.ts"#L3-9 now',
+      23,
+      { start: 5, end: 23, query: '"my file.ts"#L3-9' },
+    ],
+    [
+      "quoted path with cursor right after closing quote",
+      'open @"my dir/a.ts" now',
+      19,
+      { start: 5, end: 19, query: '"my dir/a.ts"' },
+    ],
+    ["unclosed quote before prose", '@"my fi now', 7, { start: 0, end: 7, query: '"my fi' }],
+    ["unclosed quote mid-word", '@"my file now', 6, { start: 0, end: 9, query: '"my file' }],
     ["with a cursor past the end clamped", "@ab", 99, { start: 0, end: 3, query: "ab" }],
     [
       "quoted with spaces, for folder drill-down",
@@ -124,13 +143,59 @@ describe("findActiveMention", () => {
 });
 
 describe("formatMentionInsertion", () => {
-  it.each([
-    [{ path: "src/ui", isDir: true }, "@src/ui/"],
-    [{ path: "src/cli.ts", isDir: false }, "@src/cli.ts "],
-    [{ path: "my dir/a b.ts", isDir: false }, '@"my dir/a b.ts" '],
-    [{ path: "my dir", isDir: true }, '@"my dir/"'],
-  ])("formats %o as %j", (entry, expected) => {
-    expect(formatMentionInsertion(entry)).toBe(expected);
+  it.each<[WorkspaceEntry, MentionRange | undefined, string]>([
+    [{ path: "src/ui", isDir: true }, undefined, "@src/ui/"],
+    [{ path: "src/ui", isDir: true }, { start: 2, end: 4, raw: "#L2-4" }, "@src/ui/"],
+    [{ path: "src/cli.ts", isDir: false }, undefined, "@src/cli.ts "],
+    [{ path: "src/cli.ts", isDir: false }, { start: 10, end: 20, raw: "#L10-20" }, "@src/cli.ts#L10-20 "],
+    [{ path: "my dir/a b.ts", isDir: false }, undefined, '@"my dir/a b.ts" '],
+    [{ path: "my dir/a b.ts", isDir: false }, { start: 3, end: 9, raw: "#L3-9" }, '@"my dir/a b.ts"#L3-9 '],
+    [{ path: "my dir", isDir: true }, undefined, '@"my dir/"'],
+  ])("formats %o with %o as %j", (entry, range, expected) => {
+    expect(formatMentionInsertion(entry, range)).toBe(expected);
+  });
+});
+
+describe("parseMentionRange", () => {
+  it.each<[string, string, ParsedMentionQuery]>([
+    ["single line range", "a.ts#L3", { pathQuery: "a.ts", range: { start: 3, raw: "#L3" }, literalQuery: "a.ts#L3" }],
+    [
+      "start-end line range",
+      "a.ts#L3-9",
+      { pathQuery: "a.ts", range: { start: 3, end: 9, raw: "#L3-9" }, literalQuery: "a.ts#L3-9" },
+    ],
+    [
+      "quoted path with line range",
+      '"a b.ts"#L1-2',
+      { pathQuery: "a b.ts", range: { start: 1, end: 2, raw: "#L1-2" }, literalQuery: "a b.ts#L1-2" },
+    ],
+    ["partial hash", "a.ts#", { pathQuery: "a.ts", partialRange: true, literalQuery: "a.ts#" }],
+    ["partial #L", "a.ts#L", { pathQuery: "a.ts", partialRange: true, literalQuery: "a.ts#L" }],
+    ["partial #L10-", "a.ts#L10-", { pathQuery: "a.ts", partialRange: true, literalQuery: "a.ts#L10-" }],
+    ["non-numeric suffix rejected", "a.ts#Lx", { pathQuery: "a.ts#Lx", literalQuery: "a.ts#Lx" }],
+    [
+      "overflow rejected",
+      "a#L9007199254740992",
+      { pathQuery: "a#L9007199254740992", literalQuery: "a#L9007199254740992" },
+    ],
+    ["zero line rejected", "a.ts#L0", { pathQuery: "a.ts#L0", literalQuery: "a.ts#L0" }],
+    ["reversed range rejected", "a.ts#L9-3", { pathQuery: "a.ts#L9-3", literalQuery: "a.ts#L9-3" }],
+  ])("%s (%s)", (_label, query, expected) => {
+    expect(parseMentionRange(query)).toEqual(expected);
+  });
+
+  it("lets an exact literal filename containing #L win over range parsing", async () => {
+    const entries: WorkspaceEntry[] = [
+      { path: "x", isDir: false, lowerPath: "x" },
+      { path: "x#L1", isDir: false, lowerPath: "x#l1" },
+    ];
+    const listing: WorkspaceListing = { entries, complete: true, source: "git" };
+    expect(matchWorkspaceListing(listing, "x#L1", 10).map((e) => e.path)).toEqual(["x#L1"]);
+
+    // Also when found only by the incomplete-index probe on disk.
+    const dir = makeTempDir("sgy-ws-literal-range-");
+    writeFile(dir, "x#L1", "literal\n");
+    await expect(probeWorkspacePath(dir, "x#L1")).resolves.toMatchObject({ path: "x#L1", isDir: false });
   });
 });
 
@@ -501,6 +566,38 @@ describe("probeWorkspacePath", () => {
     const dir = makeTempDir("sgy-ws-probe-link-");
     fs.symlinkSync(outside, path.join(dir, "escape"), "junction");
     await expect(probeWorkspacePath(dir, "escape/secret.txt")).resolves.toBeNull();
+  });
+});
+
+describe("readWorkspaceFileLineCount", () => {
+  it.each<[string, string, number]>([
+    ["empty file", "", 0],
+    ["single line without trailing newline", "a", 1],
+    ["single line with trailing newline", "a\n", 1],
+    ["two lines with trailing newline", "a\nb\n", 2],
+    ["two lines without trailing newline", "a\nb", 2],
+    ["CRLF lines", "a\r\nb\r\nc\r\n", 3],
+  ])("counts %s", async (_label, content, expected) => {
+    const dir = makeTempDir("sgy-ws-lines-");
+    writeFile(dir, "sample.txt", content);
+    await expect(readWorkspaceFileLineCount(dir, "sample.txt")).resolves.toBe(expected);
+  });
+
+  it("returns null for files larger than 1 MiB, outside symlinks, excluded targets, and non-regular files", async () => {
+    const dir = makeTempDir("sgy-ws-lines-guard-");
+    const outside = makeTempDir("sgy-ws-lines-out-");
+    writeFile(outside, "secret.txt", "a\nb\n");
+    writeFile(dir, "big.txt", "x".repeat(1024 * 1024 + 1));
+    writeFile(dir, ".git/HEAD", "ref: refs/heads/main\n");
+    fs.mkdirSync(path.join(dir, "subdir"));
+    fs.symlinkSync(path.join(outside, "secret.txt"), path.join(dir, "escape.txt"));
+    fs.symlinkSync(path.join(dir, ".git"), path.join(dir, "git-alias"), "junction");
+
+    await expect(readWorkspaceFileLineCount(dir, "big.txt")).resolves.toBeNull();
+    await expect(readWorkspaceFileLineCount(dir, "escape.txt")).resolves.toBeNull();
+    await expect(readWorkspaceFileLineCount(dir, "git-alias/HEAD")).resolves.toBeNull();
+    await expect(readWorkspaceFileLineCount(dir, "subdir")).resolves.toBeNull();
+    await expect(readWorkspaceFileLineCount(dir, "../outside.txt")).resolves.toBeNull();
   });
 });
 

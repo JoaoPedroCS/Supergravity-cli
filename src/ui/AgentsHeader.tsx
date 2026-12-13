@@ -70,10 +70,13 @@ export const AgentsHeader = React.memo(function AgentsHeader({
     () =>
       resolveModelTheme(themeModelId, themeEffort, {
         colorMode: currentTheme.colorMode,
+        background: currentTheme.background,
+        colorblind: currentTheme.colorblind,
       }),
-    [themeModelId, themeEffort, currentTheme.colorMode],
+    [themeModelId, themeEffort, currentTheme.colorMode, currentTheme.background, currentTheme.colorblind],
   );
-  const headerTint = resolveSessionColorInk(preview.accentColor, currentTheme.colorMode) ?? hoveredTheme.accent;
+  const headerTint =
+    resolveSessionColorInk(preview.accentColor, currentTheme.colorMode, currentTheme.background) ?? hoveredTheme.accent;
   const folderName = formatWorkspaceFolderName(preview.cwd);
   const tierName = accountTier?.name?.replace(/\s+/g, " ").trim();
   const versionTierText = [agyVersion ? `agy ${agyVersion}` : null, tierName || null]

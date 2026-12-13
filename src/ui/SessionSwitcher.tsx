@@ -24,7 +24,8 @@ import { AgentsHeader, type SessionPreviewInfo } from "./AgentsHeader.js";
 import { useAgentsSelection } from "./app/use-agents-selection.js";
 import { computeCheckoutSharing } from "./checkout-sharing.js";
 import { formatScrollIndicators } from "./use-windowed-list.js";
-import { keyHints } from "./shortcuts.js";
+import { KeyHints } from "./KeyHints.js";
+import { shortcutHints } from "./shortcuts.js";
 
 export { formatAgentsSessionCounts } from "./AgentsHeader.js";
 export type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -210,8 +211,10 @@ export function SessionSwitcher({
     () =>
       resolveModelTheme(hoveredThemeModelId, hoveredThemeEffort, {
         colorMode: currentTheme.colorMode,
+        background: currentTheme.background,
+        colorblind: currentTheme.colorblind,
       }),
-    [hoveredThemeModelId, hoveredThemeEffort, currentTheme.colorMode],
+    [hoveredThemeModelId, hoveredThemeEffort, currentTheme.colorMode, currentTheme.background, currentTheme.colorblind],
   );
   const accent = hoveredTheme.accent;
 
@@ -298,7 +301,13 @@ export function SessionSwitcher({
   const below = countSessions(lines.slice(start + windowRows));
 
   return (
-    <ThemeProvider modelId={hoveredThemeModelId} effort={hoveredThemeEffort} colorMode={currentTheme.colorMode}>
+    <ThemeProvider
+      modelId={hoveredThemeModelId}
+      effort={hoveredThemeEffort}
+      colorMode={currentTheme.colorMode}
+      background={currentTheme.background}
+      colorblind={currentTheme.colorblind}
+    >
       <Box
         flexDirection="column"
         flexGrow={1}
@@ -365,7 +374,7 @@ export function SessionSwitcher({
             <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
               <Text
                 wrap="truncate"
-                color={usageColor(quotaLine.percent, currentTheme.colorMode)}
+                color={usageColor(quotaLine.percent, currentTheme.colorMode, currentTheme.semantic)}
                 dimColor={quotaLine.dim}
               >
                 {quotaLine.text}
@@ -414,11 +423,14 @@ export function SessionSwitcher({
         </Box>
 
         <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
-          <Text dimColor wrap="truncate">
-            {editingDraft
-              ? keyHints("historySearch", "agentsCancel", "agentsBack")
-              : keyHints("agentsNavigate", "agentsOpen", "agentsCancel", "agentsBack")}
-          </Text>
+          <KeyHints
+            hints={
+              editingDraft
+                ? shortcutHints("historySearch", "agentsBack", "agentsCancel")
+                : shortcutHints("agentsNavigate", "agentsOpen", "agentsBack", "agentsCancel")
+            }
+            maxWidth={Math.max(0, effectiveColumns - 2)}
+          />
         </Box>
       </Box>
     </ThemeProvider>
