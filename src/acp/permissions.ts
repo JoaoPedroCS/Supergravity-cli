@@ -43,10 +43,7 @@ export class PermissionBroker {
     });
   }
 
-  handleRequest(
-    params: RequestPermissionRequest,
-    signal: AbortSignal,
-  ): Promise<RequestPermissionResponse> {
+  handleRequest(params: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
     if (signal.aborted || !isRecord(params) || typeof params.sessionId !== "string") {
       return Promise.resolve({ outcome: { outcome: "cancelled" } });
     }
@@ -77,8 +74,7 @@ export class PermissionBroker {
       const content = normalizePermissionContent(toolCallRecord?.content);
       const permission: PendingPermission = {
         sessionId,
-        toolCallId:
-          typeof toolCallRecord?.toolCallId === "string" ? toolCallRecord.toolCallId : "",
+        toolCallId: typeof toolCallRecord?.toolCallId === "string" ? toolCallRecord.toolCallId : "",
         requestId: String(++this.nextRequestId),
         ...(typeof toolCallRecord?.title === "string" ? { title: toolCallRecord.title } : {}),
         ...(typeof toolCallRecord?.name === "string" ? { name: toolCallRecord.name } : {}),

@@ -74,18 +74,16 @@ function pillIds(entry: TranscriptEntry, isStreaming: boolean): Set<string> {
 }
 
 /** True when the viewer would show something the transcript row does not. */
-export function hidesContent(
-  toolCall: ToolCallRecord,
-  shownAsRow: boolean,
-  view: TranscriptView,
-): boolean {
+export function hidesContent(toolCall: ToolCallRecord, shownAsRow: boolean, view: TranscriptView): boolean {
   if (!shownAsRow) return true;
   const detailed = toolCall.local || view.chatDetail === "detailed" || view.expanded;
   if (!view.expanded && classifyToolCallCategory(toolCall) === "execute") {
     const command = toolCallCommand(toolCall);
     if (command) {
       const header = fittedToolHeader(toolCall, view.width, {
-        workspaceRoot: view.workspaceRoot, fileIcons: view.fileIcons, colorMode: "none",
+        workspaceRoot: view.workspaceRoot,
+        fileIcons: view.fileIcons,
+        colorMode: "none",
       });
       const clean = commandLines(command).join("\n");
       const separate = detailed && header.commandLine === clean && cellWidth(clean) <= view.width - 2;
@@ -138,9 +136,7 @@ export function resolveViewTarget(
 ): { toolCall: ToolCallRecord; index: number; calls: ViewableCall[] } | null {
   if (!session || session.sessionId !== target.sessionId) return null;
   const calls = listViewableCalls(session);
-  const index = calls.findIndex(
-    (c) => c.entry.id === target.entryId && c.toolCall.toolCallId === target.toolCallId,
-  );
+  const index = calls.findIndex((c) => c.entry.id === target.entryId && c.toolCall.toolCallId === target.toolCallId);
   return index < 0 ? null : { toolCall: calls[index]!.toolCall, index, calls };
 }
 
@@ -155,8 +151,7 @@ export interface ViewLine {
 }
 
 function cleanLines(text: string): string[] {
-  return expandTabsInkCompat(cleanTranscriptText(text, { keepLayout: true }).replace(/\r\n?/g, "\n"))
-    .split("\n");
+  return expandTabsInkCompat(cleanTranscriptText(text, { keepLayout: true }).replace(/\r\n?/g, "\n")).split("\n");
 }
 
 function opLines(ops: readonly CollapsedDiffOp[]): ViewLine[] {
@@ -199,7 +194,10 @@ export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: 
   const source = toolCallOutputSource(toolCall);
   if (source !== null) {
     if (lines.length > 0) lines.push({ text: "", tone: "plain" });
-    const items = outputItems({ ...source, text: source.cut === undefined ? source.text.replace(/\r?\n$/, "") : source.text }, true);
+    const items = outputItems(
+      { ...source, text: source.cut === undefined ? source.text.replace(/\r?\n$/, "") : source.text },
+      true,
+    );
     for (const item of items) {
       lines.push(item.kind === "line" ? { text: item.text, tone: "plain" } : { text: OUTPUT_LOSS_TEXT, tone: "faint" });
     }

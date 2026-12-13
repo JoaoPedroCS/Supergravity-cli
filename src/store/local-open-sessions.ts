@@ -24,18 +24,9 @@ export interface LocalOpenSessionsStore {
 
 const MAX_SESSIONS_PER_WORKSPACE = 50;
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const OPTIONAL_STRING_KEYS = [
-  "title",
-  "firstPrompt",
-  "modelId",
-  "thoughtLevel",
-  "modeId",
-] as const;
+const OPTIONAL_STRING_KEYS = ["title", "firstPrompt", "modelId", "thoughtLevel", "modeId"] as const;
 
-export function resolveOpenSessionsPath(
-  env: NodeJS.ProcessEnv = process.env,
-  homeDir?: string,
-): string {
+export function resolveOpenSessionsPath(env: NodeJS.ProcessEnv = process.env, homeDir?: string): string {
   return path.join(resolveStateDir(env, homeDir), "open-sessions.json");
 }
 
@@ -73,9 +64,7 @@ function entriesEqual(a: PersistedOpenSession, b: PersistedOpenSession): boolean
 /**
  * Safely load and validate `open-sessions.json`. Returns `{}` if missing or malformed.
  */
-export function loadOpenSessions(
-  filePath: string = resolveOpenSessionsPath(),
-): OpenSessionsByWorkspace {
+export function loadOpenSessions(filePath: string = resolveOpenSessionsPath()): OpenSessionsByWorkspace {
   const parsed = readJsonRecord(filePath);
   const result: OpenSessionsByWorkspace = {};
   for (const [workspaceRoot, rawList] of Object.entries(parsed)) {
@@ -104,17 +93,11 @@ export function loadOpenSessions(
 /**
  * Persist `open-sessions.json` atomically with `0o700` parent dir and `0o600` file permissions.
  */
-export function saveOpenSessions(
-  map: OpenSessionsByWorkspace,
-  filePath: string = resolveOpenSessionsPath(),
-): void {
+export function saveOpenSessions(map: OpenSessionsByWorkspace, filePath: string = resolveOpenSessionsPath()): void {
   writeJsonAtomic(filePath, map);
 }
 
-function getWorkspaceList(
-  map: OpenSessionsByWorkspace,
-  workspaceRoot: string,
-): PersistedOpenSession[] {
+function getWorkspaceList(map: OpenSessionsByWorkspace, workspaceRoot: string): PersistedOpenSession[] {
   return Object.hasOwn(map, workspaceRoot) ? map[workspaceRoot]! : [];
 }
 
@@ -147,10 +130,10 @@ function buildOpenSessionsStore(
         currentMap = latest;
         return existingList;
       }
-      const nextList = [
-        clean,
-        ...existingList.filter((e) => e.sessionId !== clean.sessionId),
-      ].slice(0, MAX_SESSIONS_PER_WORKSPACE);
+      const nextList = [clean, ...existingList.filter((e) => e.sessionId !== clean.sessionId)].slice(
+        0,
+        MAX_SESSIONS_PER_WORKSPACE,
+      );
       const nextMap: OpenSessionsByWorkspace = {
         ...latest,
         [workspaceRoot]: nextList,
@@ -183,9 +166,7 @@ function buildOpenSessionsStore(
   };
 }
 
-export function createInMemoryOpenSessionsStore(
-  initial: OpenSessionsByWorkspace = {},
-): LocalOpenSessionsStore {
+export function createInMemoryOpenSessionsStore(initial: OpenSessionsByWorkspace = {}): LocalOpenSessionsStore {
   let map: OpenSessionsByWorkspace = {};
   for (const [key, list] of Object.entries(initial)) {
     if (!UNSAFE_KEYS.has(key)) {
@@ -201,9 +182,7 @@ export function createInMemoryOpenSessionsStore(
   );
 }
 
-export function createLocalOpenSessionsStore(
-  filePath: string = resolveOpenSessionsPath(),
-): LocalOpenSessionsStore {
+export function createLocalOpenSessionsStore(filePath: string = resolveOpenSessionsPath()): LocalOpenSessionsStore {
   const file = createStateFile(filePath, loadOpenSessions, saveOpenSessions);
   return buildOpenSessionsStore(file.read, file.write, file.read());
 }

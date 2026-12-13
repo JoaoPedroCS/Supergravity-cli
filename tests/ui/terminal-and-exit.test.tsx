@@ -75,20 +75,14 @@ describe("createSmoothResizeStdout", () => {
       expect(DEFAULT_RESIZE_THROTTLE_MS).toBeGreaterThan(0);
 
       const realStdout = new FakeStdout();
-      const controller = createSmoothResizeStdout(
-        realStdout as unknown as NodeJS.WriteStream,
-        { throttleMs: 34 },
-      );
+      const controller = createSmoothResizeStdout(realStdout as unknown as NodeJS.WriteStream, { throttleMs: 34 });
       const inkResizeListener = vi.fn();
       controller.stdout.on("resize", inkResizeListener);
 
       const reactResizeListener = vi.fn();
-      const subscribe = (
-        controller.stdout as unknown as Record<
-          symbol,
-          (fn: () => void) => () => void
-        >
-      )[RESIZE_SUBSCRIBE_SYMBOL];
+      const subscribe = (controller.stdout as unknown as Record<symbol, (fn: () => void) => () => void>)[
+        RESIZE_SUBSCRIBE_SYMBOL
+      ];
       if (!subscribe) throw new Error("Missing resize subscription");
       const unsubscribeReact = subscribe(reactResizeListener);
 
@@ -187,11 +181,7 @@ describe("createSmoothResizeStdout", () => {
     });
     const origWrite = realStdout.write.bind(realStdout);
     realStdout.write = ((chunk: unknown, ...args: unknown[]) => {
-      rawChunks.push(
-        typeof chunk === "string"
-          ? chunk
-          : Buffer.from(chunk as Uint8Array).toString("utf8"),
-      );
+      rawChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8"));
       return (origWrite as (...a: unknown[]) => boolean)(chunk, ...args);
     }) as typeof realStdout.write;
 
@@ -213,10 +203,7 @@ describe("createSmoothResizeStdout", () => {
       );
     }
 
-    const controller = createSmoothResizeStdout(
-      realStdout as unknown as NodeJS.WriteStream,
-      { throttleMs: 20 },
-    );
+    const controller = createSmoothResizeStdout(realStdout as unknown as NodeJS.WriteStream, { throttleMs: 20 });
     const instance = inkRender(<ResizableDemo />, {
       ...INK_RENDER_OPTIONS,
       interactive: true,
@@ -285,7 +272,12 @@ describe("createSmoothResizeStdout", () => {
 
       for (const chunk of frameWrites) {
         // Never emit an unsynchronized screen clear or line erase.
-        if (chunk.includes("\u001b[2J") || chunk.includes("\u001b[2K") || chunk.includes("\u001b[K") || chunk.includes("\u001b[J")) {
+        if (
+          chunk.includes("\u001b[2J") ||
+          chunk.includes("\u001b[2K") ||
+          chunk.includes("\u001b[K") ||
+          chunk.includes("\u001b[J")
+        ) {
           expect(chunk.startsWith(BEGIN_SYNC_OUTPUT)).toBe(true);
           expect(chunk.endsWith(END_SYNC_OUTPUT)).toBe(true);
         }
@@ -351,7 +343,10 @@ describe("SGR mouse decoding", () => {
     ["hello world", [], [], []],
     [
       "abc\x1b[<0;3;4M\x1b[<64;3;4M\x1b[<0;8;9M\x1b[<0;8;9m",
-      [{ x: 3, y: 4 }, { x: 8, y: 9 }],
+      [
+        { x: 3, y: 4 },
+        { x: 8, y: 9 },
+      ],
       [press(0, 3, 4), press(0, 8, 9), release(0, 8, 9)],
       ["up"],
     ],
@@ -496,13 +491,7 @@ describe("useAnimationTick", () => {
     vi.useRealTimers();
   });
 
-  function TickProbe({
-    active,
-    clock,
-  }: {
-    active: boolean;
-    clock: AnimationClock;
-  }) {
+  function TickProbe({ active, clock }: { active: boolean; clock: AnimationClock }) {
     const tick = useAnimationTick(active, clock);
     return React.createElement(Text, null, `tick:${tick}`);
   }
@@ -512,9 +501,7 @@ describe("useAnimationTick", () => {
     let instance!: ReturnType<typeof render>;
 
     await act(async () => {
-      instance = render(
-        React.createElement(TickProbe, { active: false, clock }),
-      );
+      instance = render(React.createElement(TickProbe, { active: false, clock }));
     });
 
     expect(clock.getSubscriberCount()).toBe(0);
@@ -522,9 +509,7 @@ describe("useAnimationTick", () => {
     expect(instance.lastFrame()).toContain("tick:0");
 
     await act(async () => {
-      instance.rerender(
-        React.createElement(TickProbe, { active: true, clock }),
-      );
+      instance.rerender(React.createElement(TickProbe, { active: true, clock }));
     });
 
     expect(clock.getSubscriberCount()).toBe(1);
@@ -536,9 +521,7 @@ describe("useAnimationTick", () => {
     expect(instance.lastFrame()).toContain("tick:2");
 
     await act(async () => {
-      instance.rerender(
-        React.createElement(TickProbe, { active: false, clock }),
-      );
+      instance.rerender(React.createElement(TickProbe, { active: false, clock }));
     });
 
     expect(clock.getSubscriberCount()).toBe(0);
@@ -546,9 +529,7 @@ describe("useAnimationTick", () => {
     expect(instance.lastFrame()).toContain("tick:0");
 
     await act(async () => {
-      instance.rerender(
-        React.createElement(TickProbe, { active: true, clock }),
-      );
+      instance.rerender(React.createElement(TickProbe, { active: true, clock }));
     });
     expect(clock.getSubscriberCount()).toBe(1);
     expect(clock.isRunning()).toBe(true);
@@ -644,32 +625,70 @@ describe("Ctrl+C: copy, clear, then double press to exit", () => {
 
   it.each([
     row("an open overlay never clears the draft: the first press arms exit", {
-      overlay: true, draft: true, steps: [CTRL_C], cleared: 0, notice: true, exited: false,
+      overlay: true,
+      draft: true,
+      steps: [CTRL_C],
+      cleared: 0,
+      notice: true,
+      exited: false,
     }),
     row("with no overlay the first press clears a non-empty draft", {
-      draft: true, steps: [CTRL_C], cleared: 1, notice: false, exited: false,
+      draft: true,
+      steps: [CTRL_C],
+      cleared: 1,
+      notice: false,
+      exited: false,
     }),
     row("Ctrl+Shift+C (kitty) never clears or arms", {
-      draft: true, steps: [KITTY_CTRL_SHIFT_C], cleared: 0, notice: false, exited: false,
+      draft: true,
+      steps: [KITTY_CTRL_SHIFT_C],
+      cleared: 0,
+      notice: false,
+      exited: false,
     }),
     row("ask_question open: the press clears typed Other text instead of the draft", {
-      ask: true, clearOther: true, draft: true, steps: [CTRL_C], cleared: 0, clearedOther: 1, notice: false, exited: false,
+      ask: true,
+      clearOther: true,
+      draft: true,
+      steps: [CTRL_C],
+      cleared: 0,
+      clearedOther: 1,
+      notice: false,
+      exited: false,
     }),
     row("ask_question open with nothing typed: the press arms exit", {
-      ask: true, clearOther: false, draft: true, steps: [CTRL_C], cleared: 0, clearedOther: 1, notice: true, exited: false,
+      ask: true,
+      clearOther: false,
+      draft: true,
+      steps: [CTRL_C],
+      cleared: 0,
+      clearedOther: 1,
+      notice: true,
+      exited: false,
     }),
     row("empty draft: a second press inside the window exits", {
-      steps: [CTRL_C, { advanceMs: WINDOW_MS - 1 }, CTRL_C], cleared: 2, notice: false, exited: true,
+      steps: [CTRL_C, { advanceMs: WINDOW_MS - 1 }, CTRL_C],
+      cleared: 2,
+      notice: false,
+      exited: true,
     }),
     row("kitty-encoded Ctrl+C counts like \\x03", {
-      steps: [KITTY_CTRL_C, KITTY_CTRL_C], cleared: 2, notice: false, exited: true,
+      steps: [KITTY_CTRL_C, KITTY_CTRL_C],
+      cleared: 2,
+      notice: false,
+      exited: true,
     }),
     row("a second press after the window re-arms instead of exiting", {
-      steps: [CTRL_C, { advanceMs: WINDOW_MS + 1 }, CTRL_C], cleared: 2, notice: true, exited: false,
+      steps: [CTRL_C, { advanceMs: WINDOW_MS + 1 }, CTRL_C],
+      cleared: 2,
+      notice: true,
+      exited: false,
     }),
     row("a re-armed window still exits on the next press inside it", {
       steps: [CTRL_C, { advanceMs: WINDOW_MS + 1 }, CTRL_C, { advanceMs: WINDOW_MS - 1 }, CTRL_C],
-      cleared: 3, notice: false, exited: true,
+      cleared: 3,
+      notice: false,
+      exited: true,
     }),
   ])("%s", async (_name, opts) => {
     let now = 1_000_000;
@@ -689,9 +708,12 @@ describe("Ctrl+C: copy, clear, then double press to exit", () => {
         askRef,
       });
       // exit(130) unmounts the tree: that is the observable exit.
-      React.useEffect(() => () => {
-        app.exited = true;
-      }, []);
+      React.useEffect(
+        () => () => {
+          app.exited = true;
+        },
+        [],
+      );
       return <Text>{exitNotice ?? "no notice"}</Text>;
     }
     let instance!: ReturnType<typeof render>;
@@ -959,14 +981,18 @@ describe("cli startup", () => {
     const prevExitCode = process.exitCode;
     try {
       await expect(
-        main(["--debug"], { XDG_STATE_HOME: notADir }, {
-          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }) as never,
-          resolveWorkspaceRoot: async () => "/workspace/app",
-          stdin: { isTTY: true },
-          stdout: fakeTtyOut(writes) as never,
-          stderr: (m) => errors.push(m),
-          render: vi.fn() as never,
-        }),
+        main(
+          ["--debug"],
+          { XDG_STATE_HOME: notADir },
+          {
+            checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }) as never,
+            resolveWorkspaceRoot: async () => "/workspace/app",
+            stdin: { isTTY: true },
+            stdout: fakeTtyOut(writes) as never,
+            stderr: (m) => errors.push(m),
+            render: vi.fn() as never,
+          },
+        ),
       ).resolves.toBeUndefined();
       expect(writes.join("")).toContain("\r\u001b[2K");
       expect(errors.at(-1)).toMatch(/^sgy: /);

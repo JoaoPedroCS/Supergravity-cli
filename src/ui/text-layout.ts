@@ -79,10 +79,7 @@ export function truncateMiddleCells(text: string, maxWidth: number): string {
   return truncateCells(text, maxWidth - tailWidth) + tail;
 }
 
-function splitLongToken(
-  token: string,
-  safeWidth: number,
-): { chunks: string[]; lastWidth: number } {
+function splitLongToken(token: string, safeWidth: number): { chunks: string[]; lastWidth: number } {
   const chunks: string[] = [];
   let current = "";
   let currentWidth = 0;
@@ -172,9 +169,7 @@ export interface TerminalSize {
 }
 
 function validDimension(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
-    : undefined;
+  return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
 }
 
 function readStdoutSize(stdout: unknown): TerminalSize {
@@ -182,11 +177,8 @@ function readStdoutSize(stdout: unknown): TerminalSize {
     return { columns: 80, rows: 24 };
   }
   return {
-    columns:
-      validDimension(typeof stdout.columns === "number" ? stdout.columns : undefined) ??
-      80,
-    rows:
-      validDimension(typeof stdout.rows === "number" ? stdout.rows : undefined) ?? 24,
+    columns: validDimension(typeof stdout.columns === "number" ? stdout.columns : undefined) ?? 80,
+    rows: validDimension(typeof stdout.rows === "number" ? stdout.rows : undefined) ?? 24,
   };
 }
 
@@ -198,10 +190,7 @@ type ResizeSubscriberStream = {
  * Return `{ columns, rows }`, subscribing to `stdout` resize events only for dimensions
  * that were not explicitly overridden.
  */
-export function useTerminalSize(
-  overrideColumns?: number,
-  overrideRows?: number,
-): TerminalSize {
+export function useTerminalSize(overrideColumns?: number, overrideRows?: number): TerminalSize {
   const { stdout } = useStdout();
   const fixedCols = validDimension(overrideColumns);
   const fixedRows = validDimension(overrideRows);

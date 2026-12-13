@@ -136,53 +136,357 @@ type MatrixRow = {
 describe("per-platform clipboard matrix", () => {
   const rows: MatrixRow[] = [
     // Image, Linux: Wayland, X11, both, neither; fallbacks and error classes.
-    { name: "wl-paste on Wayland", platform: "linux", env: WL, kind: "image", run: { "wl-paste": PNG_BYTES }, calls: [WLI], value: PNG_IMAGE },
-    { name: "xclip on X11", platform: "linux", env: X11, kind: "image", run: { xclip: PNG_BYTES }, calls: [XI], value: PNG_IMAGE },
-    { name: "missing wl-paste falls back to xclip", platform: "linux", env: BOTH, kind: "image", run: { xclip: PNG_BYTES }, calls: [WLI, XI], value: PNG_IMAGE },
-    { name: "failing wl-paste falls back to xclip", platform: "linux", env: BOTH, kind: "image", run: { "wl-paste": NO_CONTENT, xclip: PNG_BYTES }, calls: [WLI, XI], value: PNG_IMAGE },
-    { name: "no display tries both tools, then no_tool", platform: "linux", env: NONE, kind: "image", run: {}, calls: [WLI, XI], code: "no_tool" },
-    { name: "non-PNG bytes", platform: "linux", env: WL, kind: "image", run: { "wl-paste": "plain text" }, calls: [WLI], code: "no_content" },
-    { name: "tool runs but holds no PNG", platform: "linux", env: WL, kind: "image", run: { "wl-paste": NO_CONTENT }, calls: [WLI], code: "no_content" },
-    { name: "EIO", platform: "linux", env: WL, kind: "image", run: { "wl-paste": fail({ code: "EIO" }) }, calls: [WLI], code: "failed" },
-    { name: "EACCES", platform: "linux", env: WL, kind: "image", run: { "wl-paste": fail({ code: "EACCES" }) }, calls: [WLI], code: "failed" },
-    { name: "killed by timeout", platform: "linux", env: WL, kind: "image", run: { "wl-paste": fail({ killed: true }) }, calls: [WLI], code: "failed" },
-    { name: "SIGTERM", platform: "linux", env: WL, kind: "image", run: { "wl-paste": fail({ signal: "SIGTERM" }) }, calls: [WLI], code: "failed" },
-    { name: "maxBuffer, then missing xclip", platform: "linux", env: BOTH, kind: "image", run: { "wl-paste": MAXBUF }, calls: [WLI, XI], code: "too_large" },
-    { name: "timeout beats a later no_content", platform: "linux", env: BOTH, kind: "image", run: { "wl-paste": fail({ signal: "SIGTERM" }), xclip: NO_CONTENT }, calls: [WLI, XI], code: "failed" },
-    { name: "maxBuffer beats a later no_content", platform: "linux", env: BOTH, kind: "image", run: { "wl-paste": MAXBUF, xclip: NO_CONTENT }, calls: [WLI, XI], code: "too_large" },
-    { name: "a later hard error beats no_content", platform: "linux", env: BOTH, kind: "image", run: { "wl-paste": NO_CONTENT, xclip: fail({ code: "EIO" }) }, calls: [WLI, XI], code: "failed" },
-    { name: "too_large stays over a later hard error", platform: "linux", env: BOTH, kind: "image", run: { "wl-paste": MAXBUF, xclip: fail({ code: "EIO" }) }, calls: [WLI, XI], code: "too_large" },
+    {
+      name: "wl-paste on Wayland",
+      platform: "linux",
+      env: WL,
+      kind: "image",
+      run: { "wl-paste": PNG_BYTES },
+      calls: [WLI],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "xclip on X11",
+      platform: "linux",
+      env: X11,
+      kind: "image",
+      run: { xclip: PNG_BYTES },
+      calls: [XI],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "missing wl-paste falls back to xclip",
+      platform: "linux",
+      env: BOTH,
+      kind: "image",
+      run: { xclip: PNG_BYTES },
+      calls: [WLI, XI],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "failing wl-paste falls back to xclip",
+      platform: "linux",
+      env: BOTH,
+      kind: "image",
+      run: { "wl-paste": NO_CONTENT, xclip: PNG_BYTES },
+      calls: [WLI, XI],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "no display tries both tools, then no_tool",
+      platform: "linux",
+      env: NONE,
+      kind: "image",
+      run: {},
+      calls: [WLI, XI],
+      code: "no_tool",
+    },
+    {
+      name: "non-PNG bytes",
+      platform: "linux",
+      env: WL,
+      kind: "image",
+      run: { "wl-paste": "plain text" },
+      calls: [WLI],
+      code: "no_content",
+    },
+    {
+      name: "tool runs but holds no PNG",
+      platform: "linux",
+      env: WL,
+      kind: "image",
+      run: { "wl-paste": NO_CONTENT },
+      calls: [WLI],
+      code: "no_content",
+    },
+    {
+      name: "EIO",
+      platform: "linux",
+      env: WL,
+      kind: "image",
+      run: { "wl-paste": fail({ code: "EIO" }) },
+      calls: [WLI],
+      code: "failed",
+    },
+    {
+      name: "EACCES",
+      platform: "linux",
+      env: WL,
+      kind: "image",
+      run: { "wl-paste": fail({ code: "EACCES" }) },
+      calls: [WLI],
+      code: "failed",
+    },
+    {
+      name: "killed by timeout",
+      platform: "linux",
+      env: WL,
+      kind: "image",
+      run: { "wl-paste": fail({ killed: true }) },
+      calls: [WLI],
+      code: "failed",
+    },
+    {
+      name: "SIGTERM",
+      platform: "linux",
+      env: WL,
+      kind: "image",
+      run: { "wl-paste": fail({ signal: "SIGTERM" }) },
+      calls: [WLI],
+      code: "failed",
+    },
+    {
+      name: "maxBuffer, then missing xclip",
+      platform: "linux",
+      env: BOTH,
+      kind: "image",
+      run: { "wl-paste": MAXBUF },
+      calls: [WLI, XI],
+      code: "too_large",
+    },
+    {
+      name: "timeout beats a later no_content",
+      platform: "linux",
+      env: BOTH,
+      kind: "image",
+      run: { "wl-paste": fail({ signal: "SIGTERM" }), xclip: NO_CONTENT },
+      calls: [WLI, XI],
+      code: "failed",
+    },
+    {
+      name: "maxBuffer beats a later no_content",
+      platform: "linux",
+      env: BOTH,
+      kind: "image",
+      run: { "wl-paste": MAXBUF, xclip: NO_CONTENT },
+      calls: [WLI, XI],
+      code: "too_large",
+    },
+    {
+      name: "a later hard error beats no_content",
+      platform: "linux",
+      env: BOTH,
+      kind: "image",
+      run: { "wl-paste": NO_CONTENT, xclip: fail({ code: "EIO" }) },
+      calls: [WLI, XI],
+      code: "failed",
+    },
+    {
+      name: "too_large stays over a later hard error",
+      platform: "linux",
+      env: BOTH,
+      kind: "image",
+      run: { "wl-paste": MAXBUF, xclip: fail({ code: "EIO" }) },
+      calls: [WLI, XI],
+      code: "too_large",
+    },
     // Image, macOS: pngpaste, then osascript (base64).
-    { name: "pngpaste", platform: "darwin", env: NONE, kind: "image", run: { pngpaste: PNG_BYTES }, calls: [PNGP], value: PNG_IMAGE },
-    { name: "missing pngpaste falls back to osascript", platform: "darwin", env: NONE, kind: "image", run: { osascript: `${PNG_B64}\n` }, calls: [PNGP, OSA], value: PNG_IMAGE },
-    { name: "failing pngpaste falls back to osascript", platform: "darwin", env: NONE, kind: "image", run: { pngpaste: NO_CONTENT, osascript: `${PNG_B64}\n` }, calls: [PNGP, OSA], value: PNG_IMAGE },
-    { name: "osascript returns non-PNG", platform: "darwin", env: NONE, kind: "image", run: { osascript: Buffer.from("not png").toString("base64") }, calls: [PNGP, OSA], code: "no_content" },
-    { name: "no macOS tool", platform: "darwin", env: NONE, kind: "image", run: {}, calls: [PNGP, OSA], code: "no_tool" },
+    {
+      name: "pngpaste",
+      platform: "darwin",
+      env: NONE,
+      kind: "image",
+      run: { pngpaste: PNG_BYTES },
+      calls: [PNGP],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "missing pngpaste falls back to osascript",
+      platform: "darwin",
+      env: NONE,
+      kind: "image",
+      run: { osascript: `${PNG_B64}\n` },
+      calls: [PNGP, OSA],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "failing pngpaste falls back to osascript",
+      platform: "darwin",
+      env: NONE,
+      kind: "image",
+      run: { pngpaste: NO_CONTENT, osascript: `${PNG_B64}\n` },
+      calls: [PNGP, OSA],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "osascript returns non-PNG",
+      platform: "darwin",
+      env: NONE,
+      kind: "image",
+      run: { osascript: Buffer.from("not png").toString("base64") },
+      calls: [PNGP, OSA],
+      code: "no_content",
+    },
+    {
+      name: "no macOS tool",
+      platform: "darwin",
+      env: NONE,
+      kind: "image",
+      run: {},
+      calls: [PNGP, OSA],
+      code: "no_tool",
+    },
     // Image, Windows: powershell.exe, then pwsh (base64).
-    { name: "powershell.exe", platform: "win32", env: NONE, kind: "image", run: { [PS]: PNG_B64 }, calls: [PS], value: PNG_IMAGE },
-    { name: "missing powershell.exe falls back to pwsh", platform: "win32", env: NONE, kind: "image", run: { pwsh: PNG_B64 }, calls: [PS, PWSH], value: PNG_IMAGE },
-    { name: "blank base64", platform: "win32", env: NONE, kind: "image", run: { [PS]: "   " }, calls: [PS], code: "no_content" },
+    {
+      name: "powershell.exe",
+      platform: "win32",
+      env: NONE,
+      kind: "image",
+      run: { [PS]: PNG_B64 },
+      calls: [PS],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "missing powershell.exe falls back to pwsh",
+      platform: "win32",
+      env: NONE,
+      kind: "image",
+      run: { pwsh: PNG_B64 },
+      calls: [PS, PWSH],
+      value: PNG_IMAGE,
+    },
+    {
+      name: "blank base64",
+      platform: "win32",
+      env: NONE,
+      kind: "image",
+      run: { [PS]: "   " },
+      calls: [PS],
+      code: "no_content",
+    },
     { name: "no PowerShell", platform: "win32", env: NONE, kind: "image", run: {}, calls: [PS, PWSH], code: "no_tool" },
     // Text.
-    { name: "wl-paste --no-newline keeps UTF-8", platform: "linux", env: WL, kind: "text", run: { "wl-paste": "hello 世界" }, calls: [WLT], value: "hello 世界" },
-    { name: "xclip on X11", platform: "linux", env: X11, kind: "text", run: { xclip: "from x11" }, calls: [XT], value: "from x11" },
-    { name: "missing wl-paste falls back to xclip", platform: "linux", env: BOTH, kind: "text", run: { xclip: "fallback text" }, calls: [WLT, XT], value: "fallback text" },
-    { name: "empty clipboard", platform: "linux", env: WL, kind: "text", run: { "wl-paste": "" }, calls: [WLT], code: "no_content" },
-    { name: "tool error", platform: "linux", env: WL, kind: "text", run: { "wl-paste": new Error("Nothing is copied") }, calls: [WLT], code: "no_content" },
+    {
+      name: "wl-paste --no-newline keeps UTF-8",
+      platform: "linux",
+      env: WL,
+      kind: "text",
+      run: { "wl-paste": "hello 世界" },
+      calls: [WLT],
+      value: "hello 世界",
+    },
+    {
+      name: "xclip on X11",
+      platform: "linux",
+      env: X11,
+      kind: "text",
+      run: { xclip: "from x11" },
+      calls: [XT],
+      value: "from x11",
+    },
+    {
+      name: "missing wl-paste falls back to xclip",
+      platform: "linux",
+      env: BOTH,
+      kind: "text",
+      run: { xclip: "fallback text" },
+      calls: [WLT, XT],
+      value: "fallback text",
+    },
+    {
+      name: "empty clipboard",
+      platform: "linux",
+      env: WL,
+      kind: "text",
+      run: { "wl-paste": "" },
+      calls: [WLT],
+      code: "no_content",
+    },
+    {
+      name: "tool error",
+      platform: "linux",
+      env: WL,
+      kind: "text",
+      run: { "wl-paste": new Error("Nothing is copied") },
+      calls: [WLT],
+      code: "no_content",
+    },
     { name: "no Linux tool", platform: "linux", env: BOTH, kind: "text", run: {}, calls: [WLT, XT], code: "no_tool" },
-    { name: "pbpaste", platform: "darwin", env: NONE, kind: "text", run: { pbpaste: "mac text" }, calls: ["pbpaste"], value: "mac text" },
+    {
+      name: "pbpaste",
+      platform: "darwin",
+      env: NONE,
+      kind: "text",
+      run: { pbpaste: "mac text" },
+      calls: ["pbpaste"],
+      value: "mac text",
+    },
     { name: "no pbpaste", platform: "darwin", env: NONE, kind: "text", run: {}, calls: ["pbpaste"], code: "no_tool" },
-    { name: "powershell.exe keeps CRLF", platform: "win32", env: NONE, kind: "text", run: { [PS]: "win text\r\nline2" }, calls: [PS], value: "win text\r\nline2" },
-    { name: "missing powershell.exe falls back to pwsh", platform: "win32", env: NONE, kind: "text", run: { pwsh: "pwsh text" }, calls: [PS, PWSH], value: "pwsh text" },
+    {
+      name: "powershell.exe keeps CRLF",
+      platform: "win32",
+      env: NONE,
+      kind: "text",
+      run: { [PS]: "win text\r\nline2" },
+      calls: [PS],
+      value: "win text\r\nline2",
+    },
+    {
+      name: "missing powershell.exe falls back to pwsh",
+      platform: "win32",
+      env: NONE,
+      kind: "text",
+      run: { pwsh: "pwsh text" },
+      calls: [PS, PWSH],
+      value: "pwsh text",
+    },
     // Write.
-    { name: "wl-copy on Wayland", platform: "linux", env: WL, kind: "write", run: { "wl-copy": OK }, calls: [WLC], value: "hi" },
-    { name: "xclip -selection clipboard on X11", platform: "linux", env: X11, kind: "write", run: { xclip: OK }, calls: [XC], value: "hi" },
-    { name: "missing wl-copy falls back to xclip", platform: "linux", env: BOTH, kind: "write", run: { xclip: OK }, calls: [WLC, XC], value: "hi" },
+    {
+      name: "wl-copy on Wayland",
+      platform: "linux",
+      env: WL,
+      kind: "write",
+      run: { "wl-copy": OK },
+      calls: [WLC],
+      value: "hi",
+    },
+    {
+      name: "xclip -selection clipboard on X11",
+      platform: "linux",
+      env: X11,
+      kind: "write",
+      run: { xclip: OK },
+      calls: [XC],
+      value: "hi",
+    },
+    {
+      name: "missing wl-copy falls back to xclip",
+      platform: "linux",
+      env: BOTH,
+      kind: "write",
+      run: { xclip: OK },
+      calls: [WLC, XC],
+      value: "hi",
+    },
     { name: "no Linux tool", platform: "linux", env: BOTH, kind: "write", run: {}, calls: [WLC, XC], code: "no_tool" },
-    { name: "a failing tool surfaces its error", platform: "linux", env: X11, kind: "write", run: { xclip: EXIT3 }, calls: [XC], code: "failed" },
-    { name: "pbcopy", platform: "darwin", env: NONE, kind: "write", run: { pbcopy: OK }, calls: ["pbcopy"], value: "hi" },
+    {
+      name: "a failing tool surfaces its error",
+      platform: "linux",
+      env: X11,
+      kind: "write",
+      run: { xclip: EXIT3 },
+      calls: [XC],
+      code: "failed",
+    },
+    {
+      name: "pbcopy",
+      platform: "darwin",
+      env: NONE,
+      kind: "write",
+      run: { pbcopy: OK },
+      calls: ["pbcopy"],
+      value: "hi",
+    },
     { name: "no pbcopy", platform: "darwin", env: NONE, kind: "write", run: {}, calls: ["pbcopy"], code: "no_tool" },
-    { name: "missing powershell.exe falls back to pwsh", platform: "win32", env: NONE, kind: "write", run: { pwsh: OK }, calls: [PS, PWSH], value: "hi" },
+    {
+      name: "missing powershell.exe falls back to pwsh",
+      platform: "win32",
+      env: NONE,
+      kind: "write",
+      run: { pwsh: OK },
+      calls: [PS, PWSH],
+      value: "hi",
+    },
     { name: "no PowerShell", platform: "win32", env: NONE, kind: "write", run: {}, calls: [PS, PWSH], code: "no_tool" },
   ];
 
@@ -242,17 +546,47 @@ describe("clipboard reads", () => {
     { name: "macOS pngpaste bytes over the cap", platform: "darwin", env: NONE, run: { pngpaste: HUGE_PNG } },
     { name: "Windows base64 over the cap", platform: "win32", env: NONE, run: { [PS]: HUGE_PNG.toString("base64") } },
   ])("refuses clipboard images over 20 MB: $name", async ({ platform, env, run }) => {
-    await expect(
-      readClipboardImage({ env, run: fakeRunners(run).run, platform }),
-    ).rejects.toMatchObject({ code: "too_large" });
+    await expect(readClipboardImage({ env, run: fakeRunners(run).run, platform })).rejects.toMatchObject({
+      code: "too_large",
+    });
   });
 
   it.each([
-    { name: "image on the clipboard", image: PNG_BYTES, text: "unused", calls: [WLI], expected: { value: { kind: "image", image: PNG_IMAGE } } },
-    { name: "no image, text present", image: NO_CONTENT, text: "pasted text", calls: [WLI, WLT], expected: { value: { kind: "text", text: "pasted text" } } },
-    { name: "neither image nor text", image: NO_CONTENT, text: new Error("Nothing is copied"), calls: [WLI, WLT], expected: { error: expect.objectContaining({ code: "no_content" }) } },
-    { name: "no tool at all", image: fail({ code: "ENOENT" }), text: fail({ code: "ENOENT" }), calls: [WLI, WLT], expected: { error: expect.objectContaining({ code: "no_tool" }) } },
-    { name: "image over 20 MB, text never read", image: HUGE_PNG, text: "unused", calls: [WLI], expected: { error: expect.objectContaining({ code: "too_large" }) } },
+    {
+      name: "image on the clipboard",
+      image: PNG_BYTES,
+      text: "unused",
+      calls: [WLI],
+      expected: { value: { kind: "image", image: PNG_IMAGE } },
+    },
+    {
+      name: "no image, text present",
+      image: NO_CONTENT,
+      text: "pasted text",
+      calls: [WLI, WLT],
+      expected: { value: { kind: "text", text: "pasted text" } },
+    },
+    {
+      name: "neither image nor text",
+      image: NO_CONTENT,
+      text: new Error("Nothing is copied"),
+      calls: [WLI, WLT],
+      expected: { error: expect.objectContaining({ code: "no_content" }) },
+    },
+    {
+      name: "no tool at all",
+      image: fail({ code: "ENOENT" }),
+      text: fail({ code: "ENOENT" }),
+      calls: [WLI, WLT],
+      expected: { error: expect.objectContaining({ code: "no_tool" }) },
+    },
+    {
+      name: "image over 20 MB, text never read",
+      image: HUGE_PNG,
+      text: "unused",
+      calls: [WLI],
+      expected: { error: expect.objectContaining({ code: "too_large" }) },
+    },
   ])("readClipboardContent prefers an image, then text: $name", async ({ image, text, calls, expected }) => {
     const seen: string[] = [];
     const run: CommandRunner = async (cmd, args) => {
@@ -331,9 +665,7 @@ describe("defaultWriteRunner (real child process)", () => {
   });
 
   it("rejects on a non-zero exit and survives EPIPE on a command that ignores stdin", async () => {
-    await expect(
-      defaultWriteRunner(process.execPath, ["-e", "process.exit(3)"], "x"),
-    ).rejects.toThrow(/code 3/);
+    await expect(defaultWriteRunner(process.execPath, ["-e", "process.exit(3)"], "x")).rejects.toThrow(/code 3/);
     await expect(
       defaultWriteRunner(process.execPath, ["-e", "process.exit(0)"], "y".repeat(1 << 20)),
     ).resolves.toBeUndefined();
@@ -379,9 +711,7 @@ describe.runIf(isPosix)("real runners with fake clipboard binaries on PATH", () 
     await expect(readClipboardImage({ env: { DISPLAY: ":1" }, platform: "linux" })).rejects.toMatchObject({
       code: "no_content",
     });
-    await expect(writeClipboardText("x", { env: { DISPLAY: ":1" }, platform: "linux" })).rejects.toThrow(
-      /code 3/,
-    );
+    await expect(writeClipboardText("x", { env: { DISPLAY: ":1" }, platform: "linux" })).rejects.toThrow(/code 3/);
 
     fake("pngpaste", "exit 1");
     fake("osascript", `printf '%s' '${PNG_B64}'`);
@@ -490,8 +820,16 @@ describe("pasted image files", () => {
       ["an upper-case .JPG file", () => put("b.JPG", JPEG_BYTES), image(JPEG_BYTES, "image/jpeg")],
       ["a .jpeg file", () => put("c.jpeg", JPEG_BYTES), image(JPEG_BYTES, "image/jpeg")],
       ["a .webp file", () => put("d.webp", WEBP_BYTES), image(WEBP_BYTES, "image/webp")],
-      ["a file:// URL with a space", () => pathToFileURL(put("my shot.png", PNG_FILE_BYTES)).href, image(PNG_FILE_BYTES, "image/png")],
-      ["a .png holding JPEG bytes (MIME from magic bytes)", () => put("mislabeled.png", JPEG_BYTES), image(JPEG_BYTES, "image/jpeg")],
+      [
+        "a file:// URL with a space",
+        () => pathToFileURL(put("my shot.png", PNG_FILE_BYTES)).href,
+        image(PNG_FILE_BYTES, "image/png"),
+      ],
+      [
+        "a .png holding JPEG bytes (MIME from magic bytes)",
+        () => put("mislabeled.png", JPEG_BYTES),
+        image(JPEG_BYTES, "image/jpeg"),
+      ],
       ["a .png holding text", () => put("fake.png", "just some text"), { code: "failed" }],
       [
         "a .png that can't be read",
@@ -510,7 +848,11 @@ describe("pasted image files", () => {
       ],
       ["a missing .png", () => path.join(dir, "missing.png"), null],
       ["a .txt file", () => put("notes.txt", "hi"), null],
-      ["a directory named .png", () => (fs.mkdirSync(path.join(dir, "folder.png")), path.join(dir, "folder.png")), null],
+      [
+        "a directory named .png",
+        () => (fs.mkdirSync(path.join(dir, "folder.png")), path.join(dir, "folder.png")),
+        null,
+      ],
       ["ordinary text", () => "hello world", null],
     ])("%s", async (_name, setup, expected) => {
       const result = load(mode, setup(mode));
@@ -562,11 +904,7 @@ describe("pasted image files", () => {
 });
 
 // ---- copy-targets ----
-function entry(
-  id: string,
-  role: TranscriptEntry["role"],
-  text: string,
-): TranscriptEntry {
+function entry(id: string, role: TranscriptEntry["role"], text: string): TranscriptEntry {
   return { id, role, text, toolCalls: [], blocks: [] };
 }
 
@@ -577,10 +915,7 @@ describe("extractCopyTargets", () => {
   });
 
   it("returns 1 target for a single plain assistant reply", () => {
-    const targets = extractCopyTargets([
-      entry("u1", "user", "hi"),
-      entry("a1", "assistant", "Hello there!"),
-    ]);
+    const targets = extractCopyTargets([entry("u1", "user", "hi"), entry("a1", "assistant", "Hello there!")]);
     expect(targets).toHaveLength(1);
     expect(targets[0]).toMatchObject({
       kind: "response",
@@ -643,9 +978,10 @@ function enoent(): Error {
   return Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
 }
 
-function recordingWriteRunner(
-  impl: (cmd: string, args: readonly string[], input: string) => void | Error,
-): { run: WriteCommandRunner; calls: Array<[string, readonly string[], string]> } {
+function recordingWriteRunner(impl: (cmd: string, args: readonly string[], input: string) => void | Error): {
+  run: WriteCommandRunner;
+  calls: Array<[string, readonly string[], string]>;
+} {
   const calls: Array<[string, readonly string[], string]> = [];
   const run: WriteCommandRunner = async (cmd, args, input) => {
     calls.push([cmd, args, input]);

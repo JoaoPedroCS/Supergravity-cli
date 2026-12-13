@@ -49,14 +49,9 @@ interface SlashSuggestionCatalog {
   skills: SlashSuggestion[];
 }
 
-const slashSuggestionCatalogs = new WeakMap<
-  readonly AvailableCommand[],
-  SlashSuggestionCatalog
->();
+const slashSuggestionCatalogs = new WeakMap<readonly AvailableCommand[], SlashSuggestionCatalog>();
 
-function getSlashSuggestionCatalog(
-  availableCommands: readonly AvailableCommand[],
-): SlashSuggestionCatalog {
+function getSlashSuggestionCatalog(availableCommands: readonly AvailableCommand[]): SlashSuggestionCatalog {
   const cached = slashSuggestionCatalogs.get(availableCommands);
   if (cached) {
     return cached;
@@ -175,8 +170,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   },
   {
     name: "reload",
-    description:
-      "Rebuild this session's transcript from agy's history",
+    description: "Rebuild this session's transcript from agy's history",
   },
   {
     name: "restart",
@@ -203,10 +197,7 @@ export function formatCompactFeedback(
   autoCompact: ParsedAutoCompactOverride | null,
 ): string {
   const percentOf = (usage: ContextUsage): number =>
-    computeAutoCompactPercent(
-      usage.used,
-      resolveAutoCompactWindow(usage.size, autoCompact).windowTokens,
-    );
+    computeAutoCompactPercent(usage.used, resolveAutoCompactWindow(usage.size, autoCompact).windowTokens);
   const hasBefore = before !== null && before.size > 0;
   const hasAfter = after !== null && after.size > 0;
   if (hasBefore && hasAfter) {
@@ -247,8 +238,7 @@ export function buildSlashSuggestions(
   if (needle.length === 0) {
     return catalog;
   }
-  const ranked: { suggestion: SlashSuggestion; tier: number; score: number; order: number }[] =
-    [];
+  const ranked: { suggestion: SlashSuggestion; tier: number; score: number; order: number }[] = [];
   catalog.forEach((suggestion, order) => {
     let best: { tier: number; score: number } | null = null;
     for (const name of [suggestion.name, ...(suggestion.aliases ?? [])]) {
@@ -340,7 +330,10 @@ export function buildHelpItems(availableCommands: readonly AvailableCommand[]): 
 
 /** Items whose keys, text, terms, section or id contain every word of `query` (any case). */
 export function filterHelpItems(items: readonly HelpItem[], query: string): HelpItem[] {
-  const words = query.toLowerCase().split(/\s+/).filter((word) => word.length > 0);
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word.length > 0);
   if (words.length === 0) return [...items];
   return items.filter((item) => {
     const haystack = [item.keys, item.text, item.terms, item.section, item.id].join(" ").toLowerCase();
@@ -429,10 +422,7 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
  * Check whether a slash command name is advertised by the agent in
  * `available_commands_update`.
  */
-export function isAdvertisedCommand(
-  name: string,
-  availableCommands: readonly AvailableCommand[],
-): boolean {
+export function isAdvertisedCommand(name: string, availableCommands: readonly AvailableCommand[]): boolean {
   if (name.length === 0) {
     return false;
   }

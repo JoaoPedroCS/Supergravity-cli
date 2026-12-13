@@ -1,10 +1,6 @@
 import React from "react";
 import { Box, Text, useInput } from "ink";
-import {
-  isValidEffortLevel,
-  resolveModelDisplayName,
-  type EffortLevel,
-} from "../domain/models.js";
+import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { AvailableModel, SessionState } from "../types/acp.js";
 import {
@@ -34,10 +30,7 @@ export interface CustomOrchestratorViewProps {
   defaultOnly?: boolean;
   maxHeightRows?: number;
   columns?: number;
-  onApply: (
-    selection: CustomOrchestratorSelection,
-    options: { saveAsDefault: boolean },
-  ) => void;
+  onApply: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
   onBack: () => void;
 }
 
@@ -53,10 +46,7 @@ interface Draft {
   column: "model" | "effort";
 }
 
-function getValidEffortLevels(
-  session: SessionState,
-  modelId: string,
-): EffortLevel[] {
+function getValidEffortLevels(session: SessionState, modelId: string): EffortLevel[] {
   return getEffortLevelsForModel(session, modelId)
     .map((level) => level.value)
     .filter(isValidEffortLevel);
@@ -76,16 +66,11 @@ export function pickInitialPlannerModel(
   return models[0]?.modelId ?? "";
 }
 
-export function pickInitialBuilderModel(
-  models: readonly AvailableModel[],
-  configuredModelId?: string,
-): string {
+export function pickInitialBuilderModel(models: readonly AvailableModel[], configuredModelId?: string): string {
   if (configuredModelId && models.some((m) => m.modelId === configuredModelId)) {
     return configuredModelId;
   }
-  const fast = models.find(
-    (m) => FAST_BUILDER_RE.test(m.modelId) || FAST_BUILDER_RE.test(m.name),
-  );
+  const fast = models.find((m) => FAST_BUILDER_RE.test(m.modelId) || FAST_BUILDER_RE.test(m.name));
   return fast?.modelId ?? models[0]?.modelId ?? "";
 }
 
@@ -115,11 +100,7 @@ function plannerEffortOf(session: SessionState, draft: Draft): EffortLevel | und
 }
 
 function builderEffortOf(session: SessionState, draft: Draft): EffortLevel | undefined {
-  return clampEffort(
-    getValidEffortLevels(session, draft.builderModelId),
-    draft.builderEffort,
-    "medium",
-  );
+  return clampEffort(getValidEffortLevels(session, draft.builderModelId), draft.builderEffort, "medium");
 }
 
 function cycleIndex(current: number, length: number, delta: -1 | 1): number {
@@ -256,11 +237,7 @@ export function CustomOrchestratorView({
       ? {
           ...current,
           plannerModelId: nextModelId,
-          plannerEffort: clampEffort(
-            nextLevels,
-            current.plannerEffort,
-            getDefaultEffortForModel(nextModelId),
-          ),
+          plannerEffort: clampEffort(nextLevels, current.plannerEffort, getDefaultEffortForModel(nextModelId)),
         }
       : {
           ...current,
@@ -271,10 +248,7 @@ export function CustomOrchestratorView({
 
   const cycleEffort = (current: Draft, delta: -1 | 1): Draft => {
     const planner = current.row === 0;
-    const levels = getValidEffortLevels(
-      session,
-      planner ? current.plannerModelId : current.builderModelId,
-    );
+    const levels = getValidEffortLevels(session, planner ? current.plannerModelId : current.builderModelId);
     if (levels.length <= 1) return current;
     const effort = planner ? plannerEffortOf(session, current) : builderEffortOf(session, current);
     const next = levels[cycleIndex(effort ? levels.indexOf(effort) : 0, levels.length, delta)];
@@ -314,9 +288,7 @@ export function CustomOrchestratorView({
     }
     if (key.leftArrow || key.rightArrow) {
       const delta: -1 | 1 = key.leftArrow ? -1 : 1;
-      setDraft((current) =>
-        current.column === "model" ? cycleModel(current, delta) : cycleEffort(current, delta),
-      );
+      setDraft((current) => (current.column === "model" ? cycleModel(current, delta) : cycleEffort(current, delta)));
       return;
     }
     if (!key.ctrl && !key.meta && (input === "[" || input === "]")) {
@@ -332,12 +304,8 @@ export function CustomOrchestratorView({
     }
   });
 
-  const plannerName =
-    collapseWhitespace(resolveModelDisplayName(plannerModelId, models)) ||
-    plannerModelId;
-  const builderName =
-    collapseWhitespace(resolveModelDisplayName(builderModelId, models)) ||
-    builderModelId;
+  const plannerName = collapseWhitespace(resolveModelDisplayName(plannerModelId, models)) || plannerModelId;
+  const builderName = collapseWhitespace(resolveModelDisplayName(builderModelId, models)) || builderModelId;
   const plannerModelIdx = Math.max(
     0,
     models.findIndex((m) => m.modelId === plannerModelId),
@@ -358,9 +326,7 @@ export function CustomOrchestratorView({
   const showXhighWarning = effectiveBuilderEffort === "xhigh";
   const contentRows = (narrow ? 4 : 2) + (showXhighWarning ? 1 : 0);
   const budget =
-    maxHeightRows !== undefined && Number.isFinite(maxHeightRows)
-      ? Math.max(1, Math.floor(maxHeightRows))
-      : null;
+    maxHeightRows !== undefined && Number.isFinite(maxHeightRows) ? Math.max(1, Math.floor(maxHeightRows)) : null;
   const extraRows = budget === null ? Number.POSITIVE_INFINITY : budget - contentRows;
   const fullSpacerRows = 6 + (showXhighWarning ? 1 : 0);
   const condensed = extraRows < 4;
@@ -437,9 +403,7 @@ export function CustomOrchestratorView({
                       <Text>{modelPad}</Text>
                     </>
                   ) : (
-                    <Text dimColor={!isRowActive}>
-                      {`   ${row.modelName}   ${modelPad}`}
-                    </Text>
+                    <Text dimColor={!isRowActive}>{`   ${row.modelName}   ${modelPad}`}</Text>
                   )}
                   <Text>{"   "}</Text>
                   <Text dimColor>{row.posText.padEnd(posWidth)}</Text>

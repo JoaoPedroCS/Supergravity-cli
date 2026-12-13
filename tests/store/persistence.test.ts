@@ -131,31 +131,28 @@ describe("writeFileAtomic", () => {
     { platform: "win32", code: "EBUSY", failures: Infinity, calls: 4, ok: false },
     { platform: "win32", code: "EACCES", failures: Infinity, calls: 1, ok: false },
     { platform: "linux", code: "EBUSY", failures: Infinity, calls: 1, ok: false },
-  ] as const)("$platform: rename failing $failures times with $code is tried $calls times", ({
-    platform,
-    code,
-    failures,
-    calls,
-    ok,
-  }) => {
-    const file = path.join(mk(), "s", "f.json");
-    const realRename = fs.renameSync;
-    let n = 0;
-    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
-      n += 1;
-      if (n <= failures) throw errno(code);
-      realRename(from, to);
-    });
-    let thrown: unknown = null;
-    try {
-      withPlatform(platform, () => writeFileAtomic(file, "x"));
-    } catch (error) {
-      thrown = (error as NodeJS.ErrnoException).code;
-    }
-    expect(thrown).toBe(ok ? null : code);
-    expect(n).toBe(calls);
-    expect(fs.readdirSync(path.dirname(file))).toEqual(ok ? ["f.json"] : []);
-  });
+  ] as const)(
+    "$platform: rename failing $failures times with $code is tried $calls times",
+    ({ platform, code, failures, calls, ok }) => {
+      const file = path.join(mk(), "s", "f.json");
+      const realRename = fs.renameSync;
+      let n = 0;
+      vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        n += 1;
+        if (n <= failures) throw errno(code);
+        realRename(from, to);
+      });
+      let thrown: unknown = null;
+      try {
+        withPlatform(platform, () => writeFileAtomic(file, "x"));
+      } catch (error) {
+        thrown = (error as NodeJS.ErrnoException).code;
+      }
+      expect(thrown).toBe(ok ? null : code);
+      expect(n).toBe(calls);
+      expect(fs.readdirSync(path.dirname(file))).toEqual(ok ? ["f.json"] : []);
+    },
+  );
 });
 
 // ---- state-dir ----
@@ -169,28 +166,128 @@ describe("state-dir", () => {
   const winLocal = "C:\\Users\\Alice\\AppData\\Local";
 
   it.each([
-    { fn: "state", env: { XDG_STATE_HOME: "/x/state" }, home: undefined, platform: "linux", expected: path.join("/x/state", "supergravity") },
-    { fn: "legacy", env: { XDG_STATE_HOME: "/x/state" }, home: undefined, platform: "linux", expected: path.join("/x/state", "anti-friction") },
-    { fn: "stats", env: { XDG_STATE_HOME: "/x/state" }, home: undefined, platform: "linux", expected: path.join("/x/state", "supergravity", "stats.jsonl") },
-    { fn: "quota", env: { XDG_STATE_HOME: "/x/state" }, home: undefined, platform: "linux", expected: path.join("/x/state", "supergravity", "quota-cache.json") },
-    { fn: "state", env: {}, home: "/home/a", platform: "linux", expected: path.join("/home/a", ".local", "state", "supergravity") },
-    { fn: "state", env: { XDG_STATE_HOME: "  " }, home: "/home/a", platform: "linux", expected: path.join("/home/a", ".local", "state", "supergravity") },
-    { fn: "state", env: { XDG_STATE_HOME: "rel" }, home: "/home/a", platform: "linux", expected: path.join("/home/a", ".local", "state", "supergravity") },
-    { fn: "state", env: { HOME: "/home/b" }, home: undefined, platform: "linux", expected: path.join("/home/b", ".local", "state", "supergravity") },
-    { fn: "stats", env: {}, home: "/home/a", platform: "linux", expected: path.join("/home/a", ".local", "state", "supergravity", "stats.jsonl") },
-    { fn: "stats", env: { HOME: "/home/b" }, home: undefined, platform: "linux", expected: path.join("/home/b", ".local", "state", "supergravity", "stats.jsonl") },
-    { fn: "state", env: { XDG_STATE_HOME: "D:\\xdg-state", LOCALAPPDATA: winLocal }, home: undefined, platform: "win32", expected: "D:\\xdg-state\\supergravity" },
-    { fn: "state", env: { LOCALAPPDATA: winLocal }, home: undefined, platform: "win32", expected: `${winLocal}\\supergravity` },
-    { fn: "state", env: { LOCALAPPDATA: "rel", USERPROFILE: "C:\\Users\\Alice" }, home: undefined, platform: "win32", expected: `${winLocal}\\supergravity` },
-    { fn: "legacy", env: { LOCALAPPDATA: winLocal }, home: undefined, platform: "win32", expected: `${winLocal}\\anti-friction` },
-    { fn: "quota", env: { LOCALAPPDATA: winLocal }, home: undefined, platform: "win32", expected: `${winLocal}\\supergravity\\quota-cache.json` },
+    {
+      fn: "state",
+      env: { XDG_STATE_HOME: "/x/state" },
+      home: undefined,
+      platform: "linux",
+      expected: path.join("/x/state", "supergravity"),
+    },
+    {
+      fn: "legacy",
+      env: { XDG_STATE_HOME: "/x/state" },
+      home: undefined,
+      platform: "linux",
+      expected: path.join("/x/state", "anti-friction"),
+    },
+    {
+      fn: "stats",
+      env: { XDG_STATE_HOME: "/x/state" },
+      home: undefined,
+      platform: "linux",
+      expected: path.join("/x/state", "supergravity", "stats.jsonl"),
+    },
+    {
+      fn: "quota",
+      env: { XDG_STATE_HOME: "/x/state" },
+      home: undefined,
+      platform: "linux",
+      expected: path.join("/x/state", "supergravity", "quota-cache.json"),
+    },
+    {
+      fn: "state",
+      env: {},
+      home: "/home/a",
+      platform: "linux",
+      expected: path.join("/home/a", ".local", "state", "supergravity"),
+    },
+    {
+      fn: "state",
+      env: { XDG_STATE_HOME: "  " },
+      home: "/home/a",
+      platform: "linux",
+      expected: path.join("/home/a", ".local", "state", "supergravity"),
+    },
+    {
+      fn: "state",
+      env: { XDG_STATE_HOME: "rel" },
+      home: "/home/a",
+      platform: "linux",
+      expected: path.join("/home/a", ".local", "state", "supergravity"),
+    },
+    {
+      fn: "state",
+      env: { HOME: "/home/b" },
+      home: undefined,
+      platform: "linux",
+      expected: path.join("/home/b", ".local", "state", "supergravity"),
+    },
+    {
+      fn: "stats",
+      env: {},
+      home: "/home/a",
+      platform: "linux",
+      expected: path.join("/home/a", ".local", "state", "supergravity", "stats.jsonl"),
+    },
+    {
+      fn: "stats",
+      env: { HOME: "/home/b" },
+      home: undefined,
+      platform: "linux",
+      expected: path.join("/home/b", ".local", "state", "supergravity", "stats.jsonl"),
+    },
+    {
+      fn: "state",
+      env: { XDG_STATE_HOME: "D:\\xdg-state", LOCALAPPDATA: winLocal },
+      home: undefined,
+      platform: "win32",
+      expected: "D:\\xdg-state\\supergravity",
+    },
+    {
+      fn: "state",
+      env: { LOCALAPPDATA: winLocal },
+      home: undefined,
+      platform: "win32",
+      expected: `${winLocal}\\supergravity`,
+    },
+    {
+      fn: "state",
+      env: { LOCALAPPDATA: "rel", USERPROFILE: "C:\\Users\\Alice" },
+      home: undefined,
+      platform: "win32",
+      expected: `${winLocal}\\supergravity`,
+    },
+    {
+      fn: "legacy",
+      env: { LOCALAPPDATA: winLocal },
+      home: undefined,
+      platform: "win32",
+      expected: `${winLocal}\\anti-friction`,
+    },
+    {
+      fn: "quota",
+      env: { LOCALAPPDATA: winLocal },
+      home: undefined,
+      platform: "win32",
+      expected: `${winLocal}\\supergravity\\quota-cache.json`,
+    },
   ] as const)("$platform $fn path for $env (home $home)", ({ fn, env, home, platform, expected }) => {
     expect(resolvers[fn](env, home, platform)).toBe(expected);
   });
 
   it.each([
-    { has: ["anti-friction"], status: "migrated", warning: undefined, after: { "anti-friction": null, supergravity: "anti-friction" } },
-    { has: ["supergravity"], status: "already_new", warning: undefined, after: { "anti-friction": null, supergravity: "supergravity" } },
+    {
+      has: ["anti-friction"],
+      status: "migrated",
+      warning: undefined,
+      after: { "anti-friction": null, supergravity: "anti-friction" },
+    },
+    {
+      has: ["supergravity"],
+      status: "already_new",
+      warning: undefined,
+      after: { "anti-friction": null, supergravity: "supergravity" },
+    },
     {
       has: ["anti-friction", "supergravity"],
       status: "conflict",
@@ -211,7 +308,9 @@ describe("state-dir", () => {
       const file = path.join(xdg, name, "sessions.json");
       expect(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null).toBe(content);
     }
-    expect(fs.readdirSync(xdg).sort()).toEqual(Object.keys(after).filter((n) => after[n as keyof typeof after] !== null));
+    expect(fs.readdirSync(xdg).sort()).toEqual(
+      Object.keys(after).filter((n) => after[n as keyof typeof after] !== null),
+    );
   });
 });
 
@@ -227,17 +326,73 @@ describe("local-config", () => {
     invalid: unknown[];
   }> = [
     { field: "quotaEnabled", setter: "setQuotaEnabled", def: true, valid: false, stored: false, invalid: ["no", 0] },
-    { field: "notifications", setter: "setNotifications", def: undefined, valid: false, stored: false, invalid: ["yes"] },
+    {
+      field: "notifications",
+      setter: "setNotifications",
+      def: undefined,
+      valid: false,
+      stored: false,
+      invalid: ["yes"],
+    },
     { field: "stickyHeader", setter: "setStickyHeader", def: true, valid: false, stored: false, invalid: ["nope"] },
-    { field: "headerSize", setter: "setHeaderSize", def: "full", valid: "small", stored: "small", invalid: ["tiny", "giant"] },
-    { field: "chrome", setter: "setChrome", def: "standard", valid: "compact", stored: "compact", invalid: ["slim", 1] },
+    {
+      field: "headerSize",
+      setter: "setHeaderSize",
+      def: "full",
+      valid: "small",
+      stored: "small",
+      invalid: ["tiny", "giant"],
+    },
+    {
+      field: "chrome",
+      setter: "setChrome",
+      def: "standard",
+      valid: "compact",
+      stored: "compact",
+      invalid: ["slim", 1],
+    },
     { field: "fileIcons", setter: "setFileIcons", def: "unicode", valid: "nerd", stored: "nerd", invalid: ["emoji"] },
-    { field: "chatDetail", setter: "setChatDetail", def: "detailed", valid: "minimal", stored: "minimal", invalid: ["loud"] },
-    { field: "chatDetail", setter: "setChatDetail", def: "detailed", valid: "balanced", stored: "balanced", invalid: ["loud"] },
+    {
+      field: "chatDetail",
+      setter: "setChatDetail",
+      def: "detailed",
+      valid: "minimal",
+      stored: "minimal",
+      invalid: ["loud"],
+    },
+    {
+      field: "chatDetail",
+      setter: "setChatDetail",
+      def: "detailed",
+      valid: "balanced",
+      stored: "balanced",
+      invalid: ["loud"],
+    },
     // Legacy "focused" silently maps to "minimal".
-    { field: "chatDetail", setter: "setChatDetail", def: "detailed", valid: "focused", stored: "minimal", invalid: ["loud"] },
-    { field: "defaultModel", setter: "setDefaultModel", def: undefined, valid: "claude-opus-5-5", stored: "claude-opus-5-5", invalid: ["", 42] },
-    { field: "defaultMode", setter: "setDefaultMode", def: CONFIG_DEFAULTS.defaultMode, valid: "plan", stored: "plan", invalid: ["", 7] },
+    {
+      field: "chatDetail",
+      setter: "setChatDetail",
+      def: "detailed",
+      valid: "focused",
+      stored: "minimal",
+      invalid: ["loud"],
+    },
+    {
+      field: "defaultModel",
+      setter: "setDefaultModel",
+      def: undefined,
+      valid: "claude-opus-5-5",
+      stored: "claude-opus-5-5",
+      invalid: ["", 42],
+    },
+    {
+      field: "defaultMode",
+      setter: "setDefaultMode",
+      def: CONFIG_DEFAULTS.defaultMode,
+      valid: "plan",
+      stored: "plan",
+      invalid: ["", 7],
+    },
     ...VALID_EFFORT_LEVELS.map((effort) => ({
       field: "defaultEffort" as const,
       setter: "setDefaultEffort" as const,
@@ -246,7 +401,14 @@ describe("local-config", () => {
       stored: effort,
       invalid: ["turbo", "", "HIGH", 42, null, true, {}],
     })),
-    { field: "defaultRole", setter: "update" as never, def: undefined, valid: "planner", stored: "planner", invalid: ["builder"] },
+    {
+      field: "defaultRole",
+      setter: "update" as never,
+      def: undefined,
+      valid: "planner",
+      stored: "planner",
+      invalid: ["builder"],
+    },
     {
       field: "autoCompactOverride",
       setter: "setAutoCompactOverride",
@@ -291,38 +453,34 @@ describe("local-config", () => {
       rows: fields,
     },
   ])("$kind", ({ open, rows }) => {
-    it.each(rows)("$field: default, valid $valid, invalid values and reset", ({
-      field,
-      setter,
-      def,
-      valid,
-      stored,
-      invalid,
-    }) => {
-      const set = (store: LocalConfigStore, value: unknown): LocalConfig =>
-        (setter as string) === "update"
-          ? store.update({ [field]: value })
-          : (store[setter] as (v: unknown) => LocalConfig)(value);
-      const { store, reload, onDisk } = open();
-      expect(field in store.get()).toBe(def !== undefined);
-      expect(store.get()[field]).toEqual(def);
+    it.each(rows)(
+      "$field: default, valid $valid, invalid values and reset",
+      ({ field, setter, def, valid, stored, invalid }) => {
+        const set = (store: LocalConfigStore, value: unknown): LocalConfig =>
+          (setter as string) === "update"
+            ? store.update({ [field]: value })
+            : (store[setter] as (v: unknown) => LocalConfig)(value);
+        const { store, reload, onDisk } = open();
+        expect(field in store.get()).toBe(def !== undefined);
+        expect(store.get()[field]).toEqual(def);
 
-      for (const bad of invalid) {
-        expect(open({ [field]: bad }).store.get()[field]).toEqual(def);
-      }
+        for (const bad of invalid) {
+          expect(open({ [field]: bad }).store.get()[field]).toEqual(def);
+        }
 
-      expect(set(store, valid)[field]).toEqual(stored);
-      expect(reload()[field]).toEqual(stored);
-      for (const bad of invalid) {
-        expect(set(store, bad)[field]).toEqual(stored);
-      }
-      expect(reload()[field]).toEqual(stored);
+        expect(set(store, valid)[field]).toEqual(stored);
+        expect(reload()[field]).toEqual(stored);
+        for (const bad of invalid) {
+          expect(set(store, bad)[field]).toEqual(stored);
+        }
+        expect(reload()[field]).toEqual(stored);
 
-      // undefined resets a required field and deletes an optional one.
-      expect(set(store, undefined)[field]).toEqual(def);
-      expect(field in onDisk()).toBe(def !== undefined);
-      expect(reload()[field]).toEqual(def);
-    });
+        // undefined resets a required field and deletes an optional one.
+        expect(set(store, undefined)[field]).toEqual(def);
+        expect(field in onDisk()).toBe(def !== undefined);
+        expect(reload()[field]).toEqual(def);
+      },
+    );
   });
 
   it("store persists across reloads: two instances read-merge-write each other's fields", () => {
@@ -370,14 +528,42 @@ describe("local-config", () => {
 
   it.each([
     { row: "maxParallel >= 1", raw: { maxParallel: 0 }, expected: { maxParallel: 1 } },
-    { row: "maxConsecutiveBuilderFailures >= 1", raw: { maxConsecutiveBuilderFailures: -5 }, expected: { maxConsecutiveBuilderFailures: 1 } },
+    {
+      row: "maxConsecutiveBuilderFailures >= 1",
+      raw: { maxConsecutiveBuilderFailures: -5 },
+      expected: { maxConsecutiveBuilderFailures: 1 },
+    },
     { row: "builderIdleTtlSeconds >= 60", raw: { builderIdleTtlSeconds: 10 }, expected: { builderIdleTtlSeconds: 60 } },
-    { row: "maxBuilderTurnsBeforeRecycle truncates, >= 1", raw: { maxBuilderTurnsBeforeRecycle: 0.9 }, expected: { maxBuilderTurnsBeforeRecycle: 1 } },
-    { row: "non-number keeps the base", raw: { maxParallel: "9", enabled: "yes" }, expected: { maxParallel: DEFAULT_ORCHESTRATOR_CONFIG.maxParallel, enabled: false } },
+    {
+      row: "maxBuilderTurnsBeforeRecycle truncates, >= 1",
+      raw: { maxBuilderTurnsBeforeRecycle: 0.9 },
+      expected: { maxBuilderTurnsBeforeRecycle: 1 },
+    },
+    {
+      row: "non-number keeps the base",
+      raw: { maxParallel: "9", enabled: "yes" },
+      expected: { maxParallel: DEFAULT_ORCHESTRATOR_CONFIG.maxParallel, enabled: false },
+    },
     {
       row: "keepalive clamps",
-      raw: { plannerCacheKeepalive: { enabled: true, onlyWhileBuildersActive: false, intervalSeconds: 5, maxPings: -2, minContextTokens: -100 } },
-      expected: { plannerCacheKeepalive: { enabled: true, onlyWhileBuildersActive: false, intervalSeconds: 30, maxPings: 0, minContextTokens: 0 } },
+      raw: {
+        plannerCacheKeepalive: {
+          enabled: true,
+          onlyWhileBuildersActive: false,
+          intervalSeconds: 5,
+          maxPings: -2,
+          minContextTokens: -100,
+        },
+      },
+      expected: {
+        plannerCacheKeepalive: {
+          enabled: true,
+          onlyWhileBuildersActive: false,
+          intervalSeconds: 30,
+          maxPings: 0,
+          minContextTokens: 0,
+        },
+      },
     },
     {
       row: "role model trimmed, blank model and bad effort dropped",
@@ -445,19 +631,47 @@ it.each([
 // ---- local-session-meta ----
 describe("local-session-meta", () => {
   it.each([
-    { row: "title and color", entry: { title: "Auth work", color: "cyan" }, expected: { title: "Auth work", color: "cyan" } },
-    { row: "trimmed title, color and parent", entry: { title: " t ", color: " red ", role: "builder", parentSessionId: " p " }, expected: { title: "t", color: "red", role: "builder", parentSessionId: "p" } },
+    {
+      row: "title and color",
+      entry: { title: "Auth work", color: "cyan" },
+      expected: { title: "Auth work", color: "cyan" },
+    },
+    {
+      row: "trimmed title, color and parent",
+      entry: { title: " t ", color: " red ", role: "builder", parentSessionId: " p " },
+      expected: { title: "t", color: "red", role: "builder", parentSessionId: "p" },
+    },
     { row: "non-string color", entry: { title: "Bugfix", color: 123 }, expected: { title: "Bugfix" } },
-    { row: "terminal controls in a title", entry: { title: "Old\u001b]0;pwn\u0007 title" }, expected: { title: "Old title" } },
+    {
+      row: "terminal controls in a title",
+      entry: { title: "Old\u001b]0;pwn\u0007 title" },
+      expected: { title: "Old title" },
+    },
     { row: "a title of only terminal controls", entry: { title: "\u001b[31m" }, expected: undefined },
     { row: "blank title only", entry: { title: "   " }, expected: undefined },
     { row: "a string entry", entry: "not-an-object", expected: undefined },
     { row: "an array entry", entry: ["nope"], expected: undefined },
-    { row: "settings", entry: { modelId: "m", thoughtLevel: "low", modeId: "plan" }, expected: { modelId: "m", thoughtLevel: "low", modeId: "plan" } },
-    { row: "non-string or empty settings", entry: { title: "t", modelId: 5, thoughtLevel: "", modeId: ["x"] }, expected: { title: "t" } },
-    { row: "malformed directories", entry: { title: "t", additionalDirectories: ["/a", 3, ""] }, expected: { title: "t", additionalDirectories: ["/a"] } },
+    {
+      row: "settings",
+      entry: { modelId: "m", thoughtLevel: "low", modeId: "plan" },
+      expected: { modelId: "m", thoughtLevel: "low", modeId: "plan" },
+    },
+    {
+      row: "non-string or empty settings",
+      entry: { title: "t", modelId: 5, thoughtLevel: "", modeId: ["x"] },
+      expected: { title: "t" },
+    },
+    {
+      row: "malformed directories",
+      entry: { title: "t", additionalDirectories: ["/a", 3, ""] },
+      expected: { title: "t", additionalDirectories: ["/a"] },
+    },
     { row: "non-array directories", entry: { additionalDirectories: "x" }, expected: undefined },
-    { row: "planner role", entry: { role: "planner", parentSessionId: "root-1" }, expected: { role: "planner", parentSessionId: "root-1" } },
+    {
+      row: "planner role",
+      entry: { role: "planner", parentSessionId: "root-1" },
+      expected: { role: "planner", parentSessionId: "root-1" },
+    },
     { row: "unknown role and blank parent", entry: { role: "worker", parentSessionId: "   " }, expected: undefined },
   ])("sanitizes a sessions.json entry on load: $row", ({ entry, expected }) => {
     const file = path.join(mk(), "sessions.json");
@@ -616,8 +830,28 @@ describe("auto-compact", () => {
     { raw: "1%", expected: { kind: "percent", percent: 1, normalized: "1%" } },
     { raw: "100%", expected: { kind: "percent", percent: 100, normalized: "100%" } },
     ...[
-      "off", "0", "-50", "-100", "-10%", "0%", "101%", "150%", "50.5%", "12.5", "abc", "", "   ",
-      null, undefined, 400000, "0K", "0M", "0.0001K", "NaN", "Infinity", {},
+      "off",
+      "0",
+      "-50",
+      "-100",
+      "-10%",
+      "0%",
+      "101%",
+      "150%",
+      "50.5%",
+      "12.5",
+      "abc",
+      "",
+      "   ",
+      null,
+      undefined,
+      400000,
+      "0K",
+      "0M",
+      "0.0001K",
+      "NaN",
+      "Infinity",
+      {},
     ].map((raw) => ({ raw: raw as unknown, expected: null })),
   ])("parseAutoCompactOverride($raw)", ({ raw, expected }) => {
     expect(parseAutoCompactOverride(raw)).toEqual(expected);
@@ -628,7 +862,11 @@ describe("auto-compact", () => {
     { model: 200_000, override: null, expected: { windowTokens: 200_000, label: "200K", isOverride: false } },
     { model: 1_048_576, override: "off", expected: { windowTokens: 400_000, label: "400K", isOverride: false } },
     { model: 0, override: null, expected: { windowTokens: 0, label: "0K", isOverride: false } },
-    { model: 1_048_576, override: "80%", expected: { windowTokens: Math.round(1_048_576 * 0.8), label: "80%", isOverride: true } },
+    {
+      model: 1_048_576,
+      override: "80%",
+      expected: { windowTokens: Math.round(1_048_576 * 0.8), label: "80%", isOverride: true },
+    },
     { model: 1_048_576, override: "600K", expected: { windowTokens: 600_000, label: "600K", isOverride: true } },
     { model: 200_000, override: "600K", expected: { windowTokens: 200_000, label: "600K", isOverride: true } },
     { model: 0, override: "600K", expected: { windowTokens: 600_000, label: "600K", isOverride: true } },
@@ -722,12 +960,8 @@ describe("local-open-sessions (open-sessions.json)", () => {
       expect(mem.getForWorkspace(key)).toEqual([]);
       expect(() => reloaded.remove(key, "s-1")).not.toThrow();
     }
-    expect(() =>
-      reloaded.upsert("toString", { sessionId: "s-proto", cwd: "toString" }),
-    ).not.toThrow();
-    expect(reloaded.getForWorkspace("toString")).toEqual([
-      { sessionId: "s-proto", cwd: "toString" },
-    ]);
+    expect(() => reloaded.upsert("toString", { sessionId: "s-proto", cwd: "toString" })).not.toThrow();
+    expect(reloaded.getForWorkspace("toString")).toEqual([{ sessionId: "s-proto", cwd: "toString" }]);
     expect(reloaded.getForWorkspace("valueOf")).toEqual([]);
     expect(reloaded.upsert("__proto__", { sessionId: "s-x", cwd: "/x" })).toEqual([]);
     expect(Object.keys(loadOpenSessions(file))).toEqual(["toString"]);
@@ -739,7 +973,14 @@ describe("local-open-sessions (open-sessions.json)", () => {
     fs.writeFileSync(
       file,
       JSON.stringify({
-        "/ws": [entry(0), entry(0), { sessionId: " ", cwd: "/ws" }, { sessionId: "__proto__", cwd: "/ws" }, "x", ...Array.from({ length: 60 }, (_, i) => entry(i))],
+        "/ws": [
+          entry(0),
+          entry(0),
+          { sessionId: " ", cwd: "/ws" },
+          { sessionId: "__proto__", cwd: "/ws" },
+          "x",
+          ...Array.from({ length: 60 }, (_, i) => entry(i)),
+        ],
         "/empty": [{ cwd: "/empty" }],
         "/not-a-list": { sessionId: "s", cwd: "/x" },
       }),
@@ -803,25 +1044,16 @@ describe("local-history (history.json)", () => {
     store.record("second prompt", "/ws/a");
 
     const reloaded = createLocalHistoryStore(file);
-    expect(reloaded.list("/ws/a").map((e) => e.text)).toEqual([
-      "first prompt",
-      "second prompt",
-    ]);
+    expect(reloaded.list("/ws/a").map((e) => e.text)).toEqual(["first prompt", "second prompt"]);
     expect(reloaded.list("/ws/b").map((e) => e.text)).toEqual(["other workspace"]);
-    expect(reloaded.list().map((e) => e.text)).toEqual([
-      "first prompt",
-      "other workspace",
-      "second prompt",
-    ]);
+    expect(reloaded.list().map((e) => e.text)).toEqual(["first prompt", "other workspace", "second prompt"]);
 
     // Seam deduplication when merging persisted + current-session prompts
-    expect(
-      mergePromptHistory(reloaded.list("/ws/a"), [
-        "second prompt",
-        "third prompt",
-        "third prompt",
-      ]),
-    ).toEqual(["first prompt", "second prompt", "third prompt"]);
+    expect(mergePromptHistory(reloaded.list("/ws/a"), ["second prompt", "third prompt", "third prompt"])).toEqual([
+      "first prompt",
+      "second prompt",
+      "third prompt",
+    ]);
 
     // A busy workspace is capped at MAX_HISTORY_ENTRIES_PER_CWD (500) on its own; quieter workspaces
     // keep their entries, and the file stays in chronological order across workspaces.
@@ -845,9 +1077,24 @@ describe("local-history (history.json)", () => {
   });
 
   it.each([
-    { row: "a subfolder recalls its own prompts and the project root's, in file order", sessionCwd: "/repo/pkg", root: "/repo", expected: ["root-old", "pkg-old", "root-new"] },
-    { row: "the project root never shows a subfolder's prompts", sessionCwd: "/repo", root: "/repo", expected: ["root-old", "root-new"] },
-    { row: "a sibling folder with the same prefix is not under the root", sessionCwd: "/repo-other/pkg", root: "/repo", expected: [] },
+    {
+      row: "a subfolder recalls its own prompts and the project root's, in file order",
+      sessionCwd: "/repo/pkg",
+      root: "/repo",
+      expected: ["root-old", "pkg-old", "root-new"],
+    },
+    {
+      row: "the project root never shows a subfolder's prompts",
+      sessionCwd: "/repo",
+      root: "/repo",
+      expected: ["root-old", "root-new"],
+    },
+    {
+      row: "a sibling folder with the same prefix is not under the root",
+      sessionCwd: "/repo-other/pkg",
+      root: "/repo",
+      expected: [],
+    },
     { row: "a session outside the root reads only its own", sessionCwd: "/elsewhere", root: "/repo", expected: ["x"] },
   ])("list(historyReadKeys(...)): $row", ({ sessionCwd, root, expected }) => {
     const file = path.join(mk(), "history.json");
@@ -874,7 +1121,14 @@ describe("local-history (history.json)", () => {
   it.each([
     {
       row: "invalid entries",
-      entries: [{ text: " ok ", ts: 1, cwd: "/a" }, { text: "  " }, { text: 5 }, "x", null, { text: "bare", ts: "t", cwd: 3 }],
+      entries: [
+        { text: " ok ", ts: 1, cwd: "/a" },
+        { text: "  " },
+        { text: 5 },
+        "x",
+        null,
+        { text: "bare", ts: "t", cwd: 3 },
+      ],
       expected: [
         { text: "ok", ts: 1, cwd: "/a" },
         { text: "bare", ts: 0, cwd: "" },
@@ -1006,7 +1260,9 @@ describe("state dir round trip", () => {
     expect(createLocalOpenSessionsStore(resolveOpenSessionsPath(env)).getForWorkspace("/ws")).toEqual([
       { sessionId: "s-1", cwd: "/ws" },
     ]);
-    expect(createLocalHistoryStore(resolveHistoryPath(env)).list("/ws")).toEqual([{ text: "hello", ts: 7, cwd: "/ws" }]);
+    expect(createLocalHistoryStore(resolveHistoryPath(env)).list("/ws")).toEqual([
+      { text: "hello", ts: 7, cwd: "/ws" },
+    ]);
     expect(loadLocalStats(resolveStatsPath(env))).toMatchObject([{ sessionId: "s-1", inputTokens: 3, totalTokens: 3 }]);
     expect(fs.readdirSync(resolveStateDir(env)).sort()).toEqual(STATE_FILES);
     expect(fs.readdirSync(xdg)).toEqual(["supergravity"]);
@@ -1033,21 +1289,13 @@ describe("local-history (history.json)", () => {
   const entry = (text: string) => ({ text, ts: 0, cwd: "/ws" });
 
   it("does not repeat session prompts that already sit at the persisted tail", () => {
-    expect(mergePromptHistory([entry("old"), entry("A"), entry("B")], ["A", "B"])).toEqual([
-      "old",
-      "A",
-      "B",
-    ]);
+    expect(mergePromptHistory([entry("old"), entry("A"), entry("B")], ["A", "B"])).toEqual(["old", "A", "B"]);
     expect(mergePromptHistory([entry("old"), entry("A")], ["A", "B"])).toEqual(["old", "A", "B"]);
     expect(mergePromptHistory([entry("A"), entry("old")], ["A", "B"])).toEqual(["A", "old", "B"]);
   });
 
   it("does not repeat this session's prompts when another session in the workspace recorded in between", () => {
-    expect(mergePromptHistory([entry("a"), entry("c"), entry("b")], ["a", "b"])).toEqual([
-      "a",
-      "c",
-      "b",
-    ]);
+    expect(mergePromptHistory([entry("a"), entry("c"), entry("b")], ["a", "b"])).toEqual(["a", "c", "b"]);
   });
 
   it("drops image chips from session prompts", () => {
@@ -1070,7 +1318,9 @@ describe("local-history (history.json)", () => {
         history.record(`${i} ${big}`, `/ws/${i}`);
       }
 
-      const texts = createLocalHistoryStore(file).list().map((entry) => entry.text);
+      const texts = createLocalHistoryStore(file)
+        .list()
+        .map((entry) => entry.text);
       const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
       expect(bytes).toBeLessThanOrEqual(MAX_HISTORY_BYTES);
       expect(texts.at(-1)?.startsWith(`${recorded - 1} `)).toBe(true);

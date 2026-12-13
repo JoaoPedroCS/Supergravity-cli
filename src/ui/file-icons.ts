@@ -36,18 +36,13 @@ const BY_EXTENSION: Readonly<Record<string, IconPair>> = {
 };
 
 /** Icon (no trailing space) for a path, or `""` when icons are off. */
-export function iconForPath(
-  filePath: string,
-  mode: FileIconMode,
-  isDir: boolean = false,
-): string {
+export function iconForPath(filePath: string, mode: FileIconMode, isDir: boolean = false): string {
   if (mode === "off") {
     return "";
   }
   const extension = path.extname(filePath).toLowerCase();
   const pair = isDir
     ? FOLDER
-    : (Object.hasOwn(BY_EXTENSION, extension) ? BY_EXTENSION[extension] : undefined) ??
-      GENERIC;
+    : ((Object.hasOwn(BY_EXTENSION, extension) ? BY_EXTENSION[extension] : undefined) ?? GENERIC);
   return mode === "nerd" ? pair.nerd : pair.unicode;
 }

@@ -1,18 +1,9 @@
 import path from "node:path";
 import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
-import {
-  isValidInstanceName,
-  type RemoteControl,
-  type RemoteControlStatus,
-} from "../../acp/remote-control.js";
+import { isValidInstanceName, type RemoteControl, type RemoteControlStatus } from "../../acp/remote-control.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
-import {
-  baseModelId,
-  isOrchestratorModel,
-  isValidEffortLevel,
-  VALID_EFFORT_LEVELS,
-} from "../../domain/models.js";
+import { baseModelId, isOrchestratorModel, isValidEffortLevel, VALID_EFFORT_LEVELS } from "../../domain/models.js";
 import {
   resolveOrchestratorConfig,
   type ChatDetail,
@@ -29,10 +20,7 @@ import { resolveUserPath } from "../../util/workspace-path.js";
 import { fileExistsSync, isDirectorySync } from "../../util/file-system.js";
 import type { AcpClientLike } from "../App.js";
 import { copyNotice, extractCopyTargets, type ClipboardTextWriter } from "../copy-targets.js";
-import {
-  normalizeSessionColor,
-  SESSION_ACCENT_COLORS,
-} from "../session-colors.js";
+import { normalizeSessionColor, SESSION_ACCENT_COLORS } from "../session-colors.js";
 import {
   AGY_BUILTIN_COMMANDS,
   isAdvertisedCommand,
@@ -40,11 +28,7 @@ import {
   type ParsedSlashCommand,
   type PickerKind,
 } from "../slash-commands.js";
-import {
-  createSessionWithDefaults,
-  resetCurrentSessionInPlace,
-  type NewSessionDefaults,
-} from "../new-session.js";
+import { createSessionWithDefaults, resetCurrentSessionInPlace, type NewSessionDefaults } from "../new-session.js";
 import type { Overlay } from "./overlay.js";
 import { pickViewTarget, transcriptToolRowWidth } from "../tool-call-view.js";
 
@@ -83,7 +67,12 @@ export interface SlashContext {
   /** Persists a partial local config update for `/config set`. */
   updateConfig?: (patch: LocalConfigPatch) => void;
   /** The transcript's width and Ctrl+O state, for `/view`. */
-  transcriptView?: { columns: number; expanded: boolean; find?: (query: string) => void; overrides?: ReadonlyMap<string, boolean> };
+  transcriptView?: {
+    columns: number;
+    expanded: boolean;
+    find?: (query: string) => void;
+    overrides?: ReadonlyMap<string, boolean>;
+  };
 }
 
 export type SlashHandler = (ctx: SlashContext, args: string) => void;
@@ -134,12 +123,7 @@ const clearCurrentSession: SessionlessSlashHandler = (ctx, args) => {
     startFreshSession(ctx, args);
     return;
   }
-  void resetCurrentSessionInPlace(
-    ctx.client,
-    ctx.store,
-    ctx.session,
-    ctx.onRemovePersistedSession,
-  )
+  void resetCurrentSessionInPlace(ctx.client, ctx.store, ctx.session, ctx.onRemovePersistedSession)
     .then(({ warnings }) => {
       if (warnings.length > 0) {
         ctx.setBannerError(warnings.join(" · "));
@@ -205,10 +189,7 @@ const colorHandler: SlashHandler = (ctx, args) => {
   const normalized = normalizeSessionColor(rawArg);
   if (normalized === null) {
     const available = ["default", ...SESSION_ACCENT_COLORS].join(", ");
-    store.appendSystemMessage(
-      session.sessionId,
-      `Unknown color "${rawArg}". Available: ${available}.`,
-    );
+    store.appendSystemMessage(session.sessionId, `Unknown color "${rawArg}". Available: ${available}.`);
     return;
   }
   try {
@@ -284,10 +265,7 @@ export function formatRemoteControlStatus(status: RemoteControlStatus): string {
 }
 
 const remoteControlHandler: SessionlessSlashHandler = (ctx, args) => {
-  const tokens = Array.from(
-    args.trim().matchAll(/"([^"]*)"|'([^']*)'|\S+/g),
-    (m) => m[1] ?? m[2] ?? m[0],
-  );
+  const tokens = Array.from(args.trim().matchAll(/"([^"]*)"|'([^']*)'|\S+/g), (m) => m[1] ?? m[2] ?? m[0]);
   const sub = tokens[0] && !tokens[0].startsWith("-") ? tokens.shift()!.toLowerCase() : "status";
   let name: string | undefined;
   let session = false;
@@ -304,9 +282,7 @@ const remoteControlHandler: SessionlessSlashHandler = (ctx, args) => {
     return;
   }
   if (name !== undefined && !isValidInstanceName(name)) {
-    ctx.setBannerError(
-      "Invalid --name: use 1-64 letters, digits, '.', '_' or '-' (no spaces or other symbols)",
-    );
+    ctx.setBannerError("Invalid --name: use 1-64 letters, digits, '.', '_' or '-' (no spaces or other symbols)");
     return;
   }
   const rc = ctx.remoteControl;
@@ -387,9 +363,7 @@ const initHandler: SlashHandler = (ctx) => {
   // as the session folder or the git root is unverified, so ask when either one has the file.
   const hasAgentsFile = ctx.agentsFileExists
     ? ctx.agentsFileExists()
-    : [ctx.session.cwd, ctx.workspaceRoot].some(
-        (dir) => dir && fileExistsSync(path.join(dir, "AGENTS.md")),
-      );
+    : [ctx.session.cwd, ctx.workspaceRoot].some((dir) => dir && fileExistsSync(path.join(dir, "AGENTS.md")));
   if (hasAgentsFile) {
     ctx.openOverlay({ kind: "init_confirm" });
     return;
@@ -548,9 +522,7 @@ function reportConfigFeedback(ctx: SessionlessSlashContext, message: string): vo
 }
 
 function resolveConfigKey(rawKey: string): ConfigKey | undefined {
-  return Object.hasOwn(CONFIG_KEY_ALIASES, rawKey)
-    ? CONFIG_KEY_ALIASES[rawKey]
-    : undefined;
+  return Object.hasOwn(CONFIG_KEY_ALIASES, rawKey) ? CONFIG_KEY_ALIASES[rawKey] : undefined;
 }
 
 const configHandler: SessionlessSlashHandler = (ctx, args) => {
@@ -607,9 +579,7 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
     ctx.setBannerError("Restart is unavailable");
     return;
   }
-  const activeTurnCount = ctx.store
-    .listSessions()
-    .filter((s) => isSessionTurnRunning(s.status)).length;
+  const activeTurnCount = ctx.store.listSessions().filter((s) => isSessionTurnRunning(s.status)).length;
   ctx.setBannerError(null);
   if (activeTurnCount > 0) {
     ctx.openOverlay({ kind: "restart_confirm", activeTurnCount });
@@ -657,9 +627,7 @@ const SESSIONLESS_HANDLERS: Readonly<Record<string, SessionlessSlashHandler>> = 
   "remote-control": remoteControlHandler,
 };
 
-export const SESSIONLESS_LOCAL_COMMANDS: ReadonlySet<string> = new Set(
-  Object.keys(SESSIONLESS_HANDLERS),
-);
+export const SESSIONLESS_LOCAL_COMMANDS: ReadonlySet<string> = new Set(Object.keys(SESSIONLESS_HANDLERS));
 
 export function isSessionlessSlashCommand(name: string): boolean {
   return SESSIONLESS_LOCAL_COMMANDS.has(name);
@@ -688,9 +656,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
 };
 
 const COMMANDS_WITH_ARGS_FORWARDED = new Set([
-  ...LOCAL_SLASH_COMMANDS.filter((c) => c.pickerKind && c.name !== "color").map(
-    (c) => c.name,
-  ),
+  ...LOCAL_SLASH_COMMANDS.filter((c) => c.pickerKind && c.name !== "color").map((c) => c.name),
   "plan",
 ]);
 
@@ -706,26 +672,19 @@ export function dispatchSlash(
     SESSIONLESS_HANDLERS[slash.name]!(ctx, slash.args);
     return "handled";
   }
-  const handler = Object.hasOwn(LOCAL_SLASH_HANDLERS, slash.name)
-    ? LOCAL_SLASH_HANDLERS[slash.name]
-    : undefined;
+  const handler = Object.hasOwn(LOCAL_SLASH_HANDLERS, slash.name) ? LOCAL_SLASH_HANDLERS[slash.name] : undefined;
   if (handler && ctx.session === null) {
     return "needs_session";
   }
   // A picker command with arguments (`/model x`) or `/plan <task>` is forwarded when agy
   // advertises it, rather than running the local no-arg shortcut.
-  const forwardWithArgs =
-    slash.args.trim() !== "" && COMMANDS_WITH_ARGS_FORWARDED.has(slash.name);
+  const forwardWithArgs = slash.args.trim() !== "" && COMMANDS_WITH_ARGS_FORWARDED.has(slash.name);
   if (handler && !forwardWithArgs) {
     handler({ ...ctx, session: ctx.session! }, slash.args);
     return "handled";
   }
   if (ctx.session === null) {
-    return AGY_BUILTIN_COMMANDS.has(slash.name.toLowerCase())
-      ? "needs_session"
-      : "unknown";
+    return AGY_BUILTIN_COMMANDS.has(slash.name.toLowerCase()) ? "needs_session" : "unknown";
   }
-  return isAdvertisedCommand(slash.name, ctx.session.availableCommands)
-    ? "forward"
-    : "unknown";
+  return isAdvertisedCommand(slash.name, ctx.session.availableCommands) ? "forward" : "unknown";
 }

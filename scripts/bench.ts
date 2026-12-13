@@ -98,11 +98,7 @@ function summarizeSamples(samples: readonly number[]): BenchStats {
   };
 }
 
-function measureSync(
-  fn: () => void,
-  warmup = WARMUP_RUNS,
-  runs = BENCH_RUNS,
-): BenchStats {
+function measureSync(fn: () => void, warmup = WARMUP_RUNS, runs = BENCH_RUNS): BenchStats {
   for (let i = 0; i < warmup; i += 1) {
     fn();
   }
@@ -193,10 +189,7 @@ function createStubClient(): AcpClientLike {
   };
 }
 
-function buildTurns(
-  turnCount: number,
-  linesPerAssistantTurn: number,
-): TranscriptEntry[] {
+function buildTurns(turnCount: number, linesPerAssistantTurn: number): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [];
   let seq = 1;
   for (let t = 0; t < turnCount; t += 1) {
@@ -222,9 +215,7 @@ function buildTurns(
         lines.push("}");
         lines.push("```");
       } else {
-        lines.push(
-          `- Detail ${lineIdx}: verified state transitions, memoization boundaries, and output sizing.`,
-        );
+        lines.push(`- Detail ${lineIdx}: verified state transitions, memoization boundaries, and output sizing.`);
       }
     }
     const text = lines.slice(0, linesPerAssistantTurn).join("\n");
@@ -239,11 +230,7 @@ function buildTurns(
   return entries;
 }
 
-function createPrePopulatedSession(
-  sessionId: string,
-  turnCount: number,
-  linesPerAssistantTurn: number,
-): SessionState {
+function createPrePopulatedSession(sessionId: string, turnCount: number, linesPerAssistantTurn: number): SessionState {
   return {
     sessionId,
     cwd: ROOT_DIR,
@@ -398,11 +385,20 @@ async function benchStreaming500Chunks(): Promise<{
 function benchTranscriptSearch(): Record<string, BenchStats> {
   const entries = buildTurns(60, 38);
   const live: TranscriptEntry = {
-    id: "live", role: "assistant", text: "", blocks: [],
-    toolCalls: [{
-      toolCallId: "bench", name: "run_command", title: "Build", status: "in_progress", locations: [],
-      rawOutput: { output: "x".repeat(100).concat("\n").repeat(10_000) + "needle" },
-    }],
+    id: "live",
+    role: "assistant",
+    text: "",
+    blocks: [],
+    toolCalls: [
+      {
+        toolCallId: "bench",
+        name: "run_command",
+        title: "Build",
+        status: "in_progress",
+        locations: [],
+        rawOutput: { output: "x".repeat(100).concat("\n").repeat(10_000) + "needle" },
+      },
+    ],
   };
   const search = (cache: SearchCache, activeTurn: TranscriptEntry, query: string) => {
     if (findTranscriptMatches(entries, query, "text", { cache, activeTurn }).length !== 1) {
@@ -582,11 +578,7 @@ function benchStats10k(): BenchStats {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-bench-stats-"));
   const statsPath = path.join(tmpDir, "stats.jsonl");
   const baseTs = 1_760_000_000_000;
-  const models = [
-    "gemini-4-neon",
-    "claude-opus-5-5",
-    "gemini-pro-orchestrator-neon",
-  ] as const;
+  const models = ["gemini-4-neon", "claude-opus-5-5", "gemini-pro-orchestrator-neon"] as const;
   const efforts = ["low", "medium", "high", "xhigh"] as const;
   const dayMs = 86_400_000;
 
@@ -647,15 +639,10 @@ function collectCodebaseMetrics(): {
   topSrcFiles: FileLineCount[];
   distBytes: number;
 } {
-  const srcFiles = walkFiles(SRC_DIR).filter(
-    (file) => file.endsWith(".ts") || file.endsWith(".tsx"),
-  );
+  const srcFiles = walkFiles(SRC_DIR).filter((file) => file.endsWith(".ts") || file.endsWith(".tsx"));
   const fileCounts: FileLineCount[] = srcFiles.map((file) => {
     const text = fs.readFileSync(file, "utf8");
-    const lines =
-      text.length === 0
-        ? 0
-        : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+    const lines = text.length === 0 ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
     return {
       path: path.relative(ROOT_DIR, file).replace(/\\/g, "/"),
       lines,
@@ -666,28 +653,73 @@ function collectCodebaseMetrics(): {
   const topSrcFiles = fileCounts.slice(0, 10);
 
   const distFiles = walkFiles(DIST_DIR);
-  const distBytes = distFiles.reduce(
-    (sum, file) => sum + fs.statSync(file).size,
-    0,
-  );
+  const distBytes = distFiles.reduce((sum, file) => sum + fs.statSync(file).size, 0);
 
   return { srcLines, topSrcFiles, distBytes };
 }
 
 function formatMarkdownTable(report: BenchmarkReport): string {
   const rows: Array<[string, string, string]> = [
-    ["cliVersionMs", `${report.cliVersionMs.medianMs} ms`, `${report.cliVersionMs.minMs}..${report.cliVersionMs.maxMs} ms`],
-    ["moduleImport (dist/cli.js)", `${report.moduleImportMs.cliJsMs.medianMs} ms`, `${report.moduleImportMs.cliJsMs.minMs}..${report.moduleImportMs.cliJsMs.maxMs} ms`],
-    ["moduleImport (ink)", `${report.moduleImportMs.inkMs.medianMs} ms`, `${report.moduleImportMs.inkMs.minMs}..${report.moduleImportMs.inkMs.maxMs} ms`],
-    ["moduleImport (@agentclientprotocol/sdk)", `${report.moduleImportMs.acpSdkMs.medianMs} ms`, `${report.moduleImportMs.acpSdkMs.minMs}..${report.moduleImportMs.acpSdkMs.maxMs} ms`],
-    ["moduleImport (dist/ui/App.js)", `${report.moduleImportMs.appJsMs.medianMs} ms`, `${report.moduleImportMs.appJsMs.minMs}..${report.moduleImportMs.appJsMs.maxMs} ms`],
-    ["moduleImport (model-art.generated.js)", `${report.moduleImportMs.modelArtMs.medianMs} ms`, `${report.moduleImportMs.modelArtMs.minMs}..${report.moduleImportMs.modelArtMs.maxMs} ms`],
-    ["streaming500ChunksMs", `${report.streaming500ChunksMs.medianMs} ms`, `${report.streaming500ChunksMs.minMs}..${report.streaming500ChunksMs.maxMs} ms`],
-    ["streamingStdoutBytes", `${report.streamingStdoutBytes.medianBytes} B`, `${report.streamingStdoutBytes.minBytes}..${report.streamingStdoutBytes.maxBytes} B`],
-    ["longChatScrollAndDragMs", `${report.longChatScrollAndDragMs.medianMs} ms`, `${report.longChatScrollAndDragMs.minMs}..${report.longChatScrollAndDragMs.maxMs} ms`],
-    ["atMention10kMs", `${report.atMention10kMs.medianMs} ms`, `${report.atMention10kMs.minMs}..${report.atMention10kMs.maxMs} ms`],
-    ["permissionDiffMs", `${report.permissionDiffMs.medianMs} ms`, `${report.permissionDiffMs.minMs}..${report.permissionDiffMs.maxMs} ms`],
-    ["scatteredDiffMs", `${report.scatteredDiffMs.medianMs} ms`, `${report.scatteredDiffMs.minMs}..${report.scatteredDiffMs.maxMs} ms`],
+    [
+      "cliVersionMs",
+      `${report.cliVersionMs.medianMs} ms`,
+      `${report.cliVersionMs.minMs}..${report.cliVersionMs.maxMs} ms`,
+    ],
+    [
+      "moduleImport (dist/cli.js)",
+      `${report.moduleImportMs.cliJsMs.medianMs} ms`,
+      `${report.moduleImportMs.cliJsMs.minMs}..${report.moduleImportMs.cliJsMs.maxMs} ms`,
+    ],
+    [
+      "moduleImport (ink)",
+      `${report.moduleImportMs.inkMs.medianMs} ms`,
+      `${report.moduleImportMs.inkMs.minMs}..${report.moduleImportMs.inkMs.maxMs} ms`,
+    ],
+    [
+      "moduleImport (@agentclientprotocol/sdk)",
+      `${report.moduleImportMs.acpSdkMs.medianMs} ms`,
+      `${report.moduleImportMs.acpSdkMs.minMs}..${report.moduleImportMs.acpSdkMs.maxMs} ms`,
+    ],
+    [
+      "moduleImport (dist/ui/App.js)",
+      `${report.moduleImportMs.appJsMs.medianMs} ms`,
+      `${report.moduleImportMs.appJsMs.minMs}..${report.moduleImportMs.appJsMs.maxMs} ms`,
+    ],
+    [
+      "moduleImport (model-art.generated.js)",
+      `${report.moduleImportMs.modelArtMs.medianMs} ms`,
+      `${report.moduleImportMs.modelArtMs.minMs}..${report.moduleImportMs.modelArtMs.maxMs} ms`,
+    ],
+    [
+      "streaming500ChunksMs",
+      `${report.streaming500ChunksMs.medianMs} ms`,
+      `${report.streaming500ChunksMs.minMs}..${report.streaming500ChunksMs.maxMs} ms`,
+    ],
+    [
+      "streamingStdoutBytes",
+      `${report.streamingStdoutBytes.medianBytes} B`,
+      `${report.streamingStdoutBytes.minBytes}..${report.streamingStdoutBytes.maxBytes} B`,
+    ],
+    [
+      "longChatScrollAndDragMs",
+      `${report.longChatScrollAndDragMs.medianMs} ms`,
+      `${report.longChatScrollAndDragMs.minMs}..${report.longChatScrollAndDragMs.maxMs} ms`,
+    ],
+    [
+      "atMention10kMs",
+      `${report.atMention10kMs.medianMs} ms`,
+      `${report.atMention10kMs.minMs}..${report.atMention10kMs.maxMs} ms`,
+    ],
+    [
+      "permissionDiffMs",
+      `${report.permissionDiffMs.medianMs} ms`,
+      `${report.permissionDiffMs.minMs}..${report.permissionDiffMs.maxMs} ms`,
+    ],
+    [
+      "scatteredDiffMs",
+      `${report.scatteredDiffMs.medianMs} ms`,
+      `${report.scatteredDiffMs.minMs}..${report.scatteredDiffMs.maxMs} ms`,
+    ],
     ["stats10kMs", `${report.stats10kMs.medianMs} ms`, `${report.stats10kMs.minMs}..${report.stats10kMs.maxMs} ms`],
     ["srcLines", `${report.srcLines}`, "src/**/*.{ts,tsx}"],
     ["distBytes", `${report.distBytes} B`, `${(report.distBytes / (1024 * 1024)).toFixed(2)} MiB`],

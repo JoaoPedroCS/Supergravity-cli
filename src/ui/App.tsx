@@ -1,10 +1,4 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { InternalErrorChannel } from "./app/internal-errors.js";
 import { useInternalErrors } from "./app/use-internal-errors.js";
 import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
@@ -14,11 +8,7 @@ import type { RemoteControl } from "../acp/remote-control.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { findPendingAskQuestions } from "../store/ask-question.js";
 import type { LocalConfigStore, OrchestratorConfig } from "../store/local-config.js";
-import {
-  historyReadKeys,
-  mergePromptHistory,
-  type LocalHistoryStore,
-} from "../store/local-history.js";
+import { historyReadKeys, mergePromptHistory, type LocalHistoryStore } from "../store/local-history.js";
 import type { LocalOpenSessionsStore } from "../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../store/local-stats.js";
 import type { SessionStore } from "../store/session-store.js";
@@ -27,10 +17,7 @@ import { onStateWriteError } from "../store/state-file.js";
 import type { AvailableCommand, PromptImage, SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
-import {
-  writeClipboardText as defaultWriteClipboardText,
-  type ClipboardContent,
-} from "../input/clipboard.js";
+import { writeClipboardText as defaultWriteClipboardText, type ClipboardContent } from "../input/clipboard.js";
 import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import type { AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
@@ -40,23 +27,9 @@ import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
 import { Footer } from "./Footer.js";
-import {
-  bannerRows,
-  ErrorBanner,
-  NoSessionBanner,
-  noSessionBannerRows,
-  type BannerMessage,
-} from "./ErrorBanner.js";
-import {
-  buildLiveBuilders,
-  buildOrchestratorArtPair,
-  buildOrchestratorFooterStatus,
-} from "./orchestrator-display.js";
-import {
-  PromptInput,
-  type PendingDraft,
-  type PromptInputHandle,
-} from "./PromptInput.js";
+import { bannerRows, ErrorBanner, NoSessionBanner, noSessionBannerRows, type BannerMessage } from "./ErrorBanner.js";
+import { buildLiveBuilders, buildOrchestratorArtPair, buildOrchestratorFooterStatus } from "./orchestrator-display.js";
+import { PromptInput, type PendingDraft, type PromptInputHandle } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { mapStatusToMascot, resolveColorMode, resolveModelTheme, ThemeProvider } from "./theme.js";
 import { useTerminalSize } from "./text-layout.js";
@@ -107,12 +80,7 @@ export type AcpClientLike = Pick<
   Partial<
     Pick<
       AcpClient,
-      | "supportsImagePrompts"
-      | "logout"
-      | "isLoggedOut"
-      | "restart"
-      | "updateOrchestratorConfig"
-      | "orchestrator"
+      "supportsImagePrompts" | "logout" | "isLoggedOut" | "restart" | "updateOrchestratorConfig" | "orchestrator"
     >
   >;
 
@@ -238,9 +206,7 @@ export function App({
   );
   const setBannerError = useCallback(
     (message: string | null) =>
-      setBanner(
-        message === null ? null : { text: stripTerminalControls(message), tone: "error" },
-      ),
+      setBanner(message === null ? null : { text: stripTerminalControls(message), tone: "error" }),
     [],
   );
   useInternalErrors(internalErrors, setBannerError);
@@ -255,9 +221,7 @@ export function App({
     [],
   );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [activeAutoCompact, setActiveAutoCompact] = useState<ParsedAutoCompactOverride | null>(
-    launchAutoCompact,
-  );
+  const [activeAutoCompact, setActiveAutoCompact] = useState<ParsedAutoCompactOverride | null>(launchAutoCompact);
   const [pendingDraft, setPendingDraft] = useState<PendingDraft | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
   const bumpHistoryRevision = useCallback(() => setHistoryRevision((n) => n + 1), []);
@@ -322,10 +286,7 @@ export function App({
     setPendingDraft((prev) => (prev?.id === id ? null : prev));
   }, []);
 
-  const pendingAskQuestions = useMemo(
-    () => findPendingAskQuestions(activeSession),
-    [activeSession],
-  );
+  const pendingAskQuestions = useMemo(() => findPendingAskQuestions(activeSession), [activeSession]);
   const pendingPermission = activeSession?.pendingPermission ?? null;
   const colorMode = useMemo(() => resolveColorMode(), []);
   const permissionDetailLines = useMemo(
@@ -340,10 +301,7 @@ export function App({
           ),
     [pendingPermission, columns, colorMode, activeSession?.cwd, launchFolder],
   );
-  const hasOverlay =
-    isBlockingOverlay(overlay) ||
-    pendingPermission !== null ||
-    pendingAskQuestions !== null;
+  const hasOverlay = isBlockingOverlay(overlay) || pendingPermission !== null || pendingAskQuestions !== null;
 
   const activeSessionId = activeSession?.sessionId ?? null;
   const localCommands = useLocalCommands(store, launchFolder, showStatusNotice, localCommandDeps);
@@ -363,8 +321,7 @@ export function App({
   const transcriptViewRef = useRef(view);
   transcriptViewRef.current = view;
 
-  const isTurnRunning =
-    activeSession !== null && isSessionTurnRunning(activeSession.status);
+  const isTurnRunning = activeSession !== null && isSessionTurnRunning(activeSession.status);
 
   useEffect(() => {
     if (!activeSessionId) {
@@ -464,8 +421,7 @@ export function App({
 
   const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
-    const persisted =
-      localHistoryStore?.list(historyReadKeys(activeSession?.cwd || launchFolder, workspaceRoot)) ?? [];
+    const persisted = localHistoryStore?.list(historyReadKeys(activeSession?.cwd || launchFolder, workspaceRoot)) ?? [];
     const sessionPrompts: string[] = [];
     if (activeSession) {
       for (const entry of activeSession.entries) {
@@ -507,12 +463,9 @@ export function App({
     [localConfig.orchestrator, activeSession, badges, client.orchestrator],
   );
 
-  const activeQueue =
-    (activeSessionId && submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
+  const activeQueue = (activeSessionId && submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
   const bannerHeight = bannerRows(banner, columns);
-  const hasMessages =
-    activeSession !== null &&
-    (activeSession.entries.length > 0 || activeSession.activeTurn !== null);
+  const hasMessages = activeSession !== null && (activeSession.entries.length > 0 || activeSession.activeTurn !== null);
   const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
   const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
   const {
@@ -573,9 +526,7 @@ export function App({
     </Box>
   ) : null;
 
-  const activeMascotState = activeSession
-    ? mapStatusToMascot(activeSession.status)
-    : "idle";
+  const activeMascotState = activeSession ? mapStatusToMascot(activeSession.status) : "idle";
   const activeAccentColor = resolveValidSessionColor(
     activeSession ? localMeta[activeSession.sessionId]?.color : undefined,
   );
@@ -588,17 +539,12 @@ export function App({
     () => buildOrchestratorArtPair(activeSession, localConfig.orchestrator),
     [activeSession, localConfig.orchestrator],
   );
-  const modelAccent = useMemo(
-    () => resolveModelTheme(themeModelId, themeEffort).accent,
-    [themeModelId, themeEffort],
-  );
+  const modelAccent = useMemo(() => resolveModelTheme(themeModelId, themeEffort).accent, [themeModelId, themeEffort]);
   const effortBorderLabel = useMemo(() => {
     if (!headerScrollsWithChat || !sessionThoughtLevel) {
       return undefined;
     }
-    return modelAccent
-      ? { text: sessionThoughtLevel, color: modelAccent }
-      : { text: sessionThoughtLevel };
+    return modelAccent ? { text: sessionThoughtLevel, color: modelAccent } : { text: sessionThoughtLevel };
   }, [headerScrollsWithChat, sessionThoughtLevel, modelAccent]);
 
   const copyTextWithNotice = useCallback(
@@ -674,9 +620,7 @@ export function App({
     ],
   );
 
-  const activeTitle = activeSession
-    ? localMeta[activeSession.sessionId]?.title
-    : undefined;
+  const activeTitle = activeSession ? localMeta[activeSession.sessionId]?.title : undefined;
   const branch = activeSession ? refLabel(store.getCheckout(activeSession.cwd)) : undefined;
   const headerElement = useMemo(
     () =>
@@ -759,9 +703,7 @@ export function App({
     return (
       <ThemeProvider modelId="" effort={undefined}>
         <Box flexDirection="column" width={columns} height={rows}>
-          {banner ? (
-            <ErrorBanner banner={banner} columns={columns} fixedHeight={false} />
-          ) : null}
+          {banner ? <ErrorBanner banner={banner} columns={columns} fixedHeight={false} /> : null}
           <NoSessionBanner />
           {overlay !== null ? renderOverlay(overlay) : null}
           <PromptInput
@@ -802,31 +744,19 @@ export function App({
   }
 
   return (
-    <ThemeProvider
-      modelId={themeModelId}
-      effort={themeEffort}
-    >
+    <ThemeProvider modelId={themeModelId} effort={themeEffort}>
       <Box flexDirection="column" width={columns} height={rows}>
         {tooSmall ? (
           <Box flexGrow={1} paddingX={1}>
             <Text wrap="truncate">
-              {pendingPermission !== null
-                ? "Terminal too small · an approval is pending"
-                : "Terminal too small"}
+              {pendingPermission !== null ? "Terminal too small · an approval is pending" : "Terminal too small"}
             </Text>
           </Box>
         ) : null}
-        <Box
-          display={tooSmall ? "none" : "flex"}
-          flexDirection="column"
-          flexGrow={1}
-          overflow="hidden"
-        >
+        <Box display={tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1} overflow="hidden">
           {headerScrollsWithChat ? null : headerElement}
 
-          {banner ? (
-            <ErrorBanner banner={banner} columns={columns} oneLine={bannerForm === "line"} />
-          ) : null}
+          {banner ? <ErrorBanner banner={banner} columns={columns} oneLine={bannerForm === "line"} /> : null}
 
           {hasMessages ? (
             <ChatStream
@@ -850,9 +780,7 @@ export function App({
           ) : (
             <Welcome
               modelId={activeSession.modelId}
-              modelName={
-                activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name
-              }
+              modelName={activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name}
               effort={activeSession.thoughtLevel}
               availableModels={activeSession.availableModels}
               {...(orchestratorPair ? { orchestratorPair } : {})}

@@ -52,10 +52,5 @@ export function getAbsoluteBoxRect(node: DOMElement | null): BoxRect | null {
 export function isClickInsideRect(click: MouseClick, rect: BoxRect): boolean {
   const x = click.x - 1;
   const y = click.y - 1;
-  return (
-    x >= rect.left &&
-    x < rect.left + rect.width &&
-    y >= rect.top &&
-    y < rect.top + rect.height
-  );
+  return x >= rect.left && x < rect.left + rect.width && y >= rect.top && y < rect.top + rect.height;
 }

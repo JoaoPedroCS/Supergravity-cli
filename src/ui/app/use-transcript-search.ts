@@ -42,10 +42,18 @@ export function useTranscriptSearch(
     if (state && !search) set(null);
   }, [state, search]);
 
-  const matches = useMemo(() => !session || !search ? [] : findTranscriptMatches(
-    session.entries, search.query, search.scope,
-    { activeTurn: session.activeTurn, workspaceRoot, hyperlinksEnabled: supportsHyperlinks(), cache },
-  ), [session?.entries, session?.activeTurn, search?.query, search?.scope, workspaceRoot, cache]);
+  const matches = useMemo(
+    () =>
+      !session || !search
+        ? []
+        : findTranscriptMatches(session.entries, search.query, search.scope, {
+            activeTurn: session.activeTurn,
+            workspaceRoot,
+            hyperlinksEnabled: supportsHyperlinks(),
+            cache,
+          }),
+    [session?.entries, session?.activeTurn, search?.query, search?.scope, workspaceRoot, cache],
+  );
 
   const last = useMemo(() => {
     if (!search) return -1;
@@ -84,7 +92,9 @@ export function useTranscriptSearch(
   function find(query: string) {
     if (!sid || asking) return;
     set({
-      sessionId: sid, query, scope: "text",
+      sessionId: sid,
+      query,
+      scope: "text",
       saved: stream.current?.getScroll() ?? null,
       end: stream.current?.viewEnd() ?? { index: 0 },
     });
@@ -101,7 +111,11 @@ export function useTranscriptSearch(
     if (key.ctrl && input === "o") {
       if (!current) {
         updateExpansion({ expanded: !expanded, overrides: new Map() });
-        notice(expanded ? "Collapsed transcript details (Ctrl+O to expand)" : "Expanded transcript details (Ctrl+O to collapse)");
+        notice(
+          expanded
+            ? "Collapsed transcript details (Ctrl+O to expand)"
+            : "Expanded transcript details (Ctrl+O to collapse)",
+        );
       } else if (match) {
         const next = new Map(overrides);
         next.set(match.entryId, !(next.get(match.entryId) ?? expanded));
@@ -123,10 +137,16 @@ export function useTranscriptSearch(
       const next = (start + (key.downArrow ? 1 : -1) + matches.length) % matches.length;
       set({ ...current, selected: matches[next]!.key });
     } else if (key.rightArrow && match?.toolCallId) {
-      setOverlay({ kind: "tool_view", target: {
-        sessionId: current.sessionId, entryId: match.entryId, toolCallId: match.toolCallId,
-        initialLine: match.line, initialOffset: match.offset,
-      } });
+      setOverlay({
+        kind: "tool_view",
+        target: {
+          sessionId: current.sessionId,
+          entryId: match.entryId,
+          toolCallId: match.toolCallId,
+          initialLine: match.line,
+          initialOffset: match.offset,
+        },
+      });
     } else if (key.backspace || key.delete) {
       set({ ...current, query: Array.from(current.query).slice(0, -1).join(""), selected: undefined });
     } else if (key.ctrl && input === "u") {
@@ -137,7 +157,15 @@ export function useTranscriptSearch(
   }
 
   return {
-    stream, expanded, overrides, match, search, find, handleKey,
-    count: matches.length, position: index + 1, wrapped: last < 0 && !!match,
+    stream,
+    expanded,
+    overrides,
+    match,
+    search,
+    find,
+    handleKey,
+    count: matches.length,
+    position: index + 1,
+    wrapped: last < 0 && !!match,
   };
 }

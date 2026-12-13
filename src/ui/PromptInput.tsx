@@ -2,10 +2,7 @@ import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
-import {
-  writeClipboardText as defaultWriteClipboardText,
-  type ClipboardContent,
-} from "../input/clipboard.js";
+import { writeClipboardText as defaultWriteClipboardText, type ClipboardContent } from "../input/clipboard.js";
 import { imageFromPastedTextAsync } from "../input/image-path.js";
 import { resolveSessionColorInk } from "./session-colors.js";
 import {
@@ -158,10 +155,7 @@ export interface PromptInputProps {
   /** Exact-path lookup for a readdir listing that stopped early (injectable for tests). */
   probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
   /** Asynchronous path-image loader (injectable for tests). */
-  loadPastedImage?: (
-    text: string,
-    options: { imagesSupported: boolean; cwd?: string },
-  ) => Promise<PromptImage | null>;
+  loadPastedImage?: (text: string, options: { imagesSupported: boolean; cwd?: string }) => Promise<PromptImage | null>;
   /** Prompt history entries (oldest → newest) for ArrowUp/ArrowDown and Ctrl+R. */
   historyEntries?: readonly string[];
   /** false: ↑/↓ stop at the first and last line instead of stepping through history (Ctrl+R still works). */
@@ -283,9 +277,7 @@ export const PromptInput = React.memo(function PromptInput({
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);
   const hasDraft = state.value.length > 0 || state.images.length > 0;
-  const caretColor = disabled
-    ? semantic.borderSubtle
-    : (explicitSessionColor ?? accent);
+  const caretColor = disabled ? semantic.borderSubtle : (explicitSessionColor ?? accent);
   const effectiveBorderColor = disabled
     ? semantic.borderSubtle
     : (explicitSessionColor ?? (hasDraft ? (dimAccent ?? accent) : semantic.borderSubtle));
@@ -302,10 +294,7 @@ export const PromptInput = React.memo(function PromptInput({
   const windowStartRef = useRef(0);
   const compact = chrome === "compact";
   const innerWidth = Math.max(1, terminalColumns - promptInsets(compact).total);
-  const visualRowsOf = ({
-    value,
-    pastes,
-  }: Pick<InputState, "value" | "pastes">): readonly VisualRow[] => {
+  const visualRowsOf = ({ value, pastes }: Pick<InputState, "value" | "pastes">): readonly VisualRow[] => {
     const cached = visualRowsRef.current;
     if (cached?.value === value && cached.pastes === pastes && cached.width === innerWidth) {
       return cached.rows;
@@ -315,11 +304,7 @@ export const PromptInput = React.memo(function PromptInput({
     return rows;
   };
 
-  const commitState = (
-    next: InputState,
-    preserveDesiredCol = false,
-    preserveHistoryNav = false,
-  ): void => {
+  const commitState = (next: InputState, preserveDesiredCol = false, preserveHistoryNav = false): void => {
     if (!preserveDesiredCol) {
       desiredColRef.current = null;
     }
@@ -348,7 +333,16 @@ export const PromptInput = React.memo(function PromptInput({
     loadPastedImage,
     ...(workspaceRoot ? { cwd: workspaceRoot } : {}),
   });
-  const shell = useShellMode({ sessions: shellSessions, insertCommandText: paste.insertCommandText, enabled: onRunCommand !== undefined, sessionKey, stateRef, commitState, resetInput: (next) => resetInput(next), onRun: onRunCommand });
+  const shell = useShellMode({
+    sessions: shellSessions,
+    insertCommandText: paste.insertCommandText,
+    enabled: onRunCommand !== undefined,
+    sessionKey,
+    stateRef,
+    commitState,
+    resetInput: (next) => resetInput(next),
+    onRun: onRunCommand,
+  });
   const chord = useKeyChord(chordKeys && !disabled && !shell.active, turnKey);
   // A session or folder change must not let a read that started in the old one land in the new draft.
   useEffect(() => {
@@ -414,43 +408,40 @@ export const PromptInput = React.memo(function PromptInput({
     onPendingDraftConsumed?.(pendingDraft.id);
   }, [pendingDraft, onPendingDraftConsumed]);
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      clear: () => {
-        // Invalidate any in-flight clipboard read even when there is nothing to clear.
-        paste.invalidate();
-        const searching = historySearch.isActive();
-        if (searching) {
-          historySearch.close();
-        }
-        if (shell.clear()) {
-          return true;
-        }
-        const current = stateRef.current;
-        if (current.value.length === 0 && current.images.length === 0) {
-          return searching;
-        }
-        const { text } = collectAttachments(current);
-        stashRef.current = text.trim().length > 0 ? text : null;
-        resetInput(EMPTY_STATE);
+  useImperativeHandle(ref, () => ({
+    clear: () => {
+      // Invalidate any in-flight clipboard read even when there is nothing to clear.
+      paste.invalidate();
+      const searching = historySearch.isActive();
+      if (searching) {
+        historySearch.close();
+      }
+      if (shell.clear()) {
         return true;
-      },
-      restore: (draft) => {
-        const current = stateRef.current;
-        if (current.value.length > 0 || current.images.length > 0 || !shell.yieldToPrompt()) {
-          return false;
-        }
-        resetInput(draftToState(draft.text, draft.images ?? []));
-        return true;
-      },
-      copySelection: () => copySelectedTextRef.current(),
-      hasDraft: () => {
-        const current = stateRef.current;
-        return current.value.trim().length > 0 || current.images.length > 0;
-      },
-    }),
-  );
+      }
+      const current = stateRef.current;
+      if (current.value.length === 0 && current.images.length === 0) {
+        return searching;
+      }
+      const { text } = collectAttachments(current);
+      stashRef.current = text.trim().length > 0 ? text : null;
+      resetInput(EMPTY_STATE);
+      return true;
+    },
+    restore: (draft) => {
+      const current = stateRef.current;
+      if (current.value.length > 0 || current.images.length > 0 || !shell.yieldToPrompt()) {
+        return false;
+      }
+      resetInput(draftToState(draft.text, draft.images ?? []));
+      return true;
+    },
+    copySelection: () => copySelectedTextRef.current(),
+    hasDraft: () => {
+      const current = stateRef.current;
+      return current.value.trim().length > 0 || current.images.length > 0;
+    },
+  }));
 
   const dispatchWithAttachments = (
     current: InputState,
@@ -468,16 +459,11 @@ export const PromptInput = React.memo(function PromptInput({
 
   const handleReturn = (current: InputState): void => {
     if (shell.isActive()) return;
-    if (
-      getSelectionRange(current) === null &&
-      current.cursor > 0 &&
-      current.value[current.cursor - 1] === "\\"
-    ) {
+    if (getSelectionRange(current) === null && current.cursor > 0 && current.value[current.cursor - 1] === "\\") {
       // "\" + Enter: replace the backslash with a line break.
       commitState({
         ...current,
-        value:
-          current.value.slice(0, current.cursor - 1) + "\n" + current.value.slice(current.cursor),
+        value: current.value.slice(0, current.cursor - 1) + "\n" + current.value.slice(current.cursor),
         selectionAnchor: null,
         suggestionIndex: 0,
       });
@@ -634,10 +620,7 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
-      if (
-        (key.return && key.ctrl && !key.shift && !key.meta) ||
-        isCtrlEnterSequence(input)
-      ) {
+      if ((key.return && key.ctrl && !key.shift && !key.meta) || isCtrlEnterSequence(input)) {
         triggerForceSendRef.current();
         return;
       }
@@ -676,11 +659,7 @@ export const PromptInput = React.memo(function PromptInput({
         if (dropdown.handleArrow(current, direction, key.shift)) {
           return;
         }
-        if (
-          !key.shift &&
-          isEmptyInput(current) &&
-          !shell.isActive() && onIdleNavigate?.(key.upArrow ? "up" : "down")
-        ) {
+        if (!key.shift && isEmptyInput(current) && !shell.isActive() && onIdleNavigate?.(key.upArrow ? "up" : "down")) {
           return;
         }
         if (
@@ -688,21 +667,16 @@ export const PromptInput = React.memo(function PromptInput({
           key.upArrow &&
           current.value.length === 0 &&
           current.images.length === 0 &&
-          !shell.isActive() && onRecallQueued?.()
+          !shell.isActive() &&
+          onRecallQueued?.()
         ) {
           return;
         }
-        const moved = moveCursorVerticallyVisual(
-          current.value,
-          current.cursor,
-          direction,
-          innerWidth,
-          {
-            desiredCol: desiredColRef.current ?? undefined,
-            charWidth: promptCharWidth(current.pastes),
-            rows: visualRowsOf(current),
-          },
-        );
+        const moved = moveCursorVerticallyVisual(current.value, current.cursor, direction, innerWidth, {
+          desiredCol: desiredColRef.current ?? undefined,
+          charWidth: promptCharWidth(current.pastes),
+          rows: visualRowsOf(current),
+        });
         if (moved !== null) {
           desiredColRef.current = moved.desiredCol;
           commitState(moveCursor(current, moved.cursor, key.shift), true, true);
@@ -798,7 +772,8 @@ export const PromptInput = React.memo(function PromptInput({
         !key.meta &&
         current.value.length === 0 &&
         current.images.length === 0 &&
-        !shell.isActive() && onOpenHelp
+        !shell.isActive() &&
+        onOpenHelp
       ) {
         onOpenHelp();
         return;
@@ -868,21 +843,13 @@ export const PromptInput = React.memo(function PromptInput({
   // A scrolling draft gives one body row to the hidden-lines count.
   const windowHeight = visualRows.length > bodyRows ? Math.max(1, bodyRows - 1) : visualRows.length;
   const promptRows = Math.min(visualRows.length, bodyRows) + borderRows;
-  const windowStart = adjustScrollWindow(
-    windowStartRef.current,
-    cursorRow,
-    visualRows.length,
-    windowHeight,
-  );
+  const windowStart = adjustScrollWindow(windowStartRef.current, cursorRow, visualRows.length, windowHeight);
   useLayoutEffect(() => {
     windowStartRef.current = windowStart;
   });
 
   const labelText = borderLabel?.text ?? "";
-  const showBorderLabel =
-    borderLabel !== undefined &&
-    labelText.length > 0 &&
-    terminalColumns >= labelText.length + 6;
+  const showBorderLabel = borderLabel !== undefined && labelText.length > 0 && terminalColumns >= labelText.length + 6;
   const promptBoxRef = useRef<DOMElement | null>(null);
 
   usePromptMouseSelection({
@@ -938,9 +905,7 @@ export const PromptInput = React.memo(function PromptInput({
           <Text color={effectiveBorderColor}>
             {`${compact ? "─" : "╭"}${"─".repeat(terminalColumns - labelText.length - 5)}`}
           </Text>
-          <Text {...(borderLabel?.color ? { color: borderLabel.color } : {})}>
-            {` ${labelText} `}
-          </Text>
+          <Text {...(borderLabel?.color ? { color: borderLabel.color } : {})}>{` ${labelText} `}</Text>
           <Text color={effectiveBorderColor}>{compact ? "──" : "─╮"}</Text>
         </Text>
       ) : null}
@@ -976,7 +941,9 @@ export const PromptInput = React.memo(function PromptInput({
         />
         {state.value.length === 0 && state.images.length === 0 ? (
           <Text dimColor wrap="truncate-end">
-            {shell.active ? "a local shell command · never sent to agy" : (placeholder ?? promptPlaceholder(innerWidth - 1 /* caret cell */))}
+            {shell.active
+              ? "a local shell command · never sent to agy"
+              : (placeholder ?? promptPlaceholder(innerWidth - 1 /* caret cell */))}
           </Text>
         ) : null}
       </Box>

@@ -5,11 +5,7 @@ import type { AvailableThoughtLevel } from "../types/acp.js";
 import { getEffortDescription } from "./effort-catalog.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 import { useTerminalColumns } from "./text-layout.js";
-import {
-  sharedAnimationClock,
-  useAnimationTick,
-  type AnimationClock,
-} from "./animation-clock.js";
+import { sharedAnimationClock, useAnimationTick, type AnimationClock } from "./animation-clock.js";
 import { shimmerColorAt, shimmerStrengthForEffort } from "./EffortShimmer.js";
 
 export interface EffortTrackSegment {
@@ -124,13 +120,15 @@ export function buildEffortSliderLayout(
     const lastDot = dotCols.at(-1)!;
     const lastLabelEnd = labelStarts.at(-1)! + labels.at(-1)!.length;
     if (Math.max(lastDot + 3, lastLabelEnd) <= width) {
-      const trackSegments: EffortTrackSegment[] = [{
-        kind: "arrow_left",
-        filled: false,
-        selected: false,
-        text: `${" ".repeat(Math.max(0, dotCols[0]! - 2))}◂ `,
-        levelIndex: -1,
-      }];
+      const trackSegments: EffortTrackSegment[] = [
+        {
+          kind: "arrow_left",
+          filled: false,
+          selected: false,
+          text: `${" ".repeat(Math.max(0, dotCols[0]! - 2))}◂ `,
+          levelIndex: -1,
+        },
+      ];
       for (let index = 0; index < labels.length; index += 1) {
         if (index > 0) {
           const gap = dotCols[index]! - dotCols[index - 1]! - 1;
@@ -187,8 +185,7 @@ export function buildEffortSliderLayout(
   let selectedLabel = labels[selected] ?? "";
   let trackSegments = buildCompactSegments(labels.length, selected, 2, true);
   const measureWidth = (segments: EffortTrackSegment[], label: string) =>
-    segments.reduce((sum, segment) => sum + segment.text.length, 0) +
-    (label ? 1 + label.length : 0);
+    segments.reduce((sum, segment) => sum + segment.text.length, 0) + (label ? 1 + label.length : 0);
   if (measureWidth(trackSegments, selectedLabel) > width) {
     trackSegments = buildCompactSegments(labels.length, selected, 1, true);
   }
@@ -201,10 +198,10 @@ export function buildEffortSliderLayout(
     labelBudget <= 0
       ? ""
       : selectedLabel.length <= labelBudget
-      ? selectedLabel
-      : labelBudget > 1
-        ? `${selectedLabel.slice(0, labelBudget - 1)}…`
-        : selectedLabel.slice(0, labelBudget);
+        ? selectedLabel
+        : labelBudget > 1
+          ? `${selectedLabel.slice(0, labelBudget - 1)}…`
+          : selectedLabel.slice(0, labelBudget);
   if (trackOnlyWidth > width) {
     let remaining = width;
     trackSegments = trackSegments.flatMap((segment) => {
@@ -229,9 +226,7 @@ export function EffortBar({
 }: EffortBarProps): React.JSX.Element {
   const contextTheme = useTheme();
   const width = useTerminalColumns(maxWidth);
-  const index = levels.length
-    ? Math.max(0, Math.min(selectedIndex, levels.length - 1))
-    : 0;
+  const index = levels.length ? Math.max(0, Math.min(selectedIndex, levels.length - 1)) : 0;
   const selected = levels[index];
   const levelTheme = useMemo(
     () =>
@@ -242,33 +237,24 @@ export function EffortBar({
   );
   const strength = shimmerStrengthForEffort(selected?.value);
   const animate =
-    Boolean(selected) &&
-    isFocused &&
-    strength !== "none" &&
-    levelTheme.shimmerPalette.length > 1 &&
-    clock.isEnabled();
+    Boolean(selected) && isFocused && strength !== "none" && levelTheme.shimmerPalette.length > 1 && clock.isEnabled();
   const tick = useAnimationTick(animate, clock);
   const labels = useMemo(
-    () => levels.map((level) => {
-      const label = getEffortDescription(level.value, modelId).label;
-      return isValidEffortLevel(level.value.trim().toLowerCase())
-        ? label
-        : level.name || label;
-    }),
+    () =>
+      levels.map((level) => {
+        const label = getEffortDescription(level.value, modelId).label;
+        return isValidEffortLevel(level.value.trim().toLowerCase()) ? label : level.name || label;
+      }),
     [levels, modelId],
   );
-  const layout = useMemo(
-    () => buildEffortSliderLayout(labels, index, width, compact),
-    [labels, index, width, compact],
-  );
+  const layout = useMemo(() => buildEffortSliderLayout(labels, index, width, compact), [labels, index, width, compact]);
   if (!selected) return <Box />;
 
   const renderSegment = (segment: EffortTrackSegment, index: number) => {
     const color =
       isFocused && segment.filled
         ? animate
-          ? shimmerColorAt(levelTheme.shimmerPalette, tick, index, strength) ??
-            levelTheme.accent
+          ? (shimmerColorAt(levelTheme.shimmerPalette, tick, index, strength) ?? levelTheme.accent)
           : levelTheme.accent
         : undefined;
     return (
@@ -278,41 +264,24 @@ export function EffortBar({
     );
   };
   if (layout.mode === "compact") {
-    const arrowRightIndex = layout.trackSegments.findIndex(
-      (segment) => segment.kind === "arrow_right",
-    );
-    const beforeArrow =
-      arrowRightIndex >= 0
-        ? layout.trackSegments.slice(0, arrowRightIndex)
-        : layout.trackSegments;
-    const arrowRight =
-      arrowRightIndex >= 0 ? layout.trackSegments.slice(arrowRightIndex) : [];
+    const arrowRightIndex = layout.trackSegments.findIndex((segment) => segment.kind === "arrow_right");
+    const beforeArrow = arrowRightIndex >= 0 ? layout.trackSegments.slice(0, arrowRightIndex) : layout.trackSegments;
+    const arrowRight = arrowRightIndex >= 0 ? layout.trackSegments.slice(arrowRightIndex) : [];
     const labelColor = isFocused
       ? animate
-        ? shimmerColorAt(
-            levelTheme.shimmerPalette,
-            tick,
-            beforeArrow.length,
-            strength,
-          ) ?? levelTheme.accent
+        ? (shimmerColorAt(levelTheme.shimmerPalette, tick, beforeArrow.length, strength) ?? levelTheme.accent)
         : levelTheme.accent
       : undefined;
     return (
       <Box flexDirection="row" flexShrink={0}>
         {beforeArrow.map(renderSegment)}
         {layout.selectedLabel ? (
-          <Text
-            color={labelColor}
-            bold={isFocused}
-            underline={currentValue === selected.value}
-            dimColor={!isFocused}
-          >
-            {" "}{layout.selectedLabel}
+          <Text color={labelColor} bold={isFocused} underline={currentValue === selected.value} dimColor={!isFocused}>
+            {" "}
+            {layout.selectedLabel}
           </Text>
         ) : null}
-        {arrowRight.map((segment, index) =>
-          renderSegment(segment, beforeArrow.length + index),
-        )}
+        {arrowRight.map((segment, index) => renderSegment(segment, beforeArrow.length + index))}
       </Box>
     );
   }

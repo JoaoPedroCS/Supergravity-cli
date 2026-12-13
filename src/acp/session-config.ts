@@ -49,8 +49,7 @@ function flattenSelectOptions(raw: unknown): FlatOption[] {
       result.push({
         value: item.value,
         name: stripTerminalControls(item.name),
-        description:
-          typeof item.description === "string" ? stripTerminalControls(item.description) : null,
+        description: typeof item.description === "string" ? stripTerminalControls(item.description) : null,
       });
     }
   }
@@ -71,12 +70,7 @@ function resolveCategory(category: unknown, id: unknown): ConfigCategory | null 
   return null;
 }
 
-function applyValue(
-  patch: Partial<SessionMetadata>,
-  key: ConfigCategory,
-  value: string,
-  options: FlatOption[],
-): void {
+function applyValue(patch: Partial<SessionMetadata>, key: ConfigCategory, value: string, options: FlatOption[]): void {
   if (key === "mode") {
     patch.modeId = value;
     if (options.length > 0) {
@@ -142,10 +136,7 @@ export function parseSessionConfig(configOptions: unknown): Partial<SessionMetad
 }
 
 /** Maps a single `configId`/`value` pair through the same category resolver. */
-export function parseSingleConfigValue(
-  configId: string,
-  value: string,
-): Partial<SessionMetadata> {
+export function parseSingleConfigValue(configId: string, value: string): Partial<SessionMetadata> {
   const patch: Partial<SessionMetadata> = {};
   const key = resolveCategory(undefined, configId);
   if (key !== null) {

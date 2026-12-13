@@ -71,8 +71,7 @@ async function mountQueue(sessions = 1) {
     turn?.child.respondError(turn.id, -32603, "turn blew up");
     await settle();
   };
-  const sent = (sessionId = ids[0]!) =>
-    server.prompts.filter((p) => p.sessionId === sessionId).map((p) => p.prompt);
+  const sent = (sessionId = ids[0]!) => server.prompts.filter((p) => p.sessionId === sessionId).map((p) => p.prompt);
   const frame = () => instance.lastFrame() ?? "";
   const waitFrame = (pattern: RegExp) => vi.waitFor(() => expect(frame()).toMatch(pattern));
   const cancels = () => server.notifications.filter((n) => n.method === "session/cancel").length;
@@ -289,56 +288,58 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.frame()).not.toContain("queued");
   });
 
-  it.each<["plain" | "paused backlog" | "failed send" | "session failure"]>([["plain"], ["paused backlog"], ["failed send"], ["session failure"]])(
-    "a prompt typed during a hidden Planner ping goes first after one cancel (%s)",
-    async (variant) => {
-      const q = await mount();
-      const id = q.ids[0]!;
-      if (variant === "paused backlog") {
-        await q.submit("first");
-        await q.submit("old");
-        await q.expectSent("first");
-        const reject = vi.spyOn(q.client, "sendPrompt").mockRejectedValueOnce(new Error("offline"));
-        await q.finish();
-        await q.waitFrame(/1 queued · paused/);
-        reject.mockRestore();
-      }
-      const ping = q.client.sendPrompt(id, ".", { internalKeepalive: true }).catch(() => {});
-      await q.expectSent(".");
-      await q.waitFrame(/Refreshing the Planner cache/);
-      if (variant === "failed send") q.failNextWith("prompt refused");
-      await q.submit("real one");
-      await q.submit("real two");
-      await q.expectCancels(1);
-      // The ping is still open: nothing else reaches agy until it settles.
-      expect(q.sent().at(-1)).toEqual(prompts(".")[0]);
-      if (variant === "session failure") q.store.setSessionError(id, "connection lost");
-      await q.finish(id, "cancelled");
-      await ping;
-      if (variant === "session failure") {
-        await q.waitFrame(/2 queued · paused/);
-        expect(q.sent()).toEqual(prompts("."));
-        expect(q.store.getSession(id)?.status).toBe("error");
-        return;
-      }
-      if (variant === "failed send") {
-        // The refused prompt is kept at the front of the queue, which waits for the user.
-        await q.waitFrame(/2 queued · paused/);
-        expect(q.sent().at(-1)).toEqual(prompts("real one")[0]);
-        return;
-      }
-      await q.expectSent("real one");
-      await q.waitFrame(variant === "paused backlog" ? /2 queued · paused/ : /1 queued/);
-      if (variant === "plain") {
-        expect(q.frame()).not.toContain("paused");
-        await q.finish();
-        await q.expectSent("real two");
-      }
-      expect(q.overlaps).toEqual([]);
-      await q.expectCancels(1);
-      expect(q.frame()).not.toMatch(/Interrupted|Refreshing/);
-    },
-  );
+  it.each<["plain" | "paused backlog" | "failed send" | "session failure"]>([
+    ["plain"],
+    ["paused backlog"],
+    ["failed send"],
+    ["session failure"],
+  ])("a prompt typed during a hidden Planner ping goes first after one cancel (%s)", async (variant) => {
+    const q = await mount();
+    const id = q.ids[0]!;
+    if (variant === "paused backlog") {
+      await q.submit("first");
+      await q.submit("old");
+      await q.expectSent("first");
+      const reject = vi.spyOn(q.client, "sendPrompt").mockRejectedValueOnce(new Error("offline"));
+      await q.finish();
+      await q.waitFrame(/1 queued · paused/);
+      reject.mockRestore();
+    }
+    const ping = q.client.sendPrompt(id, ".", { internalKeepalive: true }).catch(() => {});
+    await q.expectSent(".");
+    await q.waitFrame(/Refreshing the Planner cache/);
+    if (variant === "failed send") q.failNextWith("prompt refused");
+    await q.submit("real one");
+    await q.submit("real two");
+    await q.expectCancels(1);
+    // The ping is still open: nothing else reaches agy until it settles.
+    expect(q.sent().at(-1)).toEqual(prompts(".")[0]);
+    if (variant === "session failure") q.store.setSessionError(id, "connection lost");
+    await q.finish(id, "cancelled");
+    await ping;
+    if (variant === "session failure") {
+      await q.waitFrame(/2 queued · paused/);
+      expect(q.sent()).toEqual(prompts("."));
+      expect(q.store.getSession(id)?.status).toBe("error");
+      return;
+    }
+    if (variant === "failed send") {
+      // The refused prompt is kept at the front of the queue, which waits for the user.
+      await q.waitFrame(/2 queued · paused/);
+      expect(q.sent().at(-1)).toEqual(prompts("real one")[0]);
+      return;
+    }
+    await q.expectSent("real one");
+    await q.waitFrame(variant === "paused backlog" ? /2 queued · paused/ : /1 queued/);
+    if (variant === "plain") {
+      expect(q.frame()).not.toContain("paused");
+      await q.finish();
+      await q.expectSent("real two");
+    }
+    expect(q.overlaps).toEqual([]);
+    await q.expectCancels(1);
+    expect(q.frame()).not.toMatch(/Interrupted|Refreshing/);
+  });
 
   it("queuedPromptRows counts the title, up to three prompts and an overflow row", () => {
     expect([0, 1, 3, 7].map(queuedPromptRows)).toEqual([0, 2, 4, 5]);
@@ -347,7 +348,10 @@ describe("prompt queue (real App over JSON-RPC)", () => {
 
 describe("prompt queue title", () => {
   it("names the force-send keys from the shortcut catalog in the queue title", async () => {
-    const tty = await renderTty(React.createElement(QueuedPrompts, { prompts: [{ text: "first" }], paused: false, maxRows: 4 }), { columns: 120 });
+    const tty = await renderTty(
+      React.createElement(QueuedPrompts, { prompts: [{ text: "first" }], paused: false, maxRows: 4 }),
+      { columns: 120 },
+    );
     await waitForFrame(tty.getLastFrame, (f) => f.includes(`${SHORTCUTS.forceSend.keys} send now`));
     await tty.unmount();
   });
@@ -355,10 +359,7 @@ describe("prompt queue title", () => {
   it("shortens the queue title to whole hints on a narrow terminal", async () => {
     const prompts = [{ text: "first" }, { text: "second" }];
     for (const paused of [false, true]) {
-      const tty = await renderTty(
-        React.createElement(QueuedPrompts, { prompts, paused, maxRows: 4 }),
-        { columns: 32 },
-      );
+      const tty = await renderTty(React.createElement(QueuedPrompts, { prompts, paused, maxRows: 4 }), { columns: 32 });
       await new Promise((resolve) => setTimeout(resolve, 100));
       const title = tty.getLastFrame().split("\n")[0] ?? "";
       expect(title).toContain("2 queued");

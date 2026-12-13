@@ -58,9 +58,7 @@ export function usePromptQueue({
 }): PromptQueue {
   const [queues, setQueues] = useState<PromptQueues>(() => new Map());
   const queuesRef = useRef<PromptQueues>(queues);
-  const [pausedSessions, setPausedSessions] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [pausedSessions, setPausedSessions] = useState<ReadonlySet<string>>(() => new Set());
   const pausedRef = useRef<ReadonlySet<string>>(pausedSessions);
   const inFlightRef = useRef(new Set<string>());
   const pendingForceSendRef = useRef<Map<string, QueuedPrompt>>(new Map());

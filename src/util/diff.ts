@@ -29,7 +29,15 @@ function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
 }
 
-function pushReplaced(ops: DiffOp[], a: readonly string[], aLo: number, aHi: number, b: readonly string[], bLo: number, bHi: number): void {
+function pushReplaced(
+  ops: DiffOp[],
+  a: readonly string[],
+  aLo: number,
+  aHi: number,
+  b: readonly string[],
+  bLo: number,
+  bHi: number,
+): void {
   for (let i = aLo; i < aHi; i += 1) ops.push({ op: "-", line: a[i]! });
   for (let j = bLo; j < bHi; j += 1) ops.push({ op: "+", line: b[j]! });
 }
@@ -92,10 +100,7 @@ function appendMyersDiff(
     const prevV = trace[d - 1]!;
     const prevOffset = d - 1;
     const k = x - y;
-    const prevK =
-      k === -d || (k !== d && prevV[prevOffset + k - 1]! < prevV[prevOffset + k + 1]!)
-        ? k + 1
-        : k - 1;
+    const prevK = k === -d || (k !== d && prevV[prevOffset + k - 1]! < prevV[prevOffset + k + 1]!) ? k + 1 : k - 1;
     const prevX = prevV[prevOffset + prevK]!;
     const prevY = prevX - prevK;
 
@@ -203,12 +208,7 @@ type RangeTask = { aLo: number; aHi: number; bLo: number; bHi: number } | DiffOp
  * Diff `a[aLo..aHi)` against `b[bLo..bHi)`: trim, Myers, then patience anchors with the gaps
  * between them diffed the same way. An explicit stack keeps deep anchor chains off the call stack.
  */
-function appendRangeDiff(
-  ops: DiffOp[],
-  a: readonly string[],
-  b: readonly string[],
-  budget: Budget,
-): void {
+function appendRangeDiff(ops: DiffOp[], a: readonly string[], b: readonly string[], budget: Budget): void {
   const stack: RangeTask[] = [{ aLo: 0, aHi: a.length, bLo: 0, bHi: b.length }];
   while (stack.length > 0) {
     const task = stack.pop()!;
@@ -258,11 +258,7 @@ function appendRangeDiff(
  * rest, and a patience fallback (lines unique on both sides as anchors) when Myers gives up.
  * The whole diff shares one work budget; past it, unresolved gaps show as replaced.
  */
-export function diffLines(
-  oldText: string | null,
-  newText: string,
-  options: { workBudget?: number } = {},
-): DiffOp[] {
+export function diffLines(oldText: string | null, newText: string, options: { workBudget?: number } = {}): DiffOp[] {
   const a = oldText === null ? [] : splitLines(oldText);
   const b = splitLines(newText);
   const ops: DiffOp[] = [];
@@ -285,10 +281,7 @@ export function computeDiffStats(ops: readonly DiffOp[]): DiffStats {
  * Collapse long unchanged runs to `contextLines` of context.
  * Only unchanged lines are ever elided; every added or removed line stays visible.
  */
-export function collapseDiffOps(
-  ops: readonly DiffOp[],
-  contextLines = 3,
-): CollapsedDiffOp[] {
+export function collapseDiffOps(ops: readonly DiffOp[], contextLines = 3): CollapsedDiffOp[] {
   const out: CollapsedDiffOp[] = [];
   let idx = 0;
   while (idx < ops.length) {

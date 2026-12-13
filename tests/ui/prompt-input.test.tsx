@@ -19,11 +19,7 @@ const listingOf = (entries: WorkspaceEntry[], extra: Partial<WorkspaceListing> =
 import type { AvailableCommand, PromptImage } from "../../src/types/acp.js";
 import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
-import {
-  PromptInput,
-  type PromptInputHandle,
-  type PromptInputProps,
-} from "../../src/ui/PromptInput.js";
+import { PromptInput, type PromptInputHandle, type PromptInputProps } from "../../src/ui/PromptInput.js";
 import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
 import { CHORD_TIMEOUT_MS } from "../../src/ui/use-key-chord.js";
 import {
@@ -87,11 +83,7 @@ const chipOf = (displayText: string, images: PromptImage[] = [PNG_A], imagesFirs
 });
 
 /** One step of a key script: raw keys (an array is written in one chunk), a frame wait, or an action. */
-type Step =
-  | string
-  | string[]
-  | { wait: RegExp }
-  | { run: (h: Rendered) => void };
+type Step = string | string[] | { wait: RegExp } | { run: (h: Rendered) => void };
 
 const SAMPLE_COMMANDS: AvailableCommand[] = [
   { name: "goal", description: "Run an autonomous goal", input: { hint: "goal description" } },
@@ -363,13 +355,21 @@ describe("PromptInput editing keys", () => {
   const EDITING: Array<[string, Step[], string]> = [
     ["Ctrl+A to line start", ["ab", ALT_ENTER, "cd", CTRL_A], "ab\nXcd"],
     ["Ctrl+E to line end", ["ab", ALT_ENTER, "cd", UP, CTRL_A, CTRL_E], "abX\ncd"],
-    ["Ctrl+A / Ctrl+E on a long second line", ["first line", ALT_ENTER, "second line", L, L, CTRL_A, ">>", CTRL_E, "<<"], "first line\n>>second line<<X"],
+    [
+      "Ctrl+A / Ctrl+E on a long second line",
+      ["first line", ALT_ENTER, "second line", L, L, CTRL_A, ">>", CTRL_E, "<<"],
+      "first line\n>>second line<<X",
+    ],
     ["Ctrl+U kills to line start", ["ab", ALT_ENTER, "cd", L, CTRL_U], "ab\nXd"],
     ["Ctrl+K kills to line end and keeps the newline", ["ab", ALT_ENTER, "cd", UP, CTRL_A, R, CTRL_K], "aX\ncd"],
     ["Ctrl+W deletes the previous word", ["one two", CTRL_W], "one X"],
     ["Alt+Backspace deletes the previous word", ["one two", ALT_BS], "one X"],
     ["kitty Ctrl+Backspace deletes the previous word", ["one two", "\u001b[127;5u"], "one X"],
-    ["Ctrl+Left / Alt+B / Ctrl+Right / Alt+F jump by word", ["one two three", CTRL_LEFT, "\u001bb", "x", CTRL_RIGHT, "y", "\u001bf"], "one xtwoy threeX"],
+    [
+      "Ctrl+Left / Alt+B / Ctrl+Right / Alt+F jump by word",
+      ["one two three", CTRL_LEFT, "\u001bb", "x", CTRL_RIGHT, "y", "\u001bf"],
+      "one xtwoy threeX",
+    ],
     ["Alt+B / Alt+F", ["one two", "\u001bb", "\u001bb", "\u001bf"], "oneX two"],
     ["Forward Delete removes the char at the cursor and is a no-op at the end", ["abc", FWD_DEL, L, L, FWD_DEL], "aXc"],
     ["\\+Enter and Alt+Enter insert newlines", ["one\\", "\r", "two", ALT_ENTER, "three"], "one\ntwo\nthreeX"],
@@ -377,12 +377,24 @@ describe("PromptInput editing keys", () => {
     ["xterm Shift+Enter inserts a newline", ["a", "\u001b[27;2;13~"], "a\nX"],
     ["raw LF inserts a newline", ["a", "\n"], "a\nX"],
     ["Shift+Enter replaces a selection", ["abcdef", SHIFT_LEFT, SHIFT_LEFT, KITTY_SHIFT_ENTER], "abcd\nX"],
-    ["bracketed paste is verbatim with CRLF/CR normalized", [paste("Error: boom\r\n  at a()\r  at b()")], "Error: boom\n  at a()\n  at b()X"],
+    [
+      "bracketed paste is verbatim with CRLF/CR normalized",
+      [paste("Error: boom\r\n  at a()\r  at b()")],
+      "Error: boom\n  at a()\n  at b()X",
+    ],
     ["Ctrl+W deletes a folded paste chip as one word", ["keep ", paste(PASTE_12), CTRL_W], "keep X"],
-    ["SGR mouse reports insert nothing", ["hi", mouse("drag", 10, 3), mouse("release", 10, 3), "[<32;10;3M[<0;10;3m"], "hiX"],
+    [
+      "SGR mouse reports insert nothing",
+      ["hi", mouse("drag", 10, 3), mouse("release", 10, 3), "[<32;10;3M[<0;10;3m"],
+      "hiX",
+    ],
     ["Shift+Left selection is replaced by typing", ["abcd", SHIFT_LEFT, SHIFT_LEFT], "abX"],
     ["Shift+Right selection is replaced by typing", ["abcd", L, L, SHIFT_RIGHT], "abXd"],
-    ["Backspace deletes a selection", ["hello there", SHIFT_LEFT, SHIFT_LEFT, SHIFT_LEFT, SHIFT_LEFT, SHIFT_LEFT, BS], "hello X"],
+    [
+      "Backspace deletes a selection",
+      ["hello there", SHIFT_LEFT, SHIFT_LEFT, SHIFT_LEFT, SHIFT_LEFT, SHIFT_LEFT, BS],
+      "hello X",
+    ],
     ["Ctrl+Shift+Left selects a word", ["ab cd", "\u001b[1;6D", BS], "ab X"],
     ["plain Left collapses a selection to its start", ["abcd", SHIFT_LEFT, SHIFT_LEFT, L], "abXcd"],
     ["plain Right collapses a selection to its end", ["abcd", L, L, SHIFT_LEFT, R], "abXcd"],
@@ -436,7 +448,11 @@ describe("PromptInput image chips", () => {
       ["x", chipOf("[Image #1]x", [PNG_A], true)],
     ],
     ["Forward Delete on a chip removes it and its image", [CTRL_V, "x", L, L, FWD_DEL, L, FWD_DEL, "\r"], ["x"]],
-    ["Ctrl+U drops killed chips", ["keep line", ALT_ENTER, "drop ", CTRL_V, "rest", L, L, L, L, CTRL_U, "\r"], ["keep line\nrest"]],
+    [
+      "Ctrl+U drops killed chips",
+      ["keep line", ALT_ENTER, "drop ", CTRL_V, "rest", L, L, L, L, CTRL_U, "\r"],
+      ["keep line\nrest"],
+    ],
     [
       "Ctrl+K drops killed chips and keeps the next line",
       ["head ", CTRL_V, "tail", ALT_ENTER, "next line", UP, CTRL_A, R, R, R, R, R, CTRL_K, "\r"],
@@ -606,28 +622,36 @@ describe("PromptInput late clipboard results", () => {
   }
 
   it.each([
-    ["ref.clear()", ["draft ", CTRL_V], [{ run: (h: Rendered & { ref: React.RefObject<PromptInputHandle | null> }) => h.ref.current?.clear() }], 0],
+    [
+      "ref.clear()",
+      ["draft ", CTRL_V],
+      [{ run: (h: Rendered & { ref: React.RefObject<PromptInputHandle | null> }) => h.ref.current?.clear() }],
+      0,
+    ],
     ["submit", ["go", CTRL_V], ["\r"], 1],
     ["a no-arg slash command", ["/usage", CTRL_V], ["\r"], 1],
     ["Ctrl+C clearing a pasted image path", ["draft ", "/images/photo.png"], ["\u0003"], 0],
-  ] as Array<[string, Step[], Step[], number]>)("drops a result that lands after %s", async (_name, before, clear, submits) => {
-    const h = await renderHeld([{ name: "usage", description: "usage" }]);
-    await h.press(...before);
-    if (before.includes("/images/photo.png")) {
-      expect(h.props.loadPastedImage).toHaveBeenCalledWith(
-        "/images/photo.png",
-        expect.objectContaining({ imagesSupported: true }),
-      );
-    }
-    await h.press(...clear.map((s) => (typeof s === "object" && "run" in s ? { run: () => s.run(h) } : s)));
-    await act(async () => {
-      h.resolve(PNG_A);
-      await new Promise((r) => setTimeout(r, 50));
-    });
-    expect(h.submits()).toHaveLength(submits);
-    for (const call of h.submits()) expect(call).toHaveLength(1); // sent without the late image
-    expect(h.frame()).not.toContain("[Image #1]");
-  });
+  ] as Array<[string, Step[], Step[], number]>)(
+    "drops a result that lands after %s",
+    async (_name, before, clear, submits) => {
+      const h = await renderHeld([{ name: "usage", description: "usage" }]);
+      await h.press(...before);
+      if (before.includes("/images/photo.png")) {
+        expect(h.props.loadPastedImage).toHaveBeenCalledWith(
+          "/images/photo.png",
+          expect.objectContaining({ imagesSupported: true }),
+        );
+      }
+      await h.press(...clear.map((s) => (typeof s === "object" && "run" in s ? { run: () => s.run(h) } : s)));
+      await act(async () => {
+        h.resolve(PNG_A);
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(h.submits()).toHaveLength(submits);
+      for (const call of h.submits()) expect(call).toHaveLength(1); // sent without the late image
+      expect(h.frame()).not.toContain("[Image #1]");
+    },
+  );
 });
 
 describe("PromptInput reads in flight when the session changes", () => {
@@ -696,7 +720,11 @@ describe("PromptInput turn and submit keys", () => {
       notFrame: /urgent/,
     },
     "Ctrl+Enter on an empty prompt while running sends ''": { running: true, keys: [CTRL_ENTER], forceSends: [[""]] },
-    "xterm Ctrl+Enter force-sends": { running: true, keys: ["xterm force", "\u001b[27;5;13~"], forceSends: [["xterm force"]] },
+    "xterm Ctrl+Enter force-sends": {
+      running: true,
+      keys: ["xterm force", "\u001b[27;5;13~"],
+      forceSends: [["xterm force"]],
+    },
     "kitty Ctrl+Enter press + release fires once": {
       running: true,
       keys: ["kitty press", "\u001b[13;5:1u", "\u001b[13;5:3u"],
@@ -719,11 +747,22 @@ describe("PromptInput turn and submit keys", () => {
     "Ctrl+X, then Ctrl+S after a render, force-sends the draft": {
       running: true,
       chord: true,
-      keys: ["send now", CTRL_X, { run: (h) => expect(spy(h.props.onNotice).mock.calls.at(-1)?.[0]).toMatch(/Ctrl\+S/) }, CTRL_S],
+      keys: [
+        "send now",
+        CTRL_X,
+        { run: (h) => expect(spy(h.props.onNotice).mock.calls.at(-1)?.[0]).toMatch(/Ctrl\+S/) },
+        CTRL_S,
+      ],
       cancels: 1,
       forceSends: [["send now"]],
     },
-    "Ctrl+X Ctrl+S on an empty prompt sends '' (the queued head)": { running: true, chord: true, keys: [CTRL_X, CTRL_S], cancels: 1, forceSends: [[""]] },
+    "Ctrl+X Ctrl+S on an empty prompt sends '' (the queued head)": {
+      running: true,
+      chord: true,
+      keys: [CTRL_X, CTRL_S],
+      cancels: 1,
+      forceSends: [[""]],
+    },
     "Ctrl+X Ctrl+S when idle sends the draft": { chord: true, keys: ["idle", CTRL_X, CTRL_S], forceSends: [["idle"]] },
     "Ctrl+X Ctrl+S on an idle empty prompt sends ''": { chord: true, keys: [CTRL_X, CTRL_S], forceSends: [[""]] },
     "kitty Ctrl+X Ctrl+S press + release fires once": {
@@ -740,7 +779,11 @@ describe("PromptInput turn and submit keys", () => {
     },
     "a paste after Ctrl+X ends the chord": { chord: true, keys: ["ab", CTRL_X, paste("c"), CTRL_S], frame: /abc/ },
     "Ctrl+S alone does nothing": { running: true, chord: true, keys: ["draft", CTRL_S], frame: /draft/ },
-    "without chord keys (Agents, no session) Ctrl+X Ctrl+S never sends": { running: true, keys: ["draft", CTRL_X, CTRL_S], cancels: 1 },
+    "without chord keys (Agents, no session) Ctrl+X Ctrl+S never sends": {
+      running: true,
+      keys: ["draft", CTRL_X, CTRL_S],
+      cancels: 1,
+    },
     "Ctrl+G never sends": { running: true, chord: true, keys: ["draft", CTRL_G], frame: /draft/ },
     "kitty Shift+Enter release is ignored with the slash menu open": {
       commands: [{ name: "model", description: "Switch model" }],
@@ -823,7 +866,11 @@ describe("PromptInput Ctrl+G external editor", () => {
       error: /changed while the editor was open/,
       frame: /draftx/,
     },
-    "an unchanged file keeps the draft": { keys: ["keep"], edit: () => ({ kind: "unchanged" }), submits: { text: "keep!" } },
+    "an unchanged file keeps the draft": {
+      keys: ["keep"],
+      edit: () => ({ kind: "unchanged" }),
+      submits: { text: "keep!" },
+    },
     "a failed launch shows why and keeps the draft": {
       keys: ["keep"],
       edit: () => ({ kind: "failed", message: "Couldn't start vi" }),
@@ -841,7 +888,8 @@ describe("PromptInput Ctrl+G external editor", () => {
     await h.press(...row.keys, CTRL_G, ...(row.during ?? []), { run: () => finish() });
     expect(editDraft).toHaveBeenCalledTimes(1);
     if (row.sees !== undefined) expect(editDraft.mock.calls[0]![0]).toBe(row.sees);
-    if (row.error) await vi.waitFor(() => expect(spy(h.props.onAttachError).mock.calls.at(-1)?.[0]).toMatch(row.error!));
+    if (row.error)
+      await vi.waitFor(() => expect(spy(h.props.onAttachError).mock.calls.at(-1)?.[0]).toMatch(row.error!));
     else expect(h.props.onAttachError).not.toHaveBeenCalled();
     if (row.frame) await vi.waitFor(() => expect(h.frame()).toMatch(row.frame!));
     expect(h.props.onForceSend).not.toHaveBeenCalled();
@@ -869,10 +917,23 @@ describe("PromptInput ! command mode", () => {
     cancels?: number;
   };
   const ROWS: Record<string, Row> = {
-    "a lone ! enters command mode; Enter runs it and leaves the mode": { keys: ["!", "ls -la", "\r"], runs: ["ls -la"], frame: /> / },
-    "the mode shows ! and a local-only placeholder": { keys: ["!"], frame: /! +a local shell command · never sent to agy/ },
-    "a batched !cmd⏎ on an empty prompt stays text and its Enter is dropped": { keys: ["!echo private\r"], frame: /> !echo private/ },
-    "a batched cmd⏎ after ! is text; only a separate Enter runs it": { keys: ["!", "echo hi\r", { wait: /! echo hi/ }, "\r"], runs: ["echo hi"] },
+    "a lone ! enters command mode; Enter runs it and leaves the mode": {
+      keys: ["!", "ls -la", "\r"],
+      runs: ["ls -la"],
+      frame: /> /,
+    },
+    "the mode shows ! and a local-only placeholder": {
+      keys: ["!"],
+      frame: /! +a local shell command · never sent to agy/,
+    },
+    "a batched !cmd⏎ on an empty prompt stays text and its Enter is dropped": {
+      keys: ["!echo private\r"],
+      frame: /> !echo private/,
+    },
+    "a batched cmd⏎ after ! is text; only a separate Enter runs it": {
+      keys: ["!", "echo hi\r", { wait: /! echo hi/ }, "\r"],
+      runs: ["echo hi"],
+    },
     "a space before ! is ordinary text": { keys: [" !ls", "\r"], submits: [" !ls"] },
     "a mid-line ! is ordinary text": { keys: ["a", "!", "b", "\r"], submits: ["a!b"] },
     "a pasted ! is ordinary text": { keys: [paste("!ls"), "\r"], submits: ["!ls"] },
@@ -891,11 +952,23 @@ describe("PromptInput ! command mode", () => {
       cancels: 1,
       frame: /! ls/,
     },
-    "Ctrl+R accepts a command without running it": { history: ["prompt"], keys: ["!", "echo saved", "\r", "!", CTRL_R, "saved", "\r"], runs: ["echo saved"], frame: /! echo saved/ },
-    "↑ recalls commands, not prompts": { history: ["prompt one"], keys: ["!", "ls", "\r", "!", UP, "\r"], runs: ["ls", "ls"] },
+    "Ctrl+R accepts a command without running it": {
+      history: ["prompt"],
+      keys: ["!", "echo saved", "\r", "!", CTRL_R, "saved", "\r"],
+      runs: ["echo saved"],
+      frame: /! echo saved/,
+    },
+    "↑ recalls commands, not prompts": {
+      history: ["prompt one"],
+      keys: ["!", "ls", "\r", "!", UP, "\r"],
+      runs: ["ls", "ls"],
+    },
     "↑ in a prompt never recalls a command": { keys: ["!", "ls", "\r", UP], runs: ["ls"], notFrame: /> ls/ },
     "a refused launch keeps the command": { accept: false, keys: ["!", "ls", "\r"], runs: ["ls"], frame: /! ls/ },
-    "Ctrl+U in a command never yanks into a prompt": { keys: ["!", "secret", CTRL_U, BS, CTRL_Y, "\r"], notFrame: /secret/ },
+    "Ctrl+U in a command never yanks into a prompt": {
+      keys: ["!", "secret", CTRL_U, BS, CTRL_Y, "\r"],
+      notFrame: /secret/,
+    },
   };
 
   it.each(Object.entries(ROWS))("%s", async (_name, row) => {
@@ -985,7 +1058,13 @@ describe("PromptInput Ctrl+X chord expiry", () => {
   it.each(Object.keys(EXPIRE))("Ctrl+X, then %s, then Ctrl+S", async (name) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const h = await renderInput({ isTurnRunning: true, chordKeys: true, turnKey: "turn-1", sessionKey: "s1", onNotice: vi.fn() });
+      const h = await renderInput({
+        isTurnRunning: true,
+        chordKeys: true,
+        turnKey: "turn-1",
+        sessionKey: "s1",
+        onNotice: vi.fn(),
+      });
       await h.press(CTRL_X);
       await EXPIRE[name]!(h);
       await h.press(CTRL_S);
@@ -1028,7 +1107,12 @@ describe("PromptInput vertical navigation", () => {
   // [name, columns, keys, onSubmit args]
   const ROWS: Array<[string, number, Step[], unknown[]]> = [
     // 20 columns leave 14 per visual row after border, padding and the "> " gutter.
-    ["↑/↓ move one soft-wrapped row at a time", 20, [WRAPPED, UP, "X", DOWN, "Y", "\r"], ["abcdefghij0123456789abcdefghij0X123456789abcdeY"]],
+    [
+      "↑/↓ move one soft-wrapped row at a time",
+      20,
+      [WRAPPED, UP, "X", DOWN, "Y", "\r"],
+      ["abcdefghij0123456789abcdefghij0X123456789abcdeY"],
+    ],
     [
       "the visual column sticks across a shorter middle line",
       40,
@@ -1041,14 +1125,24 @@ describe("PromptInput vertical navigation", () => {
       [CTRL_V, BS, "123456789abcdefghij", UP, "X", "\r"],
       ["X123456789abcdefghij", chipOf("[Image #1]X123456789abcdefghij", [PNG_A], true)],
     ],
-    ["↓ on the last line jumps to the end, ↑ on the first to the start", 40, ["hello", L, L, L, DOWN, "!", UP, ">", "\r"], [">hello!"]],
+    [
+      "↓ on the last line jumps to the end, ↑ on the first to the start",
+      40,
+      ["hello", L, L, L, DOWN, "!", UP, ">", "\r"],
+      [">hello!"],
+    ],
     [
       "the same boundary jumps on a multi-line prompt",
       40,
       ["ab", KITTY_SHIFT_ENTER, "cd", L, DOWN, "!", UP, L, UP, "^", "\r"],
       ["^ab\ncd!"],
     ],
-    ["the same boundary jumps on a soft-wrapped prompt", 12, ["abcdefghij", L, L, DOWN, "Z", UP, UP, "A", "\r"], ["AabcdefghijZ"]],
+    [
+      "the same boundary jumps on a soft-wrapped prompt",
+      12,
+      ["abcdefghij", L, L, DOWN, "Z", UP, UP, "A", "\r"],
+      ["AabcdefghijZ"],
+    ],
     ["Shift+↓ on the last line selects to the end", 40, ["hello", L, L, L, SHIFT_DOWN, BS, "\r"], ["he"]],
     ["Shift+↑ on the first line selects to the start", 40, ["hello", L, L, SHIFT_UP, BS, "\r"], ["lo"]],
   ];
@@ -1068,29 +1162,81 @@ describe("prompt-wrap geometry", () => {
 
   it.each([
     // innerWidth 20 with a 2-column first-line prefix: chip (10) + 8 chars fill row 0.
-    ["chip-aware visual rows", () => computeVisualRows(`${CHIP}abcdefghijklmnop`, 20, 2, chipWidth), [
-      { start: 0, end: 9, visualLen: 18 },
-      { start: 9, end: 17, visualLen: 8 },
-    ]],
-    ["↑ from visual col 12 lands after the chip", () =>
-      moveCursorVerticallyVisual(`${CHIP}abcdefghijklmno1234567890`, 21, -1, 20, { firstLinePrefixCols: 2, charWidth: chipWidth })?.cursor, 3],
-    ["width 0 does not hang", () => moveCursorVerticallyVisual(`${CHIP}abc`, 2, -1, 0, { firstLinePrefixCols: 2, charWidth: chipWidth }) !== undefined, true],
-    ["negative width does not hang", () => moveCursorVerticallyVisual(`${CHIP}abc`, 2, 1, -5, { firstLinePrefixCols: 2, charWidth: chipWidth }) !== undefined, true],
+    [
+      "chip-aware visual rows",
+      () => computeVisualRows(`${CHIP}abcdefghijklmnop`, 20, 2, chipWidth),
+      [
+        { start: 0, end: 9, visualLen: 18 },
+        { start: 9, end: 17, visualLen: 8 },
+      ],
+    ],
+    [
+      "↑ from visual col 12 lands after the chip",
+      () =>
+        moveCursorVerticallyVisual(`${CHIP}abcdefghijklmno1234567890`, 21, -1, 20, {
+          firstLinePrefixCols: 2,
+          charWidth: chipWidth,
+        })?.cursor,
+      3,
+    ],
+    [
+      "width 0 does not hang",
+      () =>
+        moveCursorVerticallyVisual(`${CHIP}abc`, 2, -1, 0, { firstLinePrefixCols: 2, charWidth: chipWidth }) !==
+        undefined,
+      true,
+    ],
+    [
+      "negative width does not hang",
+      () =>
+        moveCursorVerticallyVisual(`${CHIP}abc`, 2, 1, -5, { firstLinePrefixCols: 2, charWidth: chipWidth }) !==
+        undefined,
+      true,
+    ],
     ["width 1 still moves", () => moveCursorVerticallyVisual("abc", 1, -1, 1), { cursor: 0, desiredCol: 0 }],
     ["↑ on the first row returns null", () => moveCursorVerticallyVisual("abc", 0, -1, 10), null],
     ["↓ on the last row returns null", () => moveCursorVerticallyVisual("abc", 3, 1, 10), null],
-    ["forward drag selection", () => computeMouseSelection("hello world", hit("hello world", 0, 0, 30), hit("hello world", 0, 4, 30), true), { selectionAnchor: 0, cursor: 5 }],
-    ["backward drag selection", () => computeMouseSelection("hello world", hit("hello world", 0, 4, 30), hit("hello world", 0, 0, 30), true), { selectionAnchor: 5, cursor: 0 }],
-    ["a click places the cursor", () => computeMouseSelection("hello world", hit("hello world", 0, 2, 30), hit("hello world", 0, 2, 30), false), { cursor: 2, selectionAnchor: null }],
+    [
+      "forward drag selection",
+      () => computeMouseSelection("hello world", hit("hello world", 0, 0, 30), hit("hello world", 0, 4, 30), true),
+      { selectionAnchor: 0, cursor: 5 },
+    ],
+    [
+      "backward drag selection",
+      () => computeMouseSelection("hello world", hit("hello world", 0, 4, 30), hit("hello world", 0, 0, 30), true),
+      { selectionAnchor: 5, cursor: 0 },
+    ],
+    [
+      "a click places the cursor",
+      () => computeMouseSelection("hello world", hit("hello world", 0, 2, 30), hit("hello world", 0, 2, 30), false),
+      { cursor: 2, selectionAnchor: null },
+    ],
     ["a hit past the line end", () => hit("hello world", 0, 20, 30), { index: 11, isPastLineEnd: true, rowEnd: 11 }],
-    ["a click past the line end goes to the end", () => {
-      const past = hit("hello world", 0, 20, 30);
-      return computeMouseSelection("hello world", past, past, false);
-    }, { cursor: 11, selectionAnchor: null }],
-    ["a drag from past the line end", () => computeMouseSelection("hello world", hit("hello world", 0, 20, 30), hit("hello world", 0, 6, 30), true), { selectionAnchor: 11, cursor: 6 }],
+    [
+      "a click past the line end goes to the end",
+      () => {
+        const past = hit("hello world", 0, 20, 30);
+        return computeMouseSelection("hello world", past, past, false);
+      },
+      { cursor: 11, selectionAnchor: null },
+    ],
+    [
+      "a drag from past the line end",
+      () => computeMouseSelection("hello world", hit("hello world", 0, 20, 30), hit("hello world", 0, 6, 30), true),
+      { selectionAnchor: 11, cursor: 6 },
+    ],
     ["a hit on a soft-wrapped row", () => hit("abcdefghij", 1, 2, 6).index, 8],
-    ["every cell of a chip hits the chip", () => [0, 5, 9].map((col) => hit(`${CHIP} ok`, 0, col, 30, true).index), [0, 0, 0]],
-    ["a drag across a chip selects all of it", () => computeMouseSelection(`${CHIP} ok`, hit(`${CHIP} ok`, 0, 0, 30, true), hit(`${CHIP} ok`, 0, 9, 30, true), true), { selectionAnchor: 0, cursor: 1 }],
+    [
+      "every cell of a chip hits the chip",
+      () => [0, 5, 9].map((col) => hit(`${CHIP} ok`, 0, col, 30, true).index),
+      [0, 0, 0],
+    ],
+    [
+      "a drag across a chip selects all of it",
+      () =>
+        computeMouseSelection(`${CHIP} ok`, hit(`${CHIP} ok`, 0, 0, 30, true), hit(`${CHIP} ok`, 0, 9, 30, true), true),
+      { selectionAnchor: 0, cursor: 1 },
+    ],
   ] as Array<[string, () => unknown, unknown]>)("%s", (_name, compute, expected) => {
     expect(compute()).toEqual(expected);
   });
@@ -1099,19 +1245,56 @@ describe("prompt-wrap geometry", () => {
 describe("PromptInput copy selection", () => {
   // [name, keys, copied texts, submitted text]
   const ROWS: Array<[string, Step[], string[], string?]> = [
-    ["Shift+Left selection, kitty Ctrl+Shift+C", ["hello world", ...Array(5).fill(SHIFT_LEFT), COPY_KITTY], ["world"], "hello world"],
-    ["Shift+Right selection after a collapse", ["hello world", ...Array(5).fill(SHIFT_LEFT), L, ...Array(5).fill(SHIFT_RIGHT), COPY_KITTY], ["world"]],
+    [
+      "Shift+Left selection, kitty Ctrl+Shift+C",
+      ["hello world", ...Array(5).fill(SHIFT_LEFT), COPY_KITTY],
+      ["world"],
+      "hello world",
+    ],
+    [
+      "Shift+Right selection after a collapse",
+      ["hello world", ...Array(5).fill(SHIFT_LEFT), L, ...Array(5).fill(SHIFT_RIGHT), COPY_KITTY],
+      ["world"],
+    ],
     ["kitty uppercase C", ["hello", ...Array(5).fill(SHIFT_LEFT), "\u001b[67;6u"], ["hello"]],
-    ["xterm Ctrl+Shift+C, both cases", ["hello", ...Array(5).fill(SHIFT_LEFT), COPY_XTERM, "\u001b[27;6;99~"], ["hello", "hello"]],
+    [
+      "xterm Ctrl+Shift+C, both cases",
+      ["hello", ...Array(5).fill(SHIFT_LEFT), COPY_XTERM, "\u001b[27;6;99~"],
+      ["hello", "hello"],
+    ],
     ["Ctrl+Shift+Left selects a word", ["alpha beta gamma", "\u001b[1;6D", COPY_KITTY], ["gamma"]],
     [
       "Shift+↑/↓ select across lines; copying leaves the draft as it was",
-      ["line one", ALT_ENTER, "line two", COPY_KITTY, L, L, L, SHIFT_UP, COPY_KITTY, SHIFT_DOWN, SHIFT_RIGHT, SHIFT_RIGHT, SHIFT_RIGHT, COPY_XTERM, "\r"],
+      [
+        "line one",
+        ALT_ENTER,
+        "line two",
+        COPY_KITTY,
+        L,
+        L,
+        L,
+        SHIFT_UP,
+        COPY_KITTY,
+        SHIFT_DOWN,
+        SHIFT_RIGHT,
+        SHIFT_RIGHT,
+        SHIFT_RIGHT,
+        COPY_XTERM,
+        "\r",
+      ],
       ["one\nline ", "two"],
       "line one\nline two",
     ],
-    ["a selected chip copies as its label; Esc clears the selection", ["see ", CTRL_V, SHIFT_LEFT, SHIFT_LEFT, COPY_KITTY, ESC, COPY_KITTY], ["[Image #1] "]],
-    ["a selected paste chip copies as its verbatim text", ["see ", paste(PASTE_12), SHIFT_LEFT, COPY_KITTY], [PASTE_12]],
+    [
+      "a selected chip copies as its label; Esc clears the selection",
+      ["see ", CTRL_V, SHIFT_LEFT, SHIFT_LEFT, COPY_KITTY, ESC, COPY_KITTY],
+      ["[Image #1] "],
+    ],
+    [
+      "a selected paste chip copies as its verbatim text",
+      ["see ", paste(PASTE_12), SHIFT_LEFT, COPY_KITTY],
+      [PASTE_12],
+    ],
   ];
 
   it.each(ROWS)("%s", async (_name, keys, copied, submitted) => {
@@ -1135,15 +1318,42 @@ describe("PromptInput copy selection", () => {
 describe("PromptInput mouse selection", () => {
   // [name, props, keys, auto-copied texts, submitted text]
   const ROWS: Array<[string, Partial<PromptInputProps>, Step[], string[], string?]> = [
-    ["a forward drag selects and auto-copies; the selection stays active", {}, ["hello world", ...drag([11, 2], [15, 2]), BS, "\r"], ["world"], "hello "],
+    [
+      "a forward drag selects and auto-copies; the selection stays active",
+      {},
+      ["hello world", ...drag([11, 2], [15, 2]), BS, "\r"],
+      ["world"],
+      "hello ",
+    ],
     ["compact starts one cell earlier", { chrome: "compact" }, ["hello world", ...drag([10, 2], [14, 2])], ["world"]],
     ["a backward drag", {}, ["hello world", ...drag([9, 2], [5, 2])], ["hello"]],
-    ["a plain click moves the cursor without copying", {}, ["hello world", mouse("press", 11, 2), mouse("release", 11, 2), "X", "\r"], [], "hello Xworld"],
+    [
+      "a plain click moves the cursor without copying",
+      {},
+      ["hello world", mouse("press", 11, 2), mouse("release", 11, 2), "X", "\r"],
+      [],
+      "hello Xworld",
+    ],
     ["a multi-line drag", {}, ["line one", KITTY_SHIFT_ENTER, "line two", ...drag([10, 2], [11, 3])], ["one\nline tw"]],
-    ["a border label moves the text row", { borderLabel: { text: "high" } }, ["hello", ...drag([5, 2], [9, 2])], ["hello"]],
+    [
+      "a border label moves the text row",
+      { borderLabel: { text: "high" } },
+      ["hello", ...drag([5, 2], [9, 2])],
+      ["hello"],
+    ],
     ["a chip is selected whole", {}, [CTRL_V, "ok", ...drag([6, 2], [12, 2])], ["[Image #1]"]],
-    ["Esc mid-drag cancels", {}, ["hello", mouse("press", 5, 2), mouse("drag", 10, 2), ESC, mouse("release", 10, 2)], []],
-    ["kitty Esc mid-drag cancels", {}, ["hello", mouse("press", 5, 2), mouse("drag", 10, 2), "\u001b[27u", mouse("release", 10, 2)], []],
+    [
+      "Esc mid-drag cancels",
+      {},
+      ["hello", mouse("press", 5, 2), mouse("drag", 10, 2), ESC, mouse("release", 10, 2)],
+      [],
+    ],
+    [
+      "kitty Esc mid-drag cancels",
+      {},
+      ["hello", mouse("press", 5, 2), mouse("drag", 10, 2), "\u001b[27u", mouse("release", 10, 2)],
+      [],
+    ],
     ["a disabled prompt ignores the pointer", { disabled: true }, ["hello", ...drag([5, 2], [10, 2])], []],
     ["mouseEnabled=false ignores the pointer", { mouseEnabled: false }, ["hello", ...drag([5, 2], [9, 2])], []],
     ["an empty prompt ignores the pointer", {}, [...drag([5, 2], [15, 2])], []],
@@ -1162,11 +1372,21 @@ describe("PromptInput history", () => {
   const draft: Step[] = ["my draft ", CTRL_V];
   // [name, props, keys, onSubmit args (undefined: nothing sent)]
   const ROWS: Array<[string, Partial<PromptInputProps>, Step[], unknown[] | undefined]> = [
-    ["the first ↑ only jumps to the start", {}, [...draft, UP, "X", "\r"], ["Xmy draft", chipOf("Xmy draft [Image #1] ")]],
+    [
+      "the first ↑ only jumps to the start",
+      {},
+      [...draft, UP, "X", "\r"],
+      ["Xmy draft", chipOf("Xmy draft [Image #1] ")],
+    ],
     ["↑↑ recalls the newest entry", {}, [...draft, UP, UP, "\r"], ["second cmd"]],
     ["↑↑↑ recalls the older entry", {}, [...draft, UP, UP, UP, "\r"], ["first cmd"]],
     ["↓ walks back toward the newest", {}, [...draft, UP, UP, UP, DOWN, "\r"], ["second cmd"]],
-    ["↓ past the newest restores the draft with its chip", {}, [...draft, UP, UP, UP, DOWN, DOWN, "\r"], ["my draft", chipOf("my draft [Image #1] ")]],
+    [
+      "↓ past the newest restores the draft with its chip",
+      {},
+      [...draft, UP, UP, UP, DOWN, DOWN, "\r"],
+      ["my draft", chipOf("my draft [Image #1] ")],
+    ],
     ["Shift+↑ never recalls history", {}, ["line1", "\n", "line2", SHIFT_UP, SHIFT_UP, "\r"], ["line1\nline2"]],
     ["↑ walks the lines of a multi-line draft first", {}, ["aa", "\n", "bb", UP, UP, "\r"], ["aa\nbb"]],
     ["then the next ↑ recalls history", {}, ["aa", "\n", "bb", UP, UP, UP, "\r"], ["second cmd"]],
@@ -1182,7 +1402,8 @@ describe("PromptInput history", () => {
     await h.press(...keys);
     expect(h.submits()).toEqual(args ? [args] : []);
     if (props.onRecallQueued) expect(props.onRecallQueued).toHaveBeenCalledTimes(1);
-    if (props.onIdleNavigate) expect(spy(props.onIdleNavigate).mock.calls.filter(([d]) => d === "up").length).toBe(keys[0] === UP ? 1 : 0);
+    if (props.onIdleNavigate)
+      expect(spy(props.onIdleNavigate).mock.calls.filter(([d]) => d === "up").length).toBe(keys[0] === UP ? 1 : 0);
   });
 });
 
@@ -1199,13 +1420,24 @@ describe("PromptInput Ctrl+R reverse search", () => {
     ["Backspace edits the query", ["wip", CTRL_R, "fixx", BS, "\r", "\r"], null, ["fix login bug"]],
     ["Esc restores the draft", ["wip", CTRL_R, "fix", ESC, "\r"], null, ["wip"]],
     ["Ctrl+G cancels the search, not opening the editor", ["wip", CTRL_R, "fix", CTRL_G, "\r"], null, ["wip"]],
-    ["Ctrl+X Ctrl+S while searching never force-sends", ["wip", CTRL_R, "fix", CTRL_X, CTRL_S, ESC, "\r"], null, ["wip"]],
+    [
+      "Ctrl+X Ctrl+S while searching never force-sends",
+      ["wip", CTRL_R, "fix", CTRL_X, CTRL_S, ESC, "\r"],
+      null,
+      ["wip"],
+    ],
     ["Enter with no match restores the draft", ["wip", CTRL_R, "zzz", "\r", "\r"], null, ["wip"]],
   ];
 
   it.each(ROWS)("%s", async (_name, keys, frame, submitted) => {
     const editDraft = vi.fn(async () => ({ kind: "unchanged" as const }));
-    const h = await renderInput({ columns: 80, isTurnRunning: true, historyEntries: HISTORY, chordKeys: true, editDraft });
+    const h = await renderInput({
+      columns: 80,
+      isTurnRunning: true,
+      historyEntries: HISTORY,
+      chordKeys: true,
+      editDraft,
+    });
     await h.press(...keys);
     if (frame) expect(h.frame()).toMatch(frame);
     else expect(h.frame()).not.toContain("reverse-i-search");
@@ -1230,39 +1462,52 @@ describe("PromptInput @ mentions across a root change", () => {
     );
     const release = async (root: string, paths: string[]) =>
       act(async () => pending.get(root)!.resolve(listingOf(paths.map((p) => ({ path: p, isDir: false })))));
-    return { calls, listWorkspaceEntries, release, reject: (root: string) => act(async () => pending.get(root)!.reject(new Error("boom"))) };
+    return {
+      calls,
+      listWorkspaceEntries,
+      release,
+      reject: (root: string) => act(async () => pending.get(root)!.reject(new Error("boom"))),
+    };
   }
   const sinceSwitch = (h: Rendered, from: number) => h.instance.frames.slice(from).map(plain).join("\n");
   const withRoot = (h: Rendered, root: string) =>
     act(async () => h.instance.rerender(<PromptInput {...h.props} workspaceRoot={root} />));
 
-  it.each([
-    { row: "finished" as const },
-    { row: "held" as const },
-  ])("a switch never shows the previous folder's files ($row), and each folder is listed once", async ({ row }) => {
-    const lister = heldListers();
-    const h = await renderInput({ workspaceRoot: "/a", fileIcons: "off", listWorkspaceEntries: lister.listWorkspaceEntries });
-    await h.press("@");
-    if (row === "finished") {
-      await lister.release("/a", ["only-in-a.txt"]);
-      await h.press({ wait: /only-in-a\.txt/ });
-    }
-    const from = h.instance.frames.length;
-    await withRoot(h, "/b");
-    if (row === "held") await lister.release("/a", ["only-in-a.txt"]);
-    await h.press({ wait: /Indexing files/ });
-    await lister.release("/b", ["only-in-b.txt"]);
-    await h.press({ wait: /only-in-b\.txt/ }, "\t");
-    expect(h.frame()).toContain("> @only-in-b.txt ");
-    expect(sinceSwitch(h, from)).not.toContain("only-in-a");
-    expect(lister.calls.filter((r) => r === "/b")).toHaveLength(1);
-    // While indexing, typing more does not list the folder again.
-    expect(lister.calls.filter((r) => r === "/a")).toHaveLength(1);
-  });
+  it.each([{ row: "finished" as const }, { row: "held" as const }])(
+    "a switch never shows the previous folder's files ($row), and each folder is listed once",
+    async ({ row }) => {
+      const lister = heldListers();
+      const h = await renderInput({
+        workspaceRoot: "/a",
+        fileIcons: "off",
+        listWorkspaceEntries: lister.listWorkspaceEntries,
+      });
+      await h.press("@");
+      if (row === "finished") {
+        await lister.release("/a", ["only-in-a.txt"]);
+        await h.press({ wait: /only-in-a\.txt/ });
+      }
+      const from = h.instance.frames.length;
+      await withRoot(h, "/b");
+      if (row === "held") await lister.release("/a", ["only-in-a.txt"]);
+      await h.press({ wait: /Indexing files/ });
+      await lister.release("/b", ["only-in-b.txt"]);
+      await h.press({ wait: /only-in-b\.txt/ }, "\t");
+      expect(h.frame()).toContain("> @only-in-b.txt ");
+      expect(sinceSwitch(h, from)).not.toContain("only-in-a");
+      expect(lister.calls.filter((r) => r === "/b")).toHaveLength(1);
+      // While indexing, typing more does not list the folder again.
+      expect(lister.calls.filter((r) => r === "/a")).toHaveLength(1);
+    },
+  );
 
   it("returning to a folder whose listing is still in flight publishes it, once per folder", async () => {
     const lister = heldListers();
-    const h = await renderInput({ workspaceRoot: "/a", fileIcons: "off", listWorkspaceEntries: lister.listWorkspaceEntries });
+    const h = await renderInput({
+      workspaceRoot: "/a",
+      fileIcons: "off",
+      listWorkspaceEntries: lister.listWorkspaceEntries,
+    });
     await h.press("@");
     await withRoot(h, "/b");
     await withRoot(h, "/a");
@@ -1275,7 +1520,11 @@ describe("PromptInput @ mentions across a root change", () => {
 
   it("a failed listing says so, and retries only when the @ query changes", async () => {
     const lister = heldListers();
-    const h = await renderInput({ workspaceRoot: "/a", fileIcons: "off", listWorkspaceEntries: lister.listWorkspaceEntries });
+    const h = await renderInput({
+      workspaceRoot: "/a",
+      fileIcons: "off",
+      listWorkspaceEntries: lister.listWorkspaceEntries,
+    });
     await h.press("@");
     await lister.reject("/a");
     await h.press({ wait: /No indexed file matches "" \(the index is incomplete\)/ });
@@ -1298,8 +1547,7 @@ describe("PromptInput @ mentions", () => {
 
   it("completes files with Tab/Enter, drills into folders, dismisses on Esc and ignores emails", async () => {
     const listWorkspaceEntries = vi.fn(async () => listingOf(ENTRIES));
-    const mount = () =>
-      renderInput({ workspaceRoot: "/workspace", fileIcons: "off", listWorkspaceEntries });
+    const mount = () => renderInput({ workspaceRoot: "/workspace", fileIcons: "off", listWorkspaceEntries });
 
     // @ opens the menu; ↓ moves; Tab and Enter insert "@path " without submitting.
     const files = await mount();
@@ -1388,7 +1636,11 @@ describe("PromptInput @ mentions over a partial index", () => {
       listWorkspaceEntries: async () => listingOf(early, { complete: false, rest: [] }),
     });
     await partial.press("@qqq", { wait: /index is incomplete/ });
-    const complete = await renderInput({ workspaceRoot: "/w", fileIcons: "off", listWorkspaceEntries: async () => listingOf(early) });
+    const complete = await renderInput({
+      workspaceRoot: "/w",
+      fileIcons: "off",
+      listWorkspaceEntries: async () => listingOf(early),
+    });
     await complete.press("@qqq", { wait: /No files match "qqq"/ });
   });
 
@@ -1443,7 +1695,11 @@ describe("PromptInput @ mentions over a partial index", () => {
     const h = await renderInput({
       workspaceRoot: "/w",
       fileIcons: "off",
-      listWorkspaceEntries: async () => ({ entries: [{ path: "a.txt", isDir: false }], complete: false, source: "readdir" }),
+      listWorkspaceEntries: async () => ({
+        entries: [{ path: "a.txt", isDir: false }],
+        complete: false,
+        source: "readdir",
+      }),
       probeWorkspacePath,
     });
     await h.press("@d", { wait: /Indexing files/ });
@@ -1492,28 +1748,43 @@ describe("PromptInput restore() and pendingDraft", () => {
 
 describe("PromptInput chrome", () => {
   it.each([
-    ["a border label sits in the top border, which keeps the bottom border's width", { columns: 40, borderLabel: { text: "xhigh" } }, (f: string) => {
-      const lines = f.split("\n");
-      expect(lines[0]).toContain(" xhigh ");
-      expect(lines[0]!.length).toBe(lines[lines.length - 1]!.length);
-    }],
-    ["a border label is dropped when too narrow", { columns: 8, borderLabel: { text: "xhigh" } }, (f: string) => {
-      expect(f).not.toContain("xhigh");
-    }],
-    ["a custom placeholder replaces the default", { placeholder: "Ask anything..." }, (f: string) => {
-      expect(f).toContain("Ask anything...");
-    }],
+    [
+      "a border label sits in the top border, which keeps the bottom border's width",
+      { columns: 40, borderLabel: { text: "xhigh" } },
+      (f: string) => {
+        const lines = f.split("\n");
+        expect(lines[0]).toContain(" xhigh ");
+        expect(lines[0]!.length).toBe(lines[lines.length - 1]!.length);
+      },
+    ],
+    [
+      "a border label is dropped when too narrow",
+      { columns: 8, borderLabel: { text: "xhigh" } },
+      (f: string) => {
+        expect(f).not.toContain("xhigh");
+      },
+    ],
+    [
+      "a custom placeholder replaces the default",
+      { placeholder: "Ask anything..." },
+      (f: string) => {
+        expect(f).toContain("Ask anything...");
+      },
+    ],
   ] as Array<[string, Partial<PromptInputProps>, (frame: string) => void]>)("%s", async (_name, props, check) => {
     const h = await renderInput(props);
     check(h.frame());
   });
 });
 
-
 describe("PromptInput long pastes and height cap", () => {
   const lines = (count: number, prefix: string) =>
     Array.from({ length: count }, (_, i) => `${prefix}-${i + 1}`).join("\n");
-  const frameRows = (h: Rendered) => h.frame().split("\n").filter((l) => l.length > 0).length;
+  const frameRows = (h: Rendered) =>
+    h
+      .frame()
+      .split("\n")
+      .filter((l) => l.length > 0).length;
   const LONG = lines(120, "line");
   const CLIP = lines(1000, "row");
   type Row = {
@@ -1879,8 +2150,7 @@ describe("PromptInput editing, wrapping and slash gating", () => {
       availableCommands: [
         {
           name: "review-everything",
-          description:
-            "Review every changed file in the workspace, then summarise the risks it found in detail",
+          description: "Review every changed file in the workspace, then summarise the risks it found in detail",
         },
       ],
     });

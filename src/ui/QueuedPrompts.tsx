@@ -63,9 +63,7 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
           {`  › ${firstLine(prompt)}`}
         </Text>
       ))}
-      {showOverflow ? (
-        <Text dimColor wrap="truncate-end">{`  +${hidden} more`}</Text>
-      ) : null}
+      {showOverflow ? <Text dimColor wrap="truncate-end">{`  +${hidden} more`}</Text> : null}
     </Box>
   );
 });

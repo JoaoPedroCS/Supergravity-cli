@@ -52,12 +52,7 @@ function fitEnd(items: readonly DropdownItem[], start: number, rows: number): nu
  * First item of a `rows`-row window that shows `selected`, starting from `previous` and
  * pulled back so the window ends on the last item rather than leaving rows unused.
  */
-function windowStartFor(
-  items: readonly DropdownItem[],
-  previous: number,
-  selected: number,
-  rows: number,
-): number {
+function windowStartFor(items: readonly DropdownItem[], previous: number, selected: number, rows: number): number {
   let start = Math.max(0, Math.min(previous, selected));
   while (fitEnd(items, start, rows) <= selected) {
     start += 1;
@@ -134,21 +129,14 @@ export const PromptDropdown = React.memo(function PromptDropdown({
   );
 
   const budget =
-    maxHeightRows !== undefined && Number.isFinite(maxHeightRows)
-      ? Math.max(0, Math.floor(maxHeightRows))
-      : Infinity;
-  const cap = Number.isFinite(maxVisible)
-    ? Math.max(1, Math.floor(maxVisible))
-    : MAX_VISIBLE_SUGGESTIONS;
+    maxHeightRows !== undefined && Number.isFinite(maxHeightRows) ? Math.max(0, Math.floor(maxHeightRows)) : Infinity;
+  const cap = Number.isFinite(maxVisible) ? Math.max(1, Math.floor(maxVisible)) : MAX_VISIBLE_SUGGESTIONS;
   const selected = Math.max(0, Math.min(selectedIndex, items.length - 1));
   const hasFooter =
     hasDescriptions &&
-    items.some(
-      (item) => cellWidth(collapseWhitespace(item.description ?? "")) > widths.descColWidth,
-    );
+    items.some((item) => cellWidth(collapseWhitespace(item.description ?? "")) > widths.descColWidth);
   const previousStart = useRef(0);
-  const fitted =
-    items.length > 0 ? fitWindow(items, selected, previousStart.current, cap, budget, hasFooter) : null;
+  const fitted = items.length > 0 ? fitWindow(items, selected, previousStart.current, cap, budget, hasFooter) : null;
   const windowStart = fitted?.start ?? 0;
   useLayoutEffect(() => {
     previousStart.current = windowStart;
@@ -174,7 +162,9 @@ export const PromptDropdown = React.memo(function PromptDropdown({
         borderColor={semantic.borderStrong}
         paddingX={1}
       >
-        <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>{emptyLabel}</Text>
+        <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
+          {emptyLabel}
+        </Text>
       </Box>
     );
   }
@@ -190,10 +180,9 @@ export const PromptDropdown = React.memo(function PromptDropdown({
   const visibleItems = items.slice(start, end);
   const headings = visibleItems.filter((_, index) => startsGroup(items, start + index, start)).length;
   const padding = Math.max(0, rows - visibleItems.length - headings);
-  const hidden = [
-    start > 0 ? `↑ ${start} more` : "",
-    end < items.length ? `↓ ${items.length - end} more` : "",
-  ].filter(Boolean);
+  const hidden = [start > 0 ? `↑ ${start} more` : "", end < items.length ? `↓ ${items.length - end} more` : ""].filter(
+    Boolean,
+  );
 
   return (
     <Box
@@ -210,10 +199,7 @@ export const PromptDropdown = React.memo(function PromptDropdown({
         const prefix = isSelected ? "▎ " : "  ";
 
         if (!hasDescriptions) {
-          const singleLabel = truncateCells(
-            item.label,
-            Math.max(1, widths.availableRowWidth - 2),
-          );
+          const singleLabel = truncateCells(item.label, Math.max(1, widths.availableRowWidth - 2));
           return (
             <Box key={item.id} flexDirection="column">
               {showGroupHeader ? (
@@ -229,10 +215,7 @@ export const PromptDropdown = React.memo(function PromptDropdown({
           );
         }
 
-        const paddedLabel = padRight(
-          truncateCells(item.label, widths.nameColWidth),
-          widths.nameColWidth,
-        );
+        const paddedLabel = padRight(truncateCells(item.label, widths.nameColWidth), widths.nameColWidth);
         return (
           <Box key={item.id} flexDirection="column">
             {showGroupHeader ? (

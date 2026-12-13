@@ -30,11 +30,7 @@ export function delay(ms: number): Promise<void> {
 
 export { terminateChildProcess };
 
-export function appendTail(
-  current: string,
-  chunk: unknown,
-  maxChars: number = MAX_STDERR_CHARS,
-): string {
+export function appendTail(current: string, chunk: unknown, maxChars: number = MAX_STDERR_CHARS): string {
   const next = `${current}${String(chunk)}`;
   return next.length <= maxChars ? next : next.slice(next.length - maxChars);
 }
@@ -65,11 +61,7 @@ export function createLoggedStream(
         // Rewrite incoming session/update to an internal method so
         // ClientApp's built-in SessionUpdateRouter does not reject or drop
         // valid-for-store payloads while preserving FIFO dispatch ordering.
-        if (
-          isRecord(message) &&
-          !("id" in message) &&
-          message.method === methods.client.session.update
-        ) {
+        if (isRecord(message) && !("id" in message) && message.method === methods.client.session.update) {
           controller.enqueue({ ...message, method: SESSION_UPDATE_INTERNAL_METHOD });
           return;
         }
@@ -131,7 +123,14 @@ export function teardownChildAndConnection(
   { kill = true, wrapped = false }: { kill?: boolean; wrapped?: boolean } = {},
 ): void {
   let treeTerminated = false;
-  if (kill && process.platform === "win32" && wrapped && child?.pid !== undefined && child.exitCode == null && child.signalCode == null) {
+  if (
+    kill &&
+    process.platform === "win32" &&
+    wrapped &&
+    child?.pid !== undefined &&
+    child.exitCode == null &&
+    child.signalCode == null
+  ) {
     try {
       execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
         windowsHide: true,
@@ -172,10 +171,7 @@ export interface AgyTransportOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   onSessionUpdate: (notification: SessionNotification) => void;
-  onRequestPermission: (
-    params: RequestPermissionRequest,
-    signal: AbortSignal,
-  ) => Promise<RequestPermissionResponse>;
+  onRequestPermission: (params: RequestPermissionRequest, signal: AbortSignal) => Promise<RequestPermissionResponse>;
   onUnexpectedExit: (child: ChildProcess, conn: ClientConnection) => void;
   isStopped: () => boolean;
 }
@@ -237,9 +233,7 @@ export class AgyTransport {
     if (cancelConn && !cancelConn.signal.aborted && inFlightIds.size > 0) {
       await Promise.race([
         Promise.allSettled(
-          [...inFlightIds].map((sessionId) =>
-            cancelConn.agent.notify(methods.agent.session.cancel, { sessionId }),
-          ),
+          [...inFlightIds].map((sessionId) => cancelConn.agent.notify(methods.agent.session.cancel, { sessionId })),
         ),
         delay(SHUTDOWN_CANCEL_TIMEOUT_MS),
       ]);
@@ -262,13 +256,15 @@ export class AgyTransport {
   async spawnAndInitialize(options: AgyTransportOptions): Promise<InitializeResponse> {
     const args = options.isolated ? ["acp", "--process-per-session"] : ["acp"];
     const platform = options.platform ?? process.platform;
-    const env = mergeEnv(options.env ?? process.env, {
-      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-      BROWSER: "false",
-      ...(options.autoCompactOverride
-        ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride }
-        : {}),
-    }, platform);
+    const env = mergeEnv(
+      options.env ?? process.env,
+      {
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+        BROWSER: "false",
+        ...(options.autoCompactOverride ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride } : {}),
+      },
+      platform,
+    );
     let resolved: ReturnType<typeof resolveAgySpawn>;
     let child: ChildProcess;
     try {
@@ -318,8 +314,7 @@ export class AgyTransport {
       .onRequest(
         methods.client.session.requestPermission,
         (raw) => raw as RequestPermissionRequest,
-        ({ params, signal }): Promise<RequestPermissionResponse> =>
-          options.onRequestPermission(params, signal),
+        ({ params, signal }): Promise<RequestPermissionResponse> => options.onRequestPermission(params, signal),
       );
 
     const conn = app.connect(stream);
@@ -365,10 +360,7 @@ export class AgyTransport {
         clientCapabilities: {},
         clientInfo: { name: "supergravity-cli", version: options.appVersion },
       };
-      const initResponse = await conn.agent.request<InitializeResponse>(
-        methods.agent.initialize,
-        initRequest,
-      );
+      const initResponse = await conn.agent.request<InitializeResponse>(methods.agent.initialize, initRequest);
       if (options.isStopped() || this.child !== child || deathHandled) {
         throw new Error("agy acp stopped during initialization");
       }

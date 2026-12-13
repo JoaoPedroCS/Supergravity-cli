@@ -70,8 +70,6 @@ export function formatAutoCompactLine(
   autoCompact: { windowTokens: number; label: string; isOverride: boolean },
   modelWindowSize: number,
 ): string {
-  const threshold = autoCompact.isOverride
-    ? autoCompact.label
-    : formatModelWindow(autoCompact.windowTokens);
+  const threshold = autoCompact.isOverride ? autoCompact.label : formatModelWindow(autoCompact.windowTokens);
   return `${percent}% of auto-compact (${threshold}) · model window ${formatModelWindow(modelWindowSize)}${autoCompact.isOverride ? " (custom)" : ""}`;
 }

@@ -12,7 +12,15 @@ import { adjacentHunk, buildDiffDocument, buildFileList, displayPath, fileRowTex
 import { truncateCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { toneColor } from "./ToolCallViewer.js";
-import { PAGER_START, WrappedDocument, clampTop, endPosition, moveRows, pageRows, type PagerPosition } from "./tool-call-view.js";
+import {
+  PAGER_START,
+  WrappedDocument,
+  clampTop,
+  endPosition,
+  moveRows,
+  pageRows,
+  type PagerPosition,
+} from "./tool-call-view.js";
 import { PickerFrame } from "./use-windowed-list.js";
 import { keyHints } from "./shortcuts.js";
 
@@ -157,7 +165,9 @@ export function DiffOverlay({
   });
 
   const location =
-    status?.kind === "repo" ? `${displayPath(status.root)}${status.branch ? ` · ${displayPath(status.branch)}` : ""}` : null;
+    status?.kind === "repo"
+      ? `${displayPath(status.root)}${status.branch ? ` · ${displayPath(status.branch)}` : ""}`
+      : null;
   // The warning has a row of its own, so a long root can't push it out of view.
   const frame = (body: React.ReactNode, position = "") => (
     <PickerFrame
@@ -166,10 +176,14 @@ export function DiffOverlay({
       hint={keyHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")}
       showSpacer={false}
     >
-      <Text dimColor wrap="truncate-end">{NOT_ATTRIBUTED}</Text>
+      <Text dimColor wrap="truncate-end">
+        {NOT_ATTRIBUTED}
+      </Text>
       <Box flexDirection="column" marginTop={1}>
         {body}
-        <Text dimColor wrap="truncate-end">{position || " "}</Text>
+        <Text dimColor wrap="truncate-end">
+          {position || " "}
+        </Text>
       </Box>
     </PickerFrame>
   );
@@ -183,7 +197,11 @@ export function DiffOverlay({
     );
   }
   if (status.kind === "error") {
-    return frame(<Text color={semantic.statusError} wrap="wrap">{stripTerminalControls(status.message)}</Text>);
+    return frame(
+      <Text color={semantic.statusError} wrap="wrap">
+        {stripTerminalControls(status.message)}
+      </Text>,
+    );
   }
   if (ordered.length === 0) return frame(<Text dimColor>No changes</Text>);
 
@@ -193,7 +211,9 @@ export function DiffOverlay({
     <Box flexDirection="column" width={listWidth} flexShrink={0}>
       {listRows.slice(listStart, listStart + listHeight).map((row, i) =>
         row.kind === "group" ? (
-          <Text key={`g${i}`} bold wrap="truncate-end">{row.title}</Text>
+          <Text key={`g${i}`} bold wrap="truncate-end">
+            {row.title}
+          </Text>
         ) : (
           <Text
             key={`f${row.index}`}

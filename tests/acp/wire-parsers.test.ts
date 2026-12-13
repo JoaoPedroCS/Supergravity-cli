@@ -26,9 +26,10 @@ import {
 } from "../../src/ui/effort-catalog.js";
 
 // ---- agent-info ----
-const recorded = JSON.parse(
-  fs.readFileSync(path.join(__dirname, "../fixtures/acp/fork-and-resume.json"), "utf8"),
-) as { initialize: { agentCapabilities: { _meta: unknown } }; forkLoadResponse: { _meta: unknown } };
+const recorded = JSON.parse(fs.readFileSync(path.join(__dirname, "../fixtures/acp/fork-and-resume.json"), "utf8")) as {
+  initialize: { agentCapabilities: { _meta: unknown } };
+  forkLoadResponse: { _meta: unknown };
+};
 
 describe("parseInitializeResponse", () => {
   it("parses the recorded agy 1.5.25 initialize response", () => {
@@ -76,10 +77,18 @@ describe("parseAccountTier", () => {
   it.each<[string, unknown, ReturnType<typeof parseAccountTier>]>([
     [
       "name and id, ignoring upgradeUri",
-      { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri: "https://antigravity.google/g1-upgrade" } } },
+      {
+        antigravity: {
+          tier: { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri: "https://antigravity.google/g1-upgrade" },
+        },
+      },
       { name: "Google AI Pro", id: "g1-pro-tier" },
     ],
-    ["the recorded session/load response", recorded.forkLoadResponse._meta, expect.objectContaining({ name: "Google AI Pro" })],
+    [
+      "the recorded session/load response",
+      recorded.forkLoadResponse._meta,
+      expect.objectContaining({ name: "Google AI Pro" }),
+    ],
     // initialize only flags tier support ({ tier: true }); the tier itself comes later.
     ["the recorded initialize response", recorded.initialize.agentCapabilities._meta, null],
     ["a name without an id", { antigravity: { tier: { name: "Free" } } }, { name: "Free" }],
@@ -106,10 +115,19 @@ describe("parseSessionConfig", () => {
           id: "model",
           type: "select",
           currentValue: "m1",
-          options: [{ group: "A", options: [{ value: "m1", name: "M1", description: "first" }] }, { value: "m2", name: "M2" }],
+          options: [
+            { group: "A", options: [{ value: "m1", name: "M1", description: "first" }] },
+            { value: "m2", name: "M2" },
+          ],
         },
         { id: "thought_level", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] },
-        { category: "mode", id: "whatever", type: "select", currentValue: "plan", options: [{ value: "plan", name: "Plan" }] },
+        {
+          category: "mode",
+          id: "whatever",
+          type: "select",
+          currentValue: "plan",
+          options: [{ value: "plan", name: "Plan" }],
+        },
       ],
       {
         modelId: "m1",
@@ -126,7 +144,14 @@ describe("parseSessionConfig", () => {
     [
       // Guards the Orchestrator rule: a preset without thought_level clears effort.
       "a model option without a thought_level option clears the thought level",
-      [{ id: "model", type: "select", currentValue: "gemini-pro-orchestrator", options: [{ value: "gemini-pro-orchestrator", name: "Orchestrator" }] }],
+      [
+        {
+          id: "model",
+          type: "select",
+          currentValue: "gemini-pro-orchestrator",
+          options: [{ value: "gemini-pro-orchestrator", name: "Orchestrator" }],
+        },
+      ],
       {
         modelId: "gemini-pro-orchestrator",
         availableModels: [{ modelId: "gemini-pro-orchestrator", name: "Orchestrator", description: null }],
@@ -172,7 +197,12 @@ describe("parseConfigUpdate and parseModeUpdate", () => {
   it.each<[string, Record<string, unknown>, Partial<ReturnType<typeof parseConfigUpdate>>, string | undefined]>([
     ["modeId", { modeId: "plan" }, { modeId: "plan" }, "plan"],
     ["currentModeId", { currentModeId: "plan" }, { modeId: "plan" }, "plan"],
-    ["both mode aliases (config prefers modeId, mode update prefers currentModeId)", { modeId: "a", currentModeId: "b" }, { modeId: "a" }, "b"],
+    [
+      "both mode aliases (config prefers modeId, mode update prefers currentModeId)",
+      { modeId: "a", currentModeId: "b" },
+      { modeId: "a" },
+      "b",
+    ],
     ["modelId", { modelId: "m1" }, { modelId: "m1" }, undefined],
     ["currentModelId", { currentModelId: "m1" }, { modelId: "m1" }, undefined],
     ["both model aliases", { modelId: "m1", currentModelId: "m2" }, { modelId: "m1" }, undefined],
@@ -180,7 +210,12 @@ describe("parseConfigUpdate and parseModeUpdate", () => {
     ["a configId/value echo", { configId: "thought_level", value: "high" }, { thoughtLevel: "high" }, undefined],
     [
       "configOptions plus a top-level alias",
-      { configOptions: [{ id: "mode", type: "select", currentValue: "plan", options: [{ value: "plan", name: "Plan" }] }], modelId: "m1" },
+      {
+        configOptions: [
+          { id: "mode", type: "select", currentValue: "plan", options: [{ value: "plan", name: "Plan" }] },
+        ],
+        modelId: "m1",
+      },
       { modeId: "plan", availableModes: [{ id: "plan", name: "Plan", description: null }], modelId: "m1" },
       undefined,
     ],
@@ -354,10 +389,7 @@ describe("effort-catalog", () => {
       },
     });
 
-    const unknownWithParen = getOrchestratorPresetInfo(
-      "gemini-pro-orchestrator-foo",
-      "Orchestrator (Foo)",
-    );
+    const unknownWithParen = getOrchestratorPresetInfo("gemini-pro-orchestrator-foo", "Orchestrator (Foo)");
     expect(unknownWithParen.modelId).toBe("gemini-pro-orchestrator-foo");
     expect(unknownWithParen.shortName).toBe("Foo");
     expect(unknownWithParen.planner.effort).toBe("preset");
@@ -365,10 +397,7 @@ describe("effort-catalog", () => {
     expect(unknownWithParen.planner.modelName).not.toMatch(/Gemini|Claude/i);
     expect(unknownWithParen.executor.modelName).not.toMatch(/Gemini|Claude/i);
 
-    const unknownWithPlainName = getOrchestratorPresetInfo(
-      "custom-orchestrator",
-      "Custom Orchestrator",
-    );
+    const unknownWithPlainName = getOrchestratorPresetInfo("custom-orchestrator", "Custom Orchestrator");
     expect(unknownWithPlainName.shortName).toBe("Custom Orchestrator");
     expect(unknownWithPlainName.planner.effort).toBe("preset");
     expect(unknownWithPlainName.executor.effort).toBe("preset");

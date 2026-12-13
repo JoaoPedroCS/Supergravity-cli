@@ -41,10 +41,7 @@ function isEditKind(tc: ToolCallRecord): boolean {
 }
 
 function isExploreKind(tc: ToolCallRecord): boolean {
-  return (
-    tc.subagent === undefined &&
-    (tc.kind === "read" || tc.kind === "search" || tc.kind === "fetch")
-  );
+  return tc.subagent === undefined && (tc.kind === "read" || tc.kind === "search" || tc.kind === "fetch");
 }
 
 function isExecuteKind(tc: ToolCallRecord): boolean {
@@ -59,8 +56,8 @@ function basenameLabel(p: string): string {
 function commandLabel(tc: ToolCallRecord): string {
   const input = tc.rawInput;
   if (typeof input === "object" && input !== null) {
-    const cmd = (input as { CommandLine?: unknown; command?: unknown }).CommandLine ??
-      (input as { command?: unknown }).command;
+    const cmd =
+      (input as { CommandLine?: unknown; command?: unknown }).CommandLine ?? (input as { command?: unknown }).command;
     if (typeof cmd === "string" && cmd.trim().length > 0) {
       return truncateCells(oneLine(cmd), 32);
     }
@@ -116,8 +113,7 @@ function formatExploreGroup(calls: readonly ToolCallRecord[]): {
   if (fetchCount > 0) parts.push(`${fetchCount} fetch${fetchCount === 1 ? "" : "es"}`);
   const head = `• Explored ${parts.join(", ")}`;
   if (targets.length === 0) return { summary: head, readCount, searchCount };
-  const detail =
-    targets.length === 1 ? targets[0]! : `${targets[0]!}, +${targets.length - 1}`;
+  const detail = targets.length === 1 ? targets[0]! : `${targets[0]!}, +${targets.length - 1}`;
   return { summary: `${head} (${detail})`, readCount, searchCount };
 }
 
@@ -140,10 +136,7 @@ function formatOtherGroup(calls: readonly ToolCallRecord[]): string {
   return `• Ran ${n} actions (+${n - 1} · ${label})`;
 }
 
-type CollapsibleItem = Extract<
-  BalancedRenderItem,
-  { kind: "thought_summary" | "action_group" }
->;
+type CollapsibleItem = Extract<BalancedRenderItem, { kind: "thought_summary" | "action_group" }>;
 
 function isCollapsibleMiddleItem(item: BalancedRenderItem): item is CollapsibleItem {
   if (item.kind === "thought_summary") return !item.isLive;
@@ -250,9 +243,7 @@ export function buildBalancedRenderItems(
       }
     } else if (block.kind === "text") {
       const text =
-        options.stripChoices && i === lastTextBlockIdx
-          ? stripTrailingNumberedChoices(block.text)
-          : block.text;
+        options.stripChoices && i === lastTextBlockIdx ? stripTrailingNumberedChoices(block.text) : block.text;
       if (text.length > 0) {
         events.push({ kind: "text", idx: i, text });
       }

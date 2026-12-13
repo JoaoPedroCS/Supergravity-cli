@@ -75,10 +75,7 @@ export function resolveLegacyStateDir(
  * Rename the legacy `anti-friction` state directory to `supergravity` when only
  * the legacy one exists. When both exist, neither is touched.
  */
-export function migrateLegacyStateDir(
-  env: NodeJS.ProcessEnv = process.env,
-  homeDir?: string,
-): StateMigrationResult {
+export function migrateLegacyStateDir(env: NodeJS.ProcessEnv = process.env, homeDir?: string): StateMigrationResult {
   const stateDir = resolveStateDir(env, homeDir);
   const legacyDir = resolveLegacyStateDir(env, homeDir);
   const hasLegacy = fs.existsSync(legacyDir);

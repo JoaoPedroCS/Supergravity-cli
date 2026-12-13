@@ -2,10 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { RemoteControlStatus } from "../../acp/remote-control.js";
 import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
-import {
-  getFirstUserPrompt,
-  resolveSessionDisplayTitle,
-} from "../../store/session-title.js";
+import { getFirstUserPrompt, resolveSessionDisplayTitle } from "../../store/session-title.js";
 import type { SessionState, SessionStatus } from "../../types/acp.js";
 import { collapseWhitespace } from "../slash-menu-layout.js";
 
@@ -52,33 +49,25 @@ export function StatusTabView({
         overrideTitle,
       })
     : null;
-  const sessionText = session && displayTitle
-    ? `${displayTitle.text} (${session.sessionId})`
-    : "no session";
+  const sessionText = session && displayTitle ? `${displayTitle.text} (${session.sessionId})` : "no session";
   const modelName = session
     ? collapseWhitespace(
-        session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
-          (session.modelId || "default"),
+        session.availableModels.find((m) => m.modelId === session.modelId)?.name ?? (session.modelId || "default"),
       ) || "default"
     : "no session";
   const effortName = session
     ? collapseWhitespace(
-        session.availableThoughtLevels.find((t) => t.value === session.thoughtLevel)
-          ?.name ?? (session.thoughtLevel || "fixed"),
+        session.availableThoughtLevels.find((t) => t.value === session.thoughtLevel)?.name ??
+          (session.thoughtLevel || "fixed"),
       ) || "fixed"
     : "no session";
   const modeName = session
     ? collapseWhitespace(
-        session.availableModes.find((m) => m.id === session.modeId)?.name ??
-          (session.modeId || "default"),
+        session.availableModes.find((m) => m.id === session.modeId)?.name ?? (session.modeId || "default"),
       ) || "default"
     : "no session";
 
-  const appVerText = appVersion
-    ? appVersion.startsWith("v")
-      ? appVersion
-      : `v${appVersion}`
-    : "unknown";
+  const appVerText = appVersion ? (appVersion.startsWith("v") ? appVersion : `v${appVersion}`) : "unknown";
   const agyVerText = agentInfo?.version ?? agyVersion ?? "unknown";
   const agyStatusText = !session
     ? "connected · no session"
@@ -136,8 +125,7 @@ export function StatusTabView({
       optional.push({ key: "remote", text: `Remote: ${remoteStatus.state}${name} · checked ${when}` });
     }
     const shown = optional.slice(0, Math.max(0, spare));
-    const pick = (key: OptionalKey): string[] =>
-      shown.filter((o) => o.key === key).map((o) => o.text);
+    const pick = (key: OptionalKey): string[] => shown.filter((o) => o.key === key).map((o) => o.text);
     lines = [
       `App: Supergravity ${appVerText}`,
       `agy: ${agyVerText} (${agyStatusText})`,

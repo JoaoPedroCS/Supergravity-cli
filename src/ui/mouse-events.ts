@@ -12,10 +12,7 @@ const subscriptions = new WeakMap<NodeJS.EventEmitter, StdinSubscription>();
  * underlying `data` listener per `stdin` stream and skipping non-ESC buffers
  * before UTF-8 decoding.
  */
-export function subscribeSgrMouse(
-  stdin: NodeJS.EventEmitter | undefined,
-  listener: SgrMouseDataListener,
-): () => void {
+export function subscribeSgrMouse(stdin: NodeJS.EventEmitter | undefined, listener: SgrMouseDataListener): () => void {
   if (!stdin) {
     return () => {};
   }

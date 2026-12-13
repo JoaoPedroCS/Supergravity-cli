@@ -192,10 +192,7 @@ export class FakeAgyServer {
   }
 
   setSessionCommands(sessionId: string, commands: readonly AvailableCommand[]): void {
-    this.advertisedBySession.set(
-      sessionId,
-      new Set(commands.map((c) => c.name.toLowerCase())),
-    );
+    this.advertisedBySession.set(sessionId, new Set(commands.map((c) => c.name.toLowerCase())));
     const child = this.children.at(-1);
     child?.notify("session/update", {
       sessionId,
@@ -229,8 +226,7 @@ export class FakeAgyServer {
       }
     }
 
-    const meta = (msg.params as { _meta?: { antigravity?: Record<string, unknown> } } | undefined)
-      ?._meta?.antigravity;
+    const meta = (msg.params as { _meta?: { antigravity?: Record<string, unknown> } } | undefined)?._meta?.antigravity;
     if (meta && typeof meta === "object") {
       for (const key of ["systemPrompt", "autoReview"]) {
         if (key in meta) {
@@ -241,16 +237,13 @@ export class FakeAgyServer {
 
     if (msg.method === "session/prompt" && msg.params) {
       const sessionId = String(msg.params.sessionId ?? "");
-      const blocks = Array.isArray(msg.params.prompt)
-        ? (msg.params.prompt as Array<Record<string, unknown>>)
-        : [];
+      const blocks = Array.isArray(msg.params.prompt) ? (msg.params.prompt as Array<Record<string, unknown>>) : [];
       this.prompts.push({ sessionId, prompt: blocks });
 
       const hasImage = blocks.some((b) => b.type === "image");
       const activeCaps = this.capabilitiesByChild.get(childIndex) ?? this.handlers.capabilities;
       const imageSupported = Boolean(
-        (activeCaps as { promptCapabilities?: { image?: boolean } } | undefined)
-          ?.promptCapabilities?.image,
+        (activeCaps as { promptCapabilities?: { image?: boolean } } | undefined)?.promptCapabilities?.image,
       );
       if (hasImage && !imageSupported) {
         return "Image prompt sent without promptCapabilities.image";
@@ -274,11 +267,7 @@ export class FakeAgyServer {
     return null;
   }
 
-  readonly spawnFn: typeof spawn = ((
-    cmd: string,
-    args: readonly string[],
-    opts?: unknown,
-  ): ChildProcess => {
+  readonly spawnFn: typeof spawn = ((cmd: string, args: readonly string[], opts?: unknown): ChildProcess => {
     const index = this.children.length;
     const child = new FakeChildProcess();
     this.children.push(child);
@@ -342,10 +331,7 @@ export class FakeAgyServer {
         const sessionId = `s-${this.sessionSeq}`;
         child.respond(msg.id, defaultSessionNewPayload(sessionId));
         if (h.availableCommands) {
-          this.advertisedBySession.set(
-            sessionId,
-            new Set(h.availableCommands.map((c) => c.name.toLowerCase())),
-          );
+          this.advertisedBySession.set(sessionId, new Set(h.availableCommands.map((c) => c.name.toLowerCase())));
           child.notify("session/update", {
             sessionId,
             update: {
@@ -451,12 +437,8 @@ export function createConnectedClient(
     spawnFn: server.spawnFn,
     killGraceMs: options.killGraceMs ?? 30,
     ...(options.isolated !== undefined ? { isolated: options.isolated } : {}),
-    ...(options.autoCompactOverride !== undefined
-      ? { autoCompactOverride: options.autoCompactOverride }
-      : {}),
-    ...(options.orchestratorConfig !== undefined
-      ? { orchestratorConfig: options.orchestratorConfig }
-      : {}),
+    ...(options.autoCompactOverride !== undefined ? { autoCompactOverride: options.autoCompactOverride } : {}),
+    ...(options.orchestratorConfig !== undefined ? { orchestratorConfig: options.orchestratorConfig } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   return { server, store, client };

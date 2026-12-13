@@ -28,9 +28,7 @@ function sanitizePositiveWidth(width: number): number {
 }
 
 function sanitizePrefixCols(prefixCols: number | undefined): number {
-  return prefixCols !== undefined && Number.isFinite(prefixCols)
-    ? Math.max(0, Math.floor(prefixCols))
-    : 0;
+  return prefixCols !== undefined && Number.isFinite(prefixCols) ? Math.max(0, Math.floor(prefixCols)) : 0;
 }
 
 function safeCharWidth(ch: string, charWidth: (ch: string) => number): number {
@@ -50,8 +48,7 @@ export function computeVisualRows(
 ): VisualRow[] {
   const safeWidth = sanitizePositiveWidth(innerWidth);
   const safePrefix = sanitizePrefixCols(firstLinePrefixCols);
-  const rowMaxWidth = (rowIndex: number): number =>
-    rowIndex === 0 ? Math.max(1, safeWidth - safePrefix) : safeWidth;
+  const rowMaxWidth = (rowIndex: number): number => (rowIndex === 0 ? Math.max(1, safeWidth - safePrefix) : safeWidth);
 
   const rows: VisualRow[] = [];
   let rowStart = 0;
@@ -169,8 +166,7 @@ export function moveCursorVerticallyVisual(
   options: VerticalMoveOptions = {},
 ): { cursor: number; desiredCol: number } | null {
   const charWidth = options.charWidth ?? defaultCharWidth;
-  const rows =
-    options.rows ?? computeVisualRows(value, innerWidth, options.firstLinePrefixCols ?? 0, charWidth);
+  const rows = options.rows ?? computeVisualRows(value, innerWidth, options.firstLinePrefixCols ?? 0, charWidth);
   const { rowIdx, visualCol } = locateCursor(value, cursor, rows, charWidth);
   const targetRowIdx = rowIdx + direction;
   if (targetRowIdx < 0 || targetRowIdx >= rows.length) {
@@ -237,18 +233,14 @@ export function computeMouseSelection(
   }
 
   if (current.index > anchor.index) {
-    const end = current.isPastLineEnd
-      ? current.index
-      : nextClusterIndex(value, current.index, current.rowEnd);
+    const end = current.isPastLineEnd ? current.index : nextClusterIndex(value, current.index, current.rowEnd);
     return end === anchor.index
       ? { cursor: anchor.index, selectionAnchor: null }
       : { selectionAnchor: anchor.index, cursor: end };
   }
 
   if (current.index < anchor.index) {
-    const start = anchor.isPastLineEnd
-      ? anchor.index
-      : nextClusterIndex(value, anchor.index, anchor.rowEnd);
+    const start = anchor.isPastLineEnd ? anchor.index : nextClusterIndex(value, anchor.index, anchor.rowEnd);
     return start === current.index
       ? { cursor: current.index, selectionAnchor: null }
       : { selectionAnchor: start, cursor: current.index };

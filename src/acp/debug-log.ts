@@ -103,9 +103,7 @@ export function pruneDebugLogs(dir: string, options: PruneOptions): string[] {
   const currentName = path.basename(options.currentPath);
   const ordered = [...runs.values()].sort((a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : b.pid - a.pid));
   const deleted: string[] = [];
-  const hasCurrent = ordered.some((run) =>
-    run.files.some((file) => path.basename(file) === currentName),
-  );
+  const hasCurrent = ordered.some((run) => run.files.some((file) => path.basename(file) === currentName));
   let remaining = options.keepRuns - Number(hasCurrent);
   for (const run of ordered) {
     const current = run.files.some((file) => path.basename(file) === currentName);
@@ -131,11 +129,7 @@ export function pruneDebugLogs(dir: string, options: PruneOptions): string[] {
  * Determine whether JSON-RPC debug logging is enabled via CLI flags or env.
  */
 export function isDebugEnabled(argv: string[], env: NodeJS.ProcessEnv): boolean {
-  return (
-    argv.includes("--debug") ||
-    env.SUPERGRAVITY_DEBUG === "1" ||
-    env.ANTI_FRICTION_DEBUG === "1"
-  );
+  return argv.includes("--debug") || env.SUPERGRAVITY_DEBUG === "1" || env.ANTI_FRICTION_DEBUG === "1";
 }
 
 /**
@@ -225,10 +219,7 @@ export function scrubBridgePayload<T>(payload: T, secrets: ReadonlySet<string>):
   return visit(payload) as T;
 }
 
-function serializeEntry(
-  entry: { direction: DebugDirection; payload: unknown },
-  secrets: ReadonlySet<string>,
-): string {
+function serializeEntry(entry: { direction: DebugDirection; payload: unknown }, secrets: ReadonlySet<string>): string {
   let line = shouldRedactImages(entry.direction, entry.payload)
     ? JSON.stringify(entry, imageDataReplacer)
     : JSON.stringify(entry);
@@ -299,7 +290,7 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
     if (text.length === 0) return true;
     const chunk = Buffer.from(text);
     try {
-      for (let offset = 0; offset < chunk.length;) {
+      for (let offset = 0; offset < chunk.length; ) {
         const written = fs.writeSync(fd, chunk, offset, chunk.length - offset);
         if (written === 0) {
           closeFdSafe();

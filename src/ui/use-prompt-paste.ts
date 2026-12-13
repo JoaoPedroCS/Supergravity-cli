@@ -23,10 +23,7 @@ interface PromptPasteOptions {
   onAttachError?: (message: string) => void;
   readClipboardContent?: () => Promise<ClipboardContent>;
   readClipboardImage?: () => Promise<PromptImage>;
-  loadPastedImage: (
-    text: string,
-    options: { imagesSupported: boolean; cwd?: string },
-  ) => Promise<PromptImage | null>;
+  loadPastedImage: (text: string, options: { imagesSupported: boolean; cwd?: string }) => Promise<PromptImage | null>;
   /** The folder a pasted `./` or `../` path resolves against (default: the process cwd). */
   cwd?: string;
 }

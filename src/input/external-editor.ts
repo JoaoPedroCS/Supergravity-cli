@@ -10,9 +10,7 @@ export interface EditorCommand {
 }
 
 export type EditorResult =
-  | { kind: "edited"; text: string }
-  | { kind: "unchanged" }
-  | { kind: "failed"; message: string };
+  { kind: "edited"; text: string } | { kind: "unchanged" } | { kind: "failed"; message: string };
 
 const SET_EDITOR_HINT = "Set VISUAL or EDITOR (for example `export EDITOR=nano`, or `code --wait` for a GUI editor)";
 
@@ -147,7 +145,10 @@ export async function editTextInEditor(text: string, options: EditTextOptions = 
       },
     );
     if ("error" in exit) {
-      return { kind: "failed", message: `Couldn't start ${editor.cmd}: ${errorMessage(exit.error)}. ${SET_EDITOR_HINT}.` };
+      return {
+        kind: "failed",
+        message: `Couldn't start ${editor.cmd}: ${errorMessage(exit.error)}. ${SET_EDITOR_HINT}.`,
+      };
     }
     if (exit.code !== 0) {
       const how = exit.signal ? `was stopped by ${exit.signal}` : `exited with code ${exit.code}`;

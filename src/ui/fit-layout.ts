@@ -13,8 +13,5 @@ export function fitLayout<L>(
     return candidates[0]!;
   }
   const limit = Math.max(1, Math.floor(budget));
-  return (
-    candidates.find((candidate) => measureRows(candidate) <= limit) ??
-    candidates[candidates.length - 1]!
-  );
+  return candidates.find((candidate) => measureRows(candidate) <= limit) ?? candidates[candidates.length - 1]!;
 }

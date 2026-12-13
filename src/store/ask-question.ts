@@ -21,9 +21,7 @@ export function extractQuestions(payload: Record<string, unknown>): AskQuestionI
     items.push({
       question: item.question,
       options,
-      ...(typeof item.is_multi_select === "boolean"
-        ? { is_multi_select: item.is_multi_select }
-        : {}),
+      ...(typeof item.is_multi_select === "boolean" ? { is_multi_select: item.is_multi_select } : {}),
     });
   }
   return items;
@@ -47,16 +45,12 @@ function asPendingWithQuestions(tc: ToolCallRecord | undefined): ToolCallRecord 
   return tc && tc.status === "pending" && tc.questions && tc.questions.length > 0 ? tc : undefined;
 }
 
-export function findLastPendingAskQuestion(
-  toolCalls: ToolCallRecord[],
-): ToolCallRecord | undefined {
+export function findLastPendingAskQuestion(toolCalls: ToolCallRecord[]): ToolCallRecord | undefined {
   return asPendingWithQuestions(findLastAskQuestion(toolCalls));
 }
 
 /** Questions of the latest pending `ask_question` in a session waiting for input. */
-export function findPendingAskQuestions(
-  session: SessionState | null,
-): AskQuestionItem[] | null {
+export function findPendingAskQuestions(session: SessionState | null): AskQuestionItem[] | null {
   if (!session || session.status !== "waiting_input") {
     return null;
   }

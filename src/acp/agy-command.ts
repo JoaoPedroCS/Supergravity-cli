@@ -166,9 +166,7 @@ export type AgyCommandResult =
   | { kind: "overflow" }
   | { kind: "spawn_error"; error: unknown };
 
-export type AgyAvailabilityResult =
-  | { ok: true; version?: string }
-  | { ok: false; error: string };
+export type AgyAvailabilityResult = { ok: true; version?: string } | { ok: false; error: string };
 
 function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
@@ -205,7 +203,7 @@ export async function terminateChildProcess(
   const wrapped = wrappedChildren.has(child);
   if (pid !== undefined && wrapped) {
     // Keep the wrapper alive until taskkill can find its descendants.
-    if (await taskkillTree(pid) || hasChildExited(child)) return;
+    if ((await taskkillTree(pid)) || hasChildExited(child)) return;
   }
   return new Promise<void>((resolve) => {
     let done = false;
@@ -263,12 +261,7 @@ function toBuffer(chunk: Buffer | string): Buffer {
   return Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
 }
 
-function pushTailChunk(
-  chunks: Buffer[],
-  totalBytes: number,
-  buf: Buffer,
-  maxBytes: number,
-): number {
+function pushTailChunk(chunks: Buffer[], totalBytes: number, buf: Buffer, maxBytes: number): number {
   if (maxBytes <= 0) {
     chunks.length = 0;
     return 0;
@@ -307,10 +300,14 @@ export function runAgyCommand(
   const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const platform = options.platform ?? process.platform;
   const { maxBytes, onOverflow } = options.output;
-  const env = mergeEnv(mergeEnv(process.env, options.env, platform), {
-    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-    BROWSER: "false",
-  }, platform);
+  const env = mergeEnv(
+    mergeEnv(process.env, options.env, platform),
+    {
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      BROWSER: "false",
+    },
+    platform,
+  );
   let resolved: ResolvedAgySpawn;
   let child: ChildProcess;
   try {
@@ -461,9 +458,7 @@ function describeSpawnError(error: unknown): string {
 /**
  * Verify that `agy` is installed and supports `agy acp` (Antigravity CLI v1.5.0+).
  */
-export async function checkAgyAvailability(
-  spawnFn: typeof spawn = spawn,
-): Promise<AgyAvailabilityResult> {
+export async function checkAgyAvailability(spawnFn: typeof spawn = spawn): Promise<AgyAvailabilityResult> {
   const result = await runAgyCommand(["acp", "--help"], {
     timeoutMs: AVAILABILITY_TIMEOUT_MS,
     output: { maxBytes: 4096, onOverflow: "tail" },
@@ -479,8 +474,7 @@ export async function checkAgyAvailability(
 
   const { code, signal, stdout, stderr } = result;
   if (code !== 0) {
-    const reason =
-      stderr.trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
+    const reason = stderr.trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
     return {
       ok: false,
       error: `'agy acp --help' failed (${reason}). Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,

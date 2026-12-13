@@ -34,12 +34,7 @@ import {
   isSessionTurnRunning,
   mapStatusToBadge,
 } from "./session-transitions.js";
-import {
-  SESSION_UPDATE_HANDLERS,
-  unwrapSessionUpdate,
-  withHeldEscape,
-  type UpdateContext,
-} from "./session-updates.js";
+import { SESSION_UPDATE_HANDLERS, unwrapSessionUpdate, withHeldEscape, type UpdateContext } from "./session-updates.js";
 
 export { createSessionState, mapStatusToBadge, normalizeStopReason } from "./session-transitions.js";
 
@@ -117,8 +112,7 @@ export class SessionStore {
   constructor(options: SessionStoreOptions = {}) {
     this.badgeThrottleMs = options.badgeThrottleMs ?? DEFAULT_BADGE_THROTTLE_MS;
     this.activeEmitIntervalMs = options.activeEmitIntervalMs ?? DEFAULT_ACTIVE_EMIT_INTERVAL_MS;
-    this.localMetaStore =
-      options.localMetaStore ?? createInMemorySessionMetaStore(options.initialLocalMeta);
+    this.localMetaStore = options.localMetaStore ?? createInMemorySessionMetaStore(options.initialLocalMeta);
     this.onTurnCompleted = options.onTurnCompleted;
     this.now = options.now ?? Date.now;
     this.localMeta = this.localMetaStore.getAll();
@@ -169,10 +163,7 @@ export class SessionStore {
     if (!trimmed) {
       return;
     }
-    this.updateLocalMeta(
-      this.localMetaStore.setSessionTitleOverride(sessionId, trimmed),
-      sessionId,
-    );
+    this.updateLocalMeta(this.localMetaStore.setSessionTitleOverride(sessionId, trimmed), sessionId);
   }
 
   /** Persist a session's extra folders in `sessions.json` and mirror them on its state. */
@@ -188,36 +179,21 @@ export class SessionStore {
     if (color !== undefined && !color.trim()) {
       return;
     }
-    this.updateLocalMeta(
-      this.localMetaStore.setSessionColorOverride(sessionId, color),
-      sessionId,
-    );
+    this.updateLocalMeta(this.localMetaStore.setSessionColorOverride(sessionId, color), sessionId);
   }
 
-  setSessionRole(
-    sessionId: string,
-    role: SessionRole | undefined,
-    parentSessionId?: string,
-  ): void {
+  setSessionRole(sessionId: string, role: SessionRole | undefined, parentSessionId?: string): void {
     const clearParent = role !== "builder" && parentSessionId === undefined;
     const patch: SessionMetaPatch = {
       role,
-      ...(parentSessionId !== undefined
-        ? { parentSessionId }
-        : clearParent
-          ? { parentSessionId: undefined }
-          : {}),
+      ...(parentSessionId !== undefined ? { parentSessionId } : clearParent ? { parentSessionId: undefined } : {}),
     };
     this.updateLocalMeta(this.localMetaStore.setSessionMeta(sessionId, patch), sessionId);
     const session = this.sessions.get(sessionId);
     if (session) {
       const { role: _prevRole, parentSessionId: prevParentSessionId, ...rest } = session;
       const nextParent =
-        parentSessionId !== undefined
-          ? parentSessionId
-          : clearParent
-            ? undefined
-            : prevParentSessionId;
+        parentSessionId !== undefined ? parentSessionId : clearParent ? undefined : prevParentSessionId;
       this.commitSession(session, {
         ...rest,
         ...(role !== undefined ? { role } : {}),
@@ -248,12 +224,7 @@ export class SessionStore {
   /** Batch-update local metadata fields for a session in a single store write. */
   setSessionMetaBatch(sessionId: string, patch: SessionMetaPatch): void {
     const badgeSessionId =
-      "title" in patch ||
-      "color" in patch ||
-      "role" in patch ||
-      "parentSessionId" in patch
-        ? sessionId
-        : undefined;
+      "title" in patch || "color" in patch || "role" in patch || "parentSessionId" in patch ? sessionId : undefined;
     const nextMap = this.localMetaStore.setSessionMeta(sessionId, patch);
     this.updateLocalMeta(nextMap, badgeSessionId);
     const session = this.sessions.get(sessionId);
@@ -267,8 +238,7 @@ export class SessionStore {
     if ("additionalDirectories" in patch) {
       const dirs = saved?.additionalDirectories ?? [];
       const unchanged =
-        next.additionalDirectories.length === dirs.length &&
-        next.additionalDirectories.every((d, i) => d === dirs[i]);
+        next.additionalDirectories.length === dirs.length && next.additionalDirectories.every((d, i) => d === dirs[i]);
       if (!unchanged) {
         next = { ...next, additionalDirectories: [...dirs] };
         changed = true;
@@ -323,9 +293,7 @@ export class SessionStore {
 
   /** After `logout`: every session becomes `error` with `message`. */
   markAllLoggedOut(message: string): void {
-    this.commitBatch((session) =>
-      applySessionError(session, message, () => this.nextEntryId(), this.now()),
-    );
+    this.commitBatch((session) => applySessionError(session, message, () => this.nextEntryId(), this.now()));
   }
 
   getActiveSessionId(): string | null {
@@ -333,7 +301,7 @@ export class SessionStore {
   }
 
   getActiveSession(): SessionState | null {
-    return this.activeSessionId === null ? null : this.sessions.get(this.activeSessionId) ?? null;
+    return this.activeSessionId === null ? null : (this.sessions.get(this.activeSessionId) ?? null);
   }
 
   getSession(id: string): SessionState | undefined {
@@ -347,9 +315,7 @@ export class SessionStore {
   getBadgeSummaries(): BadgeSummary[] {
     if (this.cachedBadgeSummaries === null) {
       this.cachedBadgeSummaries = Array.from(this.sessions.values(), (session) => {
-        const meta = Object.hasOwn(this.localMeta, session.sessionId)
-          ? this.localMeta[session.sessionId]
-          : undefined;
+        const meta = Object.hasOwn(this.localMeta, session.sessionId) ? this.localMeta[session.sessionId] : undefined;
         const overrideTitle = meta?.title;
         const role = session.role ?? meta?.role;
         const parentSessionId = session.parentSessionId ?? meta?.parentSessionId;
@@ -425,11 +391,7 @@ export class SessionStore {
     this.loadingSessions.delete(sessionId);
   }
 
-  finishLoad(
-    sessionId: string,
-    metadata: SessionMetadata,
-    options: { replayed: boolean },
-  ): void {
+  finishLoad(sessionId: string, metadata: SessionMetadata, options: { replayed: boolean }): void {
     this.loadingSessions.delete(sessionId);
     this.transitionSession(sessionId, (session) => applyFinishLoad(session, metadata, options));
   }
@@ -446,10 +408,7 @@ export class SessionStore {
   }
 
   /** Put back a transcript captured before `resetTranscript` (failed `/reload`). */
-  restoreTranscript(
-    sessionId: string,
-    snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">,
-  ): void {
+  restoreTranscript(sessionId: string, snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">): void {
     // A tail held by the failed replay belongs to none of the restored turns. `!` rows are
     // left out: their commands were stopped with the reset, so they must not come back running.
     this.transitionSession(sessionId, (session) => ({
@@ -517,11 +476,7 @@ export class SessionStore {
     }
   }
 
-  completeTurn(
-    sessionId: string,
-    stopReason?: string | null,
-    usage?: TurnUsage | null,
-  ): void {
+  completeTurn(sessionId: string, stopReason?: string | null, usage?: TurnUsage | null): void {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return;
@@ -580,7 +535,18 @@ export class SessionStore {
       local: true,
       text: "",
       blocks: [{ kind: "tool_call", toolCallId }],
-      toolCalls: [{ toolCallId, name: "shell", local: true, title: `Local · ${command}`, command, kind: "execute", status: "in_progress", locations: [] }],
+      toolCalls: [
+        {
+          toolCallId,
+          name: "shell",
+          local: true,
+          title: `Local · ${command}`,
+          command,
+          kind: "execute",
+          status: "in_progress",
+          locations: [],
+        },
+      ],
       timestamp: this.now(),
     };
     this.transitionSession(sessionId, (session) => ({ ...session, entries: [...session.entries, entry] }));
@@ -610,9 +576,7 @@ export class SessionStore {
   }
 
   appendSystemMessage(sessionId: string, text: string): void {
-    this.transitionSession(sessionId, (session) =>
-      applySystemMessage(session, text, this.nextEntryId()),
-    );
+    this.transitionSession(sessionId, (session) => applySystemMessage(session, text, this.nextEntryId()));
   }
 
   setSessionError(sessionId: string, message: string): void {
@@ -676,19 +640,14 @@ export class SessionStore {
     this.localMetaListeners.clear();
   }
 
-  private transitionSession(
-    sessionId: string,
-    fn: (session: SessionState) => SessionState,
-  ): void {
+  private transitionSession(sessionId: string, fn: (session: SessionState) => SessionState): void {
     const session = this.sessions.get(sessionId);
     if (session) {
       this.commitSession(session, fn(session));
     }
   }
 
-  private commitBatch(
-    transform: (session: SessionState) => SessionState | null,
-  ): string[] {
+  private commitBatch(transform: (session: SessionState) => SessionState | null): string[] {
     const affected: string[] = [];
     let activeChanged = false;
     for (const [sessionId, session] of this.sessions.entries()) {
@@ -716,9 +675,7 @@ export class SessionStore {
     if (
       prev.modelId &&
       !this.loadingSessions.has(prev.sessionId) &&
-      (prev.modelId !== next.modelId ||
-        prev.thoughtLevel !== next.thoughtLevel ||
-        prev.modeId !== next.modeId)
+      (prev.modelId !== next.modelId || prev.thoughtLevel !== next.thoughtLevel || prev.modeId !== next.modeId)
     ) {
       this.persistSettings(next);
     }
@@ -733,9 +690,7 @@ export class SessionStore {
     if (Object.keys(settings).length === 0) {
       return;
     }
-    this.updateLocalMeta(
-      this.localMetaStore.setSessionSettings(session.sessionId, settings),
-    );
+    this.updateLocalMeta(this.localMetaStore.setSessionSettings(session.sessionId, settings));
   }
 
   private updateLocalMeta(nextMap: SessionLocalMetaMap, badgeSessionId?: string): void {
@@ -753,10 +708,7 @@ export class SessionStore {
     }
   }
 
-  private withCachedFirstPrompt(
-    prev: SessionState | undefined,
-    next: SessionState,
-  ): SessionState {
+  private withCachedFirstPrompt(prev: SessionState | undefined, next: SessionState): SessionState {
     if (prev && prev.entries === next.entries) {
       return next;
     }
@@ -777,11 +729,7 @@ export class SessionStore {
     return id;
   }
 
-  private commitSession(
-    prev: SessionState | undefined,
-    next: SessionState,
-    coalesce = false,
-  ): void {
+  private commitSession(prev: SessionState | undefined, next: SessionState, coalesce = false): void {
     const stored = this.withCachedFirstPrompt(prev, next);
     this.sessions.set(stored.sessionId, stored);
     const badgeChanged =

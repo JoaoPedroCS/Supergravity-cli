@@ -1,14 +1,7 @@
 import React, { useRef } from "react";
 import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
-import {
-  ModelArt,
-  type OrchestratorArtPair,
-} from "../mascot/ModelArt.js";
-import {
-  MODEL_BIG_COLS,
-  MODEL_BIG_ROWS,
-  MODEL_NORMAL_ROWS,
-} from "../mascot/model-art.generated.js";
+import { ModelArt, type OrchestratorArtPair } from "../mascot/ModelArt.js";
+import { MODEL_BIG_COLS, MODEL_BIG_ROWS, MODEL_NORMAL_ROWS } from "../mascot/model-art.generated.js";
 import type { AvailableModel, MascotState } from "../types/acp.js";
 import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
@@ -60,10 +53,7 @@ export function Welcome({
   const artRows = orchestratorPair ? MODEL_NORMAL_ROWS : MODEL_BIG_ROWS;
   // Block art needs color to read and the full wordmark width; otherwise the text wordmark stands alone.
   const spriteFits =
-    colorMode !== "none" &&
-    effectiveCols >= MASCOT_MIN_COLUMNS &&
-    hasMeasured &&
-    height >= artRows + WELCOME_TEXT_ROWS;
+    colorMode !== "none" && effectiveCols >= MASCOT_MIN_COLUMNS && hasMeasured && height >= artRows + WELCOME_TEXT_ROWS;
   const shortcutsFit =
     hasMeasured &&
     effectiveCols >= WELCOME_SHORTCUT_MIN_COLS &&
@@ -71,9 +61,7 @@ export function Welcome({
 
   const displayModel = showModelLine ? modelName || modelId : "";
   const orchestratorPairLabel =
-    showModelLine && orchestratorPair
-      ? formatOrchestratorPairLabel(orchestratorPair, availableModels)
-      : null;
+    showModelLine && orchestratorPair ? formatOrchestratorPairLabel(orchestratorPair, availableModels) : null;
 
   return (
     <Box
@@ -106,12 +94,20 @@ export function Welcome({
         </Box>
         {orchestratorPairLabel ? (
           <Text wrap="truncate">
-            <Text color={accent} bold>Orchestrator</Text>
-            <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+            <Text color={accent} bold>
+              Orchestrator
+            </Text>
+            <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+              {" "}
+              ·{" "}
+            </Text>
             <Text color={dimAccent ?? accent}>{orchestratorPairLabel}</Text>
             {workspaceName ? (
               <>
-                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                  {" "}
+                  ·{" "}
+                </Text>
                 <Text color={semantic.textMuted}>{workspaceName}</Text>
               </>
             ) : null}
@@ -121,13 +117,19 @@ export function Welcome({
             <Text color={accent}>{displayModel}</Text>
             {effort ? (
               <>
-                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                  {" "}
+                  ·{" "}
+                </Text>
                 <Text color={dimAccent ?? accent}>{effort}</Text>
               </>
             ) : null}
             {workspaceName ? (
               <>
-                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                  {" "}
+                  ·{" "}
+                </Text>
                 <Text color={semantic.textMuted}>{workspaceName}</Text>
               </>
             ) : null}
@@ -140,17 +142,17 @@ export function Welcome({
         {shortcutsFit ? (
           <Box flexDirection="column" marginTop={1}>
             <Text wrap="truncate">
-              <Text color={accent}>/model  </Text>
+              <Text color={accent}>/model </Text>
               <Text color={semantic.textMuted}>Switch model &amp; effort</Text>
-              <Text>     </Text>
-              <Text color={accent}>←  </Text>
+              <Text> </Text>
+              <Text color={accent}>← </Text>
               <Text color={semantic.textMuted}>Agents view</Text>
             </Text>
             <Text wrap="truncate">
               <Text color={accent}>/resume </Text>
-              <Text color={semantic.textMuted}>Resume past session  </Text>
-              <Text>     </Text>
-              <Text color={accent}>?  </Text>
+              <Text color={semantic.textMuted}>Resume past session </Text>
+              <Text> </Text>
+              <Text color={accent}>? </Text>
               <Text color={semantic.textMuted}>All shortcuts</Text>
             </Text>
           </Box>

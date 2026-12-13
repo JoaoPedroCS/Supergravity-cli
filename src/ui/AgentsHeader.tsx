@@ -34,9 +34,7 @@ export interface AgentsHeaderProps {
   sharedLine?: string | null;
 }
 
-export function formatAgentsSessionCounts(
-  badges: readonly BadgeSummary[],
-): string {
+export function formatAgentsSessionCounts(badges: readonly BadgeSummary[]): string {
   const total = badges.length;
   const parts = [`${total} ${total === 1 ? "session" : "sessions"}`];
   let working = 0;
@@ -44,11 +42,7 @@ export function formatAgentsSessionCounts(
   for (const badge of badges) {
     if (badge.badge === "Working") {
       working++;
-    } else if (
-      badge.badge === "Needs Input" ||
-      badge.badge === "Needs Approval" ||
-      badge.badge === "Error"
-    ) {
+    } else if (badge.badge === "Needs Input" || badge.badge === "Needs Approval" || badge.badge === "Error") {
       needsInput++;
     }
   }
@@ -69,9 +63,7 @@ export const AgentsHeader = React.memo(function AgentsHeader({
   sharedLine,
 }: AgentsHeaderProps): React.JSX.Element {
   const currentTheme = useTheme();
-  const isOrchestratorPreview = Boolean(
-    preview.isCustomOrchestrator || preview.orchestratorPair,
-  );
+  const isOrchestratorPreview = Boolean(preview.isCustomOrchestrator || preview.orchestratorPair);
   const themeModelId = isOrchestratorPreview ? "orchestrator" : preview.modelId;
   const themeEffort = isOrchestratorPreview ? undefined : preview.effort;
   const hoveredTheme = React.useMemo(
@@ -81,15 +73,10 @@ export const AgentsHeader = React.memo(function AgentsHeader({
       }),
     [themeModelId, themeEffort, currentTheme.colorMode],
   );
-  const headerTint =
-    resolveSessionColorInk(preview.accentColor, currentTheme.colorMode) ??
-    hoveredTheme.accent;
+  const headerTint = resolveSessionColorInk(preview.accentColor, currentTheme.colorMode) ?? hoveredTheme.accent;
   const folderName = formatWorkspaceFolderName(preview.cwd);
   const tierName = accountTier?.name?.replace(/\s+/g, " ").trim();
-  const versionTierText = [
-    agyVersion ? `agy ${agyVersion}` : null,
-    tierName || null,
-  ]
+  const versionTierText = [agyVersion ? `agy ${agyVersion}` : null, tierName || null]
     .filter((part): part is string => Boolean(part))
     .join(" · ");
   const modelLabel =
@@ -107,7 +94,11 @@ export const AgentsHeader = React.memo(function AgentsHeader({
         <Text color={headerTint} wrap="truncate">
           {[versionTierText, modelLabel, effortLabel].filter(Boolean).join(" · ")}
         </Text>
-        {sharedLine ? <Text color={semantic.statusWarning} wrap="truncate">⚠ {sharedLine}</Text> : null}
+        {sharedLine ? (
+          <Text color={semantic.statusWarning} wrap="truncate">
+            ⚠ {sharedLine}
+          </Text>
+        ) : null}
       </Box>
     );
   }
@@ -133,22 +124,23 @@ export const AgentsHeader = React.memo(function AgentsHeader({
         />
       ) : null}
       <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-        <Box
-          flexDirection="row"
-          justifyContent="space-between"
-          gap={1}
-          flexShrink={0}
-        >
+        <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
           <Box flexShrink={1}>
             <Text wrap="truncate">
               <Text bold color={headerTint}>
                 Supergravity
               </Text>
-              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                {" "}
+                ·{" "}
+              </Text>
               <Text color={semantic.textMuted}>Agents</Text>
               {folderName ? (
                 <>
-                  <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+                  <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                    {" "}
+                    ·{" "}
+                  </Text>
                   <Text color={semantic.textMuted}>{folderName}</Text>
                 </>
               ) : null}
@@ -164,9 +156,15 @@ export const AgentsHeader = React.memo(function AgentsHeader({
         </Box>
         <Text wrap="truncate">
           <Text color={hoveredTheme.accent}>{modelLabel}</Text>
-          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+            {" "}
+            ·{" "}
+          </Text>
           <Text color={hoveredTheme.dimAccent ?? hoveredTheme.accent}>{effortLabel}</Text>
-          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+            {" "}
+            ·{" "}
+          </Text>
           <Text color={semantic.textMuted}>{modeLabel}</Text>
         </Text>
         <Text color={semantic.textMuted} wrap="truncate">

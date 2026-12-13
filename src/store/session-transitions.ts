@@ -115,9 +115,7 @@ function interruptToolCalls(turn: TranscriptEntry): TranscriptEntry {
   if (!turn.toolCalls.some(isUnfinishedToolCall)) return turn;
   return {
     ...turn,
-    toolCalls: turn.toolCalls.map((tc) =>
-      isUnfinishedToolCall(tc) ? { ...tc, interrupted: true } : tc,
-    ),
+    toolCalls: turn.toolCalls.map((tc) => (isUnfinishedToolCall(tc) ? { ...tc, interrupted: true } : tc)),
   };
 }
 
@@ -186,8 +184,7 @@ export function applyCompleteTurn(
   const normalizedStopReason = normalizeStopReason(stopReason);
   const isCancelled = normalizedStopReason === "cancelled";
   const isError = normalizedStopReason === "error";
-  const cutShort =
-    isCancelled || isError || CUT_SHORT_NOTICES.has(normalizedStopReason);
+  const cutShort = isCancelled || isError || CUT_SHORT_NOTICES.has(normalizedStopReason);
   const hasPendingAsk =
     normalizedStopReason === "end_turn" &&
     activeTurn !== null &&
@@ -207,9 +204,7 @@ export function applyCompleteTurn(
     if (!activeTurn.hidden && (isCancelled || isError)) {
       nextEntries = [
         ...nextEntries,
-        isCancelled
-          ? makeEntry(nextEntryId(), "system", "Interrupted")
-          : errorEntry(nextEntryId(), "Turn failed"),
+        isCancelled ? makeEntry(nextEntryId(), "system", "Interrupted") : errorEntry(nextEntryId(), "Turn failed"),
       ];
     }
     const cutShortNotice = CUT_SHORT_NOTICES.get(normalizedStopReason);
@@ -228,9 +223,7 @@ export function applyCompleteTurn(
         ? "error"
         : "done";
 
-  const nextSessionUsage = usage
-    ? addTurnUsage(session.sessionUsage, usage)
-    : session.sessionUsage;
+  const nextSessionUsage = usage ? addTurnUsage(session.sessionUsage, usage) : session.sessionUsage;
 
   return {
     ...session,
@@ -244,17 +237,12 @@ export function applyCompleteTurn(
   };
 }
 
-export function applyPendingPermission(
-  session: SessionState,
-  req: PendingPermission | null,
-): SessionState {
+export function applyPendingPermission(session: SessionState, req: PendingPermission | null): SessionState {
   let nextStatus = session.status;
   if (req !== null) {
     nextStatus = "waiting_approval";
   } else if (session.status === "waiting_approval") {
-    nextStatus = session.activeTurn
-      ? deriveInFlightStatus(session.activeTurn.toolCalls)
-      : "idle";
+    nextStatus = session.activeTurn ? deriveInFlightStatus(session.activeTurn.toolCalls) : "idle";
   }
   return { ...session, status: nextStatus, pendingPermission: req };
 }
@@ -262,14 +250,11 @@ export function applyPendingPermission(
 export function applyMarkAskQuestionAnswered(session: SessionState): SessionState {
   const nextEntries = updateLatestEntry(
     session.entries,
-    (entry) =>
-      entry.toolCalls.some((tc) => isAskQuestionToolCall(tc) && tc.status === "pending"),
+    (entry) => entry.toolCalls.some((tc) => isAskQuestionToolCall(tc) && tc.status === "pending"),
     (entry) => ({
       ...entry,
       toolCalls: entry.toolCalls.map((tc) =>
-        isAskQuestionToolCall(tc) && tc.status === "pending"
-          ? { ...tc, status: "answered" }
-          : tc,
+        isAskQuestionToolCall(tc) && tc.status === "pending" ? { ...tc, status: "answered" } : tc,
       ),
     }),
   );
@@ -283,8 +268,7 @@ export function applyMarkAskQuestionAnswered(session: SessionState): SessionStat
 export function applyRestoreAskQuestionChoices(session: SessionState): SessionState {
   const nextEntries = updateLatestEntry(
     session.entries,
-    (entry) =>
-      entry.hideNumberedChoices === true || entry.toolCalls.some(isAskQuestionToolCall),
+    (entry) => entry.hideNumberedChoices === true || entry.toolCalls.some(isAskQuestionToolCall),
     (entry) => ({ ...entry, hideNumberedChoices: false }),
   );
   return { ...session, status: "idle", entries: nextEntries };
@@ -313,11 +297,7 @@ export function applyInterruptTurn(
   };
 }
 
-export function applySystemMessage(
-  session: SessionState,
-  text: string,
-  id: string,
-): SessionState {
+export function applySystemMessage(session: SessionState, text: string, id: string): SessionState {
   return { ...session, entries: [...session.entries, makeEntry(id, "system", text)] };
 }
 

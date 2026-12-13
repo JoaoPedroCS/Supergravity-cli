@@ -53,20 +53,10 @@ export function padRight(text: string, width: number): string {
 /**
  * Compute shared column widths for all rows of a dropdown menu from raw labels.
  */
-export function computeDropdownWidths(
-  labels: readonly string[],
-  terminalColumns: number,
-): SlashMenuWidths {
-  const safeCols =
-    Number.isFinite(terminalColumns) && terminalColumns > 0 ? terminalColumns : 80;
-  const availableRowWidth = Math.max(
-    MIN_AVAILABLE_ROW_WIDTH,
-    safeCols - MENU_HORIZONTAL_CHROME,
-  );
-  const maxNameLength = labels.reduce(
-    (max, label) => Math.max(max, cellWidth(label)),
-    0,
-  );
+export function computeDropdownWidths(labels: readonly string[], terminalColumns: number): SlashMenuWidths {
+  const safeCols = Number.isFinite(terminalColumns) && terminalColumns > 0 ? terminalColumns : 80;
+  const availableRowWidth = Math.max(MIN_AVAILABLE_ROW_WIDTH, safeCols - MENU_HORIZONTAL_CHROME);
+  const maxNameLength = labels.reduce((max, label) => Math.max(max, cellWidth(label)), 0);
   const nameCap = Math.max(MIN_NAME_CAP_WIDTH, Math.floor(safeCols * 0.3));
   const nameColWidth = Math.min(maxNameLength, nameCap);
   const descColWidth = Math.max(
@@ -91,10 +81,7 @@ export function collapseWhitespace(text: string): string {
 /**
  * Collapse an unselected item's description into a single truncated line.
  */
-export function formatSingleLineDescription(
-  description: string,
-  width: number,
-): string {
+export function formatSingleLineDescription(description: string, width: number): string {
   return truncateText(collapseWhitespace(description), width);
 }
 
@@ -155,12 +142,7 @@ export function resolvePickerChromeLayout(options: {
   maxHeightRows?: number;
   hasFooter?: boolean;
 }): PickerChromeLayout {
-  const {
-    itemCount,
-    fallbackMaxVisible,
-    maxHeightRows,
-    hasFooter = false,
-  } = options;
+  const { itemCount, fallbackMaxVisible, maxHeightRows, hasFooter = false } = options;
   const fallback = Number.isFinite(fallbackMaxVisible)
     ? Math.max(1, Math.floor(fallbackMaxVisible))
     : MAX_VISIBLE_SUGGESTIONS;
@@ -235,12 +217,7 @@ export function resolvePickerChromeLayout(options: {
   );
   if (chosen.chromeRows + chosen.minListRows <= budget) {
     if (!chosen.combinedIndicators) {
-      return pickWindowCapacity(
-        itemCount,
-        budget,
-        chosen.chromeRows,
-        chosen.flags,
-      );
+      return pickWindowCapacity(itemCount, budget, chosen.chromeRows, chosen.flags);
     }
     const unwindowedCap = budget - chosen.chromeRows;
     const needsWindow = itemCount > unwindowedCap;

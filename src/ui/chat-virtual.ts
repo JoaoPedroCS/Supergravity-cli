@@ -19,10 +19,7 @@ import {
 } from "./chat-markdown.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
 import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
-import {
-  TOOL_STATUS_ICONS,
-  toolCallPlainLines,
-} from "./ToolCallRow.js";
+import { TOOL_STATUS_ICONS, toolCallPlainLines } from "./ToolCallRow.js";
 import { formatChecklistSummary } from "./TaskChecklist.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
@@ -91,12 +88,8 @@ function estimateMarkdownRows(
     }
 
     if (block.kind === "table") {
-      const layout = layoutMarkdownTable(
-        block.headers,
-        block.alignments,
-        block.rows,
-        innerWidth,
-        (cell) => formatInlineLineText(cell, linkOpts),
+      const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, innerWidth, (cell) =>
+        formatInlineLineText(cell, linkOpts),
       );
       rows += layout.totalRows;
       continue;
@@ -137,32 +130,23 @@ function toolRowLines(
  * Estimate the rendered terminal row height (including `marginBottom={1}`) of a completed
  * `TranscriptEntry` at `width` columns.
  */
-export function estimateEntryRows(
-  entry: TranscriptEntry,
-  width: number,
-  options: EstimateEntryOptions,
-): number {
+export function estimateEntryRows(entry: TranscriptEntry, width: number, options: EstimateEntryOptions): number {
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
 
   if (entry.role === "user") {
     const displayText = userBubbleText(entry.text, options.stripChoices);
     const maxUserWidth = computeUserBubbleMaxWidth(safeWidth);
     const innerWidth = Math.max(1, maxUserWidth - 4);
-    const textRows =
-      displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
-    const timestampRows =
-      entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
+    const textRows = displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
+    const timestampRows = entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
     // Top/bottom round borders (2) + optional timestamp (1) + marginBottom(1).
     return textRows + timestampRows + 3;
   }
 
   if (entry.role === "system" && !entry.local) {
-    const displayText = options.stripChoices
-      ? stripTrailingNumberedChoices(entry.text)
-      : entry.text;
+    const displayText = options.stripChoices ? stripTrailingNumberedChoices(entry.text) : entry.text;
     const innerWidth = Math.max(1, safeWidth - 2);
-    const textRows =
-      displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
+    const textRows = displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
     return Math.max(1, textRows) + 1;
   }
 
@@ -240,9 +224,7 @@ export function estimateEntryRows(
         }
       } else if (block.kind === "text") {
         const blockText =
-          options.stripChoices && i === lastTextBlockIdx
-            ? stripTrailingNumberedChoices(block.text)
-            : block.text;
+          options.stripChoices && i === lastTextBlockIdx ? stripTrailingNumberedChoices(block.text) : block.text;
         if (blockText.length > 0) {
           blocks.push({
             kind: "text",
@@ -252,12 +234,7 @@ export function estimateEntryRows(
       } else if (block.kind === "steps") {
         blocks.push({
           kind: "steps",
-          rows:
-            block.steps.length === 0
-              ? 0
-              : expanded
-                ? Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1)
-                : 1,
+          rows: block.steps.length === 0 ? 0 : expanded ? Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1) : 1,
         });
       } else if (block.kind === "tool_call" && !isMinimal) {
         const tc = toolMap.get(block.toolCallId);
@@ -289,16 +266,14 @@ export function estimateEntryRows(
   for (let idx = 0; idx < blocks.length; idx += 1) {
     const item = blocks[idx]!;
     const prev = idx > 0 ? blocks[idx - 1] : undefined;
-    const needsGap =
-      prev !== undefined && !(prev.kind === "tool_call" && item.kind === "tool_call");
+    const needsGap = prev !== undefined && !(prev.kind === "tool_call" && item.kind === "tool_call");
     if (needsGap) {
       contentRows += 1;
     }
     contentRows += item.rows;
   }
 
-  const timestampRows =
-    entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
+  const timestampRows = entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
 
   return Math.max(1, contentRows) + timestampRows + 1;
 }
@@ -368,7 +343,10 @@ function entryOptions(entry: TranscriptEntry, last: boolean, params: RowParams):
 
 /** Prefix height shared by virtual spacers, jumps and restoring a saved entry. */
 export function entryRowOffset(
-  entries: readonly TranscriptEntry[], index: number, params: RowParams, offsets?: number[],
+  entries: readonly TranscriptEntry[],
+  index: number,
+  params: RowParams,
+  offsets?: number[],
 ): number {
   const width = Number.isFinite(params.width) && params.width > 0 ? Math.floor(params.width) : 80;
   let top = 0;
@@ -384,19 +362,12 @@ export function entryRowOffset(
  * Compute the sliced visible entry window `[startIndex, endIndex)` and top/bottom spacer
  * heights for `ChatStream`. Bypasses virtualization when `entries.length <= 12`.
  */
-export function computeVirtualWindow(
-  entries: readonly TranscriptEntry[],
-  params: VirtualWindowParams,
-): VirtualWindow {
+export function computeVirtualWindow(entries: readonly TranscriptEntry[], params: VirtualWindowParams): VirtualWindow {
   const n = entries.length;
   const safeViewportHeight =
-    Number.isFinite(params.viewportHeight) && params.viewportHeight > 0
-      ? Math.floor(params.viewportHeight)
-      : 0;
+    Number.isFinite(params.viewportHeight) && params.viewportHeight > 0 ? Math.floor(params.viewportHeight) : 0;
   const safeHeaderRows =
-    Number.isFinite(params.headerRows) && params.headerRows > 0
-      ? Math.floor(params.headerRows)
-      : 0;
+    Number.isFinite(params.headerRows) && params.headerRows > 0 ? Math.floor(params.headerRows) : 0;
   const overscan = Math.max(0, params.overscanEntries ?? VIRTUAL_OVERSCAN_ENTRIES);
 
   if (n < VIRTUALIZATION_MIN_ENTRIES) {
@@ -495,12 +466,8 @@ function extractMarkdownPlainLines(
     }
 
     if (block.kind === "table") {
-      const layout = layoutMarkdownTable(
-        block.headers,
-        block.alignments,
-        block.rows,
-        innerWidth,
-        (cell) => formatInlineLineText(cell, linkOpts),
+      const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, innerWidth, (cell) =>
+        formatInlineLineText(cell, linkOpts),
       );
       if (layout.mode === "cards") {
         for (const line of layout.lines) {
@@ -524,11 +491,7 @@ function extractMarkdownPlainLines(
   return lines;
 }
 
-function renderEntryPlainLines(
-  entry: TranscriptEntry,
-  width: number,
-  options: EstimateEntryOptions,
-): string[] {
+function renderEntryPlainLines(entry: TranscriptEntry, width: number, options: EstimateEntryOptions): string[] {
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
 
   if (entry.role === "user") {
@@ -544,9 +507,7 @@ function renderEntryPlainLines(
   }
 
   if (entry.role === "system" && !entry.local) {
-    const displayText = options.stripChoices
-      ? stripTrailingNumberedChoices(entry.text)
-      : entry.text;
+    const displayText = options.stripChoices ? stripTrailingNumberedChoices(entry.text) : entry.text;
     const innerWidth = Math.max(1, safeWidth - 2);
     const wrapped = displayText.length === 0 ? [""] : wrapTextInkCompat(displayText, innerWidth);
     const lines = wrapped.map((line, i) => `${i === 0 ? systemGutter(entry) : " "} ${line}`);
@@ -610,9 +571,7 @@ function renderEntryPlainLines(
         }
       } else if (block.kind === "text") {
         const blockText =
-          options.stripChoices && i === lastTextBlockIdx
-            ? stripTrailingNumberedChoices(block.text)
-            : block.text;
+          options.stripChoices && i === lastTextBlockIdx ? stripTrailingNumberedChoices(block.text) : block.text;
         if (blockText.length > 0) {
           blocks.push({
             kind: "text",
@@ -622,9 +581,7 @@ function renderEntryPlainLines(
       } else if (block.kind === "steps" && block.steps.length > 0) {
         blocks.push({
           kind: "steps",
-          lines: options.transcriptExpanded
-            ? block.steps.map((s) => s.title)
-            : [formatChecklistSummary(block.steps)],
+          lines: options.transcriptExpanded ? block.steps.map((s) => s.title) : [formatChecklistSummary(block.steps)],
         });
       } else if (block.kind === "tool_call" && !isMinimal) {
         const tc = toolMap.get(block.toolCallId);
@@ -686,9 +643,7 @@ export function extractUnmountedVirtualRows(
   }
   const safeWidth = Number.isFinite(params.width) && params.width > 0 ? Math.floor(params.width) : 80;
   const safeHeaderRows =
-    Number.isFinite(params.headerRows) && params.headerRows > 0
-      ? Math.floor(params.headerRows)
-      : 0;
+    Number.isFinite(params.headerRows) && params.headerRows > 0 ? Math.floor(params.headerRows) : 0;
   const n = entries.length;
   let rowCursor = safeHeaderRows;
 

@@ -49,10 +49,13 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
         // `code` is an error name, or the exit status when git exited non-zero.
         const failure = error as Omit<NodeJS.ErrnoException, "code"> & { code?: string | number; killed?: boolean };
         const reason =
-          failure.code === "ENOENT" ? "missing-git"
-          : failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "too-large"
-          : failure.killed ? "timeout"
-          : "failed";
+          failure.code === "ENOENT"
+            ? "missing-git"
+            : failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+              ? "too-large"
+              : failure.killed
+                ? "timeout"
+                : "failed";
         resolve({
           ok: false,
           reason,

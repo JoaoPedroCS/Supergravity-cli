@@ -1,10 +1,6 @@
 import React from "react";
 import { Text } from "ink";
-import {
-  sharedAnimationClock,
-  useAnimationTick,
-  type AnimationClock,
-} from "./animation-clock.js";
+import { sharedAnimationClock, useAnimationTick, type AnimationClock } from "./animation-clock.js";
 import { shimmerColorAt } from "./EffortShimmer.js";
 import { useTheme } from "./theme.js";
 
@@ -46,9 +42,7 @@ export function ThinkingIndicator({
     );
   }
 
-  const runs: Array<{ text: string; color: string | undefined }> = [
-    { text: `${glyph} `, color: theme.accent },
-  ];
+  const runs: Array<{ text: string; color: string | undefined }> = [{ text: `${glyph} `, color: theme.accent }];
   let idx = 0;
   for (const ch of label) {
     const color = shimmerColorAt(theme.shimmerPalette, tick, idx, "high") ?? theme.accent;

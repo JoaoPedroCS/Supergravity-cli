@@ -43,9 +43,12 @@ export function useKeyChord(enabled: boolean, epoch: string | null): KeyChord {
   useEffect(() => {
     if (epoch !== null && epoch !== armedEpochRef.current) disarm();
   }, [epoch]);
-  useEffect(() => () => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-  }, []);
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    },
+    [],
+  );
 
   return { armed, isArmed, arm, disarm };
 }

@@ -82,7 +82,10 @@ export function useExternalEditor(modes: TerminalModes | undefined, edit: EditDr
             // `stty` works on fd 0, so only a terminal there has signal keys to switch off.
             const restoreSignals = stdin === process.stdin && process.stdin.isTTY ? withoutSignalKeys() : () => {};
             if (!restoreSignals) {
-              result = { kind: "failed", message: "Couldn't switch off the terminal's signal keys with stty, so the editor wasn't opened" };
+              result = {
+                kind: "failed",
+                message: "Couldn't switch off the terminal's signal keys with stty, so the editor wasn't opened",
+              };
               return;
             }
             try {
@@ -95,7 +98,10 @@ export function useExternalEditor(modes: TerminalModes | undefined, edit: EditDr
           }
         });
       } catch (error) {
-        result = { kind: "failed", message: `The editor failed: ${error instanceof Error ? error.message : String(error)}` };
+        result = {
+          kind: "failed",
+          message: `The editor failed: ${error instanceof Error ? error.message : String(error)}`,
+        };
       } finally {
         modes?.enter();
         busyRef.current = false;

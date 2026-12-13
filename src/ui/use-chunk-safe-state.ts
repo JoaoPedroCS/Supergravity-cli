@@ -5,9 +5,7 @@ import { useRef, useState } from "react";
  * key of one stdin chunk first, so handlers call `read()` instead of using the
  * render-time value.
  */
-export function useChunkSafeState<T>(
-  initial: T,
-): [value: T, read: () => T, set: (next: T | ((prev: T) => T)) => void] {
+export function useChunkSafeState<T>(initial: T): [value: T, read: () => T, set: (next: T | ((prev: T) => T)) => void] {
   const [value, setValue] = useState(initial);
   const ref = useRef(initial);
   const read = (): T => ref.current;

@@ -10,12 +10,7 @@ import {
 import { formatStatusLineQuota } from "./quota-format.js";
 import { cellWidth, truncateCells, useTerminalColumns } from "./text-layout.js";
 import { formatModelWindow, formatTokenCount } from "./token-format.js";
-import {
-  AGY_DEFAULT_BLUE,
-  resolveSemanticPalette,
-  useTheme,
-  type ColorMode,
-} from "./theme.js";
+import { AGY_DEFAULT_BLUE, resolveSemanticPalette, useTheme, type ColorMode } from "./theme.js";
 import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "./usage-color.js";
 
 const REMOTE_TEXT = "⇄ remote";
@@ -45,10 +40,7 @@ const BUILTIN_MODES = new Map<string, BuiltinModeStyle>([
   ["default", { prefix: "▸", label: "default", dim: true }],
 ]);
 
-function builtinModeColor(
-  tone: NonNullable<BuiltinModeStyle["tone"]>,
-  colorMode: ColorMode,
-): string | undefined {
+function builtinModeColor(tone: NonNullable<BuiltinModeStyle["tone"]>, colorMode: ColorMode): string | undefined {
   if (tone === "plan") return colorMode === "ansi16" ? "blue" : AGY_DEFAULT_BLUE;
   return resolveSemanticPalette(colorMode)[tone];
 }
@@ -64,17 +56,11 @@ export function formatModeDisplay(
     if (builtin.dim) {
       return { prefix: builtin.prefix, label: builtin.label, dim: true };
     }
-    const color =
-      colorMode === "none" || !builtin.tone ? undefined : builtinModeColor(builtin.tone, colorMode);
+    const color = colorMode === "none" || !builtin.tone ? undefined : builtinModeColor(builtin.tone, colorMode);
     return { prefix: builtin.prefix, label: builtin.label, color };
   }
   const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
-  const color =
-    colorMode === "none"
-      ? undefined
-      : options && "customColor" in options
-        ? options.customColor
-        : "cyan";
+  const color = colorMode === "none" ? undefined : options && "customColor" in options ? options.customColor : "cyan";
   return { prefix: "▸▸", label: name, color };
 }
 
@@ -97,10 +83,7 @@ export function formatStatusLineContext(
   const { windowTokens } = resolveAutoCompactWindow(contextUsage.size, launchAutoCompact);
   const pct = computeAutoCompactPercent(contextUsage.used, windowTokens);
   const usedText = formatTokenCount(contextUsage.used);
-  const text =
-    windowTokens > 0
-      ? `Ctx: ${usedText} / ${formatModelWindow(windowTokens)}`
-      : `Ctx: ${usedText}`;
+  const text = windowTokens > 0 ? `Ctx: ${usedText} / ${formatModelWindow(windowTokens)}` : `Ctx: ${usedText}`;
   return { text, level: contextLevel(pct) };
 }
 
@@ -154,8 +137,7 @@ function formatOrchestratorFull(status: OrchestratorFooterStatus): string {
 
 function formatOrchestratorCompact(status: OrchestratorFooterStatus): string {
   return (
-    formatOrchestratorNotReady(status) ??
-    `Orch: ${status.activeBuilders}/${status.maxParallel} · ${status.cacheStatus}`
+    formatOrchestratorNotReady(status) ?? `Orch: ${status.activeBuilders}/${status.maxParallel} · ${status.cacheStatus}`
   );
 }
 
@@ -222,9 +204,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     const left =
       (plan.showMode ? cellWidth(plan.modeText) : 0) +
       (plan.showCycle ? cellWidth(CYCLE_TEXT) : 0) +
-      (plan.showHint
-        ? cellWidth(plan.showMode ? SEP + plan.hintText : plan.hintText)
-        : 0);
+      (plan.showHint ? cellWidth(plan.showMode ? SEP + plan.hintText : plan.hintText) : 0);
     const right = [
       plan.orchestratorText ?? null,
       plan.showAttention ? attentionText : null,
@@ -308,19 +288,12 @@ export const Footer = React.memo(function Footer({
     customColor: theme.accent,
     colorMode: theme.colorMode,
   });
-  const { text: ctxText, level: ctxLevel } = formatStatusLineContext(
-    contextUsage,
-    launchAutoCompact,
-  );
+  const { text: ctxText, level: ctxLevel } = formatStatusLineContext(contextUsage, launchAutoCompact);
   const quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
   const attention = formatBackgroundAttention(backgroundAttention);
   const hintText = notice ?? (isTurnRunning ? INTERRUPT_TEXT : SHORTCUT_TEXT);
-  const orchestratorFullText = orchestratorStatus
-    ? formatOrchestratorFull(orchestratorStatus)
-    : null;
-  const orchestratorCompactText = orchestratorStatus
-    ? formatOrchestratorCompact(orchestratorStatus)
-    : null;
+  const orchestratorFullText = orchestratorStatus ? formatOrchestratorFull(orchestratorStatus) : null;
+  const orchestratorCompactText = orchestratorStatus ? formatOrchestratorCompact(orchestratorStatus) : null;
   const plan = planFooter({
     columns,
     modeText: `${display.prefix} ${display.label}`,
@@ -345,17 +318,10 @@ export const Footer = React.memo(function Footer({
       : orchestratorStatus?.cacheStatus === "warm"
         ? theme.semantic.toolSubagent
         : mutedColor;
-  const orchestratorDim =
-    orchestratorReady && orchestratorStatus?.cacheStatus === "cold" && !mutedColor;
+  const orchestratorDim = orchestratorReady && orchestratorStatus?.cacheStatus === "cold" && !mutedColor;
 
   return (
-    <Box
-      flexDirection="row"
-      flexShrink={0}
-      height={1}
-      justifyContent="space-between"
-      paddingX={1}
-    >
+    <Box flexDirection="row" flexShrink={0} height={1} justifyContent="space-between" paddingX={1}>
       <Text wrap="truncate">
         {plan.showMode ? (
           <Text color={display.color} dimColor={display.dim} bold={!display.dim}>
@@ -363,12 +329,16 @@ export const Footer = React.memo(function Footer({
           </Text>
         ) : null}
         {plan.showCycle ? (
-          <Text color={sepColor} dimColor={!sepColor}>{CYCLE_TEXT}</Text>
+          <Text color={sepColor} dimColor={!sepColor}>
+            {CYCLE_TEXT}
+          </Text>
         ) : null}
         {plan.showHint ? (
           <>
             {plan.showMode ? (
-              <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
+              <Text color={sepColor} dimColor={!sepColor}>
+                {SEP}
+              </Text>
             ) : null}
             <Text color={notice !== null ? undefined : mutedColor} dimColor={notice === null && !mutedColor}>
               {plan.hintText}
@@ -382,28 +352,30 @@ export const Footer = React.memo(function Footer({
             <Text color={orchestratorColor} dimColor={orchestratorDim}>
               {plan.orchestratorText}
             </Text>
-            <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
+            <Text color={sepColor} dimColor={!sepColor}>
+              {SEP}
+            </Text>
           </>
         ) : null}
         {plan.showAttention && attention ? (
           <>
             <Text
-              color={
-                attention.kind === "approval"
-                  ? theme.semantic.statusWarning
-                  : theme.semantic.statusInput
-              }
+              color={attention.kind === "approval" ? theme.semantic.statusWarning : theme.semantic.statusInput}
               bold
             >
               {attention.text}
             </Text>
-            <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
+            <Text color={sepColor} dimColor={!sepColor}>
+              {SEP}
+            </Text>
           </>
         ) : null}
         {plan.showRemote ? (
           <>
             <Text color={theme.semantic.statusSuccess}>{REMOTE_TEXT}</Text>
-            <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
+            <Text color={sepColor} dimColor={!sepColor}>
+              {SEP}
+            </Text>
           </>
         ) : null}
         {plan.showUsage && quota ? (
@@ -411,15 +383,13 @@ export const Footer = React.memo(function Footer({
             <Text color={usageColor(quota.percent, theme.colorMode)} dimColor={quota.dim}>
               {quota.text}
             </Text>
-            <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
+            <Text color={sepColor} dimColor={!sepColor}>
+              {SEP}
+            </Text>
           </>
         ) : null}
         {/* Bold carries the warning where color cannot (NO_COLOR, ansi16 lookalikes). */}
-        <Text
-          color={contextLevelColor(ctxLevel, theme.colorMode)}
-          bold={ctxLevel >= 2}
-          dimColor={false}
-        >
+        <Text color={contextLevelColor(ctxLevel, theme.colorMode)} bold={ctxLevel >= 2} dimColor={false}>
           {ctxText}
         </Text>
       </Text>

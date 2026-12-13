@@ -34,22 +34,15 @@ export type SessionUpdateHandler = (
 ) => SessionState | null;
 
 export function deriveInFlightStatus(toolCalls: ToolCallRecord[]): "thinking" | "working" {
-  const hasActiveTool = toolCalls.some(
-    (tc) => tc.status === "in_progress" || tc.status === "pending",
-  );
+  const hasActiveTool = toolCalls.some((tc) => tc.status === "in_progress" || tc.status === "pending");
   return hasActiveTool ? "working" : "thinking";
 }
 
 export function hasTurnContent(turn: TranscriptEntry): boolean {
-  return (
-    turn.text.length > 0 || turn.blocks.length > 0 || turn.toolCalls.length > 0
-  );
+  return turn.text.length > 0 || turn.blocks.length > 0 || turn.toolCalls.length > 0;
 }
 
-export function flushActiveTurn(
-  entries: TranscriptEntry[],
-  activeTurn: TranscriptEntry | null,
-): TranscriptEntry[] {
+export function flushActiveTurn(entries: TranscriptEntry[], activeTurn: TranscriptEntry | null): TranscriptEntry[] {
   if (activeTurn && hasTurnContent(activeTurn)) {
     return [...entries, activeTurn];
   }
@@ -111,11 +104,7 @@ function closeTrailingThought(list: TurnBlock[], now?: number): TurnBlock[] {
   return list;
 }
 
-export function appendTurnBlock(
-  list: TurnBlock[],
-  next: TurnBlock,
-  now?: number,
-): TurnBlock[] {
+export function appendTurnBlock(list: TurnBlock[], next: TurnBlock, now?: number): TurnBlock[] {
   if (next.kind === "tool_call") {
     if (list.some((b) => b.kind === "tool_call" && b.toolCallId === next.toolCallId)) {
       return list;
@@ -135,12 +124,7 @@ export function appendTurnBlock(
       };
       return copy;
     }
-    return [
-      ...list,
-      now !== undefined && next.startedAt === undefined
-        ? { ...next, startedAt: now }
-        : next,
-    ];
+    return [...list, now !== undefined && next.startedAt === undefined ? { ...next, startedAt: now } : next];
   }
   if (last && last.kind === "text") {
     const copy = list.slice();
@@ -187,10 +171,7 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
   let isImage = false;
   if (u.content.type === "image") {
     isImage = true;
-  } else if (
-    typeof u.content.text === "string" &&
-    (u.content.type === undefined || u.content.type === "text")
-  ) {
+  } else if (typeof u.content.text === "string" && (u.content.type === undefined || u.content.type === "text")) {
     chunkText = u.content.text;
   }
   if (!isImage && chunkText === null) {
@@ -200,8 +181,7 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
     return null;
   }
   // A new user turn closes the previous assistant turn (replay): freeze its checklist.
-  const session =
-    rawSession.activeTurn?.role === "assistant" ? freezeTaskSteps(rawSession) : rawSession;
+  const session = rawSession.activeTurn?.role === "assistant" ? freezeTaskSteps(rawSession) : rawSession;
   const prepared = prepareActiveTurn(session, "user", ctx);
   const { entries } = prepared;
   const held = heldFor(prepared.session, prepared.turn.id);
@@ -235,7 +215,9 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
   }
   // A chunk that changes nothing, not even a held tail, is not an update.
   if (appended.length === 0 && turn === prepared.turn && !held && !heldEscape) {
-    return turn === session.activeTurn && session.entries === entries ? null : { ...prepared.session, entries, activeTurn: turn };
+    return turn === session.activeTurn && session.entries === entries
+      ? null
+      : { ...prepared.session, entries, activeTurn: turn };
   }
   const nextTurn: TranscriptEntry = appended.length > 0 ? { ...turn, text: `${turn.text}${appended}` } : turn;
   if (nextMeta) {
@@ -284,12 +266,7 @@ function splitUnfinishedEscape(text: string): [complete: string, tail: string] {
   return [text.slice(0, match.index), match[0]];
 }
 
-function appendChunk(
-  turn: TranscriptEntry,
-  kind: "text" | "thought",
-  chunk: string,
-  ts?: number,
-): TranscriptEntry {
+function appendChunk(turn: TranscriptEntry, kind: "text" | "thought", chunk: string, ts?: number): TranscriptEntry {
   return kind === "thought"
     ? { ...turn, blocks: appendTurnBlock(turn.blocks, { kind: "thought", text: chunk }, ts) }
     : {
@@ -302,9 +279,10 @@ function appendChunk(
 function takeHeldTail(turn: TranscriptEntry, kind: HeldKind, tail: string): TranscriptEntry {
   if (UNFINISHED_CSI_OR_ESC_RE.test(tail)) return turn;
   // User text is revealed when drawn so recall keeps the original.
-  const chunk = kind === "user"
-    ? stripTerminalControls(tail, { keepLayout: true })
-    : cleanTranscriptText(tail, { keepLayout: true, scope: "prose" });
+  const chunk =
+    kind === "user"
+      ? stripTerminalControls(tail, { keepLayout: true })
+      : cleanTranscriptText(tail, { keepLayout: true, scope: "prose" });
   if (chunk.length === 0) return turn;
   if (kind !== "user") return appendChunk(turn, kind, chunk);
   // User text has no blocks; keep the replayed image count on the replacement turn.
@@ -374,11 +352,8 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
     const { entries } = prepared;
     const held = heldFor(prepared.session, prepared.turn.id);
     // A tail held for the other block kind ends with that block.
-    const turn =
-      held && held.kind !== kind ? takeHeldTail(prepared.turn, held.kind, held.tail) : prepared.turn;
-    const [complete, tail] = splitUnfinishedEscape(
-      held?.kind === kind ? held.tail + u.content.text : u.content.text,
-    );
+    const turn = held && held.kind !== kind ? takeHeldTail(prepared.turn, held.kind, held.tail) : prepared.turn;
+    const [complete, tail] = splitUnfinishedEscape(held?.kind === kind ? held.tail + u.content.text : u.content.text);
     const heldEscape = holdTail(prepared.turn.id, kind, tail);
     const chunk = cleanTranscriptText(complete, { keepLayout: true, scope: "prose" });
     // A chunk that changes nothing, not even a held tail, is not an update.
@@ -401,11 +376,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     return null;
   }
   const toolCallId = u.toolCallId;
-  if (
-    u.sessionUpdate === "tool_call_update" &&
-    session.activeTurn === null &&
-    !ctx.isReplaying
-  ) {
+  if (u.sessionUpdate === "tool_call_update" && session.activeTurn === null && !ctx.isReplaying) {
     // Late tool_call_update after turn completion: update matching record in-place
     // without reopening an activeTurn or overriding the completed session status.
     const updatedEntries = updateLatestEntry(
@@ -430,18 +401,12 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
       ? turn.toolCalls.map((tc, i) => (i === existingIndex ? updatedRecord : tc))
       : [...turn.toolCalls, updatedRecord];
   const status: SessionStatus =
-    session.status === "waiting_approval"
-      ? "waiting_approval"
-      : deriveInFlightStatus(toolCalls);
+    session.status === "waiting_approval" ? "waiting_approval" : deriveInFlightStatus(toolCalls);
   const steps =
-    existing === undefined ||
-    existing.name !== updatedRecord.name ||
-    u.args !== undefined ||
-    u.rawInput !== undefined
+    existing === undefined || existing.name !== updatedRecord.name || u.args !== undefined || u.rawInput !== undefined
       ? safeSteps(extractSteps(updatedRecord, u))
       : null;
-  const taskSteps =
-    steps === null ? session.taskSteps : steps.length > 0 ? steps : null;
+  const taskSteps = steps === null ? session.taskSteps : steps.length > 0 ? steps : null;
   return {
     ...base,
     status,
@@ -451,9 +416,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
       ...turn,
       toolCalls,
       blocks:
-        existingIndex >= 0
-          ? turn.blocks
-          : appendTurnBlock(turn.blocks, { kind: "tool_call", toolCallId }, ctx.now?.()),
+        existingIndex >= 0 ? turn.blocks : appendTurnBlock(turn.blocks, { kind: "tool_call", toolCallId }, ctx.now?.()),
     },
   };
 };
@@ -493,11 +456,7 @@ function sameOptionItems<T extends { name: string; description?: string | null }
   return true;
 }
 
-function configFieldEqual(
-  session: SessionState,
-  patch: Partial<SessionMetadata>,
-  key: keyof SessionMetadata,
-): boolean {
+function configFieldEqual(session: SessionState, patch: Partial<SessionMetadata>, key: keyof SessionMetadata): boolean {
   if (key === "availableModels" && Array.isArray(patch.availableModels)) {
     return sameOptionItems(session.availableModels, patch.availableModels, "modelId");
   }
@@ -505,11 +464,7 @@ function configFieldEqual(
     return sameOptionItems(session.availableModes, patch.availableModes, "id");
   }
   if (key === "availableThoughtLevels" && Array.isArray(patch.availableThoughtLevels)) {
-    return sameOptionItems(
-      session.availableThoughtLevels,
-      patch.availableThoughtLevels,
-      "value",
-    );
+    return sameOptionItems(session.availableThoughtLevels, patch.availableThoughtLevels, "value");
   }
   return patch[key] === session[key];
 }
@@ -531,19 +486,14 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
     if (!isFiniteNonNegative(u.used) || !isFiniteNonNegative(u.size) || u.size <= 0) {
       return null;
     }
-    if (
-      session.contextUsage?.used === u.used &&
-      session.contextUsage?.size === u.size
-    ) {
+    if (session.contextUsage?.used === u.used && session.contextUsage?.size === u.size) {
       return null;
     }
     return { ...session, contextUsage: { used: u.used, size: u.size } };
   },
   current_mode_update: (session, u) => {
     const modeId = parseModeUpdate(u);
-    return modeId !== undefined && modeId !== session.modeId
-      ? { ...session, modeId }
-      : null;
+    return modeId !== undefined && modeId !== session.modeId ? { ...session, modeId } : null;
   },
   config_option_update: (session, u) => {
     const patch = parseConfigUpdate(u);
@@ -558,9 +508,7 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
       const title = cleanTranscriptText(u.title, { scope: "prose" });
       return title === session.title ? null : { ...session, title };
     }
-    return u.title === null && session.title !== undefined
-      ? { ...session, title: undefined }
-      : null;
+    return u.title === null && session.title !== undefined ? { ...session, title: undefined } : null;
   },
 };
 
@@ -578,10 +526,7 @@ export function unwrapSessionUpdate(raw: unknown): Record<string, unknown> | nul
 }
 
 /** Add one completed turn's ACP-reported usage to the session totals. */
-export function addTurnUsage(
-  prev: SessionUsageTotals | undefined,
-  usage: TurnUsage,
-): SessionUsageTotals {
+export function addTurnUsage(prev: SessionUsageTotals | undefined, usage: TurnUsage): SessionUsageTotals {
   const base: SessionUsageTotals = prev ?? {
     turns: 0,
     inputTokens: 0,

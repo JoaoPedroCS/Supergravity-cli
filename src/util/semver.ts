@@ -30,6 +30,9 @@ export function extractVersion(text: string): string | undefined {
     /^[ \t]*(?:agy|antigravity(?:[ -]cli)?)\b[ \t]*(?:version\b[ \t]*)?[:=]?[ \t]*v?(\d+\.\d+\.\d+)\b/im.exec(text);
   if (banner) return banner[1];
 
-  const first = text.split(/\r?\n/).find((line) => line.trim() !== "")?.trim();
+  const first = text
+    .split(/\r?\n/)
+    .find((line) => line.trim() !== "")
+    ?.trim();
   return first ? /^(?:version\b\s*[:=]?\s*)?v?(\d+\.\d+\.\d+)$/i.exec(first)?.[1] : undefined;
 }

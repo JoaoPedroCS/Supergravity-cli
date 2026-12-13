@@ -105,7 +105,11 @@ export function useLocalCommands(
       try {
         env = (await gitEnv(folder, process.env)).env;
       } catch (error) {
-        store.updateLocalCommand(sessionId, record.entryId, settledPatch({ exitCode: null, signal: null, stopped: false, error: String(error) }));
+        store.updateLocalCommand(
+          sessionId,
+          record.entryId,
+          settledPatch({ exitCode: null, signal: null, stopped: false, error: String(error) }),
+        );
         runningRef.current.delete(sessionId);
         bump();
         return;
@@ -140,7 +144,13 @@ export function useLocalCommands(
         }
         const entryId = store.appendLocalCommand(sessionId, cleanTranscriptText(command, { keepLayout: true }));
         if (entryId === null) return false;
-        const record: Running = { entryId, handle: null, stopRequested: false, output: new OutputWindow(), timer: null };
+        const record: Running = {
+          entryId,
+          handle: null,
+          stopRequested: false,
+          output: new OutputWindow(),
+          timer: null,
+        };
         runningRef.current.set(sessionId, record);
         bump();
         void launch(sessionId, command, record);

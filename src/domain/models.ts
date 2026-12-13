@@ -1,46 +1,20 @@
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
-export const VALID_EFFORT_LEVELS: readonly EffortLevel[] = [
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
+export const VALID_EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
 
 const VALID_EFFORT_SET: ReadonlySet<string> = new Set(VALID_EFFORT_LEVELS);
 
-const EFFORT_ORDER = new Map<string, number>(
-  VALID_EFFORT_LEVELS.map((level, index) => [level, index]),
-);
+const EFFORT_ORDER = new Map<string, number>(VALID_EFFORT_LEVELS.map((level, index) => [level, index]));
 
 export const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")})$`, "i");
 
 export const AGY_DEFAULT_BLUE = "#4285F4";
 
 export type ModelFamily =
-  | "neon"
-  | "hydrogen"
-  | "argon"
-  | "carbon"
-  | "orchestrator"
-  | "opus"
-  | "fable"
-  | "sonnet"
-  | "haiku"
-  | "unknown";
+  "neon" | "hydrogen" | "argon" | "carbon" | "orchestrator" | "opus" | "fable" | "sonnet" | "haiku" | "unknown";
 
 export type ModelArtKey =
-  | "neon"
-  | "carbon"
-  | "hydrogen"
-  | "argon"
-  | "orch-neon"
-  | "orch-carbon"
-  | "orch-argon"
-  | "opus"
-  | "sonnet"
-  | "default";
+  "neon" | "carbon" | "hydrogen" | "argon" | "orch-neon" | "orch-carbon" | "orch-argon" | "opus" | "sonnet" | "default";
 
 export interface OrchestratorRoleSpec {
   modelName: string;

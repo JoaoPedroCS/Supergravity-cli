@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl } from "../../acp/remote-control.js";
-import {
-  parseAutoCompactOverride,
-  type ParsedAutoCompactOverride,
-} from "../../store/auto-compact.js";
+import { parseAutoCompactOverride, type ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import {
   CHAT_DETAIL_CYCLE,
   type ChatDetail,
@@ -14,11 +11,7 @@ import {
 import type { LocalHistoryStore } from "../../store/local-history.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
-import type {
-  ContextUsage,
-  PromptAttachments,
-  SessionState,
-} from "../../types/acp.js";
+import type { ContextUsage, PromptAttachments, SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import type { NewSessionDefaults } from "../new-session.js";
@@ -32,10 +25,7 @@ import {
 } from "../slash-commands.js";
 import type { Overlay } from "./overlay.js";
 import type { ClipboardTextWriter } from "../copy-targets.js";
-import {
-  dispatchSlash,
-  type SessionlessSlashContext,
-} from "./slash-dispatch.js";
+import { dispatchSlash, type SessionlessSlashContext } from "./slash-dispatch.js";
 import { usePromptQueue, type QueuedPrompt, type PromptQueues } from "./use-prompt-queue.js";
 
 /**
@@ -94,9 +84,7 @@ export interface PromptSubmissionActions {
   handleRecallQueued: () => boolean;
   handleCancelTurn: () => void;
   handleOpenHelp: () => void;
-  runSessionlessSlash: (
-    slash: ParsedSlashCommand,
-  ) => "handled" | "needs_session" | "unknown";
+  runSessionlessSlash: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
 
 /**
@@ -131,9 +119,7 @@ export function usePromptSubmission({
   onHistoryRecorded,
 }: PromptSubmissionDeps): PromptSubmissionActions {
   const mountedRef = useRef(true);
-  const pendingCompactRef = useRef<Map<string, { before: ContextUsage | null }>>(
-    new Map(),
-  );
+  const pendingCompactRef = useRef<Map<string, { before: ContextUsage | null }>>(new Map());
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -203,12 +189,8 @@ export function usePromptSubmission({
       attachments: PromptAttachments | undefined,
       restoreOnFail: boolean,
     ): Promise<boolean> => {
-      const isCompact =
-        (attachments?.images?.length ?? 0) === 0 &&
-        parseSlashCommand(text)?.name === "compact";
-      const pendingCompactEntry = isCompact
-        ? { before: store.getSession(sessionId)?.contextUsage ?? null }
-        : null;
+      const isCompact = (attachments?.images?.length ?? 0) === 0 && parseSlashCommand(text)?.name === "compact";
+      const pendingCompactEntry = isCompact ? { before: store.getSession(sessionId)?.contextUsage ?? null } : null;
       if (pendingCompactEntry) {
         pendingCompactRef.current.set(sessionId, pendingCompactEntry);
       }
@@ -229,11 +211,7 @@ export function usePromptSubmission({
           if (latest && latest.status === "done") {
             store.appendSystemMessage(
               sessionId,
-              formatCompactFeedback(
-                pendingCompactEntry.before,
-                latest.contextUsage,
-                launchAutoCompact,
-              ),
+              formatCompactFeedback(pendingCompactEntry.before, latest.contextUsage, launchAutoCompact),
             );
           }
           return true;
@@ -252,10 +230,7 @@ export function usePromptSubmission({
           return false;
         })
         .finally(() => {
-          if (
-            pendingCompactEntry &&
-            pendingCompactRef.current.get(sessionId) === pendingCompactEntry
-          ) {
+          if (pendingCompactEntry && pendingCompactRef.current.get(sessionId) === pendingCompactEntry) {
             pendingCompactRef.current.delete(sessionId);
           }
         });
@@ -266,8 +241,7 @@ export function usePromptSubmission({
   const promptQueue = usePromptQueue({
     store,
     send: useCallback(
-      (sessionId, prompt) =>
-        sendPromptNow(sessionId, prompt.text, prompt.attachments, false),
+      (sessionId, prompt) => sendPromptNow(sessionId, prompt.text, prompt.attachments, false),
       [sendPromptNow],
     ),
     cancelTurn: useCallback(
@@ -280,9 +254,7 @@ export function usePromptSubmission({
   });
 
   const buildSlashContext = useCallback(
-    <S extends SessionState | null>(
-      session: S,
-    ): SessionlessSlashContext & { session: S } => ({
+    <S extends SessionState | null>(session: S): SessionlessSlashContext & { session: S } => ({
       session,
       store,
       client,
@@ -297,8 +269,7 @@ export function usePromptSubmission({
         const next: ChatDetail =
           explicit ??
           CHAT_DETAIL_CYCLE[
-            (CHAT_DETAIL_CYCLE.indexOf(localConfigRef.current.chatDetail) + 1) %
-              CHAT_DETAIL_CYCLE.length
+            (CHAT_DETAIL_CYCLE.indexOf(localConfigRef.current.chatDetail) + 1) % CHAT_DETAIL_CYCLE.length
           ]!;
         updateConfig({ chatDetail: next });
         return next;
@@ -336,7 +307,9 @@ export function usePromptSubmission({
   );
 
   /** The last interrupt: the turn it cancelled and the queue head at the time. */
-  const interruptRef = useRef<{ sessionId: string; turnId: string | null; head: QueuedPrompt | undefined } | null>(null);
+  const interruptRef = useRef<{ sessionId: string; turnId: string | null; head: QueuedPrompt | undefined } | null>(
+    null,
+  );
 
   const dispatchUserPrompt = useCallback(
     (text: string, attachments: PromptAttachments | undefined, force: boolean) => {
@@ -350,7 +323,7 @@ export function usePromptSubmission({
         interrupt.sessionId === sessionId &&
         (session?.activeTurn?.id === interrupt.turnId || !isSessionTurnRunning(session?.status ?? "idle"));
 
-      if (force && !text && !(attachments?.images?.length)) {
+      if (force && !text && !attachments?.images?.length) {
         if (sessionId) {
           setBannerError(null);
           if (!interrupted) promptQueue.forceSend(sessionId);
@@ -369,8 +342,7 @@ export function usePromptSubmission({
       // (`[Image #1] /compact`), so that is a slash command with an image too.
       const textSlash = hasImages ? parseSlashCommand(text) : null;
       const imageLedCommand =
-        textSlash !== null &&
-        isAdvertisedCommand(textSlash.name, session?.availableCommands ?? []);
+        textSlash !== null && isAdvertisedCommand(textSlash.name, session?.availableCommands ?? []);
       if ((slash !== null && hasImages) || imageLedCommand) {
         setBannerError("Images can't be attached to slash commands.");
         return;

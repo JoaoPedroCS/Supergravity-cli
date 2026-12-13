@@ -40,10 +40,7 @@ export interface UseHistorySearchOptions {
  * Filter prompt history entries by case-insensitive substring match, ordered
  * newest → oldest and deduplicated so cycling Ctrl+R never repeats identical lines.
  */
-export function filterHistoryMatches(
-  entries: readonly string[],
-  query: string,
-): string[] {
+export function filterHistoryMatches(entries: readonly string[], query: string): string[] {
   const needle = query.toLowerCase();
   const seen = new Set<string>();
   const matches: string[] = [];
@@ -67,8 +64,7 @@ export function formatHistorySearchLine(
   matchCount: number,
   columns: number,
 ): { head: string; before: string; matched: string; after: string } {
-  const suffix =
-    matchCount > 0 ? ` (${matchPosition}/${matchCount})` : " (no match)";
+  const suffix = matchCount > 0 ? ` (${matchPosition}/${matchCount})` : " (no match)";
   const prefix = `reverse-i-search \`${query}\`: `;
   const preview = match ? match.replace(/\n/g, " ↵ ") : "";
   const innerWidth = Math.max(8, columns - 2);
@@ -78,9 +74,7 @@ export function formatHistorySearchLine(
   // Matched on the original text: lower-casing can change a string's length.
   const found =
     query.length > 0
-      ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(
-          rest.slice(0, preview.length),
-        )
+      ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(rest.slice(0, preview.length))
       : null;
   const start = found ? found.index : -1;
   const end = found ? found.index + found[0].length : 0;
@@ -92,30 +86,20 @@ export function formatHistorySearchLine(
   };
 }
 
-export function useHistorySearch({
-  entries,
-  onAccept,
-  onCancel,
-}: UseHistorySearchOptions): HistorySearchController {
+export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySearchOptions): HistorySearchController {
   // Chunk-safe: several keys can arrive in one stdin read, before a render.
   const [active, readActive, setActive] = useChunkSafeState(false);
   const [query, readQuery, setQuery] = useChunkSafeState("");
   const [matchIndex, readMatchIndex, setMatchIndex] = useChunkSafeState(0);
   const savedDraftRef = useRef<SavedHistoryDraft | null>(null);
 
-  const matches = useMemo(
-    () => (active ? filterHistoryMatches(entries, query) : []),
-    [active, entries, query],
-  );
-  const clampedIndex =
-    matches.length === 0 ? 0 : Math.min(matchIndex, matches.length - 1);
+  const matches = useMemo(() => (active ? filterHistoryMatches(entries, query) : []), [active, entries, query]);
+  const clampedIndex = matches.length === 0 ? 0 : Math.min(matchIndex, matches.length - 1);
   const match = matches[clampedIndex] ?? null;
 
   /** Matches for the query as of now (not as of the last render). */
   const currentMatches = (): string[] =>
-    readActive() === active && readQuery() === query
-      ? matches
-      : filterHistoryMatches(entries, readQuery());
+    readActive() === active && readQuery() === query ? matches : filterHistoryMatches(entries, readQuery());
 
   const open = (draft: SavedHistoryDraft): void => {
     savedDraftRef.current = draft;
@@ -133,8 +117,7 @@ export function useHistorySearch({
 
   const acceptAt = (cursorAt: "start" | "beforeLast" | "end"): void => {
     const found = currentMatches();
-    const accepted =
-      found.length === 0 ? null : found[Math.min(readMatchIndex(), found.length - 1)]!;
+    const accepted = found.length === 0 ? null : found[Math.min(readMatchIndex(), found.length - 1)]!;
     const draft = savedDraftRef.current;
     close();
     if (accepted !== null) {

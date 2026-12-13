@@ -1,9 +1,4 @@
-import {
-  EMPTY_STATE,
-  getSelectionRange,
-  moveCursor,
-  type InputState,
-} from "./prompt-editing.js";
+import { EMPTY_STATE, getSelectionRange, moveCursor, type InputState } from "./prompt-editing.js";
 import type { SavedHistoryDraft } from "./use-history-search.js";
 
 export interface HistoryNav {

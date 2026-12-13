@@ -14,7 +14,11 @@ import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
-import { createInternalErrorChannel, describeRejection, type InternalErrorChannel } from "../../src/ui/app/internal-errors.js";
+import {
+  createInternalErrorChannel,
+  describeRejection,
+  type InternalErrorChannel,
+} from "../../src/ui/app/internal-errors.js";
 import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
 import type { SessionStore } from "../../src/store/session-store.js";
 import {
@@ -35,9 +39,7 @@ const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
 const REACT_BUILD_ENTRY =
   process.env.SGY_CLI_ENTRY === "dist" ? path.resolve(__dirname, "../../dist/cli.js") : CLI_ENTRY;
 const REACT_ROLLBACK_HELPER = path.resolve(__dirname, "../helpers/react-rollback.mjs");
-const TSX_LOADER = pathToFileURL(
-  path.resolve(__dirname, "../../node_modules/tsx/dist/loader.mjs"),
-).href;
+const TSX_LOADER = pathToFileURL(path.resolve(__dirname, "../../node_modules/tsx/dist/loader.mjs")).href;
 // A file URL, because `node --import C:\\...` fails on Windows.
 const IMPORT_TRACE = pathToFileURL(path.resolve(__dirname, "../helpers/import-trace.mjs")).href;
 // Absolute, because some tests put only a temp dir on PATH.
@@ -136,15 +138,11 @@ describe("CLI real subprocess & terminal contract", () => {
     fs.mkdirSync(binDir, { recursive: true });
     fs.mkdirSync(stateHome, { recursive: true });
     if (process.platform === "win32") {
-      fs.writeFileSync(
-        path.join(binDir, "agy.cmd"),
-        `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`,
-      );
+      fs.writeFileSync(path.join(binDir, "agy.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`);
     } else {
       fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
     }
-    const existingPathKey =
-      Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+    const existingPathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       [existingPathKey]: `${binDir}${path.delimiter}${process.env[existingPathKey] ?? ""}`,
@@ -415,26 +413,21 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   // frame. Wait for the prompt, then for raw mode, before typing. With a draft, wait for Ink
   // to repaint it (it can repaint just the draft without repeating the marker).
   async function waitForPrompt(proc: ReturnType<typeof spawnCliTty>, draft?: string) {
-    await vi.waitFor(() => {
-      const frame = stripVTControlCharacters(proc.getStdout());
-      if (draft) expect(frame).toContain(draft);
-      else expect(frame).toMatch(/> +(?:\/ *commands|\? for help)/);
-    }, { timeout: 10_000 });
+    await vi.waitFor(
+      () => {
+        const frame = stripVTControlCharacters(proc.getStdout());
+        if (draft) expect(frame).toContain(draft);
+        else expect(frame).toMatch(/> +(?:\/ *commands|\? for help)/);
+      },
+      { timeout: 10_000 },
+    );
     if (!draft) await proc.waitForRawMode();
   }
 
-  function spawnCli(
-    argv: string[],
-    env: NodeJS.ProcessEnv,
-    entry = CLI_ENTRY,
-    nodeArgs: string[] = [],
-    cwd?: string,
-  ) {
+  function spawnCli(argv: string[], env: NodeJS.ProcessEnv, entry = CLI_ENTRY, nodeArgs: string[] = [], cwd?: string) {
     const child = spawn(
       process.execPath,
-      entry.endsWith(".ts")
-        ? [...nodeArgs, "--import", TSX_LOADER, entry, ...argv]
-        : [...nodeArgs, entry, ...argv],
+      entry.endsWith(".ts") ? [...nodeArgs, "--import", TSX_LOADER, entry, ...argv] : [...nodeArgs, entry, ...argv],
       { env, ...(cwd ? { cwd } : {}), stdio: ["pipe", "pipe", "pipe"] },
     );
     children.push(child);
@@ -455,23 +448,19 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
   }
 
-  it(
-    "handles --help and -v without touching agy",
-    { timeout: 30_000 },
-    async () => {
-      const { recordFile, env } = makeEnv();
-      const recorded = { ...env, FAKE_AGY_RECORD_FILE: recordFile };
-      const help = spawnCli(["--help"], recorded);
-      const ver = spawnCli(["-v"], recorded);
-      const [helpRes, verRes] = await Promise.all([help.exited, ver.exited]);
+  it("handles --help and -v without touching agy", { timeout: 30_000 }, async () => {
+    const { recordFile, env } = makeEnv();
+    const recorded = { ...env, FAKE_AGY_RECORD_FILE: recordFile };
+    const help = spawnCli(["--help"], recorded);
+    const ver = spawnCli(["-v"], recorded);
+    const [helpRes, verRes] = await Promise.all([help.exited, ver.exited]);
 
-      expect(helpRes.code).toBe(0);
-      expect(help.getStdout()).toContain("--process-per-session");
-      expect(verRes.code).toBe(0);
-      expect(ver.getStdout()).toMatch(/sgy \d+\.\d+\.\d+/);
-      expect(fs.existsSync(recordFile)).toBe(false);
-    },
-  );
+    expect(helpRes.code).toBe(0);
+    expect(help.getStdout()).toContain("--process-per-session");
+    expect(verRes.code).toBe(0);
+    expect(ver.getStdout()).toMatch(/sgy \d+\.\d+\.\d+/);
+    expect(fs.existsSync(recordFile)).toBe(false);
+  });
 
   // Windows cannot remove a process's current folder, so the spawned rows are POSIX only. tsx
   // (esbuild) itself reads the current folder at load, so they run a fresh build of src/.
@@ -480,7 +469,13 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     beforeAll(() => {
       execFileSync(
         process.execPath,
-        [path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"), "-p", path.resolve(__dirname, "../../tsconfig.json"), "--outDir", path.join(buildRoot, "dist")],
+        [
+          path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"),
+          "-p",
+          path.resolve(__dirname, "../../tsconfig.json"),
+          "--outDir",
+          path.join(buildRoot, "dist"),
+        ],
         { stdio: "ignore" },
       );
       // dist/cli.js reads ../package.json for its version.
@@ -493,7 +488,13 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     it.each([
       { row: "--version", argv: () => ["--version"], code: 0, stdout: /^sgy \d+\.\d+\.\d+/, stderr: /^$/ },
       { row: "--help", argv: () => ["--help"], code: 0, stdout: /--process-per-session/, stderr: /^$/ },
-      { row: "an absolute --cwd with --version", argv: (tmp: string) => ["--cwd", tmp, "--version"], code: 0, stdout: /^sgy \d/, stderr: /^$/ },
+      {
+        row: "an absolute --cwd with --version",
+        argv: (tmp: string) => ["--cwd", tmp, "--version"],
+        code: 0,
+        stdout: /^sgy \d/,
+        stderr: /^$/,
+      },
       {
         row: "a relative --cwd with --version",
         argv: () => ["--cwd", "rel", "--version"],
@@ -502,7 +503,13 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         stderr: /--cwd: the current folder no longer exists; use an absolute path/,
       },
       { row: "an unknown option", argv: () => ["--bogus"], code: 2, stdout: /^$/, stderr: /unknown option.*--bogus/ },
-      { row: "no arguments, not a TTY", argv: () => [], code: 2, stdout: /^$/, stderr: /needs an interactive terminal/ },
+      {
+        row: "no arguments, not a TTY",
+        argv: () => [],
+        code: 2,
+        stdout: /^$/,
+        stderr: /needs an interactive terminal/,
+      },
     ])("$row", { timeout: 20_000 }, async ({ argv, code, stdout, stderr }) => {
       const { tmp, env } = makeEnv();
       const gone = path.join(tmp, "gone");
@@ -510,7 +517,15 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       // `shift` drops the folder, so the CLI sees only the row's argv.
       const child = spawn(
         "sh",
-        ["-c", 'cd "$1" && rmdir "$1" && shift && exec "$@"', "sh", gone, process.execPath, path.join(buildRoot, "dist", "cli.js"), ...argv(tmp)],
+        [
+          "-c",
+          'cd "$1" && rmdir "$1" && shift && exec "$@"',
+          "sh",
+          gone,
+          process.execPath,
+          path.join(buildRoot, "dist", "cli.js"),
+          ...argv(tmp),
+        ],
         { env, stdio: ["pipe", "pipe", "pipe"] },
       );
       children.push(child);
@@ -539,13 +554,17 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const errs: string[] = [];
       const checkAgyAvailability = vi.fn();
       const render = vi.fn();
-      await main([], {}, {
-        checkAgyAvailability,
-        render,
-        stderr: (m) => errs.push(m),
-        stdin: { isTTY: true },
-        stdout: fakeTtyStdout((chunk) => written.push(chunk)),
-      });
+      await main(
+        [],
+        {},
+        {
+          checkAgyAvailability,
+          render,
+          stderr: (m) => errs.push(m),
+          stdin: { isTTY: true },
+          stdout: fakeTtyStdout((chunk) => written.push(chunk)),
+        },
+      );
       expect(process.exitCode).toBe(1);
       expect(errs.join("\n")).toContain("the current folder no longer exists. cd into a folder, or pass --cwd <dir>");
       expect(written.join("")).not.toContain("Starting agy acp");
@@ -559,9 +578,21 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       { row: "an unknown option", argv: () => ["--isloated"], message: /unknown options? .*--isloated/ },
       { row: "--cwd without a value", argv: () => ["--cwd"], message: /option '--cwd' needs a folder/ },
       { row: "--cwd with an empty value", argv: () => ["--cwd", ""], message: /option '--cwd' needs a folder/ },
-      { row: "--cwd followed by an option", argv: () => ["--cwd", "--debug"], message: /option '--cwd' needs a folder/ },
-      { row: "--cwd given twice", argv: () => ["--cwd", "a", "--cwd=b"], message: /option '--cwd' was given more than once/ },
-      { row: "a missing folder", argv: () => ["--cwd", "/no/such/folder"], message: /--cwd: not a folder: \/no\/such\/folder/ },
+      {
+        row: "--cwd followed by an option",
+        argv: () => ["--cwd", "--debug"],
+        message: /option '--cwd' needs a folder/,
+      },
+      {
+        row: "--cwd given twice",
+        argv: () => ["--cwd", "a", "--cwd=b"],
+        message: /option '--cwd' was given more than once/,
+      },
+      {
+        row: "a missing folder",
+        argv: () => ["--cwd", "/no/such/folder"],
+        message: /--cwd: not a folder: \/no\/such\/folder/,
+      },
       {
         row: "a missing folder with spaces",
         argv: () => ["--cwd", "/no/such dir/with spaces"],
@@ -586,7 +617,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         argv: () => ["--cwd=\u001b[31m/no/such"],
         message: /--cwd: not a folder: \/no\/such/,
       },
-      { row: "a typo next to a bare --cwd", argv: () => ["--isloated", "--cwd"], message: /--isloated[\s\S]*needs a folder/ },
+      {
+        row: "a typo next to a bare --cwd",
+        argv: () => ["--isloated", "--cwd"],
+        message: /--isloated[\s\S]*needs a folder/,
+      },
     ];
 
     it.each(
@@ -602,12 +637,16 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const checkAgyAvailability = vi.fn();
       const render = vi.fn();
       const out = { write: vi.fn(), columns: 80, rows: 24 };
-      await main([...prefix, ...argv(tmp)], {}, {
-        checkAgyAvailability,
-        render,
-        stderr: (m) => errs.push(m),
-        stdout: out as never,
-      });
+      await main(
+        [...prefix, ...argv(tmp)],
+        {},
+        {
+          checkAgyAvailability,
+          render,
+          stderr: (m) => errs.push(m),
+          stdout: out as never,
+        },
+      );
       const text = errs.join("\n");
       expect(process.exitCode).toBe(2);
       expect(text).toMatch(message);
@@ -625,7 +664,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       try {
         const errs: string[] = [];
         const checkAgyAvailability = vi.fn();
-        await main(["--cwd", dir], {}, { checkAgyAvailability, stderr: (m) => errs.push(m), stdout: { write: vi.fn() } as never });
+        await main(
+          ["--cwd", dir],
+          {},
+          { checkAgyAvailability, stderr: (m) => errs.push(m), stdout: { write: vi.fn() } as never },
+        );
         expect(process.exitCode).toBe(2);
         expect(errs.join("\n")).toContain("--cwd: can't open folder");
         expect(checkAgyAvailability).not.toHaveBeenCalled();
@@ -642,7 +685,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       try {
         const errs: string[] = [];
         const checkAgyAvailability = vi.fn();
-        await main(["--cwd", dir], {}, { checkAgyAvailability, stderr: (m) => errs.push(m), stdout: { write: vi.fn() } as never });
+        await main(
+          ["--cwd", dir],
+          {},
+          { checkAgyAvailability, stderr: (m) => errs.push(m), stdout: { write: vi.fn() } as never },
+        );
         expect(process.exitCode).toBe(2);
         expect(errs.join("\n")).toContain("--cwd: can't open folder");
         expect(checkAgyAvailability).not.toHaveBeenCalled();
@@ -797,47 +844,43 @@ sys.exit(rc if rc >= 0 else 128 - rc)
                 }
                 fs.mkdirSync(path.join(tmp, "B", "pkg"));
                 fs.symlinkSync(path.join(tmp, "B", "pkg"), path.join(tmp, "A", "linkpkg"), "dir");
-                return { argv: ["--cwd", path.join(tmp, "A", "linkpkg")], cwd: tmp, expected: path.join(tmp, "B", "pkg") };
+                return {
+                  argv: ["--cwd", path.join(tmp, "A", "linkpkg")],
+                  cwd: tmp,
+                  expected: path.join(tmp, "B", "pkg"),
+                };
               },
             },
           ]
         : []),
-    ])(
-      "session/new uses the launch folder: $row",
-      { timeout: 20_000 },
-      async ({ setup }) => {
-        const { tmp: rawTmp, env, recordFile } = makeEnv();
-        const tmp = fs.realpathSync(rawTmp);
-        const { argv, cwd, expected } = setup(tmp);
-        const proc = spawnCliTty(
-          argv,
-          { ...gitEnvFor(tmp, env), FAKE_AGY_RECORD_FILE: recordFile },
-          [],
-          CLI_ENTRY,
-          cwd,
-        );
-        const records = () =>
-          (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "")
-            .split("\n")
-            .filter(Boolean)
-            .map((line) => JSON.parse(line) as { event: string; method?: string; params?: { cwd?: string }; cwd?: string });
-        await vi.waitFor(
-          () => expect(records().find((r) => r.method === "session/new")?.params?.cwd).toBe(fs.realpathSync(expected)),
-          { timeout: 10_000 },
-        );
-        // The agy process itself still runs in the shell's folder.
-        expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
-        const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
-        await waitForPrompt(proc);
-        typeKeys("zqx");
-        await waitForPrompt(proc, "zqx");
-        typeKeys("\u0003"); // clears the text
-        typeKeys("\u0003"); // arms the exit
-        await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
-        typeKeys("\u0003");
-        expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
-      },
-    );
+    ])("session/new uses the launch folder: $row", { timeout: 20_000 }, async ({ setup }) => {
+      const { tmp: rawTmp, env, recordFile } = makeEnv();
+      const tmp = fs.realpathSync(rawTmp);
+      const { argv, cwd, expected } = setup(tmp);
+      const proc = spawnCliTty(argv, { ...gitEnvFor(tmp, env), FAKE_AGY_RECORD_FILE: recordFile }, [], CLI_ENTRY, cwd);
+      const records = () =>
+        (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "")
+          .split("\n")
+          .filter(Boolean)
+          .map(
+            (line) => JSON.parse(line) as { event: string; method?: string; params?: { cwd?: string }; cwd?: string },
+          );
+      await vi.waitFor(
+        () => expect(records().find((r) => r.method === "session/new")?.params?.cwd).toBe(fs.realpathSync(expected)),
+        { timeout: 10_000 },
+      );
+      // The agy process itself still runs in the shell's folder.
+      expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
+      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await waitForPrompt(proc);
+      typeKeys("zqx");
+      await waitForPrompt(proc, "zqx");
+      typeKeys("\u0003"); // clears the text
+      typeKeys("\u0003"); // arms the exit
+      await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
+      typeKeys("\u0003");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+    });
 
     it.each([
       { nodeEnv: undefined, build: "production" },
@@ -859,8 +902,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           ["--import", IMPORT_TRACE],
           REACT_BUILD_ENTRY,
         );
-        const typeKeys = (bytes: string) =>
-          proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+        const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
         const records = () =>
           (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "")
             .split("\n")
@@ -869,9 +911,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         await waitForPrompt(proc);
         await vi.waitFor(
           () => {
-            expect(records().map((r) => r.event)).toEqual(
-              expect.arrayContaining(["help", "usage", "spawn", "rpc"]),
-            );
+            expect(records().map((r) => r.event)).toEqual(expect.arrayContaining(["help", "usage", "spawn", "rpc"]));
           },
           { timeout: 10_000 },
         );
@@ -889,7 +929,10 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         }
         expect(records().find((r) => r.event === "git")?.env).toMatchObject(user);
 
-        const line = proc.getStderr().split("\n").find((l) => l.startsWith("REACT_BUILD "));
+        const line = proc
+          .getStderr()
+          .split("\n")
+          .find((l) => l.startsWith("REACT_BUILD "));
         expect(JSON.parse(line?.slice("REACT_BUILD ".length) ?? "null")).toEqual({
           react: build,
           "react/jsx-runtime": build,
@@ -916,86 +959,80 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     });
 
     it("applies --process-per-session, autoCompactOverride, defaultEffort, migration warning, and exits 143 restoring terminal on SIGTERM", async () => {
-    const { stateHome, recordFile, env } = makeEnv({ SUPERGRAVITY_DEBUG: "1" });
-    fs.mkdirSync(path.join(stateHome, "anti-friction"), { recursive: true });
-    saveLocalConfig(
-      {
-        fileIcons: "unicode",
-        chatDetail: "detailed",
-        defaultMode: "auto",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full",
-        chrome: "standard",
-        defaultEffort: "high",
-        autoCompactOverride: "600K",
-      },
-      path.join(stateHome, "supergravity", "config.json"),
-    );
-
-    const proc = spawnCliTty(["--process-per-session"], {
-      ...env,
-      FAKE_AGY_RECORD_FILE: recordFile,
-    });
-    await vi.waitFor(
-      () => {
-        const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
-        expect(text).toContain("session/set_config_option");
-      },
-      { timeout: 5000 },
-    );
-
-    proc.child.kill("SIGTERM");
-    const res = await proc.exited;
-    expect(res.code).toBe(EXIT_CODE_SIGTERM);
-
-    const records = fs
-      .readFileSync(recordFile, "utf8")
-      .trim()
-      .split("\n")
-      .map(
-        (l) =>
-          JSON.parse(l) as {
-            event: string;
-            args?: string[];
-            autoCompactOverride?: string;
-            method?: string;
-            params?: Record<string, unknown>;
-          },
+      const { stateHome, recordFile, env } = makeEnv({ SUPERGRAVITY_DEBUG: "1" });
+      fs.mkdirSync(path.join(stateHome, "anti-friction"), { recursive: true });
+      saveLocalConfig(
+        {
+          fileIcons: "unicode",
+          chatDetail: "detailed",
+          defaultMode: "auto",
+          quotaEnabled: true,
+          stickyHeader: true,
+          headerSize: "full",
+          chrome: "standard",
+          defaultEffort: "high",
+          autoCompactOverride: "600K",
+        },
+        path.join(stateHome, "supergravity", "config.json"),
       );
 
-    expect(records.find((r) => r.event === "spawn")).toMatchObject({
-      args: ["acp", "--process-per-session"],
-      autoCompactOverride: "600K",
-    });
-    expect(
-      records.some((r) => r.method === "session/set_config_option" && r.params?.value === "high"),
-    ).toBe(true);
-
-    const logPath = proc.getStderr().match(/Supergravity debug log: (.+)/)?.[1];
-    expect(logPath).toBeTruthy();
-    expect(fs.readFileSync(logPath!, "utf8")).toContain("state_migration_warning");
-    expect(fs.existsSync(path.join(stateHome, "anti-friction"))).toBe(true);
-    expect(fs.existsSync(path.join(stateHome, "supergravity"))).toBe(true);
-
-    expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
-    expect(proc.getStdout()).toContain(DISABLE_SGR_MOUSE);
-    expect(proc.getStdout()).toContain(ENABLE_AUTOWRAP);
-  });
-
-  it(
-    "turns on the alternate screen and mouse, and a double Ctrl+C typed in the PTY exits 130 restoring both",
-    { timeout: 15_000 },
-    async () => {
-      const { recordFile, env } = makeEnv();
-      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
-      const typeKeys = (bytes: string) =>
-        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      const proc = spawnCliTty(["--process-per-session"], {
+        ...env,
+        FAKE_AGY_RECORD_FILE: recordFile,
+      });
       await vi.waitFor(
         () => {
-          expect(fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "").toContain(
-            "session/new",
-          );
+          const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
+          expect(text).toContain("session/set_config_option");
+        },
+        { timeout: 5000 },
+      );
+
+      proc.child.kill("SIGTERM");
+      const res = await proc.exited;
+      expect(res.code).toBe(EXIT_CODE_SIGTERM);
+
+      const records = fs
+        .readFileSync(recordFile, "utf8")
+        .trim()
+        .split("\n")
+        .map(
+          (l) =>
+            JSON.parse(l) as {
+              event: string;
+              args?: string[];
+              autoCompactOverride?: string;
+              method?: string;
+              params?: Record<string, unknown>;
+            },
+        );
+
+      expect(records.find((r) => r.event === "spawn")).toMatchObject({
+        args: ["acp", "--process-per-session"],
+        autoCompactOverride: "600K",
+      });
+      expect(records.some((r) => r.method === "session/set_config_option" && r.params?.value === "high")).toBe(true);
+
+      const logPath = proc.getStderr().match(/Supergravity debug log: (.+)/)?.[1];
+      expect(logPath).toBeTruthy();
+      expect(fs.readFileSync(logPath!, "utf8")).toContain("state_migration_warning");
+      expect(fs.existsSync(path.join(stateHome, "anti-friction"))).toBe(true);
+      expect(fs.existsSync(path.join(stateHome, "supergravity"))).toBe(true);
+
+      expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
+      expect(proc.getStdout()).toContain(DISABLE_SGR_MOUSE);
+      expect(proc.getStdout()).toContain(ENABLE_AUTOWRAP);
+    });
+
+    it("turns on the alternate screen and mouse, and a double Ctrl+C typed in the PTY exits 130 restoring both", {
+      timeout: 15_000,
+    }, async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "").toContain("session/new");
           expect(proc.getStdout()).toContain("\u001b[?1049h");
           expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
         },
@@ -1015,17 +1052,14 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
         expect(tail).toContain(restore);
       }
-    },
-  );
+    });
 
-  it(
-    "a --debug run prints its log path again on the primary screen after a double Ctrl+C",
-    { timeout: 15_000 },
-    async () => {
+    it("a --debug run prints its log path again on the primary screen after a double Ctrl+C", {
+      timeout: 15_000,
+    }, async () => {
       const { env } = makeEnv();
       const proc = spawnCliTty(["--debug"], env);
-      const typeKeys = (bytes: string) =>
-        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
       await waitForPrompt(proc);
       typeKeys("\u0003");
       typeKeys("\u0003");
@@ -1034,13 +1068,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const lines = proc.getStderr().match(/Supergravity debug log: \S+debug-\S+\.jsonl/g) ?? [];
       expect(lines).toHaveLength(2);
       expect(proc.getStdout()).toContain("\u001b[?1049l");
-    },
-  );
+    });
 
-  it(
-    "SIGHUP (terminal closed) exits 129, restores the terminal and stops agy",
-    { timeout: 15_000 },
-    async () => {
+    it("SIGHUP (terminal closed) exits 129, restores the terminal and stops agy", { timeout: 15_000 }, async () => {
       const { recordFile, env } = makeEnv();
       const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
       await waitForPrompt(proc);
@@ -1051,30 +1081,35 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
         expect(tail).toContain(restore);
       }
-      const spawned = fs.readFileSync(recordFile, "utf8").split("\n").filter(Boolean)
+      const spawned = fs
+        .readFileSync(recordFile, "utf8")
+        .split("\n")
+        .filter(Boolean)
         .map((l) => JSON.parse(l) as { event: string; pid?: number })
         .filter((r) => r.event === "spawn" && typeof r.pid === "number");
       expect(spawned.length).toBeGreaterThan(0);
       await vi.waitFor(() => {
         for (const r of spawned) expect(isAlive(r.pid!)).toBe(false);
       });
-    },
-  );
+    });
 
-  it(
-    "Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; bg changes no terminal mode; fg brings the same screen and draft back at the new size",
-    { timeout: 30_000 },
-    async () => {
+    it("Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; bg changes no terminal mode; fg brings the same screen and draft back at the new size", {
+      timeout: 30_000,
+    }, async () => {
       const { recordFile, env } = makeEnv();
       const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile, SGY_PTY_JOB_CONTROL: "1" });
-      const typeKeys = (bytes: string) =>
-        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
       await waitForPrompt(proc);
       typeKeys("kept draft");
       await waitForPrompt(proc, "kept draft");
-      const agyPid = (JSON.parse(
-        fs.readFileSync(recordFile, "utf8").split("\n").find((l) => l.includes('"spawn"'))!,
-      ) as { pid: number }).pid;
+      const agyPid = (
+        JSON.parse(
+          fs
+            .readFileSync(recordFile, "utf8")
+            .split("\n")
+            .find((l) => l.includes('"spawn"'))!,
+        ) as { pid: number }
+      ).pid;
       const reports = proc.controlCount();
       const suspendMark = proc.getStdout().length;
       typeKeys("\u001a");
@@ -1097,16 +1132,19 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const fgReports = proc.controlCount();
       proc.fg();
       await proc.report("continued", fgReports);
-      await vi.waitFor(() => {
-        const resumed = proc.getStdout().slice(resumeMark);
-        const altScreen = resumed.indexOf("\u001b[?1049h");
-        expect(altScreen).toBeGreaterThanOrEqual(0);
-        expect(resumed.indexOf(ENABLE_SGR_MOUSE)).toBeGreaterThan(altScreen);
-        expect(resumed.indexOf(DISABLE_AUTOWRAP)).toBeGreaterThan(altScreen);
-        expect(stripVTControlCharacters(resumed)).toContain("kept draft");
-        // Redrawn at the size the terminal got while the job was stopped.
-        expect(stripVTControlCharacters(resumed)).toMatch(/─{90}/);
-      }, { timeout: 8000 });
+      await vi.waitFor(
+        () => {
+          const resumed = proc.getStdout().slice(resumeMark);
+          const altScreen = resumed.indexOf("\u001b[?1049h");
+          expect(altScreen).toBeGreaterThanOrEqual(0);
+          expect(resumed.indexOf(ENABLE_SGR_MOUSE)).toBeGreaterThan(altScreen);
+          expect(resumed.indexOf(DISABLE_AUTOWRAP)).toBeGreaterThan(altScreen);
+          expect(stripVTControlCharacters(resumed)).toContain("kept draft");
+          // Redrawn at the size the terminal got while the job was stopped.
+          expect(stripVTControlCharacters(resumed)).toMatch(/─{90}/);
+        },
+        { timeout: 8000 },
+      );
       expect(stripVTControlCharacters(proc.getStdout().slice(resumeMark))).not.toMatch(/job control/);
       await proc.waitForRawMode();
       typeKeys("\u0003");
@@ -1120,13 +1158,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
         expect(tail).toContain(restore);
       }
-    },
-  );
+    });
 
-  it(
-    "Ctrl+G hands a cooked terminal with signal keys off to the editor, which gets every key; agy survives a typed Ctrl+C and the edit comes back",
-    { timeout: 30_000 },
-    async () => {
+    it("Ctrl+G hands a cooked terminal with signal keys off to the editor, which gets every key; agy survives a typed Ctrl+C and the edit comes back", {
+      timeout: 30_000,
+    }, async () => {
       const { tmp, recordFile, env } = makeEnv();
       const editor = path.join(tmp, "fake-editor.mjs");
       const report = path.join(tmp, "editor-report.json");
@@ -1156,16 +1192,20 @@ const report = ${JSON.stringify(report)};
         SGY_PTY_JOB_CONTROL: "1",
         VISUAL: `"${process.execPath}" "${editor}"`,
       });
-      const typeKeys = (bytes: string) =>
-        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
       await waitForPrompt(proc);
       typeKeys("hold\r");
       await vi.waitFor(() => expect(fs.readFileSync(recordFile, "utf8")).toContain('"session/prompt"'));
       typeKeys("my draft");
       await waitForPrompt(proc, "my draft");
-      const agyPid = (JSON.parse(
-        fs.readFileSync(recordFile, "utf8").split("\n").find((l) => l.includes('"spawn"'))!,
-      ) as { pid: number }).pid;
+      const agyPid = (
+        JSON.parse(
+          fs
+            .readFileSync(recordFile, "utf8")
+            .split("\n")
+            .find((l) => l.includes('"spawn"'))!,
+        ) as { pid: number }
+      ).pid;
       const mark = proc.getStdout().length;
       typeKeys("\u0007");
       await vi.waitFor(() => expect(proc.getStdout().slice(mark)).toContain("EDITOR READY"), { timeout: 10_000 });
@@ -1191,69 +1231,78 @@ const report = ${JSON.stringify(report)};
       const exitMark = proc.getStdout().length;
       typeKeys("\u0003");
       typeKeys("\u0003");
-      await vi.waitFor(() => expect(proc.getStdout().slice(exitMark)).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
+      await vi.waitFor(() => expect(proc.getStdout().slice(exitMark)).toMatch(/Press Ctrl\+C again/), {
+        timeout: 5000,
+      });
       typeKeys("\u0003");
       expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
-      const rpcs = fs.readFileSync(recordFile, "utf8").split("\n").filter((l) => l.includes('"session/prompt"'));
+      const rpcs = fs
+        .readFileSync(recordFile, "utf8")
+        .split("\n")
+        .filter((l) => l.includes('"session/prompt"'));
       expect(rpcs).toHaveLength(1);
-    },
-  );
+    });
 
-  it.each([["SIGHUP", EXIT_CODE_SIGHUP], ["SIGTERM", EXIT_CODE_SIGTERM]] as const)(
-    "%s during Ctrl+G removes the private draft and stops the editor with --no-mouse",
-    async (signal, code) => {
-      const { tmp, env } = makeEnv();
-      const editor = path.join(tmp, "hold-editor.mjs");
-      const report = path.join(tmp, "editor.json");
-      fs.writeFileSync(editor, `import fs from "node:fs";
+    it.each([
+      ["SIGHUP", EXIT_CODE_SIGHUP],
+      ["SIGTERM", EXIT_CODE_SIGTERM],
+    ] as const)(
+      "%s during Ctrl+G removes the private draft and stops the editor with --no-mouse",
+      async (signal, code) => {
+        const { tmp, env } = makeEnv();
+        const editor = path.join(tmp, "hold-editor.mjs");
+        const report = path.join(tmp, "editor.json");
+        fs.writeFileSync(
+          editor,
+          `import fs from "node:fs";
 process.on("SIGTERM", () => {});
 fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({ pid: process.pid, file: process.argv.at(-1) }));
-process.stdin.resume();`);
-      const proc = spawnCliTty(["--no-mouse"], { ...env, VISUAL: `"${process.execPath}" "${editor}"` });
-      await waitForPrompt(proc);
-      proc.child.stdin?.write("send 07\n");
-      await vi.waitFor(() => expect(fs.existsSync(report)).toBe(true), { timeout: 5000 });
-      const { pid, file } = JSON.parse(fs.readFileSync(report, "utf8")) as { pid: number; file: string };
-      try {
-        proc.child.kill(signal);
-        await vi.waitFor(() => expect(fs.existsSync(path.dirname(file))).toBe(false), { timeout: 5000 });
-        await vi.waitFor(() => expect(isAlive(pid)).toBe(false));
-        expect((await proc.exited).code).toBe(code);
-        expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
-        expect(proc.getStdout()).toContain("\u001b[?1049l");
-      } finally {
-        if (isAlive(pid)) process.kill(pid, "SIGKILL");
-        fs.rmSync(path.dirname(file), { recursive: true, force: true });
-      }
-    },
-  );
+process.stdin.resume();`,
+        );
+        const proc = spawnCliTty(["--no-mouse"], { ...env, VISUAL: `"${process.execPath}" "${editor}"` });
+        await waitForPrompt(proc);
+        proc.child.stdin?.write("send 07\n");
+        await vi.waitFor(() => expect(fs.existsSync(report)).toBe(true), { timeout: 5000 });
+        const { pid, file } = JSON.parse(fs.readFileSync(report, "utf8")) as { pid: number; file: string };
+        try {
+          proc.child.kill(signal);
+          await vi.waitFor(() => expect(fs.existsSync(path.dirname(file))).toBe(false), { timeout: 5000 });
+          await vi.waitFor(() => expect(isAlive(pid)).toBe(false));
+          expect((await proc.exited).code).toBe(code);
+          expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
+          expect(proc.getStdout()).toContain("\u001b[?1049l");
+        } finally {
+          if (isAlive(pid)) process.kill(pid, "SIGKILL");
+          fs.rmSync(path.dirname(file), { recursive: true, force: true });
+        }
+      },
+    );
 
-  it(
-    "Ctrl+Z without job control (an orphaned process group) says so and the app comes straight back",
-    { timeout: 20_000 },
-    async () => {
+    it("Ctrl+Z without job control (an orphaned process group) says so and the app comes straight back", {
+      timeout: 20_000,
+    }, async () => {
       const { recordFile, env } = makeEnv();
       const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
-      const typeKeys = (bytes: string) =>
-        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
       await waitForPrompt(proc);
       const mark = proc.getStdout().length;
       typeKeys("\u001a");
-      await vi.waitFor(() => {
-        const after = proc.getStdout().slice(mark);
-        expect(stripVTControlCharacters(after)).toMatch(/job control/);
-        expect(after).toContain("\u001b[?1049h");
-      }, { timeout: 8000 });
+      await vi.waitFor(
+        () => {
+          const after = proc.getStdout().slice(mark);
+          expect(stripVTControlCharacters(after)).toMatch(/job control/);
+          expect(after).toContain("\u001b[?1049h");
+        },
+        { timeout: 8000 },
+      );
       await proc.waitForRawMode();
       typeKeys("still usable");
       await waitForPrompt(proc, "still usable");
-    },
-  );
+    });
 
-  it(
-    "an unhandled rejection shows a banner and keeps the CLI running; SIGTERM then exits 143 restoring the terminal",
-    { timeout: 20_000 },
-    async () => {
+    it("an unhandled rejection shows a banner and keeps the CLI running; SIGTERM then exits 143 restoring the terminal", {
+      timeout: 20_000,
+    }, async () => {
       const { tmp, recordFile, env } = makeEnv();
       const pidFile = path.join(tmp, "sgy.pid");
       // Preloaded into the CLI process: records its pid and rejects a promise on SIGUSR2.
@@ -1262,13 +1311,11 @@ process.stdin.resume();`);
 fs.writeFileSync(process.env.SGY_CRASH_PIDFILE, String(process.pid));
 process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("injected-rejection")); }));`,
       )}`;
-      const proc = spawnCliTty(
-        [],
-        { ...env, FAKE_AGY_RECORD_FILE: recordFile, SGY_CRASH_PIDFILE: pidFile },
-        ["--import", crashInject],
-      );
-      const typeKeys = (bytes: string) =>
-        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile, SGY_CRASH_PIDFILE: pidFile }, [
+        "--import",
+        crashInject,
+      ]);
+      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
       const records = () => (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "");
       await vi.waitFor(() => expect(records()).toContain("session/new"), { timeout: 8000 });
       await waitForPrompt(proc);
@@ -1290,13 +1337,11 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
         expect(tail).toContain(restore);
       }
-    },
-  );
+    });
 
-  it(
-    "supports --no-mouse and escalates SIGTERM to SIGKILL on a hung agy child during shutdown",
-    { timeout: 10_000 },
-    async () => {
+    it("supports --no-mouse and escalates SIGTERM to SIGKILL on a hung agy child during shutdown", {
+      timeout: 10_000,
+    }, async () => {
       const { recordFile, env } = makeEnv();
       const proc = spawnCliTty(["--no-mouse"], {
         ...env,
@@ -1325,13 +1370,11 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         .find((entry) => entry.event === "spawn");
       expect(spawnRecord?.pid).toBeTypeOf("number");
       await vi.waitFor(() => expect(isAlive(spawnRecord!.pid!)).toBe(false), { timeout: 3000 });
-    },
-  );
+    });
 
-  it(
-    "handles rapid PTY shrink/grow resizes with balanced synchronized frames and zero unsynchronized clears",
-    { timeout: 15_000 },
-    async () => {
+    it("handles rapid PTY shrink/grow resizes with balanced synchronized frames and zero unsynchronized clears", {
+      timeout: 15_000,
+    }, async () => {
       const { recordFile, env } = makeEnv();
       const proc = spawnCliTty([], {
         ...env,
@@ -1375,10 +1418,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       expect(resizeOutput).not.toContain("\u001b[2J");
 
       // Strip every balanced BSU..ESU synchronized block; nothing outside should erase the screen or lines.
-      const outsideSync = resizeOutput.replace(
-        /\u001b\[\?2026h[\s\S]*?\u001b\[\?2026l/g,
-        "",
-      );
+      const outsideSync = resizeOutput.replace(/\u001b\[\?2026h[\s\S]*?\u001b\[\?2026l/g, "");
       expect(outsideSync).not.toContain(BEGIN_SYNC_OUTPUT);
       expect(outsideSync).not.toContain(END_SYNC_OUTPUT);
       expect(outsideSync).not.toMatch(/\u001b\[[0-2]?[JK]/);
@@ -1386,8 +1426,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       proc.child.kill("SIGTERM");
       const res = await proc.exited;
       expect(res.code).toBe(EXIT_CODE_SIGTERM);
-    },
-  );
+    });
   });
 
   it("overlaps startup checks, starts quota before agy is ready, and skips a redundant or failing defaultEffort", async () => {
@@ -1463,9 +1502,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     );
     await vi.waitFor(() => expect(events).toEqual(["check", "resolve"]));
     releaseCheck();
-    await vi.waitFor(() =>
-      expect(events).toEqual(["check", "resolve", "quota.start", "agy.initialize"]),
-    );
+    await vi.waitFor(() => expect(events).toEqual(["check", "resolve", "quota.start", "agy.initialize"]));
     releaseInit();
     await ordered;
 
@@ -1510,7 +1547,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
           quotaManager: quotaStub([]),
           stderr: () => {},
           stdin: { isTTY: true },
-        stdout: quiet as unknown as NodeJS.WriteStream,
+          stdout: quiet as unknown as NodeJS.WriteStream,
           render: (node) => {
             warnings.push((node.props as { startupWarning?: string }).startupWarning);
             return fakeRender();
@@ -1579,7 +1616,9 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         },
       },
     );
-    expect(props).toEqual([expect.objectContaining({ workspaceRoot: "/workspace/app", launchFolder: `${process.cwd()}/pkg` })]);
+    expect(props).toEqual([
+      expect.objectContaining({ workspaceRoot: "/workspace/app", launchFolder: `${process.cwd()}/pkg` }),
+    ]);
     expect(server.requests.find((r) => r.method === "session/new")?.params.cwd).toBe(`${process.cwd()}/pkg`);
     expect(server.invariantErrors).toEqual([]);
   });
@@ -1666,9 +1705,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       inputTokens: 100,
       outputTokens: 200,
     });
-    await vi.waitFor(() =>
-      expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1),
-    );
+    await vi.waitFor(() => expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1));
 
     // A turn recorded right before SIGINT is flushed synchronously during teardown.
     capturedStore.beginTurn("s-1", "bye");
@@ -1690,9 +1727,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
 
     expect(process.exitCode).toBe(EXIT_CODE_SIGINT);
     expect(written).toContain("\u001b[?1049l");
-    expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(
-      written.lastIndexOf("\u001b[?1049l"),
-    );
+    expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(written.lastIndexOf("\u001b[?1049l"));
     // The resume hint printed after exit carries a stripped, shortened title.
     const afterExit = written.slice(written.lastIndexOf("\u001b[?1049l"));
     expect(afterExit).toContain("/resume");
@@ -1793,7 +1828,12 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       );
       expect(run.status, run.stderr).toBe(0);
       const field = (text: string, tag: string) =>
-        JSON.parse(text.split("\n").find((l) => l.startsWith(`${tag} `))?.slice(tag.length + 1) ?? "null");
+        JSON.parse(
+          text
+            .split("\n")
+            .find((l) => l.startsWith(`${tag} `))
+            ?.slice(tag.length + 1) ?? "null",
+        );
       expect(field(run.stdout, "PRELOAD")).toEqual({ result: "failed", nodeEnv: null });
       expect(field(run.stderr, "REACT_BUILD")).toEqual({
         react: "development",
@@ -1804,22 +1844,19 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       });
     });
 
-    it.runIf(!isPosix)(
-      "Windows: a differently spelled Node_Env counts as set, so the preload is skipped",
-      () => {
-        const saved = process.env.NODE_ENV;
-        try {
-          delete process.env.NODE_ENV;
-          process.env.Node_Env = "development";
-          expect(preloadProductionReact()).toBe("skipped");
-          expect(Object.keys(process.env)).toContain("Node_Env");
-          expect(process.env.NODE_ENV).toBe("development");
-        } finally {
-          delete process.env.Node_Env;
-          if (saved !== undefined) process.env.NODE_ENV = saved;
-        }
-      },
-    );
+    it.runIf(!isPosix)("Windows: a differently spelled Node_Env counts as set, so the preload is skipped", () => {
+      const saved = process.env.NODE_ENV;
+      try {
+        delete process.env.NODE_ENV;
+        process.env.Node_Env = "development";
+        expect(preloadProductionReact()).toBe("skipped");
+        expect(Object.keys(process.env)).toContain("Node_Env");
+        expect(process.env.NODE_ENV).toBe("development");
+      } finally {
+        delete process.env.Node_Env;
+        if (saved !== undefined) process.env.NODE_ENV = saved;
+      }
+    });
 
     it("refuses to start without a TTY, before writing any escape sequence", async () => {
       const { recordFile, env } = makeEnv();
@@ -1902,14 +1939,15 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
           setup(binDir);
           return { ...env, PATH: binDir };
         };
-        const missing = spawnCliTty([], hermetic(() => {}));
+        const missing = spawnCliTty(
+          [],
+          hermetic(() => {}),
+        );
         const denied = spawnCliTty(
           [],
           hermetic((binDir) => fs.writeFileSync(path.join(binDir, "agy"), "#!/bin/sh\n", { mode: 0o644 })),
         );
-        const codes = await Promise.all(
-          [missing, denied].map(async (run) => (await run.exited).code),
-        );
+        const codes = await Promise.all([missing, denied].map(async (run) => (await run.exited).code));
 
         expect(codes).toEqual([1, 1]);
         expect(missing.getStderr()).toContain("sgy:");
@@ -1992,8 +2030,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
 describe("CLI signals and crash teardown (in-process main)", () => {
   const EVENTS = ["SIGINT", "SIGTERM", "SIGHUP", "uncaughtException", "unhandledRejection", "exit"] as const;
   type Listener = (...args: unknown[]) => void;
-  const listenersOf = (event: (typeof EVENTS)[number]) =>
-    process.listeners(event as "exit") as unknown as Listener[];
+  const listenersOf = (event: (typeof EVENTS)[number]) => process.listeners(event as "exit") as unknown as Listener[];
   let before = new Map<string, Listener[]>();
   const tempDirs: string[] = [];
 
@@ -2043,41 +2080,45 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     let written = "";
     stdout.on("data", (c: Buffer) => (written += c.toString()));
     let channel: InternalErrorChannel | undefined;
-    const done = main([], { XDG_STATE_HOME: stateDir, ...extra.env }, {
-      checkAgyAvailability: extra.checkAgyAvailability ?? (async () => ({ ok: true, version: "1.5.25" })),
-      resolveWorkspaceRoot: async () => "/workspace/app",
-      createClient: (options) => {
-        extra.onClient?.(options);
-        const c = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
-        const origStop = c.stop.bind(c);
-        c.stop = async () => {
-          events.push("client.stop");
-          await (stopImpl ? stopImpl(origStop) : origStop());
-        };
-        return c;
+    const done = main(
+      [],
+      { XDG_STATE_HOME: stateDir, ...extra.env },
+      {
+        checkAgyAvailability: extra.checkAgyAvailability ?? (async () => ({ ok: true, version: "1.5.25" })),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: (options) => {
+          extra.onClient?.(options);
+          const c = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
+          const origStop = c.stop.bind(c);
+          c.stop = async () => {
+            events.push("client.stop");
+            await (stopImpl ? stopImpl(origStop) : origStop());
+          };
+          return c;
+        },
+        quotaManager: {
+          start() {},
+          dispose: () => events.push("quota.dispose"),
+          getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as unknown as QuotaManager,
+        stderr: (m) => errs.push(m),
+        stdin: { isTTY: true },
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        render: (element) => {
+          renders += 1;
+          channel = (element as { props: { internalErrors?: InternalErrorChannel } }).props.internalErrors;
+          return {
+            unmount: () => events.push("unmount"),
+            waitUntilExit: () => inkExit,
+            rerender() {},
+            cleanup() {},
+            clear() {},
+            waitUntilRenderFlush: async () => {},
+          } as never;
+        },
       },
-      quotaManager: {
-        start() {},
-        dispose: () => events.push("quota.dispose"),
-        getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
-        subscribe: () => () => {},
-      } as unknown as QuotaManager,
-      stderr: (m) => errs.push(m),
-      stdin: { isTTY: true },
-      stdout: stdout as unknown as NodeJS.WriteStream,
-      render: (element) => {
-        renders += 1;
-        channel = (element as { props: { internalErrors?: InternalErrorChannel } }).props.internalErrors;
-        return {
-          unmount: () => events.push("unmount"),
-          waitUntilExit: () => inkExit,
-          rerender() {},
-          cleanup() {},
-          clear() {},
-          waitUntilRenderFlush: async () => {},
-        } as never;
-      },
-    });
+    );
     const rendered = () => vi.waitFor(() => expect(written).toContain(ENABLE_SGR_MOUSE));
     /** Mouse reporting and auto-wrap are switched back after the last time they were enabled. */
     const terminalRestored = () => {
@@ -2089,7 +2130,16 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       return channel!;
     };
     return {
-      done, events, exits, errs, server, releaseInk, rendered, terminalRestored, internalErrors, stdout,
+      done,
+      events,
+      exits,
+      errs,
+      server,
+      releaseInk,
+      rendered,
+      terminalRestored,
+      internalErrors,
+      stdout,
       written: () => written,
       renders: () => renders,
     };
@@ -2120,10 +2170,13 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     let releaseStop!: () => void;
     const stopHeld = new Promise<void>((r) => (releaseStop = r));
     let store!: SessionStore;
-    const t = startMain(async (stop) => {
-      await stopHeld;
-      await stop();
-    }, { onClient: (options) => (store = options.store) });
+    const t = startMain(
+      async (stop) => {
+        await stopHeld;
+        await stop();
+      },
+      { onClient: (options) => (store = options.store) },
+    );
     await t.rendered();
     store.beginTurn("s-1", "hi");
     store.completeTurn("s-1", "end_turn", {});
@@ -2148,46 +2201,49 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     { signal: "SIGTERM", code: EXIT_CODE_SIGTERM, held: "rejected by the teardown" },
     { signal: "SIGHUP", code: EXIT_CODE_SIGHUP, held: "rejected by the teardown" },
     { signal: "SIGTERM", code: EXIT_CODE_SIGTERM, held: "answered during the teardown" },
-  ] as const)("$signal while session/new is held ($held): one teardown, Starting line erased, no startup error, never mounts", async ({ signal, code, held }) => {
-    let answerHeld: (() => void) | undefined;
-    let created = false;
-    const t = startMain(
-      async (originalStop) => {
-        if (held === "answered during the teardown") {
-          answerHeld!();
-          await vi.waitFor(() => expect(created).toBe(true));
-        }
-        await originalStop();
-      },
-      {
-        handlers: {
-          onSessionNew: (msg, child) => {
-            answerHeld = () => child.respond(msg.id!, defaultSessionNewPayload("s-late"));
+  ] as const)(
+    "$signal while session/new is held ($held): one teardown, Starting line erased, no startup error, never mounts",
+    async ({ signal, code, held }) => {
+      let answerHeld: (() => void) | undefined;
+      let created = false;
+      const t = startMain(
+        async (originalStop) => {
+          if (held === "answered during the teardown") {
+            answerHeld!();
+            await vi.waitFor(() => expect(created).toBe(true));
+          }
+          await originalStop();
+        },
+        {
+          handlers: {
+            onSessionNew: (msg, child) => {
+              answerHeld = () => child.respond(msg.id!, defaultSessionNewPayload("s-late"));
+            },
+          },
+          onClient: (options) => {
+            const setActive = options.store.setActiveSession.bind(options.store);
+            options.store.setActiveSession = (id) => {
+              created = true;
+              setActive(id);
+            };
           },
         },
-        onClient: (options) => {
-          const setActive = options.store.setActiveSession.bind(options.store);
-          options.store.setActiveSession = (id) => {
-            created = true;
-            setActive(id);
-          };
-        },
-      },
-    );
-    await vi.waitFor(() => expect(answerHeld).toBeDefined());
-    expect(t.written()).toContain("Starting agy acp");
-    handlerFor(signal)(signal);
-    await t.done;
-    expect(t.exits).toEqual([code]);
-    expect(t.events.filter((e) => e === "client.stop")).toHaveLength(1);
-    expect(t.errs).toEqual([]);
-    expect(t.renders()).toBe(0);
-    const afterStarting = t.written().slice(t.written().indexOf("Starting agy acp"));
-    expect(afterStarting).toContain("\r\u001b[2K");
-    expect(created).toBe(held === "answered during the teardown");
-    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
-    expect(t.server.invariantErrors).toEqual([]);
-  });
+      );
+      await vi.waitFor(() => expect(answerHeld).toBeDefined());
+      expect(t.written()).toContain("Starting agy acp");
+      handlerFor(signal)(signal);
+      await t.done;
+      expect(t.exits).toEqual([code]);
+      expect(t.events.filter((e) => e === "client.stop")).toHaveLength(1);
+      expect(t.errs).toEqual([]);
+      expect(t.renders()).toBe(0);
+      const afterStarting = t.written().slice(t.written().indexOf("Starting agy acp"));
+      expect(afterStarting).toContain("\r\u001b[2K");
+      expect(created).toBe(held === "answered during the teardown");
+      for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+      expect(t.server.invariantErrors).toEqual([]);
+    },
+  );
 
   it("SIGTERM with a hung client.stop exits 143 exactly at the 5 s teardown deadline", async () => {
     const t = startMain(() => new Promise(() => {}));
@@ -2262,7 +2318,9 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       },
       onClient: (options) => options.debugLogger?.redact(secret),
     });
-    await vi.waitFor(() => expect(listenersOf("unhandledRejection").length).toBe(before.get("unhandledRejection")!.length + 1));
+    await vi.waitFor(() =>
+      expect(listenersOf("unhandledRejection").length).toBe(before.get("unhandledRejection")!.length + 1),
+    );
     const onRejection = listenersOf("unhandledRejection").at(-1)!;
     onRejection(new Error("early before the logger"));
     releaseAvailability();
@@ -2354,7 +2412,15 @@ describe("internal error channel", () => {
     ["a string", "plain", "plain"],
     ["an object", { code: 7 }, '{"code":7}'],
     ["undefined", undefined, "undefined"],
-    ["a throwing getter", { get message() { throw new Error("x"); } }, "[object Object]"],
+    [
+      "a throwing getter",
+      {
+        get message() {
+          throw new Error("x");
+        },
+      },
+      "[object Object]",
+    ],
   ])("describes %s as a rejection reason", (_row, reason, message) => {
     expect(describeRejection(reason).message).toBe(message);
   });

@@ -117,8 +117,7 @@ function harness(mode: Mode = "idle", commands: string[] = ["compact"]) {
 }
 type Harness = ReturnType<typeof harness>;
 
-const reply = (id: string, text: string) =>
-  ({ id, role: "assistant", text }) as unknown as TranscriptEntry;
+const reply = (id: string, text: string) => ({ id, role: "assistant", text }) as unknown as TranscriptEntry;
 const fail = (message: string) =>
   vi.fn(async (..._args: unknown[]): Promise<never> => {
     throw new Error(message);
@@ -204,20 +203,33 @@ const DISPATCH: DispatchRow[] = [
     },
     opened: [{ kind: "tool_view", target: { sessionId: "s-1", entryId: "e1", toolCallId: "t2" } }],
   },
-  ...[false, true].map((expanded): DispatchRow => ({
-    input: "/view",
-    setup: (h) => {
-      Object.assign(h.ctx, { transcriptView: { columns: 60, expanded } });
-      const run = { toolCallId: "same", kind: "execute", name: "run", status: "completed", locations: [] as string[] } as const;
-      h.session!.entries = [
-        { ...reply("e1", ""), toolCalls: [{ ...run, title: "Run", rawOutput: { output: "x".repeat(100) } }] },
-        { ...reply("e2", ""), toolCalls: [{ ...run, title: "Run", command: expanded ? "a".repeat(100) : "npm test" }] },
-        { ...reply("e3", ""), toolCalls: [{ ...run, title: "ok", command: "ok" }] },
-        { ...reply("e4", ""), hidden: true, toolCalls: [{ ...run, title: "hidden", command: "b".repeat(100) }] },
-      ];
-    },
-    opened: [{ kind: "tool_view", target: { sessionId: "s-1", entryId: expanded ? "e1" : "e2", toolCallId: "same" } }],
-  })),
+  ...[false, true].map(
+    (expanded): DispatchRow => ({
+      input: "/view",
+      setup: (h) => {
+        Object.assign(h.ctx, { transcriptView: { columns: 60, expanded } });
+        const run = {
+          toolCallId: "same",
+          kind: "execute",
+          name: "run",
+          status: "completed",
+          locations: [] as string[],
+        } as const;
+        h.session!.entries = [
+          { ...reply("e1", ""), toolCalls: [{ ...run, title: "Run", rawOutput: { output: "x".repeat(100) } }] },
+          {
+            ...reply("e2", ""),
+            toolCalls: [{ ...run, title: "Run", command: expanded ? "a".repeat(100) : "npm test" }],
+          },
+          { ...reply("e3", ""), toolCalls: [{ ...run, title: "ok", command: "ok" }] },
+          { ...reply("e4", ""), hidden: true, toolCalls: [{ ...run, title: "hidden", command: "b".repeat(100) }] },
+        ];
+      },
+      opened: [
+        { kind: "tool_view", target: { sessionId: "s-1", entryId: expanded ? "e1" : "e2", toolCallId: "same" } },
+      ],
+    }),
+  ),
   { input: "/resume", opened: [{ kind: "sessions", focus: "resume" }] },
   {
     input: "/resume auth bug",
@@ -571,13 +583,19 @@ describe("/config get|set", () => {
     ["/config get orchestrator.builderIdleTtlSeconds", { feedback: /= 300$/ }],
     ["/config get orchestrator.plannerCacheKeepalive.enabled", { feedback: /= false$/ }],
     ["/config get orchestrator.enabled", { feedback: /= false$/ }, { mode: "none" }],
-    ["/config set orchestrator.enabled true", { feedback: /^Set orchestrator\.enabled = true$/, stored: { enabled: true } }],
+    [
+      "/config set orchestrator.enabled true",
+      { feedback: /^Set orchestrator\.enabled = true$/, stored: { enabled: true } },
+    ],
     ["/config set orchestrator.enabled off", { stored: { enabled: false } }],
     ["/config set orchestrator.enabled true", { stored: { enabled: true } }, { mode: "none" }],
     ["/config set orchestrator.enabled maybe", { banner: /expects true\|false/ }],
     ["/config set subagents.maxParallel 5", { stored: { maxParallel: 5 } }],
     ["/config set orchestrator.maxParallel 0", { banner: /integer >= 1/ }],
-    ["/config set orchestrator.planner.model claude-opus", { stored: { planner: { model: "claude-opus", effort: "medium" } } }],
+    [
+      "/config set orchestrator.planner.model claude-opus",
+      { stored: { planner: { model: "claude-opus", effort: "medium" } } },
+    ],
     ["/config set orchestrator.planner.effort high", { stored: { planner: { effort: "high" } } }],
     ["/config set orchestrator.planner.effort default", { feedback: /\(default\)$/, stored: { planner: {} } }],
     ["/config set orchestrator.planner.effort ludicrous", { banner: /expects .*\|default/ }],
@@ -597,7 +615,10 @@ describe("/config get|set", () => {
       { stored: { builder: { model: "gemini-flash", effort: "low" } } },
       { models: ["gemini-flash"] },
     ],
-    ["/config set orchestrator.builder.model default", { feedback: /\(default\)$/, stored: { builder: { effort: "low" } } }],
+    [
+      "/config set orchestrator.builder.model default",
+      { feedback: /\(default\)$/, stored: { builder: { effort: "low" } } },
+    ],
     [
       "/config set orchestrator.builder.effort xhigh",
       { feedback: /tier-spread savings/, stored: { builder: { model: "seed-builder", effort: "xhigh" } } },
@@ -701,8 +722,7 @@ describe("classifyAgentCommand and buildSlashSuggestions", () => {
     { name: "future-unknown-cmd", description: "Unknown advertised command" },
     { name: "help", description: "Agent help (deduplicated by the local one)" },
   ];
-  const names = (query: string, cmds = available) =>
-    buildSlashSuggestions(query, cmds).map((s) => s.name);
+  const names = (query: string, cmds = available) => buildSlashSuggestions(query, cmds).map((s) => s.name);
 
   it("classifies, groups, dedupes, fuzzy-matches, hoists exact names and hides /mode", () => {
     expect(["compact", "swarm", "deslop", "future-unknown-cmd"].map(classifyAgentCommand)).toEqual([
@@ -821,8 +841,7 @@ describe("/clear session lifecycle", () => {
   }
 
   it("/clear resets current session in place, carries over config & localMeta, and closes/removes old session", async () => {
-    const { ctx, store, client, onRemovePersistedSession, removedWhileAbsent } =
-      makeSessionStoreCtx();
+    const { ctx, store, client, onRemovePersistedSession, removedWhileAbsent } = makeSessionStoreCtx();
     store.setSessionLocalTitle("s-1", "Auth work");
     store.setSessionLocalColor("s-1", "cyan");
     store.setSessionAdditionalDirectories("s-1", ["/extra"]);
@@ -880,9 +899,7 @@ describe("/clear session lifecycle", () => {
 
     expect(dispatchSlash(ctx as SlashContext, parse("/clear"))).toBe("handled");
 
-    await vi.waitFor(() =>
-      expect(ctx.setBannerError).toHaveBeenCalledWith(expect.stringContaining("spawn failed")),
-    );
+    await vi.waitFor(() => expect(ctx.setBannerError).toHaveBeenCalledWith(expect.stringContaining("spawn failed")));
     expect(client.closeSession).not.toHaveBeenCalled();
     expect(onRemovePersistedSession).not.toHaveBeenCalled();
     expect(store.getActiveSession()?.sessionId).toBe("s-1");
@@ -947,7 +964,9 @@ describe("formatHelpText content", () => {
     ["agents view", ["agentsNavigate", "agentsOpen", "agentsCancel", "agentsClose", "agentsBack"], ["/diff"]],
     ["zzz", [], ["forceSend", "/help"]],
   ])("filters help for %j", (query, finds, misses) => {
-    const ids = filterHelpItems(buildHelpItems([{ name: "deslop", description: "Remove AI slop" }]), query).map((item) => item.id);
+    const ids = filterHelpItems(buildHelpItems([{ name: "deslop", description: "Remove AI slop" }]), query).map(
+      (item) => item.id,
+    );
     for (const id of finds) expect(ids).toContain(id);
     for (const id of misses) expect(ids).not.toContain(id);
     if (finds.length === 0) expect(ids).toEqual([]);

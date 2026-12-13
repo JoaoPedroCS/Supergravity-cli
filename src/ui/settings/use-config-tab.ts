@@ -73,8 +73,7 @@ export function useConfigTab({
   // each see the transition made by the previous key.
   const [searchQuery, readSearchQuery, setSearchQuery] = useChunkSafeState("");
   const [searchFocused, readSearchFocused, setSearchFocused] = useChunkSafeState(false);
-  const [editingAutoCompact, readEditingAutoCompact, setEditingAutoCompact] =
-    useChunkSafeState(false);
+  const [editingAutoCompact, readEditingAutoCompact, setEditingAutoCompact] = useChunkSafeState(false);
   const [resetGeneration, setResetGeneration] = useState(0);
   const [editBuffer, readEditBuffer, setEditBuffer] = useChunkSafeState("");
   const [editError, setEditError] = useState<string | null>(null);
@@ -87,9 +86,7 @@ export function useConfigTab({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return allConfigRows;
     return allConfigRows.filter(
-      (row) =>
-        row.label.toLowerCase().includes(q) ||
-        row.searchText.toLowerCase().includes(q),
+      (row) => row.label.toLowerCase().includes(q) || row.searchText.toLowerCase().includes(q),
     );
   }, [allConfigRows, searchQuery]);
 
@@ -238,11 +235,7 @@ export function useConfigTab({
     }
   };
 
-  const handleInput = (
-    input: string,
-    key: Key,
-    { switchTab }: ConfigTabInputContext,
-  ): void => {
+  const handleInput = (input: string, key: Key, { switchTab }: ConfigTabInputContext): void => {
     // 1. Inline Auto-compact threshold editor precedence
     if (readEditingAutoCompact()) {
       if (key.escape) {
@@ -258,9 +251,7 @@ export function useConfigTab({
         }
         const parsed = parseAutoCompactOverride(trimmed);
         if (!parsed) {
-          setEditError(
-            "Invalid threshold. Use tokens (300000, 300K, 0.5M), %, or default.",
-          );
+          setEditError("Invalid threshold. Use tokens (300000, 300K, 0.5M), %, or default.");
           return;
         }
         onUpdateConfig({ autoCompactOverride: parsed.normalized });

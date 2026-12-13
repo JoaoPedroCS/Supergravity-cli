@@ -1,23 +1,9 @@
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 
 export type SessionStatus =
-  | "idle"
-  | "thinking"
-  | "working"
-  | "waiting_approval"
-  | "waiting_input"
-  | "done"
-  | "interrupted"
-  | "error";
+  "idle" | "thinking" | "working" | "waiting_approval" | "waiting_input" | "done" | "interrupted" | "error";
 
-export type MascotState =
-  | "idle"
-  | "thinking"
-  | "working"
-  | "waiting_approval"
-  | "waiting_input"
-  | "done"
-  | "error";
+export type MascotState = "idle" | "thinking" | "working" | "waiting_approval" | "waiting_input" | "done" | "error";
 
 export interface TurnUsage {
   inputTokens?: number;
@@ -49,23 +35,9 @@ export interface AskQuestionItem {
   is_multi_select?: boolean;
 }
 
-export type ToolCallStatus =
-  | "in_progress"
-  | "pending"
-  | "completed"
-  | "failed"
-  | "answered";
+export type ToolCallStatus = "in_progress" | "pending" | "completed" | "failed" | "answered";
 
-export type ToolCallKind =
-  | "read"
-  | "edit"
-  | "delete"
-  | "move"
-  | "search"
-  | "execute"
-  | "think"
-  | "fetch"
-  | "other";
+export type ToolCallKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "other";
 
 export interface TaskStep {
   id?: string;
@@ -152,8 +124,7 @@ export interface PromptAttachments {
 
 /** Tool-call content shown in the permission modal (ACP `toolCall.content`). */
 export type PermissionContent =
-  | { kind: "text"; text: string }
-  | { kind: "diff"; path: string; oldText: string | null; newText: string };
+  { kind: "text"; text: string } | { kind: "diff"; path: string; oldText: string | null; newText: string };
 
 export interface PendingPermission {
   sessionId: string;
@@ -279,13 +250,7 @@ export interface HeldEscape {
   tail: string;
 }
 
-export type SessionBadge =
-  | "Working"
-  | "Needs Approval"
-  | "Needs Input"
-  | "Idle"
-  | "Interrupted"
-  | "Error";
+export type SessionBadge = "Working" | "Needs Approval" | "Needs Input" | "Idle" | "Interrupted" | "Error";
 
 export interface BadgeSummary {
   sessionId: string;
