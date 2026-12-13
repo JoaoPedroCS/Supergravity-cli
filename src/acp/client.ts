@@ -543,6 +543,10 @@ export class AcpClient {
     if (!token) return;
     if (!internal && token.hidden) {
       await preemptHiddenTurn(token, () => this.cancelTurn(sessionId));
+      const session = this.store.getSession(sessionId);
+      if (token.closed || !session || session.pendingPermission || (session.status !== "idle" && session.status !== "done")) {
+        throw new Error(session?.errorMessage ?? "The Planner refresh was interrupted.");
+      }
       if (!this.activeTurns.has(sessionId)) return;
     }
     throw new Error("A turn is already active for this session.");

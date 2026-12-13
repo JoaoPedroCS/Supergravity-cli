@@ -3514,13 +3514,11 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const ctx = createConnectedClient(
       {
         onSessionPrompt: (msg, child) => {
-          const sid = String(msg.params?.sessionId ?? "");
           const text = (msg.params?.prompt as Array<{ text?: string }>)[0]?.text ?? "";
           held.set(text === "long-builder-task" ? "builder" : text, ({ stopReason, error }) => {
             if (error) child.respondError(msg.id!, -32603, error);
             else child.respond(msg.id!, { stopReason });
           });
-          void sid;
         },
       },
       { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },

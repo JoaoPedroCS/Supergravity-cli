@@ -402,6 +402,8 @@ export async function sendPromptLifecycle(args: {
     attachments.internalKeepalive ? { hidden: true } : undefined,
   );
 
+  // A transport or session failure can end the ping before its RPC settles.
+  const pingEnded = () => turnToken.hidden && !store.getSession(sessionId)?.activeTurn?.hidden;
   const textBlocks: ContentBlock[] =
     text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];
   const imageBlocks: ContentBlock[] = images.map((image) => ({
@@ -436,6 +438,7 @@ export async function sendPromptLifecycle(args: {
     if (result.kind === "closed" || turnToken.closed || !isConnectionCurrent()) {
       return;
     }
+    if (pingEnded()) throw new Error("The Planner refresh was interrupted.");
     const responseRecord = isRecord(result.response) ? result.response : undefined;
     const stopReason =
       typeof responseRecord?.stopReason === "string" ? responseRecord.stopReason : undefined;
@@ -450,6 +453,7 @@ export async function sendPromptLifecycle(args: {
     if (turnToken.closed || !isConnectionCurrent()) {
       return;
     }
+    if (pingEnded()) throw error;
     if (isRequestCancelledError(error)) {
       cancelPermissions(sessionId);
       releaseActiveTurn();

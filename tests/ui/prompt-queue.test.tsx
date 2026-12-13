@@ -289,7 +289,7 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.frame()).not.toContain("queued");
   });
 
-  it.each<["plain" | "paused backlog" | "failed send"]>([["plain"], ["paused backlog"], ["failed send"]])(
+  it.each<["plain" | "paused backlog" | "failed send" | "session failure"]>([["plain"], ["paused backlog"], ["failed send"], ["session failure"]])(
     "a prompt typed during a hidden Planner ping goes first after one cancel (%s)",
     async (variant) => {
       const q = await mount();
@@ -312,8 +312,15 @@ describe("prompt queue (real App over JSON-RPC)", () => {
       await q.expectCancels(1);
       // The ping is still open: nothing else reaches agy until it settles.
       expect(q.sent().at(-1)).toEqual(prompts(".")[0]);
+      if (variant === "session failure") q.store.setSessionError(id, "connection lost");
       await q.finish(id, "cancelled");
       await ping;
+      if (variant === "session failure") {
+        await q.waitFrame(/2 queued · paused/);
+        expect(q.sent()).toEqual(prompts("."));
+        expect(q.store.getSession(id)?.status).toBe("error");
+        return;
+      }
       if (variant === "failed send") {
         // The refused prompt is kept at the front of the queue, which waits for the user.
         await q.waitFrame(/2 queued · paused/);
