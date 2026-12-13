@@ -124,6 +124,7 @@ function InlineEffortSlider({
   focused: boolean;
   accent: string | undefined;
 }): React.JSX.Element {
+  const theme = useTheme();
   if (levels.length === 0 || !selectedEffort) {
     return (
       <Box flexDirection="row" flexShrink={0}>
@@ -140,7 +141,7 @@ function InlineEffortSlider({
 
   const selectedIdx = Math.max(0, levels.indexOf(selectedEffort));
   const effortLabel = getEffortDescription(selectedEffort, modelId).label;
-  const selectedColor = getEffortLevelColor(selectedEffort, modelId);
+  const selectedColor = getEffortLevelColor(selectedEffort, modelId, theme);
 
   return (
     <Box flexDirection="row" flexShrink={0}>
@@ -151,7 +152,7 @@ function InlineEffortSlider({
       {levels.map((level, index) => {
         const filled = index <= selectedIdx;
         const isSelected = index === selectedIdx;
-        const color = filled ? getEffortLevelColor(level, modelId) : undefined;
+        const color = filled ? getEffortLevelColor(level, modelId, theme) : undefined;
         const dot = isSelected ? "◉" : filled ? "●" : "○";
         return (
           <React.Fragment key={level}>

@@ -1,5 +1,5 @@
 import { ansi16ForLight, contrastRatio, type ThemeBackground } from "./semantic-colors.js";
-import type { ColorMode } from "./theme.js";
+import { type ColorMode, ensureContrast } from "./theme.js";
 
 export const SESSION_ACCENT_COLORS = [
   "coral",
@@ -91,6 +91,7 @@ export function resolveSessionColorInk(
   color: string | undefined,
   colorMode: ColorMode,
   background: ThemeBackground = "dark",
+  usage: "foreground" | "pill" = "foreground",
 ): string | undefined {
   if (colorMode === "none") {
     return undefined;
@@ -103,7 +104,7 @@ export function resolveSessionColorInk(
   if (colorMode === "ansi16") {
     return background === "light" ? ansi16ForLight(spec.ansi16) : spec.ansi16;
   }
-  return spec.hex;
+  return background === "light" && usage === "foreground" ? ensureContrast(spec.hex, "#FFFFFF") : spec.hex;
 }
 
 /**

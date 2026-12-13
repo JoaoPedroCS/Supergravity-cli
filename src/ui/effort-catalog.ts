@@ -8,7 +8,7 @@ import {
   type OrchestratorRoleSpec,
 } from "../domain/models.js";
 import type { AvailableThoughtLevel, SessionState } from "../types/acp.js";
-import { resolveModelTheme } from "./theme.js";
+import { type ModelTheme, resolveModelTheme } from "./theme.js";
 
 export type { OrchestratorRoleSpec };
 
@@ -115,8 +115,8 @@ export function getEffortDescription(
 }
 
 /** Return the themed accent color for a model and effort level. */
-export function getEffortLevelColor(level: string, modelId: string): string | undefined {
-  return resolveModelTheme(modelId, level).accent;
+export function getEffortLevelColor(level: string, modelId: string, theme: ModelTheme): string | undefined {
+  return resolveModelTheme(modelId, level, theme).accent;
 }
 
 /** Return the concise official use-case for a known model, or `null` when unpublished. */

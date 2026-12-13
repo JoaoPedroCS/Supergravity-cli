@@ -23,6 +23,7 @@ import {
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
+import { useTheme } from "./theme.js";
 import { EffortBar } from "./EffortBar.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
@@ -116,6 +117,7 @@ export function EffortPicker({
   onSelect,
   onClose,
 }: EffortPickerProps): React.JSX.Element {
+  const theme = useTheme();
   const storeTurns = useStatsTurns(statsTurns ? undefined : statsStore);
   const turns = statsTurns ?? storeTurns;
   const levels = useMemo(
@@ -160,7 +162,7 @@ export function EffortPicker({
     ...(showCatalogDefault && info?.isDefault ? ["default"] : []),
     ...(selected?.value === session.thoughtLevel ? ["current"] : []),
   ];
-  const selectedColor = selected ? getEffortLevelColor(selected.value, session.modelId) : undefined;
+  const selectedColor = selected ? getEffortLevelColor(selected.value, session.modelId, theme) : undefined;
 
   useInput((input, key) => {
     if (key.escape) {

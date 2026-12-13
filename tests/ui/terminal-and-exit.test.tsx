@@ -32,6 +32,7 @@ import {
 import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { MODEL_CATALOG, VALID_EFFORT_LEVELS } from "../../src/domain/models.js";
+import { getEffortLevelColor } from "../../src/ui/effort-catalog.js";
 import { formatModeDisplay } from "../../src/ui/Footer.js";
 import { buildCompactDiffPreview, buildPermissionDetailLines } from "../../src/ui/permission-details.js";
 import {
@@ -462,6 +463,9 @@ describe("palette contrast and colorblind distinguishability", () => {
         );
         expect(contrastRatio(theme.baseAccent!, "#FFFFFF"), `${modelId} base`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(theme.dimAccent!, "#FFFFFF"), `${modelId} dim`).toBeGreaterThanOrEqual(4.5);
+        if (effort) {
+          expect(getEffortLevelColor(effort, modelId, theme)).toBe(theme.accent);
+        }
         for (const stop of theme.shimmerPalette) {
           expect(contrastRatio(stop, "#FFFFFF"), `${modelId} shimmer ${stop}`).toBeGreaterThanOrEqual(4.5);
         }
@@ -469,10 +473,18 @@ describe("palette contrast and colorblind distinguishability", () => {
     }
   });
 
-  it("session pill foreground meets 4.5:1 against every session color and ANSI16 light avoids white", () => {
+  it("effort previews respect a live no-color theme", () => {
+    const theme = resolveModelTheme("", undefined, { colorMode: "none" });
+    expect(getEffortLevelColor("high", "unknown-future-model", theme)).toBeUndefined();
+  });
+
+  it("light session accents stay legible without changing pill fills or losing pill contrast", () => {
     for (const color of SESSION_ACCENT_COLORS) {
-      const bg = resolveSessionColorInk(color, "truecolor")!;
-      const fg = getSessionPillForeground(color, "truecolor");
+      const ink = resolveSessionColorInk(color, "truecolor", "light")!;
+      expect(contrastRatio(ink, "#FFFFFF"), color).toBeGreaterThanOrEqual(4.5);
+      const bg = resolveSessionColorInk(color, "truecolor", "light", "pill")!;
+      expect(bg).toBe(resolveSessionColorInk(color, "truecolor", "dark", "pill"));
+      const fg = getSessionPillForeground(color, "truecolor", "light");
       expect(contrastRatio(fg, bg), `${color} pill ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
 
       const ansiLight = resolveSessionColorInk(color, "ansi16", "light")!;

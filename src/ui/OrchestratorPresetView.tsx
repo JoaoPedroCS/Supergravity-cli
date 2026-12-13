@@ -140,7 +140,7 @@ function resolvePresetLayout(presetCount: number, maxVisible: number, maxHeightR
 }
 
 function RoleEffort({ role }: { role: OrchestratorRoleSpec }): React.JSX.Element {
-  const color = getEffortLevelColor(role.effort, role.modelId);
+  const color = getEffortLevelColor(role.effort, role.modelId, useTheme());
   if (!isValidEffortLevel(role.effort)) {
     return (
       <Text color={color} dimColor>
