@@ -15,13 +15,14 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Dim `Starting agy acp…` erased before first frame; later setup error on its own `sgy:` line, exit 1 → C "erases the Starting line"; C "stops the client when setup fails"; TE "reports a setup error on its own line"
 - agy gate `agy acp --help`: ≥1.5.0, logged in, `sgy:` errors (not found, not executable, too old, not logged in) → P "accepts agy >= 1.5.0"; P "checkAgyAvailability & startup error mapping"; SP "semver & checkAgyAvailability policy"
 - Parallel startup: agy check, root resolution, lazy imports, quota probe before agy is ready → C "overlaps startup checks"
+- OSC 11 startup probe preserves early keystrokes and releases stdin if the agy check fails → C "wires TTY alternate-screen"; C "releases startup stdin when the agy check rejects during OSC 11"
 - Saved default model/effort at startup; refused ones joined into a `Warning:` banner → C "overlaps startup checks"; A "a default model agy no longer offers warns once"
 - Launch folder vs project root; `--cwd`; deleted current folder → exit 1 → C "gives the App the project root and the launch folder separately"; C "a current folder that no longer exists"; SP "resolveLaunchFolders"; A "launch folder vs project root"; `--cwd` on a denied Windows ACL: manual
 - React production build unless `NODE_ENV` set; failed load rolls back → C "a load failure rolls back"; Windows children: manual
 - Workspace root: `.git` dir short-circuit, bounded git fallback, `.sgy/worktrees/` reads own metadata → WU "resolveWorkspaceRoot"; WU "reads a worktree under .sgy/worktrees"
 - Debug log: `--debug`/`SUPERGRAVITY_DEBUG=1`/`ANTI_FRICTION_DEBUG=1`; XDG dir 0700, file 0600 `O_EXCL`; two 10 MiB parts, oversize notices, five runs plus recent and live exceptions, paths on exit except SIGHUP → SP "debug-log"; SP "refuses to reuse an existing path"; P "debug log on %s never reuses"
 - Rotation, file ownership, pruning and exit paths → SP "bounded parts", "prunes old debug runs" and C "POSIX PTY terminal contract"
-- Debug log redacts base64 images and the orchestrator bridge token → SP "elides base64 image data"; SP "never writes the orchestrator bridge token"; SP "scrubs a registered secret"
+- Debug log redacts base64 images and the orchestrator bridge token → SP "elides base64 image data"; SP "never writes the orchestrator bridge token"; SP "scrubs a registered secret"; P "debug log scrubs both closed Planners' tokens"; P "with debug off an echoed token cannot reach the transcript"
 - Windows spawn: only drive-absolute or UNC `PATH` folders (relative, empty, `C:rel` and rooted `\x` entries skipped), `.exe`/`.com` > `.cmd`/`.bat` via `ComSpec`, `windowsHide`; a miss is `ENOENT` with a PATH diagnostic before any spawn, in `runAgyCommand` and transport startup → SP "resolveAgySpawn (Windows absolute PATH lookup)"; real Windows: manual
 
 ## 2. agy process and ACP (owners: P, SP, W)
@@ -29,13 +30,13 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `--isolated` per-session workers → C "applies --process-per-session"
 - `clientCapabilities: {}`, no prompt overhead → FA (every fake-agy test)
 - Tolerant `session/update` decoding → P "decodes tolerant session/update variants"
-- `initialize` parsing, plan tier → W "parseInitializeResponse"; W "parseAccountTier"
-- Config, mode and model parsing → W "parseSessionConfig"; W "extractSessionMetadata"; W "parseConfigUpdate and parseModeUpdate"
-- Model and effort catalog → W "domain/models"; W "effort-catalog"
-- Model catalog drift (`compareCatalog`, Status tab notice, verified-version labels in preset view and effort picker) → W "compares advertised base IDs against exact normalized catalog IDs"; PM "labels catalog facts by verified agy version in EffortPicker, OrchestratorPresetView, and StatusTab"
+- `initialize` parsing, plan tier → W "parseInitializeResponse"; W "parseAccountTier"; P "parses accountTier with per-model thought levels"
+- Config, mode and model parsing → W "parseSessionConfig"; W "extractSessionMetadata"; W "parseConfigUpdate and parseModeUpdate"; P "clears stale thoughtLevel when session/load omits thought_level"; P "skips applySessionUpdate when setModel or setConfigOption returns no configOptions"
+- Model and effort catalog → W "domain/models"; W "effort-catalog"; W "recognizes the supported spelling"; W "uses the fallback spec and no catalog default"
+- Model catalog drift (`compareCatalog`, Status tab notice, verified-version labels in preset view and effort picker) → W "compares advertised base IDs in %s"; W "keeps fork and live model lists session-local while logging drift once per connection"; PM "labels catalog facts by verified agy version in EffortPicker, OrchestratorPresetView, and StatusTab"
 - `runAgyCommand`: policy env, timeout, output cap, UTF-8 chunks → SP "runAgyCommand"
 - Crash recovery: turns → interrupted, respawn, reload open non-closed sessions (with extra dirs), restore settings → P "recovers from single and chained crashes"; P "Review Focus #1"; P "session lifecycle: permission, cancel, crash"
-- Crash-loop cap: >3 crashes in one recovery episode (a recovery running, or settled <60 s ago) errors every session and names `/restart`, however long each replay takes; `/restart` recovers → P "stops respawning after the fourth crash of one recovery episode"; P "a crash … ms after a recovery settled starts a new episode"
+- Crash-loop cap: >3 crashes in one recovery episode (a recovery running, or settled <60 s ago) errors every session and names `/restart`, however long each replay takes; `/restart` recovers → P "stops respawning after the fourth crash of one recovery episode"; P "a crash $gapMs ms after a recovery settled starts a new episode"
 - Shutdown: cancel → SIGTERM → SIGKILL; Windows `taskkill /T /F` → P "escalates stop() SIGKILL"; C "supports --no-mouse and escalates SIGTERM"; SP "Windows termination"
 - Overlapping permission requests answered in order → P "answers overlapping session/request_permission calls"
 - `/remote-control start|status|stop` (30 s, 64 KiB, one in flight) → SP "createRemoteControl"; SP "parseRemoteControlStatus"
@@ -43,7 +44,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 
 ## 3. Sessions (owners: P, A)
 - New-session defaults `defaultModel`/`defaultEffort`/`defaultMode` (`auto`) via `session/set_model` + `session/set_config_option` → PM "new-session settings"; A "/new applies the saved default model"; A "an unadvertised default mode sends nothing"; P "default mode for new sessions"
-- `/resume`: `session/list` filtered by project root, builders excluded → SP "session filtering by root"; WU "filterSessionsByRoot"; A "filters /resume to the current workspace"
+- `/resume`: `session/list` filtered by project root, builders excluded → SP "session filtering by root"; WU "filterSessionsByRoot"; A "filters /resume to the current workspace"; P "paginates session/list"; P "rejects session/load for a missing session"
 - Resume restores saved model/effort/mode, skips missing models, one warning banner → A "resume restores the saved model, effort and mode"; P "restores saved model, effort, and mode even when"
 - Settings survive restart, crash, `/reload`, `/fork` → P "restores model, effort, and mode across restart()"
 - `/fork`, `/add-dir` (persisted), `/logout` → P "handles /fork, /add-dir"; P "a fresh agy process loads a session with the folders"
@@ -60,7 +61,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Background updates isolated, badges throttled, bursts coalesced → SS "isolates background chunk updates"; SS "Review Focus #2"
 - Status transitions, commands, usage, mode, config updates → SS "applies commands, usage, mode, config options"; SS "a thought chunk during an approval"
 - Usage summed; invalid `usage_update` rejected → SS "sums token usage"; SS "rejects invalid usage_update"
-- agy text stripped of terminal controls once at store entry, split 7-bit and 8-bit escapes joined (the held tail lives on its session, so stores with equal ids never share one; a failed reload drops the replay's tail), incomplete CSI dropped at turn end → SS "agent text reaching the store is free of terminal escapes"; SS "strips escapes and controls from available_commands_update"; SS "property tests: store sanitization and split invariance"; WU "stripTerminalControls"
+- agy text stripped of terminal controls once at store entry, split 7-bit and 8-bit escapes joined (the held tail lives on its session, so stores with equal ids never share one; a failed reload drops the replay's tail), incomplete CSI dropped at turn end → SS "agent text reaching the store is free of terminal escapes"; SS "sanitizes finalized display fields"; SS "matches whole and split chunk delivery"; WU "stripTerminalControls"
 - Tool-call parser (malformed → plain line) → FX "parseToolCall"
 - Tool output kept as first and last 2,048 chars with a marker → SS "tool result text"; CS "marks the dropped middle"
 - Bounded diffs, >64 KB precomputed → SS "captures bounded tool call diffs"
@@ -74,10 +75,10 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Focus on first one-time allow → PM "focuses the one-time allow"
 - Control bytes (C0, DEL, C1), lone CR, bidi/zero-width shown; tabs expanded; argv boundaries → PM "spells out escape sequences"; PM "expands tabs in diff lines"; PM "shows a lone carriage return"; PM "strips terminal controls from agy's labels"
 - Short terminals: every option shown, details ≥3 rows with `▼ N more lines`, else too-small screen → PM "permission modal in short terminals"; A "shows every permission option in a short terminal"; CL "the permission modal in the app"
-- `Esc` → cancelled; a new request cancels the pending one → PM "treats Enter as a no-op without options"; P "handles permissions, cancelTurn"
-- Permission mode, `Shift+Tab` cycles via `session/set_config_option` → A "editing session"; PM "ConfigPicker"
+- `Esc` → cancelled; overlapping requests queue in order and preserve the draft → A "cancels the pending permission along with the turn on Esc"; A "queues overlapping permissions unselected over a draft"; PM "treats Enter as a no-op without options"; P "handles permissions, cancelTurn"
+- Permission mode, `Shift+Tab` cycles via `session/set_config_option` → A "coalesces duplicate Shift+Tab mode changes"; PM "ConfigPicker"
 - `ask_question` picker: hides agy numbered text, wraps or cuts question, single/multi/Other, layered `Esc` → PM "AskQuestionPicker"; PM "ask_question layout and layered Esc"; PM "AskQuestionPicker in a few rows"; SS "handles ask_question lifecycle"; CS "hides trailing numbered choices"; CL "the ask_question picker in the app"
-- Approvals and questions end to end → A "inline approvals and ask_question"
+- Approvals and questions end to end → A "scrolls a long approval command"; A "submits comma-joined options"; A "clears ask_question Other input"; A "dismisses ask_question on Esc"
 
 ## 6. Prompt editing and history (owner: PI)
 - `Shift+Enter`/`Alt+Enter`/`\`+Enter newline; Enter on whitespace clears → PI "PromptInput editing keys"; PI "turns a backslash and Enter"; PI "clears a whitespace-only draft"; PI "Ctrl+Enter and Shift+Enter sequence classifiers"; legacy terminals: manual
@@ -88,7 +89,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Readline keys (`Ctrl+A/E/U/K/W/B/F/D/Y`, `Alt+D/B/F`, `Alt/Ctrl+Backspace` word delete, word moves) → PI "supports readline motions"; PI "Ctrl+B and Ctrl+F collapse"; PI "Home/End move within the visual row"; terminal Ctrl+Backspace bytes: manual
 - Selection and copy (`Shift`+arrows, `Ctrl+Shift+C`, mouse click/drag) → PI "PromptInput copy selection"; PI "PromptInput mouse selection"
 - Visual-line `↑`/`↓` with sticky column → PI "PromptInput vertical navigation"
-- History `↑`/`↓` and `Ctrl+R` search (both ways, one-chunk keys, paste into query) → PI "PromptInput history"; PI "PromptInput Ctrl+R reverse search"; PI "Ctrl+R search with keys batched"; PI "Ctrl+R steps back to newer matches"; A "editing session"
+- History `↑`/`↓` and `Ctrl+R` search (both ways, one-chunk keys, paste into query) → PI "PromptInput history"; PI "PromptInput Ctrl+R reverse search"; PI "Ctrl+R search with keys batched"; PI "Ctrl+R steps back to newer matches"; A "recalls the previous prompt with ↑"; A "finds a previous prompt via Ctrl+R"
 - `?` on empty opens help → A "opens the help overlay without a session"
 - Caret visible under `NO_COLOR` → PI "still draws the caret in inverse video"
 - Restored drafts (failed send, `pendingDraft`) → PI "PromptInput restore() and pendingDraft"
@@ -99,8 +100,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Image paste (`Ctrl+V`, empty bracketed paste) → `[Image #N]` chips → PI "PromptInput image chips"; PI "PromptInput late clipboard results"; X11 Ctrl+V: manual
 - Pasted image path (`~/`, `./`, `file://`, UNC, quoted) attaches; magic-byte MIME; 20 MB cap → CB "parsePastedPath"; CB "pasted image files"; CB "detectImageMimeType"
 - Chips dropped from history, kept on resume → A "recalls an image prompt with ↑"; PS "drops image chips from session prompts"
-- `@` mentions: fuzzy files/dirs, `Tab`/`Enter` inserts `@rel/path ` → PI "PromptInput @ mentions"; WU "findActiveMention"; WU "formatMentionInsertion"; WU "filterWorkspaceEntries"
-- `@path#Lx-y` line ranges: parsing, exact literal `#L` filename precedence, lazy bounded line count, overflow warning, verbatim send → WU "parseMentionRange"; WU "lets an exact literal filename containing #L win over range parsing"; PI "supports @path#Lx-y line ranges"; PI "ignores stale async line-count results"; PI "lets a literal filename containing #L found by the incomplete-index probe win"; A "sends @path#Lx-y line ranges verbatim"
+- `@` mentions: fuzzy files/dirs, `Tab`/`Enter` inserts `@rel/path ` → PI "PromptInput @ mentions"; WU "findActiveMention"; WU "formatMentionInsertion"; PI "preserves following prose when completing %s mid-line"; WU "filterWorkspaceEntries"
+- `@path#Lx-y` line ranges: parsing, exact literal `#L` filename precedence, lazy bounded line count, overflow warning, verbatim send → WU "parseMentionRange"; WU "lets an exact literal filename containing #L win over range parsing"; PI "supports @path#Lx-y line ranges"; PI "ignores stale async line-count results"; PI "prefers literal #L filenames when the partial index contains only %s"; A "sends @path#Lx-y line ranges verbatim"
 - Listing honors `.gitignore`, skips `.git/`, `node_modules/`, `.sgy/worktrees/` → WU "listWorkspaceEntries"; WU "rejects aliases into %s"
 - 10,000-entry cap, partial-index matching, exact-path probe → WU "matching a partial listing"; WU "probeWorkspacePath"; PI "PromptInput @ mentions over a partial index"
 - Mentions follow the active session's folder → A "@ suggestions follow the active session's folder"; PI "PromptInput @ mentions across a root change"
@@ -120,6 +121,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 ## 9. Slash commands (owner: SR)
 - `/` reaches agy only if advertised; else local or `Unknown command` (kept in history); `/a/b` path is a prompt; `/compact.` unknown → SR "dispatchSlash"; A "sends a prompt that starts with a path"; A "never sends a command word with a trailing dot"; A "slash command matrix"
 - Sessionless commands (`/usage`, `/quota`, `/config`, `/help`, `/commands`, `/resume`, `/restart`, `/logout`, `/remote-control`, `/new`, `/clear`) → SR "has a handler per local command"; SW "routes sessionless slash commands"
+- Reject advertised command names altered by sanitization and clean descriptions and hints → SS "rejects altered command identifiers and cleans descriptions and hints"
 - Menu: grouped Supergravity/agy/Skills, ranked, one row per command with aliases → SR "classifyAgentCommand and buildSlashSuggestions"; SR "slash menu ranking and aliases"; PI "PromptInput slash menu"; PI "PromptDropdown"
 - Bare `/` does nothing; destructive commands need the full name → PI "never runs a slash command on a bare"; SR "never puts a destructive command in the first row"
 - Local commands (`/model`, `/effort`, `/permissions-mode`, `/color`, `/plan`, `/rename`, `/focus`, `/init`, `/fork`, `/add-dir`, `/reload`, `/logout`, `/remote-control`, `/quota`) → SR "dispatchSlash"; A "applies every picker through the App"
@@ -137,14 +139,14 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `/diff` overlay: Staged/Unstaged/Untracked groups, one file's staged and unstaged diffs open separately, `n`/`p` hunks, "not attributed" line on its own row (kept under a long root at 80 columns), controls and bidi characters in the root, branch, names and lines spelled out, Git errors stripped, failed line counts said, non-Git/error/clean/capped states, stacked under 100 columns, `Esc` closes → PM "/diff overlay"
 - Windowed lists: `Home`/`End`, `PgUp`/`PgDn`, `Ctrl+N/P`, chunk-safe → PM "list navigation keys"; PM "keys coalesced into one stdin chunk"; PM "shared picker primitives"
 - Confirm row: `Cancel` focused on destructive, `y`/`n` → PM "confirm button row"
-- Failed model/config change → banner, session and permission kept → A "without orphaning permissions on model failure"
+- Failed `/model` switch shows an error and keeps the pending approval active → A "keeps a pending permission answerable after a failed /model switch"
 - ModelPicker: inline effort, mid-session confirm, Orchestrator presets → PM "ModelPicker"; PM "Orchestrator presets"; PM "applies the effort step to the model moved to"
-- Custom Orchestrator view (`s`/`d` save default) → PM "Custom Orchestrator"
+- Custom Orchestrator view (`s`/`d` save default) → PM "Enter applies without saving as default"; PM "s saves the edited setup as default"; A "applies every picker through the App"
 - EffortPicker: supported levels, `s` saves default, `≈N×` vs default → PM "EffortPicker"; PM "save-default and effort keys"; LS "computeEffortMultiplier"
 - ResumePicker filter → PM "resume picker filter"
 - Lazy overlays → PM "lazy overlay loading"
 - ContextPanel occupancy grid and token breakdown → CL "<ContextPanel />"; CL "buildOccupancyGrid"
-- Settings modal: Status/Config/Usage/Stats tabs, `←`/`→`/`Tab`, aligned values, one hint line → PM "<SettingsModal />"; PM "SettingsModal tabs, colors and motion"; PM "aligns config values"; PM "SettingsModal Config tab keys in one chunk"
+- Settings modal: Status/Config/Usage/Stats tabs, `←`/`→`/`Tab`, aligned values, one hint line → PM "<SettingsModal />"; PM "SettingsModal tabs, colors and motion"; PM "aligns config values"; PM "drops whole auto-compact hints as the edited value takes up more cells"; PM "SettingsModal Config tab keys in one chunk"
 - Usage tab, Stats tab (heatmap, streaks, `t` All/7d/30d) → PM "Usage tab shows quota buckets"; PM "Stats tab: heatmap"
 - Config → Chrome switches between standard and compact → PM "SettingsModal Config tab keys in one chunk"
 - Reduced motion row (`on (<cause>)`) → PM "toggles reduced motion"; PM "reduced motion row"
@@ -152,7 +154,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 
 ## 11. Transcript (owner: CS)
 - Arrival order thought → text → tools; braille spinner; `Thought for Ns` → CS "transcript scenario over the real App"; CS "thinking labels"; CS "thinking and checklist animation"
-- Hidden direction and zero-width marks in prose, titles, tool rows, output, diffs and `/view`. Recall and answers keep original values → SS "spells out hidden format characters", CS "tool call viewer", A "editing session" and "inline approvals and ask_question"
+- Hidden direction and zero-width marks in prose, titles, tool rows, output, diffs and `/view`. Recall and answers keep original values → SS "spells out hidden format characters", CS "tool call viewer", A "edits multi-line prompts with Alt+Enter"; A "reveals bidi controls in ask_question options"
 - `Ctrl+T` and `/find` search text, failures and edits. Tab changes scope, arrows and Enter navigate, → opens the call at a wrapped offset → CS "transcript search", "opens a search hit" and A "searches old failures"
 - Search keeps a draft and a stable hit as output arrives. Esc restores an entry anchor or tail. `Ctrl+O` toggles just that entry during search → CS "restores a pinned entry", "starts at the latest hit" and A "searches old failures"
 - Detail levels `minimal`/`balanced`/`detailed`, `/focus`, `Ctrl+O` per session → CS "streams thought, text, reads"; CS "minimal (focused) and detailed tool activity"; CS "balanced view grouping"; CS "minimal tool summary"
@@ -191,23 +193,23 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Overlay budget (permission ≤2 summary rows) → CL "never overcommits rows"
 
 ## 13. Agents view (owner: SW)
-- `←` opens, `→` re-enters → A "opens Agents view with Left Arrow"
+- `←` opens, `→` re-enters → A "opens Agents view with Left Arrow"; A "opens the Agents view on ← without calling session/list"
 - Compact Agents header and draft give more rows to sessions → SW "fits more sessions"
 - Header previews hovered session without switching → SW "the header follows the highlighted row"; A "updates Agents View header to hovered session"
 - Groups Needs input/Working/Idle, no redundant badges, `· current` → SW "groups badges as needsInput"; SW "labels rows without redundant"
 - Nested builders → SW "nests child Builder sessions"
-- `+ New session` row → SW "pins one + New session row"; A "inline effort selection from + New session"; A "creates session directly from + New session"
-- Draft editing, arrows only on empty input, launch-folder history, mentions, attachments, retries and main stash → SW "draft bar" and A "keeps the main stash"
+- `+ New session` row → SW "pins one + New session row"; A "inline effort selection from + New session"; A "creates session directly from + New session"; A "restores focus to + New session"; A "keeps a failed model-selection warning visible"
+- Draft editing, arrows only on empty input, launch-folder history, mentions, attachments, retries and main stash → SW "draft bar" and A "keeps the main stash"; A "shows a hint when submitting a slash command"; A "creates a new session before sending a prompt"
 - Draft bar: default preview, `Esc` twice clears, pasted newlines, chunk-safe, hint shortens → SW "draft bar"; SW "Esc twice clears the draft first"; A "the Agents draft previews and creates the saved default"
 - Gemini quota strip → SW "compact Gemini quota indicator"
 - `open-sessions.json` rows restored as Idle, lazy load, `Loading "<title>"…` → SW "lists unloaded persisted sessions under Idle"; SW "with a Loading"; A "persists non-closed Agents sessions across restart"
-- Close with 2×`Ctrl+X` in 2 s (never deletes history) → SW "Ctrl+X cancels first"; SW "asks to close an idle session"
+- Close with 2×`Ctrl+X` in 2 s (never deletes history) → SW "Ctrl+X cancels first"; SW "asks to close an idle session"; A "retries closing a session with double Ctrl+X"
 - `↑ N more · ↓ M more` → SW "shows how many sessions are above and below"
 - Shared checkouts: branch, `⚠ shared`, header warning, bounded git lookups → SW "Agents rows that share a checkout"; WU "readCheckout"; SS "checkout lookups"
 - Full scenario → SW "Agents view scenario"
 
 ## 14. Orchestrator (owner: P)
-- Opt-in `orchestrator.enabled`; MCP bridge + stdio shim with `delegate_task`, `tools/list_changed`, per-session HMAC token auth, revocation & socket invalidation → P "per-session MCP auth"; P "round-trips initialize, ping, tools/list, and tools/call over the real stdio shim"; P "pushes notifications/tools/list_changed"; P "invalidates connected shims on unbindSession and clearSessionBindings"; P "OrchestratorMcpServer & stdio MCP shim"; SP "mcp probe"
+- Opt-in `orchestrator.enabled`; MCP bridge + stdio shim with `delegate_task`, `tools/list_changed`, per-session HMAC token auth, concurrent delegation to distinct parents, revocation & socket invalidation → P "per-session MCP auth"; P "round-trips initialize, ping, tools/list, and tools/call over the real stdio shim"; P "pushes notifications/tools/list_changed"; P "invalidates connected shims on unbindSession and clearSessionBindings"; P "OrchestratorMcpServer & stdio MCP shim"; SP "mcp probe"
 - `delegate_task` effort `low|medium|high|xhigh` → P "attaches MCP only to parent sessions"
 - Depth cap 1 (`mcpServers: []` on builders) → P "attaches MCP only to parent sessions"
 - Warm reuse, recycle after 12 turns → P "reuses warm builders"
@@ -220,7 +222,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - A keepalive ping is cancelled once and never cancels Builders; a cancelled, failed or rejected ping ends quietly in `done`; a real prompt pre-empts it (one cancel, then one send; the pre-empted ping is not counted as activity), a ping waiting behind a load yields to a waiting prompt; a visible Planner cancel still stops Builders; the footer says "Refreshing the Planner cache…" → P "a hidden Planner ping that", "a real prompt pre-empts a held Planner ping", "a visible Planner cancellation", "a ping that reaches sendPrompt while a real prompt waits"; PQ "a prompt typed during a hidden Planner ping goes first"
 - Footer `Orch:`, live builder strip → CL "Orchestrator footer status and live builders"; A "displays Orch: status in Footer"
 - Config patches → PS "merges partial orchestrator patches"
-- Bridge attach state across resume/restart; native `invoke_subagent` shown with its normal permission flow → P "X-020"
+- Bridge attach state across resume/restart; native `invoke_subagent` shown with its normal permission flow → P "a successful resume attaches a previously unconnected Planner"; P "restart revokes the connected shim and reattaches the same Planner on a fresh slot"; P "native invoke_subagent updates next to a delegate_task call"
 - Planner choosing `delegate_task` over native subagents → manual
 
 ## 15. Quota, stats and context (owners: Q, LS)
@@ -256,8 +258,10 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - SGR mouse decoding → TE "SGR mouse decoding"
 - Kitty keyboard negotiation → TE "kitty keyboard negotiation"; per-terminal support: manual
 - Color modes: truecolor detection, ANSI16, `NO_COLOR` (keeps bold/inverse), `FORCE_COLOR` → TE "terminal capabilities"; CL "supportsTruecolor"; TE "color mode from FORCE_COLOR"; TE "keeps chalk's level under NO_COLOR"; CL "NO_COLOR removes every color escape"; appearance: manual
-- Light & colorblind palettes, WCAG/Machado contrast, OSC 11 / `COLORFGBG` background detection, live theme settings (`Settings` and `/config`), `KeyHints` narrow-width dropping & static overlay-hint policy → TE "palette contrast and colorblind distinguishability"; TE "every catalog model accent meets 4.5:1 on light backgrounds"; TE "terminal background detection (OSC 11 and COLORFGBG)"; PM "persists theme and colorblind changes from Settings and /config"; CL "KeyHints"; SP "keeps overlay key hints in KeyHints.tsx and shortcuts.ts"; real terminals & tmux: manual
-- Per-model accent, 12 `/color` accents → A "applies every picker through the App" (colors themselves not tested by policy)
+- Light and colorblind palettes, WCAG/Machado contrast and live settings → TE "palette contrast and colorblind distinguishability"; TE "every catalog model accent meets 4.5:1 on light backgrounds"; PM "persists theme and colorblind changes from Settings and /config"
+- OSC 11 / `COLORFGBG` background detection, bounded reply handling and stdin restoration → TE "terminal background detection (OSC 11 and COLORFGBG)"; TE "restores raw mode, falls back to COLORFGBG and returns keys on timeout"; TE "bounds reply detection without losing input"; TE "reads a pre-paused raw stream and restores its state and listeners"; real terminals & tmux: manual
+- `KeyHints` drops whole hints at narrow widths, with a static check for overlay hints → CL "KeyHints"; SP "keeps overlay key hints in KeyHints.tsx and shortcuts.ts"
+- Per-model accent, 12 `/color` accents → A "applies every picker through the App"; TE "light session accents stay legible without changing pill fills or losing pill contrast"; TE "effort previews respect a live no-color theme"
 - One `AnimationClock`; reduced motion (`reducedMotion`, `SUPERGRAVITY_REDUCED_MOTION`) → TE "AnimationClock"; TE "useAnimationTick"; TE "reduced motion"
 - `Ctrl+L` clear and repaint → CL "Ctrl+L redraw"
 - `Ctrl+Z` suspend: whole job stopped (agy too) with the terminal restored; `bg` switches no terminal mode on (the job stops again on SIGTTOU); `fg` brings back screen and draft at the size set while stopped, with no job-control notice; no job control → notice, app comes back; Windows → notice, nothing stopped → C "Ctrl+Z under job control"; C "Ctrl+Z without job control"; TE "on Windows shows a notice"
@@ -279,7 +283,7 @@ Format: what → why untestable → how to check. Also do the per-release list i
 - OSC 52 reaching the system clipboard → terminal and tmux settings (tmux 3.3+ drops the wrapped form) → copy over SSH and inside default tmux.
 - Bell / OSC 9 actually shown → terminal and OS decide → background permission in iTerm2, kitty, WezTerm, Windows Terminal.
 - How colors look (truecolor/256/16; pill labels black or white on their color, not gray) → appearance and ANSI not tested by policy → light and dark themes; pills `peach`/`sand`/`lime`/`rose` in Header, Agents, `/resume` on GNOME Console and Konsole, truecolor and `COLORTERM= TERM=xterm`.
-- OSC 11 background detection per terminal and under tmux → terminal and multiplexer replies vary (tmux answers with its own default background; some consoles never answer) → start `sgy` with `theme: auto` on GNOME Console light, Konsole Breeze light, macOS Terminal "Basic", and inside tmux.
+- OSC 11 background detection per terminal and under tmux → terminal and multiplexer replies vary (tmux answers with its own default background; some consoles never answer) → start `sgy` with `theme: auto` on dark and light terminals (GNOME Console light, Konsole Breeze light, macOS Terminal "Basic"), directly and inside tmux.
 - Light-theme legibility per terminal → real terminal backgrounds and ANSI16 schemes differ from reference `#FFFFFF` → inspect approval box, diffs, usage bar, and session pills on light terminals.
 - Colorblind palettes on real screens → Machado 2009 simulation is an approximation → enable `colorblind` on dark and light terminals and inspect diffs, status icons, and warnings through a color-vision simulator on a screenshot.
 - Emoji/CJK/ZWJ widths outside tmux → terminals disagree → `漢字 👨‍👩‍👧 🇧🇷 é` in macOS Terminal and Windows conhost.
