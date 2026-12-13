@@ -158,5 +158,20 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - A late Planner ping could dispatch a waiting prompt after a session error. Recheck the session after cancellation before sending.
   - Startup RPCs can precede mouse reporting. The SIGTERM test now waits for both. On Windows, relative fixtures must share the checkout drive and cleanup retries transient locks on `agy.cmd`.
 
+### 0.7.0 — themes, mention ranges, model drift and session isolation (PR #12, 13 December 2026)
+
+- **Light and colorblind themes:** added light, dark-colorblind and light-colorblind `SemanticPalette`s (WCAG ≥ 4.5:1 text, ≥ 3:1 borders, Okabe-Ito / Machado 2009 ΔE ≥ 25 status separation, HSL contrast adjustment for light model accents), startup `OSC 11` background detection with `COLORFGBG` fallback, and live `theme` (`auto`/`dark`/`light`) and `colorblind` settings in `config.json`, Settings › Config and `/config get|set`.
+- **Unified overlay hints and titles:** added a shared `KeyHints` component backed by centralized `KEYS` in `shortcuts.ts` that drops lowest-priority hints whole at narrow widths, and standardized overlay titles to sentence case.
+- **`@path#Lx-y` mention line ranges:** local range completion with lazy bounded (1 MiB) line counts and out-of-range warnings, literal filenames taking precedence over range probes, and zero prompt overhead.
+- **Model catalog drift:** exact-ID catalog comparison against `CATALOG_VERIFIED_AGY` (`1.5.25`) logged once per connection in `--debug`, Status tab unknown-model notices derived from active session models, and version-gated effort defaults and preset labels.
+- **Per-session MCP bridge isolation:** per-session `HMAC-SHA256` tokens from a private 32-byte key, discovery before binding, live binding required for `delegate_task`, socket teardown on `unbindSession`/`resetLinks`, and persistent redaction of issued and revoked tokens in logs and echoed payloads.
+- **Engineering health:** split `App.tsx`, `chat-selection.ts` and `PromptInput.tsx` by concern; added `fast-check` property tests across all `SESSION_UPDATE_HANDLERS` ingresses and Markdown rendering and split the remaining long scenario tests; added recorded CI benchmarks (`.github/workflows/bench.yml`) with machine metadata and `historyRecordMs` timing.
+- **Deferred:** async `history.json` writes await the state-file locking fix; the README orchestrator section awaits live real-agy delegation passing `MANUAL-TESTS.html` §1.
+- **Difficulties:**
+  - Property tests caught unsanitized `available_commands_update` fields (`name`, `description`, `input.hint`) and `tool_call` display fields (`title`, `summary`, `command`, `subagent.role`, diff paths); command identifiers that would change during sanitization are now rejected rather than rewritten into another routable command.
+  - Startup `OSC 11` probing can receive oversized or split chunks; non-reply bytes are retained in order and pending OSC input is filtered before Ink reads stdin, with stream restoration on timeout, failure or early SIGINT.
+  - Unclosed quoted `@` mentions stop at the next word boundary after the cursor so mid-line completion preserves following prose, and literal filenames like `x#L1` win over range probes even in partial indexes.
+  - Live theme changes must pass the active palette into effort previews and keep pill fills separate from light foregrounds; inline editors must budget `KeyHints` against remaining row width rather than full terminal width.
+
 ## Next
-Planned versions (0.4.1–0.7.0) are in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
+Planned versions (0.4.1) are in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
