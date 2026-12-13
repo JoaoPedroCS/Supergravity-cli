@@ -217,7 +217,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
                 <Text color={semantic.statusWarning} wrap="truncate">
                   {line.wasBusy
                     ? "Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it"
-                    : `Close "${badgeTitle(line.badge, localMeta).text}"? Ctrl+X again within 2s · Esc keeps it`}
+                    : `Close "${badgeTitle(line.badge, localMeta).text}"? Ctrl+X again within 2s; Esc keeps it`}
                 </Text>
               </Box>
             );

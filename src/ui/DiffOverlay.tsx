@@ -22,7 +22,7 @@ import {
   type PagerPosition,
 } from "./tool-call-view.js";
 import { PickerFrame } from "./use-windowed-list.js";
-import { keyHints } from "./shortcuts.js";
+import { shortcutHints } from "./shortcuts.js";
 
 /** Where `/diff` reads from; injectable so tests can hand it fixed results. */
 export interface DiffReader {
@@ -173,7 +173,8 @@ export function DiffOverlay({
     <PickerFrame
       title="Working-tree changes"
       {...(location ? { subtitle: truncateCells(location, width) } : {})}
-      hint={keyHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")}
+      hint={shortcutHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")}
+      columns={columns}
       showSpacer={false}
     >
       <Text dimColor wrap="truncate-end">

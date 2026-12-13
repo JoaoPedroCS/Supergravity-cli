@@ -88,6 +88,8 @@ export interface OrchestratorMcpServerOptions {
   onDelegateTask: (parentSessionId: string, args: DelegateTaskArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
   /** Optional sink for bridge events; a throwing sink never affects the bridge. */
   onEvent?: (event: McpBridgeEvent) => void;
+  /** Called with each newly issued per-session token before it is handed out, for redaction. */
+  onTokenIssued?: (token: string) => void;
 }
 
 interface ClientConnectionState {
@@ -234,10 +236,13 @@ function resolveShimCommandArgs(): string[] {
 }
 
 export class OrchestratorMcpServer {
-  private readonly token = crypto.randomBytes(32).toString("hex");
-  private readonly secrets = new Set([this.token]);
+  private readonly signingKey = crypto.randomBytes(32);
+  /** All issued tokens, kept forever (even after revocation) so echoes and logs stay scrubbed. */
+  private readonly secrets = new Set<string>();
+  private readonly issuedSessions = new Set<string>();
   private readonly onDelegateTask: OrchestratorMcpServerOptions["onDelegateTask"];
   private readonly onEvent: OrchestratorMcpServerOptions["onEvent"];
+  private readonly onTokenIssued: OrchestratorMcpServerOptions["onTokenIssued"];
   private connectionSeq = 0;
   private readonly clients = new Set<ClientConnectionState>();
   private readonly sessionAliases = new Map<string, string>();
@@ -256,6 +261,26 @@ export class OrchestratorMcpServer {
     this.serializedTool = JSON.stringify(buildDelegateTaskTool(this.toolOptions));
     this.onDelegateTask = options.onDelegateTask;
     this.onEvent = options.onEvent;
+    this.onTokenIssued = options.onTokenIssued;
+  }
+
+  private deriveToken(sessionId: string): string {
+    return crypto.createHmac("sha256", this.signingKey).update(sessionId).digest("hex");
+  }
+
+  /** Issue (and register for redaction) the per-session token for `sessionId`. */
+  issueToken(sessionId: string): string {
+    const token = this.deriveToken(sessionId);
+    this.issuedSessions.add(sessionId);
+    this.secrets.add(token);
+    if (this.onTokenIssued) {
+      try {
+        this.onTokenIssued(token);
+      } catch {
+        // Diagnostics never interrupt token issuance.
+      }
+    }
+    return token;
   }
 
   private emit(event: McpBridgeEvent): void {
@@ -350,10 +375,6 @@ export class OrchestratorMcpServer {
     return this.port;
   }
 
-  getToken(): string {
-    return this.token;
-  }
-
   updateToolOptions(patch: Partial<DelegateTaskToolOptions>): boolean {
     const next: DelegateTaskToolOptions = {
       builderModel: patch.builderModel ?? this.toolOptions.builderModel,
@@ -388,27 +409,41 @@ export class OrchestratorMcpServer {
   }
 
   clearSessionBindings(): void {
+    this.issuedSessions.clear();
     this.sessionAliases.clear();
+    for (const client of this.clients) {
+      client.socket.destroy();
+    }
   }
 
   unbindSession(id: string): void {
-    this.sessionAliases.delete(id);
+    const revoked = new Set<string>([id]);
     for (const [alias, real] of this.sessionAliases.entries()) {
-      if (real === id) {
+      if (real === id || alias === id) {
+        revoked.add(alias);
         this.sessionAliases.delete(alias);
+      }
+    }
+    for (const sid of revoked) {
+      this.issuedSessions.delete(sid);
+    }
+    for (const client of this.clients) {
+      if (client.authenticated && revoked.has(client.sessionId)) {
+        client.socket.destroy();
       }
     }
   }
 
   buildMcpServerEntry(parentSessionId: string): McpServerStdio {
     const port = this.getPort();
+    const token = this.issueToken(parentSessionId);
     return {
       name: MCP_SERVER_NAME,
       command: process.execPath,
       args: resolveShimCommandArgs(),
       env: [
         { name: "SUPERGRAVITY_MCP_PORT", value: String(port) },
-        { name: "SUPERGRAVITY_MCP_TOKEN", value: this.token },
+        { name: "SUPERGRAVITY_MCP_TOKEN", value: token },
         { name: "SUPERGRAVITY_PARENT_SESSION_ID", value: parentSessionId },
       ],
     };
@@ -422,6 +457,7 @@ export class OrchestratorMcpServer {
       client.socket.destroy();
     }
     this.clients.clear();
+    this.issuedSessions.clear();
     this.sessionAliases.clear();
 
     const server = this.server;
@@ -523,7 +559,10 @@ export class OrchestratorMcpServer {
     }
     const token = nonEmptyString(parsed.token);
     const sessionId = nonEmptyString(parsed.sessionId);
-    if (!token || !sessionId || !timingSafeTokenMatch(this.token, token)) {
+    if (!token || !sessionId || !this.issuedSessions.has(sessionId)) {
+      return false;
+    }
+    if (!timingSafeTokenMatch(this.deriveToken(sessionId), token)) {
       return false;
     }
     state.authenticated = true;
@@ -546,6 +585,10 @@ export class OrchestratorMcpServer {
   }
 
   private async handleJsonRpcLine(state: ClientConnectionState, line: string): Promise<void> {
+    if (!this.issuedSessions.has(state.sessionId)) {
+      state.socket.destroy();
+      return;
+    }
     let message: unknown;
     try {
       message = scrubBridgePayload(JSON.parse(line) as unknown, this.secrets);
@@ -643,8 +686,16 @@ export class OrchestratorMcpServer {
         return;
       }
 
+      const parentSessionId = this.sessionAliases.get(state.sessionId);
+      if (!parentSessionId) {
+        callEvent("handler-threw");
+        if (hasId) {
+          this.sendError(state.socket, id, -32000, "Session is not bound");
+        }
+        return;
+      }
+
       try {
-        const parentSessionId = this.sessionAliases.get(state.sessionId) ?? state.sessionId;
         const result = await this.onDelegateTask(parentSessionId, validated.value);
         callEvent(delegateResultOutcome(result));
         if (hasId) {

@@ -143,13 +143,15 @@ function normalizeAvailableCommands(raw: unknown): AvailableCommand[] | null {
     if (!isRecord(item) || typeof item.name !== "string" || typeof item.description !== "string") {
       continue;
     }
+    // Routing must only match the exact identifier advertised by agy.
+    if (cleanTranscriptText(item.name, { scope: "all" }) !== item.name) continue;
     let input: AvailableCommand["input"] = null;
     if (isRecord(item.input) && typeof item.input.hint === "string") {
-      input = { hint: item.input.hint };
+      input = { hint: cleanTranscriptText(item.input.hint, { scope: "prose" }) };
     }
     commands.push({
       name: item.name,
-      description: item.description,
+      description: cleanTranscriptText(item.description, { scope: "prose" }),
       ...(item.input !== undefined ? { input } : {}),
     });
   }

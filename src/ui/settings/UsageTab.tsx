@@ -44,12 +44,14 @@ function QuotaBarRow({
   bucket,
   barWidth,
   colorMode,
+  semantic,
 }: {
   bucket: NonNullable<QuotaViewState["snapshot"]>["groups"][number]["buckets"][number];
   barWidth: number;
   colorMode: ColorMode;
+  semantic: ReturnType<typeof useTheme>["semantic"];
 }): React.JSX.Element {
-  const color = usageColor(bucket.usedPercent, colorMode);
+  const color = usageColor(bucket.usedPercent, colorMode, semantic);
   const { filled, empty } = formatQuotaBar(bucket.usedPercent, barWidth);
   const label = formatBucketLabel(bucket.window, bucket.name).padEnd(BAR_LABEL_WIDTH);
   const pct = `${bucket.usedPercent}%`.padStart(4);
@@ -186,6 +188,7 @@ export function UsageTabView({
               bucket={bucket}
               barWidth={barWidth}
               colorMode={colorMode}
+              semantic={semantic}
             />,
           );
         }

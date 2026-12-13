@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import React, { act } from "react";
+import fc from "fast-check";
+import stringWidth from "string-width";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionState, ToolCallRecord, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
@@ -11,7 +13,7 @@ import { renderTty, waitForFrame } from "../helpers/ui.js";
 import { cellWidth as cellWidthOf } from "../../src/ui/text-layout.js";
 import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
-import { Box, Text, useStdin, type DOMElement } from "ink";
+import { Box, renderToString, Text, useStdin, type DOMElement } from "ink";
 import { toolCallHeader } from "../../src/ui/ToolCallRow.js";
 import {
   listViewableCalls,
@@ -34,18 +36,20 @@ import {
 } from "../../src/ui/ChatStream.js";
 import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
 import { formatInlineLineText, parseInlineSegments, splitMarkdownBlocks } from "../../src/ui/chat-markdown.js";
+import { cleanTranscriptText } from "../../src/util/terminal-text.js";
+import { markdownDocArb, PROPERTY_RUNS, PROPERTY_SEED } from "../helpers/terminal-text-arb.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
 import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
 import { computeVirtualWindow, estimateEntryRows, extractUnmountedVirtualRows } from "../../src/ui/chat-virtual.js";
 import {
   clipContentSelectionToViewport,
   extractSelectedText,
-  extractVisibleLinesFromViewport,
   getSelectionOverlaySlices,
   normalizeSelection,
-  useChatMouseSelection,
   type ViewportLine,
-} from "../../src/ui/chat-selection.js";
+} from "../../src/ui/chat-selection-model.js";
+import { extractVisibleLinesFromViewport } from "../../src/ui/chat-selection-paint.js";
+import { useChatMouseSelection } from "../../src/ui/use-chat-mouse-selection.js";
 import { ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { ActivityDock } from "../../src/ui/ActivityDock.js";
@@ -4084,5 +4088,33 @@ describe("transcript search", () => {
     await until(inst, (f) => f === middle);
     await act(async () => ref.current!.setScroll(null));
     await until(inst, (f) => f.includes("message-39."));
+  });
+
+  it("renders generated Markdown without throwing, fitting every row within width and preserving visible words", () => {
+    const longWord = "tok12345678901234567890";
+    const fence = ["```long-language-name", longWord, "```"].join("\n");
+    fc.assert(
+      fc.property(markdownDocArb, ({ markdown, words, width }) => {
+        const cleaned = cleanTranscriptText(markdown, { keepLayout: true, scope: "prose" });
+        const frame = renderToString(
+          <FormattedMarkdown
+            text={cleaned}
+            contentWidth={width}
+            linkOptions={{ hyperlinksEnabled: false, fileIcons: "unicode", chatDetail: "detailed" }}
+          />,
+          { columns: width },
+        );
+        const plain = stripAnsi(frame);
+        for (const row of plain.split("\n")) expect(stringWidth(row)).toBeLessThanOrEqual(width);
+        // Rejoin code continuations only. A numbered list's next row starts with a digit.
+        const visible = plain.replace(/\n▎ /g, "").match(/tok\d+/g) ?? [];
+        expect(new Set(visible)).toEqual(new Set(words));
+      }),
+      {
+        seed: PROPERTY_SEED,
+        numRuns: PROPERTY_RUNS,
+        examples: [[{ markdown: fence, words: [longWord], width: 20 }]],
+      },
+    );
   });
 });

@@ -13,6 +13,8 @@ import { collapseWhitespace } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
+import { KeyHints, type KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { PickerFrame } from "./use-windowed-list.js";
 
 export interface CustomOrchestratorSelection {
@@ -122,6 +124,7 @@ function InlineEffortSlider({
   focused: boolean;
   accent: string | undefined;
 }): React.JSX.Element {
+  const theme = useTheme();
   if (levels.length === 0 || !selectedEffort) {
     return (
       <Box flexDirection="row" flexShrink={0}>
@@ -138,7 +141,7 @@ function InlineEffortSlider({
 
   const selectedIdx = Math.max(0, levels.indexOf(selectedEffort));
   const effortLabel = getEffortDescription(selectedEffort, modelId).label;
-  const selectedColor = getEffortLevelColor(selectedEffort, modelId);
+  const selectedColor = getEffortLevelColor(selectedEffort, modelId, theme);
 
   return (
     <Box flexDirection="row" flexShrink={0}>
@@ -149,7 +152,7 @@ function InlineEffortSlider({
       {levels.map((level, index) => {
         const filled = index <= selectedIdx;
         const isSelected = index === selectedIdx;
-        const color = filled ? getEffortLevelColor(level, modelId) : undefined;
+        const color = filled ? getEffortLevelColor(level, modelId, theme) : undefined;
         const dot = isSelected ? "◉" : filled ? "●" : "○";
         return (
           <React.Fragment key={level}>
@@ -319,9 +322,22 @@ export function CustomOrchestratorView({
   const nameWidth = Math.max(plannerName.length, builderName.length);
   const posWidth = Math.max(plannerPos.length, builderPos.length);
 
-  const footerHint = defaultOnly
-    ? "↑↓ role · Tab model/effort · ←→ change · Enter save default · Esc back"
-    : "↑↓ role · Tab model/effort · ←→ change · Enter apply · s save default · Esc back";
+  const footerHints: readonly KeyHint[] = defaultOnly
+    ? [
+        { keys: KEYS.upDown, action: "role" },
+        { keys: KEYS.tab, action: "model/effort" },
+        { keys: KEYS.leftRight, action: "change" },
+        { keys: KEYS.enter, action: "save default" },
+        { keys: KEYS.esc, action: "back" },
+      ]
+    : [
+        { keys: KEYS.upDown, action: "role" },
+        { keys: KEYS.tab, action: "model/effort" },
+        { keys: KEYS.leftRight, action: "change" },
+        { keys: KEYS.enter, action: "apply" },
+        { keys: "s", action: "save default" },
+        { keys: KEYS.esc, action: "back" },
+      ];
 
   const showXhighWarning = effectiveBuilderEffort === "xhigh";
   const contentRows = (narrow ? 4 : 2) + (showXhighWarning ? 1 : 0);
@@ -366,7 +382,8 @@ export function CustomOrchestratorView({
   return (
     <PickerFrame
       title="Custom Orchestrator"
-      {...(!showFooterRow ? { hint: footerHint } : {})}
+      {...(!showFooterRow ? { hint: footerHints } : {})}
+      columns={safeColumns}
       condensed={condensed}
       showTitle={showTitle}
       showSpacer={!condensed}
@@ -433,9 +450,7 @@ export function CustomOrchestratorView({
       </Box>
       {showFooterRow ? (
         <Box marginTop={showSpacers ? 1 : 0} overflow="hidden">
-          <Text dimColor wrap="truncate">
-            {footerHint}
-          </Text>
+          <KeyHints hints={footerHints} maxWidth={Math.max(0, safeColumns - (condensed ? 2 : 4))} />
         </Box>
       ) : null}
     </PickerFrame>

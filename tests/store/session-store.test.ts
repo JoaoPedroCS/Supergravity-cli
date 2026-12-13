@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import fc from "fast-check";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,14 @@ import { createInMemorySessionMetaStore, createLocalSessionMetaStore } from "../
 import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/ask-question.js";
 import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
+import { SESSION_UPDATE_HANDLERS } from "../../src/store/session-updates.js";
+import {
+  FORBIDDEN_CONTROL_RE,
+  PROPERTY_RUNS,
+  PROPERTY_SEED,
+  splitIntoChunksArb,
+  terminalTextArb,
+} from "../helpers/terminal-text-arb.js";
 import { mapStatusToBadge } from "../../src/store/session-transitions.js";
 import { FIRST_PROMPT_TITLE_MAX_CHARS, resolveSessionDisplayTitle } from "../../src/store/session-title.js";
 import type {
@@ -1900,6 +1909,43 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     }
   });
 
+  it("rejects altered command identifiers and cleans descriptions and hints", () => {
+    const store = storeWithSession();
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "available_commands_update",
+      availableCommands: [
+        { name: "pl\u0000an", description: "invalid" },
+        { name: "pl\u001b[31man", description: "invalid" },
+        { name: "pl\u202ean", description: "invalid" },
+        {
+          name: "plan",
+          description: `Run ${CONCEAL} plan\u0007`,
+          input: { hint: `arg ${OSC52_IN_LINK}` },
+        },
+      ],
+    });
+    expect(store.getSession("s-1")!.availableCommands).toEqual([
+      { name: "plan", description: "Run HID plan", input: { hint: "arg X" } },
+    ]);
+  });
+
+  it("strips escapes and controls from tool_call title, summary, command, and subagent role", () => {
+    const store = storeWithSession();
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-clean",
+      name: "invoke_subagent",
+      title: `Run ${CONCEAL}\u0000`,
+      args: { Role: `Agent\u001b[31m`, command: `ls\u0007`, toolSummary: `List ${OSC52_IN_LINK}` },
+      status: "completed",
+    });
+    const tc = store.getSession("s-1")!.activeTurn!.toolCalls[0]!;
+    expect(tc.title).toBe("Run HID");
+    expect(tc.summary).toBe("List X");
+    expect(tc.command).toBe("ls");
+    expect(tc.subagent).toEqual({ role: "Agent" });
+  });
+
   // Closed sequences in every introducer form, each wrapped as "a<seq>b".
   const CLOSED_SEQUENCES = [
     "\u009b31m",
@@ -1993,12 +2039,14 @@ describe("agent text reaching the store is free of terminal escapes", () => {
       title: "Edit",
       kind: "edit",
       status: "completed",
-      content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: `b ${OSC52_IN_LINK}\n` }],
+      content: [{ type: "diff", path: `a${OSC52_IN_LINK}.ts`, oldText: "a\n", newText: `b ${OSC52_IN_LINK}\n` }],
     });
     const session = store.getSession("s-1")!;
     expect(session.title).toBe("Title X");
     expect(session.taskSteps?.[0]?.title).toBe("Step HID");
     const diff = session.activeTurn!.toolCalls[0]!.diffs![0]!;
+    expect(diff.path).toBe("aX.ts");
+    expect(session.activeTurn!.toolCalls[0]!.diffPaths).toEqual(["aX.ts"]);
     expect(diff.newText).toBe("b X\n");
   });
 
@@ -2394,5 +2442,174 @@ describe("checkout lookups", () => {
     store.refreshCheckouts(["/launch"]);
     expect(store.getCheckout("/workspace/s1")).toBeUndefined();
     expect(badgeOf(store, "s1")?.checkout).toBeUndefined();
+  });
+});
+
+const STREAM_UPDATES = ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"] as const;
+
+function streamFields(session: SessionState): string[] {
+  return session.entries.flatMap((entry) => [
+    ...(entry.text ? [entry.text] : []),
+    ...entry.blocks.flatMap((block) => (block.kind === "text" || block.kind === "thought" ? [block.text] : [])),
+  ]);
+}
+
+function stepFields(session: SessionState) {
+  const block = session.entries[0]!.blocks.find((block) => block.kind === "steps")!;
+  const step = block.steps[0]!;
+  return [step.title, step.description];
+}
+
+describe("property tests: store sanitization and split invariance", () => {
+  const NON_TEXT_HANDLERS = new Set(["usage_update", "current_mode_update", "config_option_update"]);
+  const TEXT_INGRESSES: ReadonlyArray<{
+    name: string;
+    handlerKey?: string;
+    feed: (store: SessionStore, text: string) => void;
+    fields: (session: SessionState) => (string | null | undefined)[];
+  }> = [
+    ...STREAM_UPDATES.map((sessionUpdate) => ({
+      name: sessionUpdate,
+      handlerKey: sessionUpdate,
+      feed: (store: SessionStore, text: string) =>
+        store.applySessionUpdate("s1", { sessionUpdate, content: { type: "text", text } }),
+      fields: streamFields,
+    })),
+    {
+      name: "beginTurn",
+      feed: (store, text) => store.beginTurn("s1", text),
+      fields: (session) => [session.entries[0]!.text],
+    },
+    ...(["tool_call", "tool_call_update"] as const).map((sessionUpdate) => ({
+      name: sessionUpdate,
+      handlerKey: sessionUpdate,
+      feed: (store: SessionStore, text: string) => {
+        if (sessionUpdate === "tool_call_update") {
+          store.applySessionUpdate("s1", { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "initial" });
+        }
+        store.applySessionUpdate("s1", {
+          sessionUpdate,
+          toolCallId: "tc-1",
+          name: "invoke_subagent",
+          title: text,
+          rawInput: { Role: text, command: text, toolSummary: text },
+          status: "completed",
+          content: [
+            { type: "content", content: { type: "text", text } },
+            { type: "diff", path: text, oldText: text, newText: text },
+          ],
+        });
+      },
+      fields: (session: SessionState) => {
+        const call = session.entries[0]!.toolCalls[0]!;
+        const diff = call.diffs![0]!;
+        return [
+          call.title,
+          call.summary,
+          call.command,
+          call.subagent?.role,
+          call.resultText,
+          call.diffPaths?.[0],
+          diff.path,
+          diff.oldText,
+          diff.newText,
+        ];
+      },
+    })),
+    {
+      name: "plan",
+      handlerKey: "plan",
+      feed: (store, text) =>
+        store.applySessionUpdate("s1", {
+          sessionUpdate: "plan",
+          entries: [{ content: text, description: text, status: "in_progress" }],
+        }),
+      fields: stepFields,
+    },
+    {
+      name: "update_steps",
+      handlerKey: "tool_call",
+      feed: (store, text) =>
+        store.applySessionUpdate("s1", {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps",
+          name: "update_steps",
+          rawInput: { steps: [{ title: text, description: text }] },
+        }),
+      fields: stepFields,
+    },
+    {
+      name: "session_info_update",
+      handlerKey: "session_info_update",
+      feed: (store, text) => store.applySessionUpdate("s1", { sessionUpdate: "session_info_update", title: text }),
+      fields: (session) => [session.title],
+    },
+    {
+      name: "available_commands_update",
+      handlerKey: "available_commands_update",
+      feed: (store, text) =>
+        store.applySessionUpdate("s1", {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "cmd", description: text, input: { hint: text } }],
+        }),
+      fields: (session) => {
+        const command = session.availableCommands[0]!;
+        return [command.description, command.input?.hint];
+      },
+    },
+  ];
+
+  it("covers every handler registered in SESSION_UPDATE_HANDLERS", () => {
+    const covered = new Set<string>([
+      ...NON_TEXT_HANDLERS,
+      ...TEXT_INGRESSES.map((row) => row.handlerKey).filter((k): k is string => k !== undefined),
+    ]);
+    for (const key of Object.keys(SESSION_UPDATE_HANDLERS)) {
+      expect(covered.has(key), `Missing property row for SESSION_UPDATE_HANDLERS.${key}`).toBe(true);
+    }
+  });
+
+  it.each(TEXT_INGRESSES)("sanitizes finalized display fields for $name", ({ feed, fields }) => {
+    fc.assert(
+      fc.property(terminalTextArb, (input) => {
+        const store = new SessionStore({ badgeThrottleMs: 0 });
+        store.upsertSession(makeSession("s1"));
+        // Keep even all-control samples observable in fields that reject empty strings.
+        feed(store, `marker${input}`);
+        store.completeTurn("s1", "end_turn");
+        const session = store.getSession("s1")!;
+        const displayed = fields(session);
+        expect(displayed.length).toBeGreaterThan(0);
+        for (const text of displayed) {
+          expect(text).toMatch(/^marker/);
+          expect(text).not.toMatch(FORBIDDEN_CONTROL_RE);
+        }
+      }),
+      { seed: PROPERTY_SEED, numRuns: PROPERTY_RUNS },
+    );
+  });
+
+  it.each(STREAM_UPDATES)("matches whole and split chunk delivery for %s", (updateKind) => {
+    fc.assert(
+      fc.property(splitIntoChunksArb(terminalTextArb, 8), ({ full, chunks }) => {
+        const wholeStore = new SessionStore({ badgeThrottleMs: 0 });
+        wholeStore.upsertSession(makeSession("s1"));
+        wholeStore.applySessionUpdate("s1", { sessionUpdate: updateKind, content: { type: "text", text: full } });
+        wholeStore.completeTurn("s1", "end_turn");
+
+        const splitStore = new SessionStore({ badgeThrottleMs: 0 });
+        splitStore.upsertSession(makeSession("s1"));
+        for (const chunk of chunks) {
+          splitStore.applySessionUpdate("s1", { sessionUpdate: updateKind, content: { type: "text", text: chunk } });
+        }
+        splitStore.completeTurn("s1", "end_turn");
+
+        const wholeText = streamFields(wholeStore.getSession("s1")!);
+        const splitText = streamFields(splitStore.getSession("s1")!);
+        expect(splitText).toEqual(wholeText);
+        for (const text of splitText) expect(text).not.toMatch(FORBIDDEN_CONTROL_RE);
+      }),
+      { seed: PROPERTY_SEED, numRuns: PROPERTY_RUNS },
+    );
   });
 });

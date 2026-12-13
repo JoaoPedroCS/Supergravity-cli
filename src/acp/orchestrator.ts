@@ -461,12 +461,14 @@ export class OrchestratorManager {
           // The debug log never touches the bridge.
         }
       },
+      onTokenIssued: (token) => {
+        try {
+          this.onBridgeSecret?.(token);
+        } catch {
+          // The debug log never touches the bridge.
+        }
+      },
     });
-    try {
-      this.onBridgeSecret?.(server.getToken());
-    } catch {
-      // The debug log never touches the bridge.
-    }
 
     const promise = server.start().then(() => {
       if (this.stopped || !this.config.enabled) {

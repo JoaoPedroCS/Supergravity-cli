@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { Box, Text } from "ink";
-import { isValidEffortLevel } from "../domain/models.js";
+import { CATALOG_VERIFIED_AGY, isValidEffortLevel } from "../domain/models.js";
 import type { AvailableModel } from "../types/acp.js";
 import {
   getEffortDescription,
@@ -10,6 +10,8 @@ import {
   type OrchestratorRoleSpec,
 } from "./effort-catalog.js";
 import { useTheme } from "./theme.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 
 export interface OrchestratorPresetEntry {
@@ -138,7 +140,7 @@ function resolvePresetLayout(presetCount: number, maxVisible: number, maxHeightR
 }
 
 function RoleEffort({ role }: { role: OrchestratorRoleSpec }): React.JSX.Element {
-  const color = getEffortLevelColor(role.effort, role.modelId);
+  const color = getEffortLevelColor(role.effort, role.modelId, useTheme());
   if (!isValidEffortLevel(role.effort)) {
     return (
       <Text color={color} dimColor>
@@ -180,6 +182,7 @@ function PresetBreakdown({
 }): React.JSX.Element | null {
   if (mode === "none") return null;
   const { planner, executor } = preset.info;
+  const documented = Boolean(planner.modelId && executor.modelId);
   if (mode === "compact") {
     return (
       <Box flexDirection="row" marginTop={spacer ? 1 : 0}>
@@ -190,9 +193,11 @@ function PresetBreakdown({
             <RoleSegment label="Executor: " role={executor} />
           </Text>
         </Box>
-        <Box flexShrink={0}>
-          <Text dimColor> (read-only)</Text>
-        </Box>
+        {documented && (
+          <Box flexShrink={0}>
+            <Text dimColor>{` (agy ${CATALOG_VERIFIED_AGY})`}</Text>
+          </Box>
+        )}
       </Box>
     );
   }
@@ -200,7 +205,7 @@ function PresetBreakdown({
     <Box flexDirection="column" marginTop={spacer ? 1 : 0}>
       <Text wrap="truncate">
         <RoleSegment label="Planner:  " role={planner} />
-        <Text dimColor> (read-only)</Text>
+        {documented && <Text dimColor>{` · as documented for agy ${CATALOG_VERIFIED_AGY}`}</Text>}
       </Text>
       <Text wrap="truncate">
         <RoleSegment label="Executor: " role={executor} />
@@ -216,6 +221,12 @@ export function createOrchestratorPresets(models: readonly AvailableModel[]): Or
     info: getOrchestratorPresetInfo(model.modelId, model.name),
   }));
 }
+
+const ORCHESTRATOR_PRESET_HINTS: readonly KeyHint[] = [
+  { keys: KEYS.upDown, action: "preset" },
+  { keys: KEYS.enter, action: "select" },
+  { keys: `${KEYS.left}/${KEYS.esc}`, action: "back" },
+];
 
 export function OrchestratorPresetView({
   presets,
@@ -272,8 +283,8 @@ export function OrchestratorPresetView({
 
   return (
     <PickerFrame
-      title="Orchestrator Presets"
-      hint="↑/↓ Preset · Enter Select · ← / Esc Back"
+      title="Orchestrator presets"
+      hint={ORCHESTRATOR_PRESET_HINTS}
       condensed={!layout.showBorder}
       showTitle={layout.showTitle}
     >

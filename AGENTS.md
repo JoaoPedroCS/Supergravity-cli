@@ -47,7 +47,9 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
     - `state-dir.ts`, `atomic-file.ts`, `state-file.ts` (keeps changes in memory when a write fails).
   - `auto-compact.ts`, `ask-question.ts`, `session-title.ts`.
 - **`src/ui/`:**
-  - `App.tsx`: root wiring. Its hooks live in `app/`:
+  - `App.tsx`: root composition (`App`, `AppProps`, `AcpClientLike`). Split into `AppView.tsx` (layouts) and hooks/components in `app/`:
+    - `use-app-controller.ts`: root view-model controller, delegating to `use-app-notices.ts` (banners/notices), `use-app-overlay.ts` (overlay wiring) and `use-prompt-wiring.ts` (shared prompt callbacks).
+    - `MainPrompt.tsx`: shared prompt component for no-session and main layouts.
     - `overlay.ts`: the single `Overlay` value.
     - `slash-dispatch.ts`: the slash handler table.
     - `use-layout-budget.ts`: row budgeting.
@@ -58,7 +60,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
     - `use-prompt-queue.ts` and the other `use-*.ts` hooks.
   - `PromptInput.tsx` and `PromptDropdown.tsx`: editing, the slash menu, `@` mentions and image chips.
     - `prompt-window.tsx`: the prompt's visible rows, height cap and placeholder.
-    - `prompt-keys.ts`: raw key sequences (Ctrl+Enter, Shift+Enter, a trailing Enter) and pasted text.
+    - `prompt-keys.ts`: raw key sequences (Ctrl+Enter, Shift+Enter, a trailing Enter) and pasted text. `prompt-key-router.ts`: pure key routing ahead of normal editing.
     - `prompt-history.ts`: `↑`/`↓` history steps.
     - `use-key-chord.ts` handles Ctrl+X Ctrl+S. `use-external-editor.ts` hands Ctrl+G to `src/input/external-editor.ts`.
     - `use-shell-mode.ts` isolates command drafts and recall. `app/use-local-commands.ts` owns commands across view changes. `src/input/local-shell.ts` runs the shell and bounds output.
@@ -69,12 +71,12 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `DiffOverlay.tsx` and `diff-view.ts`: `/diff`, the working-tree browser (reuses the pager).
   - `checkout-sharing.ts`: which Agents rows share a checkout.
   - `ErrorBanner.tsx`: the error banner and the no-session notice, with their row counts.
-  - `HelpOverlay.tsx` and `shortcuts.ts`: searchable help and its shortcut catalog.
+  - `HelpOverlay.tsx`, `shortcuts.ts` and `KeyHints.tsx`: searchable help, centralized shortcut/key catalog and priority-dropping overlay key hints.
   - `transcript-search.ts` indexes displayed text and tool documents. `app/use-transcript-search.ts` and `app/TranscriptSearchHost.tsx` handle search, jumps and per-entry expansion.
-  - `ChatStream.tsx`, `Header.tsx`, `Footer.tsx` (one-line mode, quota and context), `ActivityDock.tsx`.
+  - `ChatStream.tsx`, `chat-selection-model.ts`, `chat-selection-paint.ts` and `use-chat-mouse-selection.ts` (drag selection), `Header.tsx`, `Footer.tsx` (one-line mode, quota and context), `ActivityDock.tsx`.
   - `SessionSwitcher.tsx`: the Agents view.
   - Pickers and modals: `*Picker.tsx`, `PermissionModal.tsx`, `ContextPanel.tsx`, and `SettingsModal.tsx` with its tabs in `settings/`.
-  - `theme.ts`: the per-model theme, `useTheme()`. `animation-clock.ts`: the single shared animation timer. `usage-color.ts`: the quota gradient and context steps.
+  - `theme.ts`: the per-model theme, `useTheme()`. `terminal-background.ts`: OSC 11 / `COLORFGBG` terminal background detection. `animation-clock.ts`: the single shared animation timer. `usage-color.ts`: the quota gradient and context steps.
 - **`src/git/`:**
   - `git-command.ts`: `runGit`, the one bounded Git runner (argument arrays, timeout, output cap, bytes out, optional stdin; `--no-optional-locks` and fsmonitor off on every call).
   - `working-tree.ts`: the `/diff` reader (`readWorkingTreeStatus`, `readFileDiff`). Read-only: plumbing diffs that never rewrite the index, `--literal-pathspecs`, configured clean filters switched off.
@@ -114,6 +116,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
 - `tests/helpers/ui.ts` has `renderTty` (a real Ink render with real sizes), `waitForFrame`, `pressEsc` and `flushMicrotasks`. Ink output is throttled, so wait for the frame you expect (`waitForFrame` or `vi.waitFor`) before you assert on stdout, never a fixed sleep.
 - Don't test constants, colors, ANSI details, animation frames or exact copy.
 - Each behavior has one owner test (see `docs/TEST_FEATURE_MAP.md`). Add an input as a row of the owner's `it.each` table rather than a new test.
+- Property tests live in the owner file and use the shared arbitrary in `tests/helpers/terminal-text-arb.ts`.
 - No wall-clock budgets (`toBeLessThan(ms)` on elapsed time) and no fixed sleep before a negative assertion: use `vi.waitFor`, `waitForFrame`, fake timers, `vi.setSystemTime` or held fake-agy responses. Performance belongs in `npm run bench`.
 - `tests/helpers/env.ts` has `withPlatform("win32", fn)` to run Windows branches on any OS, `hasCommand` and `isPosix` for `describe.runIf`/`it.runIf` (never an `if` on the platform inside a test), and `gitEnvFor` for git in temp dirs. `tests/helpers/import-trace.mjs` checks which modules a CLI path loads.
 - `npm test` needs no build.

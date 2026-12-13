@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { RemoteControlStatus } from "../../acp/remote-control.js";
 import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
+import { CATALOG_VERIFIED_AGY, compareCatalog } from "../../domain/models.js";
 import { getFirstUserPrompt, resolveSessionDisplayTitle } from "../../store/session-title.js";
 import type { SessionState, SessionStatus } from "../../types/acp.js";
 import { collapseWhitespace } from "../slash-menu-layout.js";
@@ -101,8 +102,17 @@ export function StatusTabView({
   } else {
     // Optional rows in priority order; each shows only when a row is free.
     const spare = contentBudget === null ? Infinity : contentBudget - 6;
-    type OptionalKey = "orch" | "extra" | "plan" | "login" | "remote";
+    type OptionalKey = "catalog" | "orch" | "extra" | "plan" | "login" | "remote";
     const optional: Array<{ key: OptionalKey; text: string }> = [];
+    const unknownModels = session ? compareCatalog(session.availableModels.map((m) => m.modelId)).unknown : [];
+    if (unknownModels.length > 0) {
+      const noun = unknownModels.length === 1 ? "model" : "models";
+      const verb = unknownModels.length === 1 ? "is" : "are";
+      optional.push({
+        key: "catalog",
+        text: `Model catalog: verified for agy ${CATALOG_VERIFIED_AGY}; ${unknownModels.length} ${noun} from this agy ${verb} unknown and shown with default colors`,
+      });
+    }
     if (orchestratorText) {
       optional.push({ key: "orch", text: `Orchestrator: ${orchestratorText}` });
     }
@@ -134,6 +144,7 @@ export function StatusTabView({
       `CWD: ${cwdText}`,
       `Model: ${modelName} · Effort: ${effortName}`,
       `Mode: ${modeName}`,
+      ...pick("catalog"),
       ...pick("orch"),
       ...pick("extra"),
       ...pick("login"),

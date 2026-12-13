@@ -2,6 +2,8 @@ import React, { useImperativeHandle, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
 import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
@@ -99,10 +101,10 @@ function AskQuestionStep({
   const maxVisible = Math.max(1, rows - chromeRows);
 
   const [escLabel, cancel] = isEditingOther
-    ? ["Stop typing", () => setIsEditingOther(false)]
+    ? ["stop typing", () => setIsEditingOther(false)]
     : questionIndex > 0
-      ? ["Back", onBack]
-      : ["Dismiss", onDismiss];
+      ? ["back", onBack]
+      : ["dismiss", onDismiss];
 
   const selectItem = (index: number): void => {
     if (isEditingOther) {
@@ -202,14 +204,25 @@ function AskQuestionStep({
     }
   });
 
-  const keys = isMultiSelect ? "↑/↓ Navigate · Space Toggle · Enter Confirm" : "↑/↓ Navigate · Enter Select";
-  const hint = `${keys} · Esc ${escLabel}`;
+  const hint: KeyHint[] = isMultiSelect
+    ? [
+        { keys: KEYS.upDown, action: "navigate" },
+        { keys: KEYS.space, action: "toggle" },
+        { keys: KEYS.enter, action: "confirm" },
+        { keys: KEYS.esc, action: escLabel },
+      ]
+    : [
+        { keys: KEYS.upDown, action: "navigate" },
+        { keys: KEYS.enter, action: "select" },
+        { keys: KEYS.esc, action: escLabel },
+      ];
   const visibleCount = Math.min(maxVisible, itemCount - nav.windowStart);
 
   return (
     <PickerFrame
       title={questionCount > 1 ? `Question ${questionIndex + 1} of ${questionCount}` : "Question"}
       hint={hint}
+      columns={columns}
       condensed={condensed}
     >
       {questionLines.map((line, index) => (

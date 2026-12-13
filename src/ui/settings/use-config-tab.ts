@@ -6,6 +6,7 @@ import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import {
   CHAT_DETAIL_CYCLE,
   resolveOrchestratorConfig,
+  THEME_CYCLE,
   type LocalConfig,
   type LocalConfigPatch,
 } from "../../store/local-config.js";
@@ -182,6 +183,14 @@ export function useConfigTab({
         break;
       case "chrome":
         onUpdateConfig({ chrome: localConfig.chrome === "compact" ? "standard" : "compact" });
+        break;
+      case "theme": {
+        const i = THEME_CYCLE.indexOf(localConfig.theme);
+        onUpdateConfig({ theme: THEME_CYCLE[(i + 1) % THEME_CYCLE.length]! });
+        break;
+      }
+      case "colorblind":
+        onUpdateConfig({ colorblind: !localConfig.colorblind });
         break;
       case "fileicons": {
         const i = FILE_ICON_CYCLE.indexOf(localConfig.fileIcons);

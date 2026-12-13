@@ -5,7 +5,7 @@ Everything still to do on Supergravity, in one place: open bugs, decisions waiti
 How to use this file:
 
 - Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
-- A concrete plan (for example `../2-Plan/v0.7.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
+- A concrete plan (for example `../2-Plan/v0.4.1.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
 - When an item ships, delete it here, add it to its version entry in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#version-history), record the behavior in `TEST_FEATURE_MAP.md`, and for a bug fix add one line to its version's Difficulties in `PROJECT_SCOPE.md` if it could come back.
 - Every item must keep the invariants in `AGENTS.md`.
 - Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.
@@ -19,10 +19,10 @@ Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 lar
 | Batch | Version | Theme | Findings | Points |
 | --- | --- | --- | --- | --- |
 | 2b | 0.4.1 | Recovering changes (split from 0.4.0, plan decision 9) | TUI H6 | 10 |
-| 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 23 |
 
 Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4), 2 (0.4.0: TUI H5, Grade L1, Grade L2) and 3 (0.5.0: TUI M2, M3, M5, M6, Grade L3–L6) shipped and were removed; TUI H4's worktree creation is still open in 4.2. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
 Batch 4 shipped in 0.6.0. The native scrollback part of E5 remains open in 4.5.
+Batch 5 shipped in 0.7.0. Async history writes (E4, awaiting state-file locking) and the README orchestrator section (E7, awaiting live delegation) remain open below.
 
 ## 1. Bugs
 
@@ -52,7 +52,7 @@ Found by the test redesign (PR #4; plan recoverable with `git show 34901f3:docs/
 
 - **Balanced-view collapse:** it also collapses a leading run and counts thoughts as "actions" (`transcript-groups.ts`). Confirm the intent, then fix the code or the docs.
 - **`delegate_task` effort:** `DELEGATE_TASK_EFFORTS` in `src/acp/mcp-server.ts` accepts `xhigh` (the old `FEATURES.md` said `low|medium|high`; `TEST_FEATURE_MAP.md` §14 now follows the code). Confirm `xhigh` is intended, or fix the code and the map.
-- **`/config get|set` keys:** it accepts only 8 `orchestrator.*` keys (`src/ui/app/slash-dispatch.ts`), while the docs imply any key. Fix the doc or extend the command.
+- **`/config get|set` keys:** it accepts only 8 `orchestrator.*` keys plus `theme` and `colorblind` (`src/ui/app/slash-dispatch.ts`), while the docs imply any key. Fix the doc or extend the command.
 - **Dead code:** `SessionStore.flushActive` and `isUnderRoot` are only called from tests; `computeToolDiffStats` (`permission-details.ts`) has no callers. Delete them with their tests, or find a use.
 
 ## 3. Decisions waiting on the owner
@@ -88,9 +88,9 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 - **README install section is out of date:** `supergravity-cli` 0.1.0 is on npm, but `README.md` still says "recommended until published to npm" and "Once published to npm". Lead with `npm i -g supergravity-cli` and keep "from source" second.
 - **Release process** (S): 0.1.0 was published by hand. The repo still has no git tags or GitHub releases, no `CHANGELOG.md` (the [Version history](../PROJECT_SCOPE.md#version-history) in `PROJECT_SCOPE.md` is most of the content) and only `ci.yml` as a workflow. Publish later versions from a tagged GitHub Actions workflow with npm provenance (`prepublishOnly` already runs typecheck, build and tests). The package also ships declaration and source-map files (`tsconfig.json` sets `declaration` and `sourceMap`, and `files` includes all of `dist`); drop them from the package.
 - **GIF, demo mode and a comparison table** (P1 · M): the README now has screenshots (commit `30a9364`). Still missing: a short GIF at the top (two sessions running, one asks for approval, switch, approve); `sgy --demo`, which replays a scripted session with no login (the Rust TUI has one; `tests/helpers/fake-agy.ts` is a good start, and it can generate the screenshots too); and a short "Why not plain `agy`?" table that is honest that `agy` has rewind, voice and a diff viewer.
-- **Orchestrator section in the README** (0.7.0 · Extra E7 · 1 point):
+- **Orchestrator section in the README** (Extra E7, deferred from 0.7.0 · 1 point):
 
-  Add it. From area 7 and recommendation 9, which also asked for npm publishing and README screenshots; both are done.
+  Add it once real-agy delegation passes the manual gate in `docs/MANUAL-TESTS.html` §1 (see §1 "Orchestrator never delegates"). From area 7 and recommendation 9, which also asked for npm publishing and README screenshots; both are done.
 
 ### 4.2 Parallel sessions
 
@@ -116,7 +116,6 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
   **Improve and verify.** Explore before-and-after snapshots with a selective restore preview. Preserve pre-existing edits and flag conflicting changes made after the turn. Test with an already dirty file, an agent edit and a later user edit to the same file. Leave agy history untouched.
 ### 4.4 Everyday comfort
 
-- **Light and colorblind themes** (P1 · M; 0.7.0 · Extra E6 · 6 points; **decided**: yes, a light theme plus a daltonized theme alongside it; Decided by Joao, 12 December 2026; also style key hints consistently; from blind grade area 3 and recommendation 10): one truecolor palette, tuned for dark backgrounds. On white most colors fall far below WCAG's 4.5:1 for text, measured at review time: `#86EFAC` strings 1.4, `#5EEAD4` paths 1.5, `#4ADE80` added lines 1.7, `#FBBF24` approval box and warnings 1.7, `#F87171` removed lines 2.8, `#E2F1FF` Hydrogen accent 1.2. The approval box matters most for safety. Add a light `SemanticPalette` and light model accents, detect the background with OSC 11 behind a `theme: auto | dark | light` setting, and test the contrast of every text color in both palettes. Skip a big theme catalogue; two correct palettes are worth more. The daltonized theme ships with it. Related polish: `borderSubtle` contrast of at least 3:1 and an `ansi256` color tier (section 5).
 - **Alert when work finishes** (P1 · S, decision first): `use-attention.ts` rings the bell and sends OSC 9 only when a *background* session reaches `waiting_approval` or `waiting_input`. Alert when any turn longer than about 30 seconds ends; use focus reporting (`?1004h`) so the visible session alerts only when the window is unfocused; also set the window title with OSC 2. Make the setting three-way: off, needs me, needs me and finished.
 - **Better resume picker** (P1 · S): `/resume` filters as you type but shows only title and folder. `updatedAt` is fetched (`src/acp/session-lifecycle.ts`) and typed in `ResumePicker.tsx`, yet never shown or used. Sort newest first and show relative time; `Tab` switches between this project and all projects; add an error state with `r` to retry when `session/list` fails.
 - **One-key approvals** (P2 · S, decision first): `PermissionModal.tsx` handles only arrows and Enter. Use `y` for allow once, `n` for reject, and number keys for the rest (OpenTUI separates once `a`/`d` from always `A`/`D`). Match on the option's `kind`, not its position, and apply the same 250 ms guard that protects Enter.
@@ -127,24 +126,9 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 
 - **Release probe for new `agy` versions** (P1 · M): the verified baseline is agy 1.5.25, and one tracker counted 104 releases between 1 June and 3 December 2026, so manual checking won't hold. Turn the watch-list probe (section 7) into `npm run probe` (only `npm run bench` exists): run the steps, save the result as a fixture, and print what changed since the last version. Changes reported by a third-party tracker and not re-checked: 1.5.25 advertises `autoReview` metadata for auto-approved calls (re-check the "undocumented" ruling, then consider marking such calls); 1.5.26's default ACP mode accepts HTTP MCP servers (no action unless MCP servers are passed; the orchestrator passes `mcpServers: []`); 1.5.27 adds audio, video and PDF prompts over ACP (allow PDFs first, once `agy` advertises support).
 - **Native scrollback dump** (Extra E5, deferred). Decide how to export the transcript to terminal scrollback from the alternate screen and return to the active session. Keep local output out of ACP.
-- **`@path#Lx-y` line ranges** (0.7.0 · Extra E8 · 2 points):
+- **Async history writes** (Extra E4, deferred from 0.7.0):
 
-  Support line ranges in file mentions, locally, with no prompt overhead. From area 8.
-- **Property tests and shorter scenario tests** (0.7.0 · Extra E2 · 3 points):
-
-  Add property or fuzz tests for the sanitizer and markdown parser covering every store ingress, and split the long multi-behavior tests (for example `tui-acp.test.tsx:101`). From areas 6 and 9 and recommendation 8.
-- **Split `App.tsx` and near-cap files** (0.7.0 · Extra E3 · 4 points):
-
-  Split `App.tsx` (905 lines, 54 hook calls) into controller and view; `chat-selection.ts` (914) and `PromptInput.tsx` (812) are also near the cap. From area 5.
-- **Async history writes and recorded benchmarks** (0.7.0 · Extra E4 · 3 points):
-
-  Write `history.json` asynchronously, record bench numbers in CI on a fixed runner, and publish green CI and bench output. From areas 1 and 4. The write race is tracked in section 1 ("Concurrent writers can still lose updates").
-- **Hard-coded model catalog will drift** (0.7.0 · Extra E9 · 2 points):
-
-  `src/domain/models.ts` hard-codes models that change with agy releases. From area 5.
-- **One MCP bridge token for all sessions** (0.7.0 · Extra E10 · 2 points):
-
-  An authenticated shim can claim any session ID. Low risk, since both ends are agy-spawned. From area 9.
+  Recorded CI benchmarks (`bench.yml`) and the `historyRecordMs` enqueue/durable split shipped in 0.7.0. Writing `history.json` asynchronously remains deferred until the state-file locking fix in section 1 ("Concurrent writers can still lose updates") merges; drain pending records in both `cleanupAsync` and `cleanupSync` and prevent an older in-flight rename from overwriting the final flush.
 
 ## 5. Polish and follow-ups
 
@@ -155,11 +139,10 @@ Left from the TUI UX overhaul.
 - Rows copied from virtualized (unmounted) entries copy one row per line, without soft-wrap joining.
 - Drag-copy gives tabs back as spaces at the tab stops, not as tab characters.
 - Copied code keeps the gutter indent.
-- A shared `KeyHints` component; key hints are capitalised differently from one overlay to the next. Also sentence-case overlay titles (`Select Model`, `Resume Past Session`, …).
 - The footer doesn't name the compaction threshold yet; the header title can jump when the model tile appears or hides; session titles are cut at a fixed character count instead of the render width.
 - Agents view: a group heading can disagree with an `[Interrupted]` tag, and blank rows can sit above `+ New session`.
 - One mode vocabulary (`auto` vs `default`) across Settings and the footer.
-- `borderSubtle` contrast of at least 3:1, and an `ansi256` color tier.
+- An `ansi256` color tier.
 - After the terminal shrinks below the too-small line and grows back, the permission modal's selection returns to its starting point (Allow, or nothing when the prompt holds a draft; the Enter guard still blocks an immediate approval).
 - `ask_question` has no guard against an Enter typed ahead before the picker appeared.
 - The `Ctrl+C` stash is lost after visiting the Agents view, because the prompt unmounts there.
