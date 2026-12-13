@@ -22,7 +22,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Debug log: `--debug`/`SUPERGRAVITY_DEBUG=1`/`ANTI_FRICTION_DEBUG=1`; XDG dir 0700, file 0600 `O_EXCL`; two 10 MiB parts, oversize notices, five runs plus recent and live exceptions, paths on exit except SIGHUP → SP "debug-log"; SP "refuses to reuse an existing path"; P "debug log on %s never reuses"
 - Rotation, file ownership, pruning and exit paths → SP "bounded parts", "prunes old debug runs" and C "POSIX PTY terminal contract"
 - Debug log redacts base64 images and the orchestrator bridge token → SP "elides base64 image data"; SP "never writes the orchestrator bridge token"; SP "scrubs a registered secret"
-- Windows spawn: `.exe`/`.com` > `.cmd`/`.bat` via `ComSpec`, `windowsHide` → SP "resolveAgySpawn"; real Windows: manual
+- Windows spawn: only drive-absolute or UNC `PATH` folders (relative, empty, `C:rel` and rooted `\x` entries skipped), `.exe`/`.com` > `.cmd`/`.bat` via `ComSpec`, `windowsHide`; a miss is `ENOENT` with a PATH diagnostic before any spawn, in `runAgyCommand` and transport startup → SP "resolveAgySpawn (Windows absolute PATH lookup)"; real Windows: manual
 
 ## 2. agy process and ACP (owners: P, SP, W)
 - One shared `agy acp` multiplexed by `sessionId`; parallel turns, no global lock → P "multiplexes concurrent sendPrompt turns"

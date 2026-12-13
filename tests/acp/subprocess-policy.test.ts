@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   checkAgyAvailability,
+  isWindowsAbsoluteDir,
   markWrappedChild,
   resolveAgySpawn,
   runAgyCommand,
@@ -319,70 +320,159 @@ describe("Windows termination", () => {
   });
 });
 
-describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
-  it.each([
-    ["a shim path with %", "%build%", ["acp"]],
-    ["a shim path with !", "bang!dir", ["acp"]],
-    ...["a&calc", "a|b", "%PATH%", "a^b", "a>b", "a<b", "a!b", 'a"b', "a\rb", "a\nb", "a\0b"].map(
-      (bad) => [`argument ${JSON.stringify(bad)}`, "bin", ["remote-control", "start", "--name", bad]],
-    ),
-  ] as Array<[string, string, string[]]>)("rejects a batch shim call with cmd.exe metacharacters: %s", (_name, dirName, args) => {
-    const bin = path.join(tmpDir("sgy-win-path-"), dirName);
-    fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "agy.cmd"), "@echo off\n");
-    expect(() => resolveAgySpawn(args, { platform: "win32", env: { PATH: bin } })).toThrow(/cmd\.exe/);
+describe("resolveAgySpawn (Windows absolute PATH lookup)", () => {
+  /** Makes `fs.statSync` report `files` (Windows paths) as regular files and records every probe. */
+  function fakeWindowsFiles(files: readonly string[]): string[] {
+    const probes: string[] = [];
+    const realStat = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+      const name = String(target);
+      probes.push(name);
+      if (files.includes(name)) return { isFile: () => true } as fs.Stats;
+      return (realStat as (...args: unknown[]) => fs.Stats)(target, ...rest);
+    }) as typeof fs.statSync);
+    return probes;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it.each<{ name: string; platform: NodeJS.Platform; files: string[]; env: (dir: string) => NodeJS.ProcessEnv; args: string[]; expected: (dir: string) => unknown }>([
+  it.each([
+    ["C:\\tools", true],
+    ["c:/tools", true],
+    ["\\\\server\\share", true],
+    ["//server/share/bin", true],
+    ["C:tools", false],
+    ["\\tools", false],
+    ["/tools", false],
+    [".", false],
+    ["..", false],
+    [".\\bin", false],
+    ["bin", false],
+    ["", false],
+    ["\\\\server", false],
+    ["\\\\?\\C:\\tools", false],
+    ["\\\\.\\pipe", false],
+  ])("classifies the PATH entry %j as absolute: %s", (entry, expected) => {
+    expect(isWindowsAbsoluteDir(entry)).toBe(expected);
+  });
+
+  it.each([
+    ["a shim path with %", "C:\\%build%", ["acp"]],
+    ["a shim path with !", "C:\\bang!dir", ["acp"]],
+    ...["a&calc", "a|b", "%PATH%", "a^b", "a>b", "a<b", "a!b", 'a"b', "a\rb", "a\nb", "a\0b"].map(
+      (bad) => [`argument ${JSON.stringify(bad)}`, "C:\\bin", ["remote-control", "start", "--name", bad]],
+    ),
+  ] as Array<[string, string, string[]]>)("rejects a batch shim call with cmd.exe metacharacters: %s", (_name, dir, args) => {
+    fakeWindowsFiles([`${dir}\\agy.cmd`]);
+    expect(() => resolveAgySpawn(args, { platform: "win32", env: { PATH: dir } })).toThrow(/cmd\.exe/);
+  });
+
+  const RELATIVE_ENTRIES = ["", '""', ".", "..", "bin", "C:rel", "\\rooted", "/rooted"];
+  it.each<{ name: string; platform: NodeJS.Platform; files: string[]; env: NodeJS.ProcessEnv; args: string[]; expected: unknown }>([
     {
       name: "POSIX spawns agy directly with args untouched",
-      platform: "linux", files: [], env: () => ({ PATH: "/usr/bin" }), args: ["acp"],
-      expected: () => ({ cmd: "agy", args: ["acp"], wrapped: false, windowsHide: false }),
+      platform: "linux", files: [], env: { PATH: "/usr/bin" }, args: ["acp"],
+      expected: { cmd: "agy", args: ["acp"], wrapped: false, windowsHide: false },
     },
     {
       name: "agy.exe wins over agy.cmd and the Path key is case-insensitive",
-      platform: "win32", files: ["agy.cmd", "agy.exe"], env: (dir) => ({ Path: dir }), args: ["usage", "--json"],
-      expected: (dir) => ({ cmd: path.join(dir, "agy.exe"), args: ["usage", "--json"], wrapped: false, windowsHide: true }),
+      platform: "win32", files: ["C:\\sgy\\agy.cmd", "C:\\sgy\\agy.exe"], env: { Path: "C:\\sgy" }, args: ["usage", "--json"],
+      expected: { cmd: "C:\\sgy\\agy.exe", args: ["usage", "--json"], wrapped: false, windowsHide: true },
     },
     {
       name: "agy.cmd runs through ComSpec /d /s /c with a quoted command line",
-      platform: "win32", files: ["agy.cmd"], env: (dir) => ({ Path: dir, ComSpec: "C:\\Windows\\System32\\cmd.exe" }), args: ["acp"],
-      expected: (dir) => ({
+      platform: "win32", files: ["C:\\sgy\\agy.cmd"], env: { Path: "C:\\sgy", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, args: ["acp"],
+      expected: {
         cmd: "C:\\Windows\\System32\\cmd.exe",
-        args: ["/d", "/s", "/c", `""${path.join(dir, "agy.cmd")}" "acp""`],
+        args: ["/d", "/s", "/c", '""C:\\sgy\\agy.cmd" "acp""'],
         wrapped: true, windowsHide: true, windowsVerbatimArguments: true,
-      }),
+      },
     },
     {
       name: "agy.bat without ComSpec uses cmd.exe",
-      platform: "win32", files: ["agy.bat"], env: (dir) => ({ PATH: dir }), args: ["acp"],
-      expected: (dir) => ({
+      platform: "win32", files: ["C:\\sgy\\agy.bat"], env: { PATH: "C:\\sgy" }, args: ["acp"],
+      expected: {
         cmd: "cmd.exe",
-        args: ["/d", "/s", "/c", `""${path.join(dir, "agy.bat")}" "acp""`],
+        args: ["/d", "/s", "/c", '""C:\\sgy\\agy.bat" "acp""'],
         wrapped: true, windowsHide: true, windowsVerbatimArguments: true,
-      }),
+      },
     },
     {
-      name: "nothing on PATH falls back to plain agy with a hidden window",
-      platform: "win32", files: [], env: (dir) => ({ PATH: path.join(dir, "empty") }), args: ["acp"],
-      expected: () => ({ cmd: "agy", args: ["acp"], wrapped: false, windowsHide: true }),
+      name: "relative, empty, quoted and rooted entries are skipped for a later absolute hit",
+      platform: "win32",
+      files: [...RELATIVE_ENTRIES.map((dir) => path.win32.join(dir.replace(/"/g, ""), "agy.exe")), "C:\\abs\\agy.exe"],
+      env: { PATH: [...RELATIVE_ENTRIES, ' "C:\\abs" '].join(";") }, args: ["acp"],
+      expected: { cmd: "C:\\abs\\agy.exe", args: ["acp"], wrapped: false, windowsHide: true },
+    },
+    {
+      name: "a UNC share is searched",
+      platform: "win32", files: ["\\\\srv\\share\\bin\\agy.exe"], env: { PATH: "\\\\srv\\share\\bin" }, args: ["acp"],
+      expected: { cmd: "\\\\srv\\share\\bin\\agy.exe", args: ["acp"], wrapped: false, windowsHide: true },
     },
   ])("$name", ({ platform, files, env, args, expected }) => {
-    const dir = tmpDir("sgy-win-path-");
-    for (const file of files) fs.writeFileSync(path.join(dir, file), "");
-    expect(resolveAgySpawn(args, { platform, env: env(dir) })).toEqual(expected(dir));
+    const probes = fakeWindowsFiles(files);
+    expect(resolveAgySpawn(args, { platform, env })).toEqual(expected);
+    expect(probes.every((probe) => isWindowsAbsoluteDir(probe))).toBe(true);
   });
 
+  it("a miss throws ENOENT with a PATH diagnostic instead of spawning a bare agy", () => {
+    const probes = fakeWindowsFiles(RELATIVE_ENTRIES.map((dir) => path.win32.join(dir, "agy.exe")));
+    let error: unknown;
+    try {
+      resolveAgySpawn(["acp"], { platform: "win32", env: { PATH: [...RELATIVE_ENTRIES, "C:\\empty"].join(";") } });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({ code: "ENOENT", message: expect.stringMatching(/absolute PATH folder/) });
+    expect(probes).toEqual(["C:\\empty\\agy.exe", "C:\\empty\\agy.com", "C:\\empty\\agy.cmd", "C:\\empty\\agy.bat"]);
+  });
+
+  it("a real shim behind a relative PATH entry is never used", () => {
+    const shimDir = tmpDir("sgy-win-rel-");
+    fs.writeFileSync(path.join(shimDir, "agy.exe"), "");
+    const relative = path.relative(process.cwd(), shimDir);
+    expect(() => resolveAgySpawn(["acp"], { platform: "win32", env: { PATH: relative } })).toThrow(/absolute PATH/);
+  });
+
+  it.runIf(!isPosix)("finds a real shim in an absolute folder after a relative one", () => {
+    const relDir = tmpDir("sgy-win-rel-");
+    const absDir = tmpDir("sgy-win-abs-");
+    fs.writeFileSync(path.join(relDir, "agy.exe"), "");
+    fs.writeFileSync(path.join(absDir, "agy.cmd"), "@echo off\r\n");
+    const resolved = resolveAgySpawn(["acp"], {
+      platform: "win32",
+      env: { PATH: `${path.relative(process.cwd(), relDir)};${absDir}` },
+    });
+    expect(resolved).toMatchObject({ wrapped: true, args: ["/d", "/s", "/c", `""${path.join(absDir, "agy.cmd")}" "acp""`] });
+  });
+
+  function startTransport(spawnImpl: typeof spawn, env: NodeJS.ProcessEnv) {
+    return new AgyTransport().spawnAndInitialize({
+      isolated: false,
+      spawnFn: spawnImpl,
+      debugLogger: createDebugLogger({ enabled: false }),
+      appVersion: "0.1.0",
+      onSessionUpdate: () => {},
+      onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+      onUnexpectedExit: () => {},
+      isStopped: () => true,
+      env,
+      autoCompactOverride: "140000",
+      platform: "win32",
+    });
+  }
+
   it("wires resolveAgySpawn into runAgyCommand and AgyTransport.spawnAndInitialize", async () => {
-    const tmp = tmpDir("sgy-win-spawn-");
-    const cmdPath = path.join(tmp, "agy.cmd");
-    fs.writeFileSync(cmdPath, "@echo off\n");
+    const cmdPath = "C:\\sgy\\agy.cmd";
+    fakeWindowsFiles([cmdPath]);
 
     const child = new FakeChild();
     const { calls, spawnImpl } = recordingSpawn(child);
     const { promise } = runAgyCommand(["usage", "--json"], {
       output: { maxBytes: 1024, onOverflow: "fail" },
-      env: { Path: tmp, ComSpec: "C:\\cmd.exe", browser: "true", agy_cli_disable_auto_update: "false" },
+      env: { Path: "C:\\sgy", ComSpec: "C:\\cmd.exe", browser: "true", agy_cli_disable_auto_update: "false" },
       platform: "win32",
       spawnImpl,
     });
@@ -394,7 +484,7 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
 
     const unsafe = await runAgyCommand(["remote-control", "start", "--name", "x&calc"], {
       output: { maxBytes: 1024, onOverflow: "fail" },
-      env: { Path: tmp },
+      env: { Path: "C:\\sgy" },
       platform: "win32",
       spawnImpl,
     }).promise;
@@ -408,35 +498,37 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
 
     const transport = recordingSpawn(new FakeChild());
     await expect(
-      new AgyTransport().spawnAndInitialize({
-        isolated: false,
-        spawnFn: transport.spawnImpl,
-        debugLogger: createDebugLogger({ enabled: false }),
-        appVersion: "0.1.0",
-        onSessionUpdate: () => {},
-        onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
-        onUnexpectedExit: () => {},
-        isStopped: () => true,
-        env: {
-          Path: tmp,
-          ComSpec: "C:\\cmd.exe",
-          Browser: "true",
-          agy_cli_auto_compact_override: "90000",
-        },
-        autoCompactOverride: "140000",
-        platform: "win32",
+      startTransport(transport.spawnImpl, {
+        Path: "C:\\sgy",
+        ComSpec: "C:\\cmd.exe",
+        Browser: "true",
+        agy_cli_auto_compact_override: "90000",
       }),
     ).rejects.toThrow();
     expect(transport.calls[0]?.cmd).toBe("C:\\cmd.exe");
     expect(transport.calls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "acp""`]);
     expect(transport.calls[0]?.opts.windowsHide).toBe(true);
     expect(transport.calls[0]?.opts.env).toEqual({
-      Path: tmp,
+      Path: "C:\\sgy",
       ComSpec: "C:\\cmd.exe",
       BROWSER: "false",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       AGY_CLI_AUTO_COMPACT_OVERRIDE: "140000",
     });
+  });
+
+  it("a Windows miss never spawns: runAgyCommand reports ENOENT and the transport fails startup with the diagnostic", async () => {
+    fakeWindowsFiles([]);
+    const { calls, spawnImpl } = recordingSpawn(new FakeChild());
+    const result = await runAgyCommand(["usage", "--json"], {
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      env: { PATH: ".;C:\\empty" },
+      platform: "win32",
+      spawnImpl,
+    }).promise;
+    expect(result).toMatchObject({ kind: "spawn_error", error: { code: "ENOENT" } });
+    await expect(startTransport(spawnImpl, { PATH: ".;C:\\empty" })).rejects.toThrow(/absolute PATH folder/);
+    expect(calls).toEqual([]);
   });
 });
 
@@ -489,7 +581,8 @@ describe("semver & checkAgyAvailability policy", () => {
     let settled = false;
     const pending = checkAgyAvailability(spawnImpl).finally(() => (settled = true));
     expect(calls).toEqual([{
-      cmd: "agy",
+      // On a Windows runner, the placeholder agy.exe from tests/helpers/setup.ts.
+      cmd: expect.stringMatching(/(^|[\\/])agy(\.exe)?$/),
       args: ["acp", "--help"],
       opts: expect.objectContaining({ env: expect.objectContaining({ AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" }) }),
     }]);

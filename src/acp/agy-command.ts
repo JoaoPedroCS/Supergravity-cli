@@ -68,8 +68,29 @@ export function markWrappedChild(child: ChildProcess): void {
 }
 
 /**
+ * Whether a Windows PATH entry names one folder whatever the current drive and folder:
+ * a drive letter plus separator (`C:\tools`) or a complete UNC share (`\\server\share`).
+ * `C:tools`, `\tools`, `.` and `..` all depend on where sgy was started, so they never supply agy.
+ */
+export function isWindowsAbsoluteDir(dir: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(dir)) return true;
+  const unc = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)/.exec(dir);
+  return unc !== null && unc[1] !== "?" && unc[1] !== ".";
+}
+
+function agyNotFound(): Error {
+  return Object.assign(
+    new Error(
+      "spawn agy ENOENT: no agy.exe, agy.com, agy.cmd or agy.bat in an absolute PATH folder (relative PATH entries are ignored)",
+    ),
+    { code: "ENOENT" },
+  );
+}
+
+/**
  * Resolve how to spawn `agy` with `args` across platforms.
- * On Windows, resolves `.exe`/`.com`/`.cmd`/`.bat` on `PATH` and wraps batch shims via `cmd.exe`.
+ * On Windows, looks for `.exe`/`.com`/`.cmd`/`.bat` in absolute `PATH` folders only, wraps batch
+ * shims via `cmd.exe`, and throws an `ENOENT` error on a miss rather than spawning a bare name.
  */
 export function resolveAgySpawn(
   args: readonly string[],
@@ -82,11 +103,11 @@ export function resolveAgySpawn(
   const dirs = pathValue
     .split(";")
     .map((entry) => entry.trim().replace(/^"(.*)"$/, "$1"))
-    .filter(Boolean);
+    .filter(isWindowsAbsoluteDir);
 
   for (const dir of dirs) {
     for (const ext of WINDOWS_AGY_EXTENSIONS) {
-      const candidate = path.join(dir, `agy${ext}`);
+      const candidate = path.win32.join(dir, `agy${ext}`);
       if (!isRegularFile(candidate)) {
         continue;
       }
@@ -114,7 +135,7 @@ export function resolveAgySpawn(
       return { cmd: candidate, args: [...args], wrapped: false, windowsHide: true };
     }
   }
-  return { cmd: "agy", args: [...args], wrapped: false, windowsHide: true };
+  throw agyNotFound();
 }
 
 export interface AgyCommandOptions {

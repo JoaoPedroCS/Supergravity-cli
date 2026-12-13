@@ -269,9 +269,10 @@ export class AgyTransport {
         ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride }
         : {}),
     }, platform);
-    const resolved = resolveAgySpawn(args, { platform, env });
+    let resolved: ReturnType<typeof resolveAgySpawn>;
     let child: ChildProcess;
     try {
+      resolved = resolveAgySpawn(args, { platform, env });
       child = options.spawnFn(resolved.cmd, resolved.args, {
         stdio: ["pipe", "pipe", "pipe"],
         ...(resolved.windowsHide ? { windowsHide: true } : {}),
