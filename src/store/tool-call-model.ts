@@ -1,7 +1,7 @@
 import type { ToolCallDiff, ToolCallKind, ToolCallRecord, ToolCallStatus } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
-import { revealHiddenFormat, stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText, revealHiddenFormat, stripTerminalControls } from "../util/terminal-text.js";
 import { extractQuestions } from "./ask-question.js";
 
 const TOOL_KINDS: ReadonlySet<string> = new Set<ToolCallKind>([
@@ -268,17 +268,20 @@ export function extractSubagent(
 export function parseToolCall(update: Record<string, unknown>, existing?: ToolCallRecord): ToolCallRecord {
   const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : (existing?.toolCallId ?? "");
   const name = typeof update.name === "string" ? update.name : (existing?.name ?? "");
-  const title =
+  const rawTitle =
     typeof update.title === "string"
-      ? update.title
-      : (existing?.title ?? (typeof update.name === "string" ? update.name : ""));
+      ? cleanTranscriptText(update.title, { scope: "prose" })
+      : undefined;
+  const title = rawTitle ?? existing?.title ?? (typeof update.name === "string" ? cleanTranscriptText(update.name, { scope: "all" }) : "");
   const hasInputPayload = update.args !== undefined || update.rawInput !== undefined;
   const isAskQuestion = name === "ask_question" || (name === "" && title === "ask_question");
   const questions = (isAskQuestion && hasInputPayload ? extractQuestions(update) : undefined) ?? existing?.questions;
   const kind =
     typeof update.kind === "string" && TOOL_KINDS.has(update.kind) ? (update.kind as ToolCallKind) : existing?.kind;
-  const summary = parseSummary(update) ?? existing?.summary;
-  const command = parseCommand(update) ?? existing?.command;
+  const rawSummary = parseSummary(update);
+  const summary = (rawSummary !== undefined ? cleanTranscriptText(rawSummary, { scope: "prose" }) : undefined) ?? existing?.summary;
+  const rawCommand = parseCommand(update);
+  const command = (rawCommand !== undefined ? cleanTranscriptText(rawCommand, { scope: "all" }) : undefined) ?? existing?.command;
   const locations = parseLocations(update.locations) ?? existing?.locations ?? [];
   const exitCode = parseExitCode(update.rawOutput) ?? existing?.exitCode;
   const parsedDiffs = parseToolDiffs(update.content);
@@ -295,7 +298,10 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
         ? existing.hasValidSteps
         : toolInputRecords({ rawInput }, update).some((src) => Array.isArray(src.steps))
       : undefined;
-  const subagent = extractSubagent({ name, title, rawInput }, update) ?? existing?.subagent;
+  const rawSubagent = extractSubagent({ name, title, rawInput }, update);
+  const subagent =
+    (rawSubagent ? { role: cleanTranscriptText(rawSubagent.role, { scope: "prose" }) } : undefined) ??
+    existing?.subagent;
 
   return {
     toolCallId,

@@ -145,11 +145,11 @@ function normalizeAvailableCommands(raw: unknown): AvailableCommand[] | null {
     }
     let input: AvailableCommand["input"] = null;
     if (isRecord(item.input) && typeof item.input.hint === "string") {
-      input = { hint: item.input.hint };
+      input = { hint: cleanTranscriptText(item.input.hint, { scope: "prose" }) };
     }
     commands.push({
-      name: item.name,
-      description: item.description,
+      name: cleanTranscriptText(item.name, { scope: "all" }),
+      description: cleanTranscriptText(item.description, { scope: "prose" }),
       ...(item.input !== undefined ? { input } : {}),
     });
   }
