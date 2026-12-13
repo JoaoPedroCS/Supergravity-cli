@@ -174,4 +174,4 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Live theme changes must pass the active palette into effort previews and keep pill fills separate from light foregrounds; inline editors must budget `KeyHints` against remaining row width rather than full terminal width.
 
 ## Next
-Planned versions (0.4.1) are in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
+Planned versions live in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
