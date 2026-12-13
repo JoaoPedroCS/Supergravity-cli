@@ -14,7 +14,7 @@ import {
   summarizeStats,
   type TurnStatRecord,
 } from "../src/store/local-stats.js";
-import { createLocalHistoryStore, type PromptHistoryEntry } from "../src/store/local-history.js";
+import { createLocalHistoryStore, loadPromptHistory, type PromptHistoryEntry } from "../src/store/local-history.js";
 import { filterWorkspaceEntries, type WorkspaceEntry } from "../src/input/workspace-files.js";
 import { App, type AcpClientLike } from "../src/ui/App.js";
 import { SearchCache, findTranscriptMatches } from "../src/ui/transcript-search.js";
@@ -667,6 +667,11 @@ function benchHistoryRecord(): HistoryRecordBreakdown {
       store.record(prompt, "/bench/workspace-0");
       // Synchronous record completes enqueue and durable write together; split when async writes land.
       const elapsed = performance.now() - start;
+      // A failed write stays visible in store.list() and can be retried by the next record.
+      const saved = loadPromptHistory(historyPath).at(-1);
+      if (saved?.text !== prompt || saved.cwd !== "/bench/workspace-0") {
+        throw new Error("historyRecordMs failed to persist the recorded prompt");
+      }
       return { enqueue: elapsed, durable: elapsed };
     };
 
@@ -679,11 +684,6 @@ function benchHistoryRecord(): HistoryRecordBreakdown {
       const sample = runOne();
       enqueueSamples.push(sample.enqueue);
       durableSamples.push(sample.durable);
-    }
-
-    const listed = store.list("/bench/workspace-0");
-    if (listed.length === 0 || !listed[listed.length - 1]!.text.startsWith("Bench prompt ")) {
-      throw new Error("Unexpected historyRecordMs benchmark result");
     }
 
     return {
