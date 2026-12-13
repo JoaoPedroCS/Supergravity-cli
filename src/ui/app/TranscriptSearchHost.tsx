@@ -1,7 +1,8 @@
 import React from "react";
 import { Text, useInput } from "ink";
-import { keyHints } from "../shortcuts.js";
-import { truncateMiddleCells } from "../text-layout.js";
+import { KeyHints, fitKeyHints } from "../KeyHints.js";
+import { shortcutHints } from "../shortcuts.js";
+import { cellWidth, truncateMiddleCells } from "../text-layout.js";
 import type { useTranscriptSearch } from "./use-transcript-search.js";
 
 export function TranscriptSearchHost({
@@ -18,15 +19,22 @@ export function TranscriptSearchHost({
   if (!search || !active) return null;
   const summary = position + "/" + count + " · " + search.scope + (wrapped ? " · wrapped" : "");
   const query = truncateMiddleCells(search.query, Math.max(1, columns - summary.length - 10));
+  const hints = match?.toolCallId
+    ? shortcutHints("findView", "findMove", "findScope", "findBack")
+    : shortcutHints("findMove", "findScope", "findBack");
+  const prefixWidth = cellWidth(`Find: ${query} ${summary}`);
+  const hintBudget = Math.max(0, columns - prefixWidth - 3);
+  const showHints = fitKeyHints(hints, hintBudget).length > 0;
   return (
     <Text wrap="truncate">
       <Text bold>Find: </Text>
       {query} {summary}
-      <Text dimColor>
-        {" "}
-        · {match?.toolCallId ? keyHints("findView") + " · " : ""}
-        {keyHints("findMove", "findScope", "findBack")}
-      </Text>
+      {showHints ? (
+        <>
+          <Text dimColor>{" · "}</Text>
+          <KeyHints hints={hints} maxWidth={hintBudget} />
+        </>
+      ) : null}
     </Text>
   );
 }

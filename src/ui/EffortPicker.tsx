@@ -24,6 +24,8 @@ import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
 import { EffortBar } from "./EffortBar.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { PickerFrame } from "./use-windowed-list.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
@@ -183,10 +185,21 @@ export function EffortPicker({
     }
   });
 
+  const effortHints: readonly KeyHint[] =
+    levels.length === 0
+      ? [{ keys: `${KEYS.enter}/${KEYS.esc}`, action: "close" }]
+      : [
+          { keys: `${KEYS.leftRight} ${KEYS.upDown}`, action: "select" },
+          { keys: KEYS.enter, action: "apply" },
+          { keys: "s", action: "save default" },
+          { keys: KEYS.esc, action: "close" },
+        ];
+
   return (
     <PickerFrame
       title={`Effort — ${modelName}`}
-      hint={levels.length === 0 ? "Enter / Esc Close" : "←/→ or ↑/↓ · Enter Apply · s Save default · Esc Close"}
+      hint={effortHints}
+      columns={safeColumns}
       condensed={!layout.showBorder}
       showTitle={layout.showTitle}
       showSpacer={false}

@@ -10,6 +10,8 @@ import {
   type OrchestratorRoleSpec,
 } from "./effort-catalog.js";
 import { useTheme } from "./theme.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 
 export interface OrchestratorPresetEntry {
@@ -217,6 +219,12 @@ export function createOrchestratorPresets(models: readonly AvailableModel[]): Or
   }));
 }
 
+const ORCHESTRATOR_PRESET_HINTS: readonly KeyHint[] = [
+  { keys: KEYS.upDown, action: "preset" },
+  { keys: KEYS.enter, action: "select" },
+  { keys: `${KEYS.left}/${KEYS.esc}`, action: "back" },
+];
+
 export function OrchestratorPresetView({
   presets,
   currentModelId,
@@ -272,8 +280,8 @@ export function OrchestratorPresetView({
 
   return (
     <PickerFrame
-      title="Orchestrator Presets"
-      hint="↑/↓ Preset · Enter Select · ← / Esc Back"
+      title="Orchestrator presets"
+      hint={ORCHESTRATOR_PRESET_HINTS}
       condensed={!layout.showBorder}
       showTitle={layout.showTitle}
     >

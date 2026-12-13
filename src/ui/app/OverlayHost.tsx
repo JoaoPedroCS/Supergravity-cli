@@ -272,7 +272,7 @@ function OverlayHostContent({
           key="default_model_picker"
           session={buildDefaultsTemplateSession(session, newSessionDefaults)}
           hasHistory={false}
-          title="Default Model for New Sessions"
+          title="Default model for new sessions"
           defaultOnly
           orchestratorConfig={resolveOrchestratorConfig(localConfig)}
           maxHeightRows={overlayBudgetRows}

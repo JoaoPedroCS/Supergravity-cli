@@ -9,7 +9,9 @@ import { summarizeStats, type LocalStatsStore, type StatsRange, type TurnStatRec
 import type { SessionState } from "../types/acp.js";
 import { useStatsTurns } from "./app/use-store-snapshots.js";
 import { describeOrchestratorLink } from "./orchestrator-display.js";
-import { useTerminalColumns } from "./text-layout.js";
+import { KeyHints, type KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
+import { cellWidth, useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { resolveOuterLayout } from "./settings/outer-layout.js";
 import { ConfigTabView } from "./settings/ConfigTab.js";
@@ -218,16 +220,35 @@ export function SettingsModal({
     }
   });
 
-  const keyHint =
+  const tabHints: readonly KeyHint[] =
     activeTab === "config"
-      ? "↑/↓ Select · Enter Toggle · / Search · Tab Switch tab · Esc Clear/Close"
+      ? [
+          { keys: KEYS.upDown, action: "select" },
+          { keys: KEYS.enter, action: "toggle" },
+          { keys: KEYS.slash, action: "search" },
+          { keys: KEYS.tab, action: "switch tab" },
+          { keys: KEYS.esc, action: "clear/close" },
+        ]
       : activeTab === "usage"
-        ? "r Refresh quota · Tab Switch tab · Esc Close"
+        ? [
+            { keys: "r", action: "refresh quota" },
+            { keys: KEYS.tab, action: "switch tab" },
+            { keys: KEYS.esc, action: "close" },
+          ]
         : activeTab === "stats"
-          ? "t Cycle range · Tab Switch tab · Esc Close"
-          : "Tab Switch tab · Esc Close";
+          ? [
+              { keys: "t", action: "cycle range" },
+              { keys: KEYS.tab, action: "switch tab" },
+              { keys: KEYS.esc, action: "close" },
+            ]
+          : [
+              { keys: KEYS.tab, action: "switch tab" },
+              { keys: KEYS.esc, action: "close" },
+            ];
 
   const dividerWidth = Math.max(1, safeColumns - 2 - (layout.showBorder ? 2 : 0));
+  const tabsBarWidth = SETTINGS_TABS.reduce((acc, tab, idx) => acc + (idx > 0 ? 2 : 0) + cellWidth(TAB_LABELS[tab]), 0);
+  const inlineHintWidth = Math.max(0, dividerWidth - tabsBarWidth - 2);
 
   return (
     <Box
@@ -262,10 +283,8 @@ export function SettingsModal({
           })}
         </Box>
         {layout.showFooter ? null : (
-          <Box flexShrink={1} overflow="hidden">
-            <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate">
-              {keyHint}
-            </Text>
+          <Box flexShrink={0} overflow="hidden">
+            <KeyHints hints={tabHints} maxWidth={inlineHintWidth} />
           </Box>
         )}
       </Box>
@@ -328,9 +347,7 @@ export function SettingsModal({
 
       {layout.showFooter ? (
         <Box marginTop={1} overflow="hidden">
-          <Text dimColor wrap="truncate">
-            {keyHint}
-          </Text>
+          <KeyHints hints={tabHints} maxWidth={dividerWidth} />
         </Box>
       ) : null}
     </Box>

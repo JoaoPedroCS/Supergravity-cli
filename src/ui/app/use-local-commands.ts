@@ -139,7 +139,7 @@ export function useLocalCommands(
       sessions: sessions.current,
       run(sessionId, command) {
         if (runningRef.current.has(sessionId)) {
-          latest.current.notify("A command is already running in this session · Esc stops it");
+          latest.current.notify("A command is already running in this session; Esc stops it");
           return false;
         }
         const entryId = store.appendLocalCommand(sessionId, cleanTranscriptText(command, { keepLayout: true }));
@@ -169,7 +169,7 @@ export function useLocalCommands(
       footer(sessionId) {
         const record = sessionId ? runningRef.current.get(sessionId) : undefined;
         if (!record) return null;
-        return record.stopRequested ? "Stopping the command…" : "! command running · Esc stops it";
+        return record.stopRequested ? "Stopping the command…" : "! command running — Esc stops it";
       },
     };
   }, [store]);

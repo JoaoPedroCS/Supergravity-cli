@@ -19,7 +19,7 @@ import {
   type ViewTone,
 } from "./tool-call-view.js";
 import { PickerFrame, ScrollIndicators } from "./use-windowed-list.js";
-import { keyHints } from "./shortcuts.js";
+import { shortcutHints } from "./shortcuts.js";
 
 export interface ToolCallViewerProps {
   /** The active session; the target is resolved against it on every render. */
@@ -155,7 +155,8 @@ export function ToolCallViewer({
     <PickerFrame
       title={truncateCells(title || oneLine(toolCall.name), Math.max(1, width))}
       subtitle={subtitle}
-      hint={keyHints("viewScroll", "viewCalls", "viewClose")}
+      hint={shortcutHints("viewScroll", "viewCalls", "viewClose")}
+      columns={columns}
     >
       {rows.map((row, i) => {
         const line = lines[row.line]!;

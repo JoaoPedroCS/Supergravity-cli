@@ -184,8 +184,8 @@ const NO_DROPDOWN = {
   handleArrow: () => false,
 } as const;
 
-const CHORD_HINT = "Ctrl+X pressed · Ctrl+S sends the draft now";
-const CHORD_HINT_RUNNING = "Interrupting… · Ctrl+S sends the draft now";
+const CHORD_HINT = "Ctrl+X pressed — Ctrl+S sends the draft now";
+const CHORD_HINT_RUNNING = "Interrupting… — Ctrl+S sends the draft now";
 
 const EMPTY_HISTORY: readonly string[] = [];
 

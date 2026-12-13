@@ -1,5 +1,8 @@
 import React, { useRef } from "react";
 import { Box, Text, useInput } from "ink";
+import { KeyHints, type KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
+import { cellWidth, useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
@@ -13,6 +16,12 @@ export interface ConfirmPromptProps {
   onCancel: () => void;
 }
 
+const CONFIRM_HINTS: readonly KeyHint[] = [
+  { keys: KEYS.leftRight, action: "choose" },
+  { keys: KEYS.enter, action: "select" },
+  { keys: KEYS.yn, action: "" },
+];
+
 /** A Cancel / confirm button row: ←/→ or Tab move, Enter runs the focused button, y/n and Esc are shortcuts. */
 export function ConfirmPrompt({
   title,
@@ -23,6 +32,7 @@ export function ConfirmPrompt({
   onCancel,
 }: ConfirmPromptProps): React.JSX.Element {
   const { semantic } = useTheme();
+  const columns = useTerminalColumns();
   const busy = useRef(false);
   const [confirmFocused, readConfirmFocused, setConfirmFocused] = useChunkSafeState(focusConfirm);
 
@@ -62,6 +72,10 @@ export function ConfirmPrompt({
     </Text>
   );
 
+  // Border (2) + paddingX (2) + buttons ("❯ Cancel" + gap 1 + "  <label>") + gap (3).
+  const buttonsWidth = 2 + cellWidth("Cancel") + 1 + 2 + cellWidth(confirmLabel);
+  const hintMaxWidth = Math.max(0, columns - 4 - buttonsWidth - 3);
+
   return (
     <Box flexShrink={0} flexDirection="column" borderStyle="round" borderColor={semantic.statusWarning} paddingX={1}>
       <Text bold>{title}</Text>
@@ -71,9 +85,7 @@ export function ConfirmPrompt({
           {button("Cancel", !confirmFocused)}
           {button(confirmLabel, confirmFocused)}
         </Box>
-        <Text dimColor wrap="truncate-end">
-          ←/→ choose · Enter select · y/n
-        </Text>
+        <KeyHints hints={CONFIRM_HINTS} maxWidth={hintMaxWidth} />
       </Box>
     </Box>
   );

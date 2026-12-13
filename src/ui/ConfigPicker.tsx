@@ -7,6 +7,8 @@ import {
   SESSION_ACCENT_COLORS,
   type SessionAccentColor,
 } from "./session-colors.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
 
@@ -30,6 +32,12 @@ interface PickerOption {
   swatchColor?: SessionAccentColor;
 }
 
+const CONFIG_PICKER_HINTS: readonly KeyHint[] = [
+  { keys: KEYS.upDown, action: "navigate" },
+  { keys: KEYS.enter, action: "select" },
+  { keys: KEYS.esc, action: "close" },
+];
+
 function getPickerMeta(
   kind: "mode" | "color",
   session: SessionState,
@@ -37,7 +45,7 @@ function getPickerMeta(
 ): { title: string; currentValue: string; options: PickerOption[] } {
   if (kind === "mode") {
     return {
-      title: "Select Mode",
+      title: "Select mode",
       currentValue: session.modeId,
       options: session.availableModes.map((mode) => ({
         id: mode.id,
@@ -107,7 +115,7 @@ export function ConfigPicker({
   const visible = options.slice(nav.windowStart, nav.windowStart + maxVisible);
 
   return (
-    <PickerFrame title={title} hint="↑/↓ Navigate · Enter Select · Esc Close" condensed={condensed}>
+    <PickerFrame title={title} hint={CONFIG_PICKER_HINTS} condensed={condensed}>
       {options.length === 0 ? (
         <Text dimColor wrap="truncate">
           No options available.

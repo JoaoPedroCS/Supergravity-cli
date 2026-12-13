@@ -68,6 +68,8 @@ import { PassThrough } from "node:stream";
 import { resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
 import { formatAutoCompactLine, formatModelWindow, formatTokenCount } from "../../src/ui/token-format.js";
 import { type BadgeSummary } from "../../src/types/acp.js";
+import { KeyHints, fitKeyHints, type KeyHint } from "../../src/ui/KeyHints.js";
+import { KEYS } from "../../src/ui/shortcuts.js";
 import { type AcpClientLike, type AppProps } from "../../src/ui/App.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { defaultSessionNewPayload } from "../helpers/fake-agy.js";
@@ -271,11 +273,11 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
       },
     },
   ],
-  ["100x12 /model", overlay("/model", "Select Model")],
+  ["100x12 /model", overlay("/model", "Select model")],
   ["100x12 /effort", overlay("/effort", "Effort — Gemini 4 Neon")],
   ["100x12 /color", overlay("/color", "Select session color")],
-  ["100x12 /mode", overlay("/mode", "Select Mode")],
-  ["100x12 /context", overlay("/context", "Context Usage")],
+  ["100x12 /mode", overlay("/mode", "Select mode")],
+  ["100x12 /context", overlay("/context", "Context usage")],
   ["100x12 /config", overlay("/config", "Status  Config  Usage  Stats")],
   ["100x12 /usage", overlay("/usage", "Account quota")],
   [
@@ -1228,8 +1230,8 @@ describe("<ContextPanel />", () => {
     const usage = { used: 300_000, size: 1_048_576 };
     const frame = await panel(usage, null);
     for (const text of [
-      "Context Usage — Gemini 2.5 Pro",
-      "Esc Close",
+      "Context usage — Gemini 2.5 Pro",
+      "Esc close",
       "█",
       "░",
       "┆",
@@ -2967,5 +2969,64 @@ describe("agent-supplied names and errors on screen", () => {
     const frames = inst.frames.join("\n");
     expect(frames).toContain("errmsg");
     expect(frames).not.toMatch(/\u001b\]52|\u001b\]8;;http|\u001b\[8m/);
+  });
+});
+
+describe("KeyHints", () => {
+  const sampleHints: readonly KeyHint[] = [
+    { keys: KEYS.upDown, action: "Navigate" },
+    { keys: KEYS.enter, action: "Select" },
+    { keys: KEYS.tab, action: "Switch tab" },
+    { keys: KEYS.esc, action: "Close" },
+  ];
+
+  it("renders keys and lowercased actions joined by ' · '", async () => {
+    const plain = stripAnsi(
+      await frameOf(
+        <ThemeProvider modelId="gemini-4-neon-medium">
+          <KeyHints hints={sampleHints} maxWidth={80} />
+        </ThemeProvider>,
+      ),
+    );
+    expect(plain).toBe("↑/↓ navigate · Enter select · Tab switch tab · Esc close");
+  });
+
+  it("drops lowest-priority hints whole from the end as maxWidth shrinks", async () => {
+    // Full: "↑/↓ navigate · Enter select · Tab switch tab · Esc close" (56 cols)
+    // 3 hints: "↑/↓ navigate · Enter select · Tab switch tab" (44 cols)
+    // 2 hints: "↑/↓ navigate · Enter select" (27 cols)
+    // 1 hint: "↑/↓ navigate" (12 cols)
+    const renderAt = async (maxWidth: number) => stripAnsi(await frameOf(<KeyHints hints={sampleHints} maxWidth={maxWidth} />));
+    expect(await renderAt(56)).toBe("↑/↓ navigate · Enter select · Tab switch tab · Esc close");
+    expect(await renderAt(55)).toBe("↑/↓ navigate · Enter select · Tab switch tab");
+    expect(await renderAt(43)).toBe("↑/↓ navigate · Enter select");
+    expect(await renderAt(26)).toBe("↑/↓ navigate");
+    expect(await renderAt(11)).toBe("");
+    expect(await renderAt(0)).toBe("");
+  });
+
+  it("renders key-only hints without a trailing space", async () => {
+    const plain = stripAnsi(
+      await frameOf(
+        <KeyHints
+          hints={[
+            { keys: KEYS.leftRight, action: "choose" },
+            { keys: KEYS.yn, action: "" },
+          ]}
+          maxWidth={40}
+        />,
+      ),
+    );
+    expect(plain).toBe("←/→ choose · y/n");
+  });
+
+  it("fitKeyHints never splits a hint and preserves priority order", () => {
+    expect(fitKeyHints(sampleHints, 27)).toEqual([
+      { keys: "↑/↓", action: "navigate" },
+      { keys: "Enter", action: "select" },
+    ]);
+    expect(fitKeyHints(sampleHints, 12)).toEqual([{ keys: "↑/↓", action: "navigate" }]);
+    expect(fitKeyHints(sampleHints, 11)).toEqual([]);
+    expect(fitKeyHints(sampleHints)).toHaveLength(4);
   });
 });

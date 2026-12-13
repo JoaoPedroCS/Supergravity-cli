@@ -10,6 +10,8 @@ import {
   type LocalConfig,
 } from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
+import { KeyHints, type KeyHint } from "../KeyHints.js";
+import { KEYS } from "../shortcuts.js";
 import { useTheme } from "../theme.js";
 
 export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [undefined, ...VALID_EFFORT_LEVELS];
@@ -251,6 +253,11 @@ export function buildConfigRows(
   ];
 }
 
+const AUTO_COMPACT_EDIT_HINTS: readonly KeyHint[] = [
+  { keys: KEYS.enter, action: "save" },
+  { keys: KEYS.esc, action: "cancel" },
+];
+
 export function ConfigTabView({
   rows,
   selectedIndex,
@@ -323,7 +330,11 @@ export function ConfigTabView({
               {editError && contentBudget === 1 ? (
                 <Text color={semantic.statusError}>{` · ${editError}`}</Text>
               ) : (
-                <Text dimColor>{"  (Enter save · Esc cancel · Applies on next launch)"}</Text>
+                <>
+                  <Text dimColor>{"  ("}</Text>
+                  <KeyHints hints={AUTO_COMPACT_EDIT_HINTS} />
+                  <Text dimColor>{" · Applies on next launch)"}</Text>
+                </>
               )}
             </Text>
             {editError && (contentBudget === null || contentBudget >= 2) ? (

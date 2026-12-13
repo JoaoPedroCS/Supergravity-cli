@@ -4,6 +4,8 @@ import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { fuzzyFilter } from "../util/fuzzy.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import { KeyHints } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
@@ -125,8 +127,8 @@ export function ResumePicker({
     >
       <Text bold color={accent} wrap="truncate">
         {query
-          ? `Resume Past Session · filter: ${query}▌ · ${items.length}/${candidates.length}`
-          : "Resume Past Session"}
+          ? `Resume past session · filter: ${query}▌ · ${items.length}/${candidates.length}`
+          : "Resume past session"}
       </Text>
       <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden" marginTop={1}>
         {items.length === 0 ? (
@@ -169,9 +171,15 @@ export function ResumePicker({
         <Text dimColor wrap="truncate">
           {EXTERNAL_TURNS_NOTE}
         </Text>
-        <Text dimColor wrap="truncate">
-          Type to filter · ↑/↓ navigate · Enter resume · Esc {query ? "clear filter" : "back"}
-        </Text>
+        <KeyHints
+          hints={[
+            { keys: KEYS.upDown, action: "navigate" },
+            { keys: KEYS.enter, action: "resume" },
+            { keys: KEYS.esc, action: query ? "clear filter" : "back" },
+            { keys: "Type", action: "to filter" },
+          ]}
+          maxWidth={Math.max(0, effectiveColumns - 4)}
+        />
       </Box>
     </Box>
   );

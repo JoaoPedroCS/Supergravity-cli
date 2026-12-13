@@ -9,7 +9,9 @@ import {
   type PermissionDetailLine,
 } from "./permission-details.js";
 import { MIN_PERMISSION_DETAIL_ROWS, type PermissionForm } from "./app/use-layout-budget.js";
-import { useTerminalSize } from "./text-layout.js";
+import { KeyHints, fitKeyHints, type KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
+import { cellWidth, useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 import { useScrollOffset, useWindowedList } from "./use-windowed-list.js";
@@ -150,7 +152,26 @@ export function PermissionModal({
   const above = `▲ ${clampedScroll} lines above (PgUp)`;
   const oneRow = overflows && viewportRows <= 1;
   const rail = !oneRow ? "▎" : clampedScroll === 0 ? "▼" : linesBelow > 0 ? "↕" : "▲";
-  const keyHints = "Enter confirm · Esc cancel turn · ↑/↓ select";
+  const hints: readonly KeyHint[] = [
+    { keys: KEYS.enter, action: "confirm" },
+    { keys: KEYS.esc, action: "cancel turn" },
+    { keys: KEYS.upDown, action: "select" },
+    ...(overflows ? [{ keys: KEYS.pgUpDn, action: "scroll" }] : []),
+  ];
+  const compactHints: readonly KeyHint[] = [
+    ...(overflows ? [{ keys: KEYS.pgUpDn, action: "scroll" }] : []),
+    { keys: KEYS.enter, action: "confirm" },
+    { keys: KEYS.esc, action: "cancel turn" },
+    { keys: KEYS.upDown, action: "select" },
+  ];
+  const titleText = `◆ ${permissionTitle(permission)}`;
+  const innerColumns = Math.max(0, columns - 4);
+  const compactToolText = permission.name ? `Tool: ${stripTerminalControls(permission.name)}` : null;
+  const compactHintBudget = Math.max(
+    0,
+    innerColumns - cellWidth(titleText) - 2 - (compactToolText ? cellWidth(compactToolText) + 3 : 0),
+  );
+  const showCompactHints = compact && fitKeyHints(compactHints, compactHintBudget).length > 0;
 
   return (
     <Box
@@ -164,18 +185,14 @@ export function PermissionModal({
       <Box gap={2}>
         <Box flexShrink={0}>
           <Text bold color={semantic.statusWarning}>
-            {`◆ ${permissionTitle(permission)}`}
+            {titleText}
           </Text>
         </Box>
         {compact ? (
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
-            {[
-              permission.name ? `Tool: ${stripTerminalControls(permission.name)}` : null,
-              overflows ? "PgUp/PgDn scroll" : null,
-              keyHints,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+            {compactToolText ?? ""}
+            {compactToolText && showCompactHints ? " · " : ""}
+            {showCompactHints ? <KeyHints hints={compactHints} maxWidth={compactHintBudget} /> : null}
           </Text>
         ) : null}
       </Box>
@@ -262,11 +279,7 @@ export function PermissionModal({
           })}
         </Box>
       )}
-      {compact ? null : (
-        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
-          {`${keyHints}${overflows ? " · PgUp/PgDn scroll" : ""}`}
-        </Text>
-      )}
+      {compact ? null : <KeyHints hints={hints} maxWidth={innerColumns} />}
     </Box>
   );
 }

@@ -1262,7 +1262,7 @@ describe("ModelPicker", () => {
       RIGHT,
       {
         sees: [
-          "Orchestrator Presets",
+          "Orchestrator presets",
           "❯ Neon",
           "Carbon",
           "Argon",
@@ -1281,11 +1281,11 @@ describe("ModelPicker", () => {
       { sees: ["❯ Argon", "Gemini 4 Argon", "○ preset"] },
       // ← and Esc return to the model list with Orchestrator still focused; nothing is chosen.
       LEFT,
-      { sees: ["Select Model", "▎ [OR] Orchestrator"], quiet: true },
+      { sees: ["Select model", "▎ [OR] Orchestrator"], quiet: true },
       ENTER,
-      { sees: ["Orchestrator Presets"] },
+      { sees: ["Orchestrator presets"] },
       ESC,
-      { sees: ["Select Model", "▎ [OR] Orchestrator"], quiet: true },
+      { sees: ["Select model", "▎ [OR] Orchestrator"], quiet: true },
     );
     await view.unmount();
 
@@ -1295,7 +1295,7 @@ describe("ModelPicker", () => {
       onSelectCustomOrchestrator: undefined,
     });
     const confirmView = await mount(confirm.element, confirm.callbacks);
-    const backInPresets = { sees: ["Orchestrator Presets", "❯ Carbon"], quiet: true };
+    const backInPresets = { sees: ["Orchestrator presets", "❯ Carbon"], quiet: true };
     await confirmView.run(
       DOWN,
       ENTER,
@@ -1464,7 +1464,7 @@ describe("ModelPicker", () => {
       DOWN,
       DOWN,
       ENTER,
-      { sees: ["Planner", "Executor"], lacks: ["Orchestrator Presets"] },
+      { sees: ["Planner", "Executor"], lacks: ["Orchestrator presets"] },
       RIGHT,
       ENTER,
     );
@@ -1726,7 +1726,7 @@ describe("ConfigPicker", () => {
         onClose: vi.fn(),
       }),
     );
-    await view.run({ sees: ["Select Mode"] }, DOWN, ENTER);
+    await view.run({ sees: ["Select mode"] }, DOWN, ENTER);
     expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
   });
 
@@ -2230,12 +2230,12 @@ describe("lazy overlay loading", () => {
       });
       await waitForFrame(
         () => instance.lastFrame() ?? "",
-        (frame) => frame.includes("Select Model"),
+        (frame) => frame.includes("Select model"),
       );
       await pressEsc(instance.stdin);
       await waitForFrame(
         () => instance.lastFrame() ?? "",
-        (frame) => !frame.includes("Select Model"),
+        (frame) => !frame.includes("Select model"),
       );
     } finally {
       await client.stop();

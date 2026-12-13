@@ -1,6 +1,8 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { CopyTarget } from "./copy-targets.js";
+import type { KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
 
@@ -12,6 +14,12 @@ export interface CopyPickerProps {
   onSelect: (target: CopyTarget) => void;
   onClose: () => void;
 }
+
+const COPY_PICKER_HINTS: readonly KeyHint[] = [
+  { keys: KEYS.upDown, action: "navigate" },
+  { keys: KEYS.enter, action: "copy" },
+  { keys: KEYS.esc, action: "close" },
+];
 
 export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPickerProps): React.JSX.Element {
   const condensed = maxHeightRows !== undefined && maxHeightRows <= 16;
@@ -35,7 +43,7 @@ export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPi
   const visible = targets.slice(nav.windowStart, nav.windowStart + maxVisible);
 
   return (
-    <PickerFrame title="Copy to clipboard" hint="↑/↓ Navigate · Enter Copy · Esc Close" condensed={condensed}>
+    <PickerFrame title="Copy to clipboard" hint={COPY_PICKER_HINTS} condensed={condensed}>
       {targets.length === 0 ? (
         <Text dimColor wrap="truncate">
           Nothing to copy yet.

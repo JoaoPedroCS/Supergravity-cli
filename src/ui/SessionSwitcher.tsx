@@ -24,7 +24,8 @@ import { AgentsHeader, type SessionPreviewInfo } from "./AgentsHeader.js";
 import { useAgentsSelection } from "./app/use-agents-selection.js";
 import { computeCheckoutSharing } from "./checkout-sharing.js";
 import { formatScrollIndicators } from "./use-windowed-list.js";
-import { keyHints } from "./shortcuts.js";
+import { KeyHints } from "./KeyHints.js";
+import { shortcutHints } from "./shortcuts.js";
 
 export { formatAgentsSessionCounts } from "./AgentsHeader.js";
 export type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -428,11 +429,14 @@ export function SessionSwitcher({
         </Box>
 
         <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
-          <Text dimColor wrap="truncate">
-            {editingDraft
-              ? keyHints("historySearch", "agentsCancel", "agentsBack")
-              : keyHints("agentsNavigate", "agentsOpen", "agentsCancel", "agentsBack")}
-          </Text>
+          <KeyHints
+            hints={
+              editingDraft
+                ? shortcutHints("historySearch", "agentsBack", "agentsCancel")
+                : shortcutHints("agentsNavigate", "agentsOpen", "agentsBack", "agentsCancel")
+            }
+            maxWidth={Math.max(0, effectiveColumns - 2)}
+          />
         </Box>
       </Box>
     </ThemeProvider>

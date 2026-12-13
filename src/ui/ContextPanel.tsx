@@ -15,7 +15,9 @@ import {
 } from "./token-format.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
-import { useTerminalColumns } from "./text-layout.js";
+import { KeyHints, type KeyHint } from "./KeyHints.js";
+import { KEYS } from "./shortcuts.js";
+import { cellWidth, useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { contextLevelColor } from "./usage-color.js";
 import { groupRuns } from "./use-windowed-list.js";
@@ -223,6 +225,8 @@ function OccupancyGridRow({
   );
 }
 
+const CONTEXT_PANEL_HINTS: readonly KeyHint[] = [{ keys: KEYS.esc, action: "close" }];
+
 /**
  * Height-aware, Esc-closable `/context` pop-up panel displaying real ACP context
  * window occupancy, auto-compact threshold, and token usage totals.
@@ -303,11 +307,17 @@ export function ContextPanel({
         <Box flexDirection="row" justifyContent="space-between" gap={2} overflow="hidden">
           <Box flexShrink={1} overflow="hidden">
             <Text bold color={accent} wrap="truncate">
-              {`Context Usage — ${modelName}`}
+              {`Context usage — ${modelName}`}
             </Text>
           </Box>
           <Box flexShrink={0}>
-            <Text dimColor>Esc Close</Text>
+            <KeyHints
+              hints={CONTEXT_PANEL_HINTS}
+              maxWidth={Math.max(
+                0,
+                safeColumns - (layout.showBorder ? 4 : 2) - cellWidth(`Context usage — ${modelName}`) - 2,
+              )}
+            />
           </Box>
         </Box>
       ) : null}

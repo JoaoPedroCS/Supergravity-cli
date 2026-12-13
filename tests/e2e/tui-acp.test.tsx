@@ -544,9 +544,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         name: "/permissions opens the mode picker",
         run: async (c) => {
           await c.submit("/permissions");
-          await waitForFrame(c.frame, (f) => f.includes("Select Mode"));
+          await waitForFrame(c.frame, (f) => f.includes("Select mode"));
           await pressEsc(c.instance.stdin);
-          await waitForFrame(c.frame, (f) => !f.includes("Select Mode"));
+          await waitForFrame(c.frame, (f) => !f.includes("Select mode"));
         },
       },
       {
@@ -586,8 +586,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           // Wait for each lazy overlay to render before closing it.
           for (const [overlay, marker] of [
             ["/help", "Esc clear/close"],
-            ["/usage", "r Refresh quota"],
-            ["/context", "Esc Close"],
+            ["/usage", "r refresh quota"],
+            ["/context", "Esc close"],
           ] as const) {
             await c.submit(overlay);
             await waitForFrame(c.frame, (f) => f.includes(marker));
@@ -748,7 +748,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(c.frame, (f) => f.includes("Quota polling:"));
           await pressEsc(c.instance.stdin);
           await c.submit("/usage");
-          await waitForFrame(c.frame, (f) => f.includes("r Refresh quota"));
+          await waitForFrame(c.frame, (f) => f.includes("r refresh quota"));
           await pressEsc(c.instance.stdin);
           await c.submit("/compact");
           await waitForFrame(c.frame, (f) => f.includes("No active session"));
@@ -765,9 +765,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         name: "/model opens its lazy picker on the first try and Esc closes it",
         run: async (c) => {
           await c.submit("/model");
-          await waitForFrame(c.frame, (f) => f.includes("Select Model"));
+          await waitForFrame(c.frame, (f) => f.includes("Select model"));
           await pressEsc(c.instance.stdin);
-          await waitForFrame(c.frame, (f) => !f.includes("Select Model"));
+          await waitForFrame(c.frame, (f) => !f.includes("Select model"));
           expect(c.calls("session/set_model")).toHaveLength(0);
         },
       },
@@ -1295,7 +1295,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     // A permission arrives while /model is open (wait for the lazy picker first); the failed
     // switch only shows a banner, and the permission stays pending and answerable.
     await typeAndSubmit(instance, "/model");
-    await waitForFrame(frame, (f) => f.includes("Select Model"));
+    await waitForFrame(frame, (f) => f.includes("Select model"));
     permission(server.children[0]!, "perm-0", sessionId!);
     await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
     await writeKeys(instance, ["\u001b[B", "\r"]);
@@ -1378,7 +1378,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     // The displayed option reveals the mark. Only the original value goes back to agy.
     await typeAndSubmit(instance, "pick color");
     await vi.waitFor(() => expect(status()).toBe("waiting_input"));
-    await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc Dismiss"));
+    await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc dismiss"));
     expect(frame()).not.toContain("[1] Red");
     await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
@@ -1386,7 +1386,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     // Multi-select: Space, ↓, Space, Enter sends "A, B".
     await typeAndSubmit(instance, "pick many");
     await vi.waitFor(() => expect(status()).toBe("waiting_input"));
-    await waitForFrame(frame, (f) => f.includes("Space Toggle"));
+    await waitForFrame(frame, (f) => f.includes("Space toggle"));
     await writeKeys(instance, [" ", "\u001b[B", " ", "\r"]);
     await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("A, B"));
 
@@ -1453,7 +1453,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(session().thoughtLevel).toBe("xhigh"));
 
     // /permissions: ↓ Enter sets the mode through set_config_option.
-    await open("/permissions", "Select Mode");
+    await open("/permissions", "Select mode");
     await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => expect(session().modeId).toBe("plan"));
     expect(configCalls("mode").map((r) => r.params.value)).toEqual(["plan"]);
@@ -1467,7 +1467,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     // /model: ↓ Enter sends set_model, then the effort for the new model.
     server.requests.length = 0;
-    await open("/model", "Select Model");
+    await open("/model", "Select model");
     await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => expect(session().modelId).toMatch(/^claude-opus-5-5/));
     await vi.waitFor(() =>
@@ -1495,13 +1495,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const setModels = () => server.requests.filter((r) => r.method === "session/set_model").length;
     const setModelsBefore = setModels();
     const openCustomOrchestrator = async () => {
-      await open("/model", "Select Model");
+      await open("/model", "Select model");
       await highlight("Orchestrator");
       await writeKeys(instance, ["\r"]);
-      await waitForFrame(frame, (f) => f.includes("Orchestrator Presets"));
+      await waitForFrame(frame, (f) => f.includes("Orchestrator presets"));
       await highlight("Custom Orchestrator");
       await writeKeys(instance, ["\r"]);
-      await waitForFrame(frame, (f) => !f.includes("Orchestrator Presets"));
+      await waitForFrame(frame, (f) => !f.includes("Orchestrator presets"));
     };
     const defaultsBefore = { model: cfgStore.get().defaultModel, role: cfgStore.get().defaultRole };
     await openCustomOrchestrator();
@@ -1535,10 +1535,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     // A preset mid-session asks for confirmation first; y switches; /effort then shows the fixed notice.
     store.beginTurn(sessionId!, "hi");
     store.completeTurn(sessionId!, "end_turn");
-    await open("/model", "Select Model");
+    await open("/model", "Select model");
     await highlight("Orchestrator");
     await writeKeys(instance, ["\r"]);
-    await waitForFrame(frame, (f) => f.includes("Orchestrator Presets"));
+    await waitForFrame(frame, (f) => f.includes("Orchestrator presets"));
     await highlight("Neon");
     await writeKeys(instance, ["\r"]);
     await waitForFrame(frame, (f) => f.includes("Switch to Orchestrator (Neon)?"));
@@ -2235,7 +2235,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     // Switching back to a regular model via /model clears role and removes Orch: from Footer
     await typeAndSubmit(instance, "/model");
     await vi.waitFor(() => {
-      expect(instance.lastFrame() ?? "").toContain("Select Model");
+      expect(instance.lastFrame() ?? "").toContain("Select model");
     });
     // Orchestrator is focused initially; press Up to highlight Gemini 4 Neon and Enter to select
     await writeKeys(instance, ["\u001b[A", "\r"]);
