@@ -8,6 +8,7 @@ import { resolveSessionColorInk } from "./session-colors.js";
 import {
   listWorkspaceEntries as listWorkspaceFiles,
   probeWorkspacePath as probeWorkspaceFile,
+  readWorkspaceFileLineCount as readWorkspaceLineCount,
   type WorkspaceListing,
   type WorkspaceEntry,
 } from "../input/workspace-files.js";
@@ -137,6 +138,8 @@ export interface PromptInputProps {
   listWorkspaceEntries?: (root: string) => Promise<WorkspaceListing>;
   /** Exact-path lookup for a readdir listing that stopped early (injectable for tests). */
   probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
+  /** Bounded line-count reader for `@path#Lx-y` ranges (injectable for tests). */
+  readWorkspaceFileLineCount?: (root: string, relPath: string) => Promise<number | null>;
   /** Asynchronous path-image loader (injectable for tests). */
   loadPastedImage?: (text: string, options: { imagesSupported: boolean; cwd?: string }) => Promise<PromptImage | null>;
   /** Prompt history entries (oldest → newest) for ArrowUp/ArrowDown and Ctrl+R. */
@@ -233,6 +236,7 @@ export const PromptInput = React.memo(function PromptInput({
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
   probeWorkspacePath = probeWorkspaceFile,
+  readWorkspaceFileLineCount = readWorkspaceLineCount,
   loadPastedImage = imageFromPastedTextAsync,
   historyEntries = EMPTY_HISTORY,
   historyArrows = true,
@@ -364,6 +368,7 @@ export const PromptInput = React.memo(function PromptInput({
     workspaceRoot,
     listWorkspaceEntries,
     probeWorkspacePath,
+    readWorkspaceFileLineCount,
     fileIcons,
     commitState,
     resetInput,

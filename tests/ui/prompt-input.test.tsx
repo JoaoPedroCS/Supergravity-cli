@@ -1613,6 +1613,110 @@ describe("PromptInput @ mentions", () => {
     await type("zzzz");
     expect(lines().filter((line) => line.includes("zzzz"))).toHaveLength(2);
   });
+
+  it("supports @path#Lx-y line ranges with lazy line counts, overflow warnings, and reopening before trailing space", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-prompt-range-"));
+    try {
+      fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "src/a.ts"), "1\n2\n3\n4\n5\n", "utf8");
+      const h = await renderInput({
+        workspaceRoot: dir,
+        fileIcons: "off",
+        listWorkspaceEntries: async () =>
+          listingOf([
+            { path: "src", isDir: true },
+            { path: "src/a.ts", isDir: false },
+          ]),
+      });
+
+      await h.press("@src/a.ts#L2-4", { wait: /lines 2-4 of 5/ });
+      await h.press("\t");
+      expect(h.frame()).toContain("> @src/a.ts#L2-4 ");
+
+      // Typing #L right before the trailing space reopens the dropdown; overflow warns and Tab doesn't duplicate space.
+      const reopen = await renderInput({
+        workspaceRoot: dir,
+        fileIcons: "off",
+        listWorkspaceEntries: async () => listingOf([{ path: "src/a.ts", isDir: false }]),
+      });
+      await reopen.press("@src/a", { wait: /src\/a\.ts/ }, "\t");
+      expect(reopen.frame()).toContain("> @src/a.ts ");
+      await reopen.press(L, "#L2-9", { wait: /file has 5 lines/ });
+      await reopen.press("\t", "next");
+      expect(reopen.frame()).toContain("> @src/a.ts#L2-9 next");
+
+      // Folders never get a range on completion.
+      const folder = await renderInput({
+        workspaceRoot: dir,
+        fileIcons: "off",
+        listWorkspaceEntries: async () => listingOf([{ path: "src", isDir: true }]),
+      });
+      await folder.press("@src#L2-4", { wait: /src\// }, "\t");
+      expect(folder.frame()).toContain("> @src/");
+      expect(folder.frame()).not.toContain("#L2-4");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores stale async line-count results when the highlighted mention changes", async () => {
+    const pending = new Map<string, (count: number | null) => void>();
+    const readWorkspaceFileLineCount = vi.fn(
+      (_root: string, relPath: string) =>
+        new Promise<number | null>((resolve) => {
+          pending.set(relPath, resolve);
+        }),
+    );
+    const h = await renderInput({
+      workspaceRoot: "/workspace",
+      fileIcons: "off",
+      listWorkspaceEntries: async () =>
+        listingOf([
+          { path: "a.ts", isDir: false },
+          { path: "b.ts", isDir: false },
+        ]),
+      readWorkspaceFileLineCount,
+    });
+
+    await h.press("@.ts#L1-3", { wait: /a\.ts/ });
+    await vi.waitFor(() => expect(pending.has("a.ts")).toBe(true));
+    // Only the highlighted row is read.
+    expect(pending.has("b.ts")).toBe(false);
+
+    // Move selection to b.ts before a.ts resolves.
+    await h.press(DOWN);
+    await vi.waitFor(() => expect(pending.has("b.ts")).toBe(true));
+
+    // Resolve the stale a.ts read first; its count (99) must not appear.
+    await act(async () => pending.get("a.ts")!(99));
+    expect(h.frame()).not.toContain("of 99");
+
+    // Resolve b.ts; its count (42) appears.
+    await act(async () => pending.get("b.ts")!(42));
+    await h.press({ wait: /lines 1-3 of 42/ });
+  });
+
+  it("lets a literal filename containing #L found by the incomplete-index probe win over range parsing", async () => {
+    const probeWorkspacePath = vi.fn(
+      async (_root: string, query: string): Promise<WorkspaceEntry | null> =>
+        query === "x#L1" ? { path: "x#L1", isDir: false } : null,
+    );
+    const h = await renderInput({
+      workspaceRoot: "/w",
+      fileIcons: "off",
+      listWorkspaceEntries: async () => ({
+        entries: [{ path: "x", isDir: false }],
+        complete: false,
+        source: "readdir",
+      }),
+      probeWorkspacePath,
+    });
+
+    await h.press("@x#L1", { wait: /▎ x#L1/ });
+    expect(h.frame()).not.toContain("line 1");
+    await h.press("\t");
+    expect(h.frame()).toContain("> @x#L1 ");
+  });
 });
 
 describe("PromptInput @ mentions over a partial index", () => {

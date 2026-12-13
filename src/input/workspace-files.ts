@@ -15,6 +15,10 @@ const SKIPPED_SEGMENTS = new Set([".git", "node_modules"]);
 /** Worktrees Supergravity creates; each is indexed from inside, never from its parent. */
 const MANAGED_WORKTREES = ".sgy/worktrees";
 const MAX_CACHED_ROOTS = 16;
+export const LINE_COUNT_MAX_BYTES = 1024 * 1024;
+const LINE_COUNT_CHUNK_BYTES = 64 * 1024;
+const COMPLETE_RANGE_RE = /^#L([1-9]\d*)(?:-([1-9]\d*))?$/;
+const PARTIAL_RANGE_RE = /^#(?:L(?:([1-9]\d*)-)?)?$/;
 
 /** Workspace-relative POSIX entry (`path` has no leading `./` or trailing `/`). */
 export interface WorkspaceEntry {
@@ -28,6 +32,21 @@ export interface ActiveMention {
   start: number;
   end: number;
   query: string;
+}
+
+/** 1-based inclusive line range parsed from a `#L<start>` or `#L<start>-<end>` mention suffix. */
+export interface MentionRange {
+  start: number;
+  end?: number;
+  raw: string;
+}
+
+/** Result of splitting an `@` mention query into its path part and optional `#L…` range suffix. */
+export interface ParsedMentionQuery {
+  pathQuery: string;
+  range?: MentionRange;
+  partialRange?: boolean;
+  literalQuery: string;
 }
 
 /**
@@ -54,55 +73,128 @@ export function clearWorkspaceFileCache(): void {
 }
 
 /**
- * Find the active `@mention` ending at `cursor`, or `null` when `@` is mid-word
- * (such as `user@example.com`), preceded by non-whitespace, or closed by whitespace.
+ * Find the full active `@mention` token containing `cursor`, or `null` when `@` is mid-word
+ * (such as `user@example.com`), preceded by non-whitespace, or outside the token.
+ * Includes text after the cursor so completion replaces the full token without duplicating suffixes.
  */
 export function findActiveMention(value: string, cursor: number): ActiveMention | null {
   const clampedCursor = Math.max(0, Math.min(cursor, value.length));
-  for (let i = clampedCursor - 1; i >= 0; i -= 1) {
-    const ch = value[i]!;
-    if (/\s/.test(ch)) {
-      break;
+  const lineStart = value.lastIndexOf("\n", clampedCursor - 1) + 1;
+  const lineEndRaw = value.indexOf("\n", clampedCursor);
+  const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
+  const line = value.slice(lineStart, lineEnd);
+  const col = clampedCursor - lineStart;
+
+  let i = 0;
+  while (i < line.length) {
+    if (/\s/.test(line[i]!)) {
+      i += 1;
+      continue;
     }
-    if (ch === "@") {
-      if (i === 0 || /\s/.test(value[i - 1]!)) {
+    const tokenStart = i;
+    if (line[i] === "@" && line[i + 1] === '"') {
+      const closeQuote = line.indexOf('"', i + 2);
+      if (closeQuote === -1) {
+        i = line.length;
+      } else {
+        i = closeQuote + 1;
+        while (i < line.length && !/\s/.test(line[i]!)) {
+          i += 1;
+        }
+      }
+      const tokenEnd = i;
+      if (col >= tokenStart + 1 && col <= tokenEnd) {
         return {
-          start: i,
-          end: clampedCursor,
-          query: value.slice(i + 1, clampedCursor),
+          start: lineStart + tokenStart,
+          end: lineStart + tokenEnd,
+          query: line.slice(tokenStart + 1, tokenEnd),
         };
       }
-      return null;
+      continue;
     }
-  }
-  const lineStart = value.lastIndexOf("\n", clampedCursor - 1) + 1;
-  const linePrefix = value.slice(lineStart, clampedCursor);
-  const quotedAt = linePrefix.lastIndexOf('@"');
-  if (
-    quotedAt !== -1 &&
-    (quotedAt === 0 || /\s/.test(linePrefix[quotedAt - 1]!)) &&
-    !linePrefix.slice(quotedAt + 2).includes('"')
-  ) {
-    return {
-      start: lineStart + quotedAt,
-      end: clampedCursor,
-      query: linePrefix.slice(quotedAt + 1),
-    };
+    while (i < line.length && !/\s/.test(line[i]!)) {
+      i += 1;
+    }
+    const tokenEnd = i;
+    if (line[tokenStart] === "@" && col >= tokenStart + 1 && col <= tokenEnd) {
+      return {
+        start: lineStart + tokenStart,
+        end: lineStart + tokenEnd,
+        query: line.slice(tokenStart + 1, tokenEnd),
+      };
+    }
   }
   return null;
 }
 
-/** Format a workspace entry as a plain `@path` mention token. */
-export function formatMentionInsertion(entry: WorkspaceEntry): string {
+function parseRangeSuffix(suffix: string): { range?: MentionRange; partialRange?: boolean } | null {
+  const complete = COMPLETE_RANGE_RE.exec(suffix);
+  if (complete) {
+    const start = Number(complete[1]);
+    const end = complete[2] !== undefined ? Number(complete[2]) : undefined;
+    if (!Number.isSafeInteger(start)) return null;
+    if (end !== undefined && (!Number.isSafeInteger(end) || end < start)) return null;
+    return {
+      range: end !== undefined ? { start, end, raw: `#L${start}-${end}` } : { start, raw: `#L${start}` },
+    };
+  }
+  const partial = PARTIAL_RANGE_RE.exec(suffix);
+  if (partial) {
+    if (partial[1] !== undefined && !Number.isSafeInteger(Number(partial[1]))) return null;
+    return { partialRange: true };
+  }
+  return null;
+}
+
+/**
+ * Split a mention query into its path portion and an optional trailing `#L<start>` /
+ * `#L<start>-<end>` range (also on closed quoted paths like `"a b.ts"#L1-2`).
+ * Partial suffixes (`#`, `#L`, `#L10-`) keep matching on the path; invalid or reversed
+ * ranges (`#Lx`, `#L0`, `#L9-3`) are rejected and left in `pathQuery`.
+ */
+export function parseMentionRange(query: string): ParsedMentionQuery {
+  if (query.startsWith('"')) {
+    const closeQuote = query.indexOf('"', 1);
+    if (closeQuote === -1) {
+      const pathQuery = query.slice(1);
+      return { pathQuery, literalQuery: pathQuery };
+    }
+    const basePath = query.slice(1, closeQuote);
+    const afterQuote = query.slice(closeQuote + 1);
+    const literalQuery = basePath + afterQuote;
+    if (basePath.length > 0 && afterQuote.startsWith("#")) {
+      const parsed = parseRangeSuffix(afterQuote);
+      if (parsed) {
+        return { pathQuery: basePath, ...parsed, literalQuery };
+      }
+    }
+    return { pathQuery: literalQuery, literalQuery };
+  }
+
+  const hashIdx = query.lastIndexOf("#");
+  if (hashIdx > 0) {
+    const basePath = query.slice(0, hashIdx);
+    const suffix = query.slice(hashIdx);
+    const parsed = parseRangeSuffix(suffix);
+    if (parsed) {
+      return { pathQuery: basePath, ...parsed, literalQuery: query };
+    }
+  }
+  return { pathQuery: query, literalQuery: query };
+}
+
+/** Format a workspace entry as a plain `@path` mention token, with an optional `#L…` range for files. */
+export function formatMentionInsertion(entry: WorkspaceEntry, range?: MentionRange): string {
   const hasSpace = /\s/.test(entry.path);
   if (entry.isDir) {
     return hasSpace ? `@"${entry.path}/"` : `@${entry.path}/`;
   }
-  return hasSpace ? `@"${entry.path}" ` : `@${entry.path} `;
+  const suffix = range ? range.raw : "";
+  return hasSpace ? `@"${entry.path}"${suffix} ` : `@${entry.path}${suffix} `;
 }
 
 /**
- * Fuzzy-filter workspace entries by `query`, stripping a leading `"` if present
+ * Fuzzy-filter workspace entries by `query`, stripping surrounding quotes if present
  * and prioritizing direct children when `query` ends with `/`.
  */
 export function filterWorkspaceEntries(
@@ -110,7 +202,7 @@ export function filterWorkspaceEntries(
   query: string,
   limit?: number,
 ): WorkspaceEntry[] {
-  const normalizedQuery = query.startsWith('"') ? query.slice(1) : query;
+  const normalizedQuery = normalizeMentionQuery(query);
   if (normalizedQuery.length === 0) {
     return entries.slice(0, limit === undefined ? entries.length : Math.max(0, limit));
   }
@@ -382,9 +474,23 @@ export async function listWorkspaceEntries(
   }
 }
 
-/** Strip the leading quote of a quoted `@"…` mention. */
+/** Strip the surrounding quotes of a quoted `@"…"` mention (or leading quote while unclosed). */
 export function normalizeMentionQuery(query: string): string {
-  return query.startsWith('"') ? query.slice(1) : query;
+  if (!query.startsWith('"')) return query;
+  return query.endsWith('"') && query.length > 1 ? query.slice(1, -1) : query.slice(1);
+}
+
+/** Whether `listing` (including capped git `rest`) holds an exact path match for `target`. */
+export function hasExactListingPath(listing: WorkspaceListing, target: string): boolean {
+  if (!target) return false;
+  const lower = target.toLowerCase();
+  if (listing.entries.some((entry) => (entry.lowerPath ?? entry.path.toLowerCase()) === lower)) {
+    return true;
+  }
+  if (!listing.complete && listing.rest) {
+    return listing.rest.some((file) => file.toLowerCase() === lower);
+  }
+  return false;
 }
 
 function baseName(relPath: string): string {
@@ -413,9 +519,14 @@ function keepShortest(paths: string[], file: string, limit: number): void {
  * contain the query.
  */
 export function matchWorkspaceListing(listing: WorkspaceListing, query: string, limit: number): WorkspaceEntry[] {
-  const fuzzy = filterWorkspaceEntries(listing.entries, query, limit);
+  const parsed = parseMentionRange(query);
+  const effectiveQuery =
+    (parsed.range !== undefined || parsed.partialRange) && !hasExactListingPath(listing, parsed.literalQuery)
+      ? parsed.pathQuery
+      : parsed.literalQuery;
+  const fuzzy = filterWorkspaceEntries(listing.entries, effectiveQuery, limit);
   const rest = listing.rest;
-  const normalized = normalizeMentionQuery(query);
+  const normalized = effectiveQuery;
   if (listing.complete || !rest || rest.length === 0 || normalized.length === 0) {
     return fuzzy;
   }
@@ -472,12 +583,10 @@ export function matchWorkspaceListing(listing: WorkspaceListing, query: string, 
   return out;
 }
 
-/**
- * Look up one exact workspace-relative path on disk (for a readdir listing that stopped
- * early). Never follows a path out of the workspace: absolute, drive and `..` paths,
- * skipped folders and symlinks that resolve outside are a miss, like any error.
- */
-export async function probeWorkspacePath(workspaceRoot: string, query: string): Promise<WorkspaceEntry | null> {
+async function resolveWorkspaceTarget(
+  workspaceRoot: string,
+  query: string,
+): Promise<{ rel: string; target: string; stat: import("node:fs").Stats } | null> {
   const rel = normalizeMentionQuery(query).replace(/\\/g, "/").replace(/\/+$/, "");
   if (
     rel.length === 0 ||
@@ -504,9 +613,65 @@ export async function probeWorkspacePath(workspaceRoot: string, query: string): 
     const canonical = relative.split(path.sep).join("/");
     if (shouldSkipRelPath(process.platform === "win32" ? canonical.toLowerCase() : canonical)) return null;
     const stat = await fs.stat(target);
-    if (!stat.isFile() && !stat.isDirectory()) return null;
-    return makeEntry(rel, stat.isDirectory());
+    return { rel, target, stat };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Look up one exact workspace-relative path on disk (for a readdir listing that stopped
+ * early). Never follows a path out of the workspace: absolute, drive and `..` paths,
+ * skipped folders and symlinks that resolve outside are a miss, like any error.
+ */
+export async function probeWorkspacePath(workspaceRoot: string, query: string): Promise<WorkspaceEntry | null> {
+  const resolved = await resolveWorkspaceTarget(workspaceRoot, query);
+  if (!resolved || (!resolved.stat.isFile() && !resolved.stat.isDirectory())) return null;
+  return makeEntry(resolved.rel, resolved.stat.isDirectory());
+}
+
+/**
+ * Count lines in a workspace-contained regular file, reading at most `maxBytes` (default 1 MiB).
+ * Returns `0` for an empty file, treats a trailing `\n` as terminating the last line (`"a\nb\n"`
+ * is 2 lines, `"a"` is 1 line), and returns `null` when the file is larger than `maxBytes`,
+ * not a regular file, outside/excluded from the workspace, or unreadable.
+ */
+export async function readWorkspaceFileLineCount(
+  workspaceRoot: string,
+  relPath: string,
+  maxBytes = LINE_COUNT_MAX_BYTES,
+): Promise<number | null> {
+  const resolved = await resolveWorkspaceTarget(workspaceRoot, relPath);
+  if (!resolved || !resolved.stat.isFile() || resolved.stat.size > maxBytes) {
+    return null;
+  }
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(resolved.target, "r");
+    const fstat = await handle.stat();
+    if (!fstat.isFile() || fstat.size > maxBytes) {
+      return null;
+    }
+    const buf = Buffer.allocUnsafe(Math.min(LINE_COUNT_CHUNK_BYTES, maxBytes + 1));
+    let totalBytes = 0;
+    let newlines = 0;
+    let lastByte = -1;
+    while (true) {
+      const toRead = Math.min(buf.length, maxBytes + 1 - totalBytes);
+      const { bytesRead } = await handle.read(buf, 0, toRead, totalBytes);
+      if (bytesRead === 0) break;
+      totalBytes += bytesRead;
+      if (totalBytes > maxBytes) return null;
+      for (let i = 0; i < bytesRead; i += 1) {
+        if (buf[i] === 0x0a) newlines += 1;
+      }
+      lastByte = buf[bytesRead - 1]!;
+    }
+    if (totalBytes === 0) return 0;
+    return lastByte === 0x0a ? newlines : newlines + 1;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
   }
 }

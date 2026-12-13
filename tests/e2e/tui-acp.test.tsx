@@ -3108,6 +3108,29 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect((instance as { frames: string[] }).frames.slice(framesBefore).join("\n")).not.toContain("x.txt");
     });
 
+    it("sends @path#Lx-y line ranges verbatim in session/prompt with zero prompt overhead", async () => {
+      const tmp = fs.realpathSync(mkTemp("sgy-e2e-range-"));
+      vi.stubEnv("GIT_CEILING_DIRECTORIES", path.dirname(tmp));
+      fs.mkdirSync(path.join(tmp, "src"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "src/a.ts"), "1\n2\n3\n4\n5\n");
+      const { server, instance } = await mountRealApp({}, { workspaceRoot: tmp, launchFolder: tmp });
+
+      await act(async () => instance.stdin.write("check @src/a.ts#L2-4"));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("lines 2-4 of 5"),
+      );
+      await writeKeys(instance, ["\t"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("> check @src/a.ts#L2-4 "),
+      );
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "check @src/a.ts#L2-4 " }]);
+      expect(server.invariantErrors).toEqual([]);
+    });
+
     it.each([
       { row: "AGENTS.md only at the project root", at: ["repo"], confirm: true },
       { row: "AGENTS.md only in the session folder", at: ["repo/pkg"], confirm: true },

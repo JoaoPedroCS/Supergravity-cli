@@ -3,9 +3,12 @@ import type { AvailableCommand, PromptAttachments } from "../types/acp.js";
 import {
   findActiveMention,
   formatMentionInsertion,
+  hasExactListingPath,
   matchWorkspaceListing,
-  normalizeMentionQuery,
+  parseMentionRange,
+  readWorkspaceFileLineCount as defaultReadWorkspaceFileLineCount,
   type ActiveMention,
+  type MentionRange,
   type WorkspaceEntry,
   type WorkspaceListing,
 } from "../input/workspace-files.js";
@@ -45,6 +48,12 @@ function wantsProbe(listing: WorkspaceListing, normalized: string): boolean {
 interface ActiveMentionMatches {
   mention: ActiveMention;
   matches: WorkspaceEntry[];
+  range?: MentionRange;
+}
+
+interface MentionMatchResult {
+  matches: WorkspaceEntry[];
+  range?: MentionRange;
 }
 
 interface PromptDropdownOptions {
@@ -53,6 +62,7 @@ interface PromptDropdownOptions {
   workspaceRoot?: string;
   listWorkspaceEntries: (root: string) => Promise<WorkspaceListing>;
   probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
+  readWorkspaceFileLineCount?: (root: string, relPath: string) => Promise<number | null>;
   fileIcons: FileIconMode;
   commitState: (state: InputState) => void;
   resetInput: (state: InputState) => void;
@@ -67,6 +77,7 @@ export function usePromptDropdown({
   workspaceRoot,
   listWorkspaceEntries,
   probeWorkspacePath,
+  readWorkspaceFileLineCount = defaultReadWorkspaceFileLineCount,
   fileIcons,
   commitState,
   resetInput,
@@ -106,38 +117,52 @@ export function usePromptDropdown({
   // A probe belongs to a single visit to a query. Only the latest queued visit can start.
   const probing = useRef(false);
   const waiting = useRef<(() => void) | null>(null);
-  const [probeResult, setProbeResult] = useState<{ key: string; hit: WorkspaceEntry | null } | null>(null);
+  const [probeResult, setProbeResult] = useState<{
+    key: string;
+    hit: WorkspaceEntry | null;
+    literal: boolean;
+  } | null>(null);
+  const [lineCountState, setLineCountState] = useState<{ key: string; count: number | null } | null>(null);
   const matchCacheRef = useRef<{
     index: WorkspaceIndex | null;
     query: string;
     probe: typeof probeResult;
-    matches: WorkspaceEntry[];
+    result: MentionMatchResult;
   } | null>(null);
 
   const indexFor = (idx: WorkspaceIndex | null): WorkspaceIndex | null =>
     idx !== null && idx.root === workspaceRoot ? idx : null;
 
   /** One matcher for render and keys, so Enter and Tab pick exactly the row shown. */
-  const matchesFor = (idx: WorkspaceIndex | null, query: string): WorkspaceEntry[] => {
+  const matchesFor = (idx: WorkspaceIndex | null, query: string): MentionMatchResult => {
     const current = indexFor(idx);
     const cached = matchCacheRef.current;
     if (cached && cached.index === current && cached.query === query && cached.probe === probeResult) {
-      return cached.matches;
+      return cached.result;
     }
     const listing = current?.listing ?? NO_LISTING;
+    const parsed = parseMentionRange(query);
+    const hasRangeSyntax = parsed.range !== undefined || parsed.partialRange === true;
+    const exactLiteralInListing = hasRangeSyntax && hasExactListingPath(listing, parsed.literalQuery);
     let matches = matchWorkspaceListing(listing, query, MAX_MENTION_RESULTS);
-    if (current && wantsProbe(listing, normalizeMentionQuery(query))) {
-      const key = probeKeyOf(current.root, current.revision, normalizeMentionQuery(query));
+    let literalProbeHit = false;
+    if (
+      current &&
+      (wantsProbe(listing, parsed.literalQuery) || (hasRangeSyntax && wantsProbe(listing, parsed.pathQuery)))
+    ) {
+      const key = probeKeyOf(current.root, current.revision, parsed.literalQuery);
       const hit = probeResult?.key === key ? probeResult.hit : null;
       if (hit) {
-        matches = [hit, ...matches.filter((m) => m.path !== hit.path || m.isDir !== hit.isDir)].slice(
-          0,
-          MAX_MENTION_RESULTS,
-        );
+        literalProbeHit = hasRangeSyntax && probeResult!.literal;
+        matches = literalProbeHit
+          ? [hit]
+          : [hit, ...matches.filter((m) => m.path !== hit.path || m.isDir !== hit.isDir)].slice(0, MAX_MENTION_RESULTS);
       }
     }
-    matchCacheRef.current = { index: current, query, probe: probeResult, matches };
-    return matches;
+    const range = exactLiteralInListing || literalProbeHit ? undefined : parsed.range;
+    const result: MentionMatchResult = range ? { matches, range } : { matches };
+    matchCacheRef.current = { index: current, query, probe: probeResult, result };
+    return result;
   };
 
   const suggestions = useMemo(
@@ -152,12 +177,19 @@ export function usePromptDropdown({
     [suggestions.length, state.value, state.cursor, workspaceRoot, index, probeResult],
   );
 
-  // Look up an exact path a partial readdir listing does not hold.
-  const query = mentionState && !state.dropdownDismissed ? normalizeMentionQuery(mentionState.mention.query) : "";
+  // Look up an exact path a partial readdir listing does not hold (checking literal `#L…` names first).
+  const parsedMention = mentionState && !state.dropdownDismissed ? parseMentionRange(mentionState.mention.query) : null;
+  const literalQuery = parsedMention?.literalQuery ?? "";
+  const pathQuery = parsedMention?.pathQuery ?? "";
+  const hasRangeSyntax =
+    parsedMention !== null && (parsedMention.range !== undefined || parsedMention.partialRange === true);
   const probeRoot = indexFor(index)?.root;
+  const probeWantsLiteral = index !== null && wantsProbe(index.listing, literalQuery);
+  const probeWantsPath =
+    index !== null && hasRangeSyntax && pathQuery !== literalQuery && wantsProbe(index.listing, pathQuery);
   const probeKey =
-    index && probeRoot && probeWorkspacePath && wantsProbe(index.listing, query)
-      ? probeKeyOf(probeRoot, index.revision, query)
+    index && probeRoot && probeWorkspacePath && (probeWantsLiteral || probeWantsPath)
+      ? probeKeyOf(probeRoot, index.revision, literalQuery)
       : null;
   const probePending = probeKey !== null && probeResult?.key !== probeKey;
   useEffect(() => {
@@ -165,14 +197,29 @@ export function usePromptDropdown({
     let current = true;
     const start = () => {
       probing.current = true;
-      const settle = (hit: WorkspaceEntry | null) => {
+      const settle = (hit: WorkspaceEntry | null, literal: boolean) => {
         probing.current = false;
-        if (current) setProbeResult({ key: probeKey, hit });
+        if (current) setProbeResult({ key: probeKey, hit, literal });
         const next = waiting.current;
         waiting.current = null;
         next?.();
       };
-      probeWorkspacePath(probeRoot, query).then(settle, () => settle(null));
+      const run = async (): Promise<void> => {
+        if (probeWantsLiteral) {
+          const hit = await probeWorkspacePath(probeRoot, literalQuery).catch(() => null);
+          if (hit || !probeWantsPath) {
+            settle(hit, Boolean(hit) && hasRangeSyntax);
+            return;
+          }
+        }
+        if (probeWantsPath) {
+          const hit = await probeWorkspacePath(probeRoot, pathQuery).catch(() => null);
+          settle(hit, false);
+          return;
+        }
+        settle(null, false);
+      };
+      void run();
     };
     if (probing.current) waiting.current = start;
     else start();
@@ -181,7 +228,16 @@ export function usePromptDropdown({
       waiting.current = null;
       setProbeResult(null);
     };
-  }, [probeKey, probeRoot, query, probeWorkspacePath]);
+  }, [
+    probeKey,
+    probeRoot,
+    literalQuery,
+    pathQuery,
+    probeWantsLiteral,
+    probeWantsPath,
+    hasRangeSyntax,
+    probeWorkspacePath,
+  ]);
 
   useEffect(() => {
     if (!mentionState || state.dropdownDismissed || workspaceRoot === undefined) {
@@ -237,9 +293,16 @@ export function usePromptDropdown({
       ? null
       : getActiveMention(current.value, current.cursor, workspaceRoot, (q) => matchesFor(indexRef.current, q));
 
-  const applyMentionCompletion = (current: InputState, mention: ActiveMention, entry: WorkspaceEntry): void => {
-    const insertion = formatMentionInsertion(entry);
-    const nextValue = current.value.slice(0, mention.start) + insertion + current.value.slice(mention.end);
+  const applyMentionCompletion = (
+    current: InputState,
+    mention: ActiveMention,
+    entry: WorkspaceEntry,
+    range?: MentionRange,
+  ): void => {
+    const insertion = formatMentionInsertion(entry, range);
+    const after = current.value.slice(mention.end);
+    const tail = insertion.endsWith(" ") && after.startsWith(" ") ? after.slice(1) : after;
+    const nextValue = current.value.slice(0, mention.start) + insertion + tail;
     commitState({
       ...current,
       value: nextValue,
@@ -298,7 +361,7 @@ export function usePromptDropdown({
         ? currentMention.matches[wrapIndex(current.suggestionIndex, currentMention.matches.length)]
         : undefined;
     if (currentMention && selectedMention) {
-      applyMentionCompletion(current, currentMention.mention, selectedMention);
+      applyMentionCompletion(current, currentMention.mention, selectedMention, currentMention.range);
       return true;
     }
     return false;
@@ -328,7 +391,7 @@ export function usePromptDropdown({
         ? currentMention.matches[wrapIndex(current.suggestionIndex, currentMention.matches.length)]
         : undefined;
     if (currentMention && selectedMention) {
-      applyMentionCompletion(current, currentMention.mention, selectedMention);
+      applyMentionCompletion(current, currentMention.mention, selectedMention, currentMention.range);
     }
   };
 
@@ -354,6 +417,7 @@ export function usePromptDropdown({
 
   const activeSuggestions = state.dropdownDismissed ? [] : suggestions;
   const activeMentions = state.dropdownDismissed || activeSuggestions.length > 0 ? [] : (mentionState?.matches ?? []);
+  const activeRange = state.dropdownDismissed || activeSuggestions.length > 0 ? undefined : mentionState?.range;
   const activeCount = activeSuggestions.length > 0 ? activeSuggestions.length : activeMentions.length;
   const emptyMention =
     !state.dropdownDismissed && activeSuggestions.length === 0 && mentionState?.matches.length === 0
@@ -369,6 +433,36 @@ export function usePromptDropdown({
           ? `No files match "${emptyMention.query}"`
           : `No indexed file matches "${emptyMention.query}" (the index is incomplete)`;
   const selectedIndex = activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
+
+  // Bounded lazy line count for only the currently highlighted file row when a range is active.
+  const highlightedEntry = activeSuggestions.length === 0 ? activeMentions[selectedIndex] : undefined;
+  const highlightedFilePath =
+    activeRange !== undefined && highlightedEntry !== undefined && !highlightedEntry.isDir
+      ? highlightedEntry.path
+      : null;
+  const lineCountKey =
+    highlightedFilePath !== null && workspaceRoot !== undefined ? `${workspaceRoot}\0${highlightedFilePath}` : null;
+  useEffect(() => {
+    if (lineCountKey === null || workspaceRoot === undefined || highlightedFilePath === null) {
+      setLineCountState(null);
+      return;
+    }
+    let active = true;
+    void readWorkspaceFileLineCount(workspaceRoot, highlightedFilePath).then(
+      (count) => {
+        if (active) setLineCountState({ key: lineCountKey, count });
+      },
+      () => {
+        if (active) setLineCountState({ key: lineCountKey, count: null });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [lineCountKey, workspaceRoot, highlightedFilePath, readWorkspaceFileLineCount]);
+
+  const highlightedLineCount =
+    lineCountKey !== null && lineCountState?.key === lineCountKey ? lineCountState.count : undefined;
   const items = useMemo<DropdownItem[]>(() => {
     if (activeSuggestions.length > 0) {
       return activeSuggestions.map((command) => ({
@@ -378,13 +472,20 @@ export function usePromptDropdown({
         ...(state.value === "/" ? { group: SLASH_GROUP_LABELS[command.group] } : {}),
       }));
     }
-    return activeMentions.map((entry) => {
+    return activeMentions.map((entry, entryIndex) => {
       const icon = iconForPath(entry.path, fileIcons, entry.isDir);
       const displayPath = entry.isDir ? `${entry.path}/` : entry.path;
       const label = stripTerminalControls(icon.length > 0 ? `${icon} ${displayPath}` : displayPath);
-      return { id: displayPath, label };
+      if (activeRange === undefined || entry.isDir) {
+        return { id: displayPath, label };
+      }
+      const rangeDescription = formatMentionRangeDescription(
+        activeRange,
+        entryIndex === selectedIndex ? highlightedLineCount : undefined,
+      );
+      return { id: displayPath, label, ...rangeDescription };
     });
-  }, [activeSuggestions, activeMentions, fileIcons, state.value]);
+  }, [activeSuggestions, activeMentions, activeRange, selectedIndex, highlightedLineCount, fileIcons, state.value]);
 
   return {
     items,
@@ -413,7 +514,7 @@ function getActiveMention(
   value: string,
   cursor: number,
   workspaceRoot: string | undefined,
-  match: (query: string) => WorkspaceEntry[],
+  match: (query: string) => MentionMatchResult,
 ): ActiveMentionMatches | null {
   if (workspaceRoot === undefined) {
     return null;
@@ -422,7 +523,27 @@ function getActiveMention(
   if (!mention) {
     return null;
   }
-  return { mention, matches: match(mention.query) };
+  const result = match(mention.query);
+  return { mention, matches: result.matches, ...(result.range ? { range: result.range } : {}) };
+}
+
+function formatMentionRangeDescription(
+  range: MentionRange,
+  lineCount: number | null | undefined,
+): { description: string; descriptionTone?: "warning" } {
+  const rangeText =
+    range.end !== undefined && range.end !== range.start ? `lines ${range.start}-${range.end}` : `line ${range.start}`;
+  if (lineCount === undefined) {
+    return { description: rangeText };
+  }
+  if (lineCount === null) {
+    return { description: `${rangeText} · line count unknown` };
+  }
+  const maxLine = range.end ?? range.start;
+  if (maxLine > lineCount) {
+    return { description: `${rangeText} · file has ${lineCount} lines`, descriptionTone: "warning" };
+  }
+  return { description: `${rangeText} of ${lineCount}` };
 }
 
 function completionFor(suggestion: SlashSuggestion): string {
