@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import React, { act } from "react";
+import fc from "fast-check";
+import stringWidth from "string-width";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionState, ToolCallRecord, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
@@ -34,6 +36,9 @@ import {
 } from "../../src/ui/ChatStream.js";
 import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
 import { formatInlineLineText, parseInlineSegments, splitMarkdownBlocks } from "../../src/ui/chat-markdown.js";
+import { cleanTranscriptText } from "../../src/util/terminal-text.js";
+import { wrapTextInkCompat } from "../../src/ui/chat-selection-paint.js";
+import { markdownDocArb, PROPERTY_RUNS, PROPERTY_SEED } from "../helpers/terminal-text-arb.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
 import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
 import { computeVirtualWindow, estimateEntryRows, extractUnmountedVirtualRows } from "../../src/ui/chat-virtual.js";
@@ -4084,5 +4089,50 @@ describe("transcript search", () => {
     await until(inst, (f) => f === middle);
     await act(async () => ref.current!.setScroll(null));
     await until(inst, (f) => f.includes("message-39."));
+  });
+
+  it("renders generated Markdown without throwing, fitting every row within width and preserving visible words", () => {
+    fc.assert(
+      fc.property(markdownDocArb, ({ markdown, words, width }) => {
+        const cleaned = cleanTranscriptText(markdown, { keepLayout: true, scope: "prose" });
+        const blocks = splitMarkdownBlocks(cleaned);
+        const outputRows: string[] = [];
+        for (const block of blocks) {
+          if (block.kind === "code") {
+            for (const line of block.lines) {
+              outputRows.push(...wrapTextInkCompat(line, width));
+            }
+          } else if (block.kind === "table") {
+            const table = layoutMarkdownTable(block.headers, block.alignments, block.rows, width);
+            if (table.mode === "grid") {
+              for (const row of table.lines) {
+                const lineText = row.kind === "border" ? row.text : `│ ${row.cells.join(" │ ")} │`;
+                outputRows.push(...wrapTextInkCompat(lineText, width));
+              }
+            } else {
+              for (const card of table.lines) {
+                if (card.isSpacer) continue;
+                const lineText = card.header ? `▎ ${card.header}: ${card.value}` : `▎ ${card.value}`;
+                outputRows.push(...wrapTextInkCompat(lineText, width));
+              }
+            }
+          } else {
+            for (const line of block.lines) {
+              const formatted = formatInlineLineText(line, { hyperlinksEnabled: false });
+              outputRows.push(...wrapTextInkCompat(formatted, width));
+            }
+          }
+        }
+        for (const row of outputRows) {
+          expect(stringWidth(row)).toBeLessThanOrEqual(width);
+        }
+        // Account for hard-wrapped words at narrow widths by joining without line breaks.
+        const flat = outputRows.join("");
+        for (const word of words) {
+          expect(flat).toContain(word);
+        }
+      }),
+      { seed: PROPERTY_SEED, numRuns: PROPERTY_RUNS },
+    );
   });
 });
