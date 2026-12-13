@@ -312,6 +312,7 @@ export function SettingsModal({
             />
           ) : activeTab === "config" ? (
             <ConfigTabView
+              innerColumns={dividerWidth}
               rows={config.rows}
               selectedIndex={config.selectedIndex}
               windowStart={config.windowStart}

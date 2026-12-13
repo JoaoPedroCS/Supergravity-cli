@@ -10,8 +10,9 @@ import {
   type LocalConfig,
 } from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
-import { KeyHints, type KeyHint } from "../KeyHints.js";
+import { fitKeyHints, KeyHints, type KeyHint } from "../KeyHints.js";
 import { KEYS } from "../shortcuts.js";
+import { cellWidth } from "../text-layout.js";
 import { useTheme } from "../theme.js";
 
 export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [undefined, ...VALID_EFFORT_LEVELS];
@@ -258,7 +259,26 @@ const AUTO_COMPACT_EDIT_HINTS: readonly KeyHint[] = [
   { keys: KEYS.esc, action: "cancel" },
 ];
 
+const EDIT_LABEL = "Auto-compact threshold: ";
+const LAUNCH_NOTICE = " · Applies on next launch";
+
+function AutoCompactHints({ remaining }: { remaining: number }): React.JSX.Element | null {
+  const hintBudget = remaining - cellWidth(" ()");
+  if (fitKeyHints(AUTO_COMPACT_EDIT_HINTS, hintBudget).length === 0) return null;
+  const showNotice =
+    fitKeyHints(AUTO_COMPACT_EDIT_HINTS, hintBudget - cellWidth(LAUNCH_NOTICE)).length ===
+    AUTO_COMPACT_EDIT_HINTS.length;
+  return (
+    <>
+      <Text dimColor>{" ("}</Text>
+      <KeyHints hints={AUTO_COMPACT_EDIT_HINTS} maxWidth={hintBudget} />
+      <Text dimColor>{showNotice ? `${LAUNCH_NOTICE})` : ")"}</Text>
+    </>
+  );
+}
+
 export function ConfigTabView({
+  innerColumns,
   rows,
   selectedIndex,
   windowStart,
@@ -270,6 +290,7 @@ export function ConfigTabView({
   contentBudget,
   listLayout,
 }: {
+  innerColumns: number;
   rows: readonly ConfigSettingRow[];
   selectedIndex: number;
   windowStart: number;
@@ -324,17 +345,13 @@ export function ConfigTabView({
         editingAutoCompact ? (
           <Box flexDirection="column" overflow="hidden">
             <Text wrap="truncate">
-              <Text bold>Auto-compact threshold: </Text>
+              <Text bold>{EDIT_LABEL}</Text>
               <Text>{editBuffer}</Text>
               <Text inverse> </Text>
               {editError && contentBudget === 1 ? (
                 <Text color={semantic.statusError}>{` · ${editError}`}</Text>
               ) : (
-                <>
-                  <Text dimColor>{"  ("}</Text>
-                  <KeyHints hints={AUTO_COMPACT_EDIT_HINTS} />
-                  <Text dimColor>{" · Applies on next launch)"}</Text>
-                </>
+                <AutoCompactHints remaining={innerColumns - cellWidth(EDIT_LABEL) - cellWidth(editBuffer) - 1} />
               )}
             </Text>
             {editError && (contentBudget === null || contentBudget >= 2) ? (

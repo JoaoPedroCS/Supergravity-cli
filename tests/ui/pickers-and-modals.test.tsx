@@ -2066,6 +2066,33 @@ describe("<SettingsModal />", () => {
     expect(onClose).toHaveBeenCalledTimes(closes ?? 0);
   });
 
+  it("drops whole auto-compact hints as the edited value takes up more cells", async () => {
+    const tty = await renderTty(<SettingsModal {...makeProps({ initialTab: "config", columns: undefined })} />, {
+      columns: 56,
+    });
+    const type = async (input: string) => {
+      await act(async () => {
+        tty.stdin.write(input);
+      });
+    };
+    try {
+      await type("threshold");
+      await type(ENTER);
+      const empty = await waitForFrame(tty.getLastFrame, (frame) => frame.includes("Enter save"));
+      expect(empty).toMatch(/Enter save · Esc cancel\)/);
+      await type("600K");
+      const short = await waitForFrame(tty.getLastFrame, (frame) => frame.includes("600K"));
+      expect(short).toMatch(/600K +\(Enter save\)/);
+      await type("界界界界界界");
+      const long = await waitForFrame(tty.getLastFrame, (frame) => frame.includes("界"));
+      expect(long).toMatch(/600K界{6} +│/);
+      await type(ENTER);
+      await waitForFrame(tty.getLastFrame, (frame) => /invalid/i.test(frame));
+    } finally {
+      await tty.unmount();
+    }
+  });
+
   it("notes that a changed auto-compact threshold applies on next launch until the launch value matches", async () => {
     const props = makeProps({ initialTab: "config", localConfig: { ...baseConfig, autoCompactOverride: "600K" } });
     const view = await mount(React.createElement(SettingsModal, props));
