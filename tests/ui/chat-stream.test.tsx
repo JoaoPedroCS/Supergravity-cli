@@ -13,7 +13,7 @@ import { renderTty, waitForFrame } from "../helpers/ui.js";
 import { cellWidth as cellWidthOf } from "../../src/ui/text-layout.js";
 import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
-import { Box, Text, useStdin, type DOMElement } from "ink";
+import { Box, renderToString, Text, useStdin, type DOMElement } from "ink";
 import { toolCallHeader } from "../../src/ui/ToolCallRow.js";
 import {
   listViewableCalls,
@@ -37,7 +37,6 @@ import {
 import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
 import { formatInlineLineText, parseInlineSegments, splitMarkdownBlocks } from "../../src/ui/chat-markdown.js";
 import { cleanTranscriptText } from "../../src/util/terminal-text.js";
-import { wrapTextInkCompat } from "../../src/ui/chat-selection-paint.js";
 import { markdownDocArb, PROPERTY_RUNS, PROPERTY_SEED } from "../helpers/terminal-text-arb.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
 import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
@@ -4092,47 +4091,30 @@ describe("transcript search", () => {
   });
 
   it("renders generated Markdown without throwing, fitting every row within width and preserving visible words", () => {
+    const longWord = "tok12345678901234567890";
+    const fence = ["```long-language-name", longWord, "```"].join("\n");
     fc.assert(
       fc.property(markdownDocArb, ({ markdown, words, width }) => {
         const cleaned = cleanTranscriptText(markdown, { keepLayout: true, scope: "prose" });
-        const blocks = splitMarkdownBlocks(cleaned);
-        const outputRows: string[] = [];
-        for (const block of blocks) {
-          if (block.kind === "code") {
-            for (const line of block.lines) {
-              outputRows.push(...wrapTextInkCompat(line, width));
-            }
-          } else if (block.kind === "table") {
-            const table = layoutMarkdownTable(block.headers, block.alignments, block.rows, width);
-            if (table.mode === "grid") {
-              for (const row of table.lines) {
-                const lineText = row.kind === "border" ? row.text : `│ ${row.cells.join(" │ ")} │`;
-                outputRows.push(...wrapTextInkCompat(lineText, width));
-              }
-            } else {
-              for (const card of table.lines) {
-                if (card.isSpacer) continue;
-                const lineText = card.header ? `▎ ${card.header}: ${card.value}` : `▎ ${card.value}`;
-                outputRows.push(...wrapTextInkCompat(lineText, width));
-              }
-            }
-          } else {
-            for (const line of block.lines) {
-              const formatted = formatInlineLineText(line, { hyperlinksEnabled: false });
-              outputRows.push(...wrapTextInkCompat(formatted, width));
-            }
-          }
-        }
-        for (const row of outputRows) {
-          expect(stringWidth(row)).toBeLessThanOrEqual(width);
-        }
-        // Account for hard-wrapped words at narrow widths by joining without line breaks.
-        const flat = outputRows.join("");
-        for (const word of words) {
-          expect(flat).toContain(word);
-        }
+        const frame = renderToString(
+          <FormattedMarkdown
+            text={cleaned}
+            contentWidth={width}
+            linkOptions={{ hyperlinksEnabled: false, fileIcons: "unicode", chatDetail: "detailed" }}
+          />,
+          { columns: width },
+        );
+        const plain = stripAnsi(frame);
+        for (const row of plain.split("\n")) expect(stringWidth(row)).toBeLessThanOrEqual(width);
+        // Rejoin code continuations only. A numbered list's next row starts with a digit.
+        const visible = plain.replace(/\n▎ /g, "").match(/tok\d+/g) ?? [];
+        expect(new Set(visible)).toEqual(new Set(words));
       }),
-      { seed: PROPERTY_SEED, numRuns: PROPERTY_RUNS },
+      {
+        seed: PROPERTY_SEED,
+        numRuns: PROPERTY_RUNS,
+        examples: [[{ markdown: fence, words: [longWord], width: 20 }]],
+      },
     );
   });
 });
