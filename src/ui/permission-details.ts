@@ -1,20 +1,10 @@
-import type {
-  CollapsedDiffOp,
-  PendingPermission,
-  PermissionContent,
-  ToolCallDiff,
-} from "../types/acp.js";
+import type { CollapsedDiffOp, PendingPermission, PermissionContent, ToolCallDiff } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord } from "../util/guards.js";
 import { showControls } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
-import {
-  langFromFilePath,
-  normalizeHighlightLang,
-  syntaxTokenColor,
-  tokenizeCodeLine,
-} from "./syntax-highlight.js";
+import { langFromFilePath, normalizeHighlightLang, syntaxTokenColor, tokenizeCodeLine } from "./syntax-highlight.js";
 import { cellWidth } from "./text-layout.js";
 import type { ColorMode } from "./theme.js";
 
@@ -108,10 +98,7 @@ function commonPrefixSuffix(a: string, b: string): { prefix: number; suffix: num
     prefix += 1;
   }
   let suffix = 0;
-  while (
-    suffix < minLen - prefix &&
-    a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)
-  ) {
+  while (suffix < minLen - prefix && a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)) {
     suffix += 1;
   }
   return { prefix, suffix };
@@ -261,9 +248,7 @@ function diffToLines(
 }
 
 /** Compute total added/removed line counts across a tool call's diffs. */
-export function computeToolDiffStats(
-  diffs: readonly ToolCallDiff[] | undefined,
-): { added: number; removed: number } {
+export function computeToolDiffStats(diffs: readonly ToolCallDiff[] | undefined): { added: number; removed: number } {
   if (!diffs || diffs.length === 0) {
     return { added: 0, removed: 0 };
   }
@@ -349,9 +334,7 @@ function formatCommand(command: unknown): string | null {
   }
   if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
     // Quote arguments that would otherwise blur where one ends and the next starts.
-    return command
-      .map((part) => (part === "" || /[\s"'\\]/.test(part) ? JSON.stringify(part) : part))
-      .join(" ");
+    return command.map((part) => (part === "" || /[\s"'\\]/.test(part) ? JSON.stringify(part) : part)).join(" ");
   }
   return null;
 }
@@ -367,10 +350,7 @@ function stringify(value: unknown): string {
   }
 }
 
-function inputToLines(
-  rawInput: unknown,
-  semantic: SemanticPalette,
-): { command: DetailLine[]; input: DetailLine[] } {
+function inputToLines(rawInput: unknown, semantic: SemanticPalette): { command: DetailLine[]; input: DetailLine[] } {
   const command: DetailLine[] = [];
   const input: DetailLine[] = [];
   if (rawInput === undefined || rawInput === null) {
@@ -417,9 +397,7 @@ function contentToLines(
       lines.push({ text: "" });
     }
     if (block.kind === "diff") {
-      lines.push(
-        ...diffToLines(block.path, block.oldText, block.newText, semantic, colorMode, workspaceRoot),
-      );
+      lines.push(...diffToLines(block.path, block.oldText, block.newText, semantic, colorMode, workspaceRoot));
     } else {
       for (const line of splitLines(block.text)) {
         lines.push({ text: displayLine(line) });
@@ -429,10 +407,7 @@ function contentToLines(
   return lines;
 }
 
-function sliceSpansForPieces(
-  spans: readonly DetailSpan[],
-  pieces: readonly string[],
-): DetailSpan[][] {
+function sliceSpansForPieces(spans: readonly DetailSpan[], pieces: readonly string[]): DetailSpan[][] {
   const result: DetailSpan[][] = [];
   let spanIdx = 0;
   let spanOffset = 0;

@@ -29,10 +29,7 @@ function parseStepList(raw: unknown, titleKey: string): TaskStep[] | null {
 }
 
 /** Steps of an agy `update_steps` call (`args.steps`, falling back to `rawInput.steps`). */
-export function extractSteps(
-  toolCall: ToolCallRecord,
-  raw: Record<string, unknown>,
-): TaskStep[] | null {
+export function extractSteps(toolCall: ToolCallRecord, raw: Record<string, unknown>): TaskStep[] | null {
   if (toolCall.name !== "update_steps") return null;
   for (const src of toolInputRecords(toolCall, raw)) {
     if (Array.isArray(src.steps)) {

@@ -16,9 +16,7 @@ export function formatShortModelLabel(
   if (spec.family !== "unknown") {
     return spec.tileLabel;
   }
-  return availableModels && availableModels.length > 0
-    ? resolveModelDisplayName(modelId, availableModels)
-    : modelId;
+  return availableModels && availableModels.length > 0 ? resolveModelDisplayName(modelId, availableModels) : modelId;
 }
 
 export function formatShortEffort(effort: string | undefined): string | undefined {
@@ -40,11 +38,7 @@ export function formatOrchestratorPairLabel(
   pair: OrchestratorArtPair,
   availableModels?: readonly AvailableModel[],
 ): string {
-  return `${formatModelWithEffort(
-    pair.plannerModelId,
-    pair.plannerEffort,
-    availableModels,
-  )} → ${formatModelWithEffort(
+  return `${formatModelWithEffort(pair.plannerModelId, pair.plannerEffort, availableModels)} → ${formatModelWithEffort(
     pair.builderModelId,
     pair.builderEffort,
     availableModels,
@@ -81,16 +75,8 @@ export function buildOrchestratorFooterStatus(options: {
   const builderEffort = config.builder.effort ?? "medium";
 
   return {
-    plannerLabel: formatModelWithEffort(
-      plannerModelId,
-      plannerEffort,
-      activeSession.availableModels,
-    ),
-    builderLabel: formatModelWithEffort(
-      builderModelId,
-      builderEffort,
-      activeSession.availableModels,
-    ),
+    plannerLabel: formatModelWithEffort(plannerModelId, plannerEffort, activeSession.availableModels),
+    builderLabel: formatModelWithEffort(builderModelId, builderEffort, activeSession.availableModels),
     activeBuilders: orchestrator ? orchestrator.getActiveBuilderCount() : 0,
     maxParallel: config.maxParallel,
     cacheStatus: orchestrator ? orchestrator.getPlannerCacheStatus(activeSession.sessionId) : "cold",
@@ -104,10 +90,7 @@ export function buildOrchestratorFooterStatus(options: {
 }
 
 /** The Status tab's `Orchestrator:` value for a session, or null when it is not a Planner. */
-export function describeOrchestratorLink(
-  session: SessionState | null,
-  enabled: boolean,
-): string | null {
+export function describeOrchestratorLink(session: SessionState | null, enabled: boolean): string | null {
   if (!session || (session.role !== "planner" && session.orchestratorLink === undefined)) {
     return null;
   }
@@ -142,12 +125,8 @@ export function buildLiveBuilders(options: {
     const modelId = childSession?.modelId || record.modelId;
     const rawEffort = childSession?.thoughtLevel || record.effort || undefined;
     const effort = formatShortEffort(rawEffort);
-    const modelLabel = formatShortModelLabel(
-      modelId,
-      childSession?.availableModels ?? activeSession.availableModels,
-    );
-    const status: SessionStatus =
-      childSession?.status ?? (record.active ? "working" : "idle");
+    const modelLabel = formatShortModelLabel(modelId, childSession?.availableModels ?? activeSession.availableModels);
+    const status: SessionStatus = childSession?.status ?? (record.active ? "working" : "idle");
     const remainingSeconds = orchestrator.getBuilderWarmRemainingSeconds(record.sessionId);
     return {
       sessionId: record.sessionId,
@@ -161,9 +140,7 @@ export function buildLiveBuilders(options: {
   });
 }
 
-export function buildBuilderTtlMap(
-  orchestrator: OrchestratorManager | undefined,
-): Record<string, string> {
+export function buildBuilderTtlMap(orchestrator: OrchestratorManager | undefined): Record<string, string> {
   const map: Record<string, string> = {};
   if (!orchestrator) {
     return map;

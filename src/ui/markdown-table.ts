@@ -9,9 +9,7 @@ export interface ParsedMarkdownTable {
 }
 
 export type TableLayoutLine =
-  | { kind: "border"; text: string }
-  | { kind: "header"; cells: string[] }
-  | { kind: "row"; cells: string[] };
+  { kind: "border"; text: string } | { kind: "header"; cells: string[] } | { kind: "row"; cells: string[] };
 
 export interface TableCardLine {
   header: string;
@@ -78,12 +76,7 @@ export function parseTableRowCells(line: string): string[] | null {
   if (trimmed.startsWith("|") && cells.length > 0 && cells[0] === "") {
     cells.shift();
   }
-  if (
-    trimmed.endsWith("|") &&
-    !trimmed.endsWith("\\|") &&
-    cells.length > 0 &&
-    cells[cells.length - 1] === ""
-  ) {
+  if (trimmed.endsWith("|") && !trimmed.endsWith("\\|") && cells.length > 0 && cells[cells.length - 1] === "") {
     cells.pop();
   }
   return cells.length >= 2 ? cells : null;
@@ -92,10 +85,7 @@ export function parseTableRowCells(line: string): string[] | null {
 /**
  * Parse a GFM separator line (`| :--- | :---: | ---: |`) matching `expectedCols >= 2`.
  */
-export function parseTableSeparator(
-  line: string,
-  expectedCols: number,
-): TableAlign[] | null {
+export function parseTableSeparator(line: string, expectedCols: number): TableAlign[] | null {
   if (expectedCols < 2) {
     return null;
   }
@@ -138,19 +128,11 @@ function padCellText(text: string, width: number, align: TableAlign): string {
   return text + " ".repeat(pad);
 }
 
-function borderLine(
-  colWidths: readonly number[],
-  left: string,
-  mid: string,
-  right: string,
-): string {
+function borderLine(colWidths: readonly number[], left: string, mid: string, right: string): string {
   return left + colWidths.map((w) => "─".repeat(w + 2)).join(mid) + right;
 }
 
-function solveColumnWidths(
-  naturalWidths: readonly number[],
-  availableWidth: number,
-): number[] {
+function solveColumnWidths(naturalWidths: readonly number[], availableWidth: number): number[] {
   const widths = naturalWidths.map((w) => Math.max(MIN_COL_WIDTH, w));
   let total = widths.reduce((sum, w) => sum + w, 0);
   if (total <= availableWidth) {
@@ -251,9 +233,7 @@ export function layoutMarkdownTable(
   const colCount = headers.length;
   const safeMaxWidth = Math.max(8, Math.floor(maxWidth));
   const formattedHeaders = headers.map((h) => formatCell(h));
-  const formattedRows = rows.map((row) =>
-    Array.from({ length: colCount }, (_, idx) => formatCell(row[idx] ?? "")),
-  );
+  const formattedRows = rows.map((row) => Array.from({ length: colCount }, (_, idx) => formatCell(row[idx] ?? "")));
 
   const chrome = 3 * colCount + 1;
   const available = safeMaxWidth - chrome;
@@ -273,26 +253,20 @@ export function layoutMarkdownTable(
 
   const colWidths = solveColumnWidths(naturalWidths, available);
   const cardInnerWidth = Math.max(4, safeMaxWidth - 2);
-  const cardsKeepWords = colWidths.some(
-    (width, c) => width < wordWidths[c]! && wordWidths[c]! <= cardInnerWidth,
-  );
+  const cardsKeepWords = colWidths.some((width, c) => width < wordWidths[c]! && wordWidths[c]! <= cardInnerWidth);
   if (cardsKeepWords) {
     return layoutCards(formattedHeaders, formattedRows, safeMaxWidth);
   }
   const lines: TableLayoutLine[] = [];
 
   const pushRow = (kind: "header" | "row", rowCells: readonly string[]) => {
-    const wrappedPerCol = rowCells.map((cell, c) =>
-      wrapCells(cell, colWidths[c]!),
-    );
+    const wrappedPerCol = rowCells.map((cell, c) => wrapCells(cell, colWidths[c]!));
     let height = 1;
     for (const w of wrappedPerCol) {
       if (w.length > height) height = w.length;
     }
     for (let lineIdx = 0; lineIdx < height; lineIdx += 1) {
-      const padded = wrappedPerCol.map((w, c) =>
-        padCellText(w[lineIdx] ?? "", colWidths[c]!, alignments[c] ?? "left"),
-      );
+      const padded = wrappedPerCol.map((w, c) => padCellText(w[lineIdx] ?? "", colWidths[c]!, alignments[c] ?? "left"));
       lines.push({ kind, cells: padded });
     }
   };

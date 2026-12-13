@@ -19,9 +19,7 @@ export type ReactPreload = "production" | "skipped" | "already-loaded" | "failed
  * Everything between setting and deleting `NODE_ENV` is synchronous, so no timer, signal
  * handler or spawn can observe it. `load` is a test seam.
  */
-export function preloadProductionReact(
-  load?: (file: string) => unknown,
-): ReactPreload {
+export function preloadProductionReact(load?: (file: string) => unknown): ReactPreload {
   const env = process.env;
   // Any value, even "", is the user's choice; React then applies its own rule.
   if (env.NODE_ENV !== undefined) return "skipped";

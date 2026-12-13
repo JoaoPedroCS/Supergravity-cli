@@ -1,21 +1,10 @@
 import path from "node:path";
 import React from "react";
 import { Box, Text } from "ink";
-import {
-  MODEL_ART_NORMAL_MIN_COLS,
-  ModelArt,
-  type OrchestratorArtPair,
-} from "../mascot/ModelArt.js";
-import {
-  MODEL_NORMAL_COLS,
-  MODEL_NORMAL_ROWS,
-  MODEL_SMALL_COLS,
-} from "../mascot/model-art.generated.js";
+import { MODEL_ART_NORMAL_MIN_COLS, ModelArt, type OrchestratorArtPair } from "../mascot/ModelArt.js";
+import { MODEL_NORMAL_COLS, MODEL_NORMAL_ROWS, MODEL_SMALL_COLS } from "../mascot/model-art.generated.js";
 import type { Chrome } from "../store/local-config.js";
-import {
-  getFirstUserPrompt,
-  resolveSessionDisplayTitle,
-} from "../store/session-title.js";
+import { getFirstUserPrompt, resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { SessionState, SessionStatus } from "../types/acp.js";
 import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
@@ -120,17 +109,19 @@ function HeaderTitleRow({
           {showBrand ? (
             <>
               <Text bold>Supergravity</Text>
-              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                {" "}
+                ·{" "}
+              </Text>
             </>
           ) : null}
-          <SessionLabel
-            text={displayTitle.text}
-            color={accentColor}
-            isPlaceholder={displayTitle.isPlaceholder}
-          />
+          <SessionLabel text={displayTitle.text} color={accentColor} isPlaceholder={displayTitle.isPlaceholder} />
           {details.map((text, i) => (
             <Text key={i} color={semantic.textMuted}>
-              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                {" "}
+                ·{" "}
+              </Text>
               {text}
             </Text>
           ))}
@@ -159,10 +150,7 @@ export function formatWorkspaceFolderName(cwd: string): string {
  * Compute the exact full header height (including top/bottom borders) so the
  * layout never shrinks the header or crops the mascot.
  */
-export function computeFullHeaderRows(
-  showMascot: boolean,
-  hasErrorMessage: boolean,
-): number {
+export function computeFullHeaderRows(showMascot: boolean, hasErrorMessage: boolean): number {
   const textRows = hasErrorMessage ? 4 : 3;
   const contentRows = showMascot ? Math.max(textRows, MODEL_NORMAL_ROWS) : textRows;
   return contentRows + 2;
@@ -188,8 +176,7 @@ export const Header = React.memo(function Header({
   const tileAllowed = colorMode !== "none";
   const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
-    session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
-    (session.modelId || "default");
+    session.availableModels.find((m) => m.modelId === session.modelId)?.name ?? (session.modelId || "default");
   const folderName = formatWorkspaceFolderName(session.cwd);
 
   const statusMeta = resolveStatusMeta(session.status, semantic);
@@ -207,8 +194,13 @@ export const Header = React.memo(function Header({
 
   const modelIdentity = orchestratorPairLabel ? (
     <>
-      <Text color={accent} bold>Orchestrator</Text>
-      <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+      <Text color={accent} bold>
+        Orchestrator
+      </Text>
+      <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+        {" "}
+        ·{" "}
+      </Text>
       <Text color={dimAccent ?? accent}>{orchestratorPairLabel}</Text>
     </>
   ) : (
@@ -216,7 +208,10 @@ export const Header = React.memo(function Header({
       <Text color={accent}>{modelName}</Text>
       {session.thoughtLevel ? (
         <>
-          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+            {" "}
+            ·{" "}
+          </Text>
           <Text color={dimAccent ?? accent}>{session.thoughtLevel}</Text>
         </>
       ) : null}
@@ -259,8 +254,7 @@ export const Header = React.memo(function Header({
   const branchText = <Text color={semantic.textMuted}>{` · ${branch}`}</Text>;
 
   if (mode === "compact") {
-    const showCompactTile =
-      tileAllowed && (columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS);
+    const showCompactTile = tileAllowed && (columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS);
     const identityCols = cellWidth(identityParts.join(" · "));
     const showBranch = branchFits(
       identityCols + SEPARATOR_COLS + cellWidth(folderName),
@@ -299,7 +293,10 @@ export const Header = React.memo(function Header({
           ) : (
             <Text wrap="truncate">
               {modelIdentity}
-              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                {" "}
+                ·{" "}
+              </Text>
               <Text color={semantic.textMuted}>{folderName}</Text>
               {showBranch ? branchText : null}
             </Text>
@@ -313,10 +310,7 @@ export const Header = React.memo(function Header({
   const minHeight = computeFullHeaderRows(showTile, Boolean(session.errorMessage));
   const extraDirs = session.additionalDirectories?.length ?? 0;
   const extraDirsText = extraDirs > 0 ? `  +${extraDirs} dirs` : "";
-  const showBranch = branchFits(
-    cellWidth(folderName + extraDirsText),
-    4 + (showTile ? MODEL_NORMAL_COLS + 2 : 0),
-  );
+  const showBranch = branchFits(cellWidth(folderName + extraDirsText), 4 + (showTile ? MODEL_NORMAL_COLS + 2 : 0));
 
   return (
     <Box

@@ -36,9 +36,8 @@ export function buildFileList(files: readonly ChangedFile[]): { ordered: Changed
 
 /** `M path  +3 −1`, `R old → new`, with `filter` when the work tree side isn't read. */
 export function fileRowText(file: ChangedFile): string {
-  const name = file.origPath !== undefined
-    ? `${displayPath(file.origPath)} → ${displayPath(file.path)}`
-    : displayPath(file.path);
+  const name =
+    file.origPath !== undefined ? `${displayPath(file.origPath)} → ${displayPath(file.path)}` : displayPath(file.path);
   const counts = file.filtered
     ? "filter"
     : file.added !== null && file.removed !== null
@@ -58,7 +57,8 @@ export function buildDiffDocument(diff: FileDiff): { lines: ViewLine[]; hunkStar
   }
   let widest = 1;
   for (const hunk of diff.hunks) {
-    for (const line of hunk.lines) widest = Math.max(widest, String(line.oldNo ?? "").length, String(line.newNo ?? "").length);
+    for (const line of hunk.lines)
+      widest = Math.max(widest, String(line.oldNo ?? "").length, String(line.newNo ?? "").length);
   }
   const num = (n: number | undefined) => String(n ?? "").padStart(widest);
   const lines: ViewLine[] = [];

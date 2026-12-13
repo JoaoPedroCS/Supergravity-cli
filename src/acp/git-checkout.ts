@@ -79,9 +79,7 @@ export async function readCheckout(
       left(),
     );
     if (!probe.ok) {
-      return !probe.missingGit && /not a git repository/i.test(probe.stderr)
-        ? { kind: "folder", cwd: real }
-        : failed;
+      return !probe.missingGit && /not a git repository/i.test(probe.stderr) ? { kind: "folder", cwd: real } : failed;
     }
     const [bare, insideGitDir, commonDirRaw] = probe.stdout.split(/\r?\n/);
     if (bare === "true") return { kind: "unavailable", cwd: real, reason: "bare" };

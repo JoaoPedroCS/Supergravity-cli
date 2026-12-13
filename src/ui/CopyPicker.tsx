@@ -1,11 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { CopyTarget } from "./copy-targets.js";
-import {
-  PickerFrame,
-  ScrollIndicators,
-  useWindowedList,
-} from "./use-windowed-list.js";
+import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
 
 export const DEFAULT_MAX_VISIBLE_COPY_TARGETS = 8;
@@ -17,16 +13,9 @@ export interface CopyPickerProps {
   onClose: () => void;
 }
 
-export function CopyPicker({
-  targets,
-  maxHeightRows,
-  onSelect,
-  onClose,
-}: CopyPickerProps): React.JSX.Element {
+export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPickerProps): React.JSX.Element {
   const condensed = maxHeightRows !== undefined && maxHeightRows <= 16;
-  const budget = Number.isFinite(maxHeightRows)
-    ? Math.max(1, Math.floor(maxHeightRows!))
-    : undefined;
+  const budget = Number.isFinite(maxHeightRows) ? Math.max(1, Math.floor(maxHeightRows!)) : undefined;
   const chromeRows = condensed ? 2 : 6;
   const maxVisible = Math.min(
     DEFAULT_MAX_VISIBLE_COPY_TARGETS,
@@ -46,13 +35,11 @@ export function CopyPicker({
   const visible = targets.slice(nav.windowStart, nav.windowStart + maxVisible);
 
   return (
-    <PickerFrame
-      title="Copy to clipboard"
-      hint="↑/↓ Navigate · Enter Copy · Esc Close"
-      condensed={condensed}
-    >
+    <PickerFrame title="Copy to clipboard" hint="↑/↓ Navigate · Enter Copy · Esc Close" condensed={condensed}>
       {targets.length === 0 ? (
-        <Text dimColor wrap="truncate">Nothing to copy yet.</Text>
+        <Text dimColor wrap="truncate">
+          Nothing to copy yet.
+        </Text>
       ) : (
         <Box flexDirection="column">
           {visible.map((target, offset) => {
@@ -65,7 +52,9 @@ export function CopyPicker({
                   </Text>
                 </Box>
                 {target.preview ? (
-                  <Text dimColor wrap="truncate">— {target.preview}</Text>
+                  <Text dimColor wrap="truncate">
+                    — {target.preview}
+                  </Text>
                 ) : null}
               </Box>
             );

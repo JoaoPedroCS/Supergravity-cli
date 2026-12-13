@@ -40,10 +40,7 @@ export interface LocalSessionMetaStore {
   getSessionMeta(sessionId: string): SessionLocalMeta | undefined;
   setSessionMeta(sessionId: string, patch: SessionMetaPatch): SessionLocalMetaMap;
   setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap;
-  setSessionColorOverride(
-    sessionId: string,
-    color: string | undefined,
-  ): SessionLocalMetaMap;
+  setSessionColorOverride(sessionId: string, color: string | undefined): SessionLocalMetaMap;
   setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap;
   /** Merge the non-empty values into the session's saved settings. */
   setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap;
@@ -62,10 +59,7 @@ function isValidSessionRole(value: unknown): value is SessionRole {
  * `<stateDir>/sessions.json` where `stateDir` is `$XDG_STATE_HOME/supergravity`
  * (absolute `XDG_STATE_HOME` only) or `~/.local/state/supergravity`.
  */
-export function resolveSessionsMetaPath(
-  env: NodeJS.ProcessEnv = process.env,
-  homeDir?: string,
-): string {
+export function resolveSessionsMetaPath(env: NodeJS.ProcessEnv = process.env, homeDir?: string): string {
   return path.join(resolveStateDir(env, homeDir), "sessions.json");
 }
 
@@ -88,9 +82,7 @@ function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
     }
   }
   if (Array.isArray(entry.additionalDirectories)) {
-    const dirs = entry.additionalDirectories.filter(
-      (d): d is string => typeof d === "string" && d.length > 0,
-    );
+    const dirs = entry.additionalDirectories.filter((d): d is string => typeof d === "string" && d.length > 0);
     if (dirs.length > 0) {
       meta.additionalDirectories = dirs;
     }
@@ -108,9 +100,7 @@ function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
  * Safely load and validate `sessions.json`. Returns `{}` if the file is missing,
  * empty, or malformed so startup never crashes on corrupt local metadata.
  */
-export function loadSessionMeta(
-  filePath: string = resolveSessionsMetaPath(),
-): SessionLocalMetaMap {
+export function loadSessionMeta(filePath: string = resolveSessionsMetaPath()): SessionLocalMetaMap {
   const parsed = readJsonRecord(filePath);
   const result: SessionLocalMetaMap = {};
   for (const [sessionId, entry] of Object.entries(parsed)) {
@@ -129,17 +119,11 @@ export function loadSessionMeta(
  * Persist `sessions.json` atomically with `0o700` parent directory and `0o600`
  * file permissions via temp-file + `renameSync`.
  */
-export function saveSessionMeta(
-  map: SessionLocalMetaMap,
-  filePath: string = resolveSessionsMetaPath(),
-): void {
+export function saveSessionMeta(map: SessionLocalMetaMap, filePath: string = resolveSessionsMetaPath()): void {
   writeJsonAtomic(filePath, map);
 }
 
-function arraysEqual(
-  a: readonly string[] | undefined,
-  b: readonly string[] | undefined,
-): boolean {
+function arraysEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
   if (a === b) {
     return true;
   }
@@ -154,10 +138,7 @@ function arraysEqual(
   return true;
 }
 
-function entriesEqual(
-  a: SessionLocalMeta | undefined,
-  b: SessionLocalMeta | undefined,
-): boolean {
+function entriesEqual(a: SessionLocalMeta | undefined, b: SessionLocalMeta | undefined): boolean {
   if (a === b) {
     return true;
   }
@@ -224,9 +205,7 @@ function applyMetaPatchToEntry(
     if (patch.additionalDirectories === undefined) {
       delete next.additionalDirectories;
     } else if (Array.isArray(patch.additionalDirectories)) {
-      const dirs = patch.additionalDirectories.filter(
-        (d): d is string => typeof d === "string" && d.length > 0,
-      );
+      const dirs = patch.additionalDirectories.filter((d): d is string => typeof d === "string" && d.length > 0);
       if (dirs.length > 0) {
         next.additionalDirectories = dirs;
       } else {
@@ -287,10 +266,7 @@ function buildSessionMetaStore(
 ): LocalSessionMetaStore {
   let currentMap: SessionLocalMetaMap = initial;
 
-  const setSessionMeta = (
-    sessionId: string,
-    patch: SessionMetaPatch,
-  ): SessionLocalMetaMap => {
+  const setSessionMeta = (sessionId: string, patch: SessionMetaPatch): SessionLocalMetaMap => {
     if (UNSAFE_KEYS.has(sessionId) || Object.keys(patch).length === 0) {
       return currentMap;
     }
@@ -326,10 +302,7 @@ function buildSessionMetaStore(
       const trimmed = title.trim();
       return trimmed ? setSessionMeta(sessionId, { title: trimmed }) : currentMap;
     },
-    setSessionColorOverride(
-      sessionId: string,
-      color: string | undefined,
-    ): SessionLocalMetaMap {
+    setSessionColorOverride(sessionId: string, color: string | undefined): SessionLocalMetaMap {
       if (color === undefined) {
         return setSessionMeta(sessionId, { color: undefined });
       }
@@ -350,9 +323,7 @@ function buildSessionMetaStore(
  * Create an in-memory store for local per-session metadata (`title`, `color`,
  * `additionalDirectories`, and saved settings).
  */
-export function createInMemorySessionMetaStore(
-  initial: SessionLocalMetaMap = {},
-): LocalSessionMetaStore {
+export function createInMemorySessionMetaStore(initial: SessionLocalMetaMap = {}): LocalSessionMetaStore {
   let map: SessionLocalMetaMap = { ...initial };
   return buildSessionMetaStore(
     () => map,
@@ -366,9 +337,7 @@ export function createInMemorySessionMetaStore(
 /**
  * Create a file-backed store for local per-session overrides (`title`, `color`).
  */
-export function createLocalSessionMetaStore(
-  filePath: string = resolveSessionsMetaPath(),
-): LocalSessionMetaStore {
+export function createLocalSessionMetaStore(filePath: string = resolveSessionsMetaPath()): LocalSessionMetaStore {
   const file = createStateFile(filePath, loadSessionMeta, saveSessionMeta);
   return buildSessionMetaStore(file.read, file.write, file.read());
 }

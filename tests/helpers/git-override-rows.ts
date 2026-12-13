@@ -83,7 +83,15 @@ export const GIT_OVERRIDE_ROWS: GitOverrideRow[] = [
       write(proj, "nested/deep.txt");
       write(proj, "debug.log");
       write(proj, "scratch.txt");
-      git(home, `--git-dir=${bare}`, `--work-tree=${home}`, "add", "proj/.gitignore", "proj/top.txt", "proj/nested/deep.txt");
+      git(
+        home,
+        `--git-dir=${bare}`,
+        `--work-tree=${home}`,
+        "add",
+        "proj/.gitignore",
+        "proj/top.txt",
+        "proj/nested/deep.txt",
+      );
       vi.stubEnv("GIT_DIR", bare);
       vi.stubEnv("GIT_WORK_TREE", home);
       return {

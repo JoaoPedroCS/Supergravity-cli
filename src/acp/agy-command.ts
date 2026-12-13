@@ -68,8 +68,29 @@ export function markWrappedChild(child: ChildProcess): void {
 }
 
 /**
+ * Whether a Windows PATH entry names one folder whatever the current drive and folder:
+ * a drive letter plus separator (`C:\tools`) or a complete UNC share (`\\server\share`).
+ * `C:tools`, `\tools`, `.` and `..` all depend on where sgy was started, so they never supply agy.
+ */
+export function isWindowsAbsoluteDir(dir: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(dir)) return true;
+  const unc = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)/.exec(dir);
+  return unc !== null && unc[1] !== "?" && unc[1] !== ".";
+}
+
+function agyNotFound(): Error {
+  return Object.assign(
+    new Error(
+      "spawn agy ENOENT: no agy.exe, agy.com, agy.cmd or agy.bat in an absolute PATH folder (relative PATH entries are ignored)",
+    ),
+    { code: "ENOENT" },
+  );
+}
+
+/**
  * Resolve how to spawn `agy` with `args` across platforms.
- * On Windows, resolves `.exe`/`.com`/`.cmd`/`.bat` on `PATH` and wraps batch shims via `cmd.exe`.
+ * On Windows, looks for `.exe`/`.com`/`.cmd`/`.bat` in absolute `PATH` folders only, wraps batch
+ * shims via `cmd.exe`, and throws an `ENOENT` error on a miss rather than spawning a bare name.
  */
 export function resolveAgySpawn(
   args: readonly string[],
@@ -82,11 +103,11 @@ export function resolveAgySpawn(
   const dirs = pathValue
     .split(";")
     .map((entry) => entry.trim().replace(/^"(.*)"$/, "$1"))
-    .filter(Boolean);
+    .filter(isWindowsAbsoluteDir);
 
   for (const dir of dirs) {
     for (const ext of WINDOWS_AGY_EXTENSIONS) {
-      const candidate = path.join(dir, `agy${ext}`);
+      const candidate = path.win32.join(dir, `agy${ext}`);
       if (!isRegularFile(candidate)) {
         continue;
       }
@@ -114,7 +135,7 @@ export function resolveAgySpawn(
       return { cmd: candidate, args: [...args], wrapped: false, windowsHide: true };
     }
   }
-  return { cmd: "agy", args: [...args], wrapped: false, windowsHide: true };
+  throw agyNotFound();
 }
 
 export interface AgyCommandOptions {
@@ -145,9 +166,7 @@ export type AgyCommandResult =
   | { kind: "overflow" }
   | { kind: "spawn_error"; error: unknown };
 
-export type AgyAvailabilityResult =
-  | { ok: true; version?: string }
-  | { ok: false; error: string };
+export type AgyAvailabilityResult = { ok: true; version?: string } | { ok: false; error: string };
 
 function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
@@ -184,7 +203,7 @@ export async function terminateChildProcess(
   const wrapped = wrappedChildren.has(child);
   if (pid !== undefined && wrapped) {
     // Keep the wrapper alive until taskkill can find its descendants.
-    if (await taskkillTree(pid) || hasChildExited(child)) return;
+    if ((await taskkillTree(pid)) || hasChildExited(child)) return;
   }
   return new Promise<void>((resolve) => {
     let done = false;
@@ -242,12 +261,7 @@ function toBuffer(chunk: Buffer | string): Buffer {
   return Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
 }
 
-function pushTailChunk(
-  chunks: Buffer[],
-  totalBytes: number,
-  buf: Buffer,
-  maxBytes: number,
-): number {
+function pushTailChunk(chunks: Buffer[], totalBytes: number, buf: Buffer, maxBytes: number): number {
   if (maxBytes <= 0) {
     chunks.length = 0;
     return 0;
@@ -286,10 +300,14 @@ export function runAgyCommand(
   const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const platform = options.platform ?? process.platform;
   const { maxBytes, onOverflow } = options.output;
-  const env = mergeEnv(mergeEnv(process.env, options.env, platform), {
-    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-    BROWSER: "false",
-  }, platform);
+  const env = mergeEnv(
+    mergeEnv(process.env, options.env, platform),
+    {
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      BROWSER: "false",
+    },
+    platform,
+  );
   let resolved: ResolvedAgySpawn;
   let child: ChildProcess;
   try {
@@ -440,9 +458,7 @@ function describeSpawnError(error: unknown): string {
 /**
  * Verify that `agy` is installed and supports `agy acp` (Antigravity CLI v1.5.0+).
  */
-export async function checkAgyAvailability(
-  spawnFn: typeof spawn = spawn,
-): Promise<AgyAvailabilityResult> {
+export async function checkAgyAvailability(spawnFn: typeof spawn = spawn): Promise<AgyAvailabilityResult> {
   const result = await runAgyCommand(["acp", "--help"], {
     timeoutMs: AVAILABILITY_TIMEOUT_MS,
     output: { maxBytes: 4096, onOverflow: "tail" },
@@ -458,8 +474,7 @@ export async function checkAgyAvailability(
 
   const { code, signal, stdout, stderr } = result;
   if (code !== 0) {
-    const reason =
-      stderr.trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
+    const reason = stderr.trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
     return {
       ok: false,
       error: `'agy acp --help' failed (${reason}). Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,

@@ -53,10 +53,7 @@ export interface RemoteControl {
 
 export type RemoteControlRunner = RemoteControl & { dispose(): void };
 
-export function createRemoteControl(deps: {
-  run: typeof runAgyCommand;
-  now?: () => number;
-}): RemoteControlRunner {
+export function createRemoteControl(deps: { run: typeof runAgyCommand; now?: () => number }): RemoteControlRunner {
   const now = deps.now ?? Date.now;
   let busy = false;
   let disposed = false;
@@ -98,9 +95,7 @@ export function createRemoteControl(deps: {
       case "overflow":
         throw new Error("agy remote-control output was too large");
       case "spawn_error":
-        throw new Error(
-          result.error instanceof Error ? result.error.message : "Failed to run agy",
-        );
+        throw new Error(result.error instanceof Error ? result.error.message : "Failed to run agy");
       case "exit": {
         if (result.code !== 0) {
           const detail = (result.stderr || result.stdout).trim().split(/\r?\n/)[0];

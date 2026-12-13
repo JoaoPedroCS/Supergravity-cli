@@ -72,14 +72,10 @@ export async function applySessionSettings(
     const hasModelCatalog = created !== undefined && created.availableModels.length > 0;
     if (
       hasModelCatalog &&
-      !created.availableModels.some(
-        (m) => m.modelId === defaults.modelId || baseModelId(m.modelId) === targetBase,
-      )
+      !created.availableModels.some((m) => m.modelId === defaults.modelId || baseModelId(m.modelId) === targetBase)
     ) {
       if (opts.missingModel === "warn") {
-        warnings.push(
-          `Default model ${defaults.modelId} isn't available in this session`,
-        );
+        warnings.push(`Default model ${defaults.modelId} isn't available in this session`);
       }
       modelOk = false;
     } else {
@@ -95,17 +91,11 @@ export async function applySessionSettings(
 
   const latest = store.getSession(sessionId) ?? created;
   const applyEffort = async (): Promise<string | undefined> => {
-    if (
-      !modelOk ||
-      !defaults.effort ||
-      !targetModel ||
-      isOrchestratorModel(targetModel)
-    ) {
+    if (!modelOk || !defaults.effort || !targetModel || isOrchestratorModel(targetModel)) {
       return;
     }
     const levels = latest ? levelsFor(latest, targetModel) : null;
-    const hasThoughtCatalog =
-      levels !== null || (latest !== undefined && latest.availableThoughtLevels.length > 0);
+    const hasThoughtCatalog = levels !== null || (latest !== undefined && latest.availableThoughtLevels.length > 0);
     const listed = !hasThoughtCatalog
       ? true
       : (levels?.includes(defaults.effort) ??
@@ -135,10 +125,7 @@ export async function applySessionSettings(
       return `Failed to apply default mode: ${errorMessage(error)}`;
     }
   };
-  const [effortWarning, modeWarning] = await Promise.all([
-    applyEffort(),
-    applyMode(),
-  ]);
+  const [effortWarning, modeWarning] = await Promise.all([applyEffort(), applyMode()]);
   if (effortWarning) {
     warnings.push(effortWarning);
   }

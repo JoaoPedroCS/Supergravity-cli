@@ -168,7 +168,7 @@ describe("SessionSwitcher", () => {
 
   // Grouped order of the first two badges: s-approval (needs input), s-working, + New session.
   it.each([
-    ["Enter on the first row opens it", "", [ "\r"], ["s-approval"]],
+    ["Enter on the first row opens it", "", ["\r"], ["s-approval"]],
     ["Down, Enter opens the second row", "", [DOWN, "\r"], ["s-working"]],
     ["Down, Down, Enter starts a new session", "", [DOWN, DOWN, "\r"], ["new"]],
     ["Right opens the highlighted row", "", [RIGHT], ["s-approval"]],
@@ -400,7 +400,11 @@ describe("SessionSwitcher", () => {
       draftHint: "Slash commands run inside a session",
     });
     const sw = await mountSwitcher(props);
-    const listRows = () => sw.frame().split("\n").filter((l) => /Agent \d/.test(l)).length;
+    const listRows = () =>
+      sw
+        .frame()
+        .split("\n")
+        .filter((l) => /Agent \d/.test(l)).length;
     const before = listRows();
     expect(sw.frame()).toContain("Slash commands run inside a session");
     await sw.press("x");
@@ -481,9 +485,7 @@ describe("SessionSwitcher", () => {
       const instance = await mountHarness({ onSubmitPrompt, onSelectSession });
       await write(instance, "[<64;10;5M");
       await write(instance, "[<64;10;5M\u001b[<65;10;5M");
-      expect(instance.lastFrame() ?? "").toContain(
-        "New chat with agy default · /commands to see available commands",
-      );
+      expect(instance.lastFrame() ?? "").toContain("New chat with agy default · /commands to see available commands");
       await write(instance, "\r");
       expect(onSubmitPrompt).not.toHaveBeenCalled();
       expect(onSelectSession).toHaveBeenCalledTimes(1);
@@ -496,10 +498,7 @@ describe("SessionSwitcher", () => {
     );
     function DraftHarness(): React.JSX.Element {
       const store = React.useMemo(() => new SessionStore(), []);
-      const client = React.useMemo(
-        () => ({ supportsImagePrompts: () => false }) as unknown as AcpClientLike,
-        [],
-      );
+      const client = React.useMemo(() => ({ supportsImagePrompts: () => false }) as unknown as AcpClientLike, []);
       const agentsDraft = useAgentsDraft({
         client,
         store,
@@ -567,7 +566,14 @@ describe("SessionSwitcher", () => {
       [
         "100 cols: tile, title, workspace, version, tier, counts; Gemini quota above the draft bar",
         { columns: 100, rows: 22, workspaceRoot: "/home/dev/project" },
-        ["Neon", "Ne", "Supergravity · Agents · project", "1.5.22", "Google AI Pro", "3 sessions · 1 working · 1 needs input"],
+        [
+          "Neon",
+          "Ne",
+          "Supergravity · Agents · project",
+          "1.5.22",
+          "Google AI Pro",
+          "3 sessions · 1 working · 1 needs input",
+        ],
         ["/home/dev/", "88%", "95%", "Claude"],
       ],
       [
@@ -602,7 +608,13 @@ describe("SessionSwitcher", () => {
   });
 
   it("labels rows without redundant [Working]/[Idle]/(active) tags, marks the current one once, and names unnamed sessions", async () => {
-    const unnamed: BadgeSummary = { sessionId: "s-untitled", cwd: "/repo", status: "idle", badge: "Idle", isActive: false };
+    const unnamed: BadgeSummary = {
+      sessionId: "s-untitled",
+      cwd: "/repo",
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    };
     const { props } = switcherProps({
       badges: [...makeBadges(), unnamed],
       stepProgress: { "s-working": { done: 3, total: 7 } },
@@ -744,7 +756,11 @@ describe("SessionSwitcher", () => {
       resetTime: null,
     };
   }
-  const quota = (groups: Array<[string, QuotaBucket[]]>, over: Partial<QuotaViewState> = {}, fetchedAt = NOW): QuotaViewState => ({
+  const quota = (
+    groups: Array<[string, QuotaBucket[]]>,
+    over: Partial<QuotaViewState> = {},
+    fetchedAt = NOW,
+  ): QuotaViewState => ({
     enabled: true,
     loading: false,
     error: null,
@@ -753,11 +769,26 @@ describe("SessionSwitcher", () => {
   });
   const claude: [string, QuotaBucket[]] = ["Claude and GPT models", [qb("5h", 88), qb("weekly", 95)]];
   it.each([
-    ["Gemini only, Session and Weekly", quota([claude, ["Gemini Models", [qb("5h", 20), qb("weekly", 50)]]]), { text: "Gemini · 5h 20% · Weekly 50% used", percent: 50, dim: false }],
-    ["single 5h bucket", quota([["Gemini Models", [qb("5h", 82)]]]), { text: "Gemini · 5h 82% used", percent: 82, dim: false }],
+    [
+      "Gemini only, Session and Weekly",
+      quota([claude, ["Gemini Models", [qb("5h", 20), qb("weekly", 50)]]]),
+      { text: "Gemini · 5h 20% · Weekly 50% used", percent: 50, dim: false },
+    ],
+    [
+      "single 5h bucket",
+      quota([["Gemini Models", [qb("5h", 82)]]]),
+      { text: "Gemini · 5h 82% used", percent: 82, dim: false },
+    ],
     [
       "stale snapshot: max percent, dimmed",
-      quota([["Claude and GPT models", [qb("5h", 10)]], ["Gemini Models", [qb("5h", 12), qb("weekly", 96)]]], {}, NOW - QUOTA_STALE_MS - 1),
+      quota(
+        [
+          ["Claude and GPT models", [qb("5h", 10)]],
+          ["Gemini Models", [qb("5h", 12), qb("weekly", 96)]],
+        ],
+        {},
+        NOW - QUOTA_STALE_MS - 1,
+      ),
       { text: "Gemini · 5h 12% · Weekly 96% used", percent: 96, dim: true },
     ],
     ["quota disabled", quota([claude], { enabled: false }), { text: "Quota off · /quota on", percent: 0, dim: true }],
@@ -772,9 +803,35 @@ describe("SessionSwitcher", () => {
 
   it("nests child Builder sessions under their parent Planner and allows selecting them via keyboard", async () => {
     const badges: BadgeSummary[] = [
-      { sessionId: "planner-1", title: "Refactor API", cwd: "/repo", status: "idle", badge: "Idle", isActive: true, role: "planner" },
-      { sessionId: "builder-1", title: "Edit routes", cwd: "/repo", status: "working", badge: "Working", isActive: false, role: "builder", parentSessionId: "planner-1" },
-      { sessionId: "builder-orphan", title: "Orphan task", cwd: "/repo", status: "idle", badge: "Idle", isActive: false, role: "builder", parentSessionId: "closed-parent" },
+      {
+        sessionId: "planner-1",
+        title: "Refactor API",
+        cwd: "/repo",
+        status: "idle",
+        badge: "Idle",
+        isActive: true,
+        role: "planner",
+      },
+      {
+        sessionId: "builder-1",
+        title: "Edit routes",
+        cwd: "/repo",
+        status: "working",
+        badge: "Working",
+        isActive: false,
+        role: "builder",
+        parentSessionId: "planner-1",
+      },
+      {
+        sessionId: "builder-orphan",
+        title: "Orphan task",
+        cwd: "/repo",
+        status: "idle",
+        badge: "Idle",
+        isActive: false,
+        role: "builder",
+        parentSessionId: "closed-parent",
+      },
     ];
     const { props, calls } = switcherProps({ badges, activeSessionId: "planner-1", columns: 90, rows: 24 });
     const sw = await mountSwitcher(props);
@@ -822,9 +879,7 @@ describe("SessionSwitcher", () => {
       const onClose = vi.fn();
       let instance!: ReturnType<typeof render>;
       await act(async () => {
-        instance = render(
-          React.createElement(Harness, { onSubmitPrompt: vi.fn(), onClose }),
-        );
+        instance = render(React.createElement(Harness, { onSubmitPrompt: vi.fn(), onClose }));
       });
       await act(async () => {
         instance.stdin.write("abc");
@@ -841,9 +896,7 @@ describe("SessionSwitcher", () => {
   describe("compact Gemini quota indicator above draft bar", () => {
     const now = 1_800_000_000_000;
 
-    const makeMultiGroupQuota = (
-      overrides: Partial<QuotaViewState> = {},
-    ): QuotaViewState => ({
+    const makeMultiGroupQuota = (overrides: Partial<QuotaViewState> = {}): QuotaViewState => ({
       enabled: true,
       loading: false,
       error: null,
@@ -918,7 +971,10 @@ describe("SessionsOverlay", () => {
     while (stops.length > 0) await stops.pop()!();
   });
 
-  async function mountOverlay(over: Partial<React.ComponentProps<typeof SessionsOverlay>> = {}, setup?: (store: SessionStore, id: string) => void) {
+  async function mountOverlay(
+    over: Partial<React.ComponentProps<typeof SessionsOverlay>> = {},
+    setup?: (store: SessionStore, id: string) => void,
+  ) {
     const { server, store, client } = createConnectedClient();
     await client.start();
     stops.push(async () => {
@@ -963,7 +1019,14 @@ describe("SessionsOverlay", () => {
     const onRemovePersistedSession = vi.fn();
     const o = await mountOverlay({
       persistedSessions: [
-        { sessionId: "persisted-1", cwd: "/work/repo", title: "Saved API work", modelId: "gemini-4-neon", thoughtLevel: "high", modeId: "plan" },
+        {
+          sessionId: "persisted-1",
+          cwd: "/work/repo",
+          title: "Saved API work",
+          modelId: "gemini-4-neon",
+          thoughtLevel: "high",
+          modeId: "plan",
+        },
         { sessionId: "persisted-2", cwd: "/work/repo", title: "Drop me" },
       ],
       onRemovePersistedSession,
@@ -982,7 +1045,9 @@ describe("SessionsOverlay", () => {
 
     await o.press(UP, "\r");
     await vi.waitFor(() =>
-      expect(o.server.requests.some((r) => r.method === "session/load" && r.params?.sessionId === "persisted-1")).toBe(true),
+      expect(o.server.requests.some((r) => r.method === "session/load" && r.params?.sessionId === "persisted-1")).toBe(
+        true,
+      ),
     );
     await vi.waitFor(() => expect(o.store.getActiveSession()?.sessionId).toBe("persisted-1"));
     expect(o.onClose).toHaveBeenCalled();
@@ -1016,9 +1081,9 @@ describe("SessionsOverlay", () => {
       expect(active?.sessionId).not.toBe(o.oldId);
       expect(active?.modelId).toBe("claude-opus-5-5");
     });
-    expect(
-      o.server.requests.some((r) => r.method === "session/set_model" && r.params?.sessionId === o.oldId),
-    ).toBe(false);
+    expect(o.server.requests.some((r) => r.method === "session/set_model" && r.params?.sessionId === o.oldId)).toBe(
+      false,
+    );
     expect(o.onClose).toHaveBeenCalled();
     expect(o.onError).not.toHaveBeenCalled();
   });
@@ -1067,9 +1132,22 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
     const workspaceRoot = "/workspace/app";
     const openSessionsStore = createInMemoryOpenSessionsStore({
       [workspaceRoot]: [
-        { sessionId: "saved-ok", cwd: workspaceRoot, title: "Saved plan work", modelId: "claude-opus-5-5", thoughtLevel: "low", modeId: "plan" },
+        {
+          sessionId: "saved-ok",
+          cwd: workspaceRoot,
+          title: "Saved plan work",
+          modelId: "claude-opus-5-5",
+          thoughtLevel: "low",
+          modeId: "plan",
+        },
         { sessionId: "saved-bad", cwd: workspaceRoot, title: "Broken load" },
-        { sessionId: "saved-warn", cwd: workspaceRoot, title: "Warn twice", modelId: "claude-opus-5-5", modeId: "plan" },
+        {
+          sessionId: "saved-warn",
+          cwd: workspaceRoot,
+          title: "Warn twice",
+          modelId: "claude-opus-5-5",
+          modeId: "plan",
+        },
       ],
     });
     const { server, store, client } = createConnectedClient({
@@ -1098,10 +1176,10 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
       title: "Run it?",
       options: [{ optionId: "a", name: "Allow", kind: "allow_once" }],
     });
-    const tty = await renderTty(
-      React.createElement(App, { store, client, workspaceRoot, openSessionsStore }),
-      { columns: 110, rows: 30 },
-    );
+    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot, openSessionsStore }), {
+      columns: 110,
+      rows: 30,
+    });
     stops.push(async () => {
       await tty.unmount();
       await client.stop();
@@ -1129,7 +1207,9 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
 
     // Groups: the background session waiting for approval comes first, persisted ones under Idle.
     const agents = await openAgents();
-    const order = ["Waiting chat", "Front chat", "Saved plan work", "Broken load", "Warn twice"].map((t) => agents.indexOf(t));
+    const order = ["Waiting chat", "Front chat", "Saved plan work", "Broken load", "Warn twice"].map((t) =>
+      agents.indexOf(t),
+    );
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(agents.indexOf("Needs input")).toBeLessThan(order[0]!);
@@ -1170,7 +1250,12 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
     expect(requests("session/load", "saved-ok")).toHaveLength(1);
     expect(requests("session/set_model", "saved-ok").map((r) => r.params?.modelId)).toEqual(["claude-opus-5-5"]);
     const configs = requests("session/set_config_option", "saved-ok").map((r) => [r.params?.configId, r.params?.value]);
-    expect(configs).toEqual(expect.arrayContaining([["thought_level", "low"], ["mode", "plan"]]));
+    expect(configs).toEqual(
+      expect.arrayContaining([
+        ["thought_level", "low"],
+        ["mode", "plan"],
+      ]),
+    );
   });
 });
 
@@ -1532,7 +1617,10 @@ describe("Agents view input, scrolling and loading", () => {
         return frame;
       };
       expect(frameAt(100)).toContain("/commands to see available commands");
-      const narrowRow = frameAt(48).split("\n").find((line) => line.includes("New chat with")) ?? "";
+      const narrowRow =
+        frameAt(48)
+          .split("\n")
+          .find((line) => line.includes("New chat with")) ?? "";
       expect(narrowRow).toContain("New chat with agy default");
       expect(narrowRow).not.toContain("…");
       expect(narrowRow).toMatch(/\? (for )?help/);
@@ -1555,7 +1643,12 @@ describe("Agents rows that share a checkout", () => {
     branch,
     head: "abc1234",
   });
-  const row = (sessionId: string, title: string, checkout: CheckoutInfo | undefined, extra: Partial<BadgeSummary> = {}): BadgeSummary => ({
+  const row = (
+    sessionId: string,
+    title: string,
+    checkout: CheckoutInfo | undefined,
+    extra: Partial<BadgeSummary> = {},
+  ): BadgeSummary => ({
     sessionId,
     title,
     cwd: checkout?.cwd ?? "/repo",
@@ -1568,12 +1661,47 @@ describe("Agents rows that share a checkout", () => {
   const lineOf = (frame: string, title: string) => frame.split("\n").find((l) => l.includes(title)) ?? "";
 
   it.each<[string, BadgeSummary[], Record<string, boolean>]>([
-    ["two unrelated sessions in one checkout", [row("a", "Alpha", onGit("/repo")), row("b", "Beta", onGit("/repo"))], { Alpha: true, Beta: true }],
-    ["a Planner and its Builder", [row("p", "Plan", onGit("/repo"), { role: "planner" }), row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: "p" })], { Plan: false, Kid: false }],
-    ["a team and an unrelated session", [row("p", "Plan", onGit("/repo"), { role: "planner" }), row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: "p" }), row("o", "Other", onGit("/repo"))], { Plan: true, Kid: true, Other: true }],
-    ["two linked worktrees of one repository", [row("a", "Alpha", onGit("/repo")), row("b", "Beta", onGit("/repo/.sgy/worktrees/w", "sgy/w"))], { Alpha: false, Beta: false }],
-    ["one folder outside Git", [row("a", "Alpha", { kind: "folder", cwd: "/notes" }), row("b", "Beta", { kind: "folder", cwd: "/notes" })], { Alpha: true, Beta: true }],
-    ["unavailable or unknown checkouts", [row("a", "Alpha", { kind: "unavailable", cwd: "/gone", reason: "missing" }), row("b", "Beta", { kind: "unavailable", cwd: "/gone", reason: "missing" }), row("c", "Gamma", undefined)], { Alpha: false, Beta: false, Gamma: false }],
+    [
+      "two unrelated sessions in one checkout",
+      [row("a", "Alpha", onGit("/repo")), row("b", "Beta", onGit("/repo"))],
+      { Alpha: true, Beta: true },
+    ],
+    [
+      "a Planner and its Builder",
+      [
+        row("p", "Plan", onGit("/repo"), { role: "planner" }),
+        row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: "p" }),
+      ],
+      { Plan: false, Kid: false },
+    ],
+    [
+      "a team and an unrelated session",
+      [
+        row("p", "Plan", onGit("/repo"), { role: "planner" }),
+        row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: "p" }),
+        row("o", "Other", onGit("/repo")),
+      ],
+      { Plan: true, Kid: true, Other: true },
+    ],
+    [
+      "two linked worktrees of one repository",
+      [row("a", "Alpha", onGit("/repo")), row("b", "Beta", onGit("/repo/.sgy/worktrees/w", "sgy/w"))],
+      { Alpha: false, Beta: false },
+    ],
+    [
+      "one folder outside Git",
+      [row("a", "Alpha", { kind: "folder", cwd: "/notes" }), row("b", "Beta", { kind: "folder", cwd: "/notes" })],
+      { Alpha: true, Beta: true },
+    ],
+    [
+      "unavailable or unknown checkouts",
+      [
+        row("a", "Alpha", { kind: "unavailable", cwd: "/gone", reason: "missing" }),
+        row("b", "Beta", { kind: "unavailable", cwd: "/gone", reason: "missing" }),
+        row("c", "Gamma", undefined),
+      ],
+      { Alpha: false, Beta: false, Gamma: false },
+    ],
   ])("%s", async (_row, badges, shared) => {
     const { props } = switcherProps({ badges, activeSessionId: null, columns: 100, rows: 30 });
     const sw = await mountSwitcher(props);
@@ -1636,7 +1764,9 @@ describe("Agents rows that share a checkout", () => {
   });
 
   it("marks a restored row from the same lookups and refreshes them when Agents opens", async () => {
-    const read = vi.fn(async (cwd: string): Promise<CheckoutInfo> => onGit(cwd === "/elsewhere" ? "/elsewhere" : "/work/repo"));
+    const read = vi.fn(
+      async (cwd: string): Promise<CheckoutInfo> => onGit(cwd === "/elsewhere" ? "/elsewhere" : "/work/repo"),
+    );
     const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: read });
     const { server, client } = createConnectedClient({}, { store });
     await client.start();

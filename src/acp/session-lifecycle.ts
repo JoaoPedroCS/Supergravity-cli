@@ -8,11 +8,7 @@ import {
   type PromptResponse,
   type SetSessionConfigOptionResponse,
 } from "@agentclientprotocol/sdk/unstable";
-import {
-  createSessionState,
-  normalizeStopReason,
-  type SessionStore,
-} from "../store/session-store.js";
+import { createSessionState, normalizeStopReason, type SessionStore } from "../store/session-store.js";
 import type { PromptAttachments, SessionState, SessionStatus } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
@@ -29,11 +25,8 @@ import {
   type RawLoadSessionResponse,
   type RawNewSessionResponse,
 } from "./session-config.js";
-import {
-  captureSessionSettings,
-  restoreSessionSettings,
-  type SessionSettingsClient,
-} from "./session-settings.js";
+import { captureSessionSettings, restoreSessionSettings, type SessionSettingsClient } from "./session-settings.js";
+import { isAuthError } from "./startup-errors.js";
 import { normalizeTurnUsage } from "./usage.js";
 
 export const FORK_UNSUPPORTED_MESSAGE = "This agy version can't fork sessions";
@@ -48,6 +41,19 @@ export const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionSta
 export interface ActiveTurnEntry {
   closed: boolean;
   finishOnClose: () => void;
+  /** An internal Planner keepalive: it never owns Builders, and a real prompt pre-empts it. */
+  hidden?: boolean;
+  cancelSent?: boolean;
+  preempted?: boolean;
+  /** Settles once the token leaves `activeTurns`, before store listeners hear the turn's end. */
+  released?: Promise<void>;
+}
+
+/** Cancel a hidden keepalive turn at most once and wait until its slot is free. */
+export async function preemptHiddenTurn(token: ActiveTurnEntry, cancel: () => Promise<void>): Promise<void> {
+  token.preempted = true;
+  if (!token.cancelSent) await cancel().catch(() => {});
+  await token.released;
 }
 
 function isRequestCancelledError(error: unknown): boolean {
@@ -83,26 +89,13 @@ export async function loadSessionLifecycle(args: {
   closedSessions: Set<string>;
   onResponse?: (response: RawLoadSessionResponse) => void;
 }): Promise<void> {
-  const {
-    conn,
-    store,
-    info,
-    sessionId,
-    cwd,
-    replay,
-    rehydratingSessions,
-    closedSessions,
-    onResponse,
-  } = args;
+  const { conn, store, info, sessionId, cwd, replay, rehydratingSessions, closedSessions, onResponse } = args;
   const existingBefore = store.getSession(sessionId);
   const isExisting = existingBefore !== undefined;
   const suppressReplay = isExisting && replay === "suppress";
   const localMeta = store.getSessionLocalMeta(sessionId);
   const additionalDirectories =
-    args.additionalDirectories ??
-    existingBefore?.additionalDirectories ??
-    localMeta?.additionalDirectories ??
-    [];
+    args.additionalDirectories ?? existingBefore?.additionalDirectories ?? localMeta?.additionalDirectories ?? [];
 
   if (suppressReplay) {
     rehydratingSessions.add(sessionId);
@@ -119,17 +112,14 @@ export async function loadSessionLifecycle(args: {
   store.beginLoad(sessionId);
 
   try {
-    const response = await conn.agent.request<RawLoadSessionResponse>(
-      methods.agent.session.load,
-      {
-        sessionId,
-        cwd,
-        mcpServers: args.mcpServers ?? [],
-        ...(additionalDirectories.length > 0 && info.sessionCapabilities.additionalDirectories
-          ? { additionalDirectories }
-          : {}),
-      },
-    );
+    const response = await conn.agent.request<RawLoadSessionResponse>(methods.agent.session.load, {
+      sessionId,
+      cwd,
+      mcpServers: args.mcpServers ?? [],
+      ...(additionalDirectories.length > 0 && info.sessionCapabilities.additionalDirectories
+        ? { additionalDirectories }
+        : {}),
+    });
 
     if (closedSessions.has(sessionId)) {
       return;
@@ -223,9 +213,7 @@ export async function forkSessionLifecycle(args: {
     throw new Error("Wait for the turn to finish before /fork");
   }
   const savedSettings = captureSessionSettings(store, source);
-  const dirs = info.sessionCapabilities.additionalDirectories
-    ? storedDirectories(store, sourceId)
-    : [];
+  const dirs = info.sessionCapabilities.additionalDirectories ? storedDirectories(store, sourceId) : [];
   const response = await conn.agent.request<RawNewSessionResponse>(methods.agent.session.fork, {
     sessionId: sourceId,
     cwd: source.cwd,
@@ -255,8 +243,7 @@ export async function forkSessionLifecycle(args: {
   if (dirs.length > 0) {
     store.setSessionAdditionalDirectories(newId, dirs);
   }
-  const sourceTitle =
-    store.getSessionLocalMeta(sourceId)?.title?.trim() || source.title?.trim() || "Untitled session";
+  const sourceTitle = store.getSessionLocalMeta(sourceId)?.title?.trim() || source.title?.trim() || "Untitled session";
   store.setSessionLocalTitle(newId, `${sourceTitle} (fork)`);
   return newId;
 }
@@ -372,7 +359,15 @@ export async function sendPromptLifecycle(args: {
     resolveClosed = resolve;
   });
 
-  const turnToken: ActiveTurnEntry = { closed: false, finishOnClose: resolveClosed };
+  let markReleased!: () => void;
+  const turnToken: ActiveTurnEntry = {
+    closed: false,
+    finishOnClose: resolveClosed,
+    released: new Promise<void>((resolve) => {
+      markReleased = resolve;
+    }),
+    ...(attachments.internalKeepalive ? { hidden: true } : {}),
+  };
   activeTurns.set(sessionId, turnToken);
   store.beginTurn(
     sessionId,
@@ -380,8 +375,9 @@ export async function sendPromptLifecycle(args: {
     attachments.internalKeepalive ? { hidden: true } : undefined,
   );
 
-  const textBlocks: ContentBlock[] =
-    text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];
+  // A transport or session failure can end the ping before its RPC settles.
+  const pingEnded = () => turnToken.hidden && !store.getSession(sessionId)?.activeTurn?.hidden;
+  const textBlocks: ContentBlock[] = text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];
   const imageBlocks: ContentBlock[] = images.map((image) => ({
     type: "image" as const,
     data: image.data,
@@ -402,20 +398,18 @@ export async function sendPromptLifecycle(args: {
     if (activeTurns.get(sessionId) === turnToken) {
       activeTurns.delete(sessionId);
     }
+    markReleased();
   };
 
   try {
-    const result = await Promise.race([
-      mappedPrompt,
-      closedByCloseSession.then(() => ({ kind: "closed" as const })),
-    ]);
+    const result = await Promise.race([mappedPrompt, closedByCloseSession.then(() => ({ kind: "closed" as const }))]);
 
     if (result.kind === "closed" || turnToken.closed || !isConnectionCurrent()) {
       return;
     }
+    if (pingEnded()) throw new Error("The Planner refresh was interrupted.");
     const responseRecord = isRecord(result.response) ? result.response : undefined;
-    const stopReason =
-      typeof responseRecord?.stopReason === "string" ? responseRecord.stopReason : undefined;
+    const stopReason = typeof responseRecord?.stopReason === "string" ? responseRecord.stopReason : undefined;
     const normalizedReason = normalizeStopReason(stopReason);
     if (normalizedReason === "cancelled" || normalizedReason === "error") {
       cancelPermissions(sessionId);
@@ -427,11 +421,19 @@ export async function sendPromptLifecycle(args: {
     if (turnToken.closed || !isConnectionCurrent()) {
       return;
     }
+    if (pingEnded()) throw error;
     if (isRequestCancelledError(error)) {
       cancelPermissions(sessionId);
       releaseActiveTurn();
       store.completeTurn(sessionId, "cancelled");
       return;
+    }
+    if (turnToken.hidden && !isAuthError(error)) {
+      // A failed keepalive ends quietly so the queue can drain; sign-in problems stay visible.
+      cancelPermissions(sessionId);
+      releaseActiveTurn();
+      store.completeTurn(sessionId, "error");
+      throw error;
     }
     // Never drop a pending permission from the store without settling it.
     cancelPermissions(sessionId);
@@ -441,6 +443,8 @@ export async function sendPromptLifecycle(args: {
   } finally {
     releaseActiveTurn();
   }
+  // A pre-empted keepalive is not a successful one: the reaper must not count it as activity.
+  if (turnToken.preempted) throw new Error("The keepalive was pre-empted by a prompt.");
 }
 
 /**
@@ -563,20 +567,12 @@ export async function closeSessionLifecycle(args: {
   waitForTransportReady: () => Promise<void>;
   requireConnection: () => ClientConnection;
 }): Promise<void> {
-  const {
-    sessionId,
-    store,
-    activeTurns,
-    closedSessions,
-    cancelPermissions,
-    waitForTransportReady,
-    requireConnection,
-  } = args;
+  const { sessionId, store, activeTurns, closedSessions, cancelPermissions, waitForTransportReady, requireConnection } =
+    args;
   closedSessions.add(sessionId);
   const turnToken = activeTurns.get(sessionId);
   const existing = store.getSession(sessionId);
-  const isActive =
-    turnToken !== undefined || (existing !== undefined && IN_FLIGHT_STATUSES.has(existing.status));
+  const isActive = turnToken !== undefined || (existing !== undefined && IN_FLIGHT_STATUSES.has(existing.status));
 
   cancelPermissions(sessionId);
   if (turnToken) {

@@ -1,7 +1,4 @@
-import {
-  formatLocalDateKey,
-  type DailyActivityPoint,
-} from "../../store/local-stats.js";
+import { formatLocalDateKey, type DailyActivityPoint } from "../../store/local-stats.js";
 
 export function intensityGlyph(tokens: number, maxTokens: number): string {
   if (tokens <= 0 || maxTokens <= 0) {
@@ -54,9 +51,7 @@ export function buildHeatmapGrid(
         maxWeekTokens = sum;
       }
     }
-    return [
-      weekTotals.map((t) => intensityGlyph(t, maxWeekTokens)).join(""),
-    ];
+    return [weekTotals.map((t) => intensityGlyph(t, maxWeekTokens)).join("")];
   }
 
   const rows: string[] = [];

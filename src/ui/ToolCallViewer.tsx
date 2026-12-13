@@ -127,9 +127,10 @@ export function ToolCallViewer({
       return;
     }
     const h = height;
-    const d = indexRef.current === resolved.index
-      ? doc
-      : new WrappedDocument(buildToolCallDocument(resolved.calls[indexRef.current]!.toolCall, workspaceRoot), width);
+    const d =
+      indexRef.current === resolved.index
+        ? doc
+        : new WrappedDocument(buildToolCallDocument(resolved.calls[indexRef.current]!.toolCall, workspaceRoot), width);
     setState((prev) => {
       const from = prev.follow ? endPosition(d, h) : clampTop(d, prev.top, h);
       const page = Math.max(1, h - 1);
@@ -144,20 +145,12 @@ export function ToolCallViewer({
   const header = toolCallHeader(toolCall, workspaceRoot);
   const status = toolCallStatusWord(toolCall);
   const title = [header.label, header.pathLabel].filter(Boolean).join(" ");
-  const subtitle = [
-    `call ${resolved.index + 1}/${resolved.calls.length}`,
-    status ?? toolCall.status,
-  ].join(" · ");
+  const subtitle = [`call ${resolved.index + 1}/${resolved.calls.length}`, status ?? toolCall.status].join(" · ");
   const rows = pageRows(doc, top, height);
   // Count logical lines on both sides. End must not wrap the entire document.
   const rowsAbove = top.line + (top.offset > 0 ? 1 : 0);
   const last = rows.at(-1);
-  const below =
-    last === undefined
-      ? 0
-      : isAtEnd(doc, top, height)
-        ? 0
-        : Math.max(1, doc.lineCount - 1 - last.line);
+  const below = last === undefined ? 0 : isAtEnd(doc, top, height) ? 0 : Math.max(1, doc.lineCount - 1 - last.line);
   return (
     <PickerFrame
       title={truncateCells(title || oneLine(toolCall.name), Math.max(1, width))}

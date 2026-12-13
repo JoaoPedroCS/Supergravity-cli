@@ -15,11 +15,7 @@ import { EMPTY_STATE, type InputState } from "./prompt-editing.js";
 import { formatSlashCommandLabel } from "./slash-menu-layout.js";
 import { iconForPath } from "./file-icons.js";
 import type { DropdownItem } from "./PromptDropdown.js";
-import {
-  buildSlashSuggestions,
-  SLASH_GROUP_LABELS,
-  type SlashSuggestion,
-} from "./slash-commands.js";
+import { buildSlashSuggestions, SLASH_GROUP_LABELS, type SlashSuggestion } from "./slash-commands.js";
 
 const MAX_MENTION_RESULTS = 50;
 const WORKSPACE_REFRESH_MS = 5_000;
@@ -36,8 +32,7 @@ interface WorkspaceIndex {
 }
 
 /** A path lookup's identity: the folder, its listing revision and the normalized query. */
-const probeKeyOf = (root: string, revision: number, query: string): string =>
-  `${root}\0${revision}\0${query}`;
+const probeKeyOf = (root: string, revision: number, query: string): string => `${root}\0${revision}\0${query}`;
 
 /** A readdir listing that stopped early may miss an exact path: look that one up on disk. */
 function wantsProbe(listing: WorkspaceListing, normalized: string): boolean {
@@ -112,7 +107,12 @@ export function usePromptDropdown({
   const probing = useRef(false);
   const waiting = useRef<(() => void) | null>(null);
   const [probeResult, setProbeResult] = useState<{ key: string; hit: WorkspaceEntry | null } | null>(null);
-  const matchCacheRef = useRef<{ index: WorkspaceIndex | null; query: string; probe: typeof probeResult; matches: WorkspaceEntry[] } | null>(null);
+  const matchCacheRef = useRef<{
+    index: WorkspaceIndex | null;
+    query: string;
+    probe: typeof probeResult;
+    matches: WorkspaceEntry[];
+  } | null>(null);
 
   const indexFor = (idx: WorkspaceIndex | null): WorkspaceIndex | null =>
     idx !== null && idx.root === workspaceRoot ? idx : null;
@@ -130,7 +130,10 @@ export function usePromptDropdown({
       const key = probeKeyOf(current.root, current.revision, normalizeMentionQuery(query));
       const hit = probeResult?.key === key ? probeResult.hit : null;
       if (hit) {
-        matches = [hit, ...matches.filter((m) => m.path !== hit.path || m.isDir !== hit.isDir)].slice(0, MAX_MENTION_RESULTS);
+        matches = [hit, ...matches.filter((m) => m.path !== hit.path || m.isDir !== hit.isDir)].slice(
+          0,
+          MAX_MENTION_RESULTS,
+        );
       }
     }
     matchCacheRef.current = { index: current, query, probe: probeResult, matches };
@@ -150,13 +153,12 @@ export function usePromptDropdown({
   );
 
   // Look up an exact path a partial readdir listing does not hold.
-  const query = mentionState && !state.dropdownDismissed
-    ? normalizeMentionQuery(mentionState.mention.query)
-    : "";
+  const query = mentionState && !state.dropdownDismissed ? normalizeMentionQuery(mentionState.mention.query) : "";
   const probeRoot = indexFor(index)?.root;
-  const probeKey = index && probeRoot && probeWorkspacePath && wantsProbe(index.listing, query)
-    ? probeKeyOf(probeRoot, index.revision, query)
-    : null;
+  const probeKey =
+    index && probeRoot && probeWorkspacePath && wantsProbe(index.listing, query)
+      ? probeKeyOf(probeRoot, index.revision, query)
+      : null;
   const probePending = probeKey !== null && probeResult?.key !== probeKey;
   useEffect(() => {
     if (probeKey === null || !probeRoot || !probeWorkspacePath) return;
@@ -188,7 +190,9 @@ export function usePromptDropdown({
     const current = indexRef.current;
     const query = mentionState.mention.query;
     if (current !== null && current.root === workspaceRoot) {
-      if (current.failed !== undefined ? current.failed === query : Date.now() - current.loadedAt < WORKSPACE_REFRESH_MS) {
+      if (
+        current.failed !== undefined ? current.failed === query : Date.now() - current.loadedAt < WORKSPACE_REFRESH_MS
+      ) {
         return;
       }
     }
@@ -224,27 +228,18 @@ export function usePromptDropdown({
   }, [mentionState, state.dropdownDismissed, workspaceRoot, listWorkspaceEntries]);
 
   const getCurrentSuggestions = (current: InputState): SlashSuggestion[] =>
-    current.dropdownDismissed
-      ? []
-      : getSlashSuggestions(current.value, availableCommands, slashFilter);
+    current.dropdownDismissed ? [] : getSlashSuggestions(current.value, availableCommands, slashFilter);
   const getCurrentMention = (
     current: InputState,
     currentSuggestions: readonly SlashSuggestion[],
   ): ActiveMentionMatches | null =>
     current.dropdownDismissed || currentSuggestions.length > 0
       ? null
-      : getActiveMention(current.value, current.cursor, workspaceRoot, (q) =>
-          matchesFor(indexRef.current, q),
-        );
+      : getActiveMention(current.value, current.cursor, workspaceRoot, (q) => matchesFor(indexRef.current, q));
 
-  const applyMentionCompletion = (
-    current: InputState,
-    mention: ActiveMention,
-    entry: WorkspaceEntry,
-  ): void => {
+  const applyMentionCompletion = (current: InputState, mention: ActiveMention, entry: WorkspaceEntry): void => {
     const insertion = formatMentionInsertion(entry);
-    const nextValue =
-      current.value.slice(0, mention.start) + insertion + current.value.slice(mention.end);
+    const nextValue = current.value.slice(0, mention.start) + insertion + current.value.slice(mention.end);
     commitState({
       ...current,
       value: nextValue,
@@ -269,9 +264,7 @@ export function usePromptDropdown({
     const currentMention = getCurrentMention(current, currentSuggestions);
     const selected =
       currentSuggestions.length > 0
-        ? currentSuggestions[
-            wrapIndex(current.suggestionIndex, currentSuggestions.length)
-          ]
+        ? currentSuggestions[wrapIndex(current.suggestionIndex, currentSuggestions.length)]
         : undefined;
     if (selected) {
       const typed = current.value.trim();
@@ -302,9 +295,7 @@ export function usePromptDropdown({
     }
     const selectedMention =
       currentMention && currentMention.matches.length > 0
-        ? currentMention.matches[
-            wrapIndex(current.suggestionIndex, currentMention.matches.length)
-          ]
+        ? currentMention.matches[wrapIndex(current.suggestionIndex, currentMention.matches.length)]
         : undefined;
     if (currentMention && selectedMention) {
       applyMentionCompletion(current, currentMention.mention, selectedMention);
@@ -318,9 +309,7 @@ export function usePromptDropdown({
     const currentMention = getCurrentMention(current, currentSuggestions);
     const selected =
       currentSuggestions.length > 0
-        ? currentSuggestions[
-            wrapIndex(current.suggestionIndex, currentSuggestions.length)
-          ]
+        ? currentSuggestions[wrapIndex(current.suggestionIndex, currentSuggestions.length)]
         : undefined;
     if (selected) {
       const completed = completionFor(selected);
@@ -336,29 +325,21 @@ export function usePromptDropdown({
     }
     const selectedMention =
       currentMention && currentMention.matches.length > 0
-        ? currentMention.matches[
-            wrapIndex(current.suggestionIndex, currentMention.matches.length)
-          ]
+        ? currentMention.matches[wrapIndex(current.suggestionIndex, currentMention.matches.length)]
         : undefined;
     if (currentMention && selectedMention) {
       applyMentionCompletion(current, currentMention.mention, selectedMention);
     }
   };
 
-  const handleArrow = (
-    current: InputState,
-    direction: -1 | 1,
-    shift: boolean,
-  ): boolean => {
+  const handleArrow = (current: InputState, direction: -1 | 1, shift: boolean): boolean => {
     if (shift) {
       return false;
     }
     const currentSuggestions = getCurrentSuggestions(current);
     const currentMention = getCurrentMention(current, currentSuggestions);
     const activeCount =
-      currentSuggestions.length > 0
-        ? currentSuggestions.length
-        : (currentMention?.matches.length ?? 0);
+      currentSuggestions.length > 0 ? currentSuggestions.length : (currentMention?.matches.length ?? 0);
     if (activeCount === 0) {
       return false;
     }
@@ -372,12 +353,8 @@ export function usePromptDropdown({
   };
 
   const activeSuggestions = state.dropdownDismissed ? [] : suggestions;
-  const activeMentions =
-    state.dropdownDismissed || activeSuggestions.length > 0
-      ? []
-      : (mentionState?.matches ?? []);
-  const activeCount =
-    activeSuggestions.length > 0 ? activeSuggestions.length : activeMentions.length;
+  const activeMentions = state.dropdownDismissed || activeSuggestions.length > 0 ? [] : (mentionState?.matches ?? []);
+  const activeCount = activeSuggestions.length > 0 ? activeSuggestions.length : activeMentions.length;
   const emptyMention =
     !state.dropdownDismissed && activeSuggestions.length === 0 && mentionState?.matches.length === 0
       ? mentionState.mention
@@ -391,8 +368,7 @@ export function usePromptDropdown({
         : shownIndex.listing.complete
           ? `No files match "${emptyMention.query}"`
           : `No indexed file matches "${emptyMention.query}" (the index is incomplete)`;
-  const selectedIndex =
-    activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
+  const selectedIndex = activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
   const items = useMemo<DropdownItem[]>(() => {
     if (activeSuggestions.length > 0) {
       return activeSuggestions.map((command) => ({

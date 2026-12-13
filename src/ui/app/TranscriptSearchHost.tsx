@@ -4,7 +4,11 @@ import { keyHints } from "../shortcuts.js";
 import { truncateMiddleCells } from "../text-layout.js";
 import type { useTranscriptSearch } from "./use-transcript-search.js";
 
-export function TranscriptSearchHost({ controller, active, columns }: {
+export function TranscriptSearchHost({
+  controller,
+  active,
+  columns,
+}: {
   controller: ReturnType<typeof useTranscriptSearch>;
   active: boolean;
   columns: number;
@@ -16,8 +20,11 @@ export function TranscriptSearchHost({ controller, active, columns }: {
   const query = truncateMiddleCells(search.query, Math.max(1, columns - summary.length - 10));
   return (
     <Text wrap="truncate">
-      <Text bold>Find: </Text>{query}  {summary}
-      <Text dimColor> · {match?.toolCallId ? keyHints("findView") + " · " : ""}
+      <Text bold>Find: </Text>
+      {query} {summary}
+      <Text dimColor>
+        {" "}
+        · {match?.toolCallId ? keyHints("findView") + " · " : ""}
         {keyHints("findMove", "findScope", "findBack")}
       </Text>
     </Text>

@@ -1,9 +1,4 @@
-import type {
-  ToolCallDiff,
-  ToolCallKind,
-  ToolCallRecord,
-  ToolCallStatus,
-} from "../types/acp.js";
+import type { ToolCallDiff, ToolCallKind, ToolCallRecord, ToolCallStatus } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
 import { revealHiddenFormat, stripTerminalControls } from "../util/terminal-text.js";
@@ -39,9 +34,7 @@ export type ToolCallOutcome = "running" | "pending" | "succeeded" | "failed" | "
  * What a call amounts to for display: a completed command with a non-zero exit failed, and a
  * late completing update overrides `interrupted`.
  */
-export function toolCallOutcome(
-  tc: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">,
-): ToolCallOutcome {
+export function toolCallOutcome(tc: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">): ToolCallOutcome {
   switch (tc.status) {
     case "in_progress":
       return tc.interrupted ? "interrupted" : "running";
@@ -243,11 +236,7 @@ function parseToolDiffs(content: unknown): {
 }
 
 /** Tool names agy uses to start subagents (`invoke_subagent` observed on 1.5.25). */
-const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "invoke_subagent",
-  "run_workflow",
-  "swarm",
-]);
+const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set(["invoke_subagent", "run_workflow", "swarm"]);
 
 /**
  * Subagent info for a subagent-starting tool call, else null. The role is the
@@ -259,11 +248,7 @@ export function extractSubagent(
 ): { role: string } | null {
   if (!SUBAGENT_TOOL_NAMES.has(toolCall.name)) return null;
   const args = toolInputRecords(toolCall, raw)[0] ?? {};
-  if (
-    toolCall.name === "swarm" &&
-    typeof args.action === "string" &&
-    args.action !== "add"
-  ) {
+  if (toolCall.name === "swarm" && typeof args.action === "string" && args.action !== "add") {
     return null;
   }
   const role =
@@ -280,26 +265,18 @@ export function extractSubagent(
  * Pure parse of an ACP `tool_call` / `tool_call_update` payload, merged over any
  * existing record. Malformed fields are ignored; it never throws.
  */
-export function parseToolCall(
-  update: Record<string, unknown>,
-  existing?: ToolCallRecord,
-): ToolCallRecord {
-  const toolCallId =
-    typeof update.toolCallId === "string" ? update.toolCallId : existing?.toolCallId ?? "";
-  const name = typeof update.name === "string" ? update.name : existing?.name ?? "";
+export function parseToolCall(update: Record<string, unknown>, existing?: ToolCallRecord): ToolCallRecord {
+  const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : (existing?.toolCallId ?? "");
+  const name = typeof update.name === "string" ? update.name : (existing?.name ?? "");
   const title =
     typeof update.title === "string"
       ? update.title
-      : existing?.title ?? (typeof update.name === "string" ? update.name : "");
+      : (existing?.title ?? (typeof update.name === "string" ? update.name : ""));
   const hasInputPayload = update.args !== undefined || update.rawInput !== undefined;
   const isAskQuestion = name === "ask_question" || (name === "" && title === "ask_question");
-  const questions =
-    (isAskQuestion && hasInputPayload ? extractQuestions(update) : undefined) ??
-    existing?.questions;
+  const questions = (isAskQuestion && hasInputPayload ? extractQuestions(update) : undefined) ?? existing?.questions;
   const kind =
-    typeof update.kind === "string" && TOOL_KINDS.has(update.kind)
-      ? (update.kind as ToolCallKind)
-      : existing?.kind;
+    typeof update.kind === "string" && TOOL_KINDS.has(update.kind) ? (update.kind as ToolCallKind) : existing?.kind;
   const summary = parseSummary(update) ?? existing?.summary;
   const command = parseCommand(update) ?? existing?.command;
   const locations = parseLocations(update.locations) ?? existing?.locations ?? [];
@@ -318,8 +295,7 @@ export function parseToolCall(
         ? existing.hasValidSteps
         : toolInputRecords({ rawInput }, update).some((src) => Array.isArray(src.steps))
       : undefined;
-  const subagent =
-    extractSubagent({ name, title, rawInput }, update) ?? existing?.subagent;
+  const subagent = extractSubagent({ name, title, rawInput }, update) ?? existing?.subagent;
 
   return {
     toolCallId,
@@ -328,7 +304,7 @@ export function parseToolCall(
     status:
       typeof update.status === "string" && TOOL_STATUSES.has(update.status)
         ? (update.status as ToolCallStatus)
-        : existing?.status ?? "in_progress",
+        : (existing?.status ?? "in_progress"),
     ...(rawInput !== undefined ? { rawInput } : {}),
     ...(rawOutput !== undefined ? { rawOutput } : {}),
     ...(questions !== undefined ? { questions } : {}),

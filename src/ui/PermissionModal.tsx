@@ -107,8 +107,7 @@ export function PermissionModal({
   const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
   const compact = form === "compact";
   const detailLines = useMemo(() => {
-    const lines =
-      preparedDetailLines ?? buildPermissionDetailLines(permission, detailWidth, colorMode, cwd);
+    const lines = preparedDetailLines ?? buildPermissionDetailLines(permission, detailWidth, colorMode, cwd);
     // The first row may be the only one on screen: it must show the command, not its label.
     return compact ? withoutLeadingLabel(lines) : lines;
   }, [preparedDetailLines, permission, detailWidth, colorMode, cwd, compact]);
@@ -118,11 +117,9 @@ export function PermissionModal({
   // indicator, and a single row marks hidden lines on its rail.
   const splitIndicators = viewportRows >= MIN_PERMISSION_DETAIL_ROWS;
   const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
-  const { top: clampedScroll, handleKey: scrollDetails } = useScrollOffset(
-    detailLines.length,
-    visibleRows,
-    { resetKey: requestKey },
-  );
+  const { top: clampedScroll, handleKey: scrollDetails } = useScrollOffset(detailLines.length, visibleRows, {
+    resetKey: requestKey,
+  });
   // At the top there is nothing above, so its indicator row shows one more detail line.
   const shownRows = overflows && splitIndicators && clampedScroll === 0 ? visibleRows + 1 : visibleRows;
   const linesBelow = detailLines.length - clampedScroll - shownRows;
@@ -185,7 +182,9 @@ export function PermissionModal({
 
       {permission.name && form === "full" ? (
         <Box marginTop={1}>
-          <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>Tool: </Text>
+          <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
+            Tool:{" "}
+          </Text>
           <Text bold>{stripTerminalControls(permission.name)}</Text>
         </Box>
       ) : null}
@@ -205,33 +204,31 @@ export function PermissionModal({
           {overflows && splitIndicators && clampedScroll > 0 ? (
             <Text color={semantic.statusWarning}>{above}</Text>
           ) : null}
-          {detailLines
-            .slice(clampedScroll, clampedScroll + shownRows)
-            .map((line, index) => (
-              <Text
-                key={clampedScroll + index}
-                wrap="truncate"
-                color={line.spans ? undefined : line.color}
-                bold={line.spans ? undefined : line.bold}
-                dimColor={line.spans ? undefined : line.dim}
-              >
-                {line.spans && line.spans.length > 0
-                  ? line.spans.map((span, sIdx) => (
-                      <Text
-                        key={sIdx}
-                        color={span.color}
-                        backgroundColor={span.backgroundColor}
-                        bold={span.bold}
-                        dimColor={span.dim}
-                      >
-                        {span.text}
-                      </Text>
-                    ))
-                  : line.text.length > 0
-                    ? line.text
-                    : " "}
-              </Text>
-            ))}
+          {detailLines.slice(clampedScroll, clampedScroll + shownRows).map((line, index) => (
+            <Text
+              key={clampedScroll + index}
+              wrap="truncate"
+              color={line.spans ? undefined : line.color}
+              bold={line.spans ? undefined : line.bold}
+              dimColor={line.spans ? undefined : line.dim}
+            >
+              {line.spans && line.spans.length > 0
+                ? line.spans.map((span, sIdx) => (
+                    <Text
+                      key={sIdx}
+                      color={span.color}
+                      backgroundColor={span.backgroundColor}
+                      bold={span.bold}
+                      dimColor={span.dim}
+                    >
+                      {span.text}
+                    </Text>
+                  ))
+                : line.text.length > 0
+                  ? line.text
+                  : " "}
+            </Text>
+          ))}
           {overflows && viewportRows > 1 ? (
             <Text color={semantic.statusWarning} wrap="truncate-end">
               {!splitIndicators && clampedScroll > 0 ? `${above} · ` : ""}

@@ -15,6 +15,8 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
 
 ## Commands
 - `npm test`: runs the vitest suite.
+- `npm run lint` checks TypeScript and TSX with Biome. `npm run format` rewrites those files. Generated mascot data and build and coverage output are excluded.
+- `npm run coverage` runs the suite with V8 on Ubuntu / Node 24 in CI. It counts all source TS and TSX except generated mascot data. Child processes, including spawned CLI instances, do not contribute hits. Raise each threshold after sustained gains. Document the reason for any decrease.
 - `npm run typecheck`: typechecks `src/` and `tests/`. Keep it at 0 errors. `npx tsc --noEmit` checks `src/` only.
 - `npm run build`: compiles `src/` to `dist/`.
 - `npm run dev`: runs from source. `npm start` runs `dist/cli.js`. Both run React's production build unless `NODE_ENV` is set (`src/react-runtime.ts`).
@@ -58,6 +60,8 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
     - `prompt-window.tsx`: the prompt's visible rows, height cap and placeholder.
     - `prompt-keys.ts`: raw key sequences (Ctrl+Enter, Shift+Enter, a trailing Enter) and pasted text.
     - `prompt-history.ts`: `↑`/`↓` history steps.
+    - `use-key-chord.ts` handles Ctrl+X Ctrl+S. `use-external-editor.ts` hands Ctrl+G to `src/input/external-editor.ts`.
+    - `use-shell-mode.ts` isolates command drafts and recall. `app/use-local-commands.ts` owns commands across view changes. `src/input/local-shell.ts` runs the shell and bounds output.
     - `use-prompt-paste.ts`: bracketed and clipboard pastes.
   - `use-chunk-safe-state.ts`: state that key handlers read before the next render, for keys that arrive in one chunk.
   - `ToolCallRow.tsx`: tool call rows, status icons and categories. `tool-output.ts`: output previews and the loss marker.
@@ -85,6 +89,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
 
 ## Invariants (never break)
 - **No added capabilities:** `clientCapabilities: {}`.
+- **Local commands:** Only a typed standalone `!` in an empty session prompt enters command mode. Keep commands and output out of ACP, prompt history and queues. Stop children on transcript replacement, close and exit.
 - **No prompt overhead:** never add wrapper text to prompts, `ask_question` answers or picker changes. Pickers use `session/set_model` and `session/set_config_option`.
 - **Slash commands:** text starting with `/` reaches agy only if agy advertised that command. Anything else is handled locally or shown as "Unknown command", except a path: a first word with a second `/` (`/etc/hosts …`) is sent as a normal prompt.
 - **Parallel sessions:** never serialize sessions behind a global lock.

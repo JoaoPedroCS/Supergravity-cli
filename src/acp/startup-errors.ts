@@ -21,10 +21,7 @@ export function formatStartupError(error: unknown, stderrText = ""): Error {
   if (detail.startsWith(AUTH_MESSAGE)) {
     return error instanceof Error ? error : new Error(detail);
   }
-  if (
-    detail.startsWith(STARTUP_PREFIX) &&
-    (trimmedStderr.length === 0 || detail.includes(trimmedStderr))
-  ) {
+  if (detail.startsWith(STARTUP_PREFIX) && (trimmedStderr.length === 0 || detail.includes(trimmedStderr))) {
     return error instanceof Error ? error : new Error(detail);
   }
   if (isAuthError(error, stderrText)) {

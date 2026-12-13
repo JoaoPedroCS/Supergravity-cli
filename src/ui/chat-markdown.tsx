@@ -4,11 +4,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { SemanticPalette } from "./semantic-colors.js";
-import {
-  parseTableRowCells,
-  parseTableSeparator,
-  type TableAlign,
-} from "./markdown-table.js";
+import { parseTableRowCells, parseTableSeparator, type TableAlign } from "./markdown-table.js";
 import { supportsHyperlinks } from "./terminal.js";
 import { cellWidth, truncateCells } from "./text-layout.js";
 import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
@@ -362,8 +358,7 @@ function trimUrlPunctuation(url: string): string {
   while (end > 0) {
     const last = url[end - 1]!;
     const head = url.slice(0, end);
-    const strayParen =
-      last === ")" && head.split(")").length > head.split("(").length;
+    const strayParen = last === ")" && head.split(")").length > head.split("(").length;
     if (!/[.,;:!?'"]/.test(last) && !strayParen) break;
     end -= 1;
   }
@@ -371,13 +366,7 @@ function trimUrlPunctuation(url: string): string {
 }
 
 function sameStyle(a: InlineStyle, b: InlineStyle): boolean {
-  return (
-    a.bold === b.bold &&
-    a.italic === b.italic &&
-    a.strike === b.strike &&
-    a.code === b.code &&
-    a.url === b.url
-  );
+  return a.bold === b.bold && a.italic === b.italic && a.strike === b.strike && a.code === b.code && a.url === b.url;
 }
 
 function backtickRunLength(text: string, from: number): number {
@@ -465,8 +454,7 @@ function renderSegments(
     if (!seg.bold && !seg.italic && !seg.strike && !seg.code && seg.url === undefined) {
       return seg.text;
     }
-    const color =
-      seg.code ? semantic.codeInline : seg.url !== undefined ? semantic.link : undefined;
+    const color = seg.code ? semantic.codeInline : seg.url !== undefined ? semantic.link : undefined;
     const parts = seg.url === undefined ? undefined : formatLinkParts(seg.text, seg.url, linkOptions);
     const link = parts && linkOptions.hyperlinksEnabled && !parts.plain;
     const styled = (
@@ -480,7 +468,7 @@ function renderSegments(
       >
         {link
           ? `\u001b]8;;${stripTerminalControls(seg.url!)}\u0007${parts.text}\u001b]8;;\u0007`
-          : parts?.text ?? seg.text}
+          : (parts?.text ?? seg.text)}
       </Text>
     );
     const host = parts?.host;
@@ -542,9 +530,7 @@ export function renderInlineLine(
     return (
       <Text key={keyPrefix}>
         <Text color={semantic.borderSubtle}>{"│ "}</Text>
-        <Text color={semantic.textMuted}>
-          {renderSegments(segments, linkOptions, semantic)}
-        </Text>
+        <Text color={semantic.textMuted}>{renderSegments(segments, linkOptions, semantic)}</Text>
       </Text>
     );
   }
@@ -561,14 +547,10 @@ export function renderInlineLine(
 
   const segments = parseInlineSegments(line);
   if (segments.length === 0) {
-    return <Text key={keyPrefix}>{" "}</Text>;
+    return <Text key={keyPrefix}> </Text>;
   }
 
-  return (
-    <Text key={keyPrefix}>
-      {renderSegments(segments, linkOptions, semantic)}
-    </Text>
-  );
+  return <Text key={keyPrefix}>{renderSegments(segments, linkOptions, semantic)}</Text>;
 }
 
 function splitTextAndTableBlocks(lines: readonly string[]): MarkdownBlock[] {
@@ -587,10 +569,7 @@ function splitTextAndTableBlocks(lines: readonly string[]): MarkdownBlock[] {
     const headerLine = lines[i]!;
     const sepLine = lines[i + 1];
     const headerCells = sepLine !== undefined ? parseTableRowCells(headerLine) : null;
-    const alignments =
-      headerCells && sepLine !== undefined
-        ? parseTableSeparator(sepLine, headerCells.length)
-        : null;
+    const alignments = headerCells && sepLine !== undefined ? parseTableSeparator(sepLine, headerCells.length) : null;
 
     if (headerCells && alignments) {
       flushText();
@@ -605,10 +584,7 @@ function splitTextAndTableBlocks(lines: readonly string[]): MarkdownBlock[] {
         if (!cells) {
           break;
         }
-        const normalized = Array.from(
-          { length: headerCells.length },
-          (_, idx) => cells[idx] ?? "",
-        );
+        const normalized = Array.from({ length: headerCells.length }, (_, idx) => cells[idx] ?? "");
         rows.push(normalized);
         j += 1;
       }

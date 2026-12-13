@@ -57,10 +57,12 @@ export function runMcpShim(
   };
   socket.on("data", (chunk: Buffer | string) => {
     outputPending += 1;
-    if (!io.stdout.write(chunk, (error?: Error | null) => {
-      outputPending -= 1;
-      if (!error) finishWhenDrained();
-    })) {
+    if (
+      !io.stdout.write(chunk, (error?: Error | null) => {
+        outputPending -= 1;
+        if (!error) finishWhenDrained();
+      })
+    ) {
       socket.pause();
     }
   });
@@ -82,8 +84,7 @@ export function runMcpShim(
 }
 
 const isEntrypoint =
-  typeof process.argv[1] === "string" &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  typeof process.argv[1] === "string" && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isEntrypoint) {
   runMcpShim();

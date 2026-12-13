@@ -11,9 +11,7 @@ export function animationsEnabled(
   isTTY: boolean = Boolean(process.stdout.isTTY),
 ): boolean {
   const reducedMotion = env.SUPERGRAVITY_REDUCED_MOTION;
-  return (
-    isTTY && reducedMotion !== "1" && reducedMotion !== "true" && resolveColorMode(env) !== "none"
-  );
+  return isTTY && reducedMotion !== "1" && reducedMotion !== "true" && resolveColorMode(env) !== "none";
 }
 
 export interface AnimationClockOptions {
@@ -37,9 +35,7 @@ export class AnimationClock {
   }
 
   isEnabled(): boolean {
-    return typeof this.enabled === "function"
-      ? Boolean(this.enabled())
-      : Boolean(this.enabled);
+    return typeof this.enabled === "function" ? Boolean(this.enabled()) : Boolean(this.enabled);
   }
 
   getTick(): number {
@@ -113,9 +109,7 @@ export class AnimationClock {
 let reducedMotionPreferred = false;
 
 export const sharedAnimationClock = new AnimationClock({
-  enabled: () =>
-    !reducedMotionPreferred &&
-    animationsEnabled(process.env, Boolean(process.stdout.isTTY)),
+  enabled: () => !reducedMotionPreferred && animationsEnabled(process.env, Boolean(process.stdout.isTTY)),
 });
 
 /** Apply the `reducedMotion` setting to the shared clock. */
@@ -129,10 +123,7 @@ export function setReducedMotion(reduced: boolean): void {
  * enabled, so a disabled clock costs nothing, and turning it back on resumes every subscriber.
  * Returns `0` when inactive or disabled.
  */
-export function useAnimationTick(
-  active: boolean,
-  clock: AnimationClock = sharedAnimationClock,
-): number {
+export function useAnimationTick(active: boolean, clock: AnimationClock = sharedAnimationClock): number {
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       if (!active) {
@@ -143,10 +134,7 @@ export function useAnimationTick(
     [clock, active],
   );
 
-  const getSnapshot = useCallback(
-    () => (active && clock.isEnabled() ? clock.getTick() : 0),
-    [clock, active],
-  );
+  const getSnapshot = useCallback(() => (active && clock.isEnabled() ? clock.getTick() : 0), [clock, active]);
 
   return useSyncExternalStore(subscribe, getSnapshot, () => 0);
 }

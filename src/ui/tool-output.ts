@@ -55,11 +55,7 @@ export function outputItems(source: OutputSource, keepBlank: boolean): OutputIte
       .filter(keep)
       .map((line) => ({ kind: "line" as const, text: line }));
   if (source.cut === undefined) return toItems(source.text);
-  return [
-    ...toItems(source.text.slice(0, source.cut)),
-    { kind: "loss" },
-    ...toItems(source.text.slice(source.cut)),
-  ];
+  return [...toItems(source.text.slice(0, source.cut)), { kind: "loss" }, ...toItems(source.text.slice(source.cut))];
 }
 
 function hint(total: number, expanded: boolean): string {
@@ -79,14 +75,10 @@ export interface OutputPreview {
  * its last ones, where test runners and compilers print the summary. The count of the lines
  * left out sits where they are; text dropped on arrival is marked but never counted.
  */
-export function toolOutputPreview(
-  toolCall: ToolCallRecord,
-  detailed: boolean,
-  expanded: boolean,
-): OutputPreview {
+export function toolOutputPreview(toolCall: ToolCallRecord, detailed: boolean, expanded: boolean): OutputPreview {
   const failed = toolCallOutcome(toolCall) === "failed";
-  if (!detailed && !failed) return { rows: [], hidden: 0 };
-  const source = toolCallOutputSource(toolCall, failed);
+  if (!toolCall.local && !detailed && !failed) return { rows: [], hidden: 0 };
+  const source = toolCallOutputSource(toolCall, failed || toolCall.local);
   if (!source) return { rows: [], hidden: 0 };
   const items = outputItems(source, false);
   const lines = items.filter((item) => item.kind === "line").length;

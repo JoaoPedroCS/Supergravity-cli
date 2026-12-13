@@ -1,11 +1,5 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { EditDraft } from "../use-external-editor.js";
 import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
@@ -19,15 +13,9 @@ import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
 import { resolveSessionDisplayTitle } from "../../store/session-title.js";
-import {
-  buildBuilderTtlMap,
-  buildOrchestratorArtPair,
-} from "../orchestrator-display.js";
+import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
 import { resolveValidSessionColor } from "../session-colors.js";
-import {
-  SessionSwitcher,
-  type SessionPreviewInfo,
-} from "../SessionSwitcher.js";
+import { SessionSwitcher, type SessionPreviewInfo } from "../SessionSwitcher.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
 import { historyReadKeys, mergePromptHistory, type LocalHistoryStore } from "../../store/local-history.js";
 import { isSessionlessSlashCommand } from "./slash-dispatch.js";
@@ -68,16 +56,14 @@ export interface SessionsOverlayProps {
   /** Saved model/effort/mode applied to new sessions. */
   newSessionDefaults?: NewSessionDefaults | null;
   orchestratorConfig?: OrchestratorConfig;
-  onSelectCustomOrchestrator?: (
-    selection: CustomOrchestratorSelection,
-    options: { saveAsDefault: boolean },
-  ) => void;
+  onSelectCustomOrchestrator?: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
   onClose: () => void;
   onError: (message: string) => void;
   /** Put text back into the main prompt (Agents-view prompt whose send failed). */
   onRestorePrompt?: (text: string, images?: PromptImage[]) => void;
   /** Whether the Agents draft may attach images (`promptCapabilities.image`). */
   imagesSupported?: boolean;
+  editDraft?: EditDraft;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: (() => void) | undefined;
@@ -113,28 +99,16 @@ export function SessionsOverlay({
   onError,
   onRestorePrompt,
   imagesSupported = false,
+  editDraft,
   onSessionlessSlash,
   localHistoryStore,
   onHistoryRecorded,
 }: SessionsOverlayProps): React.JSX.Element {
-  const subscribeBadges = useCallback(
-    (listener: () => void) => store.subscribeBadges(listener),
-    [store],
-  );
-  const getBadgesSnapshot = useCallback(
-    () => store.getBadgeSummaries(),
-    [store],
-  );
-  const badges = useSyncExternalStore(
-    subscribeBadges,
-    getBadgesSnapshot,
-    getBadgesSnapshot,
-  );
+  const subscribeBadges = useCallback((listener: () => void) => store.subscribeBadges(listener), [store]);
+  const getBadgesSnapshot = useCallback(() => store.getBadgeSummaries(), [store]);
+  const badges = useSyncExternalStore(subscribeBadges, getBadgesSnapshot, getBadgesSnapshot);
 
-  const builderTtl = useMemo(
-    () => buildBuilderTtlMap(client.orchestrator),
-    [badges, client.orchestrator],
-  );
+  const builderTtl = useMemo(() => buildBuilderTtlMap(client.orchestrator), [badges, client.orchestrator]);
 
   const stepProgressMap = useMemo(() => {
     const progress: Record<string, { done: number; total: number }> = {};
@@ -159,9 +133,7 @@ export function SessionsOverlay({
       if (!mountedRef.current || reqId !== listRequestSeqRef.current) {
         return;
       }
-      const scoped = filterSessionsByRoot(listed, workspaceRoot).filter(
-        (s) => !store.getSession(s.sessionId),
-      );
+      const scoped = filterSessionsByRoot(listed, workspaceRoot).filter((s) => !store.getSession(s.sessionId));
       setPastSessions(scoped);
     } catch (error) {
       if (mountedRef.current && reqId === listRequestSeqRef.current) {
@@ -188,10 +160,7 @@ export function SessionsOverlay({
     () => persistedSessions.filter((p) => !store.getSession(p.sessionId)),
     [persistedSessions, store, badges],
   );
-  const unloadedById = useMemo(
-    () => new Map(unloadedSessions.map((u) => [u.sessionId, u])),
-    [unloadedSessions],
-  );
+  const unloadedById = useMemo(() => new Map(unloadedSessions.map((u) => [u.sessionId, u])), [unloadedSessions]);
   const allBadges = useMemo<BadgeSummary[]>(() => {
     if (unloadedSessions.length === 0) {
       return badges;
@@ -268,9 +237,7 @@ export function SessionsOverlay({
       loadingSessionIdRef.current = sessionId;
       const activeAtStart = store.getActiveSessionId();
       const stillWanted = () =>
-        mountedRef.current &&
-        loadingSessionIdRef.current === sessionId &&
-        store.getActiveSessionId() === activeAtStart;
+        mountedRef.current && loadingSessionIdRef.current === sessionId && store.getActiveSessionId() === activeAtStart;
       void client
         .loadSession(sessionId, unloaded.cwd)
         .then(async () => {
@@ -306,10 +273,7 @@ export function SessionsOverlay({
     [store, activeSessionId, badges],
   );
   const template = useMemo(
-    () =>
-      templateSource
-        ? buildDefaultsTemplateSession(templateSource, newSessionDefaults)
-        : null,
+    () => (templateSource ? buildDefaultsTemplateSession(templateSource, newSessionDefaults) : null),
     [templateSource, newSessionDefaults],
   );
   useEffect(() => {
@@ -325,13 +289,7 @@ export function SessionsOverlay({
       return;
     }
     onClose();
-    void createAndActivateSession(
-      client,
-      store,
-      launchFolder,
-      newSessionDefaults,
-      onError,
-    ).catch((error) => {
+    void createAndActivateSession(client, store, launchFolder, newSessionDefaults, onError).catch((error) => {
       onError(`Failed to create session: ${errorMessage(error)}`);
     });
   }, [effectiveTemplate, client, store, launchFolder, newSessionDefaults, onClose, onError]);
@@ -356,12 +314,7 @@ export function SessionsOverlay({
   );
 
   const preview = useMemo(
-    () =>
-      resolveNewSessionPreview(
-        newSessionDefaults ?? {},
-        store.getAgyNewSessionBaseline(),
-        fallbackSession,
-      ),
+    () => resolveNewSessionPreview(newSessionDefaults ?? {}, store.getAgyNewSessionBaseline(), fallbackSession),
     [newSessionDefaults, store, fallbackSession],
   );
   const defaultModelId = preview.modelId;
@@ -370,39 +323,22 @@ export function SessionsOverlay({
     [template, fallbackSession],
   );
   const defaultModelName =
-    defaultModels.length > 0
-      ? resolveModelDisplayName(defaultModelId, defaultModels)
-      : undefined;
+    defaultModels.length > 0 ? resolveModelDisplayName(defaultModelId, defaultModels) : undefined;
   const defaultEffort = preview.effort;
   const defaultModeId = preview.modeId;
-  const defaultModeName = (template ?? fallbackSession)?.availableModes.find(
-    (m) => m.id === defaultModeId,
-  )?.name;
+  const defaultModeName = (template ?? fallbackSession)?.availableModes.find((m) => m.id === defaultModeId)?.name;
 
-  const sessionPreviews = useMemo<
-    Readonly<Record<string, SessionPreviewInfo>>
-  >(() => {
+  const sessionPreviews = useMemo<Readonly<Record<string, SessionPreviewInfo>>>(() => {
     const map: Record<string, SessionPreviewInfo> = {};
     for (const badge of badges) {
       const sess = store.getSession(badge.sessionId);
       if (!sess) continue;
-      const modelName = resolveModelDisplayName(
-        sess.modelId,
-        sess.availableModels,
-      );
-      const modeName = sess.availableModes.find(
-        (m) => m.id === sess.modeId,
-      )?.name;
-      const accentColor = resolveValidSessionColor(
-        localMeta[sess.sessionId]?.color,
-      );
-      const isCustomOrchestrator =
-        (sess.role ?? localMeta[sess.sessionId]?.role) === "planner";
+      const modelName = resolveModelDisplayName(sess.modelId, sess.availableModels);
+      const modeName = sess.availableModes.find((m) => m.id === sess.modeId)?.name;
+      const accentColor = resolveValidSessionColor(localMeta[sess.sessionId]?.color);
+      const isCustomOrchestrator = (sess.role ?? localMeta[sess.sessionId]?.role) === "planner";
       const orchestratorPair = isCustomOrchestrator
-        ? buildOrchestratorArtPair(
-            { ...sess, role: "planner" },
-            orchestratorConfig,
-          )
+        ? buildOrchestratorArtPair({ ...sess, role: "planner" }, orchestratorConfig)
         : undefined;
       map[sess.sessionId] = {
         modelId: sess.modelId,
@@ -423,10 +359,7 @@ export function SessionsOverlay({
       const modelId = meta?.modelId ?? u.modelId ?? defaultModelId;
       const effort = meta?.thoughtLevel ?? u.thoughtLevel;
       const modeId = meta?.modeId ?? u.modeId ?? "default";
-      const modelName =
-        defaultModels.length > 0
-          ? resolveModelDisplayName(modelId, defaultModels)
-          : undefined;
+      const modelName = defaultModels.length > 0 ? resolveModelDisplayName(modelId, defaultModels) : undefined;
       const modeName = availableModes.find((m) => m.id === modeId)?.name;
       const accentColor = resolveValidSessionColor(meta?.color);
       const isCustomOrchestrator = meta?.role === "planner";
@@ -465,8 +398,7 @@ export function SessionsOverlay({
   ]);
 
   const defaultSessionPreview = useMemo<SessionPreviewInfo>(() => {
-    const isDefaultOrchestrator =
-      newSessionDefaults?.role === "planner" && orchestratorConfig?.enabled;
+    const isDefaultOrchestrator = newSessionDefaults?.role === "planner" && orchestratorConfig?.enabled;
     const orchestratorPair = isDefaultOrchestrator
       ? {
           plannerModelId: defaultModelId,
@@ -566,11 +498,7 @@ export function SessionsOverlay({
   }
 
   if (creatingNewSession && effectiveTemplate) {
-    const launchNewSession = (
-      modelId: string,
-      effort: string | undefined,
-      role: "planner" | undefined,
-    ) => {
+    const launchNewSession = (modelId: string, effort: string | undefined, role: "planner" | undefined) => {
       setCreatingNewSession(false);
       onClose();
       void createAndActivateSession(
@@ -636,6 +564,7 @@ export function SessionsOverlay({
       onAttachError={onError}
       historyEntries={draftHistory}
       imagesSupported={imagesSupported}
+      {...(editDraft ? { editDraft } : {})}
       slashFilter={isSessionlessSlashCommand}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}

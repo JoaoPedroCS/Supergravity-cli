@@ -12,10 +12,7 @@ import {
 import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { useTheme } from "../theme.js";
 
-export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [
-  undefined,
-  ...VALID_EFFORT_LEVELS,
-];
+export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [undefined, ...VALID_EFFORT_LEVELS];
 
 export const FILE_ICON_CYCLE: readonly FileIconMode[] = ["unicode", "nerd", "off"];
 
@@ -47,27 +44,14 @@ export function resolveConfigListLayout({
   contentBudget: number | null;
 }): ConfigListLayout {
   const showTopLine =
-    editingAutoCompact ||
-    contentBudget === null ||
-    contentBudget >= 4 ||
-    searchQueryLength > 0 ||
-    searchFocused;
+    editingAutoCompact || contentBudget === null || contentBudget >= 4 || searchQueryLength > 0 || searchFocused;
 
   const topLinesCount =
-    (showTopLine ? 1 : 0) +
-    (editingAutoCompact &&
-    editError &&
-    (contentBudget === null || contentBudget >= 2)
-      ? 1
-      : 0);
+    (showTopLine ? 1 : 0) + (editingAutoCompact && editError && (contentBudget === null || contentBudget >= 2) ? 1 : 0);
 
-  const listBudget =
-    contentBudget === null ? null : Math.max(0, contentBudget - topLinesCount);
+  const listBudget = contentBudget === null ? null : Math.max(0, contentBudget - topLinesCount);
 
-  const windowCap =
-    listBudget === null || rowCount <= listBudget
-      ? Math.max(1, rowCount)
-      : Math.max(1, listBudget - 1);
+  const windowCap = listBudget === null || rowCount <= listBudget ? Math.max(1, rowCount) : Math.max(1, listBudget - 1);
 
   return { showTopLine, listBudget, windowCap };
 }
@@ -194,9 +178,7 @@ export function buildConfigRows(
       id: "autocompact",
       label: "Auto-compact threshold",
       value: localConfig.autoCompactOverride ?? "default (400K)",
-      ...(localConfig.autoCompactOverride !== launchAutoCompact?.normalized
-        ? { note: "Applies on next launch" }
-        : {}),
+      ...(localConfig.autoCompactOverride !== launchAutoCompact?.normalized ? { note: "Applies on next launch" } : {}),
       searchText: "auto-compact threshold compact window",
     },
     {
@@ -209,11 +191,7 @@ export function buildConfigRows(
     {
       id: "motion",
       label: "Reduced motion",
-      value: motionForced
-        ? `on (${motionForced})`
-        : localConfig.reducedMotion === true
-          ? "on"
-          : "off",
+      value: motionForced ? `on (${motionForced})` : localConfig.reducedMotion === true ? "on" : "off",
       note: motionForced
         ? `Forced on by ${motionForced}; the toggle has no effect`
         : "Stop the mascot pulse and effort shimmer",
@@ -301,12 +279,7 @@ export function ConfigTabView({
       visibleRows = [rows[idx]!];
       visibleStart = idx;
     } else {
-      const clampedStart = adjustScrollWindow(
-        windowStart,
-        selectedIndex,
-        rows.length,
-        windowCap,
-      );
+      const clampedStart = adjustScrollWindow(windowStart, selectedIndex, rows.length, windowCap);
       visibleRows = rows.slice(clampedStart, clampedStart + windowCap);
       visibleStart = clampedStart;
       aboveCount = clampedStart;
@@ -328,17 +301,13 @@ export function ConfigTabView({
         editingAutoCompact ? (
           <Box flexDirection="column" overflow="hidden">
             <Text wrap="truncate">
-              <Text bold>
-                Auto-compact threshold:{" "}
-              </Text>
+              <Text bold>Auto-compact threshold: </Text>
               <Text>{editBuffer}</Text>
               <Text inverse> </Text>
               {editError && contentBudget === 1 ? (
                 <Text color={semantic.statusError}>{` · ${editError}`}</Text>
               ) : (
-                <Text dimColor>
-                  {"  (Enter save · Esc cancel · Applies on next launch)"}
-                </Text>
+                <Text dimColor>{"  (Enter save · Esc cancel · Applies on next launch)"}</Text>
               )}
             </Text>
             {editError && (contentBudget === null || contentBudget >= 2) ? (
@@ -350,13 +319,7 @@ export function ConfigTabView({
         ) : (
           <Text wrap="truncate">
             <Text dimColor>Search: </Text>
-            <Text>
-              {searchQuery.length > 0
-                ? searchQuery
-                : searchFocused
-                  ? ""
-                  : "(type or / to filter)"}
-            </Text>
+            <Text>{searchQuery.length > 0 ? searchQuery : searchFocused ? "" : "(type or / to filter)"}</Text>
             {searchFocused ? <Text inverse> </Text> : null}
           </Text>
         )
@@ -374,7 +337,8 @@ export function ConfigTabView({
             const showNote =
               item.id === "autocompact" ||
               item.id === "orchestrator_builder_effort" ||
-              (contentBudget === null || contentBudget >= 5);
+              contentBudget === null ||
+              contentBudget >= 5;
             return (
               <Box key={item.id} flexDirection="row" gap={1} overflow="hidden">
                 <Box flexShrink={0}>

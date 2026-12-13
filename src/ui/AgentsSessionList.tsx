@@ -24,11 +24,7 @@ export const AGENT_GROUP_LABELS: Record<AgentGroupKey, string> = {
   idle: "Idle",
 };
 
-const AGENT_GROUP_ORDER: readonly AgentGroupKey[] = [
-  "needsInput",
-  "working",
-  "idle",
-];
+const AGENT_GROUP_ORDER: readonly AgentGroupKey[] = ["needsInput", "working", "idle"];
 
 const BADGE_GROUP: Record<SessionBadge, AgentGroupKey> = {
   "Needs Input": "needsInput",
@@ -46,10 +42,7 @@ export function resolveBadgeRole(
   return badge.role ?? localMeta?.[badge.sessionId]?.role;
 }
 
-export function resolveBadgeParentId(
-  badge: BadgeSummary,
-  localMeta?: SessionLocalMetaMap,
-): string | undefined {
+export function resolveBadgeParentId(badge: BadgeSummary, localMeta?: SessionLocalMetaMap): string | undefined {
   return badge.parentSessionId ?? localMeta?.[badge.sessionId]?.parentSessionId;
 }
 
@@ -100,9 +93,7 @@ export function groupAgentBadges(
       bucket.push(...children);
     }
   }
-  return AGENT_GROUP_ORDER.flatMap((key) =>
-    grouped[key].length > 0 ? [{ key, badges: grouped[key] }] : [],
-  );
+  return AGENT_GROUP_ORDER.flatMap((key) => (grouped[key].length > 0 ? [{ key, badges: grouped[key] }] : []));
 }
 
 export interface AgentsSessionListProps {
@@ -147,10 +138,22 @@ function fitCheckoutMark(
   return { ref: null, tag: shortTag, columns: cost(false, shortTag) };
 }
 
-function CheckoutMarkText({ ref: refText, tag, color }: { ref: string | null; tag: string | null; color: string | undefined }) {
+function CheckoutMarkText({
+  ref: refText,
+  tag,
+  color,
+}: {
+  ref: string | null;
+  tag: string | null;
+  color: string | undefined;
+}) {
   return (
     <>
-      {refText ? <Text dimColor wrap="truncate">{refText}</Text> : null}
+      {refText ? (
+        <Text dimColor wrap="truncate">
+          {refText}
+        </Text>
+      ) : null}
       {tag ? <Text color={color}>{tag}</Text> : null}
     </>
   );
@@ -221,28 +224,21 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
           case "open": {
             const { badge, nested = false, isBuilder = false } = line;
             const isSelected = badge.sessionId === resolvedKey;
-            const isActive =
-              badge.isActive || badge.sessionId === activeSessionId;
+            const isActive = badge.isActive || badge.sessionId === activeSessionId;
             const displayTitle = badgeTitle(badge, localMeta);
-            const accentColor = resolveValidSessionColor(
-              localMeta?.[badge.sessionId]?.color,
-            );
+            const accentColor = resolveValidSessionColor(localMeta?.[badge.sessionId]?.color);
             const progress = stepProgress?.[badge.sessionId];
-            const progressText = progress
-              ? `${progress.done}/${progress.total}`
-              : "";
-            const showBadge =
-              badge.badge !== "Working" && badge.badge !== "Idle";
+            const progressText = progress ? `${progress.done}/${progress.total}` : "";
+            const showBadge = badge.badge !== "Working" && badge.badge !== "Idle";
 
             if (isBuilder) {
               const preview = sessionPreviews?.[badge.sessionId];
               const fallbackModel = preview?.modelId || localMeta?.[badge.sessionId]?.modelId;
-              const rawLabel =
-                !displayTitle.isPlaceholder
-                  ? displayTitle.text
-                  : fallbackModel
-                    ? formatShortModelLabel(fallbackModel, preview?.availableModels)
-                    : displayTitle.text;
+              const rawLabel = !displayTitle.isPlaceholder
+                ? displayTitle.text
+                : fallbackModel
+                  ? formatShortModelLabel(fallbackModel, preview?.availableModels)
+                  : displayTitle.text;
               const prefix = nested ? "  └ Builder · " : "Builder · ";
               const builderStatusText = showBadge
                 ? null
@@ -268,26 +264,17 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
               );
               return (
                 <Box key={badge.sessionId} flexDirection="row" gap={1}>
-                  <Text color={isSelected ? accent : undefined}>
-                    {isSelected ? "›" : " "}
-                  </Text>
+                  <Text color={isSelected ? accent : undefined}>{isSelected ? "›" : " "}</Text>
                   <Text wrap="truncate">
                     {nested ? <Text dimColor>{"  └ "}</Text> : null}
                     <Text color={semantic.toolSubagent} bold={isSelected}>
                       {"Builder · "}
                     </Text>
-                    <SessionLabel
-                      text={labelText}
-                      color={accentColor}
-                      isPlaceholder={false}
-                      selected={isSelected}
-                    />
+                    <SessionLabel text={labelText} color={accentColor} isPlaceholder={false} selected={isSelected} />
                   </Text>
                   <CheckoutMarkText ref={checkoutFit.ref} tag={checkoutFit.tag} color={semantic.statusWarning} />
                   {showBadge ? (
-                    <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>
-                      [{badge.badge}]
-                    </Text>
+                    <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>[{badge.badge}]</Text>
                   ) : builderStatusText ? (
                     <Text
                       color={badge.badge === "Working" ? semantic.toolSubagent : undefined}
@@ -319,9 +306,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
             );
             return (
               <Box key={badge.sessionId} flexDirection="row" gap={1}>
-                <Text color={isSelected ? accent : undefined}>
-                  {isSelected ? "›" : " "}
-                </Text>
+                <Text color={isSelected ? accent : undefined}>{isSelected ? "›" : " "}</Text>
                 <SessionLabel
                   text={titleText}
                   color={accentColor}
@@ -330,9 +315,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
                 />
                 <CheckoutMarkText ref={checkoutFit.ref} tag={checkoutFit.tag} color={semantic.statusWarning} />
                 {showBadge ? (
-                  <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>
-                    [{badge.badge}]
-                  </Text>
+                  <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>[{badge.badge}]</Text>
                 ) : null}
                 {progressText ? <Text dimColor>{progressText}</Text> : null}
                 {isActive ? <Text dimColor>· current</Text> : null}

@@ -55,10 +55,7 @@ function capHistory(entries: readonly PromptHistoryEntry[]): PromptHistoryEntry[
   return kept.reverse();
 }
 
-export function resolveHistoryPath(
-  env: NodeJS.ProcessEnv = process.env,
-  homeDir?: string,
-): string {
+export function resolveHistoryPath(env: NodeJS.ProcessEnv = process.env, homeDir?: string): string {
   return path.join(resolveStateDir(env, homeDir), "history.json");
 }
 
@@ -78,9 +75,7 @@ function sanitizeHistoryEntry(raw: unknown): PromptHistoryEntry | null {
   return { text, ts, cwd };
 }
 
-export function loadPromptHistory(
-  filePath: string = resolveHistoryPath(),
-): PromptHistoryEntry[] {
+export function loadPromptHistory(filePath: string = resolveHistoryPath()): PromptHistoryEntry[] {
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, "utf8");
@@ -112,11 +107,7 @@ function trimmedNonRepeating(texts: Iterable<string>): string[] {
   const result: string[] = [];
   for (const raw of texts) {
     const text = raw.trim();
-    if (
-      text.length > 0 &&
-      text.length <= MAX_HISTORY_ENTRY_LENGTH &&
-      result[result.length - 1] !== text
-    ) {
+    if (text.length > 0 && text.length <= MAX_HISTORY_ENTRY_LENGTH && result[result.length - 1] !== text) {
       result.push(text);
     }
   }
@@ -137,9 +128,9 @@ export function mergePromptHistory(
 ): string[] {
   const history = trimmedNonRepeating(persisted.map((entry) => entry.text));
   const known = new Set(history);
-  const session = trimmedNonRepeating(
-    sessionPrompts.map((text) => text.replace(IMAGE_CHIP_TEXT_RE, "")),
-  ).filter((text) => !known.has(text));
+  const session = trimmedNonRepeating(sessionPrompts.map((text) => text.replace(IMAGE_CHIP_TEXT_RE, ""))).filter(
+    (text) => !known.has(text),
+  );
   return session.length === 0 ? history : trimmedNonRepeating([...history, ...session]);
 }
 
@@ -158,9 +149,7 @@ export function createLocalHistoryStore(
   filePath: string = resolveHistoryPath(),
   now: () => number = () => Date.now(),
 ): LocalHistoryStore {
-  const file = createStateFile(filePath, loadPromptHistory, (value, target) =>
-    writeJsonAtomic(target, value),
-  );
+  const file = createStateFile(filePath, loadPromptHistory, (value, target) => writeJsonAtomic(target, value));
   let entries = file.read();
 
   return {

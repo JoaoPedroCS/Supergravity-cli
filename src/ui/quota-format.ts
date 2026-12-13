@@ -1,10 +1,5 @@
 import { quotaPoolForModel } from "../domain/models.js";
-import type {
-  QuotaBucket,
-  QuotaErrorKind,
-  QuotaGroup,
-  QuotaViewState,
-} from "../acp/quota.js";
+import type { QuotaBucket, QuotaErrorKind, QuotaGroup, QuotaViewState } from "../acp/quota.js";
 
 export const QUOTA_STALE_MS = 10 * 60 * 1000;
 
@@ -17,10 +12,7 @@ const ERROR_MESSAGES: Record<Exclude<QuotaErrorKind, "too_old">, string> = {
 };
 
 /** Countdown to a bucket reset; `null` or the epoch means the window has not started. */
-export function formatResetTime(
-  resetTime: string | null,
-  now: number = Date.now(),
-): string {
+export function formatResetTime(resetTime: string | null, now: number = Date.now()): string {
   if (resetTime === null) return "not started";
   const target = Date.parse(resetTime);
   if (!Number.isFinite(target) || target <= 0) return "not started";
@@ -58,10 +50,7 @@ function pickBucket(group: QuotaGroup): QuotaBucket | null {
 }
 
 /** Usage bar cells for `% used`: any use shows one cell, anything under 100 leaves one empty. */
-export function formatQuotaBar(
-  usedPercent: number,
-  width: number,
-): { filled: string; empty: string } {
+export function formatQuotaBar(usedPercent: number, width: number): { filled: string; empty: string } {
   const cells = Math.max(1, Math.floor(width));
   const pct = Number.isFinite(usedPercent) ? Math.min(100, Math.max(0, usedPercent)) : 0;
   let filled = Math.round((pct / 100) * cells);

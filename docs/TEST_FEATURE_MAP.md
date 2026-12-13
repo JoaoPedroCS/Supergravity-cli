@@ -22,7 +22,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Debug log: `--debug`/`SUPERGRAVITY_DEBUG=1`/`ANTI_FRICTION_DEBUG=1`; XDG dir 0700, file 0600 `O_EXCL`; two 10 MiB parts, oversize notices, five runs plus recent and live exceptions, paths on exit except SIGHUP → SP "debug-log"; SP "refuses to reuse an existing path"; P "debug log on %s never reuses"
 - Rotation, file ownership, pruning and exit paths → SP "bounded parts", "prunes old debug runs" and C "POSIX PTY terminal contract"
 - Debug log redacts base64 images and the orchestrator bridge token → SP "elides base64 image data"; SP "never writes the orchestrator bridge token"; SP "scrubs a registered secret"
-- Windows spawn: `.exe`/`.com` > `.cmd`/`.bat` via `ComSpec`, `windowsHide` → SP "resolveAgySpawn"; real Windows: manual
+- Windows spawn: only drive-absolute or UNC `PATH` folders (relative, empty, `C:rel` and rooted `\x` entries skipped), `.exe`/`.com` > `.cmd`/`.bat` via `ComSpec`, `windowsHide`; a miss is `ENOENT` with a PATH diagnostic before any spawn, in `runAgyCommand` and transport startup → SP "resolveAgySpawn (Windows absolute PATH lookup)"; real Windows: manual
 
 ## 2. agy process and ACP (owners: P, SP, W)
 - One shared `agy acp` multiplexed by `sessionId`; parallel turns, no global lock → P "multiplexes concurrent sendPrompt turns"
@@ -59,7 +59,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Background updates isolated, badges throttled, bursts coalesced → SS "isolates background chunk updates"; SS "Review Focus #2"
 - Status transitions, commands, usage, mode, config updates → SS "applies commands, usage, mode, config options"; SS "a thought chunk during an approval"
 - Usage summed; invalid `usage_update` rejected → SS "sums token usage"; SS "rejects invalid usage_update"
-- agy text stripped of terminal controls once at store entry, split 7-bit and 8-bit escapes joined, incomplete CSI dropped at turn end → SS "agent text reaching the store is free of terminal escapes"; WU "stripTerminalControls"
+- agy text stripped of terminal controls once at store entry, split 7-bit and 8-bit escapes joined (the held tail lives on its session, so stores with equal ids never share one; a failed reload drops the replay's tail), incomplete CSI dropped at turn end → SS "agent text reaching the store is free of terminal escapes"; WU "stripTerminalControls"
 - Tool-call parser (malformed → plain line) → FX "parseToolCall"
 - Tool output kept as first and last 2,048 chars with a marker → SS "tool result text"; CS "marks the dropped middle"
 - Bounded diffs, >64 KB precomputed → SS "captures bounded tool call diffs"
@@ -105,7 +105,9 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `/copy` targets: response and code blocks, 256-char preview → CB "extractCopyTargets"; PM "CopyPicker labels"; PM "bounds copy previews to 256 characters"
 
 ## 8. Running turn and queue (owner: PQ)
-- `Esc`/`Ctrl+X` cancel, `Enter` queues, `↑` pops newest, per-session drain, pause/resume, `Ctrl+G`/`Ctrl+Enter` force-send, failed send restores draft → PQ "running turn: queue, ↑ recall"; PQ "a running queue is not paused"; PI "PromptInput turn and submit keys"
+- `Esc`/`Ctrl+X` cancel, `Enter` queues, `↑` pops newest, per-session drain, pause/resume, `Ctrl+X Ctrl+S`/`Ctrl+Enter` force-send, failed send restores draft → PQ "running turn: queue, ↑ recall"; PQ "a running queue is not paused"; PI "PromptInput turn and submit keys"
+- `Ctrl+X` chord: one chunk or two, expires after 1.5 s, on a new turn, focus or session change; never inside `Ctrl+R` search → PI "PromptInput turn and submit keys"; PI "PromptInput Ctrl+X chord expiry"; PI "PromptInput Ctrl+R reverse search"
+- `Ctrl+G` external editor: expanded pastes, image labels kept or refused, stale draft wins, never sends; session prompt and Agents draft bar; `$VISUAL`/`$EDITOR`/`vi`, private file removed; cooked terminal with signal keys off, editor gets every key, agy survives a typed Ctrl+C → PI "PromptInput Ctrl+G external editor"; A "Ctrl+G edits the draft"; WU "external editor (Ctrl+G)"; C "Ctrl+G hands a cooked terminal"
 - Background queues drain independently → PQ "drains a background session's queue"
 - Queue rows (≤3 + overflow), narrow title → PQ "queuedPromptRows counts"; PQ "shortens the queue title"
 
@@ -151,6 +153,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Tool rows: one-row header, non-zero exit failed, ≤3 result lines, `Ctrl+O` up to 200 lines → CS "tool row header"; CS "tool call outcomes"; CS "failure reasons under tool rows"; CS "collapsed command labels"
 - `fileIcons` `unicode`|`nerd`|`off` → PS "local-config"; CS "tool call pills"
 - Inline diffs → CS "inline diffs"; PM "diffLines computes minimal diffs"
+- Large diffs: past Myers' 2,000-edit cap a patience pass anchors lines unique on both sides and diffs the gaps, all under one work budget; past the budget, gaps show as replaced but anchors stay unchanged; both sides always rebuild from the ops, removals before additions → PM "diffLines reconstructs both sides"; timing in `npm run bench` (`scatteredDiffMs`)
 - Finished checklist folded to one line → CS "finished checklists"; CS "hides update_steps pills"
 - `/view` tool call viewer (`[`/`]`, closes on permission/question/switch) → CS "tool call viewer (/view)"; CS "Ctrl+O shows 200 lines and offers /view"
 - Scrolling: `PgUp`/`PgDn` (viewport − 2), wheel 3 lines, `Ctrl+Home`/`Ctrl+End`, tail follow, submit unpins → CS "pages by the viewport height minus two"; CS "jumps to the top with Ctrl+Home"; CS "scrolls 3 lines per SGR mouse wheel"; CS "follows the tail again"
@@ -208,6 +211,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Parent cancel cascades → P "cascades parent cancellation"
 - Reaper (soft TTL − 30 s, hard 300 s, exemptions) → P "reaper timeline"
 - Planner cache keepalive (opt-in) → P "keeps planner cache keepalive off by default"; P "backs off failed planner keepalives"
+- A keepalive ping is cancelled once and never cancels Builders; a cancelled, failed or rejected ping ends quietly in `done`; a real prompt pre-empts it (one cancel, then one send; the pre-empted ping is not counted as activity), a ping waiting behind a load yields to a waiting prompt; a visible Planner cancel still stops Builders; the footer says "Refreshing the Planner cache…" → P "a hidden Planner ping that", "a real prompt pre-empts a held Planner ping", "a visible Planner cancellation", "a ping that reaches sendPrompt while a real prompt waits"; PQ "a prompt typed during a hidden Planner ping goes first"
 - Footer `Orch:`, live builder strip → CL "Orchestrator footer status and live builders"; A "displays Orch: status in Footer"
 - Config patches → PS "merges partial orchestrator patches"
 - Bridge attach state across resume/restart; native `invoke_subagent` shown with its normal permission flow → P "X-020"
@@ -271,7 +275,7 @@ Format: what → why untestable → how to check. Also do the per-release list i
 - Emoji/CJK/ZWJ widths outside tmux → terminals disagree → `漢字 👨‍👩‍👧 🇧🇷 é` in macOS Terminal and Windows conhost.
 - DEC 2026 sync preventing tearing → visible effect not capturable (wrapping is asserted) → resize fast in a 2026-capable terminal.
 - Real SGR mouse events; Shift+drag native selection → terminal-side → wheel, click, drag, Shift+drag per terminal.
-- Shift+Enter / Ctrl+Enter in legacy terminals → same bytes as Enter; terminal limit → none (fallbacks `\`+Enter, Alt+Enter, Ctrl+G).
+- Shift+Enter / Ctrl+Enter in legacy terminals → same bytes as Enter; terminal limit → none (fallbacks `\`+Enter, Alt+Enter, Ctrl+X Ctrl+S).
 - Bytes sent for Ctrl+Backspace, Ctrl+Shift+C, Ctrl+V → terminal and config dependent (VTE sends `^H`: one char deleted) → try them per terminal after key-handling changes.
 - Kitty keyboard support per terminal → terminal-side (negotiation is tested) → Ctrl+Shift+C in kitty, WezTerm, foot, Ghostty.
 - Never reading `~/.gemini`, agy tokens or the keyring at runtime → a test proves only paths it runs (static check exists) → review any new `$HOME` access.

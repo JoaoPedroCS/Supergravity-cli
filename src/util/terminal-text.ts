@@ -44,8 +44,9 @@ export type HiddenFormatScope = "prose" | "all";
 
 /** Spell hidden format characters as `\uXXXX`, the spelling `showControls` uses. Idempotent. */
 export function revealHiddenFormat(text: string, scope: HiddenFormatScope): string {
-  return text.replace(scope === "prose" ? HIDDEN_PROSE_RE : HIDDEN_ALL_RE, (ch) =>
-    `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  return text.replace(
+    scope === "prose" ? HIDDEN_PROSE_RE : HIDDEN_ALL_RE,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 }
 

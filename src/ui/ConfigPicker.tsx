@@ -7,11 +7,7 @@ import {
   SESSION_ACCENT_COLORS,
   type SessionAccentColor,
 } from "./session-colors.js";
-import {
-  PickerFrame,
-  ScrollIndicators,
-  useWindowedList,
-} from "./use-windowed-list.js";
+import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
 
 export const DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS = 8;
@@ -82,9 +78,7 @@ export function ConfigPicker({
     ? Math.max(1, Math.floor(maxVisibleOptions))
     : DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS;
   const condensed = Number.isFinite(maxHeightRows) && maxHeightRows! <= 16;
-  const budget = Number.isFinite(maxHeightRows)
-    ? Math.max(1, Math.floor(maxHeightRows!))
-    : undefined;
+  const budget = Number.isFinite(maxHeightRows) ? Math.max(1, Math.floor(maxHeightRows!)) : undefined;
   const chromeRows = condensed ? 2 : 6;
   const maxVisible = Math.min(
     fallbackVisible,
@@ -113,13 +107,11 @@ export function ConfigPicker({
   const visible = options.slice(nav.windowStart, nav.windowStart + maxVisible);
 
   return (
-    <PickerFrame
-      title={title}
-      hint="↑/↓ Navigate · Enter Select · Esc Close"
-      condensed={condensed}
-    >
+    <PickerFrame title={title} hint="↑/↓ Navigate · Enter Select · Esc Close" condensed={condensed}>
       {options.length === 0 ? (
-        <Text dimColor wrap="truncate">No options available.</Text>
+        <Text dimColor wrap="truncate">
+          No options available.
+        </Text>
       ) : (
         <Box flexDirection="column">
           {visible.map((option, offset) => {

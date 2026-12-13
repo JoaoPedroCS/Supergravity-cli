@@ -10,42 +10,18 @@ import { formatStartupError } from "./acp/startup-errors.js";
 import { createDebugLogger, isDebugEnabled, type DebugLogger } from "./acp/debug-log.js";
 import { createInternalErrorChannel, describeRejection } from "./ui/app/internal-errors.js";
 import { resolveLaunchFolders, resolveWorkspaceRoot, type LaunchFolders } from "./acp/workspace.js";
-import {
-  createLocalSessionMetaStore,
-  type LocalSessionMetaStore,
-} from "./store/local-session-meta.js";
-import {
-  createLocalOpenSessionsStore,
-  type LocalOpenSessionsStore,
-} from "./store/local-open-sessions.js";
-import {
-  migrateLegacyStateDir,
-  resolveStateDir,
-} from "./store/state-dir.js";
+import { createLocalSessionMetaStore, type LocalSessionMetaStore } from "./store/local-session-meta.js";
+import { createLocalOpenSessionsStore, type LocalOpenSessionsStore } from "./store/local-open-sessions.js";
+import { migrateLegacyStateDir, resolveStateDir } from "./store/state-dir.js";
 import { readCheckout } from "./acp/git-checkout.js";
 import { SessionStore } from "./store/session-store.js";
 import { resolveSessionDisplayTitle } from "./store/session-title.js";
 import type { QuotaManager } from "./acp/quota.js";
 import type { RemoteControlRunner } from "./acp/remote-control.js";
-import {
-  createLocalConfigStore,
-  resolveOrchestratorConfig,
-  type LocalConfigStore,
-} from "./store/local-config.js";
-import {
-  createLocalHistoryStore,
-  type LocalHistoryStore,
-} from "./store/local-history.js";
-import {
-  createLocalStatsStore,
-  type LocalStatsStore,
-} from "./store/local-stats.js";
-import {
-  formatArgumentErrors,
-  parseCliFlags,
-  resolveCwdArg,
-  type CliFlags,
-} from "./cli-args.js";
+import { createLocalConfigStore, resolveOrchestratorConfig, type LocalConfigStore } from "./store/local-config.js";
+import { createLocalHistoryStore, type LocalHistoryStore } from "./store/local-history.js";
+import { createLocalStatsStore, type LocalStatsStore } from "./store/local-stats.js";
+import { formatArgumentErrors, parseCliFlags, resolveCwdArg, type CliFlags } from "./cli-args.js";
 import { preloadProductionReact } from "./react-runtime.js";
 
 export { parseCliFlags, type CliFlags };
@@ -60,6 +36,8 @@ import {
   type SmoothResizeController,
 } from "./ui/terminal.js";
 import { errorMessage } from "./util/guards.js";
+import { releaseActiveEditor } from "./input/external-editor.js";
+import { stopAllLocalCommands } from "./input/local-shell.js";
 import { stripTerminalControls } from "./util/terminal-text.js";
 
 export interface MainDeps {
@@ -70,15 +48,10 @@ export interface MainDeps {
   resolveLaunchFolders?: (dir: string) => Promise<LaunchFolders>;
   createClient?: (
     options: ConstructorParameters<typeof AcpClient>[0],
-  ) => AcpClientLike &
-    Pick<AcpClient, "start" | "stop"> &
-    Partial<Pick<AcpClient, "stopSync">>;
+  ) => AcpClientLike & Pick<AcpClient, "start" | "stop"> & Partial<Pick<AcpClient, "stopSync">>;
   stderr?: (message: string) => void;
   stdin?: Pick<NodeJS.ReadStream, "isTTY">;
-  stdout?: Pick<
-    NodeJS.WriteStream,
-    "write" | "columns" | "rows" | "isTTY" | "prependListener" | "off"
-  >;
+  stdout?: Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "isTTY" | "prependListener" | "off">;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
   localMetaStore?: LocalSessionMetaStore;
   openSessionsStore?: LocalOpenSessionsStore;
@@ -130,7 +103,6 @@ export function formatCliStartupError(error: unknown): string {
   return formatStartupError(error).message;
 }
 
-
 const ERASE_LINE = "\r\u001b[2K";
 const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
 
@@ -163,6 +135,7 @@ export function formatCliHelp(stateDir: string): string {
     "  NODE_ENV=development               Run React's development build (slower)",
     "  SUPERGRAVITY_DEBUG=1               Same as --debug",
     "  SUPERGRAVITY_REDUCED_MOTION=1      Stop animations (also Settings > Config)",
+    "  VISUAL, EDITOR                     Editor for Ctrl+G (default vi)",
     "  XDG_STATE_HOME                     Base directory for the state directory below",
     "                                     (%LOCALAPPDATA% on Windows)",
     "",
@@ -203,10 +176,7 @@ function formatResumeHint(store: SessionStore): string | null {
 /** Version from `package.json`, resolved relative to this module (src/ or dist/). */
 export function getCliVersion(): string {
   if (!cliVersion) {
-    const raw = fs.readFileSync(
-      new URL("../package.json", import.meta.url),
-      "utf8",
-    );
+    const raw = fs.readFileSync(new URL("../package.json", import.meta.url), "utf8");
     cliVersion = (JSON.parse(raw) as { version: string }).version;
   }
   return cliVersion;
@@ -237,12 +207,7 @@ interface StartupGuard {
   abort?: (error: unknown) => void;
 }
 
-async function runMain(
-  argv: string[],
-  env: NodeJS.ProcessEnv,
-  deps: MainDeps,
-  startup: StartupGuard,
-): Promise<void> {
+async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, startup: StartupGuard): Promise<void> {
   const flags = parseCliFlags(argv);
   const outStream = deps.stdout ?? process.stdout;
   let startingLineShown = false;
@@ -368,9 +333,7 @@ async function runMain(
   ] = await Promise.all([
     deps.checkAgyAvailability
       ? deps.checkAgyAvailability()
-      : import("./acp/agy-command.js").then(({ checkAgyAvailability }) =>
-          checkAgyAvailability(),
-        ),
+      : import("./acp/agy-command.js").then(({ checkAgyAvailability }) => checkAgyAvailability()),
     deps.resolveLaunchFolders
       ? deps.resolveLaunchFolders(launchDir)
       : deps.resolveWorkspaceRoot
@@ -389,16 +352,11 @@ async function runMain(
   const { render } = inkModule;
   const { AcpClient } = clientModule;
   const { App } = appModule;
-  const {
-    createSessionWithDefaults,
-    newSessionDefaultsFromConfig,
-  } = newSessionModule;
+  const { createSessionWithDefaults, newSessionDefaultsFromConfig } = newSessionModule;
   const { QuotaManager } = quotaModule;
   const { createDefaultRemoteControl } = remoteControlModule;
   const createClient =
-    deps.createClient ??
-    ((options: ConstructorParameters<typeof AcpClient>[0]) =>
-      new AcpClient(options));
+    deps.createClient ?? ((options: ConstructorParameters<typeof AcpClient>[0]) => new AcpClient(options));
   const renderApp = deps.render ?? render;
 
   if (!availability.ok) {
@@ -434,24 +392,17 @@ async function runMain(
     });
   }
   const stateDir = resolveStateDir(env);
-  const localMetaStore =
-    deps.localMetaStore ??
-    createLocalSessionMetaStore(path.join(stateDir, "sessions.json"));
+  const localMetaStore = deps.localMetaStore ?? createLocalSessionMetaStore(path.join(stateDir, "sessions.json"));
   const openSessionsStore =
-    deps.openSessionsStore ??
-    createLocalOpenSessionsStore(path.join(stateDir, "open-sessions.json"));
-  const localHistoryStore =
-    deps.localHistoryStore ??
-    createLocalHistoryStore(path.join(stateDir, "history.json"));
-  const statsStore =
-    deps.statsStore ?? createLocalStatsStore(path.join(stateDir, "stats.jsonl"));
+    deps.openSessionsStore ?? createLocalOpenSessionsStore(path.join(stateDir, "open-sessions.json"));
+  const localHistoryStore = deps.localHistoryStore ?? createLocalHistoryStore(path.join(stateDir, "history.json"));
+  const statsStore = deps.statsStore ?? createLocalStatsStore(path.join(stateDir, "stats.jsonl"));
   const store = new SessionStore({
     localMetaStore,
     onTurnCompleted: (event) => statsStore.recordTurn(event),
     readCheckout: (cwd) => readCheckout(cwd),
   });
-  const localConfigStore =
-    deps.localConfigStore ?? createLocalConfigStore(path.join(stateDir, "config.json"));
+  const localConfigStore = deps.localConfigStore ?? createLocalConfigStore(path.join(stateDir, "config.json"));
   const quotaManager =
     deps.quotaManager ??
     new QuotaManager({
@@ -459,9 +410,7 @@ async function runMain(
       cacheFilePath: path.join(stateDir, "quota-cache.json"),
       ...(availability.version ? { agyVersion: availability.version } : {}),
     });
-  const launchAutoCompact = parseAutoCompactOverride(
-    localConfigStore.get().autoCompactOverride,
-  );
+  const launchAutoCompact = parseAutoCompactOverride(localConfigStore.get().autoCompactOverride);
   const appVersion = getCliVersion();
   // Secrets the client registers (the bridge token) stay out of the banner too.
   const clientDebugLogger: DebugLogger = {
@@ -522,6 +471,8 @@ async function runMain(
       return;
     }
     syncCleanedUp = true;
+    releaseActiveEditor();
+    stopAllLocalCommands();
     client.stopSync?.();
     quotaManager.dispose();
     remoteControl?.dispose();
@@ -539,6 +490,8 @@ async function runMain(
     }
     cleanupPromise = (async () => {
       // Dispose first so a hanging client.stop() cannot keep background probes alive.
+      releaseActiveEditor();
+      stopAllLocalCommands();
       quotaManager.dispose();
       remoteControl?.dispose();
       try {
@@ -745,9 +698,7 @@ function isMainModule(): boolean {
     return false;
   }
   try {
-    return (
-      fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url))
-    );
+    return fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }

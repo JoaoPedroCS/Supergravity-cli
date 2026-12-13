@@ -6,12 +6,7 @@ import {
 } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isSessionBusy } from "../store/session-transitions.js";
-import type {
-  AvailableModel,
-  PromptAttachments,
-  ToolCallRecord,
-  TranscriptEntry,
-} from "../types/acp.js";
+import type { AvailableModel, PromptAttachments, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
   HYDROGEN_MODEL_RE,
@@ -126,8 +121,7 @@ function inspectTurnFailure(toolCalls: readonly ToolCallRecord[]): string | null
 
   if (failingExecute) {
     const label = failingExecute.title || failingExecute.name || "Command";
-    const suffix =
-      failingExecute.exitCode !== undefined ? ` (exit code ${failingExecute.exitCode})` : "";
+    const suffix = failingExecute.exitCode !== undefined ? ` (exit code ${failingExecute.exitCode})` : "";
     return `${label} failed${suffix}`;
   }
   if (lastFailedTool && lastFailedTool.kind !== "execute" && lastFailedTool.exitCode === undefined) {
@@ -137,10 +131,7 @@ function inspectTurnFailure(toolCalls: readonly ToolCallRecord[]): string | null
   return null;
 }
 
-function findLatestAssistantEntry(
-  entries: readonly TranscriptEntry[],
-  fromIndex: number,
-): TranscriptEntry | undefined {
+function findLatestAssistantEntry(entries: readonly TranscriptEntry[], fromIndex: number): TranscriptEntry | undefined {
   for (let i = entries.length - 1; i >= fromIndex; i -= 1) {
     const entry = entries[i];
     if (entry && entry.role === "assistant") {
@@ -183,9 +174,7 @@ export class OrchestratorManager {
     this.now = options.now ?? Date.now;
     this.onBridgeEvent = options.onBridgeEvent;
     this.onBridgeSecret = options.onBridgeSecret;
-    this.links = new OrchestratorLinkTracker((sessionId, link) =>
-      this.store.setOrchestratorLink(sessionId, link),
-    );
+    this.links = new OrchestratorLinkTracker((sessionId, link) => this.store.setOrchestratorLink(sessionId, link));
     this.config = normalizeOrchestratorConfig(options.config ?? DEFAULT_ORCHESTRATOR_CONFIG);
     if (this.config.enabled) {
       this.ensureSweepTimer();
@@ -294,13 +283,7 @@ export class OrchestratorManager {
   }
 
   getBuilderWarmRemainingSeconds(builderSessionId: string): number {
-    return computeBuilderWarmRemainingSeconds(
-      this.store,
-      this.builders,
-      this.config,
-      this.now,
-      builderSessionId,
-    );
+    return computeBuilderWarmRemainingSeconds(this.store, this.builders, this.config, this.now, builderSessionId);
   }
 
   async sweep(): Promise<void> {
@@ -312,8 +295,7 @@ export class OrchestratorManager {
       config: this.config,
       now: this.now,
       closeBuilderSession: (sessionId) => this.closeBuilderSession(sessionId),
-      sendKeepalivePrompt: (sessionId, text, attachments) =>
-        this.client.sendPrompt(sessionId, text, attachments),
+      sendKeepalivePrompt: (sessionId, text, attachments) => this.client.sendPrompt(sessionId, text, attachments),
     });
   }
 
@@ -470,8 +452,7 @@ export class OrchestratorManager {
 
     const server = new OrchestratorMcpServer({
       toolOptions: this.buildToolOptions(),
-      onDelegateTask: (parentSessionId, args) =>
-        this.handleDelegateTask(parentSessionId, args),
+      onDelegateTask: (parentSessionId, args) => this.handleDelegateTask(parentSessionId, args),
       onEvent: (event) => {
         this.links.onBridgeEvent(event);
         try {
@@ -547,25 +528,15 @@ export class OrchestratorManager {
     return Math.floor(computeSoftCutoffMs(this.config) / 1000);
   }
 
-  private resolveBuilderEffort(
-    effort: string | undefined,
-    targetModel: string | undefined,
-  ): string {
+  private resolveBuilderEffort(effort: string | undefined, targetModel: string | undefined): string {
     const raw = effort ?? this.config.builder.effort ?? "medium";
-    if (
-      (raw === "xhigh" || raw === "max") &&
-      targetModel &&
-      HYDROGEN_MODEL_RE.test(targetModel)
-    ) {
+    if ((raw === "xhigh" || raw === "max") && targetModel && HYDROGEN_MODEL_RE.test(targetModel)) {
       return "high";
     }
     return raw;
   }
 
-  private canReuseBuilder(
-    record: BuilderRecord | undefined,
-    parentSessionId: string,
-  ): record is BuilderRecord {
+  private canReuseBuilder(record: BuilderRecord | undefined, parentSessionId: string): record is BuilderRecord {
     if (!record) return false;
     if (record.parentSessionId !== parentSessionId) return false;
     if (record.cold || record.active) return false;
@@ -583,10 +554,7 @@ export class OrchestratorManager {
     return true;
   }
 
-  private async handleDelegateTask(
-    parentSessionId: string,
-    args: DelegateTaskArgs,
-  ): Promise<DelegateTaskResult> {
+  private async handleDelegateTask(parentSessionId: string, args: DelegateTaskArgs): Promise<DelegateTaskResult> {
     if (!this.store.getSession(parentSessionId)) {
       return { status: "error", error: `Parent session not found: ${parentSessionId}` };
     }
@@ -761,9 +729,7 @@ export class OrchestratorManager {
       this.store.touchSessionActivity(record.sessionId, completedAt);
 
       const afterSession = this.store.getSession(record.sessionId);
-      const assistantEntry = afterSession
-        ? findLatestAssistantEntry(afterSession.entries, prevEntryCount)
-        : undefined;
+      const assistantEntry = afterSession ? findLatestAssistantEntry(afterSession.entries, prevEntryCount) : undefined;
       const summary = truncateSummary(assistantEntry?.text ?? "");
       const filesChanged = extractChangedFiles(assistantEntry?.toolCalls ?? []);
 
@@ -782,8 +748,7 @@ export class OrchestratorManager {
         };
       }
 
-      const turnFailure =
-        promptError ?? inspectTurnFailure(assistantEntry?.toolCalls ?? []);
+      const turnFailure = promptError ?? inspectTurnFailure(assistantEntry?.toolCalls ?? []);
 
       if (turnFailure !== null) {
         record.consecutiveFailures += 1;

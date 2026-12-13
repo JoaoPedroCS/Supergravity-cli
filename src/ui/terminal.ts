@@ -143,8 +143,7 @@ export function extractSgrMousePointerEvents(chunk: string): SgrMousePointerEven
     }
     const x = Number(match[2]);
     const y = Number(match[3]);
-    const kind: SgrMousePointerEvent["kind"] =
-      match[4] === "m" ? "release" : (button & 32) !== 0 ? "drag" : "press";
+    const kind: SgrMousePointerEvent["kind"] = match[4] === "m" ? "release" : (button & 32) !== 0 ? "drag" : "press";
     events.push({ kind, button, x, y });
   }
   return events;
@@ -155,9 +154,7 @@ const OSC8_TERM_PROGRAMS = /^(iTerm\.app|WezTerm|vscode|Hyper|ghostty|Alacritty|
 /**
  * Determine whether the current terminal environment advertises 24-bit truecolor support.
  */
-export function supportsTruecolor(
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
+export function supportsTruecolor(env: NodeJS.ProcessEnv = process.env): boolean {
   const colorterm = env.COLORTERM?.trim().toLowerCase();
   if (colorterm === "truecolor" || colorterm === "24bit") {
     return true;
@@ -181,12 +178,7 @@ export function supportsHyperlinks(env: NodeJS.ProcessEnv = process.env): boolea
   if (env.FORCE_HYPERLINK === "1") {
     return true;
   }
-  if (
-    env.WT_SESSION ||
-    env.KITTY_WINDOW_ID ||
-    env.KONSOLE_VERSION ||
-    env.WEZTERM_EXECUTABLE
-  ) {
+  if (env.WT_SESSION || env.KITTY_WINDOW_ID || env.KONSOLE_VERSION || env.WEZTERM_EXECUTABLE) {
     return true;
   }
   const vte = Number(env.VTE_VERSION);
@@ -291,15 +283,10 @@ export function createSmoothResizeStdout(
     if (pendingFullRepaint && body.length > 0) {
       pendingFullRepaint = false;
       return Boolean(
-        realStdout.write(
-          `${BEGIN_SYNC_OUTPUT}${formatFullRepaint(body, committedRows)}${END_SYNC_OUTPUT}`,
-          ...rest,
-        ),
+        realStdout.write(`${BEGIN_SYNC_OUTPUT}${formatFullRepaint(body, committedRows)}${END_SYNC_OUTPUT}`, ...rest),
       );
     }
-    return Boolean(
-      realStdout.write(`${BEGIN_SYNC_OUTPUT}${body}${END_SYNC_OUTPUT}`, ...rest),
-    );
+    return Boolean(realStdout.write(`${BEGIN_SYNC_OUTPUT}${body}${END_SYNC_OUTPUT}`, ...rest));
   };
 
   const write = (chunk: unknown, ...rest: unknown[]): boolean => {
@@ -309,11 +296,7 @@ export function createSmoothResizeStdout(
     }
 
     const str =
-      typeof chunk === "string"
-        ? chunk
-        : chunk instanceof Uint8Array
-          ? Buffer.from(chunk).toString("utf8")
-          : null;
+      typeof chunk === "string" ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : null;
 
     if (str !== null) {
       if (!inSyncBatch && str === BEGIN_SYNC_OUTPUT) {
@@ -409,10 +392,7 @@ export function createSmoothResizeStdout(
   };
 
   const onRealResize = (): void => {
-    if (
-      realStdout.columns === lastObservedColumns &&
-      realStdout.rows === lastObservedRows
-    ) {
+    if (realStdout.columns === lastObservedColumns && realStdout.rows === lastObservedRows) {
       return;
     }
     lastObservedColumns = realStdout.columns;

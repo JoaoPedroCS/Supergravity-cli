@@ -29,6 +29,7 @@ import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
+import { computeDiffStats } from "../../src/util/diff.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
@@ -307,11 +308,7 @@ function settingsSession(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
-function makeQuotaBucket(
-  window: "5h" | "weekly",
-  usedPercent: number,
-  resetTime: string | null,
-): QuotaBucket {
+function makeQuotaBucket(window: "5h" | "weekly", usedPercent: number, resetTime: string | null): QuotaBucket {
   return {
     id: `bucket-${window}`,
     window,
@@ -507,6 +504,81 @@ describe("PermissionModal", () => {
     ]);
   });
 
+  const lines = (count: number, name = "line") => Array.from({ length: count }, (_, i) => `${name} ${i}`);
+  const scattered = (old: string[]) => old.map((line, i) => (i % 10 === 0 ? `${line} changed` : line));
+  /** Small gaps around unique anchors, each holding a line repeated everywhere. */
+  const dupGaps = (side: "old" | "new") =>
+    Array.from({ length: 3000 }, (_, i) => [
+      `anchor ${i}`,
+      side === "old" ? `x${i}` : `X${i}`,
+      "dup",
+      side === "old" ? `y${i}` : `Y${i}`,
+    ]).flat();
+  it.each<{
+    name: string;
+    old: string[];
+    next: string[];
+    workBudget?: number;
+    stats?: { added: number; removed: number };
+    kept?: string[];
+  }>([
+    {
+      name: "every tenth of 30,000 unique lines changed",
+      old: lines(30_000),
+      next: scattered(lines(30_000)),
+      stats: { added: 3000, removed: 3000 },
+    },
+    {
+      name: "a moved block among scattered edits",
+      old: lines(12_000),
+      next: [...scattered(lines(12_000)).slice(6000), ...scattered(lines(12_000)).slice(0, 6000)],
+    },
+    {
+      name: "unequal offsets from a large insertion at the top",
+      old: lines(9000),
+      next: [...lines(3000, "new"), ...scattered(lines(9000))],
+      stats: { added: 3000 + 900, removed: 900 },
+    },
+    {
+      name: "only repeated lines (no anchors)",
+      old: Array(5000).fill("x"),
+      next: Array(5000).fill("y"),
+      stats: { added: 5000, removed: 5000 },
+    },
+    {
+      name: "two unrelated files (no anchors)",
+      old: lines(3000, "a"),
+      next: lines(3000, "b"),
+      stats: { added: 3000, removed: 3000 },
+    },
+    {
+      name: "small gaps with a full budget keep the repeated line",
+      old: dupGaps("old"),
+      next: dupGaps("new"),
+      stats: { added: 6000, removed: 6000 },
+    },
+    {
+      name: "small gaps after the budget runs out still keep every anchor",
+      old: dupGaps("old"),
+      next: dupGaps("new"),
+      // Enough for the first Myers attempt and the anchor pass, none left for the gaps.
+      workBudget: 40_000,
+      stats: { added: 9000, removed: 9000 },
+      kept: lines(3000, "anchor"),
+    },
+    { name: "a small edit", old: ["a", "b", "c"], next: ["a", "B", "c"], stats: { added: 1, removed: 1 } },
+  ])("diffLines reconstructs both sides: $name", ({ old, next, workBudget, stats, kept }) => {
+    const ops = diffLines(old.join("\n"), next.join("\n"), workBudget === undefined ? {} : { workBudget });
+    expect(ops.filter((o) => o.op !== "+").map((o) => o.line)).toEqual(old);
+    expect(ops.filter((o) => o.op !== "-").map((o) => o.line)).toEqual(next);
+    if (stats) expect(computeDiffStats(ops)).toEqual(stats);
+    if (kept) expect(ops.filter((o) => o.op === " ").map((o) => o.line)).toEqual(kept);
+    // Within each hunk, removals come before additions.
+    for (let i = 1; i < ops.length; i += 1) {
+      if (ops[i]!.op === "-") expect(ops[i - 1]!.op).not.toBe("+");
+    }
+  });
+
   it("renders prepared or built details, scrolls with PgDn/PgUp/Home/End, cycles options with ↑/↓ and resolves on Enter or Esc", async () => {
     const onSelect = vi.fn();
     const onCancel = vi.fn();
@@ -547,11 +619,18 @@ describe("PermissionModal", () => {
       [onSelect, onCancel],
     );
     pastEnterGuard();
-    const atTop = { sees: ["Diff: src/app.ts", "- line 5", "+ line FIVE", /▼ \d+ more lines/], lacks: ["+ line LAST", /▲ \d+ lines above/] };
+    const atTop = {
+      sees: ["Diff: src/app.ts", "- line 5", "+ line FIVE", /▼ \d+ more lines/],
+      lacks: ["+ line LAST", /▲ \d+ lines above/],
+    };
     const atEnd = { sees: ["- line 110", "+ line LAST", "— end —", /▲ \d+ lines above/] };
     await diff.run(
       atTop,
-      PG_DOWN, PG_DOWN, PG_DOWN, PG_DOWN, PG_DOWN,
+      PG_DOWN,
+      PG_DOWN,
+      PG_DOWN,
+      PG_DOWN,
+      PG_DOWN,
       atEnd,
       PG_UP,
       { sees: [/▼ \d+ more lines/, /▲ \d+ lines above/] },
@@ -717,22 +796,27 @@ describe("PermissionModal", () => {
 
   it("expands tabs in diff lines so wrapped rows fit the modal", () => {
     const rows = buildPermissionDetailLines(
-      { rawInput: undefined, content: [{ kind: "diff", path: "/w/main.go", oldText: "", newText: "\t\t\t" + "x".repeat(70) }] },
+      {
+        rawInput: undefined,
+        content: [{ kind: "diff", path: "/w/main.go", oldText: "", newText: "\t\t\t" + "x".repeat(70) }],
+      },
       74,
       "none",
       "/w",
     );
     const xRows = rows.filter((row) => row.text.includes("x"));
     expect(xRows.every((row) => !row.text.includes("\t") && row.text.length <= 74)).toBe(true);
-    expect(xRows.map((row) => row.text).join("").split("x").length - 1).toBe(70);
+    expect(
+      xRows
+        .map((row) => row.text)
+        .join("")
+        .split("x").length - 1,
+    ).toBe(70);
   });
 
   it("shows a lone carriage return, hidden format characters and argument boundaries", () => {
-    const text = (rawInput: unknown) =>
-      buildPermissionDetailLines({ rawInput }, 80, "none").map((row) => row.text);
-    expect(text({ command: "echo a\rrm x" }).filter((row) => row.startsWith("$ "))).toEqual([
-      "$ echo a\\rrm x",
-    ]);
+    const text = (rawInput: unknown) => buildPermissionDetailLines({ rawInput }, 80, "none").map((row) => row.text);
+    expect(text({ command: "echo a\rrm x" }).filter((row) => row.startsWith("$ "))).toEqual(["$ echo a\\rrm x"]);
     expect(text({ command: "ls \u202egnp.exe" })).toContain("$ ls \\u202egnp.exe");
     expect(text({ command: "ls \u009b2J\u007f\u061c" })).toContain("$ ls \\u009b2J\\u007f\\u061c");
     expect(text({ command: ["rm", "-rf", "a b"] })).toContain('$ rm -rf "a b"');
@@ -740,8 +824,7 @@ describe("PermissionModal", () => {
   });
 
   it("shows agy's CommandLine as the command, and every other command key as input", () => {
-    const text = (rawInput: unknown) =>
-      buildPermissionDetailLines({ rawInput }, 80, "none").map((row) => row.text);
+    const text = (rawInput: unknown) => buildPermissionDetailLines({ rawInput }, 80, "none").map((row) => row.text);
     expect(text({ CommandLine: "ls\nrm x" })).toEqual(["Command:", "$ ls", "$ rm x"]);
     const both = text({ command: "ls", CommandLine: "rm -rf ~" });
     expect(both).toContain("$ ls");
@@ -755,7 +838,13 @@ describe("AskQuestionPicker", () => {
 
   // questions + keys -> the one answer submitted (null: nothing), or a dismissal.
   it.each([
-    ["single-select submits the plain option text", [color], [{ sees: ["Pick a color", "Red", "Blue", "Green", "Other"] }, DOWN, ENTER], "Blue", false],
+    [
+      "single-select submits the plain option text",
+      [color],
+      [{ sees: ["Pick a color", "Red", "Blue", "Green", "Other"] }, DOWN, ENTER],
+      "Blue",
+      false,
+    ],
     [
       "multi-select toggles with Space; several questions join with newlines",
       [
@@ -766,12 +855,48 @@ describe("AskQuestionPicker", () => {
       "Red, Green\nFast",
       false,
     ],
-    ["Enter on Other starts free text, submitted verbatim", [color], [DOWN, DOWN, DOWN, ENTER, "Purple", ENTER], "Purple", false],
-    ["typing on the Other row starts editing; Backspace edits", [color], [DOWN, DOWN, DOWN, "Pinkx", "\x7f", ENTER], "Pink", false],
-    ["↑/↓ leave editing, the typed Other text stays the answer", [color], [DOWN, DOWN, DOWN, "Teal", UP, DOWN, ENTER], "Teal", false],
-    ["Other ignores SGR mouse bytes and control characters", [{ question: "Pick", options: ["Red"] }], [DOWN, ENTER, "[<0;10;5M", "\u0007", "yes", ENTER], "yes", false],
-    ["multi-select: Enter on an empty Other starts editing", [multi], [DOWN, DOWN, ENTER, { quiet: true }, "C", ENTER], "C", false],
-    ["multi-select combines ticked options with Other text", [multi], [" ", DOWN, DOWN, " ", "C", ENTER], "A, C", false],
+    [
+      "Enter on Other starts free text, submitted verbatim",
+      [color],
+      [DOWN, DOWN, DOWN, ENTER, "Purple", ENTER],
+      "Purple",
+      false,
+    ],
+    [
+      "typing on the Other row starts editing; Backspace edits",
+      [color],
+      [DOWN, DOWN, DOWN, "Pinkx", "\x7f", ENTER],
+      "Pink",
+      false,
+    ],
+    [
+      "↑/↓ leave editing, the typed Other text stays the answer",
+      [color],
+      [DOWN, DOWN, DOWN, "Teal", UP, DOWN, ENTER],
+      "Teal",
+      false,
+    ],
+    [
+      "Other ignores SGR mouse bytes and control characters",
+      [{ question: "Pick", options: ["Red"] }],
+      [DOWN, ENTER, "[<0;10;5M", "\u0007", "yes", ENTER],
+      "yes",
+      false,
+    ],
+    [
+      "multi-select: Enter on an empty Other starts editing",
+      [multi],
+      [DOWN, DOWN, ENTER, { quiet: true }, "C", ENTER],
+      "C",
+      false,
+    ],
+    [
+      "multi-select combines ticked options with Other text",
+      [multi],
+      [" ", DOWN, DOWN, " ", "C", ENTER],
+      "A, C",
+      false,
+    ],
     ["multi-select with nothing ticked submits nothing", [multi], [ENTER, { quiet: true }], null, false],
     ["Esc dismisses", [color], [ESC], null, true],
     ["Esc dismisses the empty-question prompt", [], [ESC], null, true],
@@ -918,7 +1043,13 @@ describe("shared picker primitives", () => {
         (item) => item.key,
       ),
     ).toEqual([
-      { key: "a", items: [{ key: "a", value: 1 }, { key: "a", value: 2 }] },
+      {
+        key: "a",
+        items: [
+          { key: "a", value: 1 },
+          { key: "a", value: 2 },
+        ],
+      },
       { key: "b", items: [{ key: "b", value: 3 }] },
       { key: "a", items: [{ key: "a", value: 4 }] },
     ]);
@@ -1045,13 +1176,31 @@ describe("ModelPicker", () => {
       onClose,
       ...props,
     });
-    return { element, onSelect, onSelectCustomOrchestrator, onClose, callbacks: [onSelect, onSelectCustomOrchestrator, onClose] };
+    return {
+      element,
+      onSelect,
+      onSelectCustomOrchestrator,
+      onClose,
+      callbacks: [onSelect, onSelectCustomOrchestrator, onClose],
+    };
   }
 
   // hasHistory + keys -> onSelect(model, effort) at once, after the uncached warning, or not at all.
   it.each([
-    ["empty session: a new model is selected at once", "high", false, [DOWN, RIGHT, ENTER], ["claude-opus-5-5", "high"]],
-    ["history, effort-only change on the current model: no confirmation", "medium", true, [RIGHT, ENTER], ["gemini-4-neon", "high"]],
+    [
+      "empty session: a new model is selected at once",
+      "high",
+      false,
+      [DOWN, RIGHT, ENTER],
+      ["claude-opus-5-5", "high"],
+    ],
+    [
+      "history, effort-only change on the current model: no confirmation",
+      "medium",
+      true,
+      [RIGHT, ENTER],
+      ["gemini-4-neon", "high"],
+    ],
     [
       "history, new model: y confirms",
       "high",
@@ -1059,9 +1208,27 @@ describe("ModelPicker", () => {
       [DOWN, RIGHT, ENTER, { sees: [/uncached/i, CONFIRM], quiet: true }, "y"],
       ["claude-opus-5-5", "high"],
     ],
-    ["history, new model: Enter confirms", "high", true, [DOWN, RIGHT, ENTER, { sees: [CONFIRM] }, ENTER], ["claude-opus-5-5", "high"]],
-    ["history, new model: n goes back to the list", "high", true, [DOWN, RIGHT, ENTER, "n", { sees: [OPUS_FOCUSED, "high"], lacks: [CONFIRM] }], null],
-    ["history, new model: Esc goes back to the list", "high", true, [DOWN, RIGHT, ENTER, ESC, { sees: [OPUS_FOCUSED], lacks: [CONFIRM] }], null],
+    [
+      "history, new model: Enter confirms",
+      "high",
+      true,
+      [DOWN, RIGHT, ENTER, { sees: [CONFIRM] }, ENTER],
+      ["claude-opus-5-5", "high"],
+    ],
+    [
+      "history, new model: n goes back to the list",
+      "high",
+      true,
+      [DOWN, RIGHT, ENTER, "n", { sees: [OPUS_FOCUSED, "high"], lacks: [CONFIRM] }],
+      null,
+    ],
+    [
+      "history, new model: Esc goes back to the list",
+      "high",
+      true,
+      [DOWN, RIGHT, ENTER, ESC, { sees: [OPUS_FOCUSED], lacks: [CONFIRM] }],
+      null,
+    ],
   ] as const)("%s", async (_name, thoughtLevel, hasHistory, steps, selected) => {
     const p = picker(modelSession({ modelId: "gemini-4-neon", thoughtLevel }), { hasHistory });
     const view = await mount(p.element, p.callbacks);
@@ -1083,7 +1250,18 @@ describe("ModelPicker", () => {
       DOWN,
       RIGHT,
       {
-        sees: ["Orchestrator Presets", "❯ Neon", "Carbon", "Argon", "Planner:", "Gemini 4 Neon", "Executor:", "Gemini 4 Hydrogen", "○ preset", "(read-only)"],
+        sees: [
+          "Orchestrator Presets",
+          "❯ Neon",
+          "Carbon",
+          "Argon",
+          "Planner:",
+          "Gemini 4 Neon",
+          "Executor:",
+          "Gemini 4 Hydrogen",
+          "○ preset",
+          "(read-only)",
+        ],
         lacks: ["Gemini 4 Carbon"],
       },
       DOWN,
@@ -1108,12 +1286,19 @@ describe("ModelPicker", () => {
     const confirmView = await mount(confirm.element, confirm.callbacks);
     const backInPresets = { sees: ["Orchestrator Presets", "❯ Carbon"], quiet: true };
     await confirmView.run(
-      DOWN, ENTER, DOWN, ENTER,
+      DOWN,
+      ENTER,
+      DOWN,
+      ENTER,
       { sees: ["Switch to Orchestrator (Carbon)?", /uncached/i], quiet: true },
-      "n", backInPresets,
-      ENTER, { sees: [/uncached/i] },
-      ESC, backInPresets,
-      ENTER, "y",
+      "n",
+      backInPresets,
+      ENTER,
+      { sees: [/uncached/i] },
+      ESC,
+      backInPresets,
+      ENTER,
+      "y",
     );
     expect(confirm.onSelect.mock.calls).toEqual([["gemini-pro-orchestrator", undefined]]);
     await confirmView.unmount();
@@ -1205,16 +1390,32 @@ describe("ModelPicker", () => {
     const view = await mount(p.element);
     await view.run(
       // Neon, Carbon, Hydrogen, then Orchestrator: Enter opens presets, Enter again opens Custom.
-      DOWN, DOWN, DOWN, ENTER,
+      DOWN,
+      DOWN,
+      DOWN,
+      ENTER,
       { sees: ["Custom Orchestrator"] },
       ENTER,
-      { sees: ["Custom Orchestrator", "Planner", "Executor", "1 of 3", "Effort", "Tab model/effort", "s save default", "[Gemini 4 Neon]"] },
+      {
+        sees: [
+          "Custom Orchestrator",
+          "Planner",
+          "Executor",
+          "1 of 3",
+          "Effort",
+          "Tab model/effort",
+          "s save default",
+          "[Gemini 4 Neon]",
+        ],
+      },
       RIGHT,
       { sees: ["[Gemini 4 Carbon]", "2 of 3"] },
-      TAB, RIGHT,
+      TAB,
+      RIGHT,
       { sees: ["[high]"] },
       // Executor row starts on Hydrogen (medium); → cycles its effort, [ and ] step it.
-      DOWN, RIGHT,
+      DOWN,
+      RIGHT,
       { sees: [/xhigh/i] },
       "[",
       { sees: [/\[medium\]/i] },
@@ -1248,14 +1449,23 @@ describe("ModelPicker", () => {
     );
     const midView = await mount(mid.element, mid.callbacks);
     await midView.run(
-      DOWN, DOWN, DOWN, ENTER,
+      DOWN,
+      DOWN,
+      DOWN,
+      ENTER,
       { sees: ["Planner", "Executor"], lacks: ["Orchestrator Presets"] },
-      RIGHT, ENTER,
+      RIGHT,
+      ENTER,
     );
     expect(midView.frame()).not.toMatch(/uncached/i);
     expect(mid.onSelectCustomOrchestrator.mock.calls).toEqual([
       [
-        { plannerModelId: "gemini-4-carbon", plannerEffort: "medium", builderModelId: "gemini-4-hydrogen", builderEffort: "medium" },
+        {
+          plannerModelId: "gemini-4-carbon",
+          plannerEffort: "medium",
+          builderModelId: "gemini-4-hydrogen",
+          builderEffort: "medium",
+        },
         { saveAsDefault: false },
       ],
     ]);
@@ -1275,7 +1485,10 @@ describe("ModelPicker", () => {
       { columns: 110 },
     );
     const presetView = await mount(preset.element);
-    await presetView.run(ENTER, { sees: ["Custom Orchestrator", "Neon → Hydrogen(med)", "● active"], lacks: ["Orch·Ne →"] });
+    await presetView.run(ENTER, {
+      sees: ["Custom Orchestrator", "Neon → Hydrogen(med)", "● active"],
+      lacks: ["Orch·Ne →"],
+    });
   });
 
   // Every view fits its height budget.
@@ -1339,7 +1552,13 @@ describe("ModelPicker", () => {
     ],
     [
       "EffortPicker with a 4-row budget",
-      () => React.createElement(EffortPicker, { session: effortSession(), maxHeightRows: 4, onSelect: vi.fn(), onClose: vi.fn() }),
+      () =>
+        React.createElement(EffortPicker, {
+          session: effortSession(),
+          maxHeightRows: 4,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
       [],
       4,
       [],
@@ -1422,7 +1641,13 @@ describe("EffortPicker", () => {
     ["s saves as default", {}, [RIGHT, "s"], [["high", { saveAsDefault: true }]], 0],
     ["S saves as default", {}, [RIGHT, "S"], [["high", { saveAsDefault: true }]], 0],
     ["Esc closes", {}, [ESC], [], 1],
-    ["fixed effort: keys are ignored, Enter closes", orchestrator, [{ sees: [/can't be changed for Orchestrator \(Neon\)/] }, RIGHT, "s", ENTER], [], 1],
+    [
+      "fixed effort: keys are ignored, Enter closes",
+      orchestrator,
+      [{ sees: [/can't be changed for Orchestrator \(Neon\)/] }, RIGHT, "s", ENTER],
+      [],
+      1,
+    ],
     ["fixed effort: Esc closes", orchestrator, [ESC], [], 1],
   ] as const)("%s", async (_name, overrides, steps, selects, closes) => {
     const onSelect = vi.fn();
@@ -1464,7 +1689,11 @@ describe("EffortPicker", () => {
     const view = await mount(
       React.createElement(EffortPicker, {
         session: effortSession({ modelId: "gemini-4-neon", thoughtLevel: "high" }),
-        statsTurns: [...turns("medium", mediumTurns, 500), ...turns("high", highTurns, 1000), ...turns("xhigh", 3, 1500)],
+        statsTurns: [
+          ...turns("medium", mediumTurns, 500),
+          ...turns("high", highTurns, 1000),
+          ...turns("xhigh", 3, 1500),
+        ],
         onSelect: vi.fn(),
         onClose: vi.fn(),
       }),
@@ -1513,7 +1742,11 @@ describe("ConfigPicker", () => {
       }),
     );
     expect(view.frame()).toContain("Select session color");
-    const currentLine = view.frame().split("\n").find((line) => line.includes("(current)")) ?? "";
+    const currentLine =
+      view
+        .frame()
+        .split("\n")
+        .find((line) => line.includes("(current)")) ?? "";
     expect(currentLine).toContain(canonical);
     await view.run(...keys);
     expect(onSelectColor).toHaveBeenCalledWith(selected);
@@ -1541,15 +1774,21 @@ describe("<SettingsModal />", () => {
     const view = await mount(React.createElement(SettingsModal, props));
     await view.run(
       { sees: ["Status", "Config", "Usage", "Stats", "sess-1234"] },
-      RIGHT, { sees: ["Quota polling"] },
-      RIGHT, { sees: ["Gemini Models"] },
+      RIGHT,
+      { sees: ["Quota polling"] },
+      RIGHT,
+      { sees: ["Gemini Models"] },
     );
     expect(getTurns).not.toHaveBeenCalled();
     await view.run(
-      RIGHT, { sees: ["Favorite"] },
-      LEFT, { sees: ["Gemini Models"] },
-      LEFT, { sees: ["Quota polling"] },
-      LEFT, { sees: ["sess-1234"] },
+      RIGHT,
+      { sees: ["Favorite"] },
+      LEFT,
+      { sees: ["Gemini Models"] },
+      LEFT,
+      { sees: ["Quota polling"] },
+      LEFT,
+      { sees: ["sess-1234"] },
     );
     expect(getTurns).toHaveBeenCalled();
     await view.run(ESC);
@@ -1565,15 +1804,20 @@ describe("<SettingsModal />", () => {
     );
     await noSession.run(
       { sees: ["v0.1.0", "1.5.25", "Google AI Pro", "/workspace/supergravity", "no session"] },
-      RIGHT, { sees: ["Quota"] },
-      RIGHT, { sees: ["Session tokens"] },
-      RIGHT, { sees: ["All time"] },
+      RIGHT,
+      { sees: ["Quota"] },
+      RIGHT,
+      { sees: ["Session tokens"] },
+      RIGHT,
+      { sees: ["All time"] },
     );
     await noSession.unmount();
 
     // Each Esc in one tick unwinds one level: editor, then search query/focus, then the modal.
     const onClose = vi.fn();
-    const esc = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose })), [onClose]);
+    const esc = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose })), [
+      onClose,
+    ]);
     await esc.run("/", KITTY_ESC, { quiet: true }, "/", KITTY_ESC + KITTY_ESC);
     expect(onClose).toHaveBeenCalledTimes(1);
     onClose.mockClear();
@@ -1582,13 +1826,27 @@ describe("<SettingsModal />", () => {
     await esc.unmount();
 
     const onCloseEditing = vi.fn();
-    const editing = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose: onCloseEditing })));
+    const editing = await mount(
+      React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose: onCloseEditing })),
+    );
     // Auto-compact threshold is the 10th row.
-    await editing.run(...Array<string>(9).fill(DOWN), ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC);
+    await editing.run(
+      ...Array<string>(9).fill(DOWN),
+      ENTER,
+      { sees: ["Applies on next launch"] },
+      KITTY_ESC + KITTY_ESC,
+    );
     expect(onCloseEditing).toHaveBeenCalledTimes(1);
     onCloseEditing.mockClear();
     // "compact" also matches Header size and Chrome: move to the Auto-compact row before editing.
-    await editing.run("compact", DOWN, DOWN, ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC + KITTY_ESC);
+    await editing.run(
+      "compact",
+      DOWN,
+      DOWN,
+      ENTER,
+      { sees: ["Applies on next launch"] },
+      KITTY_ESC + KITTY_ESC + KITTY_ESC,
+    );
     expect(onCloseEditing).toHaveBeenCalledTimes(1);
   });
 
@@ -1653,25 +1911,66 @@ describe("<SettingsModal />", () => {
     ],
     ["Default mode cycles", { defaultMode: "accept-edits" }, [DOWN, ENTER], [{ defaultMode: "default" }]],
     ["Quota polling toggles", {}, [DOWN, DOWN, ENTER], [{ quotaEnabled: false }]],
-    ["Quota polling back on", { quotaEnabled: false }, ["quota polling", { sees: [/Quota polling.*off/] }, ENTER], [{ quotaEnabled: true }]],
+    [
+      "Quota polling back on",
+      { quotaEnabled: false },
+      ["quota polling", { sees: [/Quota polling.*off/] }, ENTER],
+      [{ quotaEnabled: true }],
+    ],
     ["Default effort cycles", { defaultEffort: "low" }, ["default effort", ENTER], [{ defaultEffort: "medium" }]],
-    ["Session header toggles with Space", {}, [{ sees: ["pinned"] }, DOWN, DOWN, DOWN, DOWN, " "], [{ stickyHeader: false }]],
-    ["Session header back to pinned", { stickyHeader: false }, [{ sees: ["scroll with chat"] }, DOWN, DOWN, DOWN, DOWN, " "], [{ stickyHeader: true }]],
+    [
+      "Session header toggles with Space",
+      {},
+      [{ sees: ["pinned"] }, DOWN, DOWN, DOWN, DOWN, " "],
+      [{ stickyHeader: false }],
+    ],
+    [
+      "Session header back to pinned",
+      { stickyHeader: false },
+      [{ sees: ["scroll with chat"] }, DOWN, DOWN, DOWN, DOWN, " "],
+      [{ stickyHeader: true }],
+    ],
     ["Header size full -> small", {}, [{ sees: ["Header size"] }, "header size", ENTER], [{ headerSize: "small" }]],
-    ["Header size small -> full", { headerSize: "small" }, [{ sees: ["small"] }, "header size", ENTER], [{ headerSize: "full" }]],
+    [
+      "Header size small -> full",
+      { headerSize: "small" },
+      [{ sees: ["small"] }, "header size", ENTER],
+      [{ headerSize: "full" }],
+    ],
     ["Chrome standard -> compact", {}, [{ sees: ["Chrome"] }, "chrome", ENTER], [{ chrome: "compact" }]],
-    ["Chrome compact -> standard", { chrome: "compact" }, [{ sees: ["compact"] }, "chrome", ENTER], [{ chrome: "standard" }]],
+    [
+      "Chrome compact -> standard",
+      { chrome: "compact" },
+      [{ sees: ["compact"] }, "chrome", ENTER],
+      [{ chrome: "standard" }],
+    ],
     ["File icons cycle", {}, ["file icons", ENTER], [{ fileIcons: "nerd" }]],
     ["Chat view cycles", {}, ["chat view", ENTER], [{ chatDetail: "balanced" }]],
     ["Notifications toggle", {}, ["notifications", ENTER], [{ notifications: false }]],
     [
       "Orchestrator toggles; xhigh builder effort warns",
       { orchestrator: orchestratorConfig({ builder: { effort: "xhigh" } }) },
-      [{ sees: ["Orchestrator", "Max parallel builders", "Builder effort", "tier-spread savings", "Planner keepalive"] }, "orchestrator", ENTER],
+      [
+        {
+          sees: ["Orchestrator", "Max parallel builders", "Builder effort", "tier-spread savings", "Planner keepalive"],
+        },
+        "orchestrator",
+        ENTER,
+      ],
       [{ orchestrator: { enabled: true } }],
     ],
-    ["Max parallel builders steps up", { orchestrator: orchestratorConfig() }, ["max parallel", ENTER], [{ orchestrator: { maxParallel: 4 } }]],
-    ["Builder effort cycles", { orchestrator: orchestratorConfig({ builder: { effort: "xhigh" } }) }, ["builder effort", ENTER], [{ orchestrator: { builder: { effort: "max" } } }]],
+    [
+      "Max parallel builders steps up",
+      { orchestrator: orchestratorConfig() },
+      ["max parallel", ENTER],
+      [{ orchestrator: { maxParallel: 4 } }],
+    ],
+    [
+      "Builder effort cycles",
+      { orchestrator: orchestratorConfig({ builder: { effort: "xhigh" } }) },
+      ["builder effort", ENTER],
+      [{ orchestrator: { builder: { effort: "max" } } }],
+    ],
     [
       "Planner keepalive toggles",
       { orchestrator: orchestratorConfig() },
@@ -1697,15 +1996,38 @@ describe("<SettingsModal />", () => {
       1,
     ],
     // Auto-compact threshold: inline editor, validated on Enter; empty or "default" clears it.
-    ["auto-compact rejects 'off'", {}, ["threshold", ENTER, { sees: ["Applies on next launch"] }, "off", ENTER, { sees: [/invalid/i] }], []],
+    [
+      "auto-compact rejects 'off'",
+      {},
+      ["threshold", ENTER, { sees: ["Applies on next launch"] }, "off", ENTER, { sees: [/invalid/i] }],
+      [],
+    ],
     ["auto-compact rejects '150%'", {}, ["threshold", ENTER, "150%", ENTER, { sees: [/invalid/i] }], []],
-    ["auto-compact accepts '600K' after Backspace edits", {}, ["threshold", ENTER, "off", ENTER, "\x7f\x7f\x7f", "600K", ENTER], [{ autoCompactOverride: "600K" }]],
+    [
+      "auto-compact accepts '600K' after Backspace edits",
+      {},
+      ["threshold", ENTER, "off", ENTER, "\x7f\x7f\x7f", "600K", ENTER],
+      [{ autoCompactOverride: "600K" }],
+    ],
     ["auto-compact: empty clears", {}, ["threshold", ENTER, ENTER], [{ autoCompactOverride: undefined }]],
-    ["auto-compact: 'default' clears", { autoCompactOverride: "600K" }, ["threshold", ENTER, "\x7f\x7f\x7f\x7f", "default", ENTER], [{ autoCompactOverride: undefined }]],
+    [
+      "auto-compact: 'default' clears",
+      { autoCompactOverride: "600K" },
+      ["threshold", ENTER, "\x7f\x7f\x7f\x7f", "default", ENTER],
+      [{ autoCompactOverride: undefined }],
+    ],
     [
       "auto-compact: ←/→ don't switch tabs while editing; Esc leaves the editor, not the modal",
       {},
-      ["threshold", ENTER, "500K", RIGHT, { sees: ["Auto-compact threshold:"] }, ESC, { sees: ["Auto-compact threshold"] }],
+      [
+        "threshold",
+        ENTER,
+        "500K",
+        RIGHT,
+        { sees: ["Auto-compact threshold:"] },
+        ESC,
+        { sees: ["Auto-compact threshold"] },
+      ],
       [],
     ],
   ])("%s", async (_name, config, steps, patches, closes) => {
@@ -1733,7 +2055,9 @@ describe("<SettingsModal />", () => {
     const props = makeProps({ initialTab: "config", localConfig: { ...baseConfig, autoCompactOverride: "600K" } });
     const view = await mount(React.createElement(SettingsModal, props));
     await view.run({ sees: ["Applies on next launch"] });
-    await view.rerender(React.createElement(SettingsModal, { ...props, launchAutoCompact: parseAutoCompactOverride("600K") }));
+    await view.rerender(
+      React.createElement(SettingsModal, { ...props, launchAutoCompact: parseAutoCompactOverride("600K") }),
+    );
     await view.run({ lacks: ["Applies on next launch"] });
   });
 
@@ -1783,8 +2107,19 @@ describe("<SettingsModal />", () => {
       {
         // 12k total = 5500 + 1800 + 3100 + 1600; four active days, a 3-day streak.
         sees: [
-          "All time", /[·░▒▓█]/, "gemini-2.5-pro", "claude-opus-5-5", "12k", "Sessions: 3", "Active days: 4", "3d",
-          "8.2k in", "2.7k out", "3.5k cached", "1.1k thought", /\/day|\/d/,
+          "All time",
+          /[·░▒▓█]/,
+          "gemini-2.5-pro",
+          "claude-opus-5-5",
+          "12k",
+          "Sessions: 3",
+          "Active days: 4",
+          "3d",
+          "8.2k in",
+          "2.7k out",
+          "3.5k cached",
+          "1.1k thought",
+          /\/day|\/d/,
         ],
       },
       "t",
@@ -1797,16 +2132,23 @@ describe("<SettingsModal />", () => {
     );
   });
 
-  it.each(["status", "config", "usage", "stats"] as SettingsTab[])("%s tab fits tight maxHeightRows (16, 10, 6, 4, 2, 1)", async (tab) => {
-    for (const budget of [16, 10, 6, 4, 2, 1]) {
-      const view = await mount(React.createElement(SettingsModal, makeProps({ initialTab: tab, maxHeightRows: budget, columns: 80 })));
-      expect(view.frame().split("\n").length).toBeLessThanOrEqual(budget);
-      await view.unmount();
-    }
-  });
+  it.each(["status", "config", "usage", "stats"] as SettingsTab[])(
+    "%s tab fits tight maxHeightRows (16, 10, 6, 4, 2, 1)",
+    async (tab) => {
+      for (const budget of [16, 10, 6, 4, 2, 1]) {
+        const view = await mount(
+          React.createElement(SettingsModal, makeProps({ initialTab: tab, maxHeightRows: budget, columns: 80 })),
+        );
+        expect(view.frame().split("\n").length).toBeLessThanOrEqual(budget);
+        await view.unmount();
+      }
+    },
+  );
 });
 
-function orchestratorConfig(over: Partial<NonNullable<LocalConfig["orchestrator"]>> = {}): NonNullable<LocalConfig["orchestrator"]> {
+function orchestratorConfig(
+  over: Partial<NonNullable<LocalConfig["orchestrator"]>> = {},
+): NonNullable<LocalConfig["orchestrator"]> {
   return {
     enabled: false,
     planner: {},
@@ -1874,9 +2216,15 @@ describe("lazy overlay loading", () => {
         instance.stdin.write("/model");
         instance.stdin.write("\r");
       });
-      await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("Select Model"));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Select Model"),
+      );
       await pressEsc(instance.stdin);
-      await waitForFrame(() => instance.lastFrame() ?? "", (frame) => !frame.includes("Select Model"));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => !frame.includes("Select Model"),
+      );
     } finally {
       await client.stop();
     }
@@ -1896,7 +2244,6 @@ describe("lazy overlay loading", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
-
 
 describe("PermissionModal narrow width", () => {
   it("counts every wrapped title row the modal renders", async () => {
@@ -2101,9 +2448,7 @@ describe("keys coalesced into one stdin chunk", () => {
     await act(async () => {
       instance = render(
         React.createElement(AskQuestionPicker, {
-          questions: [
-            { question: "Pick", options: ["Red", "Blue", "Green"], is_multi_select: true },
-          ],
+          questions: [{ question: "Pick", options: ["Red", "Blue", "Green"], is_multi_select: true }],
           onSubmit,
           onDismiss: vi.fn(),
         }),
@@ -2203,9 +2548,7 @@ describe("permission modal decisions", () => {
   ])("keeps every raw input value verbatim under cwd %s", (cwd, rawInput) => {
     const { command: _command, ...rest } = rawInput as Record<string, unknown>;
     const expected = JSON.stringify(rest, null, 2).split("\n");
-    const rendered = buildPermissionDetailLines({ rawInput }, 400, "truecolor", cwd).map(
-      (line) => line.text,
-    );
+    const rendered = buildPermissionDetailLines({ rawInput }, 400, "truecolor", cwd).map((line) => line.text);
     expect(rendered.slice(rendered.indexOf("Input:") + 1)).toEqual(expected);
   });
 
@@ -2251,10 +2594,22 @@ describe("permission modal decisions", () => {
     expect(onSelect).toHaveBeenCalledWith("once", expect.anything());
   });
 
-  it.each([
-    [[["aa", "allow_always"], ["ra", "reject_always"]], "ra"],
+  it.each<[[string, string][], string]>([
+    [
+      [
+        ["aa", "allow_always"],
+        ["ra", "reject_always"],
+      ],
+      "ra",
+    ],
     [[["ro", "reject_once"]], "ro"],
-    [[["x", "custom"], ["aa", "allow_always"]], "x"],
+    [
+      [
+        ["x", "custom"],
+        ["aa", "allow_always"],
+      ],
+      "x",
+    ],
   ])("focuses a safe default among %j", async (kinds, expected) => {
     const onSelect = vi.fn();
     const instance = await renderModal({
@@ -2512,7 +2867,8 @@ describe("help overlay", () => {
       });
     }
     const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes(SHORTCUTS.recallQueued.action));
-    for (const id of ["forceSend", "resumeQueue", "submitOrQueue"] as const) expect(frame).toContain(SHORTCUTS[id].action);
+    for (const id of ["forceSend", "resumeQueue", "submitOrQueue"] as const)
+      expect(frame).toContain(SHORTCUTS[id].action);
     expect(frame).not.toContain("/compact");
     expect(frame).not.toContain(SHORTCUTS.yank.action);
     expect(onClose).not.toHaveBeenCalled();
@@ -2837,13 +3193,11 @@ describe("SettingsModal Config tab keys in one chunk", () => {
 describe("reduced motion row", () => {
   const catalog = { models: [], modes: [] };
 
-    const motionRow = (env: NodeJS.ProcessEnv, reducedMotion?: boolean) =>
+  const motionRow = (env: NodeJS.ProcessEnv, reducedMotion?: boolean) =>
     buildConfigRows({ reducedMotion } as never, null, catalog, env).find((r) => r.id === "motion");
 
   it("shows the effective value when the environment forces reduced motion", () => {
-    expect(motionRow({ SUPERGRAVITY_REDUCED_MOTION: "1" })?.value).toBe(
-      "on (SUPERGRAVITY_REDUCED_MOTION)",
-    );
+    expect(motionRow({ SUPERGRAVITY_REDUCED_MOTION: "1" })?.value).toBe("on (SUPERGRAVITY_REDUCED_MOTION)");
     expect(motionRow({ NO_COLOR: "1" }, false)?.value).toBe("on (NO_COLOR)");
     expect(motionRow({ TERM: "xterm-256color" }, false)?.value).toBe("off");
     expect(motionRow({ TERM: "xterm-256color" }, true)?.value).toBe("on");
@@ -2899,13 +3253,7 @@ describe("permission modal in short terminals", () => {
     for (let rows = 5; rows <= 24; rows += 1) {
       const budget = budgetFor(rows, editPermission, 25);
       if (budget.tooSmall) continue;
-      const modal = permissionModalRows(
-        editPermission,
-        25,
-        budget.permissionDetailRows,
-        80,
-        budget.permissionForm,
-      );
+      const modal = permissionModalRows(editPermission, 25, budget.permissionDetailRows, 80, budget.permissionForm);
       expect(budget.headerRows + modal + PROMPT_ROWS + FOOTER_ROWS, `rows ${rows}`).toBeLessThanOrEqual(rows);
     }
     expect(budgetFor(10, editPermission, 25).tooSmall).toBe(true);
@@ -2954,18 +3302,24 @@ describe("permission Enter guard", () => {
       inst = render(<PermissionModal permission={request("a")} onSelect={onSelect} onCancel={vi.fn()} />);
     });
     now += PERMISSION_ENTER_GUARD_MS + 1;
-    await act(async () => { inst.stdin.write("\r"); });
+    await act(async () => {
+      inst.stdin.write("\r");
+    });
     expect(onSelect).toHaveBeenCalledTimes(1);
     await act(async () => {
       inst.rerender(<PermissionModal permission={request("b")} onSelect={onSelect} onCancel={vi.fn()} />);
     });
     for (let i = 0; i < 10; i += 1) {
       now += 33;
-      await act(async () => { inst.stdin.write("\r"); });
+      await act(async () => {
+        inst.stdin.write("\r");
+      });
     }
     expect(onSelect).toHaveBeenCalledTimes(1);
     now += PERMISSION_ENTER_GUARD_MS + 1;
-    await act(async () => { inst.stdin.write("\r"); });
+    await act(async () => {
+      inst.stdin.write("\r");
+    });
     expect(onSelect).toHaveBeenCalledTimes(2);
     vi.restoreAllMocks();
   });
@@ -3011,7 +3365,11 @@ describe("/diff overlay", () => {
     expect(frame()).toMatch(/Not attributed to sessions/);
     for (const group of ["Staged (1)", "Unstaged (1)", "Untracked (1)"]) expect(frame()).toContain(group);
     // Side by side: the first file row and the first diff row share a terminal row.
-    expect(frame().split("\n").some((row) => row.includes("M a.txt") && row.includes("line 1"))).toBe(true);
+    expect(
+      frame()
+        .split("\n")
+        .some((row) => row.includes("M a.txt") && row.includes("line 1")),
+    ).toBe(true);
 
     await press(tty, "\u001b[B");
     await waitForFrame(frame, (f) => f.includes("+ unstaged-only") && !f.includes("staged-one"));
@@ -3027,14 +3385,35 @@ describe("/diff overlay", () => {
   });
 
   it.each<[string, WorkingTreeStatus, number, RegExp]>([
-    ["a folder outside Git", { kind: "not-a-repo", folder: "/plain" }, 120, /Not a Git repository: \/diff shows Git working-tree changes \(\/plain\)/],
-    ["a status read that timed out", { kind: "error", message: "git status timed out after 5 s" }, 120, /timed out after 5 s/],
-    ["line counts that failed", { ...REPO, countsError: "git diff-files timed out after 5 s" } as WorkingTreeStatus, 120, /no line counts.*timed out/],
+    [
+      "a folder outside Git",
+      { kind: "not-a-repo", folder: "/plain" },
+      120,
+      /Not a Git repository: \/diff shows Git working-tree changes \(\/plain\)/,
+    ],
+    [
+      "a status read that timed out",
+      { kind: "error", message: "git status timed out after 5 s" },
+      120,
+      /timed out after 5 s/,
+    ],
+    [
+      "line counts that failed",
+      { ...REPO, countsError: "git diff-files timed out after 5 s" } as WorkingTreeStatus,
+      120,
+      /no line counts.*timed out/,
+    ],
     ["a clean tree", { ...REPO, files: [] } as WorkingTreeStatus, 120, /No changes/],
     ["a list cut at the cap", { ...REPO, omitted: 7 } as WorkingTreeStatus, 120, /7 more files not shown/],
   ])("%s", async (_row, status, columns, expected) => {
     const tty = await renderTty(
-      <DiffOverlay folder="/work/repo" columns={columns} maxHeightRows={16} onClose={vi.fn()} reader={readerFor(status)} />,
+      <DiffOverlay
+        folder="/work/repo"
+        columns={columns}
+        maxHeightRows={16}
+        onClose={vi.fn()}
+        reader={readerFor(status)}
+      />,
       { columns, rows: 20 },
     );
     await waitForFrame(tty.getLastFrame, (f) => expected.test(f));
@@ -3042,7 +3421,12 @@ describe("/diff overlay", () => {
   });
 
   it("never prints Git's terminal controls: the root, branch, names and lines spell them out, an error drops them", async () => {
-    const status: WorkingTreeStatus = { ...REPO, root: "/work/re\u009bpo", branch: "ma\u202ein", files: [{ ...FILES[0]!, path: "a\u009b.txt" }] };
+    const status: WorkingTreeStatus = {
+      ...REPO,
+      root: "/work/re\u009bpo",
+      branch: "ma\u202ein",
+      files: [{ ...FILES[0]!, path: "a\u009b.txt" }],
+    };
     const reader: DiffReader = {
       readStatus: async () => status,
       readDiff: async () => ({ kind: "patch", hunks: [hunk(1, "x\u009b2J\u007fy")] }),
@@ -3052,12 +3436,19 @@ describe("/diff overlay", () => {
       { columns: 120, rows: 24 },
     );
     await waitForFrame(shown.getLastFrame, (f) => f.includes("+ x"));
-    for (const text of ["re\\u009bpo", "ma\\u202ein", "a\\u009b.txt", "x\\u009b2J\\u007fy"]) expect(shown.getLastRawFrame()).toContain(text);
+    for (const text of ["re\\u009bpo", "ma\\u202ein", "a\\u009b.txt", "x\\u009b2J\\u007fy"])
+      expect(shown.getLastRawFrame()).toContain(text);
     expect(shown.getLastRawFrame()).not.toMatch(/[\u007f-\u009f\u202e]/);
     await shown.unmount();
 
     const failed = await renderTty(
-      <DiffOverlay folder="/work/repo" columns={120} maxHeightRows={20} onClose={vi.fn()} reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })} />,
+      <DiffOverlay
+        folder="/work/repo"
+        columns={120}
+        maxHeightRows={20}
+        onClose={vi.fn()}
+        reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })}
+      />,
       { columns: 120, rows: 24 },
     );
     await waitForFrame(failed.getLastFrame, (f) => f.includes("fatal:"));
@@ -3069,7 +3460,13 @@ describe("/diff overlay", () => {
   it("stacks the list above the diff under 100 columns, still showing the attribution warning under a long root", async () => {
     const longRoot: WorkingTreeStatus = { ...REPO, root: `/work/${"deeply-nested-folder/".repeat(8)}repo` };
     const tty = await renderTty(
-      <DiffOverlay folder="/work/repo" columns={80} maxHeightRows={20} onClose={vi.fn()} reader={readerFor(longRoot)} />,
+      <DiffOverlay
+        folder="/work/repo"
+        columns={80}
+        maxHeightRows={20}
+        onClose={vi.fn()}
+        reader={readerFor(longRoot)}
+      />,
       { columns: 80, rows: 24 },
     );
     const rows = (await waitForFrame(tty.getLastFrame, (f) => f.includes("+ staged-one"))).split("\n");

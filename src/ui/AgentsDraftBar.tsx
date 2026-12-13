@@ -1,4 +1,5 @@
 import type { Chrome } from "../store/local-config.js";
+import type { EditDraft } from "./use-external-editor.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -50,6 +51,8 @@ export interface AgentsDraftBarProps {
   workspaceRoot?: string;
   historyEntries?: readonly string[];
   imagesSupported?: boolean;
+  /** `Ctrl+G` opens the draft in the external editor. */
+  editDraft?: EditDraft;
   onAttachError?: (message: string) => void;
   mouseEnabled?: boolean;
   /** The slash commands that work without a session. */
@@ -86,6 +89,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   workspaceRoot,
   historyEntries,
   imagesSupported = false,
+  editDraft,
   mouseEnabled = true,
   slashFilter,
   onBoxRowsChange,
@@ -97,8 +101,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     if (box.hasMeasured) onBoxRowsChange?.(box.height);
   }, [box.hasMeasured, box.height, onBoxRowsChange]);
   const [localDismissedHint, setLocalDismissedHint] = useState<string | null>(null);
-  const dismissedHint =
-    controlledDismissedHint !== undefined ? controlledDismissedHint : localDismissedHint;
+  const dismissedHint = controlledDismissedHint !== undefined ? controlledDismissedHint : localDismissedHint;
   const setDismissedHint = onDismissedHintChange ?? setLocalDismissedHint;
   const [escArmed, readEscArmed, setEscArmed] = useChunkSafeState(false);
   const inputRef = useRef<PromptInputHandle>(null);
@@ -111,20 +114,14 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     colorMode: theme.colorMode,
   });
   const modelName =
-    defaultPreview.modelName ??
-    resolveModelDisplayName(
-      defaultPreview.modelId,
-      defaultPreview.availableModels ?? [],
-    );
+    defaultPreview.modelName ?? resolveModelDisplayName(defaultPreview.modelId, defaultPreview.availableModels ?? []);
   const placeholderLead = `New chat with ${modelName || "agy default"} · `;
   const placeholder =
     placeholderLead +
     promptPlaceholder(columns - promptInsets(chrome === "compact").total - cellWidth(placeholderLead));
   const modeDisplay = formatModeDisplay(
     defaultPreview.modeId,
-    defaultPreview.modeName
-      ? [{ id: defaultPreview.modeId, name: defaultPreview.modeName }]
-      : [],
+    defaultPreview.modeName ? [{ id: defaultPreview.modeId, name: defaultPreview.modeName }] : [],
     { customColor: defaultTheme.accent, colorMode: defaultTheme.colorMode },
   );
   const effortLabel = defaultPreview.effort?.trim().toLowerCase() || "default";
@@ -174,6 +171,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           {...(maxRows !== undefined ? { maxRows } : {})}
           placeholder={placeholder}
           imagesSupported={imagesSupported}
+          {...(editDraft ? { editDraft } : {})}
           {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
           {...(historyEntries !== undefined ? { historyEntries } : {})}
           historyArrows={false}
@@ -225,12 +223,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       ) : null}
       {showDefaults ? (
         <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
-          <Text
-            color={modeDisplay.color}
-            dimColor={modeDisplay.dim}
-            bold={!modeDisplay.dim}
-            wrap="truncate"
-          >
+          <Text color={modeDisplay.color} dimColor={modeDisplay.dim} bold={!modeDisplay.dim} wrap="truncate">
             {`${modeDisplay.prefix} ${modeDisplay.label}`}
           </Text>
           <Text dimColor wrap="truncate">

@@ -113,8 +113,7 @@ export function summarizeStats(
   const yearStartDay = todayDay - (YEAR_HEATMAP_DAYS - 1);
   const yearStartTs = new Date(todayY, todayM, todayD - (YEAR_HEATMAP_DAYS - 1), 0, 0, 0, 0).getTime();
   const todayEndTs = new Date(todayY, todayM, todayD + 1, 0, 0, 0, 0).getTime();
-  const rangeStartDay =
-    range === "7d" ? todayDay - 6 : range === "30d" ? todayDay - 29 : null;
+  const rangeStartDay = range === "7d" ? todayDay - 6 : range === "30d" ? todayDay - 29 : null;
 
   const heatmapBuckets = new Map<number, DailyActivityPoint>();
   const rangedDays = new Set<number>();
@@ -225,9 +224,7 @@ export function summarizeStats(
           ? 1
           : Math.max(
               1,
-              (sortedDays[sortedDays.length - 1]! > todayDay
-                ? sortedDays[sortedDays.length - 1]!
-                : todayDay) -
+              (sortedDays[sortedDays.length - 1]! > todayDay ? sortedDays[sortedDays.length - 1]! : todayDay) -
                 sortedDays[0]! +
                 1,
             );
@@ -239,12 +236,7 @@ export function summarizeStats(
       turns: stats.turns,
       tokensPerDay: stats.totalTokens / spanDays,
     }))
-    .sort(
-      (a, b) =>
-        b.totalTokens - a.totalTokens ||
-        b.turns - a.turns ||
-        a.modelId.localeCompare(b.modelId),
-    );
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.turns - a.turns || a.modelId.localeCompare(b.modelId));
 
   return {
     range,
@@ -283,12 +275,7 @@ export function computeEffortMultiplier(
   const normalizedDefault = defaultLevel.trim().toLowerCase();
   const targetBaseId = baseModelId(modelId);
 
-  if (
-    !targetBaseId ||
-    !normalizedTarget ||
-    !normalizedDefault ||
-    normalizedTarget === normalizedDefault
-  ) {
+  if (!targetBaseId || !normalizedTarget || !normalizedDefault || normalizedTarget === normalizedDefault) {
     return null;
   }
 
@@ -318,10 +305,7 @@ export function computeEffortMultiplier(
     }
   }
 
-  if (
-    targetCount < MIN_TURNS_FOR_EFFORT_MULTIPLIER ||
-    defaultCount < MIN_TURNS_FOR_EFFORT_MULTIPLIER
-  ) {
+  if (targetCount < MIN_TURNS_FOR_EFFORT_MULTIPLIER || defaultCount < MIN_TURNS_FOR_EFFORT_MULTIPLIER) {
     return null;
   }
 

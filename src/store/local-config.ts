@@ -68,11 +68,7 @@ export type HeaderSize = "full" | "small";
 /** `compact` trades borders for rows: a one-line header and a top-rule-only prompt. */
 export type Chrome = "standard" | "compact";
 
-export const CHAT_DETAIL_CYCLE: readonly ChatDetail[] = [
-  "detailed",
-  "balanced",
-  "minimal",
-];
+export const CHAT_DETAIL_CYCLE: readonly ChatDetail[] = ["detailed", "balanced", "minimal"];
 
 function parseChatDetail(value: unknown): ChatDetail | undefined {
   if (value === "focused") return "minimal";
@@ -99,8 +95,7 @@ export interface LocalConfig {
   orchestrator?: OrchestratorConfig;
 }
 
-const bool = (value: unknown): boolean | undefined =>
-  typeof value === "boolean" ? value : undefined;
+const bool = (value: unknown): boolean | undefined => (typeof value === "boolean" ? value : undefined);
 
 function parseClampedInt(value: unknown, min: number): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -126,34 +121,25 @@ function resolveRoleField<T>(
   return parse(raw[key]) ?? baseValue;
 }
 
-function normalizeRoleConfig(
-  raw: unknown,
-  base: OrchestratorRoleConfig,
-): OrchestratorRoleConfig {
+function normalizeRoleConfig(raw: unknown, base: OrchestratorRoleConfig): OrchestratorRoleConfig {
   if (!isRecord(raw)) {
     return { ...base };
   }
   const model = resolveRoleField(raw, "model", base.model, trimmedNonEmpty);
-  const effort = resolveRoleField(raw, "effort", base.effort, (v) =>
-    isValidEffortLevel(v) ? v : undefined,
-  );
+  const effort = resolveRoleField(raw, "effort", base.effort, (v) => (isValidEffortLevel(v) ? v : undefined));
   return {
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
   };
 }
 
-function normalizeKeepaliveConfig(
-  raw: unknown,
-  base: PlannerCacheKeepaliveConfig,
-): PlannerCacheKeepaliveConfig {
+function normalizeKeepaliveConfig(raw: unknown, base: PlannerCacheKeepaliveConfig): PlannerCacheKeepaliveConfig {
   if (!isRecord(raw)) {
     return { ...base };
   }
   return {
     enabled: bool(raw.enabled) ?? base.enabled,
-    onlyWhileBuildersActive:
-      bool(raw.onlyWhileBuildersActive) ?? base.onlyWhileBuildersActive,
+    onlyWhileBuildersActive: bool(raw.onlyWhileBuildersActive) ?? base.onlyWhileBuildersActive,
     intervalSeconds: parseClampedInt(raw.intervalSeconds, 30) ?? base.intervalSeconds,
     maxPings: parseClampedInt(raw.maxPings, 0) ?? base.maxPings,
     minContextTokens: parseClampedInt(raw.minContextTokens, 0) ?? base.minContextTokens,
@@ -178,17 +164,11 @@ export function normalizeOrchestratorConfig(
     builder: normalizeRoleConfig(raw.builder, base.builder),
     maxParallel: parseClampedInt(raw.maxParallel, 1) ?? base.maxParallel,
     maxConsecutiveBuilderFailures:
-      parseClampedInt(raw.maxConsecutiveBuilderFailures, 1) ??
-      base.maxConsecutiveBuilderFailures,
-    builderIdleTtlSeconds:
-      parseClampedInt(raw.builderIdleTtlSeconds, 60) ?? base.builderIdleTtlSeconds,
+      parseClampedInt(raw.maxConsecutiveBuilderFailures, 1) ?? base.maxConsecutiveBuilderFailures,
+    builderIdleTtlSeconds: parseClampedInt(raw.builderIdleTtlSeconds, 60) ?? base.builderIdleTtlSeconds,
     maxBuilderTurnsBeforeRecycle:
-      parseClampedInt(raw.maxBuilderTurnsBeforeRecycle, 1) ??
-      base.maxBuilderTurnsBeforeRecycle,
-    plannerCacheKeepalive: normalizeKeepaliveConfig(
-      raw.plannerCacheKeepalive,
-      base.plannerCacheKeepalive,
-    ),
+      parseClampedInt(raw.maxBuilderTurnsBeforeRecycle, 1) ?? base.maxBuilderTurnsBeforeRecycle,
+    plannerCacheKeepalive: normalizeKeepaliveConfig(raw.plannerCacheKeepalive, base.plannerCacheKeepalive),
   };
 }
 
@@ -196,16 +176,11 @@ export function parseOrchestratorConfig(raw: unknown): OrchestratorConfig | unde
   return isRecord(raw) ? normalizeOrchestratorConfig(raw) : undefined;
 }
 
-export function resolveOrchestratorConfig(
-  config: Pick<LocalConfig, "orchestrator">,
-): OrchestratorConfig {
+export function resolveOrchestratorConfig(config: Pick<LocalConfig, "orchestrator">): OrchestratorConfig {
   return config.orchestrator ?? DEFAULT_ORCHESTRATOR_CONFIG;
 }
 
-function orchestratorConfigsEqual(
-  a: OrchestratorConfig | undefined,
-  b: OrchestratorConfig | undefined,
-): boolean {
+function orchestratorConfigsEqual(a: OrchestratorConfig | undefined, b: OrchestratorConfig | undefined): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return (
@@ -219,13 +194,10 @@ function orchestratorConfigsEqual(
     a.builder.model === b.builder.model &&
     a.builder.effort === b.builder.effort &&
     a.plannerCacheKeepalive.enabled === b.plannerCacheKeepalive.enabled &&
-    a.plannerCacheKeepalive.onlyWhileBuildersActive ===
-      b.plannerCacheKeepalive.onlyWhileBuildersActive &&
-    a.plannerCacheKeepalive.intervalSeconds ===
-      b.plannerCacheKeepalive.intervalSeconds &&
+    a.plannerCacheKeepalive.onlyWhileBuildersActive === b.plannerCacheKeepalive.onlyWhileBuildersActive &&
+    a.plannerCacheKeepalive.intervalSeconds === b.plannerCacheKeepalive.intervalSeconds &&
     a.plannerCacheKeepalive.maxPings === b.plannerCacheKeepalive.maxPings &&
-    a.plannerCacheKeepalive.minContextTokens ===
-      b.plannerCacheKeepalive.minContextTokens
+    a.plannerCacheKeepalive.minContextTokens === b.plannerCacheKeepalive.minContextTokens
   );
 }
 
@@ -267,10 +239,7 @@ const FIELDS = {
 type FieldKey = keyof typeof FIELDS;
 const FIELD_KEYS = Object.keys(FIELDS) as FieldKey[];
 
-export type LocalConfigPatch = Omit<
-  { [K in FieldKey]?: LocalConfig[K] | undefined },
-  "orchestrator"
-> & {
+export type LocalConfigPatch = Omit<{ [K in FieldKey]?: LocalConfig[K] | undefined }, "orchestrator"> & {
   orchestrator?: OrchestratorConfigPatch | undefined;
 };
 
@@ -317,11 +286,9 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
   };
 }
 
-function resolveRequiredField<K extends "quotaEnabled" | "stickyHeader" | "headerSize" | "chrome" | "fileIcons" | "chatDetail" | "defaultMode">(
-  key: K,
-  base: LocalConfig,
-  patch: LocalConfigPatch,
-): LocalConfig[K] {
+function resolveRequiredField<
+  K extends "quotaEnabled" | "stickyHeader" | "headerSize" | "chrome" | "fileIcons" | "chatDetail" | "defaultMode",
+>(key: K, base: LocalConfig, patch: LocalConfigPatch): LocalConfig[K] {
   if (!(key in patch)) {
     return base[key];
   }
@@ -333,12 +300,14 @@ function resolveRequiredField<K extends "quotaEnabled" | "stickyHeader" | "heade
 }
 
 function resolveOptionalField<
-  K extends "notifications" | "reducedMotion" | "defaultModel" | "defaultEffort" | "defaultRole" | "autoCompactOverride",
->(
-  key: K,
-  base: LocalConfig,
-  patch: LocalConfigPatch,
-): LocalConfig[K] | undefined {
+  K extends
+    | "notifications"
+    | "reducedMotion"
+    | "defaultModel"
+    | "defaultEffort"
+    | "defaultRole"
+    | "autoCompactOverride",
+>(key: K, base: LocalConfig, patch: LocalConfigPatch): LocalConfig[K] | undefined {
   if (!(key in patch)) {
     return base[key];
   }
@@ -360,10 +329,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     ? base.orchestrator
     : patch.orchestrator === undefined
       ? undefined
-      : normalizeOrchestratorConfig(
-          patch.orchestrator,
-          base.orchestrator ?? DEFAULT_ORCHESTRATOR_CONFIG,
-        );
+      : normalizeOrchestratorConfig(patch.orchestrator, base.orchestrator ?? DEFAULT_ORCHESTRATOR_CONFIG);
   return {
     quotaEnabled: resolveRequiredField("quotaEnabled", base, patch),
     stickyHeader: resolveRequiredField("stickyHeader", base, patch),
@@ -398,10 +364,7 @@ function configsEqual(a: LocalConfig, b: LocalConfig): boolean {
 }
 
 /** `<stateHome>/supergravity/config.json`. */
-export function resolveConfigPath(
-  env: NodeJS.ProcessEnv = process.env,
-  homeDir?: string,
-): string {
+export function resolveConfigPath(env: NodeJS.ProcessEnv = process.env, homeDir?: string): string {
   return path.join(resolveStateDir(env, homeDir), "config.json");
 }
 
@@ -411,10 +374,7 @@ export function loadLocalConfig(filePath: string = resolveConfigPath()): LocalCo
 }
 
 /** Persist atomically (temp file + rename) with `0o700` dir and `0o600` file. */
-export function saveLocalConfig(
-  config: LocalConfig,
-  filePath: string = resolveConfigPath(),
-): void {
+export function saveLocalConfig(config: LocalConfig, filePath: string = resolveConfigPath()): void {
   writeJsonAtomic(filePath, config);
 }
 
@@ -458,9 +418,7 @@ function buildConfigStore(
 }
 
 /** Create an in-memory config store for tests or isolated sessions. */
-export function createInMemoryConfigStore(
-  initial: LocalConfigPatch = {},
-): LocalConfigStore {
+export function createInMemoryConfigStore(initial: LocalConfigPatch = {}): LocalConfigStore {
   let stored = applyConfigPatch(normalizeLocalConfig({}), initial);
   return buildConfigStore(
     () => stored,
@@ -471,9 +429,7 @@ export function createInMemoryConfigStore(
   );
 }
 
-export function createLocalConfigStore(
-  filePath: string = resolveConfigPath(),
-): LocalConfigStore {
+export function createLocalConfigStore(filePath: string = resolveConfigPath()): LocalConfigStore {
   return buildConfigStore(
     () => loadLocalConfig(filePath),
     (next) => saveLocalConfig(next, filePath),

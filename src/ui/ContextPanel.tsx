@@ -71,30 +71,20 @@ export function buildOccupancyGrid(
   cols: number = DEFAULT_GRID_COLS,
   rows: number = DEFAULT_GRID_ROWS,
 ): GridCell[][] {
-  const safeCols =
-    Number.isFinite(cols) && cols > 0 ? Math.floor(cols) : DEFAULT_GRID_COLS;
-  const safeRows =
-    Number.isFinite(rows) && rows > 0 ? Math.floor(rows) : DEFAULT_GRID_ROWS;
+  const safeCols = Number.isFinite(cols) && cols > 0 ? Math.floor(cols) : DEFAULT_GRID_COLS;
+  const safeRows = Number.isFinite(rows) && rows > 0 ? Math.floor(rows) : DEFAULT_GRID_ROWS;
   const totalCells = safeCols * safeRows;
   const cells = Array.from<GridCell>({ length: totalCells }).fill("free");
 
   if (Number.isFinite(size) && size > 0) {
     const safeUsed = Number.isFinite(used) ? Math.max(0, used) : 0;
     const rawUsed = Math.round((safeUsed / size) * totalCells);
-    const usedCells =
-      safeUsed > 0 ? Math.max(1, Math.min(totalCells, rawUsed)) : 0;
+    const usedCells = safeUsed > 0 ? Math.max(1, Math.min(totalCells, rawUsed)) : 0;
     for (let i = 0; i < usedCells; i += 1) {
       cells[i] = "used";
     }
-    if (
-      Number.isFinite(autoCompactWindow) &&
-      autoCompactWindow > 0 &&
-      autoCompactWindow < size
-    ) {
-      const thresholdIdx = Math.min(
-        totalCells - 1,
-        Math.max(0, Math.round((autoCompactWindow / size) * totalCells)),
-      );
+    if (Number.isFinite(autoCompactWindow) && autoCompactWindow > 0 && autoCompactWindow < size) {
+      const thresholdIdx = Math.min(totalCells - 1, Math.max(0, Math.round((autoCompactWindow / size) * totalCells)));
       cells[thresholdIdx] = "threshold";
     }
   }
@@ -190,8 +180,7 @@ function resolveContextPanelLayout(options: {
 
   return fitLayout(
     candidates,
-    (candidate) =>
-      estimateContextPanelRows(candidate, { hasContextUsage, isWide }),
+    (candidate) => estimateContextPanelRows(candidate, { hasContextUsage, isWide }),
     maxHeightRows,
   );
 }
@@ -216,11 +205,7 @@ function OccupancyGridRow({
         <Text
           key={idx}
           color={
-            seg.kind === "used"
-              ? usedColor
-              : seg.kind === "threshold"
-                ? contextLevelColor(1, colorMode)
-                : undefined
+            seg.kind === "used" ? usedColor : seg.kind === "threshold" ? contextLevelColor(1, colorMode) : undefined
           }
           dimColor={seg.kind === "free"}
         >
@@ -252,18 +237,12 @@ export function ContextPanel({
   });
 
   const rawModelName =
-    session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
-    (session.modelId || "default");
+    session.availableModels.find((m) => m.modelId === session.modelId)?.name ?? (session.modelId || "default");
   const modelName = collapseWhitespace(rawModelName) || session.modelId || "default";
 
-  const contextUsage =
-    session.contextUsage && session.contextUsage.size > 0
-      ? session.contextUsage
-      : null;
+  const contextUsage = session.contextUsage && session.contextUsage.size > 0 ? session.contextUsage : null;
   const hasContextUsage = contextUsage !== null;
-  const hasSessionTotals = Boolean(
-    session.sessionUsage && session.sessionUsage.turns > 0,
-  );
+  const hasSessionTotals = Boolean(session.sessionUsage && session.sessionUsage.turns > 0);
 
   const layout = resolveContextPanelLayout({
     hasContextUsage,
@@ -288,18 +267,9 @@ export function ContextPanel({
     const usedPct = formatContextPercent(used, size);
     const freePct = formatContextPercent(free, size);
     const autoCompact = resolveAutoCompactWindow(size, launchAutoCompact);
-    const autoPct = computeAutoCompactPercent(
-      contextUsage.used,
-      autoCompact.windowTokens,
-    );
+    const autoPct = computeAutoCompactPercent(contextUsage.used, autoCompact.windowTokens);
 
-    gridLines = buildOccupancyGrid(
-      used,
-      size,
-      autoCompact.windowTokens,
-      DEFAULT_GRID_COLS,
-      layout.gridRows,
-    );
+    gridLines = buildOccupancyGrid(used, size, autoCompact.windowTokens, DEFAULT_GRID_COLS, layout.gridRows);
     usedLine = `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${usedPct}%)`;
     freeLine = `Free: ${formatExactTokens(free)} tokens (${freePct}%)`;
     autoCompactLine = formatAutoCompactLine(autoPct, autoCompact, size);
@@ -312,27 +282,18 @@ export function ContextPanel({
 
   const lastTurnLine = formatLastTurnLine(session.turnUsage);
   const sessionTotalsLine =
-    hasSessionTotals && session.sessionUsage
-      ? formatSessionTotalsLine(session.sessionUsage)
-      : null;
+    hasSessionTotals && session.sessionUsage ? formatSessionTotalsLine(session.sessionUsage) : null;
 
   return (
     <Box
       flexShrink={0}
       flexDirection="column"
-      {...(layout.showBorder
-        ? { borderStyle: "round" as const, borderColor: accent }
-        : {})}
+      {...(layout.showBorder ? { borderStyle: "round" as const, borderColor: accent } : {})}
       paddingX={1}
       paddingY={0}
     >
       {layout.showTitle ? (
-        <Box
-          flexDirection="row"
-          justifyContent="space-between"
-          gap={2}
-          overflow="hidden"
-        >
+        <Box flexDirection="row" justifyContent="space-between" gap={2} overflow="hidden">
           <Box flexShrink={1} overflow="hidden">
             <Text bold color={accent} wrap="truncate">
               {`Context Usage — ${modelName}`}
@@ -353,22 +314,14 @@ export function ContextPanel({
           <>
             {layout.inlineGridWithUsed ? (
               <Box flexDirection="row" gap={2} overflow="hidden">
-                <OccupancyGridRow
-                  line={gridLines[0] ?? []}
-                  usedColor={usedColor}
-                  colorMode={colorMode}
-                />
+                <OccupancyGridRow line={gridLines[0] ?? []} usedColor={usedColor} colorMode={colorMode} />
                 <Box flexShrink={1} overflow="hidden">
                   <Text wrap="truncate">{compactSummaryLine}</Text>
                 </Box>
               </Box>
             ) : (
               <>
-                <OccupancyGridRow
-                  line={gridLines[0] ?? []}
-                  usedColor={usedColor}
-                  colorMode={colorMode}
-                />
+                <OccupancyGridRow line={gridLines[0] ?? []} usedColor={usedColor} colorMode={colorMode} />
                 <Text wrap="truncate">{compactSummaryLine}</Text>
               </>
             )}
@@ -382,12 +335,7 @@ export function ContextPanel({
           <Box flexDirection="row" gap={2} overflow="hidden">
             <Box flexDirection="column" flexShrink={0}>
               {gridLines.map((line, idx) => (
-                <OccupancyGridRow
-                  key={idx}
-                  line={line}
-                  usedColor={usedColor}
-                  colorMode={colorMode}
-                />
+                <OccupancyGridRow key={idx} line={line} usedColor={usedColor} colorMode={colorMode} />
               ))}
             </Box>
             <Box flexDirection="column" flexShrink={1} overflow="hidden">
@@ -401,12 +349,7 @@ export function ContextPanel({
         ) : (
           <Box flexDirection="column" overflow="hidden">
             {gridLines.map((line, idx) => (
-              <OccupancyGridRow
-                key={idx}
-                line={line}
-                usedColor={usedColor}
-                colorMode={colorMode}
-              />
+              <OccupancyGridRow key={idx} line={line} usedColor={usedColor} colorMode={colorMode} />
             ))}
             <Text wrap="truncate">{usedLine}</Text>
             <Text wrap="truncate">{freeLine}</Text>

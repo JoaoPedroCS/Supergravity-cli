@@ -3,10 +3,7 @@ import { useInput } from "ink";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { BadgeSummary } from "../../types/acp.js";
 import { isSessionBusy } from "../../store/session-transitions.js";
-import {
-  groupAgentBadges,
-  type AgentGroupKey,
-} from "../AgentsSessionList.js";
+import { groupAgentBadges, type AgentGroupKey } from "../AgentsSessionList.js";
 import type { SessionPreviewInfo } from "../AgentsHeader.js";
 
 const NEW_KEY = "new";
@@ -49,10 +46,7 @@ export function useAgentsSelection({
 } {
   const groups = useMemo(() => groupAgentBadges(badges, localMeta), [badges, localMeta]);
   const itemKeys = useMemo(
-    () => [
-      ...groups.flatMap((group) => group.badges.map((badge) => badge.sessionId)),
-      NEW_KEY,
-    ],
+    () => [...groups.flatMap((group) => group.badges.map((badge) => badge.sessionId)), NEW_KEY],
     [groups],
   );
   const [selection, setSelection] = useState(() => ({
@@ -61,17 +55,12 @@ export function useAgentsSelection({
     userMoved: false,
     mountedEmpty: groups.length === 0 && initialSelectedKey === undefined,
   }));
-  const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
-    string | null
-  >(null);
+  const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<string | null>(null);
   const [pendingRemoveWasBusy, setPendingRemoveWasBusy] = useState(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHoveredPreviewRef = useRef<SessionPreviewInfo | null>(null);
   const shouldAdvanceToFirstSession =
-    selection.mountedEmpty &&
-    groups.length > 0 &&
-    selection.key === NEW_KEY &&
-    !selection.userMoved;
+    selection.mountedEmpty && groups.length > 0 && selection.key === NEW_KEY && !selection.userMoved;
   const foundIndex = itemKeys.indexOf(selection.key);
   const selectedIndex = shouldAdvanceToFirstSession
     ? 0
@@ -85,10 +74,7 @@ export function useAgentsSelection({
   useLayoutEffect(() => {
     selectedIndexRef.current = selectedIndex;
   }, [selectedIndex]);
-  const getSelectedKey = useCallback(
-    () => itemKeys[selectedIndexRef.current] ?? NEW_KEY,
-    [itemKeys],
-  );
+  const getSelectedKey = useCallback(() => itemKeys[selectedIndexRef.current] ?? NEW_KEY, [itemKeys]);
 
   useEffect(() => {
     const nextMountedEmpty = groups.length > 0 ? false : selection.mountedEmpty;
@@ -112,9 +98,7 @@ export function useAgentsSelection({
 
   const hoveredPreview = useMemo<SessionPreviewInfo>(
     () =>
-      resolvedKey === NEW_KEY
-        ? fallbackDefaultPreview
-        : (sessionPreviews?.[resolvedKey] ?? fallbackDefaultPreview),
+      resolvedKey === NEW_KEY ? fallbackDefaultPreview : (sessionPreviews?.[resolvedKey] ?? fallbackDefaultPreview),
     [resolvedKey, sessionPreviews, fallbackDefaultPreview],
   );
   useEffect(() => {
@@ -152,8 +136,7 @@ export function useAgentsSelection({
 
   const moveSelection = (delta: -1 | 1): void => {
     clearConfirm();
-    const next =
-      (selectedIndexRef.current + delta + itemKeys.length) % itemKeys.length;
+    const next = (selectedIndexRef.current + delta + itemKeys.length) % itemKeys.length;
     selectedIndexRef.current = next;
     const nextKey = itemKeys[next] ?? NEW_KEY;
     setSelection({
@@ -163,9 +146,7 @@ export function useAgentsSelection({
       mountedEmpty: false,
     });
     const nextPreview =
-      nextKey === NEW_KEY
-        ? fallbackDefaultPreview
-        : (sessionPreviews?.[nextKey] ?? fallbackDefaultPreview);
+      nextKey === NEW_KEY ? fallbackDefaultPreview : (sessionPreviews?.[nextKey] ?? fallbackDefaultPreview);
     lastHoveredPreviewRef.current = nextPreview;
     onHoveredPreviewChange?.(nextPreview);
   };

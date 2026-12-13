@@ -82,11 +82,9 @@ export function useSessionActions({
       if (!sessionId) {
         return;
       }
-      void client
-        .setConfigOption(sessionId, configId, value)
-        .catch((error) => {
-          setBannerError(`Failed to change ${configId}: ${errorMessage(error)}`);
-        });
+      void client.setConfigOption(sessionId, configId, value).catch((error) => {
+        setBannerError(`Failed to change ${configId}: ${errorMessage(error)}`);
+      });
     },
     [client, setBannerError, closeOverlay],
   );
@@ -99,11 +97,9 @@ export function useSessionActions({
       if (!sessionId) {
         return;
       }
-      void client
-        .setConfigOption(sessionId, "thought_level", level)
-        .catch((error) => {
-          setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
-        });
+      void client.setConfigOption(sessionId, "thought_level", level).catch((error) => {
+        setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
+      });
       if (options.saveAsDefault && isValidEffortLevel(level)) {
         updateConfig({ defaultEffort: level });
       }
@@ -120,10 +116,7 @@ export function useSessionActions({
         return;
       }
       try {
-        store.setSessionLocalColor(
-          sessionId,
-          color === "default" ? undefined : color,
-        );
+        store.setSessionLocalColor(sessionId, color === "default" ? undefined : color);
       } catch (error) {
         setBannerError(`Failed to save session color: ${errorMessage(error)}`);
       }
@@ -138,10 +131,7 @@ export function useSessionActions({
       return;
     }
     const sessionId = session.sessionId;
-    if (
-      session.availableModes.length <= 1 ||
-      modeCyclingRef.current.has(sessionId)
-    ) {
+    if (session.availableModes.length <= 1 || modeCyclingRef.current.has(sessionId)) {
       return;
     }
     const modes = session.availableModes;
@@ -226,26 +216,15 @@ export function useSessionActions({
           : {}),
       });
       const availableModels = activeSessionRef.current?.availableModels;
-      const plannerLabel = formatModelWithEffort(
-        selection.plannerModelId,
-        selection.plannerEffort,
-        availableModels,
-      );
-      const builderLabel = formatModelWithEffort(
-        selection.builderModelId,
-        selection.builderEffort,
-        availableModels,
-      );
+      const plannerLabel = formatModelWithEffort(selection.plannerModelId, selection.plannerEffort, availableModels);
+      const builderLabel = formatModelWithEffort(selection.builderModelId, selection.builderEffort, availableModels);
       return `Orchestrator: ${plannerLabel} → ${builderLabel}${saveAsDefault ? " (saved as default)" : ""}`;
     },
     [updateConfig],
   );
 
   const selectCustomOrchestrator = useCallback(
-    (
-      selection: CustomOrchestratorSelection,
-      options: { saveAsDefault: boolean },
-    ) => {
+    (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => {
       // The open session keeps its role and model: only a new session gets delegate_task.
       setBannerError(null);
       closeOverlay();
@@ -268,11 +247,7 @@ export function useSessionActions({
         ...(isValidEffortLevel(effort) ? { defaultEffort: effort } : {}),
       });
       reopenConfigSettings?.();
-      const label = formatModelWithEffort(
-        modelId,
-        effort,
-        activeSessionRef.current?.availableModels,
-      );
+      const label = formatModelWithEffort(modelId, effort, activeSessionRef.current?.availableModels);
       showStatusNotice?.(`Default model: ${label}`);
     },
     [setBannerError, updateConfig, reopenConfigSettings, showStatusNotice],
@@ -289,10 +264,7 @@ export function useSessionActions({
   );
 
   const selectNewSessionCustomOrchestrator = useCallback(
-    (
-      selection: CustomOrchestratorSelection,
-      options: { saveAsDefault: boolean },
-    ) => {
+    (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => {
       setBannerError(null);
       const notice = applyCustomOrchestratorConfig(selection, options.saveAsDefault);
       showStatusNotice?.(notice);

@@ -103,9 +103,7 @@ export function promptCharWidth(pastes: readonly PasteAttachment[]): (ch: string
     if (ch === "\t") {
       return PROMPT_TAB_WIDTH;
     }
-    return chipId(ch) !== null || pasteChipId(ch) !== null
-      ? expandChips(ch, pastes).length
-      : cellWidth(ch);
+    return chipId(ch) !== null || pasteChipId(ch) !== null ? expandChips(ch, pastes).length : cellWidth(ch);
   };
 }
 
@@ -173,9 +171,7 @@ function clampCursor(value: string, cursor: number): number {
 }
 
 /** Return the normalized `[start, end)` range when a non-empty selection is active. */
-export function getSelectionRange(
-  state: Pick<InputState, "cursor" | "selectionAnchor">,
-): SelectionRange | null {
+export function getSelectionRange(state: Pick<InputState, "cursor" | "selectionAnchor">): SelectionRange | null {
   if (state.selectionAnchor === null || state.selectionAnchor === state.cursor) {
     return null;
   }
@@ -258,14 +254,7 @@ export function insertPasted(state: InputState, text: string): InputState {
   const sel = getSelectionRange(state);
   const baseState = sel ? replaceRange(state, sel.start, sel.end) : state;
   const id = baseState.pastes.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-  return replaceRange(
-    baseState,
-    baseState.cursor,
-    baseState.cursor,
-    pasteChipChar(id),
-    [],
-    [{ id, text, lineCount }],
-  );
+  return replaceRange(baseState, baseState.cursor, baseState.cursor, pasteChipChar(id), [], [{ id, text, lineCount }]);
 }
 
 /** Insert an `[Image #N] ` chip at the cursor (replacing any active selection). */
@@ -275,9 +264,7 @@ export function attachImage(state: InputState, image: PromptImage): InputState {
   const end = sel ? sel.end : state.cursor;
   const baseState = sel ? replaceRange(state, start, end) : state;
   const id = baseState.images.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-  return replaceRange(baseState, baseState.cursor, baseState.cursor, `${chipChar(id)} `, [
-    { id, image },
-  ]);
+  return replaceRange(baseState, baseState.cursor, baseState.cursor, `${chipChar(id)} `, [{ id, image }]);
 }
 
 /** Rebuild an input state from displayed text, turning `[Image #N]` placeholders back into chips. */
@@ -494,11 +481,7 @@ function deleteWordForward(state: InputState): EditResult {
 }
 
 /** Move `cursor` to `nextCursor`, extending or clearing the selection anchor. */
-export function moveCursor(
-  state: InputState,
-  nextCursor: number,
-  extendSelection: boolean,
-): InputState {
+export function moveCursor(state: InputState, nextCursor: number, extendSelection: boolean): InputState {
   const clamped = clampCursor(state.value, nextCursor);
   if (extendSelection) {
     const anchor = state.selectionAnchor ?? state.cursor;
@@ -529,10 +512,7 @@ const CTRL_SHIFT_C_SEQ_RE = /^(?:\u001b)?(?:\[(?:67|99);6u|\[27;6;(?:67|99)~)$/;
 
 /** Match Ctrl+Shift+C across Ink Kitty CSI-u and xterm modifyOtherKeys sequences. */
 export function isCtrlShiftC(input: string, key: EditingKey): boolean {
-  return (
-    Boolean(key.ctrl && key.shift && !key.meta && input.toLowerCase() === "c") ||
-    CTRL_SHIFT_C_SEQ_RE.test(input)
-  );
+  return Boolean(key.ctrl && key.shift && !key.meta && input.toLowerCase() === "c") || CTRL_SHIFT_C_SEQ_RE.test(input);
 }
 
 /**
@@ -540,11 +520,7 @@ export function isCtrlShiftC(input: string, key: EditingKey): boolean {
  * Returns `null` when the key is not an editing navigation shortcut (including plain Left
  * on an empty input with no selection, which opens the Agents switcher).
  */
-export function handleEditingKey(
-  state: InputState,
-  input: string,
-  key: EditingKey,
-): EditResult | null {
+export function handleEditingKey(state: InputState, input: string, key: EditingKey): EditResult | null {
   if (key.leftArrow) {
     if (key.ctrl || key.meta) {
       return moveCursor(state, prevWordBoundary(state.value, state.cursor), Boolean(key.shift));

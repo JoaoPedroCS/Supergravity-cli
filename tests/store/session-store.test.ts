@@ -7,10 +7,7 @@ import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/as
 import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
 import { mapStatusToBadge } from "../../src/store/session-transitions.js";
-import {
-  FIRST_PROMPT_TITLE_MAX_CHARS,
-  resolveSessionDisplayTitle,
-} from "../../src/store/session-title.js";
+import { FIRST_PROMPT_TITLE_MAX_CHARS, resolveSessionDisplayTitle } from "../../src/store/session-title.js";
 import type {
   PendingPermission,
   SessionState,
@@ -334,10 +331,7 @@ describe("SessionStore", () => {
     const workingAfter = store.getSession("s-working")!;
     expect(workingAfter.status).toBe("interrupted");
     expect(workingAfter.activeTurn).toBeNull();
-    expect(workingAfter.entries.map((e) => e.text)).toEqual([
-      "partial output",
-      "agy acp exited unexpectedly",
-    ]);
+    expect(workingAfter.entries.map((e) => e.text)).toEqual(["partial output", "agy acp exited unexpectedly"]);
 
     const approvalAfter = store.getSession("s-approval")!;
     expect(approvalAfter.status).toBe("interrupted");
@@ -578,34 +572,38 @@ describe("SessionStore", () => {
       update: { toolCallId: "tc-other", status: "completed", rawOutput: { ok: true } },
       recorded: null,
     },
-  ])("a late tool_call_update never reopens the turn or changes the final status ($row)", ({
-    endState,
-    update,
-    recorded,
-  }) => {
-    const store = new SessionStore();
-    store.upsertSession(makeSession("s"));
-    store.beginTurn("s", "run");
-    store.applySessionUpdate("s", {
-      sessionUpdate: "tool_call",
-      toolCallId: "tc-1",
-      ...(endState === "idle"
-        ? { name: "ask_question", title: "Ask", status: "pending", args: { questions: [{ question: "Pick", options: ["A", "B"] }] } }
-        : { name: "bash", title: "Run check", status: "in_progress" }),
-    });
-    store.completeTurn("s", "end_turn");
-    if (endState === "idle") store.markAskQuestionAnswered("s");
-    expect(store.getSession("s")?.status).toBe(endState);
+  ])(
+    "a late tool_call_update never reopens the turn or changes the final status ($row)",
+    ({ endState, update, recorded }) => {
+      const store = new SessionStore();
+      store.upsertSession(makeSession("s"));
+      store.beginTurn("s", "run");
+      store.applySessionUpdate("s", {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-1",
+        ...(endState === "idle"
+          ? {
+              name: "ask_question",
+              title: "Ask",
+              status: "pending",
+              args: { questions: [{ question: "Pick", options: ["A", "B"] }] },
+            }
+          : { name: "bash", title: "Run check", status: "in_progress" }),
+      });
+      store.completeTurn("s", "end_turn");
+      if (endState === "idle") store.markAskQuestionAnswered("s");
+      expect(store.getSession("s")?.status).toBe(endState);
 
-    store.applySessionUpdate("s", { sessionUpdate: "tool_call_update", ...update });
-    const after = store.getSession("s")!;
-    expect(after.status).toBe(endState);
-    expect(after.activeTurn).toBeNull();
-    const calls = after.entries.flatMap((e) => e.toolCalls);
-    expect(calls.find((c) => c.toolCallId === update.toolCallId) ?? null).toEqual(
-      recorded === null ? null : expect.objectContaining(recorded),
-    );
-  });
+      store.applySessionUpdate("s", { sessionUpdate: "tool_call_update", ...update });
+      const after = store.getSession("s")!;
+      expect(after.status).toBe(endState);
+      expect(after.activeTurn).toBeNull();
+      const calls = after.entries.flatMap((e) => e.toolCalls);
+      expect(calls.find((c) => c.toolCallId === update.toolCallId) ?? null).toEqual(
+        recorded === null ? null : expect.objectContaining(recorded),
+      );
+    },
+  );
 
   it("populates firstPrompt on BadgeSummary from the first user prompt and updates cache when added", () => {
     const store = new SessionStore();
@@ -687,7 +685,11 @@ describe("SessionStore", () => {
   });
 
   it.each([
-    { row: "text then images, image alone", chunks: [text("look"), "img", "img", "|", "img"], users: ["look [Image #1] [Image #2]", "[Image #1]"] },
+    {
+      row: "text then images, image alone",
+      chunks: [text("look"), "img", "img", "|", "img"],
+      users: ["look [Image #1] [Image #2]", "[Image #1]"],
+    },
     { row: "text after an image", chunks: ["img", text("explain this")], users: ["[Image #1] explain this"] },
     { row: "empty text after an image", chunks: ["img", text("")], users: ["[Image #1]"] },
   ])("replayed image blocks become [Image #N] chips: $row", ({ chunks, users }) => {
@@ -715,7 +717,11 @@ describe("SessionStore", () => {
     {
       row: "a single-option configId/value model patch keeps it",
       apply: (store: SessionStore) =>
-        store.applySessionUpdate("s", { sessionUpdate: "config_option_update", configId: "model", value: "gemini-4-carbon" }),
+        store.applySessionUpdate("s", {
+          sessionUpdate: "config_option_update",
+          configId: "model",
+          value: "gemini-4-carbon",
+        }),
       expected: { modelId: "gemini-4-carbon", thoughtLevel: "medium", availableThoughtLevels: levels },
     },
     {
@@ -736,7 +742,9 @@ describe("SessionStore", () => {
     },
   ])("thought level: $row", ({ apply, expected }) => {
     const store = new SessionStore();
-    store.upsertSession(makeSession("s", { modelId: "gemini-4-neon", thoughtLevel: "medium", availableThoughtLevels: levels }));
+    store.upsertSession(
+      makeSession("s", { modelId: "gemini-4-neon", thoughtLevel: "medium", availableThoughtLevels: levels }),
+    );
     apply(store);
     expect(store.getSession("s")).toMatchObject(expected);
   });
@@ -867,8 +875,10 @@ describe("SessionStore", () => {
 
   it.each<[string, (store: SessionStore) => void]>([
     ["applyConfig", (store) => store.applyConfig("s1", { modeId: "plan" })],
-    ["a mode update", (store) =>
-      store.applySessionUpdate("s1", { sessionUpdate: "current_mode_update", currentModeId: "plan" })],
+    [
+      "a mode update",
+      (store) => store.applySessionUpdate("s1", { sessionUpdate: "current_mode_update", currentModeId: "plan" }),
+    ],
   ])("%s changes the session before saving it, so a failing save loses nothing", (_name, change) => {
     const meta = createInMemorySessionMetaStore();
     const store = new SessionStore({ localMetaStore: meta });
@@ -954,15 +964,21 @@ describe("ask_question helpers", () => {
 
   it("only the latest ask counts: a newer answered ask masks an older pending one", () => {
     expect(findLastPendingAskQuestion([ask("old", "pending")])?.toolCallId).toBe("old");
-    expect(
-      findLastPendingAskQuestion([ask("old", "pending"), ask("new", "answered")]),
-    ).toBeUndefined();
+    expect(findLastPendingAskQuestion([ask("old", "pending"), ask("new", "answered")])).toBeUndefined();
   });
 
   it.each([
-    { row: "rawInput, multi-select kept", raw: { rawInput: { questions: [{ ...questions[0], is_multi_select: true }] } }, expected: [{ question: "Q?", options: ["a", "b"], is_multi_select: true }] },
+    {
+      row: "rawInput, multi-select kept",
+      raw: { rawInput: { questions: [{ ...questions[0], is_multi_select: true }] } },
+      expected: [{ question: "Q?", options: ["a", "b"], is_multi_select: true }],
+    },
     { row: "args", raw: { args: { questions } }, expected: questions },
-    { row: "args before rawInput", raw: { args: { questions }, rawInput: { questions: [{ question: "R?", options: ["x"] }] } }, expected: questions },
+    {
+      row: "args before rawInput",
+      raw: { args: { questions }, rawInput: { questions: [{ question: "R?", options: ["x"] }] } },
+      expected: questions,
+    },
     { row: "non-string option", raw: { args: { questions: [{ question: "Q?", options: [1] }] } }, expected: undefined },
     { row: "empty list", raw: { args: { questions: [] } }, expected: undefined },
     { row: "no input", raw: {}, expected: undefined },
@@ -1001,7 +1017,8 @@ describe("session updates through the store", () => {
     { row: "null clears the agent title", title: null, expected: undefined },
     {
       row: "ANSI/OSC/C1 escape sequences and C0/C1 control characters are stripped",
-      title: "Safe\u0007\u001b]52;c;aGVsbG8=\u0007\u001b[31mTitle\u001b]9;evil\u001b\\\u009b1m\u009d0;pwn\u009c\u0085\u0080\u009f!",
+      title:
+        "Safe\u0007\u001b]52;c;aGVsbG8=\u0007\u001b[31mTitle\u001b]9;evil\u001b\\\u009b1m\u009d0;pwn\u009c\u0085\u0080\u009f!",
       expected: "SafeTitle!",
     },
   ])("session_info_update over an existing title: $row", ({ title, expected }) => {
@@ -1141,8 +1158,16 @@ describe("session display title", () => {
       prompt: "Refactor   the\nauthentication   middleware   for   sessions",
       expected: "Refactor the authentication middleware …",
     },
-    { row: "emoji are never split", prompt: "🚀".repeat(45), expected: `${"🚀".repeat(FIRST_PROMPT_TITLE_MAX_CHARS - 1)}…` },
-    { row: "a 200 KB prompt", prompt: `   ${"a".repeat(200_000)}`, expected: `${"a".repeat(FIRST_PROMPT_TITLE_MAX_CHARS - 1)}…` },
+    {
+      row: "emoji are never split",
+      prompt: "🚀".repeat(45),
+      expected: `${"🚀".repeat(FIRST_PROMPT_TITLE_MAX_CHARS - 1)}…`,
+    },
+    {
+      row: "a 200 KB prompt",
+      prompt: `   ${"a".repeat(200_000)}`,
+      expected: `${"a".repeat(FIRST_PROMPT_TITLE_MAX_CHARS - 1)}…`,
+    },
     { row: "a short prompt is kept", prompt: "  Fix   it  ", expected: "Fix it" },
     { row: "terminal escapes are stripped (restored rows)", prompt: "a\u001b[2Jb", expected: "ab" },
   ])("first-prompt titles truncate by codepoint: $row", ({ prompt, expected }) => {
@@ -1190,9 +1215,7 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     const unsub = store.subscribeLocalMeta(() => {
       metaEmits += 1;
     });
-    store.upsertSession(
-      makeSession("s1", { cwd: "/repo", modelId: "gemini-4-neon", modeId: "auto" }),
-    );
+    store.upsertSession(makeSession("s1", { cwd: "/repo", modelId: "gemini-4-neon", modeId: "auto" }));
     expect(metaEmits).toBeGreaterThan(0);
 
     store.setSessionAdditionalDirectories("s1", ["/extra"]);
@@ -1272,7 +1295,7 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     }
 
     now = 10_000;
-        store.upsertSession(makeSession("s-thought"));
+    store.upsertSession(makeSession("s-thought"));
     store.beginTurn("s-thought", "think about this");
 
     now = 12_000;
@@ -1525,7 +1548,9 @@ describe("SessionStore local config and load helpers", () => {
     store.upsertSession(
       makeSession("s1", {
         status: "thinking",
-        entries: [assistantEntry({ id: "old", toolCalls: [call("cancelled", "in_progress"), call("done", "completed")] })],
+        entries: [
+          assistantEntry({ id: "old", toolCalls: [call("cancelled", "in_progress"), call("done", "completed")] }),
+        ],
         activeTurn: assistantEntry({ id: "t", text: "partial", toolCalls: [call("cut", "in_progress")] }),
       }),
     );
@@ -1689,13 +1714,35 @@ describe("tool result text", () => {
   });
 
   const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-  it.each<[string, string, { text?: string; head?: string; tail?: string; cut?: number; cutStartsWith?: string; maxLength?: number }]>([
+  it.each<
+    [
+      string,
+      string,
+      { text?: string; head?: string; tail?: string; cut?: number; cutStartsWith?: string; maxLength?: number },
+    ]
+  >([
     ["exactly the cap is kept whole", "y".repeat(4096), { text: "y".repeat(4096) }],
-    ["a failing run keeps its summary line", `${"noise\n".repeat(2000)}FAILED: 3 tests`, { head: "noise\n", tail: "FAILED: 3 tests", cut: 2048 }],
+    [
+      "a failing run keeps its summary line",
+      `${"noise\n".repeat(2000)}FAILED: 3 tests`,
+      { head: "noise\n", tail: "FAILED: 3 tests", cut: 2048 },
+    ],
     ["emoji are never split at either cut", `a${"😀".repeat(3000)}b`, { head: "a😀", tail: "😀b" }],
-    ["the tail scan starts inside a long OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(5000)}hidden.example\u0007last line`, { tail: "last line" }],
-    ["the entire bounded tail window is inside an OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(300_000)}hidden.example\u001b\\last line`, { tail: "last line" }],
-    ["a partial escape at the tail cut leaks nothing", `${"z".repeat(4000)}\u001b]8;;http://hidden.example\u0007${"w".repeat(2040)}\nlast line`, { tail: "last line" }],
+    [
+      "the tail scan starts inside a long OSC",
+      `${"z".repeat(5000)}\u001b]8;;${"x".repeat(5000)}hidden.example\u0007last line`,
+      { tail: "last line" },
+    ],
+    [
+      "the entire bounded tail window is inside an OSC",
+      `${"z".repeat(5000)}\u001b]8;;${"x".repeat(300_000)}hidden.example\u001b\\last line`,
+      { tail: "last line" },
+    ],
+    [
+      "a partial escape at the tail cut leaks nothing",
+      `${"z".repeat(4000)}\u001b]8;;http://hidden.example\u0007${"w".repeat(2040)}\nlast line`,
+      { tail: "last line" },
+    ],
     ["a hidden mark well before the cut is spelled out", `x\u200by\u202e`, { text: "x\\u200by\\u202e" }],
     [
       "hidden marks on both sides of the cut keep the cut at the real boundary",
@@ -1734,11 +1781,22 @@ describe("tool result text", () => {
     store.upsertSession(makeSession("s-c"));
     store.beginTurn("s-c", "go");
     const tc = () => store.getSession("s-c")!.activeTurn!.toolCalls[0]!;
-    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call", toolCallId: "t", title: "Run", kind: "execute", status: "pending", args: { CommandLine: "npm test -- a.ts" } });
+    store.applySessionUpdate("s-c", {
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      title: "Run",
+      kind: "execute",
+      status: "pending",
+      args: { CommandLine: "npm test -- a.ts" },
+    });
     expect(tc().command).toBe("npm test -- a.ts");
     store.applySessionUpdate("s-c", { sessionUpdate: "tool_call_update", toolCallId: "t", status: "in_progress" });
     expect(tc().command).toBe("npm test -- a.ts");
-    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call_update", toolCallId: "t", rawInput: { command: "npm test -- b.ts" } });
+    store.applySessionUpdate("s-c", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      rawInput: { command: "npm test -- b.ts" },
+    });
     expect(tc().command).toBe("npm test -- b.ts");
   });
 
@@ -1747,7 +1805,13 @@ describe("tool result text", () => {
     store.upsertSession(makeSession("s-u"));
     store.beginTurn("s-u", "go");
     const content = (text: string) => [{ type: "content", content: { type: "text", text } }];
-    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call", toolCallId: "t", title: "run", status: "in_progress", content: content("q".repeat(9000)) });
+    store.applySessionUpdate("s-u", {
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      title: "run",
+      status: "in_progress",
+      content: content("q".repeat(9000)),
+    });
     store.applySessionUpdate("s-u", { sessionUpdate: "tool_call_update", toolCallId: "t", status: "failed" });
     expect(store.getSession("s-u")!.activeTurn!.toolCalls[0]!.resultTextCut).toBe(2048);
     store.applySessionUpdate("s-u", { sessionUpdate: "tool_call_update", toolCallId: "t", content: content("short") });
@@ -1858,7 +1922,11 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   });
 
   it.each<[string, string[], string]>([
-    ["7-bit OSC, SGR and CSI", ["one \u001b]52;c;cHdu", "ZWQ=\u0007two \u001b", "[8mthree\u001b[", "0m four"], "one two three four"],
+    [
+      "7-bit OSC, SGR and CSI",
+      ["one \u001b]52;c;cHdu", "ZWQ=\u0007two \u001b", "[8mthree\u001b[", "0m four"],
+      "one two three four",
+    ],
     ["8-bit CSI", ["a\u009b3", "1mb"], "ab"],
     ["8-bit OSC 52", ["a\u009d52;c;cHdu", "ZWQ=\u0007b"], "ab"],
     ["7-bit DCS", ["a\u001bPq#0;", "2;0\u001b\\b"], "ab"],
@@ -1893,7 +1961,10 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     const done = store.getSession("s-1")!.entries.at(-1)!;
     const shown =
       sessionUpdate === "agent_thought_chunk"
-        ? done.blocks.filter((b) => b.kind === "thought").map((b) => b.text).join("")
+        ? done.blocks
+            .filter((b) => b.kind === "thought")
+            .map((b) => b.text)
+            .join("")
         : done.text;
     expect(shown).toBe(expected);
   });
@@ -2041,14 +2112,27 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     ["a session title", { sessionUpdate: "session_info_update", title: "T\u202eitle" }, (x) => x.title, "T\\u202eitle"],
     [
       "a diff",
-      { sessionUpdate: "tool_call", toolCallId: "d", title: "Edit", kind: "edit", status: "completed", content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: "b\ufeff\n" }] },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "d",
+        title: "Edit",
+        kind: "edit",
+        status: "completed",
+        content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: "b\ufeff\n" }],
+      },
       (x) => x.activeTurn!.toolCalls[0]!.diffs![0]!.newText,
       "b\\ufeff\n",
     ],
     ["Persian prose keeps its ZWNJ", agentChunk("می\u200cخواهم"), (x) => x.activeTurn!.text, "می\u200cخواهم"],
     [
       "the same ZWNJ in a tool result",
-      { sessionUpdate: "tool_call", toolCallId: "r", title: "run", status: "completed", content: [{ type: "content", content: text("می\u200cخواهم") }] },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "r",
+        title: "run",
+        status: "completed",
+        content: [{ type: "content", content: text("می\u200cخواهم") }],
+      },
       (x) => x.activeTurn!.toolCalls[0]!.resultText,
       "می\\u200cخواهم",
     ],
@@ -2121,6 +2205,63 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
   });
 
+  type HeldRow = "user" | "agent_message_chunk" | "agent_thought_chunk";
+  const heldUpdate = (kind: HeldRow, chunk: string) =>
+    kind === "user" ? userChunk(text(chunk)) : { sessionUpdate: kind, content: { type: "text", text: chunk } };
+  const shownText = (store: SessionStore, kind: HeldRow) => {
+    const turn = store.getSession("s-1")!.activeTurn!;
+    return kind === "agent_thought_chunk"
+      ? turn.blocks
+          .filter((b) => b.kind === "thought")
+          .map((b) => b.text)
+          .join("")
+      : turn.text;
+  };
+  const storeFor = (kind: HeldRow) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    if (kind !== "user") store.beginTurn("s-1", "go");
+    return store;
+  };
+
+  it.each<[HeldRow, "nothing" | "reset" | "remove"]>([
+    ["user", "nothing"],
+    ["agent_message_chunk", "nothing"],
+    ["agent_thought_chunk", "nothing"],
+    ["user", "reset"],
+    ["agent_message_chunk", "remove"],
+  ])("keeps a %s tail to its own store when another store with the same ids does %s", (kind, other) => {
+    const a = storeFor(kind);
+    const b = storeFor(kind);
+    a.applySessionUpdate("s-1", heldUpdate(kind, "x \u001b["));
+    b.applySessionUpdate("s-1", heldUpdate(kind, "31mred"));
+    expect(shownText(b, kind)).toBe("31mred");
+    if (other === "reset") b.resetTranscript("s-1");
+    if (other === "remove") b.removeSession("s-1");
+    a.applySessionUpdate("s-1", heldUpdate(kind, "31mok"));
+    expect(shownText(a, kind)).toBe("x ok");
+  });
+
+  it.each<HeldRow>(["user", "agent_message_chunk", "agent_thought_chunk"])(
+    "a %s chunk that only finishes a held escape keeps the next first character",
+    (kind) => {
+      const store = storeFor(kind);
+      for (const chunk of ["a \u001b[", "31m", "red"]) store.applySessionUpdate("s-1", heldUpdate(kind, chunk));
+      expect(shownText(store, kind)).toBe("a red");
+    },
+  );
+
+  it("a failed reload drops the replay's held tail when the snapshot comes back", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.resetTranscript("s-1");
+    store.applySessionUpdate("s-1", userChunk(text("q \u001b[")));
+    const replayTurn = store.getSession("s-1")!.activeTurn!;
+    store.restoreTranscript("s-1", { entries: [], activeTurn: { ...replayTurn, text: "" }, taskSteps: null });
+    store.applySessionUpdate("s-1", userChunk(text("31mb")));
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
+  });
+
   it("forgets a held escape when the transcript is reset", () => {
     const store = storeWithSession();
     const send = (text: string) =>
@@ -2145,9 +2286,7 @@ describe("checkout lookups", () => {
   type Held = { cwd: string; resolve: (info: CheckoutInfo) => void };
   function heldReader() {
     const calls: Held[] = [];
-    const read = vi.fn(
-      (cwd: string) => new Promise<CheckoutInfo>((resolve) => calls.push({ cwd, resolve })),
-    );
+    const read = vi.fn((cwd: string) => new Promise<CheckoutInfo>((resolve) => calls.push({ cwd, resolve })));
     return { calls, read };
   }
   const onBranch = (cwd: string, branch: string): CheckoutInfo => ({
@@ -2158,8 +2297,7 @@ describe("checkout lookups", () => {
     branch,
     head: "abc1234",
   });
-  const badgeOf = (store: SessionStore, id: string) =>
-    store.getBadgeSummaries().find((b) => b.sessionId === id);
+  const badgeOf = (store: SessionStore, id: string) => store.getBadgeSummaries().find((b) => b.sessionId === id);
 
   it("coalesces a refresh while one is in flight into one more read, and subscribers see the latest", async () => {
     const reader = heldReader();

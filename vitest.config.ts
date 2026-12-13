@@ -3,6 +3,13 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "node",
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/mascot/model-art.generated.ts"],
+      thresholds: { lines: 94.56, branches: 87.64, functions: 94.76, statements: 93.64 },
+      reporter: ["text-summary", "json-summary"],
+    },
     setupFiles: ["tests/helpers/setup.ts"],
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
     // Scenario tests drive a real App over JSON-RPC step by step. They take

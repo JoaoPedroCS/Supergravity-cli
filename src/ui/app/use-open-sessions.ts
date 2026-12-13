@@ -20,11 +20,7 @@ function sessionSnapshot(session: SessionState): PersistedOpenSession {
 }
 
 function hasPersistableContent(session: SessionState): boolean {
-  return (
-    session.entries.length > 0 ||
-    session.firstPrompt !== undefined ||
-    session.activeTurn !== null
-  );
+  return session.entries.length > 0 || session.firstPrompt !== undefined || session.activeTurn !== null;
 }
 
 /**

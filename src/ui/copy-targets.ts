@@ -70,9 +70,7 @@ export function extractCopyTargets(
     targets.push({
       id: `code-${newest.id}-${codeIndex}`,
       kind: "code",
-      label: lang
-        ? `Code block #${codeIndex} (${lang})`
-        : `Code block #${codeIndex}`,
+      label: lang ? `Code block #${codeIndex} (${lang})` : `Code block #${codeIndex}`,
       preview: formatPreview(body),
       text: body,
     });
