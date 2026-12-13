@@ -30,8 +30,13 @@ export interface PromptQueue {
    * hidden keepalive for it); false when this session already has a send in flight.
    */
   sendFirst(sessionId: string, prompt: QueuedPrompt): boolean;
-  /** Cancels any running turn and dispatches `prompt` (or the queued head) immediately. */
-  forceSend(sessionId: string, prompt?: QueuedPrompt): boolean;
+  /** The prompt the queue would send next, if any. */
+  peekHead(sessionId: string): QueuedPrompt | undefined;
+  /**
+   * Cancels any running turn and dispatches `prompt` (or the queued head) immediately.
+   * `alreadyCancelled`: the turn's cancel was requested already (`Ctrl+X Ctrl+S`), so not again.
+   */
+  forceSend(sessionId: string, prompt?: QueuedPrompt, alreadyCancelled?: boolean): boolean;
   /** Aborts any pending force-send for `sessionId`. */
   clearPendingForceSend(sessionId: string): void;
 }
@@ -220,8 +225,13 @@ export function usePromptQueue({
     pendingForceSendRef.current.delete(sessionId);
   }, []);
 
+  const peekHead = useCallback(
+    (sessionId: string): QueuedPrompt | undefined => queuesRef.current.get(sessionId)?.[0],
+    [],
+  );
+
   const forceSend = useCallback(
-    (sessionId: string, prompt?: QueuedPrompt): boolean => {
+    (sessionId: string, prompt?: QueuedPrompt, alreadyCancelled = false): boolean => {
       const session = store.getSession(sessionId);
       if (!session) return false;
 
@@ -246,7 +256,7 @@ export function usePromptQueue({
       }
 
       pendingForceSendRef.current.set(sessionId, target);
-      if (isSessionBusy(session.status)) {
+      if (isSessionBusy(session.status) && !alreadyCancelled) {
         void Promise.resolve(cancelTurnRef.current?.(sessionId)).catch(() => {});
       }
       return true;
@@ -261,6 +271,7 @@ export function usePromptQueue({
     popLast,
     resume,
     sendFirst,
+    peekHead,
     forceSend,
     clearPendingForceSend,
   };

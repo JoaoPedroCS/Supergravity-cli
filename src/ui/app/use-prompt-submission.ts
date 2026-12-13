@@ -36,7 +36,7 @@ import {
   dispatchSlash,
   type SessionlessSlashContext,
 } from "./slash-dispatch.js";
-import { usePromptQueue, type PromptQueues } from "./use-prompt-queue.js";
+import { usePromptQueue, type QueuedPrompt, type PromptQueues } from "./use-prompt-queue.js";
 
 /**
  * Record a submitted prompt in the local history (trimmed copy; the sent text is unchanged).
@@ -335,15 +335,29 @@ export function usePromptSubmission({
     ],
   );
 
+  /** The last interrupt: the turn it cancelled and the queue head at the time. */
+  const interruptRef = useRef<{ sessionId: string; turnId: string | null; head: QueuedPrompt | undefined } | null>(null);
+
   const dispatchUserPrompt = useCallback(
     (text: string, attachments: PromptAttachments | undefined, force: boolean) => {
       const session = activeSessionRef.current;
       const sessionId = session?.sessionId ?? null;
+      // A force-send right after an interrupt of this turn reuses that cancel instead of another.
+      const interrupt = force ? interruptRef.current : null;
+      if (force) interruptRef.current = null;
+      const interrupted =
+        interrupt !== null &&
+        interrupt.sessionId === sessionId &&
+        (session?.activeTurn?.id === interrupt.turnId || !isSessionTurnRunning(session?.status ?? "idle"));
 
       if (force && !text && !(attachments?.images?.length)) {
         if (sessionId) {
           setBannerError(null);
-          promptQueue.forceSend(sessionId);
+          if (!interrupted) promptQueue.forceSend(sessionId);
+          // Only the head queued at the interrupt, never one that moved up after a natural end.
+          else if (interrupt.head && promptQueue.peekHead(sessionId) === interrupt.head) {
+            promptQueue.forceSend(sessionId, undefined, true);
+          }
         }
         return;
       }
@@ -395,7 +409,7 @@ export function usePromptSubmission({
       };
       recordPromptHistory(localHistoryStore, text, session.cwd || launchFolder, onHistoryRecorded);
       if (force) {
-        promptQueue.forceSend(sessionId, prompt);
+        promptQueue.forceSend(sessionId, prompt, interrupted);
         return;
       }
       if (isSessionTurnRunning(session.status)) {
@@ -416,6 +430,7 @@ export function usePromptSubmission({
       sendPromptNow,
       promptQueue.enqueue,
       promptQueue.sendFirst,
+      promptQueue.peekHead,
       promptQueue.forceSend,
       localHistoryStore,
       onHistoryRecorded,
@@ -456,10 +471,12 @@ export function usePromptSubmission({
   }, [activeSessionRef, promptInputRef, promptQueue.popLast, promptQueue.enqueue]);
 
   const handleCancelTurn = useCallback(() => {
-    const sessionId = activeSessionRef.current?.sessionId;
+    const session = activeSessionRef.current;
+    const sessionId = session?.sessionId;
     if (!sessionId) {
       return;
     }
+    interruptRef.current = { sessionId, turnId: session.activeTurn?.id ?? null, head: promptQueue.peekHead(sessionId) };
     promptQueue.clearPendingForceSend(sessionId);
     pendingCompactRef.current.delete(sessionId);
     setBannerError(null);
@@ -469,6 +486,7 @@ export function usePromptSubmission({
     activeSessionRef,
     client,
     promptQueue.clearPendingForceSend,
+    promptQueue.peekHead,
     setBannerError,
     showStatusNotice,
   ]);

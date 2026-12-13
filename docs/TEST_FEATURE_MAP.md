@@ -105,7 +105,9 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `/copy` targets: response and code blocks, 256-char preview → CB "extractCopyTargets"; PM "CopyPicker labels"; PM "bounds copy previews to 256 characters"
 
 ## 8. Running turn and queue (owner: PQ)
-- `Esc`/`Ctrl+X` cancel, `Enter` queues, `↑` pops newest, per-session drain, pause/resume, `Ctrl+G`/`Ctrl+Enter` force-send, failed send restores draft → PQ "running turn: queue, ↑ recall"; PQ "a running queue is not paused"; PI "PromptInput turn and submit keys"
+- `Esc`/`Ctrl+X` cancel, `Enter` queues, `↑` pops newest, per-session drain, pause/resume, `Ctrl+X Ctrl+S`/`Ctrl+Enter` force-send, failed send restores draft → PQ "running turn: queue, ↑ recall"; PQ "a running queue is not paused"; PI "PromptInput turn and submit keys"
+- `Ctrl+X` chord: one chunk or two, expires after 1.5 s, on a new turn, focus or session change; never inside `Ctrl+R` search → PI "PromptInput turn and submit keys"; PI "PromptInput Ctrl+X chord expiry"; PI "PromptInput Ctrl+R reverse search"
+- `Ctrl+G` external editor: expanded pastes, image labels kept or refused, stale draft wins, never sends; session prompt and Agents draft bar; `$VISUAL`/`$EDITOR`/`vi`, private file removed; cooked terminal with signal keys off, editor gets every key, agy survives a typed Ctrl+C → PI "PromptInput Ctrl+G external editor"; A "Ctrl+G edits the draft"; WU "external editor (Ctrl+G)"; C "Ctrl+G hands a cooked terminal"
 - Background queues drain independently → PQ "drains a background session's queue"
 - Queue rows (≤3 + overflow), narrow title → PQ "queuedPromptRows counts"; PQ "shortens the queue title"
 
@@ -273,7 +275,7 @@ Format: what → why untestable → how to check. Also do the per-release list i
 - Emoji/CJK/ZWJ widths outside tmux → terminals disagree → `漢字 👨‍👩‍👧 🇧🇷 é` in macOS Terminal and Windows conhost.
 - DEC 2026 sync preventing tearing → visible effect not capturable (wrapping is asserted) → resize fast in a 2026-capable terminal.
 - Real SGR mouse events; Shift+drag native selection → terminal-side → wheel, click, drag, Shift+drag per terminal.
-- Shift+Enter / Ctrl+Enter in legacy terminals → same bytes as Enter; terminal limit → none (fallbacks `\`+Enter, Alt+Enter, Ctrl+G).
+- Shift+Enter / Ctrl+Enter in legacy terminals → same bytes as Enter; terminal limit → none (fallbacks `\`+Enter, Alt+Enter, Ctrl+X Ctrl+S).
 - Bytes sent for Ctrl+Backspace, Ctrl+Shift+C, Ctrl+V → terminal and config dependent (VTE sends `^H`: one char deleted) → try them per terminal after key-handling changes.
 - Kitty keyboard support per terminal → terminal-side (negotiation is tested) → Ctrl+Shift+C in kitty, WezTerm, foot, Ghostty.
 - Never reading `~/.gemini`, agy tokens or the keyring at runtime → a test proves only paths it runs (static check exists) → review any new `$HOME` access.

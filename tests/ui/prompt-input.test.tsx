@@ -5,6 +5,7 @@ import path from "node:path";
 import React, { act } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ClipboardContent } from "../../src/input/clipboard.js";
+import type { EditorResult } from "../../src/input/external-editor.js";
 import { ClipboardImageError, IMAGES_UNSUPPORTED_MESSAGE } from "../../src/input/clipboard.js";
 import type { WorkspaceEntry, WorkspaceListing } from "../../src/input/workspace-files.js";
 
@@ -24,6 +25,7 @@ import {
   type PromptInputProps,
 } from "../../src/ui/PromptInput.js";
 import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
+import { CHORD_TIMEOUT_MS } from "../../src/ui/use-key-chord.js";
 import {
   computeMouseSelection,
   computeVisualRows,
@@ -51,6 +53,7 @@ const CTRL_W = "\u0017";
 const CTRL_R = "\u0012";
 const CTRL_G = "\u0007";
 const CTRL_X = "\u0018";
+const CTRL_S = "\u0013";
 const CTRL_V = "\u0016";
 const ALT_BS = "\u001b\u007f";
 const CTRL_LEFT = "\u001b[1;5D";
@@ -670,6 +673,7 @@ describe("PromptInput turn and submit keys", () => {
     notFrame?: RegExp;
     commands?: AvailableCommand[];
     escapeIdles?: number;
+    chord?: boolean;
   };
   const ROWS: Record<string, Row> = {
     "Esc when idle never cancels": { keys: [ESC], escapeIdles: 1 },
@@ -705,14 +709,39 @@ describe("PromptInput turn and submit keys", () => {
     },
     "Ctrl+Enter with NumLock on": { running: true, keys: ["numlock", "\u001b[13;133u"], forceSends: [["numlock"]] },
     "raw LF never force-sends": { running: true, keys: ["line1", "\n", "line2", "\r"], submits: [["line1\nline2"]] },
-    "Ctrl+G (BEL) force-sends the draft": { running: true, keys: ["send now", CTRL_G], forceSends: [["send now"]] },
-    "Ctrl+G on an empty prompt sends ''": { running: true, keys: [CTRL_G], forceSends: [[""]] },
-    "kitty Ctrl+G press + release fires once": {
+    "Ctrl+X Ctrl+S in one chunk cancels once and force-sends the draft": {
       running: true,
-      keys: ["kitty g", "\u001b[103;5:1u", "\u001b[103;5:3u"],
-      forceSends: [["kitty g"]],
+      chord: true,
+      keys: ["send now", [CTRL_X, CTRL_S]],
+      cancels: 1,
+      forceSends: [["send now"]],
     },
-    "Ctrl+Shift+G does not force-send": { running: true, keys: ["not shift", "\u001b[103;6u"] },
+    "Ctrl+X, then Ctrl+S after a render, force-sends the draft": {
+      running: true,
+      chord: true,
+      keys: ["send now", CTRL_X, { run: (h) => expect(spy(h.props.onNotice).mock.calls.at(-1)?.[0]).toMatch(/Ctrl\+S/) }, CTRL_S],
+      cancels: 1,
+      forceSends: [["send now"]],
+    },
+    "Ctrl+X Ctrl+S on an empty prompt sends '' (the queued head)": { running: true, chord: true, keys: [CTRL_X, CTRL_S], cancels: 1, forceSends: [[""]] },
+    "Ctrl+X Ctrl+S when idle sends the draft": { chord: true, keys: ["idle", CTRL_X, CTRL_S], forceSends: [["idle"]] },
+    "Ctrl+X Ctrl+S on an idle empty prompt sends ''": { chord: true, keys: [CTRL_X, CTRL_S], forceSends: [[""]] },
+    "kitty Ctrl+X Ctrl+S press + release fires once": {
+      running: true,
+      chord: true,
+      keys: ["kitty", "\u001b[120;5:1u", "\u001b[120;5:3u", "\u001b[115;5:1u", "\u001b[115;5:3u"],
+      cancels: 1,
+      forceSends: [["kitty"]],
+    },
+    "a key after Ctrl+X ends the chord and still types": {
+      chord: true,
+      keys: ["ab", CTRL_X, "c", CTRL_S],
+      frame: /abc/,
+    },
+    "a paste after Ctrl+X ends the chord": { chord: true, keys: ["ab", CTRL_X, paste("c"), CTRL_S], frame: /abc/ },
+    "Ctrl+S alone does nothing": { running: true, chord: true, keys: ["draft", CTRL_S], frame: /draft/ },
+    "without chord keys (Agents, no session) Ctrl+X Ctrl+S never sends": { running: true, keys: ["draft", CTRL_X, CTRL_S], cancels: 1 },
+    "Ctrl+G never sends": { running: true, chord: true, keys: ["draft", CTRL_G], frame: /draft/ },
     "kitty Shift+Enter release is ignored with the slash menu open": {
       commands: [{ name: "model", description: "Switch model" }],
       keys: ["/mo", KITTY_SHIFT_ENTER, "\u001b[13;2:3u", "x", "\r"],
@@ -730,6 +759,8 @@ describe("PromptInput turn and submit keys", () => {
       availableCommands: row.commands ?? [],
       onSubmitEmpty,
       onEscapeIdle,
+      chordKeys: row.chord ?? false,
+      onNotice: vi.fn(),
     });
     await h.press(...row.keys);
     expect(h.props.onCancel).toHaveBeenCalledTimes(row.cancels ?? 0);
@@ -740,6 +771,137 @@ describe("PromptInput turn and submit keys", () => {
     expect(onEscapeIdle).toHaveBeenCalledTimes(row.escapeIdles ?? 0);
     if (row.frame) expect(h.frame()).toMatch(row.frame);
     if (row.notFrame) expect(h.frame()).not.toMatch(row.notFrame);
+  });
+});
+
+describe("PromptInput Ctrl+G external editor", () => {
+  type Row = {
+    keys: Step[];
+    /** What the editor returns for the text it was given. */
+    edit: (text: string) => EditorResult;
+    /** Keys typed while the editor is still open. */
+    during?: Step[];
+    sees?: string;
+    submits?: { text: string; images?: PromptImage[] };
+    error?: RegExp;
+    frame?: RegExp;
+  };
+  const ROWS: Record<string, Row> = {
+    "an edit replaces the draft with the cursor at the end": {
+      keys: ["hello"],
+      edit: (t) => ({ kind: "edited", text: `${t} world` }),
+      sees: "hello",
+      submits: { text: "hello world!" },
+    },
+    "the editor sees a folded paste expanded, and a multi-line edit comes back": {
+      keys: [paste(PASTE_12)],
+      edit: (t) => ({ kind: "edited", text: t.replace("p12", "p12\nmore") }),
+      sees: PASTE_12,
+      submits: { text: `${PASTE_12}\nmore!` },
+    },
+    "image labels that survive keep their images": {
+      keys: ["see ", CTRL_V],
+      edit: (t) => ({ kind: "edited", text: `${t}now` }),
+      sees: "see [Image #1] ",
+      submits: { text: "see [Image #1] now!", images: [PNG_A] },
+    },
+    "an edit that drops an image label is refused": {
+      keys: ["see ", CTRL_V],
+      edit: () => ({ kind: "edited", text: "see now" }),
+      error: /\[Image #N\] labels/,
+      frame: /see \[Image #1\]/,
+    },
+    "a literal [Image #1] pasted before a real image is ambiguous and refused": {
+      keys: [paste(`${PASTE_12}\n[Image #1]`), CTRL_V],
+      edit: (t) => ({ kind: "edited", text: `${t} x` }),
+      error: /\[Image #N\] labels/,
+    },
+    "a draft typed while the editor is open wins": {
+      keys: ["draft"],
+      during: ["x"],
+      edit: () => ({ kind: "edited", text: "from editor" }),
+      error: /changed while the editor was open/,
+      frame: /draftx/,
+    },
+    "an unchanged file keeps the draft": { keys: ["keep"], edit: () => ({ kind: "unchanged" }), submits: { text: "keep!" } },
+    "a failed launch shows why and keeps the draft": {
+      keys: ["keep"],
+      edit: () => ({ kind: "failed", message: "Couldn't start vi" }),
+      error: /Couldn't start vi/,
+      submits: { text: "keep!" },
+    },
+  };
+
+  it.each(Object.entries(ROWS))("%s", async (_name, row) => {
+    let finish!: () => void;
+    const editDraft = vi.fn(
+      (text: string) => new Promise<EditorResult>((resolve) => (finish = () => resolve(row.edit(text)))),
+    );
+    const h = await renderInput({ isTurnRunning: true, editDraft });
+    await h.press(...row.keys, CTRL_G, ...(row.during ?? []), { run: () => finish() });
+    expect(editDraft).toHaveBeenCalledTimes(1);
+    if (row.sees !== undefined) expect(editDraft.mock.calls[0]![0]).toBe(row.sees);
+    if (row.error) await vi.waitFor(() => expect(spy(h.props.onAttachError).mock.calls.at(-1)?.[0]).toMatch(row.error!));
+    else expect(h.props.onAttachError).not.toHaveBeenCalled();
+    if (row.frame) await vi.waitFor(() => expect(h.frame()).toMatch(row.frame!));
+    expect(h.props.onForceSend).not.toHaveBeenCalled();
+    if (row.submits) {
+      await h.press("!", "\r");
+      const [text, chip] = h.submits().at(-1) ?? [];
+      expect(chip ? (chip as { displayText: string }).displayText : text).toBe(row.submits.text);
+      expect((chip as { images?: PromptImage[] } | undefined)?.images).toEqual(row.submits.images);
+    }
+  });
+});
+
+describe("PromptInput Ctrl+X chord expiry", () => {
+  const EXPIRE: Record<string, (h: Rendered) => Promise<void>> = {
+    "just under the timeout (control: still armed)": async () => {
+      await act(async () => {
+        vi.advanceTimersByTime(CHORD_TIMEOUT_MS - 1);
+      });
+    },
+    "the same turn rerenders (control: still armed)": async (h) => {
+      await act(async () => {
+        h.instance.rerender(<PromptInput {...h.props} turnKey="turn-1" />);
+      });
+    },
+    "the timeout passes": async () => {
+      await act(async () => {
+        vi.advanceTimersByTime(CHORD_TIMEOUT_MS);
+      });
+    },
+    "a new turn starts": async (h) => {
+      await act(async () => {
+        h.instance.rerender(<PromptInput {...h.props} turnKey="turn-2" />);
+      });
+    },
+    "the prompt loses focus": async (h) => {
+      await act(async () => {
+        h.instance.rerender(<PromptInput {...h.props} disabled />);
+      });
+      await act(async () => {
+        h.instance.rerender(<PromptInput {...h.props} />);
+      });
+    },
+    "the session changes": async (h) => {
+      await act(async () => {
+        h.instance.rerender(<PromptInput {...h.props} sessionKey="other" />);
+      });
+    },
+  };
+
+  it.each(Object.keys(EXPIRE))("Ctrl+X, then %s, then Ctrl+S", async (name) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const h = await renderInput({ isTurnRunning: true, chordKeys: true, turnKey: "turn-1", sessionKey: "s1", onNotice: vi.fn() });
+      await h.press(CTRL_X);
+      await EXPIRE[name]!(h);
+      await h.press(CTRL_S);
+      expect(h.props.onForceSend).toHaveBeenCalledTimes(name.includes("control") ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -945,18 +1107,21 @@ describe("PromptInput Ctrl+R reverse search", () => {
     ["Ctrl+R wraps around", ["wip", CTRL_R, "fix", CTRL_R, CTRL_R, CTRL_R, "\r", "\r"], null, ["fix footer alignment"]],
     ["Backspace edits the query", ["wip", CTRL_R, "fixx", BS, "\r", "\r"], null, ["fix login bug"]],
     ["Esc restores the draft", ["wip", CTRL_R, "fix", ESC, "\r"], null, ["wip"]],
-    ["Ctrl+G cancels instead of force-sending", ["wip", CTRL_R, "fix", CTRL_G, "\r"], null, ["wip"]],
+    ["Ctrl+G cancels the search, not opening the editor", ["wip", CTRL_R, "fix", CTRL_G, "\r"], null, ["wip"]],
+    ["Ctrl+X Ctrl+S while searching never force-sends", ["wip", CTRL_R, "fix", CTRL_X, CTRL_S, ESC, "\r"], null, ["wip"]],
     ["Enter with no match restores the draft", ["wip", CTRL_R, "zzz", "\r", "\r"], null, ["wip"]],
   ];
 
   it.each(ROWS)("%s", async (_name, keys, frame, submitted) => {
-    const h = await renderInput({ columns: 80, isTurnRunning: true, historyEntries: HISTORY });
+    const editDraft = vi.fn(async () => ({ kind: "unchanged" as const }));
+    const h = await renderInput({ columns: 80, isTurnRunning: true, historyEntries: HISTORY, chordKeys: true, editDraft });
     await h.press(...keys);
     if (frame) expect(h.frame()).toMatch(frame);
     else expect(h.frame()).not.toContain("reverse-i-search");
     expect(h.submits()).toEqual(submitted ? [submitted] : []);
     expect(h.props.onForceSend).not.toHaveBeenCalled();
     expect(h.props.onCancel).not.toHaveBeenCalled();
+    expect(editDraft).not.toHaveBeenCalled();
   });
 });
 

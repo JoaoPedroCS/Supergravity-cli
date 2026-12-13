@@ -1,4 +1,5 @@
 import { promptRestRows } from "./app/use-layout-budget.js";
+import type { EditDraft } from "./use-external-editor.js";
 import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text } from "ink";
@@ -75,6 +76,7 @@ export interface SessionSwitcherProps {
   historyEntries?: readonly string[];
   /** Whether the draft may attach images (`promptCapabilities.image`). */
   imagesSupported?: boolean;
+  editDraft?: EditDraft;
   onAttachError?: (message: string) => void;
   /** The slash commands the draft offers (the ones that work without a session). */
   slashFilter?: (name: string) => boolean;
@@ -145,6 +147,7 @@ export function SessionSwitcher({
   onSubmitPrompt,
   historyEntries,
   imagesSupported,
+  editDraft,
   onAttachError,
   slashFilter,
   draftHint,
@@ -424,6 +427,7 @@ export function SessionSwitcher({
           {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
           {...(historyEntries !== undefined ? { historyEntries } : {})}
           {...(imagesSupported !== undefined ? { imagesSupported } : {})}
+          {...(editDraft ? { editDraft } : {})}
           {...(mouseEnabled !== undefined ? { mouseEnabled } : {})}
           {...(slashFilter ? { slashFilter } : {})}
           onActivateSelectedRow={() => {

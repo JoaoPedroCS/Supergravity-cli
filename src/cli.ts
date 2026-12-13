@@ -60,6 +60,7 @@ import {
   type SmoothResizeController,
 } from "./ui/terminal.js";
 import { errorMessage } from "./util/guards.js";
+import { releaseActiveEditor } from "./input/external-editor.js";
 import { stripTerminalControls } from "./util/terminal-text.js";
 
 export interface MainDeps {
@@ -163,6 +164,7 @@ export function formatCliHelp(stateDir: string): string {
     "  NODE_ENV=development               Run React's development build (slower)",
     "  SUPERGRAVITY_DEBUG=1               Same as --debug",
     "  SUPERGRAVITY_REDUCED_MOTION=1      Stop animations (also Settings > Config)",
+    "  VISUAL, EDITOR                     Editor for Ctrl+G (default vi)",
     "  XDG_STATE_HOME                     Base directory for the state directory below",
     "                                     (%LOCALAPPDATA% on Windows)",
     "",
@@ -522,6 +524,7 @@ async function runMain(
       return;
     }
     syncCleanedUp = true;
+    releaseActiveEditor();
     client.stopSync?.();
     quotaManager.dispose();
     remoteControl?.dispose();
@@ -539,6 +542,7 @@ async function runMain(
     }
     cleanupPromise = (async () => {
       // Dispose first so a hanging client.stop() cannot keep background probes alive.
+      releaseActiveEditor();
       quotaManager.dispose();
       remoteControl?.dispose();
       try {

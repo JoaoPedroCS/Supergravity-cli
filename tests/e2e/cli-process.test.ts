@@ -1124,6 +1124,73 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   );
 
   it(
+    "Ctrl+G hands a cooked terminal with signal keys off to the editor, which gets every key; agy survives a typed Ctrl+C and the edit comes back",
+    { timeout: 30_000 },
+    async () => {
+      const { tmp, recordFile, env } = makeEnv();
+      const editor = path.join(tmp, "fake-editor.mjs");
+      const report = path.join(tmp, "editor-report.json");
+      fs.writeFileSync(
+        editor,
+        `import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+const file = process.argv.at(-1);
+const stty = execFileSync("stty", ["-a"], { stdio: ["inherit", "pipe", "pipe"], encoding: "utf8" });
+process.stdout.write("EDITOR READY\\n");
+let input = "";
+process.stdin.on("data", (d) => {
+  input += d;
+  if (!input.includes("\\n")) return;
+  const line = input.slice(0, input.indexOf("\\n"));
+  fs.writeFileSync(report, JSON.stringify({ stty, draft: fs.readFileSync(file, "utf8"), line }));
+  fs.writeFileSync(file, "edited " + line.replace("\\u0003", "^C"));
+  process.exit(0);
+});
+const report = ${JSON.stringify(report)};
+`,
+      );
+      const proc = spawnCliTty([], {
+        ...env,
+        FAKE_AGY_RECORD_FILE: recordFile,
+        SGY_PTY_JOB_CONTROL: "1",
+        VISUAL: `"${process.execPath}" "${editor}"`,
+      });
+      const typeKeys = (bytes: string) =>
+        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await waitForPrompt(proc);
+      typeKeys("my draft");
+      await waitForPrompt(proc, "my draft");
+      const agyPid = (JSON.parse(
+        fs.readFileSync(recordFile, "utf8").split("\n").find((l) => l.includes('"spawn"'))!,
+      ) as { pid: number }).pid;
+      const mark = proc.getStdout().length;
+      typeKeys("\u0007");
+      await vi.waitFor(() => expect(proc.getStdout().slice(mark)).toContain("EDITOR READY"), { timeout: 10_000 });
+      typeKeys("\u0003hello\r");
+      await vi.waitFor(
+        () => expect(stripVTControlCharacters(proc.getStdout().slice(mark))).toContain("edited ^Chello"),
+        { timeout: 10_000 },
+      );
+      const seen = JSON.parse(fs.readFileSync(report, "utf8")) as { stty: string; draft: string; line: string };
+      expect(seen.draft).toBe("my draft");
+      expect(seen.line).toBe("\u0003hello");
+      expect(seen.stty).toMatch(/(^|\s)-isig(\s|$)/);
+      expect(seen.stty).toMatch(/(^|\s)icanon(\s|$)/);
+      expect(() => process.kill(agyPid, 0)).not.toThrow();
+      // Back in raw mode, Ctrl+C clears the draft and a double Ctrl+C still exits 130.
+      await proc.waitForRawMode();
+      const exitMark = proc.getStdout().length;
+      typeKeys("\u0003");
+      typeKeys("\u0003");
+      await vi.waitFor(() => expect(proc.getStdout().slice(exitMark)).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
+      typeKeys("\u0003");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      const rpcs = fs.readFileSync(recordFile, "utf8").split("\n").filter((l) => l.includes('"session/prompt"'));
+      expect(rpcs).toEqual([]);
+    },
+  );
+
+  it(
     "Ctrl+Z without job control (an orphaned process group) says so and the app comes straight back",
     { timeout: 20_000 },
     async () => {

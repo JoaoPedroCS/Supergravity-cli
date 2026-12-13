@@ -98,6 +98,8 @@ sgy --version
 | `Ctrl+L` | Clear and repaint the screen |
 | `Ctrl+Z` | Suspend to the shell (`fg` resumes; agy pauses with it). Not on Windows |
 | `Esc` / `Ctrl+X` | Interrupt the running turn |
+| `Ctrl+X Ctrl+S` / `Ctrl+Enter` | Interrupt and send the draft now (an empty draft sends the next queued prompt) |
+| `Ctrl+G` | Edit the draft in `$VISUAL` / `$EDITOR`; nothing is sent until you press `Enter`. Not on Windows yet |
 | `/model` · `/effort` | Switch model and reasoning effort mid-session |
 | `/context` · `/usage` | Inspect context breakdown and account quota |
 | `/focus` · `/config` | Toggle compact focus mode or open settings |

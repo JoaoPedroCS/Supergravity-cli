@@ -28,6 +28,12 @@ import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
+import {
+  editedDraftText,
+  editTextInEditor,
+  resolveEditor,
+  splitCommandLine,
+} from "../../src/input/external-editor.js";
 
 // ---- workspace-files ----
 const tempDirs: string[] = [];
@@ -1042,5 +1048,102 @@ describe("workspaceRelativePath", () => {
     expect(workspaceRelativePath(path.resolve("/other/b.ts"), root)).toBe(path.resolve("/other/b.ts"));
     expect(workspaceRelativePath(root, root)).toBe(root);
     expect(workspaceRelativePath(path.join(root, "c.ts"))).toBe(path.join(root, "c.ts"));
+  });
+});
+
+describe("external editor (Ctrl+G)", () => {
+  it.each([
+    ["code --wait", ["code", "--wait"]],
+    ['"C:\\Program Files\\ed.exe" --wait', ["C:\\Program Files\\ed.exe", "--wait"]],
+    ["'my editor'  -f", ["my editor", "-f"]],
+    ['emacs ""', ["emacs", ""]],
+    ["  ", []],
+  ])("splitCommandLine(%j)", (line, words) => {
+    expect(splitCommandLine(line)).toEqual(words);
+  });
+
+  it.each([
+    ["VISUAL wins over EDITOR", { VISUAL: "code --wait", EDITOR: "nano" }, "linux", { cmd: "code", args: ["--wait"] }],
+    ["a blank VISUAL falls through to EDITOR", { VISUAL: "  ", EDITOR: "nano" }, "linux", { cmd: "nano", args: [] }],
+    ["nothing set → vi", {}, "darwin", { cmd: "vi", args: [] }],
+    ["nothing set on Windows → notepad.exe", {}, "win32", { cmd: "notepad.exe", args: [] }],
+  ] as const)("resolveEditor: %s", (_name, env, platform, expected) => {
+    expect(resolveEditor({ ...env }, platform)).toEqual(expected);
+  });
+
+  it.each([
+    ["the same bytes", "draft", "draft", { kind: "unchanged" }],
+    ["only an added final newline", "draft", "draft\n", { kind: "unchanged" }],
+    ["CRLF line endings", "a\nb", "a\r\nb\r\nc\r\n", { kind: "edited", text: "a\nb\nc" }],
+    ["a kept final newline", "a\n", "a\nb\n", { kind: "edited", text: "a\nb\n" }],
+    ["one added newline only (a blank last line stays)", "a", "a\n\n", { kind: "edited", text: "a\n" }],
+    ["an emptied file", "draft", "", { kind: "edited", text: "" }],
+  ] as const)("editedDraftText: %s", (_name, original, saved, expected) => {
+    expect(editedDraftText(original, saved)).toEqual(expected);
+  });
+
+  /** A fake editor: a Node script that edits the file it is given as FAKE_EDIT says. */
+  function fakeEditorEnv(mode: string, report?: string): NodeJS.ProcessEnv {
+    const dir = makeTempDir("sg-fake-editor-");
+    const script = path.join(dir, "edit.mjs");
+    fs.writeFileSync(
+      script,
+      `import fs from "node:fs";
+import path from "node:path";
+const file = process.argv.at(-1);
+const mode = process.env.FAKE_EDIT;
+if (process.env.FAKE_REPORT) {
+  fs.writeFileSync(process.env.FAKE_REPORT, JSON.stringify({
+    argv: process.argv.slice(2),
+    fileMode: fs.statSync(file).mode & 0o777,
+    dirMode: fs.statSync(path.dirname(file)).mode & 0o777,
+    file,
+  }));
+}
+if (mode === "append") fs.appendFileSync(file, " edited\\n");
+if (mode === "fail") process.exit(3);
+`,
+    );
+    return {
+      ...process.env,
+      VISUAL: `"${process.execPath}" "${script}"`,
+      FAKE_EDIT: mode,
+      ...(report ? { FAKE_REPORT: report } : {}),
+    };
+  }
+
+  it.each([
+    ["an edit comes back without the editor's final newline", "append", { kind: "edited", text: "draft edited" }],
+    ["a file left alone is unchanged", "none", { kind: "unchanged" }],
+  ] as const)("editTextInEditor: %s", async (_name, mode, expected) => {
+    await expect(editTextInEditor("draft", { env: fakeEditorEnv(mode) })).resolves.toEqual(expected);
+  });
+
+  it("a failing editor leaves the draft alone and says how it ended", async () => {
+    const result = await editTextInEditor("draft", { env: fakeEditorEnv("fail") });
+    expect(result).toMatchObject({ kind: "failed", message: expect.stringContaining("exited with code 3") });
+  });
+
+  it("an editor that can't start names VISUAL and EDITOR", async () => {
+    const env = { ...process.env, VISUAL: path.join(makeTempDir("sg-no-editor-"), "missing-editor") };
+    const result = await editTextInEditor("draft", { env });
+    expect(result).toMatchObject({ kind: "failed", message: expect.stringMatching(/Couldn't start .*Set VISUAL or EDITOR/) });
+  });
+
+  async function editorSees(text: string) {
+    const report = path.join(makeTempDir("sg-editor-report-"), "report.json");
+    await editTextInEditor(text, { env: fakeEditorEnv("none", report) });
+    return JSON.parse(fs.readFileSync(report, "utf8")) as { argv: string[]; fileMode: number; dirMode: number; file: string };
+  }
+
+  it("the draft travels only in a file that is removed afterwards", async () => {
+    const seen = await editorSees("private draft text");
+    expect(seen.argv).toEqual([seen.file]);
+    expect(fs.existsSync(path.dirname(seen.file))).toBe(false);
+  });
+
+  it.runIf(isPosix)("the draft file is 0600 in a 0700 folder", async () => {
+    const seen = await editorSees("private draft text");
+    expect([seen.fileMode, seen.dirMode]).toEqual([0o600, 0o700]);
   });
 });

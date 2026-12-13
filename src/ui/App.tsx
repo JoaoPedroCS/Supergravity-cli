@@ -66,6 +66,7 @@ import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useRedraw } from "./app/use-redraw.js";
 import { useSuspendKey } from "./app/use-suspend-key.js";
+import { useExternalEditor, type EditDraft } from "./use-external-editor.js";
 import type { TerminalModes } from "./terminal-suspend.js";
 import { TranscriptSearchHost } from "./app/TranscriptSearchHost.js";
 import { useTranscriptSearch } from "./app/use-transcript-search.js";
@@ -157,6 +158,8 @@ export interface AppProps {
   internalErrors?: InternalErrorChannel;
   /** The CLI's own terminal modes (mouse, auto-wrap), left and re-entered around Ctrl+Z. */
   terminalModes?: TerminalModes;
+  /** Runs the external editor on a draft (injectable for tests). */
+  editText?: EditDraft;
 }
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
@@ -200,6 +203,7 @@ export function App({
   startupWarning,
   internalErrors,
   terminalModes,
+  editText,
 }: AppProps): React.JSX.Element {
   const activeSession = useActiveSession(store);
   const launchFolder = launchFolderProp ?? workspaceRoot;
@@ -291,6 +295,7 @@ export function App({
     statusNoticeTimerRef.current = timer;
   }, []);
 
+  const editDraft = useExternalEditor(terminalModes, editText);
   useSuspendKey(
     terminalModes,
     () => store.listSessions().some((session) => isSessionTurnRunning(session.status)),
@@ -701,6 +706,7 @@ export function App({
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost
       imagesSupported={imagesSupported}
+      editDraft={editDraft}
       overlay={open}
       session={activeSession}
       store={store}
@@ -775,6 +781,7 @@ export function App({
             onOpenHelp={submission.handleOpenHelp}
             historyEntries={historyEntries}
             imagesSupported={imagesSupported}
+            editDraft={editDraft}
             onAttachError={setBannerError}
             onCopySelection={handleCopySelection}
             {...(readClipboardContent ? { readClipboardContent } : {})}
@@ -923,6 +930,10 @@ export function App({
               onCycleMode={actions.cycleMode}
               historyEntries={historyEntries}
               imagesSupported={imagesSupported}
+              editDraft={editDraft}
+              chordKeys
+              turnKey={activeSession.activeTurn?.id ?? null}
+              onNotice={showStatusNotice}
               onAttachError={setBannerError}
               onCopySelection={handleCopySelection}
               {...(readClipboardContent ? { readClipboardContent } : {})}

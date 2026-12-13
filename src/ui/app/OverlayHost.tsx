@@ -1,4 +1,5 @@
 import React from "react";
+import type { EditDraft } from "../use-external-editor.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
 import { useInput } from "ink";
@@ -154,6 +155,7 @@ export interface OverlayHostProps {
   localHistoryStore?: LocalHistoryStore | undefined;
   /** Whether a new session's first prompt may carry images (the Agents draft). */
   imagesSupported?: boolean;
+  editDraft?: EditDraft;
   handlers: OverlayHandlers;
 }
 
@@ -186,6 +188,7 @@ function OverlayHostContent({
   agyVersion,
   localHistoryStore,
   imagesSupported = false,
+  editDraft,
   handlers,
 }: OverlayHostProps): React.JSX.Element {
   switch (overlay.kind) {
@@ -217,6 +220,7 @@ function OverlayHostContent({
           onError={handlers.onError}
           onRestorePrompt={handlers.onRestorePrompt}
           imagesSupported={imagesSupported}
+          {...(editDraft ? { editDraft } : {})}
           {...(handlers.onSessionlessSlash
             ? { onSessionlessSlash: handlers.onSessionlessSlash }
             : {})}

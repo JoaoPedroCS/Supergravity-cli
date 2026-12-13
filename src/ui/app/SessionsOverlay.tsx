@@ -6,6 +6,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { EditDraft } from "../use-external-editor.js";
 import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
@@ -78,6 +79,7 @@ export interface SessionsOverlayProps {
   onRestorePrompt?: (text: string, images?: PromptImage[]) => void;
   /** Whether the Agents draft may attach images (`promptCapabilities.image`). */
   imagesSupported?: boolean;
+  editDraft?: EditDraft;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: (() => void) | undefined;
@@ -113,6 +115,7 @@ export function SessionsOverlay({
   onError,
   onRestorePrompt,
   imagesSupported = false,
+  editDraft,
   onSessionlessSlash,
   localHistoryStore,
   onHistoryRecorded,
@@ -636,6 +639,7 @@ export function SessionsOverlay({
       onAttachError={onError}
       historyEntries={draftHistory}
       imagesSupported={imagesSupported}
+      {...(editDraft ? { editDraft } : {})}
       slashFilter={isSessionlessSlashCommand}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}

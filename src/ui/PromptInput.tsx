@@ -55,6 +55,8 @@ import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { usePromptPaste } from "./use-prompt-paste.js";
+import { useDraftEditor, type EditDraft } from "./use-external-editor.js";
+import { useKeyChord } from "./use-key-chord.js";
 import { useTheme } from "./theme.js";
 
 /** Imperative handle the App uses for Ctrl+C. */
@@ -175,7 +177,18 @@ export interface PromptInputProps {
   onValueChange?: (value: string) => void;
   /** Keeps only the slash suggestions this returns true for. */
   slashFilter?: (name: string) => boolean;
+  /** `Ctrl+G` opens the draft in the external editor through this (no editor when omitted). */
+  editDraft?: EditDraft;
+  /** The active-session prompt: `Ctrl+X` arms the `Ctrl+X Ctrl+S` force-send chord. */
+  chordKeys?: boolean;
+  /** The running turn's id; a different turn starting expires an armed chord. */
+  turnKey?: string | null;
+  /** Shows a short-lived hint (the chord's continuations). */
+  onNotice?: (message: string) => void;
 }
+
+const CHORD_HINT = "Ctrl+X pressed · Ctrl+S sends the draft now";
+const CHORD_HINT_RUNNING = "Interrupting… · Ctrl+S sends the draft now";
 
 const EMPTY_HISTORY: readonly string[] = [];
 
@@ -237,6 +250,10 @@ export const PromptInput = React.memo(function PromptInput({
   onEscapeIdle,
   onValueChange,
   slashFilter,
+  editDraft,
+  chordKeys = false,
+  turnKey = null,
+  onNotice,
   ref,
 }: PromptInputProps): React.JSX.Element {
   const { accent, dimAccent, colorMode, semantic } = useTheme();
@@ -310,9 +327,11 @@ export const PromptInput = React.memo(function PromptInput({
     loadPastedImage,
     ...(workspaceRoot ? { cwd: workspaceRoot } : {}),
   });
+  const chord = useKeyChord(chordKeys && !disabled, turnKey);
   // A session or folder change must not let a read that started in the old one land in the new draft.
   useEffect(() => {
     paste.invalidate(); // only bumps a generation ref, so a fresh closure each render is fine
+    chord.disarm();
   }, [sessionKey]);
   /** Replace a draft that is being discarded (clear, submit, picker, completion). */
   const resetInput = (next: InputState): void => {
@@ -334,6 +353,14 @@ export const PromptInput = React.memo(function PromptInput({
   });
   const historySearchRef = useRef(historySearch);
   historySearchRef.current = historySearch;
+  const openEditor = useDraftEditor({
+    editDraft,
+    stateRef,
+    sessionKey,
+    invalidatePastes: paste.invalidate,
+    replaceDraft: (next) => resetInput(next),
+    onError: onAttachError,
+  });
 
   const dropdown = usePromptDropdown({
     state,
@@ -440,15 +467,16 @@ export const PromptInput = React.memo(function PromptInput({
     }
   };
 
-  const triggerForceSendRef = useRef<() => void>(() => {});
-  triggerForceSendRef.current = () => {
+  const triggerForceSendRef = useRef<(fromChord?: boolean) => void>(() => {});
+  /** `chord`: the second key of `Ctrl+X Ctrl+S`, which may come after the interrupt settled. */
+  triggerForceSendRef.current = (fromChord = false) => {
     if (!onForceSend) {
       return;
     }
     const current = stateRef.current;
     if (current.value.trim().length > 0 || current.images.length > 0) {
       dispatchWithAttachments(current, onForceSend);
-    } else if (isTurnRunning) {
+    } else if (isTurnRunning || fromChord) {
       onForceSend("");
     }
   };
@@ -520,6 +548,15 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
+      if (chord.isArmed()) {
+        chord.disarm();
+        if (key.ctrl && !key.shift && !key.meta && input === "s") {
+          triggerForceSendRef.current(true);
+          return;
+        }
+        // Any other key ends the chord and does its usual job.
+      }
+
       if (key.ctrl && !key.shift && !key.meta && input === "r") {
         historySearch.open({
           value: current.value,
@@ -550,11 +587,19 @@ export const PromptInput = React.memo(function PromptInput({
         if (isTurnRunning) {
           onCancel();
         }
+        if (chordKeys) {
+          chord.arm();
+          onNotice?.(isTurnRunning ? CHORD_HINT_RUNNING : CHORD_HINT);
+        }
+        return;
+      }
+
+      if (key.ctrl && !key.shift && !key.meta && input === "g") {
+        openEditor();
         return;
       }
 
       if (
-        (key.ctrl && !key.shift && !key.meta && input === "g") ||
         (key.return && key.ctrl && !key.shift && !key.meta) ||
         isCtrlEnterSequence(input)
       ) {
@@ -756,6 +801,7 @@ export const PromptInput = React.memo(function PromptInput({
 
   usePaste(
     (text) => {
+      chord.disarm();
       if (historySearch.isActive()) {
         historySearch.appendQuery(text);
         return;

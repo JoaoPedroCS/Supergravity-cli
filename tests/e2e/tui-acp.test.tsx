@@ -1477,6 +1477,30 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it("Ctrl+G edits the draft in the session prompt and the Agents draft bar without sending, cancelling or queueing", async () => {
+    const editText = vi.fn(async (text: string) => ({ kind: "edited" as const, text: `${text} (edited)` }));
+    const { server, store, sessionId, instance } = await mountRealApp(
+      { onSessionPrompt: (msg, child) => child.respond(msg.id!, { stopReason: "end_turn" }) },
+      { editText },
+    );
+    const frame = () => instance.lastFrame() ?? "";
+    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe(sessionId));
+
+    await writeKeys(instance, ["fix it", "\u0007"]);
+    await waitForFrame(frame, (f) => f.includes("fix it (edited)"));
+    expect(server.prompts).toHaveLength(0);
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(0);
+    await writeKeys(instance, ["\r"]);
+    await vi.waitFor(() => expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["fix it (edited)"]));
+
+    await writeKeys(instance, ["\u001b[D"]);
+    await waitForFrame(frame, (f) => f.includes("Supergravity · Agents"));
+    await writeKeys(instance, ["new idea", "\u0007"]);
+    await waitForFrame(frame, (f) => f.includes("new idea (edited)"));
+    expect(editText.mock.calls.map((c) => c[0])).toEqual(["fix it", "new idea"]);
+    expect(server.prompts).toHaveLength(1);
+  });
+
   it("opens Agents view with Left Arrow and re-enters the highlighted session with Right Arrow", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
     await vi.waitFor(() => {

@@ -1,4 +1,5 @@
 import type { Chrome } from "../store/local-config.js";
+import type { EditDraft } from "./use-external-editor.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -50,6 +51,8 @@ export interface AgentsDraftBarProps {
   workspaceRoot?: string;
   historyEntries?: readonly string[];
   imagesSupported?: boolean;
+  /** `Ctrl+G` opens the draft in the external editor. */
+  editDraft?: EditDraft;
   onAttachError?: (message: string) => void;
   mouseEnabled?: boolean;
   /** The slash commands that work without a session. */
@@ -86,6 +89,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   workspaceRoot,
   historyEntries,
   imagesSupported = false,
+  editDraft,
   mouseEnabled = true,
   slashFilter,
   onBoxRowsChange,
@@ -174,6 +178,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           {...(maxRows !== undefined ? { maxRows } : {})}
           placeholder={placeholder}
           imagesSupported={imagesSupported}
+          {...(editDraft ? { editDraft } : {})}
           {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
           {...(historyEntries !== undefined ? { historyEntries } : {})}
           historyArrows={false}
