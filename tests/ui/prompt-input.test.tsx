@@ -1696,26 +1696,39 @@ describe("PromptInput @ mentions", () => {
     await h.press({ wait: /lines 1-3 of 42/ });
   });
 
-  it("lets a literal filename containing #L found by the incomplete-index probe win over range parsing", async () => {
-    const probeWorkspacePath = vi.fn(
-      async (_root: string, query: string): Promise<WorkspaceEntry | null> =>
-        query === "x#L1" ? { path: "x#L1", isDir: false } : null,
-    );
+  it.each([
+    ['@"my fi', '@"my file now.txt" now'],
+    ['@"my fi"#L1', '@"my file now.txt"#L1 now'],
+  ])("preserves following prose when completing %s mid-line", async (token, expected) => {
+    const h = await renderInput({
+      workspaceRoot: "/w",
+      fileIcons: "off",
+      listWorkspaceEntries: async () => listingOf([{ path: "my file now.txt", isDir: false }]),
+      readWorkspaceFileLineCount: async () => 1,
+    });
+    await h.press(token + " now", L, L, L, L, { wait: /▎ my file now.txt/ }, "\t", "\r");
+    expect(h.submits()).toEqual([[expected]]);
+  });
+
+  it.each(["x", "x#L1"])("prefers literal #L filenames when the partial index contains only %s", async (indexed) => {
+    const probeWorkspacePath = vi.fn(async (_root: string, query: string) => ({ path: query, isDir: false }));
+    const readWorkspaceFileLineCount = vi.fn(async () => 1);
     const h = await renderInput({
       workspaceRoot: "/w",
       fileIcons: "off",
       listWorkspaceEntries: async () => ({
-        entries: [{ path: "x", isDir: false }],
+        entries: [{ path: indexed, isDir: false }],
         complete: false,
         source: "readdir",
       }),
       probeWorkspacePath,
+      readWorkspaceFileLineCount,
     });
 
-    await h.press("@x#L1", { wait: /▎ x#L1/ });
-    expect(h.frame()).not.toContain("line 1");
-    await h.press("\t");
-    expect(h.frame()).toContain("> @x#L1 ");
+    await h.press("@x#L1", { wait: /▎ x#L1/ }, "\t", "\r");
+    expect(h.submits()).toEqual([["@x#L1 "]]);
+    expect(probeWorkspacePath.mock.calls.map(([, query]) => query)).toEqual(indexed === "x" ? ["x#L1"] : []);
+    expect(readWorkspaceFileLineCount).not.toHaveBeenCalled();
   });
 });
 
@@ -1817,6 +1830,18 @@ describe("PromptInput @ mentions over a partial index", () => {
     await h.press({ wait: /▎ dep\/Makefile/ }, "\t");
     expect(h.frame()).toContain("> @dep/Makefile ");
     expect(calls).toEqual(["d", "dep/Makefile"]);
+
+    // A superseded range must not queue its base path ahead of the latest literal.
+    await h.press("@other#L1", { wait: /Indexing files/ });
+    await vi.waitFor(() => expect(held.has("other#L1")).toBe(true));
+    await h.press("2");
+    await act(async () => held.get("other#L1")!.resolve(null));
+    await vi.waitFor(() => expect(calls.at(-1)).toBe("other#L12"));
+    await act(async () => held.get("other#L12")!.resolve(null));
+    await vi.waitFor(() => expect(calls.at(-1)).toBe("other"));
+    await act(async () => held.get("other")!.resolve({ path: "other", isDir: false }));
+    await h.press({ wait: /▎ other/ }, "\t");
+    expect(h.frame()).toContain("> @dep/Makefile @other#L12 ");
   });
 });
 

@@ -146,10 +146,7 @@ export function usePromptDropdown({
     const exactLiteralInListing = hasRangeSyntax && hasExactListingPath(listing, parsed.literalQuery);
     let matches = matchWorkspaceListing(listing, query, MAX_MENTION_RESULTS);
     let literalProbeHit = false;
-    if (
-      current &&
-      (wantsProbe(listing, parsed.literalQuery) || (hasRangeSyntax && wantsProbe(listing, parsed.pathQuery)))
-    ) {
+    if (current && wantsProbe(listing, parsed.literalQuery)) {
       const key = probeKeyOf(current.root, current.revision, parsed.literalQuery);
       const hit = probeResult?.key === key ? probeResult.hit : null;
       if (hit) {
@@ -186,9 +183,9 @@ export function usePromptDropdown({
   const probeRoot = indexFor(index)?.root;
   const probeWantsLiteral = index !== null && wantsProbe(index.listing, literalQuery);
   const probeWantsPath =
-    index !== null && hasRangeSyntax && pathQuery !== literalQuery && wantsProbe(index.listing, pathQuery);
+    probeWantsLiteral && hasRangeSyntax && pathQuery !== literalQuery && wantsProbe(index.listing, pathQuery);
   const probeKey =
-    index && probeRoot && probeWorkspacePath && (probeWantsLiteral || probeWantsPath)
+    index && probeRoot && probeWorkspacePath && probeWantsLiteral
       ? probeKeyOf(probeRoot, index.revision, literalQuery)
       : null;
   const probePending = probeKey !== null && probeResult?.key !== probeKey;
@@ -205,19 +202,13 @@ export function usePromptDropdown({
         next?.();
       };
       const run = async (): Promise<void> => {
-        if (probeWantsLiteral) {
-          const hit = await probeWorkspacePath(probeRoot, literalQuery).catch(() => null);
-          if (hit || !probeWantsPath) {
-            settle(hit, Boolean(hit) && hasRangeSyntax);
-            return;
-          }
-        }
-        if (probeWantsPath) {
-          const hit = await probeWorkspacePath(probeRoot, pathQuery).catch(() => null);
-          settle(hit, false);
+        const literal = await probeWorkspacePath(probeRoot, literalQuery).catch(() => null);
+        if (!current || literal || !probeWantsPath) {
+          settle(literal, Boolean(literal) && hasRangeSyntax);
           return;
         }
-        settle(null, false);
+        const hit = await probeWorkspacePath(probeRoot, pathQuery).catch(() => null);
+        settle(hit, false);
       };
       void run();
     };
@@ -228,16 +219,7 @@ export function usePromptDropdown({
       waiting.current = null;
       setProbeResult(null);
     };
-  }, [
-    probeKey,
-    probeRoot,
-    literalQuery,
-    pathQuery,
-    probeWantsLiteral,
-    probeWantsPath,
-    hasRangeSyntax,
-    probeWorkspacePath,
-  ]);
+  }, [probeKey, probeRoot, literalQuery, pathQuery, probeWantsPath, hasRangeSyntax, probeWorkspacePath]);
 
   useEffect(() => {
     if (!mentionState || state.dropdownDismissed || workspaceRoot === undefined) {
@@ -437,7 +419,7 @@ export function usePromptDropdown({
   // Bounded lazy line count for only the currently highlighted file row when a range is active.
   const highlightedEntry = activeSuggestions.length === 0 ? activeMentions[selectedIndex] : undefined;
   const highlightedFilePath =
-    activeRange !== undefined && highlightedEntry !== undefined && !highlightedEntry.isDir
+    !probePending && activeRange !== undefined && highlightedEntry !== undefined && !highlightedEntry.isDir
       ? highlightedEntry.path
       : null;
   const lineCountKey =
