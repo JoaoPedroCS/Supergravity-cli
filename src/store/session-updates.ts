@@ -15,7 +15,7 @@ import { parseConfigUpdate, parseModeUpdate } from "../acp/session-config.js";
 import { resolveTurnTokens } from "../acp/usage.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
 import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
-import { parseToolCall } from "./tool-call-model.js";
+import { isUnfinishedToolCall, parseToolCall } from "./tool-call-model.js";
 import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
 
 export interface UpdateContext {
@@ -378,12 +378,22 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     return null;
   }
   const toolCallId = u.toolCallId;
-  if (u.sessionUpdate === "tool_call_update" && session.activeTurn === null && !ctx.isReplaying) {
-    // Late tool_call_update after turn completion: update matching record in-place
-    // without reopening an activeTurn or overriding the completed session status.
+  if (
+    u.sessionUpdate === "tool_call_update" &&
+    !ctx.isReplaying &&
+    !session.activeTurn?.toolCalls.some((tc) => tc.toolCallId === toolCallId)
+  ) {
+    // A native child can outlive its parent. Keep its updates on the original
+    // entry even when a follow-up prompt already owns the active turn.
     const updatedEntries = updateLatestEntry(
       session.entries,
-      (entry) => !entry.local && entry.toolCalls.some((tc) => tc.toolCallId === toolCallId),
+      (entry) =>
+        !entry.local &&
+        entry.toolCalls.some(
+          (tc) =>
+            tc.toolCallId === toolCallId &&
+            (!session.activeTurn || (tc.name === "invoke_subagent" && isUnfinishedToolCall(tc) && !tc.interrupted)),
+        ),
       (entry) => ({
         ...entry,
         toolCalls: entry.toolCalls.map((tc) =>
@@ -391,7 +401,8 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
         ),
       }),
     );
-    return updatedEntries === session.entries ? null : { ...session, entries: updatedEntries };
+    if (updatedEntries !== session.entries) return { ...session, entries: updatedEntries };
+    if (!session.activeTurn) return null;
   }
 
   const { session: base, entries, turn } = prepareActiveTurn(session, "assistant", ctx);
