@@ -576,7 +576,6 @@ export class OrchestratorManager {
         continue;
       }
       this.activeSlots += 1;
-      this.tasks.markRunning(task.taskId, this.now());
       void this.runBackgroundDelegation(task, next.payload.args);
     }
   }
@@ -650,9 +649,10 @@ export class OrchestratorManager {
 
   private startBackgroundDelegation(parentSessionId: string, args: DelegateTaskArgs): DelegateTaskResult {
     const now = this.now();
+    const taskId = this.tasks.allocateTaskId();
     if (this.activeSlots < this.config.maxParallel) {
       this.activeSlots += 1;
-      const task = this.tasks.createTask(parentSessionId, args.task, "running", now);
+      const task = this.tasks.createTask(taskId, parentSessionId, args.task, "running", now);
       void this.runBackgroundDelegation(task, args);
       return {
         status: "running",
@@ -660,21 +660,14 @@ export class OrchestratorManager {
       };
     }
 
-    const capacity = this.queue.checkCapacity(parentSessionId);
-    if (!capacity.ok) {
-      return capacity.error;
-    }
-
-    const task = this.tasks.createTask(parentSessionId, args.task, "queued", now);
-    this.queue.enqueue({
+    const enqueued = this.queue.enqueue({
       parentSessionId,
-      taskId: task.taskId,
-      payload: { kind: "background", taskId: task.taskId, args },
+      taskId,
+      payload: { kind: "background", taskId, args },
     });
-    return {
-      status: "queued",
-      task_id: task.taskId,
-    };
+    if (!enqueued.ok) return enqueued.error;
+    this.tasks.createTask(taskId, parentSessionId, args.task, "queued", now);
+    return { status: "queued", task_id: taskId };
   }
 
   private async runBackgroundDelegation(task: BackgroundTaskRecord, args: DelegateTaskArgs): Promise<void> {
@@ -688,6 +681,7 @@ export class OrchestratorManager {
         parentGeneration: task.parentGeneration,
       };
       this.activeDelegations.add(delegation);
+      this.tasks.markRunning(task.taskId, this.now());
       result = await this.runDelegation(delegation, args);
     } catch (err) {
       result = { status: "error", error: errorMessage(err) };
