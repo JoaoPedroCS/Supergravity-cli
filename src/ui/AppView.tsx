@@ -74,6 +74,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     orchestratorStatus,
     backgroundAttention,
     isTurnRunning,
+    hasActiveBackgroundTasks,
     pendingPermission,
     permissionDetailLines,
     pendingAskQuestions,
@@ -291,7 +292,9 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
               onNotice={showStatusNotice}
               shellSessions={localCommands.sessions}
               onRunCommand={(command) => localCommands.run(activeSession.sessionId, command)}
-              onEscape={() => localCommands.handleEscape(activeSession.sessionId)}
+              onEscape={() =>
+                localCommands.handleEscape(activeSession.sessionId) || submission.handleCancelBackgroundTasks()
+              }
             />
           </Box>
         </Box>
@@ -303,6 +306,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
           modelId={activeSession.modelId}
           notice={footerNotice}
           isTurnRunning={isTurnRunning}
+          hasActiveBackgroundTasks={hasActiveBackgroundTasks}
           quotaState={quotaState}
           remoteActive={remoteStatus?.state === "active"}
           backgroundAttention={backgroundAttention}

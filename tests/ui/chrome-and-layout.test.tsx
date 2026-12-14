@@ -17,8 +17,15 @@ import {
   type LocalConfigPatch,
 } from "../../src/store/local-config.js";
 import { SessionStore, createSessionState } from "../../src/store/session-store.js";
-import { type SessionState, type TaskStep, type ToolCallRecord, type TranscriptEntry } from "../../src/types/acp.js";
-import { ActivityDock } from "../../src/ui/ActivityDock.js";
+import {
+  type BackgroundTaskSummary,
+  type SessionState,
+  type TaskStep,
+  type ToolCallRecord,
+  type TranscriptEntry,
+} from "../../src/types/acp.js";
+import { ActivityDock, activityDockRows } from "../../src/ui/ActivityDock.js";
+import { formatBackgroundTaskNotice } from "../../src/ui/app/use-background-task-notices.js";
 import { buildOrchestratorFooterStatus } from "../../src/ui/orchestrator-display.js";
 import { SubagentStrip, formatRemainingTtl } from "../../src/ui/SubagentStrip.js";
 import { newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
@@ -2197,6 +2204,146 @@ describe("Orchestrator footer status and live builders", () => {
     const capped = strip(2).trimEnd().split("\n");
     expect(capped).toHaveLength(2);
     expect(capped[1]).toContain("+3 more builders");
+  });
+
+  it("renders queued and starting background Builder tasks with sanitized previews and respects maxRows", async () => {
+    const backgroundTasks: BackgroundTaskSummary[] = [
+      {
+        taskId: "task-1-aaaa",
+        parentSessionId: "p-1",
+        status: "running",
+        taskPreview: "Edit\x1b[31m auth.ts\nnow",
+        childSessionId: "b-1",
+        createdAt: 1000,
+        startedAt: 1001,
+      },
+      {
+        taskId: "task-2-bbbb",
+        parentSessionId: "p-1",
+        status: "queued",
+        taskPreview: "Run\x1b[32m tests\r\nin repo",
+        createdAt: 1002,
+      },
+      {
+        taskId: "task-3-cccc",
+        parentSessionId: "p-1",
+        status: "running",
+        taskPreview: "Starting\x1b]0;bad\x07 builder",
+        createdAt: 1003,
+      },
+      {
+        taskId: "task-4-dddd",
+        parentSessionId: "p-1",
+        status: "completed",
+        taskPreview: "Finished work",
+        createdAt: 900,
+        completedAt: 950,
+      },
+    ];
+    const liveBuilders = [
+      {
+        sessionId: "b-1",
+        modelLabel: "Hydrogen",
+        effort: "med",
+        status: "working" as const,
+        active: true,
+        cold: false,
+        remainingSeconds: 240,
+        taskPreview: "Edit auth.ts now",
+      },
+    ];
+    const sess = dockSession({ backgroundTasks });
+    // b-1 is represented in liveBuilders; task-2 (queued) and task-3 (unattached running) add 2 rows; completed adds 0.
+    expect(activityDockRows(sess, liveBuilders)).toBe(3);
+
+    const full = await frameOf(<ActivityDock session={sess} liveBuilders={liveBuilders} maxRows={6} />);
+    expect(full).toContain("◇ Builder · Hydrogen(med) · working · Edit auth.ts now");
+    expect(full).toContain("◷ Builder · queued · Run tests in repo");
+    expect(full).toContain("◇ Builder · starting · Starting builder");
+    expect(full).not.toContain("Finished work");
+    expect(full).not.toContain("\x1b[31m");
+
+    const oneLine = await frameOf(<ActivityDock session={sess} liveBuilders={liveBuilders} maxRows={1} />);
+    expect(oneLine.split("\n")).toHaveLength(1);
+    expect(oneLine).toContain("builder");
+    expect(oneLine).toContain("queued");
+  });
+
+  it("shows Esc to cancel builders in Footer while Planner is idle with active background tasks", () => {
+    const out = plainFrame(
+      <ThemeProvider modelId="gemini-4-neon" effort="high">
+        <Footer
+          modeId="default"
+          availableModes={[]}
+          contextUsage={null}
+          isTurnRunning={false}
+          hasActiveBackgroundTasks={true}
+          launchAutoCompact={null}
+          columns={90}
+        />
+      </ThemeProvider>,
+    );
+    expect(out).toContain("Esc to cancel builders");
+    expect(out).not.toContain("? for shortcuts");
+  });
+
+  it("formats sanitized and bounded background task completion notices for every terminal status", () => {
+    const longPreview = "x".repeat(200);
+    const longError = "e".repeat(250);
+    const completed = formatBackgroundTaskNotice({
+      taskId: "task-1-abcd",
+      parentSessionId: "p-1",
+      status: "completed",
+      taskPreview: `\x1b[31m${longPreview}\nline2`,
+      createdAt: 1,
+      completedAt: 2,
+    });
+    expect(completed.tone).toBeUndefined();
+    expect(completed.text).toContain("task-1-abcd");
+    expect(completed.text).toContain("completed");
+    expect(completed.text).not.toContain("\x1b");
+    expect(completed.text).not.toContain("\n");
+    expect(completed.text.length).toBeLessThan(200);
+
+    const failed = formatBackgroundTaskNotice({
+      taskId: "task-2-efgh",
+      parentSessionId: "p-1",
+      status: "error",
+      taskPreview: "Build step",
+      error: `\x1b[31m${longError}\r\nmore`,
+      createdAt: 1,
+      completedAt: 2,
+    });
+    expect(failed.tone).toBe("error");
+    expect(failed.text).toContain("failed");
+    expect(failed.text).not.toContain("\x1b");
+    expect(failed.text).not.toContain("\n");
+    expect(failed.text.length).toBeLessThan(260);
+
+    const escalated = formatBackgroundTaskNotice({
+      taskId: "task-3-ijkl",
+      parentSessionId: "p-1",
+      status: "escalated",
+      taskPreview: "Fix lint",
+      error: "repeated failure",
+      createdAt: 1,
+      completedAt: 2,
+    });
+    expect(escalated.tone).toBe("error");
+    expect(escalated.text).toContain("escalated");
+    expect(escalated.text).toContain("repeated failure");
+
+    const cancelled = formatBackgroundTaskNotice({
+      taskId: "task-4-mnop",
+      parentSessionId: "p-1",
+      status: "cancelled",
+      taskPreview: "Audit files",
+      createdAt: 1,
+      completedAt: 2,
+    });
+    expect(cancelled.tone).toBeUndefined();
+    expect(cancelled.text).toContain("cancelled");
+    expect(cancelled.text).toContain("Audit files");
   });
 
   it("falls back to orchestrator planner model and effort in newSessionDefaultsFromConfig when orchestrator is enabled", () => {
