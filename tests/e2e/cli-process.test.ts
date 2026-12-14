@@ -111,6 +111,35 @@ async function waitForQuiet(getText: () => string, quietMs = 200, timeoutMs = 50
 describe("CLI real subprocess & terminal contract", () => {
   const tempDirs: string[] = [];
   const children: ChildProcess[] = [];
+  const builtCliRoot = path.resolve(__dirname, `../../node_modules/.cache/sgy-built-cli-${process.pid}`);
+  let builtCliEntry: string | undefined;
+
+  function getBuiltCliEntry(): string {
+    if (!builtCliEntry) {
+      execFileSync(
+        process.execPath,
+        [
+          path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"),
+          "-p",
+          path.resolve(__dirname, "../../tsconfig.json"),
+          "--outDir",
+          path.join(builtCliRoot, "dist"),
+        ],
+        { stdio: "ignore" },
+      );
+      // dist/cli.js reads ../package.json for its version and ESM package type.
+      fs.copyFileSync(path.resolve(__dirname, "../../package.json"), path.join(builtCliRoot, "package.json"));
+      builtCliEntry = path.join(builtCliRoot, "dist", "cli.js");
+    }
+    return builtCliEntry;
+  }
+
+  afterAll(() => {
+    if (builtCliEntry) {
+      fs.rmSync(builtCliRoot, { recursive: true, force: true });
+      builtCliEntry = undefined;
+    }
+  });
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -465,28 +494,42 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(fs.existsSync(recordFile)).toBe(false);
   });
 
+  it("aligns package manifests and matches source and built --version output without touching agy", {
+    timeout: 60_000,
+  }, async () => {
+    const repoRoot = path.resolve(__dirname, "../..");
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as { version: string };
+    const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, "package-lock.json"), "utf8")) as {
+      version: string;
+      packages?: Record<string, { version?: string }>;
+    };
+
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(lock.version).toBe(pkg.version);
+    expect(lock.packages?.[""]?.version).toBe(pkg.version);
+
+    const { recordFile, env } = makeEnv();
+    const recorded = { ...env, FAKE_AGY_RECORD_FILE: recordFile };
+    const sourceVer = spawnCli(["--version"], recorded, CLI_ENTRY);
+    const builtVer = spawnCli(["--version"], recorded, getBuiltCliEntry());
+    const [sourceRes, builtRes] = await Promise.all([sourceVer.exited, builtVer.exited]);
+
+    const expected = `sgy ${pkg.version}\n`;
+    expect(sourceRes.code).toBe(0);
+    expect(sourceVer.getStderr()).toBe("");
+    expect(sourceVer.getStdout()).toBe(expected);
+    expect(builtRes.code).toBe(0);
+    expect(builtVer.getStderr()).toBe("");
+    expect(builtVer.getStdout()).toBe(expected);
+    expect(fs.existsSync(recordFile)).toBe(false);
+  });
+
   // Windows cannot remove a process's current folder, so the spawned rows are POSIX only. tsx
   // (esbuild) itself reads the current folder at load, so they run a fresh build of src/.
   describe.runIf(isPosix)("a current folder that no longer exists", () => {
-    const buildRoot = path.resolve(__dirname, `../../node_modules/.cache/sgy-gone-cwd-${process.pid}`);
     beforeAll(() => {
-      execFileSync(
-        process.execPath,
-        [
-          path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"),
-          "-p",
-          path.resolve(__dirname, "../../tsconfig.json"),
-          "--outDir",
-          path.join(buildRoot, "dist"),
-        ],
-        { stdio: "ignore" },
-      );
-      // dist/cli.js reads ../package.json for its version.
-      fs.copyFileSync(path.resolve(__dirname, "../../package.json"), path.join(buildRoot, "package.json"));
+      getBuiltCliEntry();
     }, 60_000);
-    afterAll(() => {
-      fs.rmSync(buildRoot, { recursive: true, force: true });
-    });
 
     it.each([
       { row: "--version", argv: () => ["--version"], code: 0, stdout: /^sgy \d+\.\d+\.\d+/, stderr: /^$/ },
@@ -526,7 +569,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           "sh",
           gone,
           process.execPath,
-          path.join(buildRoot, "dist", "cli.js"),
+          getBuiltCliEntry(),
           ...argv(tmp),
         ],
         { env, stdio: ["pipe", "pipe", "pipe"] },
