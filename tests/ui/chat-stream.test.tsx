@@ -324,6 +324,7 @@ describe("transcript scenario over the real App", () => {
     expect(detailed).not.toContain("l4");
     expect(detailed).not.toContain("Command exited");
     expect(detailed).toMatch(/\+12 −12/);
+    expect(detailed).toMatch(/1    - const v0/);
     expect(detailed).toMatch(/more diff lines/);
 
     // Ctrl+O expands in place without touching config; the notice expires on its own. Its timer
@@ -2231,6 +2232,50 @@ describe("inline diffs", () => {
     ],
   };
 
+  it("keeps the filename and counts when the edit title contains a wide path", async () => {
+    const path = `src/${"界".repeat(50)}/target.ts`;
+    const call = tool("tc-edit", {
+      title: `Edit ${path}`,
+      kind: "edit",
+      diffs: [{ path, oldText: "before", newText: "after" }],
+    });
+    const inst = await chat({ entries: [{ ...entry, toolCalls: [call] }], columns: 54 }, { width: 54 });
+    expect(stripAnsi(frameOf(inst))).toMatch(/src.*….*target.ts.*\+1 −1/);
+  });
+
+  it.each(["none", "truecolor"] as const)("aligns both sides across hidden context in %s", async (mode) => {
+    const shared = Array.from({ length: 11 }, (_, i) => `shared${i}`).join("\n");
+    const call = tool("tc-edit", {
+      kind: "edit",
+      title: "Patch",
+      diffs: [
+        {
+          path: `/repo/${"界".repeat(50)}/end.ts`,
+          oldText: `gone\n${shared}\nold`,
+          newText: `one\ntwo\n${shared}\nnew`,
+        },
+        { path: "/repo/ok\x1b]52;c;payload\x07\u202e.ts", oldText: null, newText: "fresh" },
+      ],
+    });
+    const inst = await chat(
+      { entries: [{ ...entry, toolCalls: [call] }], columns: 54, workspaceRoot: "/repo", transcriptExpanded: true },
+      { width: 54 },
+      mode,
+    );
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame).toMatch(/界.*….*end.ts.*\+3 −2/);
+    expect(frame).toContain("ok\\u202e.ts +1");
+    expect(frame).not.toMatch(/payload|\u202e|\/repo\//);
+    expect(frame).toContain(" 1    - gone");
+    expect(frame).toContain("    2 + two");
+    expect(frame).toContain(" 2  3   shared0");
+    expect(frame).toMatch(/7 unchanged/);
+    expect(frame).toContain("11 12   shared9");
+    expect(frame).toContain("13    - old");
+    expect(frame).toContain("   14 + new");
+    expect(frame).toContain("1 + fresh");
+  });
+
   it.each([
     { chatDetail: "detailed" as const, transcriptExpanded: false, shown: 8, hidden: 16 },
     { chatDetail: "balanced" as const, transcriptExpanded: false, shown: 4, hidden: 20 },
@@ -2948,6 +2993,9 @@ describe("failure reasons under tool rows", () => {
       entries: [assistantEntry({ text: "Edited.", toolCalls: [call] })],
       transcriptExpanded: true,
     });
+    expect(frame).toContain("large.ts");
+    expect(frame).toContain("200 + line 199");
+    expect(frame).not.toContain("201 + line 200");
     expect(frame).toMatch(/\+50 more diff lines/);
     expect(frame).toMatch(/73 .*not kept/);
     expect(buildToolCallDocument(call).filter((line) => /73 .*not kept/.test(line.text))).toHaveLength(1);

@@ -1,3 +1,4 @@
+import type { CollapsedDiffOp } from "../util/diff.js";
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 
 export type SessionStatus =
@@ -46,10 +47,7 @@ export interface TaskStep {
   status: "pending" | "in_progress" | "done" | "failed" | "skipped" | "cancelled";
 }
 
-export interface CollapsedDiffOp {
-  op: " " | "-" | "+" | "…";
-  line: string;
-}
+export type { CollapsedDiffOp } from "../util/diff.js";
 
 export interface ToolCallDiff {
   path: string;
