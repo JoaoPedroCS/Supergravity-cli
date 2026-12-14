@@ -22,6 +22,7 @@ import {
   type PagerPosition,
 } from "./tool-call-view.js";
 import { PickerFrame } from "./use-windowed-list.js";
+import { useShowHints } from "./hint-preference.js";
 import { shortcutHints } from "./shortcuts.js";
 
 /** Where `/diff` reads from; injectable so tests can hand it fixed results. */
@@ -57,11 +58,12 @@ export function DiffOverlay({
   reader = GIT_READER,
 }: DiffOverlayProps): React.JSX.Element {
   const { semantic } = useTheme();
+  const showHints = useShowHints();
   const [status, setStatus] = useState<WorkingTreeStatus | null>(null);
   const [selected, setSelected] = useState(0);
   const [focus, setFocus] = useState<"list" | "diff">("list");
   const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff } | null>(null);
-  const [top, setTop] = useState<PagerPosition>(PAGER_START);
+  const [top, setTop] = useState<PagerPosition | null>(null);
   /** The hunk `n`/`p` last moved to; it stays current when the whole diff fits on the page. */
   const [hunkLine, setHunkLine] = useState<number | null>(null);
   const [reloads, setReloads] = useState(0);
@@ -88,7 +90,7 @@ export function DiffOverlay({
     if (!file) return;
     let live = true;
     setDiff(null);
-    setTop(PAGER_START);
+    setTop(null);
     setHunkLine(null);
     void reader.readDiff(folder, file).then((next) => {
       if (live) setDiff({ file, diff: next });
@@ -98,13 +100,20 @@ export function DiffOverlay({
     };
   }, [reader, folder, file]);
 
-  const width = Math.max(1, columns - CHROME_COLUMNS);
-  const bodyRows = Math.max(3, maxHeightRows - CHROME_ROWS);
+  // A stacked preview needs a group, a file, a divider and four patch rows.
+  const singlePane = columns < SIDE_BY_SIDE_MIN_COLUMNS && maxHeightRows < CHROME_ROWS + 7;
+  const focusedFile = singlePane && focus === "diff" ? file : null;
+  const width = Math.max(1, columns - (singlePane ? 2 : CHROME_COLUMNS));
+  const bodyRows = singlePane ? Math.max(1, maxHeightRows - 2) : Math.max(3, maxHeightRows - CHROME_ROWS);
   const sideBySide = columns >= SIDE_BY_SIDE_MIN_COLUMNS;
   const listWidth = sideBySide ? Math.min(50, Math.floor(width * 0.4)) : width;
   const diffWidth = sideBySide ? Math.max(1, width - listWidth - 1) : width;
-  const listHeight = sideBySide ? bodyRows : Math.min(listRows.length, Math.max(2, Math.floor(bodyRows / 3)));
-  const diffHeight = sideBySide ? bodyRows : Math.max(1, bodyRows - listHeight - 1);
+  const listHeight = singlePane
+    ? Math.max(1, bodyRows - 1)
+    : sideBySide
+      ? bodyRows
+      : Math.min(listRows.length, Math.max(2, Math.floor(bodyRows / 3)));
+  const diffHeight = singlePane || sideBySide ? bodyRows : Math.max(1, bodyRows - listHeight - 1);
 
   const shown = diff && diff.file === file ? diff.diff : null;
   const { lines, hunkStarts } = useMemo(
@@ -112,7 +121,20 @@ export function DiffOverlay({
     [shown],
   );
   const doc = useMemo(() => new WrappedDocument(lines, diffWidth), [lines, diffWidth]);
-  const pageTop = clampTop(doc, top, diffHeight);
+  // Leave room for the replacement when a hunk starts with several context rows.
+  const hunkTop = (start: number): PagerPosition => {
+    let line = start;
+    if (focusedFile) {
+      if (lines[line]?.tone === "path") line++;
+      while (lines[line]?.tone === "context") line++;
+      if (lines[line]?.tone === "remove" || lines[line]?.tone === "add") {
+        const first = moveRows(doc, { line, offset: 0 }, -Math.max(0, diffHeight - 2));
+        if (first.line >= start) return first;
+      }
+    }
+    return { line: start, offset: 0 };
+  };
+  const pageTop = clampTop(doc, top ?? hunkTop(0), diffHeight);
   // Keys in one input chunk see the position the previous key set.
   const topRef = useRef(pageTop);
   topRef.current = pageTop;
@@ -146,7 +168,7 @@ export function DiffOverlay({
     }
     if (input === "n" || input === "p") {
       const start = adjacentHunk(hunkStarts, hunkRef.current ?? topRef.current.line, input === "n" ? 1 : -1);
-      if (start !== null) scrollTo(clampTop(doc, { line: start, offset: 0 }, diffHeight), start);
+      if (start !== null) scrollTo(clampTop(doc, hunkTop(start), diffHeight), start);
       return;
     }
     if (key.return || key.rightArrow) {
@@ -171,20 +193,37 @@ export function DiffOverlay({
   // The warning has a row of its own, so a long root can't push it out of view.
   const frame = (body: React.ReactNode, position = "") => (
     <PickerFrame
-      title="Working-tree changes"
-      {...(location ? { subtitle: truncateCells(location, width) } : {})}
-      hint={shortcutHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")}
+      condensed={singlePane}
+      title={
+        focusedFile
+          ? truncateCells(
+              `${focusedFile.side} · ${displayPath(focusedFile.path)}`,
+              showHints ? Math.max(1, width - 22) : width,
+            )
+          : "Working-tree changes"
+      }
+      {...(location && !singlePane ? { subtitle: truncateCells(location, width) } : {})}
+      hint={
+        status?.kind === "error"
+          ? shortcutHints("diffReload", "diffClose")
+          : focusedFile
+            ? shortcutHints("diffBack", "diffClose", "diffHunk", "diffReload")
+            : shortcutHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")
+      }
+      {...(status?.kind === "error" ? { essentialHints: shortcutHints("diffReload") } : {})}
       columns={columns}
       showSpacer={false}
     >
       <Text dimColor wrap="truncate-end">
-        {NOT_ATTRIBUTED}
+        {singlePane ? "Not attributed to sessions · all local edits" : NOT_ATTRIBUTED}
       </Text>
-      <Box flexDirection="column" marginTop={1}>
+      <Box flexDirection="column" marginTop={singlePane ? 0 : 1}>
         {body}
-        <Text dimColor wrap="truncate-end">
-          {position || " "}
-        </Text>
+        {position && !focusedFile ? (
+          <Text dimColor wrap="truncate-end">
+            {position}
+          </Text>
+        ) : null}
       </Box>
     </PickerFrame>
   );
@@ -250,6 +289,7 @@ export function DiffOverlay({
   const omitted = status.omitted > 0 ? ` · ${status.omitted} more files not shown` : "";
   const noCounts = status.countsError ? ` · no line counts: ${stripTerminalControls(status.countsError)}` : "";
   const position = `file ${index + 1}/${ordered.length}${hunkStarts.length > 0 ? ` · hunk ${Math.max(1, hunk)}/${hunkStarts.length}` : ""}${omitted}${noCounts}`;
+  if (singlePane) return frame(focusedFile ? pane : list, position);
   return frame(
     sideBySide ? (
       <Box flexDirection="row" gap={1} height={bodyRows}>

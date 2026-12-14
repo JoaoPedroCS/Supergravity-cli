@@ -2018,13 +2018,17 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     });
     expect(tool.name).toBe("delegate_task");
     expect(tool.inputSchema).toMatchObject({ type: "object", required: ["task"], additionalProperties: false });
-    expect(Object.keys(tool.inputSchema.properties)).toEqual(["task", "session_id", "model", "effort"]);
+    expect(Object.keys(tool.inputSchema.properties)).toEqual(["task", "session_id", "model", "effort", "mode"]);
     expect(tool.inputSchema.properties.model).toEqual({
       type: "string",
       description: expect.any(String),
       ...(modelEnum ? { enum: modelEnum } : {}),
     });
     expect(tool.inputSchema.properties.effort).toMatchObject({ enum: ["low", "medium", "high", "xhigh"] });
+    expect(tool.inputSchema.properties.mode).toMatchObject({ enum: ["blocking", "background"] });
+    expect(tool.description).toContain('mode: "background"');
+    expect(tool.description).toContain("task_status");
+    expect(tool.description).toContain("task_cancel");
     // The routing guide names the resolved Hydrogen and Neon ids and never an orchestrator preset.
     expect(tool.description).toContain(`${hydrogen} (low)`);
     expect(tool.description).toContain(`${neon} (xhigh)`);
@@ -2360,8 +2364,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     sendFrame({ jsonrpc: "2.0", id: 3, method: "tools/list" });
     const listRes = await nextMessage((m) => m.id === 3);
     const listedTools = (listRes.result as { tools: Array<{ name: string; description: string }> }).tools;
-    expect(listedTools).toHaveLength(1);
-    expect(listedTools[0]?.name).toBe("delegate_task");
+    expect(listedTools.map((t) => t.name)).toEqual(["delegate_task", "task_status", "task_cancel"]);
     expect(listedTools[0]?.description).toContain("gemini-4-neon/medium");
 
     // Unbound delegation is rejected until bindSession binds the slot.
@@ -2745,7 +2748,10 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
 });
 
 interface McpTestClient {
+  callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   callDelegateTask(args: Record<string, unknown>): Promise<Record<string, unknown>>;
+  callTaskStatus(args: Record<string, unknown>): Promise<Record<string, unknown>>;
+  callTaskCancel(args: Record<string, unknown>): Promise<Record<string, unknown>>;
   listTools(): Promise<unknown>;
   close(): void;
 }
@@ -2817,19 +2823,30 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
     });
   };
 
+  const callTool = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const response = await request("tools/call", { name, arguments: args });
+    if (response.error) {
+      throw new Error((response.error as { message: string }).message);
+    }
+    const result = response.result as {
+      content: Array<{ type: string; text: string }>;
+    };
+    return JSON.parse(result.content[0]!.text) as Record<string, unknown>;
+  };
+
   return {
     async listTools() {
       return (await request("tools/list")).result;
     },
-    async callDelegateTask(args) {
-      const response = await request("tools/call", { name: "delegate_task", arguments: args });
-      if (response.error) {
-        throw new Error((response.error as { message: string }).message);
-      }
-      const result = response.result as {
-        content: Array<{ type: string; text: string }>;
-      };
-      return JSON.parse(result.content[0]!.text) as Record<string, unknown>;
+    callTool,
+    callDelegateTask(args) {
+      return callTool("delegate_task", args);
+    },
+    callTaskStatus(args) {
+      return callTool("task_status", args);
+    },
+    callTaskCancel(args) {
+      return callTool("task_cancel", args);
     },
     close() {
       pending.clear();
@@ -3224,6 +3241,225 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         expect(ctx.client.orchestrator.getBuildersForParent(ctx.parentId)).toMatchObject([
           { sessionId: result.session_id },
         ]);
+      },
+    },
+    {
+      row: "reload replaces the live slot, revokes the old shim, and waits for the new slot to connect and list",
+      run: async () => {
+        const ctx = await startPlanner();
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+        const original = ctx.server.requests.find((r) => r.method === "session/new")!.params;
+        await ctx.client.reloadSession(ctx.parentId);
+
+        // Replacement must drop link back to attached (not inherit listed from the old slot)
+        // and revoke the old shim socket + token.
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+
+        const stale = await connectMcpClientFromNewSession(original);
+        cleanups.push(() => stale.close());
+        await expect(stale.listTools()).rejects.toThrow("socket closed");
+
+        const reload = ctx.server.requests.find((r) => r.method === "session/load")!.params;
+        expect(mcpEnvironment(reload).get("SUPERGRAVITY_MCP_PORT")).toBe(
+          mcpEnvironment(original).get("SUPERGRAVITY_MCP_PORT"),
+        );
+        expect(mcpEnvironment(reload).get("SUPERGRAVITY_PARENT_SESSION_ID")).not.toBe(
+          mcpEnvironment(original).get("SUPERGRAVITY_PARENT_SESSION_ID"),
+        );
+
+        const replacement = await connectMcpClientFromNewSession(reload);
+        cleanups.push(() => replacement.close());
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("connected"));
+        await replacement.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+        const res = await replacement.callDelegateTask({ task: "after reload" });
+        expect(res.status).toBe("completed");
+      },
+    },
+    {
+      row: "reload while disabled sends empty mcpServers, revokes the old slot, and releases the idle bridge",
+      run: async () => {
+        const ctx = await startPlanner();
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+        const port = Number(
+          mcpEnvironment(ctx.server.requests.find((r) => r.method === "session/new")!.params).get(
+            "SUPERGRAVITY_MCP_PORT",
+          ),
+        );
+
+        ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
+        await ctx.client.reloadSession(ctx.parentId);
+
+        const reload = ctx.server.requests.find((r) => r.method === "session/load")!.params;
+        expect(reload.mcpServers).toEqual([]);
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBeUndefined();
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+
+        // Last binding was revoked while disabled: the idle TCP bridge must be closed.
+        await vi.waitFor(async () => {
+          await expect(
+            new Promise<void>((resolve, reject) => {
+              const probe = net.createConnection({ host: "127.0.0.1", port });
+              probe.once("connect", () => {
+                probe.destroy();
+                resolve();
+              });
+              probe.once("error", reject);
+            }),
+          ).rejects.toThrow();
+        });
+      },
+    },
+    {
+      row: "add-dir replaces the live slot and revokes the old shim",
+      run: async () => {
+        const ctx = await startPlanner();
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+
+        const resumed = ctx.server.requests.find((r) => r.method === "session/resume")!.params;
+        const replacement = await connectMcpClientFromNewSession(resumed);
+        cleanups.push(() => replacement.close());
+        await replacement.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+        // Repeating /add-dir for an already-added folder sends no session/resume and must keep the live shim.
+        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        expect(ctx.server.requests.filter((r) => r.method === "session/resume")).toHaveLength(1);
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+        await expect(replacement.listTools()).resolves.toBeDefined();
+
+        // Even while disabled (preserved bridge), a duplicate /add-dir must not detach the live shim.
+        ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
+        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        expect(ctx.server.requests.filter((r) => r.method === "session/resume")).toHaveLength(1);
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+        await expect(replacement.listTools()).resolves.toBeDefined();
+      },
+    },
+    {
+      row: "closeSession unbinds the parent MCP bridge before awaiting child close",
+      run: async () => {
+        let releaseChildClose: (() => void) | null = null;
+        let finishBuilderTurn: (() => void) | null = null;
+        const ctx = await startPlanner({
+          onSessionPrompt: (msg, child) => {
+            finishBuilderTurn = () => child.respond(msg.id!, { stopReason: "cancelled" });
+          },
+          onSessionClose: (msg, child) => {
+            if (String(msg.params?.sessionId) !== ctx.parentId) {
+              releaseChildClose = () => child.respond(msg.id!, null);
+              return;
+            }
+            child.respond(msg.id!, null);
+          },
+        });
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+        await ctx.mcp.callDelegateTask({ task: "child work", mode: "background" });
+        await vi.waitFor(() => expect(finishBuilderTurn).not.toBeNull());
+
+        const closing = ctx.client.closeSession(ctx.parentId);
+        await vi.waitFor(() => expect(releaseChildClose).not.toBeNull());
+
+        // While child close is still pending, parent's MCP socket must already be revoked.
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBeUndefined();
+
+        releaseChildClose!();
+        finishBuilderTurn!();
+        await closing;
+      },
+    },
+    {
+      row: "reloadSession keeps sessionLoads active while resetParentSession is in flight",
+      run: async () => {
+        const ctx = await startPlanner();
+        let finishReset!: () => void;
+        const origReset = ctx.client.orchestrator.resetParentSession.bind(ctx.client.orchestrator);
+        const resetSpy = vi.spyOn(ctx.client.orchestrator, "resetParentSession").mockImplementationOnce(async (sid) => {
+          await new Promise<void>((resolve) => {
+            finishReset = resolve;
+          });
+          await origReset(sid);
+        });
+        cleanups.push(() => resetSpy.mockRestore());
+
+        const firstReload = ctx.client.reloadSession(ctx.parentId);
+        await vi.waitFor(() => expect(finishReset).toBeDefined());
+        await expect(ctx.client.reloadSession(ctx.parentId)).rejects.toThrow("A reload is already running");
+        finishReset();
+        await firstReload;
+      },
+    },
+    {
+      row: "a retired bridge cannot disconnect a replacement with the same connection number",
+      run: async () => {
+        const ctx = await startPlanner();
+        const manager = ctx.client.orchestrator;
+        const old = manager["mcpServer"]!;
+        await ctx.client.closeSession(ctx.parentId);
+        ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
+        ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true });
+        const id = await ctx.client.createSession("/other");
+        const next = await connectMcpClientFromNewSession(
+          ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
+        );
+        cleanups.push(() => next.close());
+        await next.listTools();
+        expect(ctx.store.getSession(id)?.orchestratorLink).toBe("listed");
+        old["emit"]({ event: "disconnect", connection: 1 });
+        expect(ctx.store.getSession(id)?.orchestratorLink).toBe("listed");
+      },
+    },
+    {
+      row: "cancel or reset between a blocking grant and its continuation prevents Builder creation",
+      run: async () => {
+        const ctx = await startPlanner({}, { maxParallel: 1 });
+        const manager = ctx.client.orchestrator;
+        for (const action of ["cancelChildrenOf", "resetParentSession"] as const) {
+          const result = manager["handleDelegateTask"](ctx.parentId, { task: "never start" });
+          await manager[action](ctx.parentId);
+          expect((await result).status).toBe("cancelled");
+          expect(ctx.server.requests.filter((r) => r.method === "session/new")).toHaveLength(1);
+        }
+      },
+    },
+    {
+      row: "background work is cancellable from the first running event",
+      run: async () => {
+        const ctx = await startPlanner();
+        const manager = ctx.client.orchestrator;
+        const events: string[] = [];
+        const off = manager.onBackgroundTaskEvent((event) => {
+          events.push(event.type);
+          if (event.type === "running") void manager.cancelChildrenOf(ctx.parentId);
+        });
+        cleanups.push(off);
+        await ctx.mcp.callDelegateTask({ task: "cancel immediately", mode: "background" });
+        await vi.waitFor(() => expect(events).toContain("terminal"));
+        expect(ctx.server.requests.filter((r) => r.method === "session/new")).toHaveLength(1);
+      },
+    },
+    {
+      row: "disposing parents forgets their generations without reviving old work",
+      run: async () => {
+        const ctx = await startPlanner();
+        const registry = ctx.client.orchestrator["tasks"];
+        const old = registry.getParentGeneration(ctx.parentId);
+        registry.disposeParent(ctx.parentId);
+        expect(registry["parentGenerations"].has(ctx.parentId)).toBe(false);
+        registry.getParentGeneration(ctx.parentId);
+        expect(registry.isCurrentGeneration(ctx.parentId, old.epoch, old.generation)).toBe(false);
       },
     },
   ])("attachment facts through the client: $row", async ({ run }) => {
@@ -4671,7 +4907,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(unbindRes.status).toBe("cancelled");
     expect(unbindRes.reusable_for_seconds).toBe(0);
 
-    // 5. Disabling orchestrator closes MCP server and returns empty MCP list
+    // 5. Disabling orchestrator returns empty MCP list for new sessions
     client.updateOrchestratorConfig({
       ...DEFAULT_ORCHESTRATOR_CONFIG,
       enabled: false,
@@ -4682,6 +4918,777 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     });
 
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("preserves the bound bridge across disable -> re-enable, rejects new starts, settles queued work, allows running work to finish or cancel, and releases idle resources", async () => {
+    const heldPrompts: Array<{ sessionId: string; finish: (stopReason?: string) => void }> = [];
+    const ctx = await startPlanner(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          heldPrompts.push({
+            sessionId: sid,
+            finish: (stopReason = "end_turn") => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `done:${sid}` } },
+              });
+              child.respond(msg.id!, { stopReason });
+            },
+          });
+        },
+        onSessionCancel: (msg) => {
+          const sid = String(msg.params?.sessionId);
+          const idx = heldPrompts.findIndex((p) => p.sessionId === sid);
+          if (idx !== -1) {
+            heldPrompts.splice(idx, 1)[0]!.finish("cancelled");
+          }
+        },
+      },
+      { maxParallel: 1 },
+    );
+    await ctx.mcp.listTools();
+    await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+    const originalParams = ctx.server.requests.find((r) => r.method === "session/new")!.params;
+    const originalPort = Number(mcpEnvironment(originalParams).get("SUPERGRAVITY_MCP_PORT"));
+
+    // Start one running Builder and queue a second delegation behind maxParallel=1.
+    const runningP = ctx.mcp.callDelegateTask({ task: "running before disable" });
+    await vi.waitFor(() => expect(heldPrompts).toHaveLength(1));
+    const queuedP = ctx.mcp.callDelegateTask({ task: "queued before disable" });
+    // Yield a microtask so the queued call enters OrchestratorManager's FIFO queue.
+    await new Promise((r) => setImmediate(r));
+
+    // Disable orchestrator while running + queued work exist on a live Planner.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 1 });
+
+    // Queued work settles immediately.
+    const queuedRes = await queuedP;
+    expect(queuedRes.status).toBe("cancelled");
+
+    // New starts while disabled are rejected without spawning a Builder.
+    const rejectedRes = await ctx.mcp.callDelegateTask({ task: "new start while disabled" });
+    expect(rejectedRes.status).toBe("error");
+    expect(heldPrompts).toHaveLength(1);
+
+    // New sessions created while disabled attach no new slots.
+    const unattachedId = await ctx.client.createSession("/repo", { role: "planner" });
+    const unattachedReq = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
+    expect(unattachedReq.mcpServers).toEqual([]);
+    expect(ctx.store.getSession(unattachedId)?.orchestratorLink).toBeUndefined();
+
+    // Already-running work finishes cleanly over the preserved bridge.
+    heldPrompts.shift()!.finish("end_turn");
+    const runningRes = await runningP;
+    expect(runningRes.status).toBe("completed");
+    expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+
+    // Re-enable on the SAME bridge: existing Planner delegates without reconnect, and new Planner shares port.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 1 });
+    const cancelTargetP = ctx.mcp.callDelegateTask({ task: "cancel while disabled" });
+    await vi.waitFor(() => expect(heldPrompts).toHaveLength(1));
+
+    // Disable again and cancel the running work via parent cancelTurn.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 1 });
+    await ctx.client.cancelTurn(ctx.parentId);
+    const cancelledRes = await cancelTargetP;
+    expect(cancelledRes.status).toBe("cancelled");
+
+    // Re-enable and create a second Planner: must reuse the exact same bridge port with its own token.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 2 });
+    const secondId = await ctx.client.createSession("/repo", { role: "planner" });
+    const secondReq = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
+    expect(Number(mcpEnvironment(secondReq).get("SUPERGRAVITY_MCP_PORT"))).toBe(originalPort);
+    expect(mcpEnvironment(secondReq).get("SUPERGRAVITY_MCP_TOKEN")).not.toBe(
+      mcpEnvironment(originalParams).get("SUPERGRAVITY_MCP_TOKEN"),
+    );
+    const secondMcp = await connectMcpClientFromNewSession(secondReq);
+    cleanups.push(() => secondMcp.close());
+    await secondMcp.listTools();
+    await vi.waitFor(() => expect(ctx.store.getSession(secondId)?.orchestratorLink).toBe("listed"));
+
+    // Disable, close first Planner: bridge stays alive for second Planner, first slot is revoked.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 2 });
+    await ctx.client.closeSession(ctx.parentId);
+    await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+    await expect(secondMcp.listTools()).resolves.toBeDefined();
+
+    // Close the last bound Planner: idle bridge is now released and stops listening.
+    await ctx.client.closeSession(secondId);
+    await expect(secondMcp.listTools()).rejects.toThrow("socket closed");
+    await vi.waitFor(async () => {
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const probe = net.createConnection({ host: "127.0.0.1", port: originalPort });
+          probe.once("connect", () => {
+            probe.destroy();
+            resolve();
+          });
+          probe.once("error", reject);
+        }),
+      ).rejects.toThrow();
+    });
+  });
+
+  it("handles pending bridge startup races across disable and re-enable without leaking a listening server or throwing on session creation", async () => {
+    const origStart = OrchestratorMcpServer.prototype.start;
+    let releaseStart: (() => void) | null = null;
+    const startedPorts: number[] = [];
+    const startSpy = vi.spyOn(OrchestratorMcpServer.prototype, "start").mockImplementation(async function (
+      this: OrchestratorMcpServer,
+    ) {
+      const port = await origStart.call(this);
+      startedPorts.push(port);
+      if (releaseStart) {
+        await new Promise<void>((resolve) => {
+          const prev = releaseStart;
+          releaseStart = () => {
+            prev?.();
+            resolve();
+          };
+        });
+      }
+      return port;
+    });
+    cleanups.push(() => startSpy.mockRestore());
+
+    const ctx = createConnectedClient({}, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+    cleanups.push(async () => {
+      await ctx.client.stop();
+      expect(ctx.server.invariantErrors).toEqual([]);
+    });
+    await ctx.client.start();
+
+    // Race A: disable while startup is pending -> session gets no slot (no throw) and started server is closed.
+    releaseStart = () => {};
+    const pendingSlotA = ctx.client.orchestrator.getMcpServersForNewSession();
+    await vi.waitFor(() => expect(startedPorts).toHaveLength(1));
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
+    const releaseA = releaseStart;
+    releaseStart = null;
+    releaseA?.();
+    await expect(pendingSlotA).resolves.toEqual({ slotId: undefined, mcpServers: [] });
+    const leakedPort = startedPorts[0]!;
+    await vi.waitFor(async () => {
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const probe = net.createConnection({ host: "127.0.0.1", port: leakedPort });
+          probe.once("connect", () => {
+            probe.destroy();
+            resolve();
+          });
+          probe.once("error", reject);
+        }),
+      ).rejects.toThrow();
+    });
+
+    // Race B: enable -> pending start -> disable -> re-enable with new maxParallel -> single bridge with updated tool options.
+    releaseStart = () => {};
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 2 });
+    const pendingSlotB = ctx.client.orchestrator.getMcpServersForNewSession();
+    await vi.waitFor(() => expect(startedPorts).toHaveLength(2));
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 2 });
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 5 });
+    const releaseB = releaseStart;
+    releaseStart = null;
+    releaseB?.();
+    const resultB = await pendingSlotB;
+    expect(resultB.slotId).toBeDefined();
+    expect(resultB.mcpServers).toHaveLength(1);
+    const mcp = await connectMcpClientFromNewSession({ mcpServers: resultB.mcpServers });
+    cleanups.push(() => mcp.close());
+    const listed = (await mcp.listTools()) as { tools: Array<{ description: string }> };
+    expect(listed.tools[0]!.description).toContain("Max parallel: 5");
+  });
+
+  it.each([true, false])(
+    "background Builder: Planner receives task_id, ends turn, and answers a second prompt exactly once while Builder stays held (keepalive=%s)",
+    async (keepaliveEnabled) => {
+      let releaseBuilder: (() => void) | null = null;
+      let builderSessionId = "";
+      let plannerPromptCount = 0;
+      const cancelTargets: string[] = [];
+      const mcpRef: { current: McpTestClient | null } = { current: null };
+      let delegatedTaskId = "";
+
+      const ctx = await startPlanner(
+        {
+          onSessionPrompt: (msg, child) => {
+            const sid = String(msg.params?.sessionId);
+            const blocks = (msg.params?.prompt as Array<{ text?: string }>) ?? [];
+            const text = blocks.map((b) => b.text ?? "").join("");
+
+            if (sid === ctx.parentId) {
+              if (text === ".") {
+                // Keepalive ping if ever triggered
+                child.respond(msg.id!, { stopReason: "end_turn" });
+                return;
+              }
+              plannerPromptCount += 1;
+              if (plannerPromptCount === 1) {
+                void mcpRef
+                  .current!.callDelegateTask({ task: "long background work", mode: "background" })
+                  .then((res) => {
+                    delegatedTaskId = String(res.task_id ?? "");
+                    child.notify("session/update", {
+                      sessionId: sid,
+                      update: {
+                        sessionUpdate: "agent_message_chunk",
+                        content: { type: "text", text: `Started background task ${delegatedTaskId} (${res.status})` },
+                      },
+                    });
+                    child.respond(msg.id!, { stopReason: "end_turn" });
+                  })
+                  .catch((err) => {
+                    child.respondError(msg.id!, -32000, String(err));
+                  });
+                return;
+              }
+              child.notify("session/update", {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: `Second answer for: ${text}` },
+                },
+              });
+              child.respond(msg.id!, { stopReason: "end_turn" });
+              return;
+            }
+
+            // Builder prompt: hold until explicitly released.
+            builderSessionId = sid;
+            releaseBuilder = () => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Builder finished background task" },
+                },
+              });
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            };
+          },
+          onSessionCancel: (msg) => {
+            cancelTargets.push(String(msg.params?.sessionId));
+          },
+        },
+        {
+          maxParallel: 2,
+          plannerCacheKeepalive: {
+            ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive,
+            enabled: keepaliveEnabled,
+          },
+        },
+      );
+      mcpRef.current = ctx.mcp;
+
+      // Turn 1: Planner delegates in background mode and ends its turn while Builder is still held.
+      await ctx.client.sendPrompt(ctx.parentId, "Kick off background work");
+      expect(delegatedTaskId).toBeTruthy();
+      expect(ctx.store.getSession(ctx.parentId)?.status).toBe("done");
+      await vi.waitFor(() => expect(releaseBuilder).not.toBeNull());
+      expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(1);
+
+      // Turn 2: User sends a second prompt while Builder is STILL held. Planner answers exactly once.
+      await ctx.client.sendPrompt(ctx.parentId, "Quick question while builder runs");
+      expect(plannerPromptCount).toBe(2);
+      const parentEntries = ctx.store.getSession(ctx.parentId)?.entries ?? [];
+      const secondAnswers = parentEntries.filter(
+        (e) => e.role === "assistant" && e.text.includes("Second answer for: Quick question while builder runs"),
+      );
+      expect(secondAnswers).toHaveLength(1);
+      expect(ctx.store.getSession(ctx.parentId)?.status).toBe("done");
+
+      // Builder remained active throughout and was never cancelled by the follow-up.
+      expect(cancelTargets).toEqual([]);
+      expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(1);
+      const midStatus = await ctx.mcp.callTaskStatus({ task_id: delegatedTaskId });
+      expect(midStatus).toMatchObject({
+        status: "running",
+        task_id: delegatedTaskId,
+        session_id: builderSessionId,
+      });
+
+      // Release the held Builder and verify completion via task_status.
+      releaseBuilder!();
+      await vi.waitFor(async () => {
+        const doneStatus = await ctx.mcp.callTaskStatus({ task_id: delegatedTaskId });
+        expect(doneStatus.status).toBe("completed");
+      });
+      const finalStatus = await ctx.mcp.callTaskStatus({ task_id: delegatedTaskId });
+      expect(finalStatus).toMatchObject({
+        status: "completed",
+        task_id: delegatedTaskId,
+        session_id: builderSessionId,
+        summary: "Builder finished background task",
+      });
+      expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(0);
+      // No result prompt was injected into the Planner's ACP stream on Builder completion.
+      const plannerWirePrompts = ctx.server.requests.filter(
+        (r) => r.method === "session/prompt" && r.params.sessionId === ctx.parentId,
+      );
+      expect(plannerWirePrompts).toHaveLength(2);
+      expect(ctx.server.invariantErrors).toEqual([]);
+    },
+  );
+
+  it("scopes task_status and task_cancel to the authenticated parent and validates arguments", async () => {
+    const held: Array<{ sid: string; finish: () => void }> = [];
+    const ctx = await startPlanner(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          held.push({
+            sid,
+            finish: () => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "parent-A secret" } },
+              });
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            },
+          });
+        },
+      },
+      { maxParallel: 2 },
+    );
+
+    await ctx.client.createSession("/repo");
+    const parentBReq = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
+    const mcpB = await connectMcpClientFromNewSession(parentBReq);
+    cleanups.push(() => mcpB.close());
+
+    // Invalid argument checks
+    await expect(ctx.mcp.callDelegateTask({ task: "bad mode", mode: "async" })).rejects.toThrow("Invalid arguments");
+    await expect(ctx.mcp.callTaskStatus({ task_id: "" })).rejects.toThrow("Invalid arguments");
+    await expect(ctx.mcp.callTaskCancel({ task_id: "x", extra: 1 })).rejects.toThrow("Invalid arguments");
+
+    const started = await ctx.mcp.callDelegateTask({ task: "parent A private task", mode: "background" });
+    expect(started.status).toBe("running");
+    const taskId = String(started.task_id);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+
+    // Parent B cannot inspect or cancel Parent A's task (same error shape as unknown ID).
+    const foreignStatus = await mcpB.callTaskStatus({ task_id: taskId });
+    const unknownStatus = await mcpB.callTaskStatus({ task_id: "task-does-not-exist" });
+    expect(foreignStatus).toMatchObject({ status: "error", code: "task_not_found" });
+    expect(foreignStatus.error).toBe(unknownStatus.error);
+
+    const foreignCancel = await mcpB.callTaskCancel({ task_id: taskId });
+    expect(foreignCancel).toMatchObject({ status: "error", code: "task_not_found" });
+
+    // Parent A's task is unaffected and completes cleanly.
+    expect((await ctx.mcp.callTaskStatus({ task_id: taskId })).status).toBe("running");
+    held.shift()!.finish();
+    await vi.waitFor(async () => {
+      expect((await ctx.mcp.callTaskStatus({ task_id: taskId })).status).toBe("completed");
+    });
+    expect(await mcpB.callTaskStatus({ task_id: taskId })).toMatchObject({ status: "error", code: "task_not_found" });
+    expect(ctx.server.invariantErrors).toEqual([]);
+  });
+
+  it("bounds queued tasks globally and per parent with structured capacity errors and fair round-robin service", async () => {
+    const startedOrder: string[] = [];
+    const held: Array<{ task: string; finish: () => void }> = [];
+    const ctx = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          const blocks = (msg.params?.prompt as Array<{ text?: string }>) ?? [];
+          const task = blocks.map((b) => b.text ?? "").join("");
+          startedOrder.push(task);
+          held.push({
+            task,
+            finish: () => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `done:${task}` } },
+              });
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            },
+          });
+        },
+      },
+      {
+        orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 1 },
+        orchestratorTaskLimits: { maxQueuedPerParent: 2, maxQueuedGlobal: 3 },
+      },
+    );
+    cleanups.push(async () => {
+      await ctx.client.stop();
+      expect(ctx.server.invariantErrors).toEqual([]);
+    });
+    await ctx.client.start();
+
+    const makeParent = async () => {
+      const id = await ctx.client.createSession("/repo");
+      const req = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
+      const mcp = await connectMcpClientFromNewSession(req);
+      cleanups.push(() => mcp.close());
+      return { id, mcp };
+    };
+    const parentA = await makeParent();
+    const parentB = await makeParent();
+    const parentC = await makeParent();
+
+    // Slot 1 occupied by A0.
+    const a0 = await parentA.mcp.callDelegateTask({ task: "A0", mode: "background" });
+    expect(a0.status).toBe("running");
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+
+    // Parent A queues 2 tasks (returns queued immediately, hits per-parent cap of 2).
+    const a1 = await parentA.mcp.callDelegateTask({ task: "A1", mode: "background" });
+    const a2 = await parentA.mcp.callDelegateTask({ task: "A2", mode: "background" });
+    expect(a1.status).toBe("queued");
+    expect(a2.status).toBe("queued");
+
+    // Parent A's 3rd queued task hits per-parent capacity error.
+    const aOver = await parentA.mcp.callDelegateTask({ task: "A3", mode: "background" });
+    expect(aOver).toMatchObject({ status: "error", code: "queue_full", scope: "parent", limit: 2, queued: 2 });
+
+    // Parent B queues 1 task (hits global cap of 3).
+    const b1 = await parentB.mcp.callDelegateTask({ task: "B1", mode: "background" });
+    expect(b1.status).toBe("queued");
+
+    // Parent C hits global capacity error.
+    const cOver = await parentC.mcp.callDelegateTask({ task: "C1", mode: "background" });
+    expect(cOver).toMatchObject({ status: "error", code: "queue_full", scope: "global", limit: 3, queued: 3 });
+
+    // Drain one by one and prove fair round-robin: A0 -> A1 -> B1 -> A2 (not A0 -> A1 -> A2 -> B1).
+    for (let i = 0; i < 4; i += 1) {
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      held.shift()!.finish();
+    }
+    await vi.waitFor(async () => {
+      expect((await parentA.mcp.callTaskStatus({ task_id: String(a2.task_id) })).status).toBe("completed");
+      expect((await parentB.mcp.callTaskStatus({ task_id: String(b1.task_id) })).status).toBe("completed");
+    });
+    expect(startedOrder).toEqual(["A0", "A1", "B1", "A2"]);
+    expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(0);
+  });
+
+  it("handles queued/running task_cancel, duplicate completion, failure/escalation, warm reuse after reap, and oldest-first terminal eviction", async () => {
+    let clock = 10_000;
+    const held: Array<{ sid: string; task: string; finish: (stopReason?: string, failExec?: boolean) => void }> = [];
+    const cancels: string[] = [];
+    const ctx = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          const blocks = (msg.params?.prompt as Array<{ text?: string }>) ?? [];
+          const task = blocks.map((b) => b.text ?? "").join("");
+          held.push({
+            sid,
+            task,
+            finish: (stopReason = "end_turn", failExec = false) => {
+              if (failExec) {
+                child.notify("session/update", {
+                  sessionId: sid,
+                  update: {
+                    sessionUpdate: "tool_call",
+                    toolCallId: `tc-${clock}`,
+                    title: "npm test",
+                    kind: "execute",
+                    status: "failed",
+                    rawOutput: { exitCode: 1 },
+                  },
+                });
+              }
+              child.notify("session/update", {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: `result:${task}:${"x".repeat(2500)}` },
+                },
+              });
+              child.respond(msg.id!, { stopReason });
+            },
+          });
+        },
+        onSessionCancel: (msg) => {
+          cancels.push(String(msg.params?.sessionId));
+        },
+      },
+      {
+        now: () => clock,
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          maxParallel: 1,
+          maxConsecutiveBuilderFailures: 2,
+          builderIdleTtlSeconds: 60,
+        },
+        orchestratorTaskLimits: {
+          maxTerminalPerParent: 2,
+          maxTerminalGlobal: 3,
+          maxSummaryChars: 80,
+        },
+      },
+    );
+    cleanups.push(async () => {
+      await ctx.client.stop();
+      expect(ctx.server.invariantErrors).toEqual([]);
+    });
+    await ctx.client.start();
+
+    const parentId = await ctx.client.createSession("/repo");
+    const mcp = await connectMcpClientFromNewSession(
+      ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
+    );
+    cleanups.push(() => mcp.close());
+
+    const terminalEvents = new Map<string, number>();
+    const unsub = ctx.client.orchestrator.onBackgroundTaskEvent((ev) => {
+      if (ev.type === "terminal") {
+        terminalEvents.set(ev.task.taskId, (terminalEvents.get(ev.task.taskId) ?? 0) + 1);
+      }
+    });
+    cleanups.push(unsub);
+
+    // 1. Start running task + queued task; cancel the queued task first.
+    const tRun = await mcp.callDelegateTask({ task: "run-\u001b[31m1\u001b[0m", mode: "background" });
+    const tQueued = await mcp.callDelegateTask({ task: "queued-1", mode: "background" });
+    const runId = String(tRun.task_id);
+    const queuedId = String(tQueued.task_id);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+
+    // Observable state in store sanitizes terminal controls in taskPreview.
+    const liveSummaries = ctx.store.getSession(parentId)?.backgroundTasks ?? [];
+    expect(liveSummaries.find((s) => s.taskId === runId)?.taskPreview).toBe("run-1");
+    expect(liveSummaries.find((s) => s.taskId === queuedId)?.status).toBe("queued");
+
+    const qCancel = await mcp.callTaskCancel({ task_id: queuedId });
+    expect(qCancel).toMatchObject({ status: "cancelled", task_id: queuedId, cancelled: true });
+    expect((await mcp.callTaskStatus({ task_id: queuedId })).status).toBe("cancelled");
+
+    // 2. Cancel running task; then let the held Builder finish late with end_turn -> must NOT overwrite cancelled or fire a second terminal event!
+    const runningChild = held[0]!;
+    const rCancel = await mcp.callTaskCancel({ task_id: runId });
+    expect(rCancel).toMatchObject({ status: "cancelled", task_id: runId, cancelled: true });
+    expect(cancels).toContain(runningChild.sid);
+    // Late completion arrives from agy after task_cancel:
+    held.shift()!.finish("end_turn");
+    await vi.waitFor(() => expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(0));
+    expect((await mcp.callTaskStatus({ task_id: runId })).status).toBe("cancelled");
+    expect(terminalEvents.get(runId)).toBe(1);
+    expect(terminalEvents.get(queuedId)).toBe(1);
+
+    // Cancelling an already-finished task is a safe no-op.
+    const dupCancel = await mcp.callTaskCancel({ task_id: runId });
+    expect(dupCancel).toMatchObject({ status: "cancelled", task_id: runId, cancelled: false, already_finished: true });
+
+    // 3. Complete task A on Builder B, reuse Builder B for task B, then reap Builder B.
+    //    Task A's bounded result must remain intact and independent of reuse/reap!
+    const tA = await mcp.callDelegateTask({ task: "task-A", mode: "background" });
+    const idA = String(tA.task_id);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const builderB = held[0]!.sid;
+    held.shift()!.finish("end_turn");
+    await vi.waitFor(async () => expect((await mcp.callTaskStatus({ task_id: idA })).status).toBe("completed"));
+    const statusA1 = await mcp.callTaskStatus({ task_id: idA });
+    expect(String(statusA1.summary).length).toBeLessThanOrEqual(80);
+    expect(statusA1.session_id).toBe(builderB);
+    expect(Number(statusA1.reusable_for_seconds)).toBeGreaterThan(0);
+
+    // Reuse Builder B for task B (1st failure), then escalate on 2nd failure.
+    const tB = await mcp.callDelegateTask({ task: "task-B", session_id: builderB, mode: "background" });
+    const idB = String(tB.task_id);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    expect(held[0]!.sid).toBe(builderB);
+    held.shift()!.finish("end_turn", true);
+    await vi.waitFor(async () => expect((await mcp.callTaskStatus({ task_id: idB })).status).toBe("completed"));
+
+    // Eviction check: maxTerminalPerParent=2 -> queuedId and runId were evicted oldest-first when idA and idB completed!
+    expect(await mcp.callTaskStatus({ task_id: queuedId })).toMatchObject({ status: "error", code: "task_not_found" });
+    expect(await mcp.callTaskStatus({ task_id: runId })).toMatchObject({ status: "error", code: "task_not_found" });
+
+    // Reap Builder B via idle TTL; idA and idB still return their bounded results with reusable_for_seconds=0.
+    clock += 61_000;
+    await ctx.client.orchestrator.sweep();
+    const statusAAfterReap = await mcp.callTaskStatus({ task_id: idA });
+    expect(statusAAfterReap).toMatchObject({
+      status: "completed",
+      task_id: idA,
+      session_id: builderB,
+      reusable_for_seconds: 0,
+    });
+
+    // 4. Escalation on 2 consecutive failures on a fresh Builder.
+    const tEsc1 = await mcp.callDelegateTask({ task: "esc-1", mode: "background" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const escBuilder = held[0]!.sid;
+    held.shift()!.finish("end_turn", true);
+    await vi.waitFor(async () =>
+      expect((await mcp.callTaskStatus({ task_id: String(tEsc1.task_id) })).status).toBe("completed"),
+    );
+    const tEsc2 = await mcp.callDelegateTask({ task: "esc-2", session_id: escBuilder, mode: "background" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    held.shift()!.finish("end_turn", true);
+    await vi.waitFor(async () =>
+      expect((await mcp.callTaskStatus({ task_id: String(tEsc2.task_id) })).status).toBe("escalated"),
+    );
+
+    // 5. Global oldest-first eviction across two parents (maxTerminalGlobal=3):
+    //    Parent 1 currently retains [tEsc1, tEsc2] (2). Parent 2 completes 2 tasks -> tEsc1 (oldest globally) is evicted!
+    const parent2Id = await ctx.client.createSession("/repo");
+    const mcp2 = await connectMcpClientFromNewSession(
+      ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
+    );
+    cleanups.push(() => mcp2.close());
+    for (const label of ["p2-1", "p2-2"]) {
+      const started = await mcp2.callDelegateTask({ task: label, mode: "background" });
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      held.shift()!.finish("end_turn");
+      await vi.waitFor(async () =>
+        expect((await mcp2.callTaskStatus({ task_id: String(started.task_id) })).status).toBe("completed"),
+      );
+    }
+    expect(await mcp.callTaskStatus({ task_id: String(tEsc1.task_id) })).toMatchObject({
+      status: "error",
+      code: "task_not_found",
+    });
+    expect((await mcp.callTaskStatus({ task_id: String(tEsc2.task_id) })).status).toBe("escalated");
+    expect(ctx.client.orchestrator.getBackgroundTasks(parent2Id)).toHaveLength(2);
+
+    // 6. Depth-1 invariant: every Builder session/new request carried mcpServers: [].
+    const builderSessionIds = new Set([builderB, escBuilder]);
+    const builderNewRequests = ctx.server.requests.filter(
+      (r) => r.method === "session/new" && (r.params.mcpServers as unknown[]).length === 0,
+    );
+    expect(builderNewRequests.length).toBeGreaterThanOrEqual(builderSessionIds.size);
+    expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(0);
+  });
+
+  it("prevents late results and duplicate slot releases across parent reload, close, crash, and stop", async () => {
+    const held: Array<{ sid: string; finish: (stopReason?: string) => void }> = [];
+    const ctx = await startPlanner(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          held.push({
+            sid,
+            finish: (stopReason = "end_turn") => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late-result" } },
+              });
+              child.respond(msg.id!, { stopReason });
+            },
+          });
+        },
+      },
+      { maxParallel: 1 },
+    );
+
+    const terminalIds: string[] = [];
+    const unsub = ctx.client.orchestrator.onBackgroundTaskEvent((ev) => {
+      if (ev.type === "terminal") terminalIds.push(ev.task.taskId);
+    });
+    cleanups.push(unsub);
+
+    // 1. Reload: running + queued tasks are disposed and late Builder response never reaches the reloaded parent.
+    const preReloadRun = await ctx.mcp.callDelegateTask({ task: "before reload", mode: "background" });
+    const preReloadQueued = await ctx.mcp.callDelegateTask({ task: "queued before reload", mode: "background" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const oldBuilder = held.shift()!;
+
+    await ctx.client.reloadSession(ctx.parentId);
+    const reloadReq = ctx.server.requests.filter((r) => r.method === "session/load").at(-1)!.params;
+    const mcpReloaded = await connectMcpClientFromNewSession(reloadReq);
+    cleanups.push(() => mcpReloaded.close());
+
+    // Old IDs are gone on the reloaded parent and store backgroundTasks is cleared.
+    expect(ctx.store.getSession(ctx.parentId)?.backgroundTasks).toBeUndefined();
+    expect(await mcpReloaded.callTaskStatus({ task_id: String(preReloadRun.task_id) })).toMatchObject({
+      status: "error",
+      code: "task_not_found",
+    });
+    expect(await mcpReloaded.callTaskStatus({ task_id: String(preReloadQueued.task_id) })).toMatchObject({
+      status: "error",
+      code: "task_not_found",
+    });
+
+    // Release the old Builder LATE after reload: must release slot once and NOT emit terminal or populate store.
+    const terminalCountBeforeLate = terminalIds.length;
+    oldBuilder.finish("end_turn");
+    await vi.waitFor(() => expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(0));
+    expect(terminalIds.length).toBe(terminalCountBeforeLate);
+    expect(ctx.store.getSession(ctx.parentId)?.backgroundTasks).toBeUndefined();
+
+    // 2. Parent close: disposes tasks and prevents late results.
+    const parent2Id = await ctx.client.createSession("/repo");
+    const mcp2 = await connectMcpClientFromNewSession(
+      ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
+    );
+    cleanups.push(() => mcp2.close());
+    await mcp2.callDelegateTask({ task: "before close", mode: "background" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const closeBuilder = held.shift()!;
+    const closePromise = ctx.client.closeSession(parent2Id);
+    closeBuilder.finish("cancelled");
+    await closePromise;
+    await vi.waitFor(() => expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(0));
+    expect(ctx.client.orchestrator.getBackgroundTasks(parent2Id)).toEqual([]);
+
+    // 3. Explicit parent cancelTurn cancels running + queued background tasks, and background Builders still handle permissions.
+    const permGranted = await mcpReloaded.callDelegateTask({ task: "needs permission", mode: "background" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const permChildSid = held[0]!.sid;
+    const permChild = ctx.server.children.at(-1)!;
+    permChild.requestClient("perm-bg-1", "session/request_permission", {
+      sessionId: permChildSid,
+      toolCall: { toolCallId: "perm-1", title: "Run command" },
+      options: [
+        { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    await vi.waitFor(() => expect(ctx.store.getSession(permChildSid)?.pendingPermission).not.toBeNull());
+    ctx.client.resolvePermission(permChildSid, { outcome: "selected", optionId: "allow-once" });
+    await vi.waitFor(() =>
+      expect(ctx.server.clientResponses.find((r) => r.id === "perm-bg-1")?.result).toMatchObject({
+        outcome: { outcome: "selected", optionId: "allow-once" },
+      }),
+    );
+    held.shift()!.finish("end_turn");
+    await vi.waitFor(async () =>
+      expect((await mcpReloaded.callTaskStatus({ task_id: String(permGranted.task_id) })).status).toBe("completed"),
+    );
+
+    const parentCancelRun = await mcpReloaded.callDelegateTask({ task: "parent cancel run", mode: "background" });
+    const parentCancelQueued = await mcpReloaded.callDelegateTask({ task: "parent cancel queued", mode: "background" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    await ctx.client.cancelTurn(ctx.parentId);
+    held.shift()!.finish("cancelled");
+    await vi.waitFor(() => expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(0));
+    expect((await mcpReloaded.callTaskStatus({ task_id: String(parentCancelRun.task_id) })).status).toBe("cancelled");
+    expect((await mcpReloaded.callTaskStatus({ task_id: String(parentCancelQueued.task_id) })).status).toBe(
+      "cancelled",
+    );
+
+    // 4. Crash (unexpected exit): disposes all tasks and clears store backgroundTasks.
+    const preCrash = await mcpReloaded.callDelegateTask({ task: "before crash", mode: "background" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    held.length = 0;
+    ctx.server.children.at(-1)!.kill();
+    await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.backgroundTasks).toBeUndefined());
+    await vi.waitFor(() => expect(ctx.client.orchestrator.getActiveBuilderCount()).toBe(0));
+    expect(ctx.client.orchestrator.getBackgroundTasks()).toEqual([]);
+    expect(preCrash.task_id).toBeTruthy();
+
+    // 5. Exit (stop()): cleanly cancels and disposes active/queued background tasks without unhandled rejections.
+    await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached"));
+    const postCrashReq = ctx.server.requests.filter((r) => r.method === "session/load").at(-1)!.params;
+    const mcpPostCrash = await connectMcpClientFromNewSession(postCrashReq);
+    cleanups.push(() => mcpPostCrash.close());
+    await mcpPostCrash.callDelegateTask({ task: "before stop", mode: "background" });
+    await mcpPostCrash.callDelegateTask({ task: "queued before stop", mode: "background" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    held.length = 0;
+    await ctx.client.stop();
+    expect(ctx.client.orchestrator.getBackgroundTasks()).toEqual([]);
+    expect(ctx.store.getSession(ctx.parentId)?.backgroundTasks).toBeUndefined();
   });
 
   it("restores saved model, effort, and mode even when session/load omits catalogs or returns expanded model IDs", async () => {

@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, useStdout, type DOMElement } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMouseWheelEvents } from "./terminal.js";
@@ -276,7 +277,8 @@ export const ChatStream = memo(function ChatStream({
     pinnedTranscript !== null &&
     (pinnedTranscript.entryCount !== visibleTranscriptEntries.length ||
       pinnedTranscript.activeTurn !== visibleActiveTurn);
-  const scrollHint = ` ↓ ${rowsBelow} more lines${hasNewOutput ? " · new output" : ""} · ${keyHints("jumpLatest")} `;
+  const latest = useShowHints() ? ` · ${keyHints("jumpLatest")}` : "";
+  const scrollHint = ` ↓ ${rowsBelow} more lines${hasNewOutput ? " · new output" : ""}${latest} `;
   const virtualScrollTop = pinnedTop === null ? null : offsetTop;
 
   // Ink drops unrecognized CSI sequences (including SGR mouse reports) before `useInput`,

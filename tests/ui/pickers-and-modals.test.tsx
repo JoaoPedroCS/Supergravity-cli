@@ -2,6 +2,7 @@ import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
 import { Box, render as inkRender } from "ink";
 import React from "react";
+import { HintPreference } from "../../src/ui/hint-preference.js";
 import { act } from "react";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,6 +21,7 @@ import {
 import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
+import { WelcomeSetup } from "../../src/ui/WelcomeSetup.js";
 import { App } from "../../src/ui/App.js";
 import {
   applySessionSettings,
@@ -29,7 +31,11 @@ import {
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
-import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
+import {
+  ASK_QUESTION_ENTER_GUARD_MS,
+  AskQuestionPicker,
+  type AskQuestionPickerHandle,
+} from "../../src/ui/AskQuestionPicker.js";
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { ContextPanel } from "../../src/ui/ContextPanel.js";
@@ -37,6 +43,7 @@ import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
+import { computeDistinguishingIds, fitDistinguishingId } from "../../src/ui/resume-list.js";
 import { computeDiffStats } from "../../src/util/diff.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
@@ -427,6 +434,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     chrome: "standard",
     theme: "auto",
     colorblind: false,
+    showHints: true,
   };
   return {
     initialTab: "status",
@@ -909,6 +917,16 @@ describe("AskQuestionPicker", () => {
       false,
     ],
     ["multi-select with nothing ticked submits nothing", [multi], [ENTER, { quiet: true }], null, false],
+    ["final character and Enter together", [color], [DOWN, DOWN, DOWN, "Re", "d" + ENTER], "Red", false],
+    ["leave Other and submit together", [color], [DOWN, DOWN, DOWN, "custom", UP + ENTER], "Green", false],
+    ["toggle and submit together", [multi], [" " + ENTER], "A", false],
+    [
+      "batched Back keeps answers aligned",
+      [color, multi],
+      [ENTER, KITTY_ESC + KITTY_ESC, { sees: ["Pick a color"] }],
+      null,
+      false,
+    ],
     ["Esc dismisses", [color], [ESC], null, true],
     ["Esc dismisses the empty-question prompt", [], [ESC], null, true],
   ] as const)("%s", async (_name, questions, steps, answer, dismissed) => {
@@ -922,7 +940,12 @@ describe("AskQuestionPicker", () => {
       }),
       [onSubmit, onDismiss],
     );
-    await picker.run(...(steps as readonly Step[]));
+    for (const step of steps as readonly Step[]) {
+      if (typeof step === "string" && step.endsWith(ENTER)) {
+        pastEnterGuard();
+      }
+      await picker.run(step);
+    }
     expect(onSubmit.mock.calls).toEqual(answer === null ? [] : [[answer]]);
     expect(onDismiss).toHaveBeenCalledTimes(dismissed ? 1 : 0);
   });
@@ -951,6 +974,7 @@ describe("AskQuestionPicker", () => {
       }
       frame = await waitForFrame(tty.getLastFrame, (value) => value.includes("❯ Option 10"));
       expect(frame).toContain("↑");
+      pastEnterGuard();
       await act(async () => {
         tty.stdin.write(ENTER);
       });
@@ -979,6 +1003,126 @@ describe("AskQuestionPicker", () => {
     expect(cleared).toBe(true);
     await picker.run({ lacks: ["hello"] });
     expect(ref.current?.clearOther()).toBe(false);
+  });
+
+  it("guards Enter for 250ms on open, advance, Back, replacement and repeated Enter in one chunk, without resetting on unrelated renders", async () => {
+    let now = 10_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const onSubmit = vi.fn();
+      const onDismiss = vi.fn();
+      const questions: AskQuestionItem[] = [
+        { question: "First?", options: ["A", "B"] },
+        { question: "Second?", options: ["C", "D"] },
+      ];
+      const picker = await mount(
+        React.createElement(AskQuestionPicker, {
+          questions,
+          onSubmit,
+          onDismiss,
+        }),
+        [onSubmit, onDismiss],
+      );
+
+      // Early Enter right after open is consumed without advancing or submitting.
+      await picker.run({ sees: ["First?"] }, ENTER, { sees: ["First?"], quiet: true });
+      // Repeated Enter in one chunk during the guard is consumed and refreshes the guard.
+      now += 100;
+      await picker.run(`${ENTER}${ENTER}`, { sees: ["First?"], quiet: true });
+      // 200ms after the refreshed guard is still blocked; navigation still works.
+      now += 200;
+      await picker.run(DOWN, ENTER, { sees: ["First?"], quiet: true });
+
+      // Past 250ms: an unrelated rerender with the same questions reference does not reset the guard.
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      await picker.rerender(
+        React.createElement(AskQuestionPicker, {
+          questions,
+          columns: 90,
+          onSubmit,
+          onDismiss,
+        }),
+      );
+      // Repeated Enter in one chunk advances once to Q2 and consumes the trailing Enter.
+      await picker.run(`${ENTER}${ENTER}`, { sees: ["Second?"], quiet: true });
+
+      // Q2 is guarded for 250ms; Esc (Back) works immediately inside the guard window.
+      now += 200;
+      await picker.run(ENTER, { sees: ["Second?"], quiet: true });
+      await picker.run(ESC, { sees: ["First?"], quiet: true });
+
+      // Returning via Back restarts the 250ms Enter guard on Q1.
+      await picker.run(ENTER, { sees: ["First?"], quiet: true });
+      now += 200;
+      await picker.run(ENTER, { sees: ["First?"], quiet: true });
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      await picker.run(ENTER, { sees: ["Second?"], quiet: true });
+
+      // Replacement questions restart the 250ms guard even after Q2's guard has elapsed.
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      const replacement: AskQuestionItem[] = [{ question: "Replaced?", options: ["X", "Y"] }];
+      await picker.rerender(
+        React.createElement(AskQuestionPicker, {
+          questions: replacement,
+          columns: 90,
+          onSubmit,
+          onDismiss,
+        }),
+      );
+      await picker.run({ sees: ["Replaced?"] }, ENTER, { quiet: true });
+      now += ASK_QUESTION_ENTER_GUARD_MS - 1;
+      await picker.run(ENTER, { quiet: true });
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      // Repeated Enter in one chunk after guard submits exactly one unmodified answer.
+      await picker.run(`${ENTER}${ENTER}`);
+      expect(onSubmit.mock.calls).toEqual([["X"]]);
+      expect(onDismiss).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("preserves navigation, multiselect, Other editing and Esc during the Enter guard", async () => {
+    let now = 20_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const onSubmit = vi.fn();
+      const onDismiss = vi.fn();
+      const picker = await mount(
+        React.createElement(AskQuestionPicker, {
+          questions: [multi],
+          onSubmit,
+          onDismiss,
+        }),
+        [onSubmit, onDismiss],
+      );
+
+      // Inside the guard window, Space toggle, arrow navigation, Other editing and Esc-stop-editing all work.
+      await picker.run(" ", DOWN, " ", DOWN, "Z", "\x7f", "C", ESC, {
+        sees: ["[x] A", "[x] B", "Other: C"],
+        quiet: true,
+      });
+      // Enter is still guarded until 250ms elapses.
+      await picker.run(ENTER, { quiet: true });
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      await picker.run(ENTER);
+      expect(onSubmit.mock.calls).toEqual([["A, B, C"]]);
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      // Esc dismisses immediately inside the guard window.
+      const onDismiss2 = vi.fn();
+      const picker2 = await mount(
+        React.createElement(AskQuestionPicker, {
+          questions: [color],
+          onSubmit: vi.fn(),
+          onDismiss: onDismiss2,
+        }),
+      );
+      await picker2.run(ESC);
+      expect(onDismiss2).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 
@@ -1774,6 +1918,7 @@ describe("<SettingsModal />", () => {
     chrome: "standard",
     theme: "auto",
     colorblind: false,
+    showHints: true,
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
@@ -1958,6 +2103,7 @@ describe("<SettingsModal />", () => {
     ["Theme auto -> dark", {}, [{ sees: ["Theme"] }, "theme", ENTER], [{ theme: "dark" }]],
     ["Theme dark -> light", { theme: "dark" }, ["theme", ENTER], [{ theme: "light" }]],
     ["Theme light -> auto", { theme: "light" }, ["theme", ENTER], [{ theme: "auto" }]],
+    ["Show hints toggle", {}, ["show hints", ENTER], [{ showHints: false }]],
     ["Colorblind palette toggle", {}, ["colorblind", ENTER], [{ colorblind: true }]],
     ["File icons cycle", {}, ["file icons", ENTER], [{ fileIcons: "nerd" }]],
     ["Chat view cycles", {}, ["chat view", ENTER], [{ chatDetail: "balanced" }]],
@@ -2129,10 +2275,18 @@ describe("<SettingsModal />", () => {
     expect(props.onRefreshQuota).toHaveBeenCalledTimes(1);
     await view.unmount();
 
+    const narrow = await renderTty(<SettingsModal {...makeProps({ ...usage, maxHeightRows: 5, columns: 54 })} />, {
+      columns: 54,
+      rows: 10,
+    });
+    const line = await waitForFrame(narrow.getLastFrame, (f) => f.includes("12%"));
+    for (const pct of ["4%", "35%", "8%"]) expect(line).toContain(pct);
+    await narrow.unmount();
+
     // Height budgets that select the compact and ultra-compact bucket summaries (no quota ring).
     for (const [maxHeightRows, summary] of [
       [8, "5h: 12% used"],
-      [5, "5h 12% used"],
+      [5, /5h 12%.*Weekly 4%.*5h 35%.*Weekly 8%/],
     ] as const) {
       const compact = await mount(React.createElement(SettingsModal, makeProps({ ...usage, maxHeightRows })));
       await compact.run({ sees: [summary], lacks: [/[○◔◑◕●]/] });
@@ -2217,6 +2371,24 @@ describe("<ResumePicker />", () => {
     { sessionId: "s-normal", cwd: "/w/app", title: "Normal session" },
   ];
 
+  it("gives the shortcut row back to past sessions and keeps the external turns note", async () => {
+    const tty = await renderTty(
+      <HintPreference value={false}>
+        <ResumePicker listState={{ kind: "populated", sessions: pastSessions }} onResume={vi.fn()} onClose={vi.fn()} />
+      </HintPreference>,
+      { columns: 100, rows: 10 },
+    );
+    try {
+      const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Planner session"));
+      expect(frame).toContain("Normal session");
+      expect(frame).toContain("Ephemeral builder");
+      expect(frame).not.toContain("navigate");
+      expect(frame).toContain("separate agy window");
+    } finally {
+      await tty.unmount();
+    }
+  });
+
   // Builder sessions are never listed; a filter matches titles case-insensitively.
   it.each([
     [undefined, ["Planner session", "Normal session"], ["Ephemeral builder"]],
@@ -2225,12 +2397,11 @@ describe("<ResumePicker />", () => {
   ])("filter %j", async (filter, shown, hidden) => {
     const view = await mount(
       React.createElement(ResumePicker, {
-        pastSessions,
+        listState: { kind: "populated", sessions: pastSessions },
         localMeta: {
           "s-planner": { role: "planner" },
           "s-builder": { role: "builder", parentSessionId: "s-planner" },
         },
-        loading: false,
         rows: 20,
         columns: 80,
         filter,
@@ -2239,6 +2410,173 @@ describe("<ResumePicker />", () => {
       }),
     );
     await view.run({ sees: shown, lacks: hidden });
+  });
+
+  it("orders newest valid updatedAt first, unknown/invalid dates last with stable ID ties, and formats relative time", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const view = await mount(
+        React.createElement(ResumePicker, {
+          listState: {
+            kind: "populated",
+            sessions: [
+              { sessionId: "id-invalid-b", cwd: "/w/app", title: "Invalid B", updatedAt: "not-a-date" },
+              { sessionId: "id-tie-b", cwd: "/w/app", title: "Tie B", updatedAt: "2026-12-14T10:00:00.000Z" },
+              { sessionId: "id-missing-a", cwd: "/w/app", title: "Missing A" },
+              { sessionId: "id-newest", cwd: "/w/app", title: "Newest", updatedAt: "2026-12-14T11:55:00.000Z" },
+              { sessionId: "id-tie-a", cwd: "/w/app", title: "Tie A", updatedAt: "2026-12-14T10:00:00.000Z" },
+              { sessionId: "id-oldest", cwd: "/w/app", title: "Oldest", updatedAt: "2026-12-12T12:00:00.000Z" },
+            ],
+          },
+          rows: 20,
+          columns: 90,
+          onResume: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+      const frame = view.frame();
+      const order = ["Newest", "Tie A", "Tie B", "Oldest", "Invalid B", "Missing A"].map((label) =>
+        frame.indexOf(label),
+      );
+      expect(order.every((idx) => idx >= 0)).toBe(true);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(frame).toContain("5m ago");
+      expect(frame).toContain("2h ago");
+      expect(frame).toContain("2d ago");
+      expect(frame).not.toContain("NaN");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("widens colliding ID prefixes, sanitizes display without mutating raw IDs, and resumes the intended filtered match", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const onResume = vi.fn();
+      const rawIdSecond = "session-2026-12-14-\u001b[31mb🐞-9999";
+      const rawIdFirst = "session-2026-12-14-alpha-1111";
+      const view = await mount(
+        React.createElement(ResumePicker, {
+          listState: {
+            kind: "populated",
+            sessions: [
+              {
+                sessionId: rawIdSecond,
+                cwd: "/w/app",
+                title: "Original second",
+                updatedAt: "2026-12-14T11:00:00.000Z",
+              },
+              {
+                sessionId: rawIdFirst,
+                cwd: "/w/app",
+                title: "Original first",
+                updatedAt: "2026-12-14T11:30:00.000Z",
+              },
+              {
+                sessionId: "session-2026-12-14-b🐝-other",
+                cwd: "/w/app",
+                title: "Unrelated task",
+                updatedAt: "2026-12-14T11:50:00.000Z",
+              },
+            ],
+          },
+          localMeta: {
+            [rawIdFirst]: { title: "Deploy checklist" },
+            [rawIdSecond]: { title: "Deploy checklist" },
+          },
+          filter: "deploy",
+          rows: 20,
+          columns: 90,
+          onResume,
+          onClose: vi.fn(),
+        }),
+      );
+      const frame = view.frame();
+      expect(frame).toContain("Deploy checklist");
+      expect(frame).not.toContain("Unrelated task");
+      expect(frame).not.toContain("\u001b[31m");
+      // The filtered-out session still shares the second ID’s prefix.
+      expect(frame).toContain("session-2026-12-14-a");
+      expect(frame).toContain("session-2026-12-14-b🐞");
+
+      await view.run("\u001b[B", "\r");
+      expect(onResume).toHaveBeenCalledTimes(1);
+      expect(onResume).toHaveBeenCalledWith(rawIdSecond, "/w/app");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps colliding IDs distinguishable and within bounds on narrow widths", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const view = await mount(
+        React.createElement(ResumePicker, {
+          listState: {
+            kind: "populated",
+            sessions: [
+              {
+                sessionId: "very-long-shared-prefix-2026-12-14-alpha",
+                cwd: "/workspace/very/deep/folder",
+                title: "Same long session title",
+                updatedAt: "2026-12-14T11:50:00.000Z",
+              },
+              {
+                sessionId: "very-long-shared-prefix-2026-12-14-beta",
+                cwd: "/workspace/very/deep/folder",
+                title: "Same long session title",
+                updatedAt: "2026-12-14T11:50:00.000Z",
+              },
+            ],
+          },
+          rows: 16,
+          columns: 40,
+          onResume: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+      const lines = view
+        .frame()
+        .split("\n")
+        .filter((line) => line.includes("Same"));
+      expect(lines).toHaveLength(2);
+      // Both rows have identical titles and timestamps yet stay visibly distinct at 40 columns.
+      expect(lines[0]!.replace("›", " ")).not.toBe(lines[1]!.replace("›", " "));
+      expect(lines[0]!).toContain("10m ago");
+      expect(lines[1]!).toContain("10m ago");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("computes distinguishing IDs with sorted neighbors preserving Unicode code-point and raw-ID semantics", () => {
+    const id = "1234567❤️more";
+    expect(computeDistinguishingIds([id]).get(id)?.label).toBe("1234567❤️");
+    for (const label of ["long-id-❤️❤️", "long-id-éabc", "❤️❤️long-id"]) {
+      for (let width = 3; width <= 10; width++) {
+        const fitted = fitDistinguishingId({ label, widened: true }, width);
+        expect(cellWidth(fitted)).toBeLessThanOrEqual(width);
+        expect(fitted).not.toMatch(/…[\u0301\ufe0f]/u);
+      }
+    }
+    const rawPlain = "session-2026-12-14-same";
+    const rawColored = "session-2026-12-14-\u001b[31msame";
+    const loneHighA = "prefix-1234-\uD83Da-one";
+    const astralMid = "prefix-1234-🐞-two";
+    const loneHighZ = "prefix-1234-\uD83D\uFFFF-three";
+    const unique = "unique-id-9999";
+
+    const ids = computeDistinguishingIds([loneHighZ, rawColored, astralMid, unique, rawPlain, loneHighA]);
+    expect(ids.get(rawPlain)).toEqual({ label: "session-2026-12-14-same", widened: true });
+    expect(ids.get(rawColored)).toEqual({ label: "session-2026-12-14-same", widened: true });
+    // Lone high surrogates still match each other across an intervening astral code point.
+    expect(ids.get(loneHighA)).toEqual({ label: "prefix-1234-\uD83Da", widened: true });
+    expect(ids.get(loneHighZ)).toEqual({ label: "prefix-1234-\uD83D\uFFFF", widened: true });
+    expect(ids.get(astralMid)).toEqual({ label: "prefix-1234-🐞", widened: true });
+    expect(ids.get(unique)).toEqual({ label: "unique-i", widened: false });
   });
 });
 
@@ -2345,6 +2683,31 @@ describe("SettingsModal tabs, colors and motion", () => {
     } finally {
       chalk.level = prevLevel;
     }
+  });
+
+  it("keeps setup actions and the selected value readable in a narrow monochrome pane", async () => {
+    const baseConfig = makeProps().localConfig;
+    const onFinish = vi.fn();
+    const view = await mount(
+      <ThemeProvider modelId="neon" colorMode="none">
+        <WelcomeSetup
+          columns={20}
+          rows={6}
+          config={baseConfig}
+          modelId="neon"
+          detectedBackground="dark"
+          firstLaunch={false}
+          notice={null}
+          onFinish={onFinish}
+        />
+      </ThemeProvider>,
+    );
+    await view.run(LEFT, "\x1b[Z", " ", UP, " ");
+    expect(view.frame()).toMatch(/forced/);
+    expect(view.frame()).toContain("Esc cancel");
+    expect(view.frame()).toContain("Enter save");
+    await view.run(ENTER);
+    expect(onFinish).toHaveBeenCalledWith({ setupCompleted: true, chrome: baseConfig.chrome, showHints: false });
   });
 
   it("toggles reduced motion from the Config tab", async () => {
@@ -2612,6 +2975,7 @@ describe("keys coalesced into one stdin chunk", () => {
     await act(async () => {
       instance.stdin.write("\u001b[B ");
     });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -2902,6 +3266,7 @@ describe("ask_question layout and layered Esc", () => {
         }),
       );
     });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -2950,6 +3315,7 @@ describe("ask_question layout and layered Esc", () => {
         instance.stdin.write(chunk);
       });
     }
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -2957,9 +3323,11 @@ describe("ask_question layout and layered Esc", () => {
 
     await pressEsc(instance.stdin);
     expect(instance.lastFrame() ?? "").toContain("First?");
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -3208,11 +3576,13 @@ describe("resume picker filter", () => {
     await act(async () => {
       instance = render(
         React.createElement(ResumePicker, {
-          pastSessions: [
-            { sessionId: "s-auth", cwd: "/w/app", title: "Fix auth flow" },
-            { sessionId: "s-docs", cwd: "/w/app", title: "Write docs" },
-          ],
-          loading: false,
+          listState: {
+            kind: "populated",
+            sessions: [
+              { sessionId: "s-auth", cwd: "/w/app", title: "Fix auth flow" },
+              { sessionId: "s-docs", cwd: "/w/app", title: "Write docs" },
+            ],
+          },
           rows: 20,
           columns: 80,
           onResume,
@@ -3272,6 +3642,7 @@ describe("ask_question Other editing and list keys", () => {
     await act(async () => {
       instance.stdin.write("\u001b[H");
     });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -3332,6 +3703,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
           chrome: "standard",
           theme: "auto",
           colorblind: false,
+          showHints: true,
         },
       });
       let instance!: ReturnType<typeof render>;
@@ -3598,20 +3970,26 @@ describe("/diff overlay", () => {
     expect(shown.getLastRawFrame()).not.toMatch(/[\u007f-\u009f\u202e]/);
     await shown.unmount();
 
-    const failed = await renderTty(
-      <DiffOverlay
-        folder="/work/repo"
-        columns={120}
-        maxHeightRows={20}
-        onClose={vi.fn()}
-        reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })}
-      />,
-      { columns: 120, rows: 24 },
-    );
-    await waitForFrame(failed.getLastFrame, (f) => f.includes("fatal:"));
-    expect(failed.getLastRawFrame()).toContain("fatal: bad repo");
-    expect(failed.getLastRawFrame()).not.toMatch(/[\u0007\u007f-\u009f]|pwned/);
-    await failed.unmount();
+    for (const showHints of [true, false]) {
+      const failed = await renderTty(
+        <HintPreference value={showHints}>
+          <DiffOverlay
+            folder="/work/repo"
+            columns={54}
+            maxHeightRows={20}
+            onClose={vi.fn()}
+            reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })}
+          />
+        </HintPreference>,
+        { columns: 54, rows: 24 },
+      );
+      await waitForFrame(failed.getLastFrame, (f) => f.includes("fatal:"));
+      expect(failed.getLastFrame()).toContain("r reload");
+      expect(failed.getLastFrame()).not.toContain("Enter diff");
+      expect(failed.getLastRawFrame()).toContain("fatal: bad repo");
+      expect(failed.getLastRawFrame()).not.toMatch(/[\u0007\u007f-\u009f]|pwned/);
+      await failed.unmount();
+    }
   });
 
   it("stacks the list above the diff under 100 columns, still showing the attribution warning under a long root", async () => {

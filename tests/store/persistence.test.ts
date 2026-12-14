@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -52,6 +53,7 @@ import {
   resolveStatsPath,
 } from "../../src/store/state-dir.js";
 import { onStateWriteError } from "../../src/store/state-file.js";
+import { lockPathFor, tryAcquireFileLock } from "../../src/store/state-lock.js";
 import { isPosix, withPlatform } from "../helpers/env.js";
 
 const roots: string[] = [];
@@ -76,6 +78,7 @@ const CONFIG_DEFAULTS: LocalConfig = {
   chrome: "standard",
   theme: "auto",
   colorblind: false,
+  showHints: true,
   fileIcons: "unicode",
   chatDetail: "detailed",
   // Decided by the owner (ST-020): with nothing saved, new sessions start in auto.
@@ -318,7 +321,7 @@ describe("state-dir", () => {
 
 // ---- local-config ----
 describe("local-config", () => {
-  type Setter = Exclude<keyof LocalConfigStore, "get" | "update">;
+  type Setter = Exclude<keyof LocalConfigStore, "get">;
   const fields: Array<{
     field: keyof LocalConfig;
     setter: Setter;
@@ -335,6 +338,22 @@ describe("local-config", () => {
       valid: false,
       stored: false,
       invalid: ["yes"],
+    },
+    {
+      field: "setupCompleted",
+      setter: "update",
+      def: undefined,
+      valid: true,
+      stored: true,
+      invalid: ["true", 1],
+    },
+    {
+      field: "showHints",
+      setter: "update",
+      def: true,
+      valid: false,
+      stored: false,
+      invalid: ["false", 0, null],
     },
     { field: "stickyHeader", setter: "setStickyHeader", def: true, valid: false, stored: false, invalid: ["nope"] },
     {
@@ -421,7 +440,7 @@ describe("local-config", () => {
     })),
     {
       field: "defaultRole",
-      setter: "update" as never,
+      setter: "update",
       def: undefined,
       valid: "planner",
       stored: "planner",
@@ -475,7 +494,7 @@ describe("local-config", () => {
       "$field: default, valid $valid, invalid values and reset",
       ({ field, setter, def, valid, stored, invalid }) => {
         const set = (store: LocalConfigStore, value: unknown): LocalConfig =>
-          (setter as string) === "update"
+          setter === "update"
             ? store.update({ [field]: value })
             : (store[setter] as (v: unknown) => LocalConfig)(value);
         const { store, reload, onDisk } = open();
@@ -525,6 +544,14 @@ describe("local-config", () => {
       autoCompactOverride: "80%",
     });
     expect(createLocalConfigStore(f).get()).toEqual(b.get());
+  });
+
+  it.each(["{broken", "[]", "null", ""])("refuses to overwrite invalid config %j during setup", (raw) => {
+    const file = path.join(mk(), "config.json");
+    const store = createLocalConfigStore(file);
+    fs.writeFileSync(file, raw);
+    expect(() => store.update({ setupCompleted: true })).toThrow();
+    expect(fs.readFileSync(file, "utf8")).toBe(raw);
   });
 
   it("Review Focus #3: local-config.update keeps previous in-memory state on disk write failure and skips no-op writes", () => {
@@ -1366,5 +1393,869 @@ describe("local-history (history.json)", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("concurrent state-file transactions (§1.1)", () => {
+  it.each([
+    [
+      "history.json",
+      (file: string) => {
+        const a = createLocalHistoryStore(file, () => 100);
+        const b = createLocalHistoryStore(file, () => 200);
+        return {
+          writeA1: () => a.record("from-a-1", "/w"),
+          writeB: () => b.record("from-b", "/w"),
+          writeA2: () => a.record("from-a-2", "/w"),
+          readAll: () => loadPromptHistory(file).map((e) => e.text),
+          expected: ["from-b", "from-a-1", "from-a-2"],
+        };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const a = createLocalSessionMetaStore(file);
+        const b = createLocalSessionMetaStore(file);
+        return {
+          writeA1: () => a.setSessionMeta("s-1", { title: "Title A", modeId: undefined }),
+          writeB: () => {
+            b.setSessionMeta("s-1", { color: "blue", modeId: "plan" });
+            b.setSessionMeta("s-2", { title: "From B" });
+          },
+          writeA2: () => a.setSessionMeta("s-1", { thoughtLevel: "high" }),
+          readAll: () => loadSessionMeta(file),
+          expected: {
+            "s-1": { title: "Title A", color: "blue", thoughtLevel: "high" },
+            "s-2": { title: "From B" },
+          },
+        };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const a = createLocalOpenSessionsStore(file);
+        const b = createLocalOpenSessionsStore(file);
+        return {
+          writeA1: () => a.upsert("/w", { sessionId: "s-a1", cwd: "/w" }),
+          writeB: () => {
+            b.upsert("/w", { sessionId: "s-closed", cwd: "/w" });
+            b.upsert("/w", { sessionId: "s-b", cwd: "/w" });
+            b.remove("/w", "s-closed");
+          },
+          writeA2: () => a.upsert("/w", { sessionId: "s-a2", cwd: "/w" }),
+          readAll: () => (loadOpenSessions(file)["/w"] ?? []).map((s) => s.sessionId),
+          expected: ["s-a2", "s-a1", "s-b"],
+        };
+      },
+    ],
+  ])("%s preserves another writer's commit after a failed save instead of clobbering it", (name, setup) => {
+    const file = path.join(mk(), name);
+    const messages: string[] = [];
+    const stop = onStateWriteError((m) => messages.push(m));
+    try {
+      const ctx = setup(file);
+      // Fail Writer A's first save by throwing on renameSync.
+      const spy = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+        throw errno("ENOSPC");
+      });
+      ctx.writeA1();
+      spy.mockRestore();
+      expect(messages).toHaveLength(1);
+
+      // Writer B commits successfully while Writer A still has pending ops.
+      ctx.writeB();
+
+      // Writer A's next mutation replays its pending ops onto Writer B's state.
+      ctx.writeA2();
+      expect(ctx.readAll()).toEqual(ctx.expected);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    [
+      "history.json",
+      (file: string) => {
+        const store = createLocalHistoryStore(file, () => 100);
+        return {
+          mutate: (v: string) => store.record(v, "/w"),
+          held: () => store.list("/w").map((e) => e.text),
+          readDisk: () => loadPromptHistory(file).map((e) => e.text),
+          validSeed: JSON.stringify([{ text: "disk-entry", ts: 1, cwd: "/w" }]),
+          expectedAfterRepair: ["disk-entry", "pending-1", "pending-2"],
+        };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const store = createLocalSessionMetaStore(file);
+        return {
+          mutate: (v: string) => store.setSessionMeta(v, { title: v }),
+          held: () => Object.keys(store.getAll()),
+          readDisk: () => Object.keys(loadSessionMeta(file)).sort(),
+          validSeed: JSON.stringify({ "disk-entry": { title: "Disk" } }),
+          expectedAfterRepair: ["disk-entry", "pending-1", "pending-2"],
+        };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const store = createLocalOpenSessionsStore(file);
+        return {
+          mutate: (v: string) => store.upsert("/w", { sessionId: v, cwd: "/w" }),
+          held: () =>
+            store
+              .getForWorkspace("/w")
+              .map((s) => s.sessionId)
+              .reverse(),
+          readDisk: () => (loadOpenSessions(file)["/w"] ?? []).map((s) => s.sessionId).sort(),
+          validSeed: JSON.stringify({ "/w": [{ sessionId: "disk-entry", cwd: "/w" }] }),
+          expectedAfterRepair: ["disk-entry", "pending-1", "pending-2"],
+        };
+      },
+    ],
+  ])(
+    "%s uses strict transaction reads: corrupt JSON or non-ENOENT read errors never clobber disk and preserve pending changes",
+    (name, open) => {
+      const file = path.join(mk(), name);
+      const corruptContent = "secret-private-token";
+      fs.writeFileSync(file, corruptContent, "utf8");
+      const messages: string[] = [];
+      const stop = onStateWriteError((m) => messages.push(m));
+      try {
+        const store = open(file);
+        store.mutate("pending-1");
+        // Corrupt file must NOT be overwritten, pending change must remain in memory, error reported once
+        // without quoting private file contents from JSON.parse SyntaxError.
+        expect(fs.readFileSync(file, "utf8")).toBe(corruptContent);
+        expect(store.held()).toEqual(["pending-1"]);
+        expect(messages).toHaveLength(1);
+        expect(messages[0]).not.toContain("secret-private-token");
+        expect(messages[0]).toContain(`Invalid JSON in ${name}`);
+
+        // Non-ENOENT read error (e.g. EACCES) also aborts without clobbering.
+        fs.writeFileSync(file, store.validSeed, "utf8");
+        const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+          if (String(target) === file) throw errno("EACCES");
+          return (fs.readFileSync as unknown as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+        });
+        // Restore immediately after one call using mockImplementationOnce on the real target check:
+        readSpy.mockRestore();
+        const origReadFileSync = fs.readFileSync;
+        const eaccesSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+          if (String(target) === file) throw errno("EACCES");
+          return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+        });
+        try {
+          store.mutate("pending-2");
+        } finally {
+          eaccesSpy.mockRestore();
+        }
+        // Disk still has untouched validSeed; both pending ops are preserved in memory.
+        expect(fs.readFileSync(file, "utf8")).toBe(store.validSeed);
+        expect(store.held()).toEqual(["pending-1", "pending-2"]);
+        expect(messages).toHaveLength(1);
+
+        // Once readable again, flush/next mutation merges disk + both pending ops.
+        store.mutate("pending-2");
+        expect(store.readDisk()).toEqual(store.expectedAfterRepair);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it.runIf(isPosix).each([
+    [
+      "history.json",
+      (file: string) => {
+        const store = createLocalHistoryStore(file, () => 1);
+        return { mutate: (v: string) => store.record(v, "/w"), dispose: () => store.dispose?.() };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const store = createLocalSessionMetaStore(file);
+        return { mutate: (v: string) => store.setSessionTitleOverride("s-1", v), dispose: () => store.dispose?.() };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const store = createLocalOpenSessionsStore(file);
+        return {
+          mutate: (v: string) => store.upsert("/w", { sessionId: v, cwd: "/w" }),
+          dispose: () => store.dispose?.(),
+        };
+      },
+    ],
+  ])("%s strict transaction reads refuse to overwrite a dangling symlink", (name, open) => {
+    const linkFile = path.join(mk(), name);
+    fs.symlinkSync(path.join(mk(), "unmounted-target.json"), linkFile);
+    const messages: string[] = [];
+    const stop = onStateWriteError((m) => messages.push(m));
+    const store = open(linkFile);
+    try {
+      store.mutate("pending-link");
+      expect(fs.lstatSync(linkFile).isSymbolicLink()).toBe(true);
+      expect(messages).toHaveLength(1);
+    } finally {
+      store.dispose();
+      stop();
+    }
+  });
+
+  it.each([
+    [
+      "history.json",
+      (file: string) => {
+        const a = createLocalHistoryStore(file, () => 100, { retryDelaysMs: [10, 20, 40] });
+        a.record("seed", "/w");
+        const b = createLocalHistoryStore(file, () => 200, { retryDelaysMs: [10, 20, 40] });
+        return {
+          writerB: () => {
+            b.record("from-b", "/w");
+            // Duplicate right after is deduplicated locally and on replay.
+            b.record("from-b", "/w");
+          },
+          heldB: () => b.list("/w").map((e) => e.text),
+          expectedHeldB: ["seed", "from-b"],
+          commitAWhileHoldingLock: () => {
+            const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Array<{ text: string; ts: number; cwd: string }>;
+            raw.push({ text: "from-a", ts: 150, cwd: "/w" });
+            writeFileAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
+          },
+          flushB: () => b.flush!(500),
+          readDisk: () => loadPromptHistory(file).map((e) => e.text),
+          expectedDisk: ["seed", "from-a", "from-b"],
+        };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const a = createLocalSessionMetaStore(file, { retryDelaysMs: [10, 20, 40] });
+        a.setSessionMeta("s-1", { title: "Initial", color: "red", modeId: "plan" });
+        const b = createLocalSessionMetaStore(file, { retryDelaysMs: [10, 20, 40] });
+        return {
+          writerB: () => {
+            b.setSessionMeta("s-1", { color: undefined, thoughtLevel: "high" });
+            b.setSessionMeta("s-b", { title: "Only B" });
+          },
+          heldB: () => b.getAll(),
+          expectedHeldB: {
+            "s-1": { title: "Initial", modeId: "plan", thoughtLevel: "high" },
+            "s-b": { title: "Only B" },
+          },
+          commitAWhileHoldingLock: () => {
+            const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, Record<string, unknown>>;
+            raw["s-1"] = { ...raw["s-1"], title: "Updated by A" };
+            raw["s-a"] = { title: "Only A" };
+            writeFileAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
+          },
+          flushB: () => b.flush!(500),
+          readDisk: () => loadSessionMeta(file),
+          expectedDisk: {
+            "s-1": { title: "Updated by A", modeId: "plan", thoughtLevel: "high" },
+            "s-a": { title: "Only A" },
+            "s-b": { title: "Only B" },
+          },
+        };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const a = createLocalOpenSessionsStore(file, { retryDelaysMs: [10, 20, 40] });
+        a.upsert("/w", { sessionId: "s-closed", cwd: "/w" });
+        a.upsert("/w", { sessionId: "s-keep", cwd: "/w" });
+        const b = createLocalOpenSessionsStore(file, { retryDelaysMs: [10, 20, 40] });
+        return {
+          writerB: () => {
+            // Unrelated write + stale ifPresent update for s-closed must not reopen s-closed.
+            b.upsert("/w", { sessionId: "s-b", cwd: "/w" });
+            b.upsert("/w", { sessionId: "s-closed", cwd: "/w", title: "Stale title" }, { ifPresent: true });
+          },
+          heldB: () => b.getForWorkspace("/w").map((s) => s.sessionId),
+          expectedHeldB: ["s-closed", "s-b", "s-keep"],
+          commitAWhileHoldingLock: () => {
+            const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<
+              string,
+              Array<{ sessionId: string; cwd: string }>
+            >;
+            raw["/w"] = [
+              { sessionId: "s-a", cwd: "/w" },
+              ...(raw["/w"] ?? []).filter((s) => s.sessionId !== "s-closed"),
+            ];
+            writeFileAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
+          },
+          flushB: () => b.flush!(500),
+          readDisk: () => (loadOpenSessions(file)["/w"] ?? []).map((s) => s.sessionId),
+          expectedDisk: ["s-b", "s-a", "s-keep"],
+        };
+      },
+    ],
+  ])("%s preserves both writers' changes across a held lock barrier without blocking", async (name, setup) => {
+    const file = path.join(mk(), name);
+    const ctx = setup(file);
+
+    // Barrier: Writer A acquires the exclusive lock and holds it between read and commit.
+    const lockA = tryAcquireFileLock(file);
+    expect(lockA.status).toBe("acquired");
+    if (lockA.status !== "acquired") return;
+
+    try {
+      // Writer B attempts a change while Writer A holds the lock: returns immediately
+      // with local state updated, without blocking the event loop.
+      ctx.writerB();
+      expect(ctx.heldB()).toEqual(ctx.expectedHeldB);
+
+      // Writer A finishes its commit and releases the lock.
+      ctx.commitAWhileHoldingLock();
+    } finally {
+      expect(lockA.handle.release()).toBe(true);
+    }
+
+    // Writer B retries and replays its ordered operations onto Writer A's committed state.
+    expect(await ctx.flushB()).toBe(true);
+    expect(ctx.readDisk()).toEqual(ctx.expectedDisk);
+  });
+
+  it("exhausted lock retries retain pending ops, report once, and commit on the next mutation", async () => {
+    const file = path.join(mk(), "history.json");
+    const messages: string[] = [];
+    const stop = onStateWriteError((m) => messages.push(m));
+    const held = tryAcquireFileLock(file);
+    expect(held.status).toBe("acquired");
+    if (held.status !== "acquired") return;
+
+    try {
+      const store = createLocalHistoryStore(file, () => 100, { retryDelaysMs: [5, 5] });
+      store.record("first", "/w");
+      store.record("second", "/w");
+      expect(store.list("/w").map((e) => e.text)).toEqual(["first", "second"]);
+
+      // Wait for bounded retries to exhaust and report once.
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+      expect(messages[0]).toContain("history.json");
+
+      // Bounded flush returns false promptly while lock is still held.
+      expect(await store.flush!(30)).toBe(false);
+
+      // Release lock: next mutation commits all retained pending ops + itself without duplicates.
+      held.handle.release();
+      store.record("third", "/w");
+      expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["first", "second", "third"]);
+      expect(messages).toHaveLength(1);
+    } finally {
+      held.handle.release();
+      stop();
+    }
+  });
+
+  it("explicit bounded flush keeps Node alive through completion and deadline while ordinary retry timers stay unref'd", async () => {
+    const runChild = (
+      script: string,
+      onStdout?: (chunk: string) => void,
+    ): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+          cwd: process.cwd(),
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (buf: Buffer) => {
+          const text = buf.toString("utf8");
+          stdout += text;
+          onStdout?.(text);
+        });
+        child.stderr.on("data", (buf: Buffer) => {
+          stderr += buf.toString("utf8");
+        });
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+
+    // 1. Deadline: lock stays held; explicit flush(80) keeps Node alive until deadline and resolves false.
+    const deadlineFile = path.join(mk(), "history.json");
+    const deadlineLock = tryAcquireFileLock(deadlineFile);
+    expect(deadlineLock.status).toBe("acquired");
+    if (deadlineLock.status !== "acquired") return;
+    try {
+      const res = await runChild(`
+        import { createLocalHistoryStore } from "./src/store/local-history.ts";
+        const store = createLocalHistoryStore(${JSON.stringify(deadlineFile)}, () => 1, { retryDelaysMs: [10] });
+        store.record("deadline-entry", "/w");
+        const ok = await store.flush(80);
+        process.stdout.write("FLUSH:" + ok + "\\n");
+      `);
+      expect(res.stderr).toBe("");
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("FLUSH:false");
+    } finally {
+      deadlineLock.handle.release();
+    }
+
+    // 2. Completion: lock is released after child enters flush; child stays alive, commits, and resolves true.
+    const commitFile = path.join(mk(), "history.json");
+    const commitLock = tryAcquireFileLock(commitFile);
+    expect(commitLock.status).toBe("acquired");
+    if (commitLock.status !== "acquired") return;
+    let released = false;
+    try {
+      const res = await runChild(
+        `
+          import { createLocalHistoryStore } from "./src/store/local-history.ts";
+          const store = createLocalHistoryStore(${JSON.stringify(commitFile)}, () => 1, { retryDelaysMs: [10] });
+          store.record("committed-on-flush", "/w");
+          process.stdout.write("WAITING\\n");
+          const ok = await store.flush(5000);
+          process.stdout.write("FLUSH:" + ok + "\\n");
+        `,
+        (chunk) => {
+          if (!released && chunk.includes("WAITING")) {
+            released = true;
+            commitLock.handle.release();
+          }
+        },
+      );
+      expect(res.stderr).toBe("");
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("FLUSH:true");
+      expect(loadPromptHistory(commitFile).map((e) => e.text)).toEqual(["committed-on-flush"]);
+    } finally {
+      commitLock.handle.release();
+    }
+
+    // 3. Ordinary retry timer stays unref'd: child with a 60s retry exits immediately without flush().
+    const unrefFile = path.join(mk(), "history.json");
+    const unrefLock = tryAcquireFileLock(unrefFile);
+    expect(unrefLock.status).toBe("acquired");
+    if (unrefLock.status !== "acquired") return;
+    try {
+      const res = await runChild(`
+        import { createLocalHistoryStore } from "./src/store/local-history.ts";
+        const store = createLocalHistoryStore(${JSON.stringify(unrefFile)}, () => 1, { retryDelaysMs: [60000] });
+        store.record("unref-entry", "/w");
+        process.stdout.write("APPLIED\\n");
+      `);
+      expect(res.stderr).toBe("");
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("APPLIED");
+    } finally {
+      unrefLock.handle.release();
+    }
+  });
+});
+
+describe("per-file state lock (state-lock.ts)", () => {
+  it("enforces ownership-safe release so a handle never removes another owner's lock", () => {
+    const file = path.join(mk(), "sessions.json");
+    const first = tryAcquireFileLock(file);
+    expect(first.status).toBe("acquired");
+    if (first.status !== "acquired") return;
+
+    // Simulate external replacement of the lock file with a different owner token.
+    const otherPayload = JSON.stringify({ pid: process.pid, token: "other-owner-token", createdAt: Date.now() });
+    fs.writeFileSync(lockPathFor(file), `${otherPayload}\n`, "utf8");
+
+    expect(first.handle.release()).toBe(false);
+    expect(fs.existsSync(lockPathFor(file))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(lockPathFor(file), "utf8")).token).toBe("other-owner-token");
+  });
+
+  it("never breaks a live or indeterminate owner lock on age alone", () => {
+    const file = path.join(mk(), "sessions.json");
+    const lockPath = lockPathFor(file);
+    const ancientMs = Date.now() - 365 * 24 * 60 * 60 * 1000;
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 4242, token: "ancient-live", createdAt: ancientMs })}\n`);
+    fs.utimesSync(lockPath, new Date(ancientMs), new Date(ancientMs));
+
+    const liveResult = tryAcquireFileLock(file, { isPidAlive: () => true });
+    expect(liveResult).toEqual({ status: "busy", ownerPid: 4242 });
+
+    const indeterminateResult = tryAcquireFileLock(file, { isPidAlive: () => undefined });
+    expect(indeterminateResult).toEqual({ status: "busy", ownerPid: 4242 });
+    expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe("ancient-live");
+  });
+
+  it("reclaims a dead owner's lock and handles death during creation with a grace period", () => {
+    const file = path.join(mk(), "history.json");
+    const lockPath = lockPathFor(file);
+
+    // Dead PID lock: reclaimed immediately.
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 999999, token: "dead-owner", createdAt: Date.now() })}\n`);
+    const acquired = tryAcquireFileLock(file, { isPidAlive: (pid) => pid !== 999999 });
+    expect(acquired.status).toBe("acquired");
+    if (acquired.status === "acquired") {
+      expect(acquired.handle.release()).toBe(true);
+    }
+
+    // 0-byte lock (death during creation): busy within grace window, reclaimed after grace window.
+    fs.writeFileSync(lockPath, "");
+    const mtime = fs.statSync(lockPath).mtimeMs;
+    const withinGrace = tryAcquireFileLock(file, { now: () => mtime + 100, creatingGraceMs: 500 });
+    expect(withinGrace.status).toBe("busy");
+
+    const afterGrace = tryAcquireFileLock(file, { now: () => mtime + 1000, creatingGraceMs: 500 });
+    expect(afterGrace.status).toBe("acquired");
+    if (afterGrace.status === "acquired") {
+      expect(afterGrace.handle.release()).toBe(true);
+    }
+  });
+
+  it("prevents competing stale-lock reclaimers from unlinking a winner's freshly acquired live lock", () => {
+    const file = path.join(mk(), "open-sessions.json");
+    const lockPath = lockPathFor(file);
+
+    // Case 1: dead-PID stale lock.
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 888888, token: "stale-dead", createdAt: 1 })}\n`);
+    const winnerBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
+    const loser = tryAcquireFileLock(file, {
+      pid: 2222,
+      isPidAlive: (pid) => pid !== 888888,
+      beforeReclaim: () => {
+        // While Reclaimer C is about to reclaim, Reclaimer B wins and acquires a live lock.
+        winnerBox.result = tryAcquireFileLock(file, {
+          pid: 1111,
+          isPidAlive: (pid) => pid !== 888888,
+        });
+      },
+    });
+    expect(winnerBox.result?.status).toBe("acquired");
+    expect(loser.status).toBe("busy");
+    if (winnerBox.result?.status === "acquired") {
+      // Winner's lock file MUST still be intact with winner's token!
+      expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe(winnerBox.result.handle.token);
+      expect(winnerBox.result.handle.release()).toBe(true);
+    }
+
+    // Case 2: 0-byte death-during-creation stale lock.
+    fs.writeFileSync(lockPath, "");
+    const mtime = fs.statSync(lockPath).mtimeMs;
+    const corruptBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
+    const corruptLoser = tryAcquireFileLock(file, {
+      pid: 2222,
+      now: () => mtime + 1000,
+      creatingGraceMs: 500,
+      beforeReclaim: () => {
+        corruptBox.result = tryAcquireFileLock(file, {
+          pid: 1111,
+          now: () => mtime + 1000,
+          creatingGraceMs: 500,
+        });
+      },
+    });
+    expect(corruptBox.result?.status).toBe("acquired");
+    expect(corruptLoser.status).toBe("busy");
+    if (corruptBox.result?.status === "acquired") {
+      expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe(corruptBox.result.handle.token);
+      expect(corruptBox.result.handle.release()).toBe(true);
+    }
+  });
+
+  it("publishes complete owner metadata atomically when hardlinks are unsupported and fails closed if rename is also unsupported", () => {
+    const file = path.join(mk(), "sessions.json");
+    const lockPath = lockPathFor(file);
+
+    const linkSpy = vi.spyOn(fs, "linkSync").mockImplementation(() => {
+      throw errno("ENOTSUP");
+    });
+    const origWriteSync = fs.writeSync;
+    const competitorBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
+    let intercepted = false;
+    const writeSpy = vi.spyOn(fs, "writeSync").mockImplementation((...args) => {
+      if (!intercepted) {
+        intercepted = true;
+        // Simulate Owner 1 pausing > creatingGraceMs before finishing its payload write.
+        // Owner 1 must NOT have published a blank lock file that lets Owner 2 steal ownership
+        // while Owner 1 still returns acquired.
+        competitorBox.result = tryAcquireFileLock(file, {
+          pid: 2222,
+          now: () => 2000,
+          creatingGraceMs: 500,
+          isPidAlive: () => true,
+        });
+      }
+      return (origWriteSync as (...a: unknown[]) => number).apply(fs, args);
+    });
+
+    try {
+      const owner1 = tryAcquireFileLock(file, {
+        pid: 1111,
+        now: () => 1000,
+        creatingGraceMs: 500,
+        isPidAlive: () => true,
+      });
+
+      // Mutual exclusion: NEVER both acquired!
+      expect(owner1.status === "acquired" && competitorBox.result?.status === "acquired").toBe(false);
+      // Specifically, since Owner 2 arrived before Owner 1 published, Owner 2 won and Owner 1 saw busy.
+      expect(competitorBox.result?.status).toBe("acquired");
+      expect(owner1).toEqual({ status: "busy", ownerPid: 2222 });
+
+      if (competitorBox.result?.status === "acquired") {
+        // Published fallback lock is complete immediately and survives well past creatingGraceMs.
+        expect(fs.lstatSync(lockPath).isDirectory()).toBe(true);
+        const laterContender = tryAcquireFileLock(file, {
+          pid: 3333,
+          now: () => 100_000,
+          creatingGraceMs: 500,
+          isPidAlive: () => true,
+        });
+        expect(laterContender).toEqual({ status: "busy", ownerPid: 2222 });
+        expect(competitorBox.result.handle.release()).toBe(true);
+        expect(fs.existsSync(lockPath)).toBe(false);
+      }
+
+      // Dead-PID directory lock can be reclaimed cleanly when hardlinks remain unsupported.
+      const deadDirOwner = tryAcquireFileLock(file, { pid: 777777, now: () => 1000 });
+      expect(deadDirOwner.status).toBe("acquired");
+      const reclaimed = tryAcquireFileLock(file, {
+        pid: 4444,
+        now: () => 1001,
+        isPidAlive: (p) => p !== 777777,
+      });
+      expect(reclaimed.status).toBe("acquired");
+      if (reclaimed.status === "acquired") {
+        expect(reclaimed.handle.release()).toBe(true);
+      }
+
+      // If neither hardlinks nor directory rename are supported, fail closed with pending state and error.
+      const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation(() => {
+        throw errno("ENOTSUP");
+      });
+      const messages: string[] = [];
+      const stop = onStateWriteError((m) => messages.push(m));
+      try {
+        const histFile = path.join(mk(), "history.json");
+        const store = createLocalHistoryStore(histFile, () => 1);
+        store.record("unsaved-entry", "/w");
+        expect(store.list("/w").map((e) => e.text)).toEqual(["unsaved-entry"]);
+        expect(fs.existsSync(histFile)).toBe(false);
+        expect(messages).toHaveLength(1);
+        expect(messages[0]).toContain("history.json");
+      } finally {
+        stop();
+        renameSpy.mockRestore();
+      }
+    } finally {
+      writeSpy.mockRestore();
+      linkSpy.mockRestore();
+    }
+  });
+
+  it("recovers a dead reclaim gate without deleting a newer live gate via check-unlink races", () => {
+    const dir = mk();
+    const file = path.join(dir, "open-sessions.json");
+    const lockPath = lockPathFor(file);
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 888888, token: "stale-dead", createdAt: 1 })}\n`);
+
+    // Simulate Reclaimer A (PID 777777) crashing while holding the reclaim gate.
+    const origUnlinkSync = fs.unlinkSync;
+    const crashSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+      const p = String(target);
+      if (p === lockPath || (p.includes(".reclaim.") && !p.endsWith(".tmp"))) {
+        throw errno("EIO");
+      }
+      return origUnlinkSync.call(fs, target);
+    });
+    try {
+      expect(() => tryAcquireFileLock(file, { pid: 777777, isPidAlive: (p) => p !== 888888 })).toThrow();
+    } finally {
+      crashSpy.mockRestore();
+    }
+
+    const gateEntry = fs.readdirSync(dir).find((name) => name.includes(".reclaim.") && !name.endsWith(".tmp"));
+    expect(gateEntry).toBeDefined();
+    const gatePath = path.join(dir, gateEntry!);
+    const deadGateRaw = fs.readFileSync(gatePath, "utf8");
+    expect(JSON.parse(deadGateRaw).pid).toBe(777777);
+
+    // Case 1: While Reclaimer C is about to recover the dead reclaim gate, another reclaimer
+    // recovers it and Reclaimer D creates a new live gate at gatePath. C must NOT delete D's live gate.
+    const liveGatePayload = `${JSON.stringify({ pid: 4444, token: "live-gate-d", createdAt: Date.now() })}\n`;
+    let swapped = false;
+    const res = tryAcquireFileLock(file, {
+      pid: 3333,
+      isPidAlive: (p) => p !== 888888 && p !== 777777,
+      beforeReclaim: (target?: string) => {
+        if (target === gatePath && !swapped) {
+          swapped = true;
+          fs.writeFileSync(gatePath, liveGatePayload, "utf8");
+        }
+      },
+    });
+    expect(swapped).toBe(true);
+    expect(res.status).toBe("busy");
+    // Reclaimer D's live gate MUST still be intact!
+    expect(fs.existsSync(gatePath)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(gatePath, "utf8")).token).toBe("live-gate-d");
+
+    // Case 2: With no live replacement, a dead reclaim gate is safely recovered and the lock is acquired.
+    fs.writeFileSync(gatePath, deadGateRaw, "utf8");
+    const recovered = tryAcquireFileLock(file, {
+      pid: 5555,
+      isPidAlive: (p) => p !== 888888 && p !== 777777,
+    });
+    expect(recovered.status).toBe("acquired");
+    if (recovered.status === "acquired") {
+      expect(recovered.handle.release()).toBe(true);
+    }
+  });
+
+  it.runIf(isPosix)("treats dangling and live symlinks at lockPath as corrupt and reclaims them after grace", () => {
+    const dir = mk();
+    const file = path.join(dir, "sessions.json");
+    const lockPath = lockPathFor(file);
+
+    // Dangling symlink must never livelock as "missing".
+    fs.symlinkSync(path.join(dir, "nonexistent-target"), lockPath);
+    const danglingMtime = fs.lstatSync(lockPath).mtimeMs;
+    expect(tryAcquireFileLock(file, { now: () => danglingMtime + 100, creatingGraceMs: 500 }).status).toBe("busy");
+    const afterDangling = tryAcquireFileLock(file, { now: () => danglingMtime + 1000, creatingGraceMs: 500 });
+    expect(afterDangling.status).toBe("acquired");
+    if (afterDangling.status === "acquired") {
+      expect(afterDangling.handle.release()).toBe(true);
+    }
+
+    // Live symlink pointing at valid lock JSON must not be followed as a valid live lock.
+    const decoy = path.join(dir, "decoy.json");
+    fs.writeFileSync(decoy, `${JSON.stringify({ pid: process.pid, token: "decoy", createdAt: 1 })}\n`, "utf8");
+    fs.symlinkSync(decoy, lockPath);
+    const liveLinkMtime = fs.lstatSync(lockPath).mtimeMs;
+    const afterLiveLink = tryAcquireFileLock(file, {
+      now: () => liveLinkMtime + 1000,
+      creatingGraceMs: 500,
+      isPidAlive: () => true,
+    });
+    expect(afterLiveLink.status).toBe("acquired");
+    expect(fs.existsSync(decoy)).toBe(true);
+    if (afterLiveLink.status === "acquired") {
+      expect(afterLiveLink.handle.release()).toBe(true);
+    }
+  });
+
+  it("treats EISDIR/ENOTDIR races during lock inspection as busy instead of throwing", () => {
+    const file = path.join(mk(), "history.json");
+    const lockPath = lockPathFor(file);
+    fs.writeFileSync(lockPath, "placeholder", "utf8");
+
+    const origReadFileSync = fs.readFileSync;
+    const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+      if (String(target) === lockPath) {
+        throw errno("EISDIR");
+      }
+      return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+    });
+    try {
+      expect(tryAcquireFileLock(file)).toEqual({ status: "busy" });
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("retries Windows directory-lock release on transient EPERM/EBUSY and treats EBUSY contention as busy", () => {
+    withPlatform("win32", () => {
+      const file = path.join(mk(), "open-sessions.json");
+      const lockPath = lockPathFor(file);
+      const linkSpy = vi.spyOn(fs, "linkSync").mockImplementation(() => {
+        throw errno("EPERM");
+      });
+      const origRenameSync = fs.renameSync;
+      try {
+        const acquired = tryAcquireFileLock(file, { pid: 1111, isPidAlive: () => true });
+        expect(acquired.status).toBe("acquired");
+        if (acquired.status !== "acquired") return;
+
+        // Release retries transient EBUSY on Windows instead of leaking a live-PID dir lock.
+        let releaseAttempts = 0;
+        const releaseSpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(from) === lockPath && releaseAttempts < 2) {
+            releaseAttempts += 1;
+            throw errno(releaseAttempts === 1 ? "EBUSY" : "EPERM");
+          }
+          return origRenameSync.call(fs, from, to);
+        });
+        try {
+          expect(acquired.handle.release()).toBe(true);
+          expect(releaseAttempts).toBe(2);
+          expect(fs.existsSync(lockPath)).toBe(false);
+        } finally {
+          releaseSpy.mockRestore();
+        }
+
+        // Another reader can hold owner open for longer than all synchronous retries.
+        vi.useFakeTimers();
+        const slow = tryAcquireFileLock(file);
+        expect(slow.status).toBe("acquired");
+        if (slow.status !== "acquired") return;
+        const blocked = vi.spyOn(fs, "renameSync").mockImplementation(() => {
+          throw errno("EACCES");
+        });
+        try {
+          expect(slow.handle.release()).toBe(false);
+          expect(fs.existsSync(lockPath)).toBe(true);
+        } finally {
+          blocked.mockRestore();
+        }
+        vi.runOnlyPendingTimers();
+        vi.useRealTimers();
+        expect(fs.existsSync(lockPath)).toBe(false);
+
+        // Contended directory rename returning EBUSY is treated as busy, not a fatal error.
+        const held = tryAcquireFileLock(file, { pid: 2222, isPidAlive: () => true });
+        expect(held.status).toBe("acquired");
+        if (held.status !== "acquired") return;
+        const busySpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(to) === lockPath) {
+            throw errno("EBUSY");
+          }
+          return origRenameSync.call(fs, from, to);
+        });
+        try {
+          expect(tryAcquireFileLock(file, { pid: 3333, isPidAlive: () => true })).toEqual({
+            status: "busy",
+            ownerPid: 2222,
+          });
+        } finally {
+          busySpy.mockRestore();
+          expect(held.handle.release()).toBe(true);
+        }
+
+        // Stale directory reclaim hitting EBUSY during removal returns busy instead of throwing.
+        const dead = tryAcquireFileLock(file, { pid: 999999 });
+        expect(dead.status).toBe("acquired");
+        const reclaimBusySpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(from) === lockPath) {
+            throw errno("EBUSY");
+          }
+          return origRenameSync.call(fs, from, to);
+        });
+        try {
+          expect(tryAcquireFileLock(file, { pid: 4444, isPidAlive: (p) => p !== 999999 })).toEqual({
+            status: "busy",
+            ownerPid: 999999,
+          });
+        } finally {
+          reclaimBusySpy.mockRestore();
+        }
+        // Once transient EBUSY clears, reclaim succeeds.
+        const reclaimed = tryAcquireFileLock(file, { pid: 4444, isPidAlive: (p) => p !== 999999 });
+        expect(reclaimed.status).toBe("acquired");
+        if (reclaimed.status === "acquired") {
+          expect(reclaimed.handle.release()).toBe(true);
+        }
+      } finally {
+        linkSpy.mockRestore();
+      }
+    });
   });
 });

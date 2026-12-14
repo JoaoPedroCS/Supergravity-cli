@@ -1,6 +1,7 @@
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 import { CheckoutCache, type CheckoutReader } from "./checkout-cache.js";
 import type {
+  BackgroundTaskSummary,
   BadgeSummary,
   OrchestratorLink,
   PendingPermission,
@@ -96,6 +97,8 @@ export class SessionStore {
   private activeSessionId: string | null = null;
   private agentInfo: AgentInfo | null = null;
   private accountTier: AccountTier | null = null;
+  private readonly activityListeners = new Map<() => void, () => void>();
+  private activityRevision = 0;
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
   private localMeta: SessionLocalMetaMap;
   private agyNewSessionBaseline: SessionSettings | null = null;
@@ -139,6 +142,18 @@ export class SessionStore {
     const wanted = this.checkoutFolders();
     this.checkouts.retain(wanted);
     this.checkouts.refresh(wanted);
+  }
+
+  /**
+   * Ensure the checkout of every open session and of `extraCwds` is cached or in flight,
+   * forgetting any other folder without re-reading folders that already have a result or active lookup.
+   */
+  ensureCheckouts(extraCwds: readonly string[] = this.checkoutExtras): void {
+    if (!this.checkouts) return;
+    this.checkoutExtras = [...extraCwds];
+    const wanted = this.checkoutFolders();
+    this.checkouts.retain(wanted);
+    this.checkouts.ensure(wanted);
   }
 
   /** Look up one folder again (the active session's), leaving the other folders as they are. */
@@ -211,6 +226,20 @@ export class SessionStore {
     }
     const { orchestratorLink: _prev, ...rest } = session;
     this.commitSession(session, link !== undefined ? { ...rest, orchestratorLink: link } : rest);
+  }
+
+  /** Runtime-only background Builder task summaries for a Planner session. */
+  setBackgroundTasks(sessionId: string, tasks: readonly BackgroundTaskSummary[] | undefined): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+    const normalized = tasks && tasks.length > 0 ? tasks : undefined;
+    if (session.backgroundTasks === normalized) {
+      return;
+    }
+    const { backgroundTasks: _prev, ...rest } = session;
+    this.commitSession(session, normalized !== undefined ? { ...rest, backgroundTasks: normalized } : rest);
   }
 
   touchSessionActivity(sessionId: string, timestamp: number = this.now()): void {
@@ -360,12 +389,16 @@ export class SessionStore {
     } else {
       this.loadingSessions.add(session.sessionId);
     }
-    // A load or fork upserts a fresh state; the attachment state is the orchestrator's to change.
+    // A load or fork upserts a fresh state; orchestrator runtime fields are owned by the orchestrator.
     const keepLink =
       prev?.orchestratorLink !== undefined && session.orchestratorLink === undefined
         ? { orchestratorLink: prev.orchestratorLink }
         : {};
-    this.commitSession(prev, { ...session, ...keepLink });
+    const keepBackgroundTasks =
+      prev?.backgroundTasks !== undefined && session.backgroundTasks === undefined
+        ? { backgroundTasks: prev.backgroundTasks }
+        : {};
+    this.commitSession(prev, { ...session, ...keepLink, ...keepBackgroundTasks });
     if (session.modelId && !prev) {
       this.persistSettings(session);
     }
@@ -575,8 +608,8 @@ export class SessionStore {
     }));
   }
 
-  appendSystemMessage(sessionId: string, text: string): void {
-    this.transitionSession(sessionId, (session) => applySystemMessage(session, text, this.nextEntryId()));
+  appendSystemMessage(sessionId: string, text: string, tone?: "error"): void {
+    this.transitionSession(sessionId, (session) => applySystemMessage(session, text, this.nextEntryId(), tone));
   }
 
   setSessionError(sessionId: string, message: string): void {
@@ -613,6 +646,32 @@ export class SessionStore {
     };
   }
 
+  getActivityRevision(): number {
+    return this.activityRevision;
+  }
+
+  /** Only wide Agents rows need background chunks that leave the badge unchanged. */
+  subscribeActivity(listener: () => void): () => void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        listener();
+      }, this.badgeThrottleMs);
+      timer.unref?.();
+    };
+    const cancel = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    this.activityListeners.set(schedule, cancel);
+    return () => {
+      this.activityListeners.delete(schedule);
+      cancel();
+    };
+  }
+
   subscribeBadges(listener: () => void): () => void {
     this.badgeListeners.add(listener);
     return () => {
@@ -638,6 +697,9 @@ export class SessionStore {
     this.activeListeners.clear();
     this.badgeListeners.clear();
     this.localMetaListeners.clear();
+    this.transcriptDropListeners.clear();
+    for (const cancel of this.activityListeners.values()) cancel();
+    this.activityListeners.clear();
   }
 
   private transitionSession(sessionId: string, fn: (session: SessionState) => SessionState): void {
@@ -732,6 +794,17 @@ export class SessionStore {
   private commitSession(prev: SessionState | undefined, next: SessionState, coalesce = false): void {
     const stored = this.withCachedFirstPrompt(prev, next);
     this.sessions.set(stored.sessionId, stored);
+    if (
+      prev?.activeTurn !== stored.activeTurn ||
+      prev?.entries !== stored.entries ||
+      prev?.pendingPermission !== stored.pendingPermission ||
+      prev?.modelId !== stored.modelId ||
+      prev?.availableModels !== stored.availableModels ||
+      prev?.errorMessage !== stored.errorMessage
+    ) {
+      this.activityRevision++;
+      for (const listener of this.activityListeners.keys()) listener();
+    }
     const badgeChanged =
       prev === undefined ||
       prev.title !== stored.title ||

@@ -9,7 +9,7 @@ import React from "react";
 import { act } from "react";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { resolveModelSpec } from "../../src/domain/models.js";
-import { type QuotaBucket, type QuotaErrorKind, type QuotaViewState } from "../../src/acp/quota.js";
+import { QuotaManager, type QuotaBucket, type QuotaErrorKind, type QuotaViewState } from "../../src/acp/quota.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import {
   createLocalConfigStore,
@@ -17,8 +17,15 @@ import {
   type LocalConfigPatch,
 } from "../../src/store/local-config.js";
 import { SessionStore, createSessionState } from "../../src/store/session-store.js";
-import { type SessionState, type TaskStep, type ToolCallRecord, type TranscriptEntry } from "../../src/types/acp.js";
-import { ActivityDock } from "../../src/ui/ActivityDock.js";
+import {
+  type BackgroundTaskSummary,
+  type SessionState,
+  type TaskStep,
+  type ToolCallRecord,
+  type TranscriptEntry,
+} from "../../src/types/acp.js";
+import { ActivityDock, activityDockRows } from "../../src/ui/ActivityDock.js";
+import { formatBackgroundTaskNotice } from "../../src/ui/app/use-background-task-notices.js";
 import { buildOrchestratorFooterStatus } from "../../src/ui/orchestrator-display.js";
 import { SubagentStrip, formatRemainingTtl } from "../../src/ui/SubagentStrip.js";
 import { newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
@@ -168,6 +175,7 @@ function useAppHarness() {
     config?: LocalConfigPatch;
     session?: Partial<SessionState>;
     store?: SessionStore;
+    quota?: QuotaViewState;
   }): Promise<AppHarness> {
     const { server, store, client } = createConnectedClient({}, { store: opts.store });
     await client.start();
@@ -181,17 +189,27 @@ function useAppHarness() {
       localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
       localConfigStore.update(opts.config);
     }
+    const quotaManager =
+      opts.quota && localConfigStore
+        ? new QuotaManager({
+            configStore: localConfigStore,
+            probe: () => ({ promise: Promise.resolve({ ok: true, snapshot: opts.quota!.snapshot! }), abort: vi.fn() }),
+          })
+        : undefined;
+    await quotaManager?.refresh();
     const tty = await renderTty(
       React.createElement(App, {
         store,
         client,
         workspaceRoot: "/workspace/app",
+        ...(quotaManager ? { quotaManager } : {}),
         ...(localConfigStore ? { localConfigStore } : {}),
       }),
       { columns: opts.columns, rows: opts.rows },
     );
     cleanups.push(async () => {
       await tty.unmount();
+      quotaManager?.dispose();
       await client.stop();
       if (dir) fs.rmSync(dir, { recursive: true, force: true });
       expect(server.invariantErrors).toEqual([]);
@@ -528,6 +546,30 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
 describe("layout matrix (real <App /> over the fake agy)", () => {
   const mount = useAppHarness();
 
+  it.each([true, false])(
+    "keeps both quota windows at 54x14 and restores reset times with hints %s",
+    async (showHints) => {
+      const h = await mount({
+        columns: 54,
+        rows: 14,
+        config: { showHints, quotaEnabled: true },
+        quota: makeState({}, Date.now()),
+        session: { contextUsage: showHints ? { used: 42000, size: 1048576 } : null },
+      });
+      const frame = h.getLastFrame;
+      await waitForFrame(frame, (f) => f.includes("Ctx:"));
+      const footer = expectFits(frame(), 54, 14).at(-1)!;
+      await h.send("/usage");
+      await h.send("\r");
+      await waitForFrame(frame, (f) => f.includes("Gemini Models"));
+      expect(expectFits(frame(), 54, 14).find((row) => row.includes("Gemini Models"))).toMatch(/5h.*2%.*Weekly.*1%/);
+      expect(footer).toMatch(/5h.*2%.*(?:Weekly|7d).*1%.*Ctx:/);
+      await h.resize(120, 36);
+      await waitForFrame(frame, (f) => f.includes("resets in"));
+      expect(expectFits(frame(), 120, 36).at(-1)!.includes("shortcuts")).toBe(showHints);
+    },
+  );
+
   it.each(LAYOUT_MATRIX)("%s", async (_name, row) => {
     const h = await mount({
       columns: row.columns,
@@ -790,20 +832,22 @@ describe("useLayoutBudget", () => {
                   for (const pendingPermission of [null, permission(2), permission(4, "x ".repeat(120))])
                     for (const dockWantedRows of [0, 30])
                       for (const bannerRows of [0, 3, 5])
-                        yield {
-                          chrome,
-                          rows,
-                          columns,
-                          hasMessages,
-                          hasOverlay: hasOverlay || pendingPermission !== null,
-                          hasError,
-                          mascotFitsWidth: columns >= 70,
-                          pendingPermission,
-                          bannerRows,
-                          headerScrollsWithChat,
-                          dockWantedRows,
-                          ...(pendingPermission && !hasOverlay ? { permissionDetailLineCount: 12 } : {}),
-                        };
+                        for (const promptWarningRows of [0, 1])
+                          yield {
+                            chrome,
+                            rows,
+                            columns,
+                            hasMessages,
+                            hasOverlay: hasOverlay || pendingPermission !== null,
+                            hasError,
+                            mascotFitsWidth: columns >= 70,
+                            pendingPermission,
+                            bannerRows,
+                            promptWarningRows,
+                            headerScrollsWithChat,
+                            dockWantedRows,
+                            ...(pendingPermission && !hasOverlay ? { permissionDetailLineCount: 12 } : {}),
+                          };
   };
 
   it("never overcommits rows, starves the chat, or hides the permission details", () => {
@@ -812,19 +856,20 @@ describe("useLayoutBudget", () => {
       cases += 1;
       const b = useLayoutBudget(input);
       const restRows = promptRestRows(input.chrome);
+      const warningRows = input.promptWarningRows ?? 0;
       const modalShown = input.pendingPermission !== null && input.permissionDetailLineCount !== undefined;
-      if (input.rows < restRows + FOOTER_ROWS + 1 || !modalShown) {
-        expect(b.tooSmall).toBe(input.rows < restRows + FOOTER_ROWS + 1);
+      if (input.rows < restRows + FOOTER_ROWS + warningRows + 1 || !modalShown) {
+        expect(b.tooSmall).toBe(input.rows < restRows + FOOTER_ROWS + warningRows + 1);
       }
       if (b.tooSmall) continue;
       const bannerRows = input.bannerRows === 0 ? 0 : b.bannerForm === "full" ? input.bannerRows : 1;
-      const free = input.rows - b.headerRows - bannerRows - restRows - FOOTER_ROWS;
+      const free = input.rows - b.headerRows - bannerRows - restRows - FOOTER_ROWS - warningRows;
 
       expect(free).toBeGreaterThanOrEqual(0);
       expect(b.promptMaxRows).toBeGreaterThanOrEqual(restRows);
       // Compact chrome never boxes the header.
       if (input.chrome === "compact") expect(["line", "hidden"]).toContain(b.headerMode);
-      expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS).toBeLessThanOrEqual(input.rows);
+      expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS + warningRows).toBeLessThanOrEqual(input.rows);
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
       expect(b.permissionDetailRows).toBeGreaterThanOrEqual(0);
       if (modalShown && input.permissionDetailLineCount! > 0) {
@@ -1407,8 +1452,8 @@ describe("Footer", () => {
       },
     ],
     [
-      "55 cols: remote and quota go, the hint stays",
-      { props: remote, columns: 55, shows: ["Ctx: 42k / 1.0M", "? for shortcuts"], hides: ["⇄ remote", "5h"] },
+      "55 cols: both quota windows take priority over the shortcut",
+      { props: remote, columns: 55, shows: ["Ctx: 42k / 1.0M", "5h 2%", "7d 1%"], hides: ["? for shortcuts"] },
     ],
     [
       "40 cols: quota and the hint go, Ctx stays",
@@ -1785,6 +1830,29 @@ describe("<Header />", () => {
       ["Refactor header"],
       ["10"],
     ],
+    [
+      "full with agy",
+      { session: neon(), columns: 80, agyVersion: "1.9.8" },
+      5,
+      ["Gemini 4 Neon · high", "agy 1.9.8"],
+      ["unavailable"],
+    ],
+    [
+      "wide model drops version",
+      { session: neon({ modelId: "界".repeat(15) }), showMascot: false, columns: 46, agyVersion: "1.9.8" },
+      5,
+      ["界界", "high"],
+      ["agy"],
+    ],
+    [
+      "long model drops version",
+      { session: neon({ modelId: "M".repeat(120) }), columns: 80, agyVersion: "1.9.8" },
+      5,
+      ["MMMM"],
+      ["agy"],
+    ],
+    ["compact omits version", { session: neon(), mode: "compact", agyVersion: "1.9.8" }, 4, ["Neon"], ["agy"]],
+    ["line omits version", { session: neon(), mode: "line", agyVersion: "1.9.8" }, 1, ["Idle"], ["agy"]],
     ["full with a branch", { session: neon(), branch: "feat/x" }, 5, ["Anti-friction · feat/x"], []],
     [
       "compact with a branch",
@@ -2194,6 +2262,146 @@ describe("Orchestrator footer status and live builders", () => {
     const capped = strip(2).trimEnd().split("\n");
     expect(capped).toHaveLength(2);
     expect(capped[1]).toContain("+3 more builders");
+  });
+
+  it("renders queued and starting background Builder tasks with sanitized previews and respects maxRows", async () => {
+    const backgroundTasks: BackgroundTaskSummary[] = [
+      {
+        taskId: "task-1-aaaa",
+        parentSessionId: "p-1",
+        status: "running",
+        taskPreview: "Edit\x1b[31m auth.ts\nnow",
+        childSessionId: "b-1",
+        createdAt: 1000,
+        startedAt: 1001,
+      },
+      {
+        taskId: "task-2-bbbb",
+        parentSessionId: "p-1",
+        status: "queued",
+        taskPreview: "Run\x1b[32m tests\r\nin repo",
+        createdAt: 1002,
+      },
+      {
+        taskId: "task-3-cccc",
+        parentSessionId: "p-1",
+        status: "running",
+        taskPreview: "Starting\x1b]0;bad\x07 builder",
+        createdAt: 1003,
+      },
+      {
+        taskId: "task-4-dddd",
+        parentSessionId: "p-1",
+        status: "completed",
+        taskPreview: "Finished work",
+        createdAt: 900,
+        completedAt: 950,
+      },
+    ];
+    const liveBuilders = [
+      {
+        sessionId: "b-1",
+        modelLabel: "Hydrogen",
+        effort: "med",
+        status: "working" as const,
+        active: true,
+        cold: false,
+        remainingSeconds: 240,
+        taskPreview: "Edit auth.ts now",
+      },
+    ];
+    const sess = dockSession({ backgroundTasks });
+    // b-1 is represented in liveBuilders; task-2 (queued) and task-3 (unattached running) add 2 rows; completed adds 0.
+    expect(activityDockRows(sess, liveBuilders)).toBe(3);
+
+    const full = await frameOf(<ActivityDock session={sess} liveBuilders={liveBuilders} maxRows={6} />);
+    expect(full).toContain("◇ Builder · Hydrogen(med) · working · Edit auth.ts now");
+    expect(full).toContain("◷ Builder · queued · Run tests in repo");
+    expect(full).toContain("◇ Builder · starting · Starting builder");
+    expect(full).not.toContain("Finished work");
+    expect(full).not.toContain("\x1b[31m");
+
+    const oneLine = await frameOf(<ActivityDock session={sess} liveBuilders={liveBuilders} maxRows={1} />);
+    expect(oneLine.split("\n")).toHaveLength(1);
+    expect(oneLine).toContain("builder");
+    expect(oneLine).toContain("queued");
+  });
+
+  it("shows Esc to cancel builders in Footer while Planner is idle with active background tasks", () => {
+    const out = plainFrame(
+      <ThemeProvider modelId="gemini-4-neon" effort="high">
+        <Footer
+          modeId="default"
+          availableModes={[]}
+          contextUsage={null}
+          isTurnRunning={false}
+          hasActiveBackgroundTasks={true}
+          launchAutoCompact={null}
+          columns={90}
+        />
+      </ThemeProvider>,
+    );
+    expect(out).toContain("Esc to cancel builders");
+    expect(out).not.toContain("? for shortcuts");
+  });
+
+  it("formats sanitized and bounded background task completion notices for every terminal status", () => {
+    const longPreview = "x".repeat(200);
+    const longError = "e".repeat(250);
+    const completed = formatBackgroundTaskNotice({
+      taskId: "task-1-abcd",
+      parentSessionId: "p-1",
+      status: "completed",
+      taskPreview: `\x1b[31m${longPreview}\nline2`,
+      createdAt: 1,
+      completedAt: 2,
+    });
+    expect(completed.tone).toBeUndefined();
+    expect(completed.text).toContain("task-1-abcd");
+    expect(completed.text).toContain("completed");
+    expect(completed.text).not.toContain("\x1b");
+    expect(completed.text).not.toContain("\n");
+    expect(completed.text.length).toBeLessThan(200);
+
+    const failed = formatBackgroundTaskNotice({
+      taskId: "task-2-efgh",
+      parentSessionId: "p-1",
+      status: "error",
+      taskPreview: "Build step",
+      error: `\x1b[31m${longError}\r\nmore`,
+      createdAt: 1,
+      completedAt: 2,
+    });
+    expect(failed.tone).toBe("error");
+    expect(failed.text).toContain("failed");
+    expect(failed.text).not.toContain("\x1b");
+    expect(failed.text).not.toContain("\n");
+    expect(failed.text.length).toBeLessThan(260);
+
+    const escalated = formatBackgroundTaskNotice({
+      taskId: "task-3-ijkl",
+      parentSessionId: "p-1",
+      status: "escalated",
+      taskPreview: "Fix lint",
+      error: "repeated failure",
+      createdAt: 1,
+      completedAt: 2,
+    });
+    expect(escalated.tone).toBe("error");
+    expect(escalated.text).toContain("escalated");
+    expect(escalated.text).toContain("repeated failure");
+
+    const cancelled = formatBackgroundTaskNotice({
+      taskId: "task-4-mnop",
+      parentSessionId: "p-1",
+      status: "cancelled",
+      taskPreview: "Audit files",
+      createdAt: 1,
+      completedAt: 2,
+    });
+    expect(cancelled.tone).toBeUndefined();
+    expect(cancelled.text).toContain("cancelled");
+    expect(cancelled.text).toContain("Audit files");
   });
 
   it("falls back to orchestrator planner model and effort in newSessionDefaultsFromConfig when orchestrator is enabled", () => {

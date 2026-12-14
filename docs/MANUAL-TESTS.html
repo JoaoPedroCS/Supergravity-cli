@@ -47,6 +47,8 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <pre>git checkout master &amp;&amp; git pull &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; (command -v sgy || npm link); sgy --version; agy --version</pre></li>
 <li><label><input type="checkbox"> Back up settings.</label>
 <pre>cp ~/.local/state/supergravity/config.json ~/supergravity-config.backup.json</pre></li>
+<li><label><input type="checkbox"> <b>Tarball install:</b> pack and install into <code>/tmp/sgy-pack</code> → <code>sgy --version</code> prints the manifest version and the MCP probe prints <code>PASS</code> with all three tools.</label>
+<pre>rm -rf /tmp/sgy-pack &amp;&amp; mkdir -p /tmp/sgy-pack &amp;&amp; npm pack --pack-destination /tmp/sgy-pack &amp;&amp; npm install --prefix /tmp/sgy-pack /tmp/sgy-pack/supergravity-cli-*.tgz &amp;&amp; /tmp/sgy-pack/node_modules/.bin/sgy --version &amp;&amp; node scripts/mcp-probe.mjs --root /tmp/sgy-pack/node_modules/supergravity-cli</pre></li>
 </ul>
 
 <h2 id="chat">Send messages and inspect replies</h2>
@@ -73,6 +75,12 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <pre>/usage</pre>
 <pre>/quota refresh</pre>
 <pre>/remote-control</pre></li>
+<li><label><input type="checkbox"> Check the agy version in Status. From the debug log record only the account field path in <code>initialize</code> or <code>session/new</code>, or “absent”. If no identity is available, Status should say “unavailable”.</label>
+<pre>/config</pre></li>
+<li><label><input type="checkbox"> <b><code>/resume</code> list:</b> open <code>/resume</code> → newest sessions first with relative times and distinguishing IDs; selecting one resumes that exact session.</label>
+<pre>/resume</pre></li>
+<li><label><input type="checkbox"> <b>Inline diff:</b> have agy edit a temporary file → tool row shows path and <code>+</code>/<code>−</code> counts, preview shows aligned old/new line numbers, and <code>/view</code> shows the full diff.</label>
+<pre>Create /tmp/sgy-inline-diff.txt with lines 1 to 10, then change line 5 to FIVE.</pre></li>
 </ul>
 
 <h2 id="input">Edit drafts and use the terminal</h2>
@@ -152,6 +160,7 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <li><label><input type="checkbox"> <b>Main unchanged:</b> prints <code>main</code>.</label>
 <pre>cat /tmp/sgy-wt/marker.txt</pre></li>
 <li><label><input type="checkbox"> <b>Shared tag:</b> two sessions in one checkout (main, then <code>/tmp/sgy-wt/.sgy</code>) → both rows <code>⚠ shared</code>; a session in <code>.sgy/worktrees/w1</code> → not shared.</label></li>
+<li><label><input type="checkbox"> <b>In-chat shared warning:</b> in either shared session above, check that <code>⚠ Shares</code> appears above the prompt before sending (even with <b>Show hints</b> off) and clears after closing the other session.</label></li>
 <li><label><input type="checkbox"> <b>Narrow Agents view:</b> at 40 columns the branch drops first, the tag shortens to <code>⚠</code>, never disappears.</label></li>
 </ul>
 
@@ -162,6 +171,7 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <li><label><input type="checkbox"> <b><code>/diff</code> on macOS and Windows:</b> the same <code>/tmp/sgy-diff</code> steps (on Windows in Git Bash) → same groups; paths with spaces shown correctly.</label></li>
 <li><label><input type="checkbox"> <b><code>/diff</code> with Git LFS installed:</b> in a repository with an LFS-tracked file you changed, <code>/diff</code> lists it with <code>filter</code> and says it isn't shown; nothing hangs and <code>git status</code> afterwards is unchanged.</label></li>
 <li><label><input type="checkbox"> <b><code>/diff</code> on a large repository</b> (for example a Linux kernel checkout): note how long the list takes in the notes; over 5 s it must say it timed out, not hang.</label></li>
+<li><label><input type="checkbox"> <b>Small pane <code>/diff</code> (54×14):</b> resize to ~54×14 and open <code>/diff</code> → file list opens single-pane, <code>Enter</code> or <code>→</code> focuses the patch around the first edit, <code>←</code> returns to the list, and resizing to 120×36 restores side-by-side.</label></li>
 </ul>
 
 <h2 id="orchestrator">Test Custom Orchestrator delegation</h2>
@@ -195,6 +205,13 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <li><label><input type="checkbox"> In a folder containing <code>README.md</code>, with Planner keepalive enabled and a Builder running, submit during a refresh. Check one reply and continued Builder activity.</label>
 <pre>Delegate a read-only review of README.md to a Builder.</pre>
 <pre>Report progress without stopping the Builder.</pre></li>
+<li><label><input type="checkbox"> In a path B Planner, send the second prompt while the Builder runs. Expect one reply before completion, one completion notice and a result on the third prompt sent after completion.</label>
+<pre>Use delegate_task in background mode to have a Builder run sleep 30 and then report READY. Return the task ID immediately without waiting.</pre>
+<pre>Reply only with PARENT. Leave the Builder running.</pre>
+<pre>Use task_status for that task ID and tell me the Builder's result.</pre></li>
+<li><label><input type="checkbox"> In a normal session send the second prompt while the native subagent runs. In the debug log note when the parent turn ends, the follow-up is sent and the child finishes. Record “unavailable” if no native call occurs.</label>
+<pre>Use invoke_subagent to have a native subagent run sleep 30 and report READY. Reply STARTED as soon as possible.</pre>
+<pre>Reply only with PARENT. Leave the subagent running.</pre></li>
 </ul>
 
 <h2 id="appearance">Check themes and motion</h2>
@@ -214,6 +231,10 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <li><label><input type="checkbox"> <b>Reduced motion:</b> run a turn → nothing animates.</label>
 <pre>SUPERGRAVITY_REDUCED_MOTION=1 sgy</pre>
 <pre>Reply with just OK.</pre></li>
+<li><label><input type="checkbox"> <b>First-launch setup:</b> launch in a fresh state dir → setup opens with live preview; toggle Theme, Chrome, Hints and Reduce motion, press <code>Enter</code> to save, quit and relaunch with the same state dir → goes straight to chat with saved settings.</label>
+<pre>XDG_STATE_HOME=/tmp/sgy-fresh sgy</pre></li>
+<li><label><input type="checkbox"> <b>Basic terminal (<code>TERM=dumb</code>):</b> launch, send a short prompt, and quit → stays on the primary screen (no alternate screen or mouse junk on click) and exits cleanly.</label>
+<pre>TERM=dumb sgy</pre></li>
 </ul>
 
 <h2 id="tmux">Use tmux, screen and SSH</h2>
@@ -293,7 +314,7 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <li><label><input type="checkbox"> Restore settings.</label>
 <pre>cp ~/supergravity-config.backup.json ~/.local/state/supergravity/config.json</pre></li>
 <li><label><input type="checkbox"> Clean up temp folders.</label>
-<pre>rm -rf /tmp/sgy-dot /tmp/sgy-init /tmp/sgy-x /tmp/sgy-y /tmp/sgy-wt /tmp/sgy-diff</pre></li>
+<pre>rm -rf /tmp/sgy-dot /tmp/sgy-init /tmp/sgy-x /tmp/sgy-y /tmp/sgy-wt /tmp/sgy-diff /tmp/sgy-pack /tmp/sgy-fresh /tmp/sgy-inline-diff.txt</pre></li>
 </ul>
 
 <script>

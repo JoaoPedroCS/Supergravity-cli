@@ -1,4 +1,5 @@
 import React from "react";
+import { HintPreference } from "./hint-preference.js";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
@@ -65,6 +66,8 @@ export interface AppProps {
   quotaManager?: QuotaManager;
   /** Remote-control daemon wrapper (`/remote-control`); omitted in tests. */
   remoteControl?: RemoteControl;
+  /** Snapshot taken before the first session creates state files. */
+  firstLaunch?: boolean;
   /** Local persistent preferences (`config.json`), e.g. saved default effort. */
   localConfigStore?: LocalConfigStore;
   /** Local persistent workspace open sessions (`open-sessions.json`). */
@@ -97,5 +100,9 @@ export interface AppProps {
  */
 export function App(props: AppProps): React.JSX.Element {
   const vm = useAppController(props);
-  return <AppView vm={vm} />;
+  return (
+    <HintPreference value={vm.localConfig.showHints}>
+      <AppView vm={vm} />
+    </HintPreference>
+  );
 }

@@ -12,6 +12,8 @@ export interface UseCtrlCExitOptions {
   askOpen: boolean;
   /** Prompts waiting in any session's queue; quitting drops them. */
   queuedPromptCount?: number;
+  /** Active (queued or running) background Builder tasks across sessions; quitting cancels them. */
+  activeBackgroundTaskCount?: number;
   promptRef: RefObject<PromptInputHandle | null>;
   askRef: RefObject<AskQuestionPickerHandle | null>;
 }
@@ -27,6 +29,7 @@ export function useCtrlCExit({
   overlayOpen,
   askOpen,
   queuedPromptCount = 0,
+  activeBackgroundTaskCount = 0,
   promptRef,
   askRef,
 }: UseCtrlCExitOptions): { exitNotice: string | null } {
@@ -75,10 +78,14 @@ export function useCtrlCExit({
     timerRef.current.unref?.();
   });
   if (!noticeVisible) return { exitNotice: null };
+  const details: string[] = [];
+  if (queuedPromptCount > 0) {
+    details.push(`${queuedPromptCount} queued prompt${queuedPromptCount === 1 ? "" : "s"} will be lost`);
+  }
+  if (activeBackgroundTaskCount > 0) {
+    details.push(`${activeBackgroundTaskCount} background builder${activeBackgroundTaskCount === 1 ? "" : "s"} active`);
+  }
   return {
-    exitNotice:
-      queuedPromptCount > 0
-        ? `${CTRL_C_EXIT_NOTICE} · ${queuedPromptCount} queued prompt${queuedPromptCount === 1 ? "" : "s"} will be lost`
-        : CTRL_C_EXIT_NOTICE,
+    exitNotice: details.length > 0 ? `${CTRL_C_EXIT_NOTICE} · ${details.join(" · ")}` : CTRL_C_EXIT_NOTICE,
   };
 }

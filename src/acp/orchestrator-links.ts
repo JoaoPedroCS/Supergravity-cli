@@ -24,15 +24,36 @@ export class OrchestratorLinkTracker {
     return this.published.get(sessionId);
   }
 
+  hasLiveSlots(): boolean {
+    return this.slots.size > 0;
+  }
+
   begin(slot: string): void {
     this.slots.set(slot, undefined);
   }
 
-  bind(slot: string, sessionId: string): boolean {
-    if (!this.slots.has(slot)) return false;
+  /**
+   * Bind a newly accepted slot to `sessionId`, replacing any obsolete slots
+   * previously bound to that session and returning the replaced slot IDs so
+   * the bridge can revoke their tokens and sockets.
+   */
+  bind(slot: string, sessionId: string): string[] | null {
+    if (!this.slots.has(slot)) return null;
+    const replaced: string[] = [];
+    for (const [existingSlot, existingSession] of this.slots) {
+      if (existingSlot !== slot && existingSession === sessionId) {
+        replaced.push(existingSlot);
+        this.slots.delete(existingSlot);
+      }
+    }
+    if (replaced.length > 0) {
+      for (const [connection, facts] of this.connections) {
+        if (!this.slots.has(facts.slot)) this.connections.delete(connection);
+      }
+    }
     this.slots.set(slot, sessionId);
     this.refresh(sessionId, true);
-    return true;
+    return replaced;
   }
 
   onBridgeEvent(event: McpBridgeEvent): void {

@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { Text, useInput } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import type { AvailableCommand } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import type { KeyHint } from "./KeyHints.js";
@@ -47,6 +48,7 @@ export function HelpOverlay({
   maxHeightRows,
   onClose,
 }: HelpOverlayProps): React.JSX.Element {
+  const showHints = useShowHints();
   const items = useMemo(() => buildHelpItems(availableCommands), [availableCommands]);
   const [query, readQuery, setQuery] = useChunkSafeState("");
   const lines = useMemo(() => {
@@ -105,11 +107,9 @@ export function HelpOverlay({
     <PickerFrame title="Help" hint={HELP_HINTS} columns={columns} showSpacer={showSpacer}>
       <Text wrap="truncate">
         <Text dimColor>Search: </Text>
-        {query.length > 0 ? (
-          truncateMiddleCells(query, Math.max(1, columns - CHROME_COLUMNS - 8))
-        ) : (
-          <Text dimColor>type to filter</Text>
-        )}
+        {query.length > 0
+          ? truncateMiddleCells(query, Math.max(1, columns - CHROME_COLUMNS - 8))
+          : showHints && <Text dimColor>type to filter</Text>}
       </Text>
       {lines.length === 0 && visibleRows > 0 ? <Text dimColor>No matches</Text> : null}
       {lines.slice(top, top + visibleRows).map((line, index) => (

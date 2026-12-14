@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import { resolveModelSpec } from "../domain/models.js";
 import type { AvailableModel, AvailableThoughtLevel, SessionState } from "../types/acp.js";
 import { EffortBar } from "./EffortBar.js";
@@ -112,6 +113,7 @@ export function ModelListView({
   compactEffortBar: boolean;
 }): React.JSX.Element {
   const { accent, colorMode, background, semantic } = useTheme();
+  const showHints = useShowHints();
   const focused = items[selectedIndex];
   const focusedModel = focused?.kind === "model" ? focused.model : undefined;
   return (
@@ -206,9 +208,10 @@ export function ModelListView({
             focused.kind === "orchestrator" ? (
               <Box marginTop={layout.showFooterSpacer ? 1 : 0}>
                 <Text dimColor wrap="truncate">
+                  {showHints ? "Enter / → " : ""}
                   {focused.presets.length === 0
-                    ? "Enter / → Configure custom Orchestrator"
-                    : "Enter / → Choose Orchestrator preset (fixed effort)"}
+                    ? "Configure custom Orchestrator"
+                    : "Choose Orchestrator preset (fixed effort)"}
                 </Text>
               </Box>
             ) : focusedModel && levels.length ? (

@@ -98,6 +98,40 @@ export function readJsonRecord(filePath: string): Record<string, unknown> {
   return isRecord(parsed) ? parsed : {};
 }
 
+/**
+ * Strictly read and parse a JSON file for write transactions.
+ * Only a missing entry (`!lstatSync`) returns `undefined`; dangling symlinks,
+ * other I/O errors, and empty/malformed JSON throw without quoting raw file contents.
+ */
+export function readJsonStrict(filePath: string): unknown {
+  if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) {
+    return undefined;
+  }
+  const raw = fs.readFileSync(filePath, "utf8");
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // The native SyntaxError can quote private file contents into the UI banner.
+    throw new Error(`Invalid JSON in ${path.basename(filePath)}`);
+  }
+}
+
+/**
+ * Strictly read and parse a JSON object file for write transactions.
+ * Only a missing file returns `{}`; any other I/O error, dangling symlink,
+ * empty/malformed JSON, or non-object root throws so a transaction never clobbers disk.
+ */
+export function readJsonRecordStrict(filePath: string): Record<string, unknown> {
+  const parsed = readJsonStrict(filePath);
+  if (parsed === undefined) {
+    return {};
+  }
+  if (!isRecord(parsed)) {
+    throw new Error(`Expected JSON object in ${path.basename(filePath)}`);
+  }
+  return parsed;
+}
+
 /** Serialize `value` as formatted JSON and write it atomically with mode `0o600`. */
 export function writeJsonAtomic(filePath: string, value: unknown): void {
   writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);

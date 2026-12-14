@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { Box, Text } from "ink";
+import { useShowHints } from "../hint-preference.js";
 import type { StatsRange, StatsSummary, TurnStatRecord } from "../../store/local-stats.js";
 import { padRight, truncateText } from "../slash-menu-layout.js";
 import { formatTokenCount } from "../token-format.js";
@@ -54,6 +55,7 @@ export function StatsTabView({
   showBorder: boolean;
   contentBudget: number | null;
 }): React.JSX.Element {
+  const showHints = useShowHints();
   const heatmapWidth = Math.max(1, safeColumns - (showBorder ? 4 : 2));
   const innerCols = Math.max(20, heatmapWidth);
   const rangeLabel = RANGE_LABELS[statsRange];
@@ -80,7 +82,7 @@ export function StatsTabView({
       <Text key="range" wrap="truncate">
         <Text bold>Range: </Text>
         <Text bold>{rangeLabel}</Text>
-        <Text dimColor> (t to cycle)</Text>
+        {showHints ? <Text dimColor> (t to cycle)</Text> : null}
       </Text>,
       <Text key="empty" dimColor wrap="truncate">
         No turns recorded yet.
@@ -122,7 +124,7 @@ export function StatsTabView({
           <Text wrap="truncate">
             <Text bold>Range: </Text>
             <Text bold>{rangeLabel}</Text>
-            <Text dimColor> (t to cycle)</Text>
+            {showHints ? <Text dimColor> (t to cycle)</Text> : null}
           </Text>
           <Text dimColor wrap="truncate">
             Less · ░ ▒ ▓ █ More
@@ -209,7 +211,7 @@ export function StatsTabView({
     <Text key="range" wrap="truncate">
       <Text bold>Range: </Text>
       <Text bold>{rangeLabel}</Text>
-      <Text dimColor> (t to cycle)</Text>
+      {showHints ? <Text dimColor> (t to cycle)</Text> : null}
     </Text>,
     <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} />,
     <Text key="sum1" wrap="truncate">

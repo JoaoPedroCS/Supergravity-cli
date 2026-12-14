@@ -4,57 +4,54 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
 import { scrubBridgePayload } from "./debug-log.js";
-import { isOrchestratorModel } from "../domain/models.js";
 import { errorMessage, isRecord, nonEmptyString } from "../util/guards.js";
+import {
+  buildDelegateTaskTool,
+  buildOrchestratorTools,
+  buildTaskCancelTool,
+  buildTaskStatusTool,
+  DELEGATE_TASK_EFFORTS,
+  DELEGATE_TASK_MODES,
+  delegateResultOutcome,
+  HYDROGEN_MODEL_RE,
+  parseDelegateTaskArgs,
+  parseTaskIdArgs,
+  type DelegateTaskArgs,
+  type DelegateTaskEffort,
+  type DelegateTaskMode,
+  type DelegateTaskResult,
+  type DelegateTaskToolOptions,
+  type McpToolCallOutcome,
+  type McpToolDefinition,
+  type TaskCancelArgs,
+  type TaskStatusArgs,
+} from "./mcp-tools.js";
+
+export {
+  buildDelegateTaskTool,
+  buildOrchestratorTools,
+  buildTaskCancelTool,
+  buildTaskStatusTool,
+  DELEGATE_TASK_EFFORTS,
+  DELEGATE_TASK_MODES,
+  delegateResultOutcome,
+  HYDROGEN_MODEL_RE,
+  type DelegateTaskArgs,
+  type DelegateTaskEffort,
+  type DelegateTaskMode,
+  type DelegateTaskResult,
+  type DelegateTaskToolOptions,
+  type McpToolCallOutcome,
+  type McpToolDefinition,
+  type TaskCancelArgs,
+  type TaskStatusArgs,
+};
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
 const MCP_SERVER_NAME = "supergravity-orchestrator";
 const MCP_SERVER_VERSION = "0.1.0";
 const MAX_UNAUTH_BUFFER_BYTES = 64 * 1024;
 const MAX_MESSAGE_BYTES = 1024 * 1024;
-
-export const DELEGATE_TASK_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
-export type DelegateTaskEffort = (typeof DELEGATE_TASK_EFFORTS)[number];
-
-export interface DelegateTaskArgs {
-  task: string;
-  session_id?: string;
-  model?: string;
-  effort?: DelegateTaskEffort;
-}
-
-export interface DelegateTaskResult {
-  status: string;
-  [key: string]: unknown;
-}
-
-export interface DelegateTaskToolOptions {
-  builderModel: string;
-  builderEffort: string;
-  maxParallel: number;
-  availableModels: readonly string[];
-}
-
-export interface McpToolDefinition {
-  name: string;
-  description: string;
-  inputSchema: {
-    type: "object";
-    properties: Record<string, unknown>;
-    required: string[];
-    additionalProperties: false;
-  };
-}
-
-export type McpToolCallOutcome =
-  | "ok"
-  | "error"
-  | "cancelled"
-  | "escalated"
-  | "completed-with-error"
-  | "invalid-arguments"
-  | "unknown-tool"
-  | "handler-threw";
 
 /**
  * What the bridge saw, for the `--debug` log and the attachment facts. `connection` numbers
@@ -86,6 +83,8 @@ export type McpBridgeEvent =
 export interface OrchestratorMcpServerOptions {
   toolOptions: DelegateTaskToolOptions;
   onDelegateTask: (parentSessionId: string, args: DelegateTaskArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
+  onTaskStatus?: (parentSessionId: string, args: TaskStatusArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
+  onTaskCancel?: (parentSessionId: string, args: TaskCancelArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
   /** Optional sink for bridge events; a throwing sink never affects the bridge. */
   onEvent?: (event: McpBridgeEvent) => void;
   /** Called with each newly issued per-session token before it is handed out, for redaction. */
@@ -98,119 +97,6 @@ interface ClientConnectionState {
   authenticated: boolean;
   sessionId: string;
   buffer: string;
-}
-
-const ALLOWED_DELEGATE_ARG_KEYS = new Set(["task", "session_id", "model", "effort"]);
-
-export const HYDROGEN_MODEL_RE = /(?:^|[-_.\s])hydrogen(?:$|[-_.\s])/i;
-const NEON_MODEL_RE = /(?:^|[-_.\s])neon(?:$|[-_.\s])/i;
-
-function resolveGuideModelId(models: readonly string[], pattern: RegExp, fallback: string): string {
-  return models.find((id) => pattern.test(id)) ?? fallback;
-}
-
-export function buildDelegateTaskTool(options: DelegateTaskToolOptions): McpToolDefinition {
-  const builderModels = options.availableModels.filter((id) => !isOrchestratorModel(id));
-  const modelProperty: Record<string, unknown> = {
-    type: "string",
-    description: "Optional override; defaults to configured Builder model.",
-  };
-  if (builderModels.length > 0) {
-    modelProperty.enum = builderModels;
-  }
-
-  const hydro = resolveGuideModelId(builderModels, HYDROGEN_MODEL_RE, "gemini-4-hydrogen");
-  const neon = resolveGuideModelId(builderModels, NEON_MODEL_RE, "gemini-4-neon");
-  const routingGuide = [
-    "Builder routing (if user didn't specify; pick lowest tier that finishes in one pass; require concise digests only: files, findings, verification):",
-    `- ${hydro} (low): grep, file discovery, log/test triage, large cold-cache summaries.`,
-    `- ${hydro} (medium): input-heavy mechanical work, boilerplate, docs, bulk edits/extraction.`,
-    `- ${neon} (low): lightweight judgment, codebase Q&A, quick triage, small intuitive fixes.`,
-    `- ${hydro} (high): pre-planned implementation, unit tests, scoped multi-file edits (exact spec).`,
-    `- ${neon} (medium): ambiguous specs, cross-module features, non-trivial debugging.`,
-    `- ${neon} (high): complex refactors, architecture, hard root-cause debugging.`,
-    `- ${neon} (xhigh): last resort only after ${neon} (high) fails.`,
-    `Rules: hydro-med (large/cold-cache input) vs neon-low (judgment); hydro-high (exact spec) vs neon-med (debugging or uncertain path); never use ${hydro} (xhigh) — escalate to ${neon} (medium); escalate on failure only; lean context (minimal paths/constraints; Neon input costs 2x Hydrogen).`,
-  ].join("\n");
-
-  return {
-    name: "delegate_task",
-    description: `Delegate multi-file coding or test loops to a Builder (default: ${options.builderModel}/${options.builderEffort}). Use delegate_task instead of invoke_subagent to hand work to a Builder. Call invoke_subagent only when the user explicitly asks for a native subagent. Handle tiny 1-file edits yourself. Max parallel: ${options.maxParallel}. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.\n${routingGuide}`,
-    inputSchema: {
-      type: "object",
-      properties: {
-        task: {
-          type: "string",
-          description: "Self-contained goal, target file paths, and verification command.",
-        },
-        session_id: {
-          type: "string",
-          description: "Optional warm Builder ID from a recent result for quick follow-up fixes.",
-        },
-        model: modelProperty,
-        effort: {
-          type: "string",
-          enum: [...DELEGATE_TASK_EFFORTS],
-        },
-      },
-      required: ["task"],
-      additionalProperties: false,
-    },
-  };
-}
-
-function isDelegateTaskEffort(value: unknown): value is DelegateTaskEffort {
-  return value === "low" || value === "medium" || value === "high" || value === "xhigh";
-}
-
-function parseDelegateTaskArgs(raw: unknown): { ok: true; value: DelegateTaskArgs } | { ok: false; error: string } {
-  if (!isRecord(raw)) {
-    return { ok: false, error: "arguments must be an object" };
-  }
-  for (const key of Object.keys(raw)) {
-    if (!ALLOWED_DELEGATE_ARG_KEYS.has(key)) {
-      return { ok: false, error: `unexpected argument: ${key}` };
-    }
-  }
-  if (typeof raw.task !== "string" || raw.task.trim().length === 0) {
-    return { ok: false, error: "task must be a non-empty string" };
-  }
-
-  const parsed: DelegateTaskArgs = { task: raw.task };
-
-  if (raw.session_id !== undefined) {
-    const sid = nonEmptyString(raw.session_id);
-    if (!sid) {
-      return { ok: false, error: "session_id must be a non-empty string" };
-    }
-    parsed.session_id = sid;
-  }
-
-  if (raw.model !== undefined) {
-    const model = nonEmptyString(raw.model);
-    if (!model) {
-      return { ok: false, error: "model must be a non-empty string" };
-    }
-    parsed.model = model;
-  }
-
-  if (raw.effort !== undefined) {
-    if (!isDelegateTaskEffort(raw.effort)) {
-      return { ok: false, error: "effort must be one of: low, medium, high, xhigh" };
-    }
-    parsed.effort = raw.effort;
-  }
-
-  return { ok: true, value: parsed };
-}
-
-/** The log outcome of a Builder result: only a clean completion is `ok`. */
-export function delegateResultOutcome(result: DelegateTaskResult): McpToolCallOutcome {
-  if (result.status === "error") return "error";
-  if (result.status === "cancelled") return "cancelled";
-  if (result.status === "escalated") return "escalated";
-  if (result.last_error !== undefined && result.last_error !== null) return "completed-with-error";
-  return "ok";
 }
 
 function timingSafeTokenMatch(expected: string, actual: string): boolean {
@@ -241,13 +127,15 @@ export class OrchestratorMcpServer {
   private readonly secrets = new Set<string>();
   private readonly issuedSessions = new Set<string>();
   private readonly onDelegateTask: OrchestratorMcpServerOptions["onDelegateTask"];
+  private readonly onTaskStatus: OrchestratorMcpServerOptions["onTaskStatus"];
+  private readonly onTaskCancel: OrchestratorMcpServerOptions["onTaskCancel"];
   private readonly onEvent: OrchestratorMcpServerOptions["onEvent"];
   private readonly onTokenIssued: OrchestratorMcpServerOptions["onTokenIssued"];
   private connectionSeq = 0;
   private readonly clients = new Set<ClientConnectionState>();
   private readonly sessionAliases = new Map<string, string>();
   private toolOptions: DelegateTaskToolOptions;
-  private serializedTool: string;
+  private serializedTools: string;
   private server: net.Server | null = null;
   private startPromise: Promise<number> | null = null;
   private port: number | null = null;
@@ -258,8 +146,10 @@ export class OrchestratorMcpServer {
       ...options.toolOptions,
       availableModels: [...options.toolOptions.availableModels],
     };
-    this.serializedTool = JSON.stringify(buildDelegateTaskTool(this.toolOptions));
+    this.serializedTools = JSON.stringify(buildOrchestratorTools(this.toolOptions));
     this.onDelegateTask = options.onDelegateTask;
+    this.onTaskStatus = options.onTaskStatus;
+    this.onTaskCancel = options.onTaskCancel;
     this.onEvent = options.onEvent;
     this.onTokenIssued = options.onTokenIssued;
   }
@@ -382,12 +272,12 @@ export class OrchestratorMcpServer {
       maxParallel: patch.maxParallel ?? this.toolOptions.maxParallel,
       availableModels: patch.availableModels ? [...patch.availableModels] : this.toolOptions.availableModels,
     };
-    const nextSerialized = JSON.stringify(buildDelegateTaskTool(next));
-    if (nextSerialized === this.serializedTool) {
+    const nextSerialized = JSON.stringify(buildOrchestratorTools(next));
+    if (nextSerialized === this.serializedTools) {
       return false;
     }
     this.toolOptions = next;
-    this.serializedTool = nextSerialized;
+    this.serializedTools = nextSerialized;
     this.notifyToolsChanged();
     return true;
   }
@@ -652,7 +542,7 @@ export class OrchestratorMcpServer {
         this.sendError(state.socket, id, -32602, "Invalid tools/list parameters");
         return;
       }
-      this.sendResult(state.socket, id, { tools: [buildDelegateTaskTool(this.toolOptions)] });
+      this.sendResult(state.socket, id, { tools: buildOrchestratorTools(this.toolOptions) });
       this.emit({ event: "tools/list", connection: state.connection, id: state.sessionId });
       return;
     }
@@ -669,7 +559,7 @@ export class OrchestratorMcpServer {
           argumentKeys: isRecord(params?.arguments) ? Object.keys(params.arguments) : [],
           outcome,
         });
-      if (toolName !== "delegate_task") {
+      if (toolName !== "delegate_task" && toolName !== "task_status" && toolName !== "task_cancel") {
         callEvent("unknown-tool");
         if (hasId) {
           this.sendError(state.socket, id, -32602, `Unknown tool: ${toolName ?? ""}`);
@@ -677,7 +567,8 @@ export class OrchestratorMcpServer {
         return;
       }
 
-      const validated = parseDelegateTaskArgs(params?.arguments);
+      const validated =
+        toolName === "delegate_task" ? parseDelegateTaskArgs(params?.arguments) : parseTaskIdArgs(params?.arguments);
       if (!validated.ok) {
         callEvent("invalid-arguments");
         if (hasId) {
@@ -696,7 +587,18 @@ export class OrchestratorMcpServer {
       }
 
       try {
-        const result = await this.onDelegateTask(parentSessionId, validated.value);
+        let result: DelegateTaskResult;
+        if (toolName === "delegate_task") {
+          result = await this.onDelegateTask(parentSessionId, validated.value as DelegateTaskArgs);
+        } else if (toolName === "task_status") {
+          result = this.onTaskStatus
+            ? await this.onTaskStatus(parentSessionId, validated.value as TaskStatusArgs)
+            : { status: "error", code: "task_not_found", error: "Task not found or no longer available" };
+        } else {
+          result = this.onTaskCancel
+            ? await this.onTaskCancel(parentSessionId, validated.value as TaskCancelArgs)
+            : { status: "error", code: "task_not_found", error: "Task not found or no longer available" };
+        }
         callEvent(delegateResultOutcome(result));
         if (hasId) {
           this.sendResult(state.socket, id, {

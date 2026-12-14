@@ -1,9 +1,43 @@
 import path from "node:path";
 import type { CheckoutInfo } from "../acp/git-checkout.js";
+import type { PersistedOpenSession } from "../store/local-open-sessions.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import type { BadgeSummary } from "../types/acp.js";
 import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 import { resolveBadgeParentId, resolveBadgeRole } from "./AgentsSessionList.js";
+
+/** Combine live session badges with unloaded persisted open sessions for Agents and chat sharing. */
+export function mergeOpenSessionBadges(
+  liveBadges: readonly BadgeSummary[],
+  persistedSessions: readonly PersistedOpenSession[],
+  localMeta: SessionLocalMetaMap,
+  getCheckout: (cwd: string) => CheckoutInfo | undefined,
+): BadgeSummary[] {
+  if (persistedSessions.length === 0) {
+    return liveBadges as BadgeSummary[];
+  }
+  const liveIds = new Set(liveBadges.map((b) => b.sessionId));
+  const restored: BadgeSummary[] = [];
+  for (const u of persistedSessions) {
+    if (liveIds.has(u.sessionId)) continue;
+    const meta = localMeta[u.sessionId];
+    const checkout = getCheckout(u.cwd);
+    restored.push({
+      sessionId: u.sessionId,
+      ...(u.title ? { title: u.title } : {}),
+      ...(meta?.title ? { overrideTitle: meta.title } : {}),
+      ...(u.firstPrompt ? { firstPrompt: u.firstPrompt } : {}),
+      cwd: u.cwd,
+      ...(checkout ? { checkout } : {}),
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+      ...(meta?.role ? { role: meta.role } : {}),
+      ...(meta?.parentSessionId ? { parentSessionId: meta.parentSessionId } : {}),
+    });
+  }
+  return restored.length === 0 ? (liveBadges as BadgeSummary[]) : [...liveBadges, ...restored];
+}
 
 /** What the Agents list shows beside a row: its branch (or commit) and whether it is shared. */
 export interface CheckoutMark {

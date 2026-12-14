@@ -1,5 +1,6 @@
 import React, { useRef } from "react";
 import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import { ModelArt, type OrchestratorArtPair } from "../mascot/ModelArt.js";
 import { MODEL_BIG_COLS, MODEL_BIG_ROWS, MODEL_NORMAL_ROWS } from "../mascot/model-art.generated.js";
 import type { AvailableModel, MascotState } from "../types/acp.js";
@@ -54,7 +55,9 @@ export function Welcome({
   // Block art needs color to read and the full wordmark width; otherwise the text wordmark stands alone.
   const spriteFits =
     colorMode !== "none" && effectiveCols >= MASCOT_MIN_COLUMNS && hasMeasured && height >= artRows + WELCOME_TEXT_ROWS;
+  const showHints = useShowHints();
   const shortcutsFit =
+    showHints &&
     hasMeasured &&
     effectiveCols >= WELCOME_SHORTCUT_MIN_COLS &&
     height >= (showMascot && spriteFits ? artRows : 0) + WELCOME_TEXT_ROWS + WELCOME_SHORTCUT_GRID_ROWS;
@@ -134,11 +137,11 @@ export function Welcome({
               </>
             ) : null}
           </Text>
-        ) : (
+        ) : showHints ? (
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate">
             Type a message to start · / for commands · ← for sessions
           </Text>
-        )}
+        ) : null}
         {shortcutsFit ? (
           <Box flexDirection="column" marginTop={1}>
             <Text wrap="truncate">

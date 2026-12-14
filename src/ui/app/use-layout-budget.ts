@@ -79,6 +79,8 @@ export interface LayoutBudgetInput {
   mascotFitsWidth: boolean;
   pendingPermission: SessionState["pendingPermission"];
   bannerRows: number;
+  /** Nonblocking single-line warning above the prompt (e.g. shared checkout). */
+  promptWarningRows?: number;
   /** The header lives inside the chat scrollback instead of the fixed layout. */
   headerScrollsWithChat: boolean;
   /** User preference for full vs compact text-only header. */
@@ -134,6 +136,7 @@ export function useLayoutBudget({
   mascotFitsWidth,
   pendingPermission,
   bannerRows,
+  promptWarningRows = 0,
   headerScrollsWithChat,
   headerSize = "full",
   chrome = "standard",
@@ -144,6 +147,7 @@ export function useLayoutBudget({
 }: LayoutBudgetInput): LayoutBudget {
   const restRows = searching ? 1 : promptRestRows(chrome);
   const promptRows = searching ? 1 : (measuredPromptRows ?? restRows);
+  const fixedBottomRows = FOOTER_ROWS + Math.max(0, promptWarningRows);
   const wantsHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
   // The modal with its details hidden: title, tool row, options and hint inside the border.
@@ -171,7 +175,7 @@ export function useLayoutBudget({
 
   // Room targets assume an empty prompt; a taller draft only has to fit.
   const pickHeaderMode = (reservedRows: number, extraPromptRows: number): LayoutHeaderMode => {
-    const contentRows = (headerRows: number) => rows - headerRows - restRows - FOOTER_ROWS - reservedRows;
+    const contentRows = (headerRows: number) => rows - headerRows - restRows - fixedBottomRows - reservedRows;
     const promptFits = (headerRows: number) => contentRows(headerRows) >= extraPromptRows;
     const fitsModal = (headerRows: number) =>
       pendingPermission === null ||
@@ -204,7 +208,7 @@ export function useLayoutBudget({
   // The prompt is disabled under the permission modal, so there a tall draft gives up rows instead.
   const headerMode = modalShown ? restingMode : pickHeaderMode(bannerLineRows, Math.max(0, promptRows - restRows));
   const headerRows = rowsForHeaderMode(headerMode);
-  const boxedBannerFits = rows - restingHeaderRows - bannerRows - restRows - FOOTER_ROWS >= MIN_CONTENT_ROWS;
+  const boxedBannerFits = rows - restingHeaderRows - bannerRows - restRows - fixedBottomRows >= MIN_CONTENT_ROWS;
   const bannerForm =
     bannerRows > BANNER_LINE_ROWS && boxedBannerFits && pickHeaderMode(bannerRows, 0) === restingMode ? "full" : "line";
   const visibleBannerRows = bannerForm === "full" ? bannerRows : bannerLineRows;
@@ -213,11 +217,11 @@ export function useLayoutBudget({
   const promptMaxRows = modalShown
     ? Math.max(
         restRows,
-        rows - headerRows - visibleBannerRows - FOOTER_ROWS - modalRowsWith(MIN_MODAL_DETAIL_ROWS, "full"),
+        rows - headerRows - visibleBannerRows - fixedBottomRows - modalRowsWith(MIN_MODAL_DETAIL_ROWS, "full"),
       )
-    : rows - restingHeaderRows - visibleBannerRows - FOOTER_ROWS;
+    : rows - restingHeaderRows - visibleBannerRows - fixedBottomRows;
   const visiblePromptRows = Math.max(restRows, modalShown ? Math.min(promptRows, promptMaxRows) : promptRows);
-  const contentRows = rows - headerRows - visibleBannerRows - visiblePromptRows - FOOTER_ROWS;
+  const contentRows = rows - headerRows - visibleBannerRows - visiblePromptRows - fixedBottomRows;
   const overlayBudgetRows = Math.max(1, contentRows);
   // The details outrank the "Tool:" row and the blank rows, which show only above the
   // details' minimum.
@@ -234,7 +238,7 @@ export function useLayoutBudget({
   // Every option of a request and its details (scrolled if needed) stay reachable, or
   // the modal is not shown: an option or a command cut off by the terminal edge could be
   // approved unseen.
-  const tooSmall = rows < restRows + FOOTER_ROWS + MIN_CONTENT_ROWS || (modalShown && contentRows < modalLeastRows);
+  const tooSmall = rows < restRows + fixedBottomRows + MIN_CONTENT_ROWS || (modalShown && contentRows < modalLeastRows);
   // The dock gives up rows first. Pickers/settings/sessions keep it at 0; the
   // permission modal keeps its full rows and the dock only gets what is left.
   const dockMaxRows =

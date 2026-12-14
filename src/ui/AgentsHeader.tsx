@@ -11,6 +11,8 @@ import { resolveModelTheme, useTheme } from "./theme.js";
 export interface SessionPreviewInfo {
   modelId: string;
   modelName?: string;
+  modelIsDefault?: boolean;
+  activity?: string;
   availableModels?: readonly AvailableModel[];
   effort?: string;
   modeId: string;

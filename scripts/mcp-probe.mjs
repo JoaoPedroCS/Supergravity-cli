@@ -12,15 +12,48 @@
 // controls are dropped. It refuses to run under NODE_DEBUG, whose child_process tracing
 // prints the shim's env (token included) before any of this code could intervene.
 //
-//   npm run build && node scripts/mcp-probe.mjs        # the shim `sgy` gives agy (dist/)
-//   node --import tsx scripts/mcp-probe.mjs --src      # the shim `npm run dev` gives agy
+//   npm run build && node scripts/mcp-probe.mjs                  # the shim `sgy` gives agy (dist/)
+//   node --import tsx scripts/mcp-probe.mjs --src                # the shim `npm run dev` gives agy
+//   node scripts/mcp-probe.mjs --root <installed-package-root>   # an installed tarball's dist/ shim
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const STAGE_TIMEOUT_MS = 10_000;
-const useSrc = process.argv.includes("--src");
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const REQUIRED_TOOLS = ["delegate_task", "task_status", "task_cancel"];
+
+function parseArgs(argv) {
+  let useSrc = false;
+  let rootArg = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--src") {
+      useSrc = true;
+    } else if (arg === "--root") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        console.log("FAIL args: --root requires a directory path");
+        process.exit(2);
+      }
+      rootArg = next;
+      i += 1;
+    } else if (arg.startsWith("--root=")) {
+      const value = arg.slice("--root=".length);
+      if (!value) {
+        console.log("FAIL args: --root requires a directory path");
+        process.exit(2);
+      }
+      rootArg = value;
+    } else {
+      console.log(`FAIL args: unknown option ${arg}`);
+      process.exit(2);
+    }
+  }
+  return { useSrc, rootArg };
+}
+
+const { useSrc, rootArg } = parseArgs(process.argv.slice(2));
+const root = rootArg ? path.resolve(rootArg) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourceRoot = path.join(root, useSrc ? "src" : "dist");
 const ext = useSrc ? "ts" : "js";
 const modulePath = path.join(sourceRoot, "acp", `mcp-server.${ext}`);
@@ -141,9 +174,12 @@ async function run() {
   if (!list) return fail("tools/list", "no answer");
   if (list.error) return fail("tools/list", JSON.stringify(list.error));
   const names = (list.result?.tools ?? []).map((tool) => tool.name);
-  if (!names.includes("delegate_task")) return fail("tools/list", `tools: ${names.join(", ") || "none"}`);
+  const missing = REQUIRED_TOOLS.filter((name) => !names.includes(name));
+  if (missing.length > 0) {
+    return fail("tools/list", `missing ${missing.join(", ")} (got: ${names.join(", ") || "none"})`);
+  }
   console.log(clean(`ok   tools/list (${names.join(", ")})`));
-  console.log("PASS the shim reaches the bridge and lists delegate_task");
+  console.log(`PASS the shim reaches the bridge and lists ${REQUIRED_TOOLS.join(", ")}`);
 }
 
 try {

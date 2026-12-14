@@ -2,8 +2,8 @@ import path from "node:path";
 import { resolveStateDir } from "./state-dir.js";
 import { isRecord } from "../util/guards.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
-import { readJsonRecord, writeJsonAtomic } from "./atomic-file.js";
-import { createStateFile } from "./state-file.js";
+import { readJsonRecord, readJsonRecordStrict, writeJsonAtomic } from "./atomic-file.js";
+import { createStateFile, type StateFileOptions } from "./state-file.js";
 
 export type SessionRole = "planner" | "builder";
 
@@ -44,6 +44,12 @@ export interface LocalSessionMetaStore {
   setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap;
   /** Merge the non-empty values into the session's saved settings. */
   setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap;
+  /** Wait (bounded) for any contended pending writes to finish. */
+  flush?(timeoutMs?: number): Promise<boolean>;
+  /** Attempt one nonblocking flush of pending writes. */
+  flushSync?(): boolean;
+  /** Cancel any scheduled retry timers without discarding pending operations. */
+  dispose?(): void;
 }
 
 const SETTINGS_KEYS = ["modelId", "thoughtLevel", "modeId"] as const;
@@ -96,12 +102,7 @@ function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
   return Object.keys(meta).length > 0 ? meta : null;
 }
 
-/**
- * Safely load and validate `sessions.json`. Returns `{}` if the file is missing,
- * empty, or malformed so startup never crashes on corrupt local metadata.
- */
-export function loadSessionMeta(filePath: string = resolveSessionsMetaPath()): SessionLocalMetaMap {
-  const parsed = readJsonRecord(filePath);
+function parseSessionMetaRecord(parsed: Record<string, unknown>): SessionLocalMetaMap {
   const result: SessionLocalMetaMap = {};
   for (const [sessionId, entry] of Object.entries(parsed)) {
     if (UNSAFE_KEYS.has(sessionId)) {
@@ -113,6 +114,18 @@ export function loadSessionMeta(filePath: string = resolveSessionsMetaPath()): S
     }
   }
   return result;
+}
+
+/**
+ * Safely load and validate `sessions.json`. Returns `{}` if the file is missing,
+ * empty, or malformed so startup never crashes on corrupt local metadata.
+ */
+export function loadSessionMeta(filePath: string = resolveSessionsMetaPath()): SessionLocalMetaMap {
+  return parseSessionMetaRecord(readJsonRecord(filePath));
+}
+
+function loadSessionMetaStrict(filePath: string): SessionLocalMetaMap {
+  return parseSessionMetaRecord(readJsonRecordStrict(filePath));
 }
 
 /**
@@ -259,63 +272,74 @@ function buildSettingsPatch(settings: SessionSettings): SessionSettings {
   return patch;
 }
 
-function buildSessionMetaStore(
-  readLatest: () => SessionLocalMetaMap,
-  commit: (nextMap: SessionLocalMetaMap) => void,
-  initial: SessionLocalMetaMap,
-): LocalSessionMetaStore {
-  let currentMap: SessionLocalMetaMap = initial;
+type SessionMetaOp = { type: "patch"; sessionId: string; patch: SessionMetaPatch };
 
+function clonePatch(patch: SessionMetaPatch): SessionMetaPatch {
+  const copy: SessionMetaPatch = { ...patch };
+  if ("additionalDirectories" in patch && Array.isArray(patch.additionalDirectories)) {
+    copy.additionalDirectories = [...patch.additionalDirectories];
+  }
+  return copy;
+}
+
+function applySessionMetaOp(
+  map: SessionLocalMetaMap,
+  op: SessionMetaOp,
+): { state: SessionLocalMetaMap; changed: boolean } {
+  const existing = Object.hasOwn(map, op.sessionId) ? map[op.sessionId] : undefined;
+  const nextEntry = applyMetaPatchToEntry(existing, op.patch);
+  if (entriesEqual(existing, nextEntry)) {
+    return { state: map, changed: false };
+  }
+  const nextMap: SessionLocalMetaMap = { ...map };
+  if (nextEntry === undefined) {
+    delete nextMap[op.sessionId];
+  } else {
+    nextMap[op.sessionId] = nextEntry;
+  }
+  return { state: nextMap, changed: true };
+}
+
+function buildSessionMetaStore(
+  getCurrent: () => SessionLocalMetaMap,
+  applyOp: (op: SessionMetaOp) => SessionLocalMetaMap,
+  lifecycle?: { flush: (timeoutMs?: number) => Promise<boolean>; flushSync: () => boolean; dispose: () => void },
+): LocalSessionMetaStore {
   const setSessionMeta = (sessionId: string, patch: SessionMetaPatch): SessionLocalMetaMap => {
     if (UNSAFE_KEYS.has(sessionId) || Object.keys(patch).length === 0) {
-      return currentMap;
+      return getCurrent();
     }
-    const latest = readLatest();
-    const existing = Object.hasOwn(latest, sessionId) ? latest[sessionId] : undefined;
-    const nextEntry = applyMetaPatchToEntry(existing, patch);
-    if (entriesEqual(existing, nextEntry)) {
-      if (!mapsEqual(currentMap, latest)) {
-        currentMap = latest;
-      }
-      return currentMap;
-    }
-    const nextMap: SessionLocalMetaMap = { ...latest };
-    if (nextEntry === undefined) {
-      delete nextMap[sessionId];
-    } else {
-      nextMap[sessionId] = nextEntry;
-    }
-    commit(nextMap);
-    currentMap = nextMap;
-    return currentMap;
+    return applyOp({ type: "patch", sessionId, patch: clonePatch(patch) });
   };
 
   return {
     getAll(): SessionLocalMetaMap {
-      return currentMap;
+      return getCurrent();
     },
     getSessionMeta(sessionId: string): SessionLocalMeta | undefined {
+      const currentMap = getCurrent();
       return Object.hasOwn(currentMap, sessionId) ? currentMap[sessionId] : undefined;
     },
     setSessionMeta,
     setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap {
       const trimmed = title.trim();
-      return trimmed ? setSessionMeta(sessionId, { title: trimmed }) : currentMap;
+      return trimmed ? setSessionMeta(sessionId, { title: trimmed }) : getCurrent();
     },
     setSessionColorOverride(sessionId: string, color: string | undefined): SessionLocalMetaMap {
       if (color === undefined) {
         return setSessionMeta(sessionId, { color: undefined });
       }
       const trimmed = color.trim();
-      return trimmed ? setSessionMeta(sessionId, { color: trimmed }) : currentMap;
+      return trimmed ? setSessionMeta(sessionId, { color: trimmed }) : getCurrent();
     },
     setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap {
       return setSessionMeta(sessionId, { additionalDirectories: [...dirs] });
     },
     setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap {
       const patch = buildSettingsPatch(settings);
-      return Object.keys(patch).length > 0 ? setSessionMeta(sessionId, patch) : currentMap;
+      return Object.keys(patch).length > 0 ? setSessionMeta(sessionId, patch) : getCurrent();
     },
+    ...(lifecycle ? { flush: lifecycle.flush, flushSync: lifecycle.flushSync, dispose: lifecycle.dispose } : {}),
   };
 }
 
@@ -327,17 +351,32 @@ export function createInMemorySessionMetaStore(initial: SessionLocalMetaMap = {}
   let map: SessionLocalMetaMap = { ...initial };
   return buildSessionMetaStore(
     () => map,
-    (nextMap) => {
-      map = nextMap;
+    (op) => {
+      map = applySessionMetaOp(map, op).state;
+      return map;
     },
-    map,
   );
 }
 
 /**
  * Create a file-backed store for local per-session overrides (`title`, `color`).
  */
-export function createLocalSessionMetaStore(filePath: string = resolveSessionsMetaPath()): LocalSessionMetaStore {
-  const file = createStateFile(filePath, loadSessionMeta, saveSessionMeta);
-  return buildSessionMetaStore(file.read, file.write, file.read());
+export function createLocalSessionMetaStore(
+  filePath: string = resolveSessionsMetaPath(),
+  stateFileOptions?: StateFileOptions<SessionLocalMetaMap>,
+): LocalSessionMetaStore {
+  const file = createStateFile<SessionLocalMetaMap, SessionMetaOp>({
+    filePath,
+    loadInitial: loadSessionMeta,
+    loadStrict: loadSessionMetaStrict,
+    save: saveSessionMeta,
+    reduce: applySessionMetaOp,
+    equals: mapsEqual,
+    ...(stateFileOptions ? { options: stateFileOptions } : {}),
+  });
+  return buildSessionMetaStore(file.get, file.apply, {
+    flush: file.flush,
+    flushSync: file.flushSync,
+    dispose: file.dispose,
+  });
 }

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isRecord } from "../util/guards.js";
-import { readJsonRecord, writeJsonAtomic } from "./atomic-file.js";
-import { createStateFile } from "./state-file.js";
+import { readJsonRecord, readJsonRecordStrict, writeJsonAtomic } from "./atomic-file.js";
+import { createStateFile, type StateFileOptions } from "./state-file.js";
 import { resolveStateDir } from "./state-dir.js";
 
 export interface PersistedOpenSession {
@@ -16,10 +16,29 @@ export interface PersistedOpenSession {
 
 export type OpenSessionsByWorkspace = Record<string, PersistedOpenSession[]>;
 
+export interface OpenSessionUpsertOptions {
+  /**
+   * When true, only update the session if it is still present in the workspace
+   * list on disk. Prevents stale UI metadata syncs from resurrecting a session
+   * closed by another process.
+   */
+  ifPresent?: boolean;
+}
+
 export interface LocalOpenSessionsStore {
   getForWorkspace(workspaceRoot: string): PersistedOpenSession[];
-  upsert(workspaceRoot: string, entry: PersistedOpenSession): PersistedOpenSession[];
+  upsert(
+    workspaceRoot: string,
+    entry: PersistedOpenSession,
+    options?: OpenSessionUpsertOptions,
+  ): PersistedOpenSession[];
   remove(workspaceRoot: string, sessionId: string): PersistedOpenSession[];
+  /** Wait (bounded) for any contended pending writes to finish. */
+  flush?(timeoutMs?: number): Promise<boolean>;
+  /** Attempt one nonblocking flush of pending writes. */
+  flushSync?(): boolean;
+  /** Cancel any scheduled retry timers without discarding pending operations. */
+  dispose?(): void;
 }
 
 const MAX_SESSIONS_PER_WORKSPACE = 50;
@@ -61,11 +80,7 @@ function entriesEqual(a: PersistedOpenSession, b: PersistedOpenSession): boolean
   );
 }
 
-/**
- * Safely load and validate `open-sessions.json`. Returns `{}` if missing or malformed.
- */
-export function loadOpenSessions(filePath: string = resolveOpenSessionsPath()): OpenSessionsByWorkspace {
-  const parsed = readJsonRecord(filePath);
+function parseOpenSessionsRecord(parsed: Record<string, unknown>): OpenSessionsByWorkspace {
   const result: OpenSessionsByWorkspace = {};
   for (const [workspaceRoot, rawList] of Object.entries(parsed)) {
     if (UNSAFE_KEYS.has(workspaceRoot) || !Array.isArray(rawList)) {
@@ -91,6 +106,17 @@ export function loadOpenSessions(filePath: string = resolveOpenSessionsPath()): 
 }
 
 /**
+ * Safely load and validate `open-sessions.json`. Returns `{}` if missing or malformed.
+ */
+export function loadOpenSessions(filePath: string = resolveOpenSessionsPath()): OpenSessionsByWorkspace {
+  return parseOpenSessionsRecord(readJsonRecord(filePath));
+}
+
+function loadOpenSessionsStrict(filePath: string): OpenSessionsByWorkspace {
+  return parseOpenSessionsRecord(readJsonRecordStrict(filePath));
+}
+
+/**
  * Persist `open-sessions.json` atomically with `0o700` parent dir and `0o600` file permissions.
  */
 export function saveOpenSessions(map: OpenSessionsByWorkspace, filePath: string = resolveOpenSessionsPath()): void {
@@ -101,68 +127,86 @@ function getWorkspaceList(map: OpenSessionsByWorkspace, workspaceRoot: string): 
   return Object.hasOwn(map, workspaceRoot) ? map[workspaceRoot]! : [];
 }
 
-function buildOpenSessionsStore(
-  readLatest: () => OpenSessionsByWorkspace,
-  commit: (nextMap: OpenSessionsByWorkspace) => void,
-  initial: OpenSessionsByWorkspace,
-): LocalOpenSessionsStore {
-  let currentMap: OpenSessionsByWorkspace = initial;
+type OpenSessionsOp =
+  | { type: "upsert"; workspaceRoot: string; entry: PersistedOpenSession; ifPresent: boolean }
+  | { type: "remove"; workspaceRoot: string; sessionId: string };
 
+function applyOpenSessionsOp(
+  map: OpenSessionsByWorkspace,
+  op: OpenSessionsOp,
+): { state: OpenSessionsByWorkspace; changed: boolean } {
+  const existingList = getWorkspaceList(map, op.workspaceRoot);
+  if (op.type === "upsert") {
+    const existingIdx = existingList.findIndex((e) => e.sessionId === op.entry.sessionId);
+    if (op.ifPresent && existingIdx === -1) {
+      return { state: map, changed: false };
+    }
+    if (existingIdx === 0 && entriesEqual(existingList[0]!, op.entry)) {
+      return { state: map, changed: false };
+    }
+    const nextList = [op.entry, ...existingList.filter((e) => e.sessionId !== op.entry.sessionId)].slice(
+      0,
+      MAX_SESSIONS_PER_WORKSPACE,
+    );
+    return {
+      state: { ...map, [op.workspaceRoot]: nextList },
+      changed: true,
+    };
+  }
+
+  const nextList = existingList.filter((e) => e.sessionId !== op.sessionId);
+  if (nextList.length === existingList.length) {
+    return { state: map, changed: false };
+  }
+  const nextMap: OpenSessionsByWorkspace = { ...map };
+  if (nextList.length === 0) {
+    delete nextMap[op.workspaceRoot];
+  } else {
+    nextMap[op.workspaceRoot] = nextList;
+  }
+  return { state: nextMap, changed: true };
+}
+
+function buildOpenSessionsStore(
+  getCurrent: () => OpenSessionsByWorkspace,
+  applyOp: (op: OpenSessionsOp) => OpenSessionsByWorkspace,
+  lifecycle?: { flush: (timeoutMs?: number) => Promise<boolean>; flushSync: () => boolean; dispose: () => void },
+): LocalOpenSessionsStore {
   return {
     getForWorkspace(workspaceRoot: string): PersistedOpenSession[] {
       if (UNSAFE_KEYS.has(workspaceRoot)) {
         return [];
       }
-      return getWorkspaceList(currentMap, workspaceRoot);
+      return getWorkspaceList(getCurrent(), workspaceRoot);
     },
-    upsert(workspaceRoot: string, rawEntry: PersistedOpenSession): PersistedOpenSession[] {
+    upsert(
+      workspaceRoot: string,
+      rawEntry: PersistedOpenSession,
+      options?: OpenSessionUpsertOptions,
+    ): PersistedOpenSession[] {
       if (UNSAFE_KEYS.has(workspaceRoot)) {
         return [];
       }
       const clean = sanitizeEntry(rawEntry);
       if (!clean) {
-        return getWorkspaceList(currentMap, workspaceRoot);
+        return getWorkspaceList(getCurrent(), workspaceRoot);
       }
-      const latest = readLatest();
-      const existingList = getWorkspaceList(latest, workspaceRoot);
-      const existingIdx = existingList.findIndex((e) => e.sessionId === clean.sessionId);
-      if (existingIdx === 0 && entriesEqual(existingList[0]!, clean)) {
-        currentMap = latest;
-        return existingList;
-      }
-      const nextList = [clean, ...existingList.filter((e) => e.sessionId !== clean.sessionId)].slice(
-        0,
-        MAX_SESSIONS_PER_WORKSPACE,
-      );
-      const nextMap: OpenSessionsByWorkspace = {
-        ...latest,
-        [workspaceRoot]: nextList,
-      };
-      commit(nextMap);
-      currentMap = nextMap;
-      return nextList;
+      const nextMap = applyOp({
+        type: "upsert",
+        workspaceRoot,
+        entry: clean,
+        ifPresent: options?.ifPresent === true,
+      });
+      return getWorkspaceList(nextMap, workspaceRoot);
     },
     remove(workspaceRoot: string, sessionId: string): PersistedOpenSession[] {
       if (UNSAFE_KEYS.has(workspaceRoot)) {
         return [];
       }
-      const latest = readLatest();
-      const existingList = getWorkspaceList(latest, workspaceRoot);
-      const nextList = existingList.filter((e) => e.sessionId !== sessionId);
-      if (nextList.length === existingList.length) {
-        currentMap = latest;
-        return existingList;
-      }
-      const nextMap: OpenSessionsByWorkspace = { ...latest };
-      if (nextList.length === 0) {
-        delete nextMap[workspaceRoot];
-      } else {
-        nextMap[workspaceRoot] = nextList;
-      }
-      commit(nextMap);
-      currentMap = nextMap;
-      return nextList;
+      const nextMap = applyOp({ type: "remove", workspaceRoot, sessionId });
+      return getWorkspaceList(nextMap, workspaceRoot);
     },
+    ...(lifecycle ? { flush: lifecycle.flush, flushSync: lifecycle.flushSync, dispose: lifecycle.dispose } : {}),
   };
 }
 
@@ -175,14 +219,28 @@ export function createInMemoryOpenSessionsStore(initial: OpenSessionsByWorkspace
   }
   return buildOpenSessionsStore(
     () => map,
-    (nextMap) => {
-      map = nextMap;
+    (op) => {
+      map = applyOpenSessionsOp(map, op).state;
+      return map;
     },
-    map,
   );
 }
 
-export function createLocalOpenSessionsStore(filePath: string = resolveOpenSessionsPath()): LocalOpenSessionsStore {
-  const file = createStateFile(filePath, loadOpenSessions, saveOpenSessions);
-  return buildOpenSessionsStore(file.read, file.write, file.read());
+export function createLocalOpenSessionsStore(
+  filePath: string = resolveOpenSessionsPath(),
+  stateFileOptions?: StateFileOptions<OpenSessionsByWorkspace>,
+): LocalOpenSessionsStore {
+  const file = createStateFile<OpenSessionsByWorkspace, OpenSessionsOp>({
+    filePath,
+    loadInitial: loadOpenSessions,
+    loadStrict: loadOpenSessionsStrict,
+    save: saveOpenSessions,
+    reduce: applyOpenSessionsOp,
+    ...(stateFileOptions ? { options: stateFileOptions } : {}),
+  });
+  return buildOpenSessionsStore(file.get, file.apply, {
+    flush: file.flush,
+    flushSync: file.flushSync,
+    dispose: file.dispose,
+  });
 }

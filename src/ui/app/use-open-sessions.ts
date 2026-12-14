@@ -62,11 +62,12 @@ export function useOpenSessions({
       }
       const snap = sessionSnapshot(sess);
       const fingerprint = JSON.stringify(snap);
-      if (lastSyncedRef.current.get(sess.sessionId) === fingerprint) {
+      const alreadySynced = lastSyncedRef.current.has(sess.sessionId);
+      if (alreadySynced && lastSyncedRef.current.get(sess.sessionId) === fingerprint) {
         continue;
       }
       lastSyncedRef.current.set(sess.sessionId, fingerprint);
-      latestList = openSessionsStore.upsert(workspaceRoot, snap);
+      latestList = openSessionsStore.upsert(workspaceRoot, snap, alreadySynced ? { ifPresent: true } : undefined);
     }
     if (latestList !== null) {
       setPersistedSessions(latestList);

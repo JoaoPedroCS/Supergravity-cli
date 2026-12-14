@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { parseAutoCompactOverride } from "./auto-compact.js";
 import { resolveStateDir } from "./state-dir.js";
@@ -82,6 +83,7 @@ function parseChatDetail(value: unknown): ChatDetail | undefined {
 
 export interface LocalConfig {
   quotaEnabled: boolean;
+  setupCompleted?: boolean;
   notifications?: boolean;
   reducedMotion?: boolean;
   stickyHeader: boolean;
@@ -89,6 +91,7 @@ export interface LocalConfig {
   chrome: Chrome;
   theme: ThemePreference;
   colorblind: boolean;
+  showHints: boolean;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   defaultModel?: string;
@@ -213,6 +216,7 @@ const oneOf =
 /** One entry per config key: its default (if any) and a parser returning `undefined` for invalid input. */
 const FIELDS = {
   quotaEnabled: { default: true, parse: bool },
+  setupCompleted: { parse: bool },
   notifications: { parse: bool },
   reducedMotion: { parse: bool },
   stickyHeader: { default: true, parse: bool },
@@ -228,6 +232,7 @@ const FIELDS = {
     default: "auto" as ThemePreference,
     parse: oneOf<ThemePreference>(["auto", "dark", "light"]),
   },
+  showHints: { default: true, parse: bool },
   colorblind: { default: false, parse: bool },
   fileIcons: {
     default: "unicode" as FileIconMode,
@@ -272,6 +277,7 @@ export interface LocalConfigStore {
 }
 
 function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
+  const setupCompleted = FIELDS.setupCompleted.parse(raw.setupCompleted);
   const notifications = FIELDS.notifications.parse(raw.notifications);
   const reducedMotion = FIELDS.reducedMotion.parse(raw.reducedMotion);
   const defaultModel = FIELDS.defaultModel.parse(raw.defaultModel);
@@ -285,10 +291,12 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     headerSize: FIELDS.headerSize.parse(raw.headerSize) ?? FIELDS.headerSize.default,
     chrome: FIELDS.chrome.parse(raw.chrome) ?? FIELDS.chrome.default,
     theme: FIELDS.theme.parse(raw.theme) ?? FIELDS.theme.default,
+    showHints: FIELDS.showHints.parse(raw.showHints) ?? FIELDS.showHints.default,
     colorblind: FIELDS.colorblind.parse(raw.colorblind) ?? FIELDS.colorblind.default,
     fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
     defaultMode: FIELDS.defaultMode.parse(raw.defaultMode) ?? FIELDS.defaultMode.default,
+    ...(setupCompleted !== undefined ? { setupCompleted } : {}),
     ...(notifications !== undefined ? { notifications } : {}),
     ...(reducedMotion !== undefined ? { reducedMotion } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
@@ -307,6 +315,7 @@ function resolveRequiredField<
     | "chrome"
     | "theme"
     | "colorblind"
+    | "showHints"
     | "fileIcons"
     | "chatDetail"
     | "defaultMode",
@@ -323,6 +332,7 @@ function resolveRequiredField<
 
 function resolveOptionalField<
   K extends
+    | "setupCompleted"
     | "notifications"
     | "reducedMotion"
     | "defaultModel"
@@ -341,6 +351,7 @@ function resolveOptionalField<
 }
 
 function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConfig {
+  const setupCompleted = resolveOptionalField("setupCompleted", base, patch);
   const notifications = resolveOptionalField("notifications", base, patch);
   const reducedMotion = resolveOptionalField("reducedMotion", base, patch);
   const defaultModel = resolveOptionalField("defaultModel", base, patch);
@@ -358,10 +369,12 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     headerSize: resolveRequiredField("headerSize", base, patch),
     chrome: resolveRequiredField("chrome", base, patch),
     theme: resolveRequiredField("theme", base, patch),
+    showHints: resolveRequiredField("showHints", base, patch),
     colorblind: resolveRequiredField("colorblind", base, patch),
     fileIcons: resolveRequiredField("fileIcons", base, patch),
     chatDetail: resolveRequiredField("chatDetail", base, patch),
     defaultMode: resolveRequiredField("defaultMode", base, patch),
+    ...(setupCompleted !== undefined ? { setupCompleted } : {}),
     ...(notifications !== undefined ? { notifications } : {}),
     ...(reducedMotion !== undefined ? { reducedMotion } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
@@ -457,7 +470,21 @@ export function createInMemoryConfigStore(initial: LocalConfigPatch = {}): Local
 
 export function createLocalConfigStore(filePath: string = resolveConfigPath()): LocalConfigStore {
   return buildConfigStore(
-    () => loadLocalConfig(filePath),
+    () => {
+      // Defaults are safe for display. A write needs a readable baseline so it
+      // cannot replace a damaged file or a dangling symlink with defaults.
+      if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) return normalizeLocalConfig({});
+      const contents = fs.readFileSync(filePath, "utf8");
+      let raw: unknown;
+      try {
+        raw = JSON.parse(contents);
+      } catch {
+        // The native syntax error can quote private file contents in the banner.
+        throw new Error("Invalid JSON in config.json");
+      }
+      if (!isRecord(raw)) throw new Error("Invalid config.json");
+      return normalizeLocalConfig(raw);
+    },
     (next) => saveLocalConfig(next, filePath),
     loadLocalConfig(filePath),
   );

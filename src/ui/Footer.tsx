@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { AvailableMode, ContextUsage } from "../types/acp.js";
 import {
@@ -16,6 +17,7 @@ import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "
 const REMOTE_TEXT = "⇄ remote";
 const SHORTCUT_TEXT = "? for shortcuts";
 const INTERRUPT_TEXT = "Esc to interrupt";
+const CANCEL_BUILDERS_TEXT = "Esc to cancel builders";
 const CYCLE_TEXT = " (shift+tab to cycle)";
 const SEP = " · ";
 
@@ -200,7 +202,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     showMode: true,
     hintText,
     showCycle: input.canCycle,
-    showHint: true,
+    showHint: hintText.length > 0,
     ...(orchestratorFullText !== null ? { orchestratorText: orchestratorFullText } : {}),
     showAttention: attentionText !== null,
     showRemote: remoteText !== null,
@@ -263,6 +265,8 @@ export interface FooterProps {
   /** Transient notice (e.g. "Press Ctrl+C again to exit"); replaces the hint. */
   notice?: string | null;
   isTurnRunning?: boolean;
+  /** True when the active Planner has queued or running background Builders while idle. */
+  hasActiveBackgroundTasks?: boolean;
   quotaState?: QuotaViewState | null;
   remoteActive?: boolean;
   /** Background sessions waiting for approval or user input/error. */
@@ -281,6 +285,7 @@ export const Footer = React.memo(function Footer({
   modelId,
   notice = null,
   isTurnRunning = false,
+  hasActiveBackgroundTasks = false,
   quotaState = null,
   remoteActive = false,
   backgroundAttention = null,
@@ -298,22 +303,34 @@ export const Footer = React.memo(function Footer({
   const { text: ctxText, level: ctxLevel } = formatStatusLineContext(contextUsage, launchAutoCompact);
   const quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
   const attention = formatBackgroundAttention(backgroundAttention);
-  const hintText = notice ?? (isTurnRunning ? INTERRUPT_TEXT : SHORTCUT_TEXT);
+  const showHints = useShowHints();
+  const interrupt = isTurnRunning ? INTERRUPT_TEXT : hasActiveBackgroundTasks ? CANCEL_BUILDERS_TEXT : null;
+  const hintText = notice ?? interrupt ?? (showHints ? SHORTCUT_TEXT : "");
   const orchestratorFullText = orchestratorStatus ? formatOrchestratorFull(orchestratorStatus) : null;
   const orchestratorCompactText = orchestratorStatus ? formatOrchestratorCompact(orchestratorStatus) : null;
-  const plan = planFooter({
+  const input = {
     columns,
     modeText: `${display.prefix} ${display.label}`,
-    canCycle: availableModes.length > 1,
+    canCycle: showHints && availableModes.length > 1,
     hintText,
-    hintIsNotice: notice !== null,
+    hintIsNotice: notice !== null || (!showHints && interrupt !== null),
     orchestratorFullText,
     orchestratorCompactText,
     attentionText: attention?.text ?? null,
     remoteText: remoteActive ? REMOTE_TEXT : null,
     usageText: quota?.text ?? null,
     ctxText,
-  });
+  };
+  let plan = planFooter(input);
+  let usageText = input.usageText;
+  // In a narrow pane, both windows outrank the idle shortcut.
+  if (columns < 60 && quota?.compactText && notice === null && !interrupt) {
+    const compact = planFooter({ ...input, usageText: quota.compactText, hintText: "", canCycle: false });
+    if (compact.showUsage) {
+      plan = compact;
+      usageText = quota.compactText;
+    }
+  }
 
   const sepColor = theme.semantic.textFaint;
   const mutedColor = theme.semantic.textMuted;
@@ -388,7 +405,7 @@ export const Footer = React.memo(function Footer({
         {plan.showUsage && quota ? (
           <>
             <Text color={usageColor(quota.percent, theme.colorMode, theme.semantic)} dimColor={quota.dim}>
-              {quota.text}
+              {usageText}
             </Text>
             <Text color={sepColor} dimColor={!sepColor}>
               {SEP}

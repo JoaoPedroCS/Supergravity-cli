@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import type { RemoteControl, RemoteControlStatus } from "../acp/remote-control.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
@@ -42,6 +43,7 @@ export interface SettingsModalProps {
   maxHeightRows?: number;
   columns?: number;
   onUpdateConfig: (patch: LocalConfigPatch) => void;
+  onOpenSetup?: () => void;
   onOpenDefaultModelPicker?: () => void;
   onRefreshQuota: () => void;
   onClose: () => void;
@@ -133,6 +135,7 @@ export function SettingsModal({
   maxHeightRows,
   columns,
   onUpdateConfig,
+  onOpenSetup,
   onOpenDefaultModelPicker,
   onRefreshQuota,
   onClose,
@@ -140,7 +143,8 @@ export function SettingsModal({
   const { accent, semantic } = useTheme();
   const safeColumns = useTerminalColumns(columns);
 
-  const layout = resolveOuterLayout(maxHeightRows);
+  const showHints = useShowHints();
+  const layout = resolveOuterLayout(maxHeightRows, showHints);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [statsRange, setStatsRange] = useState<StatsRange>("all");
 
@@ -167,6 +171,7 @@ export function SettingsModal({
     contentBudget: layout.contentBudget,
     catalog,
     onUpdateConfig,
+    ...(onOpenSetup ? { onOpenSetup } : {}),
     ...(onOpenDefaultModelPicker ? { onOpenDefaultModelPicker } : {}),
     onClose,
     isActive: activeTab === "config",
@@ -220,6 +225,7 @@ export function SettingsModal({
     }
   });
 
+  const refreshQuotaHint = { keys: "r", action: "refresh quota" };
   const tabHints: readonly KeyHint[] =
     activeTab === "config"
       ? [
@@ -230,11 +236,7 @@ export function SettingsModal({
           { keys: KEYS.esc, action: "clear/close" },
         ]
       : activeTab === "usage"
-        ? [
-            { keys: "r", action: "refresh quota" },
-            { keys: KEYS.tab, action: "switch tab" },
-            { keys: KEYS.esc, action: "close" },
-          ]
+        ? [refreshQuotaHint, { keys: KEYS.tab, action: "switch tab" }, { keys: KEYS.esc, action: "close" }]
         : activeTab === "stats"
           ? [
               { keys: "t", action: "cycle range" },
@@ -246,6 +248,7 @@ export function SettingsModal({
               { keys: KEYS.esc, action: "close" },
             ];
 
+  const showRetry = activeTab === "usage" && quotaState?.enabled && quotaState.error && quotaState.error !== "too_old";
   const dividerWidth = Math.max(1, safeColumns - 2 - (layout.showBorder ? 2 : 0));
   const tabsBarWidth = SETTINGS_TABS.reduce((acc, tab, idx) => acc + (idx > 0 ? 2 : 0) + cellWidth(TAB_LABELS[tab]), 0);
   const inlineHintWidth = Math.max(0, dividerWidth - tabsBarWidth - 2);
@@ -282,9 +285,9 @@ export function SettingsModal({
             );
           })}
         </Box>
-        {layout.showFooter ? null : (
+        {layout.showFooter || (!showHints && !showRetry) ? null : (
           <Box flexShrink={0} overflow="hidden">
-            <KeyHints hints={tabHints} maxWidth={inlineHintWidth} />
+            <KeyHints hints={showHints ? tabHints : [refreshQuotaHint]} maxWidth={inlineHintWidth} />
           </Box>
         )}
       </Box>
