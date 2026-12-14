@@ -495,17 +495,15 @@ export class AcpClient {
   /** `/add-dir`: attach another folder to an open session via `session/resume`. */
   async addDirectory(sessionId: string, absPath: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
-    return this.withPlannerAttachment(sessionId, (mcpServers) =>
-      addDirectoryLifecycle({
-        conn: this.transport.requireConnection(),
-        store: this.store,
-        info: this.agentInfo,
-        sessionId,
-        absPath,
-        turnActive: this.activeTurns.has(sessionId),
-        mcpServers,
-      }),
-    );
+    return addDirectoryLifecycle({
+      conn: this.transport.requireConnection(),
+      store: this.store,
+      info: this.agentInfo,
+      sessionId,
+      absPath,
+      turnActive: this.activeTurns.has(sessionId),
+      withAttachment: (request) => this.withPlannerAttachment(sessionId, request),
+    });
   }
 
   getAgentInfo(): AgentInfo {

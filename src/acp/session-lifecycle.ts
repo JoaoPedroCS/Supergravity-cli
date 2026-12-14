@@ -259,7 +259,7 @@ export async function addDirectoryLifecycle(args: {
   sessionId: string;
   absPath: string;
   turnActive: boolean;
-  mcpServers?: McpServer[];
+  withAttachment: (request: (servers: McpServer[]) => Promise<void>) => Promise<void>;
 }): Promise<void> {
   const { conn, store, info, sessionId, absPath, turnActive } = args;
   if (!info.sessionCapabilities.resume || !info.sessionCapabilities.additionalDirectories) {
@@ -277,12 +277,15 @@ export async function addDirectoryLifecycle(args: {
     return;
   }
   const next = [...current, absPath];
-  await conn.agent.request(methods.agent.session.resume, {
-    sessionId,
-    cwd: session.cwd,
-    mcpServers: args.mcpServers ?? [],
-    additionalDirectories: next,
+  await args.withAttachment(async (mcpServers) => {
+    await conn.agent.request(methods.agent.session.resume, {
+      sessionId,
+      cwd: session.cwd,
+      mcpServers,
+      additionalDirectories: next,
+    });
   });
+
   store.setSessionAdditionalDirectories(sessionId, next);
 }
 
