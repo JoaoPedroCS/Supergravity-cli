@@ -173,5 +173,19 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Unclosed quoted `@` mentions stop at the next word boundary after the cursor so mid-line completion preserves following prose, and literal filenames like `x#L1` win over range probes even in partial indexes.
   - Live theme changes must pass the active palette into effort previews and keep pill fills separate from light foregrounds; inline editors must budget `KeyHints` against remaining row width rather than full terminal width.
 
+### 0.8.0 — concurrent writes, background Builders and terminal layout ([PR #13](https://github.com/JoaoPedroCS/Supergravity-cli/pull/13), `9109b2c`, 14 December 2026)
+
+- Merged the 0.7.0 changes into the 0.8.0 package history. There was no separate npm release for 0.7.0. Both CLI names report 0.8.0. The tarball contains runtime JavaScript without declarations or source maps.
+- History, session metadata and open sessions replay pending operations against fresh disk state under per-file locks. Strict reads preserve invalid files and dangling links and keep private JSON out of errors.
+- Planners can delegate background work and receive follow-ups while Builders run. Existing attachments survive toggles. Routing remains experimental, and busy native parents still queue follow-ups.
+- First launch previews appearance settings. Config can reopen setup and hide routine hints. The full header shows the agy version when space permits. Status reports the available tier and indicates missing account identity.
+- Resume lists sort newest first, distinguish similar IDs and retry failed listings. Chat warns about shared checkouts. Wide Agents rows show activity and model. Narrow panes prioritize quota percentages and focused patches. Inline edits include filenames, counts, line numbers and gaps. Basic terminals skip mouse reporting and the alternate screen.
+- **Difficulties**
+  - A blocking task could escape cancellation after dequeue. Register it before awaiting capacity, and publish background events only once listeners can cancel the work.
+  - Duplicate folder additions need no new attachment. Revoke the parent bridge before closing children, ignore retired bridge events and keep reload guarded until reset finishes.
+  - A Windows owner handle can outlast immediate release retries. Deferred attempts recheck ownership. Lock inspection treats symlinks as corrupt and file type changes as transient.
+  - Multiple keys can arrive before a render. Question submission uses current edits and a 250 ms Enter guard. Back derives its position from answer history. Resume IDs keep graphemes intact.
+  - Late native tool updates belong to their original turn. Disposing the store cancels activity timers and listeners.
+
 ## Next
 Planned versions live in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.

@@ -8,6 +8,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 **Keys** (`tests/…`): P `acp/protocol` · Q `acp/quota` · SP `acp/subprocess-policy` · W `acp/wire-parsers` · C `e2e/cli-process` · A `e2e/tui-acp` · CB `input/clipboard-images` · WU `input/workspace-and-util` · FX `store/acp-fixtures` · LS `store/local-stats` · PS `store/persistence` · SS `store/session-store` · CS `ui/chat-stream` · CL `ui/chrome-and-layout` · PM `ui/pickers-and-modals` · PI `ui/prompt-input` · PQ `ui/prompt-queue` · SW `ui/session-switcher` · SR `ui/slash-routing` · TE `ui/terminal-and-exit` · FA `helpers/fake-agy.ts` (`invariantErrors`, asserted by every fake-agy test).
 
 ## 1. Startup and CLI (owner: C)
+- Version alignment and basic terminal handoffs → C "aligns package manifests"; C "TERM=dumb skips alternate screen"
 - Flags `--isolated`/`--process-per-session`, `--debug`, `--no-mouse`, `--cwd <dir>`, `-h`, `-v` → C "argument errors exit 2"; C "applies --process-per-session"
 - `--help`/`--version` exit before Ink/agy; help lists resolved state dir and files → C "startup checks, help and colors"; C "prints the resolved state directory in --help"
 - Unknown flag → `sgy: unknown option`, exit 2 → C "argument errors exit 2"
@@ -43,6 +44,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Real agy contract (help text, ACP, usage JSON) → manual
 
 ## 3. Sessions (owners: P, A)
+- Newest-first resume, retry and grapheme-safe IDs → A "orders the full scoped /resume"; A "distinguishes loading, later-page failure"; PM "computes distinguishing IDs"
+- Shared checkout warning in chat → A "shared-checkout warning above the prompt"
 - New-session defaults `defaultModel`/`defaultEffort`/`defaultMode` (`auto`) via `session/set_model` + `session/set_config_option` → PM "new-session settings"; A "/new applies the saved default model"; A "an unadvertised default mode sends nothing"; P "default mode for new sessions"
 - `/resume`: `session/list` filtered by project root, builders excluded → SP "session filtering by root"; WU "filterSessionsByRoot"; A "filters /resume to the current workspace"; P "paginates session/list"; P "rejects session/load for a missing session"
 - Resume restores saved model/effort/mode, skips missing models, one warning banner → A "resume restores the saved model, effort and mode"; P "restores saved model, effort, and mode even when"
@@ -53,6 +56,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Session title: local override > agent title > first prompt → SS "session display title"; SS "stores and persists local session title overrides"
 
 ## 4. Turns, tool calls and store (owners: SS, FX)
+- Late native calls stay on the original turn and activity timers stop on disposal → SS "late subagent tool_call_update"; SS "dispose cancels pending subscribeActivity"
 - Prompt sent byte for byte, shown stripped; one turn per session → P "sends a prompt with terminal escapes"; P "sendPrompt rejects overlapping re-entrant turns"
 - Images as ACP `image` blocks after text (before if prompt starts with a chip), gated on `promptCapabilities.image` → P "sends image blocks with zero overhead"
 - Interrupted turns: unfinished calls `⊘ interrupted`, `Interrupted`/`Turn failed[: msg]` line; crash notice is an error → SS "turn end state"; SS "turn end state edge cases"; A "settles a cancelled turn's running tool call"
@@ -70,6 +74,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Live turns stamped with time and thought duration, replay not → SS "stamps live turns with timestamps"
 
 ## 5. Approvals and questions (owner: PM)
+- Question guard and batched edits, toggles, navigation and Back → A "guards early Enter"; PM "AskQuestionPicker"
 - Permission modal: command and diff first, then verbatim raw input, scrollable, never truncated → PM "shows the diff before the raw input"; PM "renders prepared or built details"; A "never shows an approvable command without its text"
 - Enter ignored 250 ms after each request, restarted by early Enter → PM "guards Enter after opening"; PM "ignores Enter right after the request appears"; PM "ignores Enter held across"
 - Focus on first one-time allow → PM "focuses the one-time allow"
@@ -136,6 +141,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `/diff` runs locally even when agy advertises `diff`, sends nothing; arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
 
 ## 10. Pickers and settings (owner: PM)
+- First-launch preview, Config reopening and optional hints → A "first launch"; A "reopens setup from Config"; A "toggles routine hints live"
+- Focused replacements and narrow Git error hints → A "focuses a replacement at 54x14"; PM "/diff overlay"
 - `/diff` overlay: Staged/Unstaged/Untracked groups, one file's staged and unstaged diffs open separately, `n`/`p` hunks, "not attributed" line on its own row (kept under a long root at 80 columns), controls and bidi characters in the root, branch, names and lines spelled out, Git errors stripped, failed line counts said, non-Git/error/clean/capped states, stacked under 100 columns, `Esc` closes → PM "/diff overlay"
 - Windowed lists: `Home`/`End`, `PgUp`/`PgDn`, `Ctrl+N/P`, chunk-safe → PM "list navigation keys"; PM "keys coalesced into one stdin chunk"; PM "shared picker primitives"
 - Confirm row: `Cancel` focused on destructive, `y`/`n` → PM "confirm button row"
@@ -147,12 +154,13 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Lazy overlays → PM "lazy overlay loading"
 - ContextPanel occupancy grid and token breakdown → CL "<ContextPanel />"; CL "buildOccupancyGrid"
 - Settings modal: Status/Config/Usage/Stats tabs, `←`/`→`/`Tab`, aligned values, one hint line → PM "<SettingsModal />"; PM "SettingsModal tabs, colors and motion"; PM "aligns config values"; PM "drops whole auto-compact hints as the edited value takes up more cells"; PM "SettingsModal Config tab keys in one chunk"
-- Usage tab, Stats tab (heatmap, streaks, `t` All/7d/30d) → PM "Usage tab shows quota buckets"; PM "Stats tab: heatmap"
+- Usage tab budgets all groups on a single narrow line, Stats tab (heatmap, streaks, `t` All/7d/30d) → PM "Usage tab shows quota buckets"; PM "Stats tab: heatmap"
 - Config → Chrome switches between standard and compact → PM "SettingsModal Config tab keys in one chunk"
 - Reduced motion row (`on (<cause>)`) → PM "toggles reduced motion"; PM "reduced motion row"
 - Status tab Orchestrator row live → A "updates the Status tab's Orchestrator row"
 
 ## 11. Transcript (owner: CS)
+- Inline edit paths, counts, line numbers and hidden context → CS "keeps the filename and counts"; CS "aligns both sides across hidden context"
 - Arrival order thought → text → tools; braille spinner; `Thought for Ns` → CS "transcript scenario over the real App"; CS "thinking labels"; CS "thinking and checklist animation"
 - Hidden direction and zero-width marks in prose, titles, tool rows, output, diffs and `/view`. Recall and answers keep original values → SS "spells out hidden format characters", CS "tool call viewer", A "edits multi-line prompts with Alt+Enter"; A "reveals bidi controls in ask_question options"
 - `Ctrl+T` and `/find` search text, failures and edits. Tab changes scope, arrows and Enter navigate, → opens the call at a wrapped offset → CS "transcript search", "opens a search hit" and A "searches old failures"
@@ -178,6 +186,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - One blank row between blocks; tabs at 8-col stops; linear-time parsing → CS "keeps one blank row between paragraphs"; CS "tab-indented text layout"; CS "in linear time"
 
 ## 12. Layout, header, footer and dock (owner: CL)
+- Full header version and narrow quota windows → CL "full with agy"; CL "keeps both quota windows at 54x14"
 - Row budget: prompt + footer never shrink, measured prompt height → CL "useLayoutBudget"; CL "the layout budget follows the measured prompt height"; CL "layout matrix"
 - Under 5 rows in standard chrome or 4 in compact chrome: `Terminal too small` + footer, keys ignored, approval note → CL "shows a too-small notice"; A "ignores keys for a hidden permission"; A "ignores Ctrl+C and Ctrl+O while the terminal is too small"
 - Compact chrome leaves 20 resting chat rows at 80×24 with a pinned header. Standard leaves 15 without a mascot. Compact selection and approvals → CL "useLayoutBudget", PI "PromptInput mouse selection" and A "shows a permission request over a tall draft"
@@ -193,6 +202,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Overlay budget (permission ≤2 summary rows) → CL "never overcommits rows"
 
 ## 13. Agents view (owner: SW)
+- Wide model and activity columns across resize → SW "updates nested activity in place"
 - `←` opens, `→` re-enters → A "opens Agents view with Left Arrow"; A "opens the Agents view on ← without calling session/list"
 - Compact Agents header and draft give more rows to sessions → SW "fits more sessions"
 - Header previews hovered session without switching → SW "the header follows the highlighted row"; A "updates Agents View header to hovered session"
@@ -209,6 +219,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Full scenario → SW "Agents view scenario"
 
 ## 14. Orchestrator (owner: P)
+- Planner attachment replacement, reset, close and cancellation during slot grants → P "attachment facts through the client"
+- Background task status, cancellation, notices and parent follow-ups → A "shows queued and running background Builders"; A "clears background work"; P "background work is cancellable"
 - Opt-in `orchestrator.enabled`; MCP bridge + stdio shim with `delegate_task`, `tools/list_changed`, per-session HMAC token auth, concurrent delegation to distinct parents, revocation & socket invalidation → P "per-session MCP auth"; P "round-trips initialize, ping, tools/list, and tools/call over the real stdio shim"; P "pushes notifications/tools/list_changed"; P "invalidates connected shims on unbindSession and clearSessionBindings"; P "OrchestratorMcpServer & stdio MCP shim"; SP "mcp probe"
 - `delegate_task` effort `low|medium|high|xhigh` → P "attaches MCP only to parent sessions"
 - Depth cap 1 (`mcpServers: []` on builders) → P "attaches MCP only to parent sessions"
@@ -238,6 +250,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Auto-compact window (`AGY_CLI_AUTO_COMPACT_OVERRIDE`, refreshed on restart) → PS "auto-compact"; P "applies a changed restart override"; PM "notes that a changed auto-compact threshold"
 
 ## 16. State dir and persistence (owner: PS)
+- Concurrent operation replay, private parse errors, dangling links and Windows release retries → PS "concurrent state-file transactions"; PS "per-file state lock"
 - State dir `$XDG_STATE_HOME/supergravity` / `%LOCALAPPDATA%\supergravity`, one-time `anti-friction/` migration → PS "state-dir"; PS "migrates the legacy dir"
 - Atomic 0600 writes, Windows `EPERM`/`EBUSY` retry → PS "writeFileAtomic"; PS "every state file is 0600"; real Windows locks: manual
 - Write failure keeps memory, shows a banner → PS "state files that cannot be written"; A "still sends a prompt when the state dir cannot be written"

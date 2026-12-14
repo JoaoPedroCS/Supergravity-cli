@@ -6,29 +6,17 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 
 - **Measure delegation first.** In 0.2.0, Neon delegated 0 of 6 small tasks to Hydrogen. Use the [delegation checks](../../MANUAL-TESTS.html#orchestrator) to check tool discovery, MCP handshake/version negotiation, invocation and routing. Label Custom Orchestrator experimental until at least 4 of 6 tasks and the explicit request reach a Builder, before adding README instructions.
 - **Follow Joao’s routing rule.** After recording the baseline, remove the one-file exception from `delegate_task`. Builders edit files and run commands, even for small tasks. The Planner answers, plans and reviews. Track native `invoke_subagent` calls separately.
-- **Keep live Planners connected.** Toggling orchestration off and on replaces the bridge and strands existing sessions. Show whether a Planner actually has the tool after reload or `/clear`.
 
 ## 2. Reliability and release
 
-- **[Concurrent writes][writes].** Separate `sgy` processes can overwrite each other’s changes in `history.json`, `sessions.json` and `open-sessions.json`. Retry pending changes against fresh state without blocking input (or move `history.json` to an append-only `.jsonl` log like `stats.jsonl`). Fix this before making history writes asynchronous.
-- **Version mismatch.** The package and CLI report 0.6.0 after the 0.7.0 merge. Align the version and lockfile, drop `.d.ts`/`.map` files from the published `dist/` tarball, add a `CHANGELOG.md`, publish a tagged npm release with provenance, and refresh and trim the README’s install steps, release notes and screenshots.
+- **Release 0.8.0.** Tag the verified commit and publish to npm with provenance when authorized. The package includes the 0.7.0 changes.
 
 ## 3. Everyday use
 
-- **`/resume`.** Show newest first using `updatedAt`, with relative times and short IDs to break ties. Give failed listings a retry action instead of showing empty history.
 - **[Launch options][launch].** Add `-c`/`--continue` for the latest session here and `-r`/`--resume <id>` for a specific session. Restore the saved folder and settings without creating a session. Follow with `--model`, `--effort`, `--mode` and `sgy "prompt"`.
-- **Small panes.** At 54×14, show both quota percentages before reset times and give a focused `/diff` enough room for both sides of a replacement.
-- **Agents view density.** On wide terminals (e.g. 120×36), use spare row width to show model, last activity/latest action, or token usage per session.
-- **Input.** Guard `ask_question` against an Enter typed before the picker opens.
-- **Terminals.** Skip mouse reporting and the alternate screen under `TERM=dumb`. Offer a transcript dump to native scrollback. See the [input](../../MANUAL-TESTS.html#input), [tmux](../../MANUAL-TESTS.html#tmux) and [macOS and Windows](../../MANUAL-TESTS.html#platforms) checks.
+- **Terminals.** Offer a transcript dump to native scrollback. See the [input](../../MANUAL-TESTS.html#input), [tmux](../../MANUAL-TESTS.html#tmux) and [macOS and Windows](../../MANUAL-TESTS.html#platforms) checks.
 
 ## 4. Parallel sessions
-
-### 4.1 Shared checkouts
-
-Warn in chat before the first prompt when another team shares the checkout. Today the warning appears only in Agents. `--isolated` gives sessions separate processes but leaves files shared.
-
-### 4.2 Worktree creation
 
 After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new --worktree [name]` and a matching Agents row. Keep ordinary `/new` unchanged. Create `.sgy/worktrees/<name>` on a fresh `sgy/<name>` branch. If startup fails, keep the draft and any new checkout. [Joao’s design][worktrees]
 
@@ -42,12 +30,8 @@ After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new 
 
 ## 6. Owner requests and ideas
 
-- **First launch.** Design a beautiful welcome screen with Supergravity’s model art and a live preview of themes, layout and accessibility settings. Let users revisit setup from `/config`.
-- **Antigravity account and version.** Show the signed-in account and `agy` version in the header and together in `/config` → Status. Use only supported account data and show “unavailable” if `agy` omits it.
-- Let users talk to the parent while subagents or Builders run.
-- Show paths, change counts, aligned line numbers and clear omissions in inline diffs.
+- **Account identity.** If agy exposes a supported identity field, show it in Status and the full header. Keep it in memory and clear it on logout or account change.
 - Add a `$` skills picker. Hint at `@` files, `$` skills and `/` commands in the empty prompt. Send skills as advertised `/name` commands.
-- Let `showHints` hide routine hints while keeping interrupts and notices visible.
 - Offer `/handoff [focus]` to start a fresh session with a user-reviewed summary.
 - Expose `sgy` sessions over MCP so external agents can list, start, read, message and settle them. Define authentication and approval limits first.
 - Explore voice input.
@@ -60,7 +44,6 @@ After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new 
 
 Add `npm run probe` to compare advertised models, commands and capabilities against the 1.5.25 baseline. Watch for cross-process conversation updates, automatic compaction notices, accurate post-compact usage and [ACP exclusions](../../PROJECT_SCOPE.md#unsupported-commands-and-excluded-features).
 
-[writes]: https://github.com/JoaoPedroCS/Supergravity-cli/blob/894e027dfb73cdf8285d8bdc535fbc78e474cbcb/docs/PDCA/1-Pre-Plan/PENDING.md?plain=1#L34-L39
 [launch]: https://github.com/JoaoPedroCS/Supergravity-cli/blob/894e027dfb73cdf8285d8bdc535fbc78e474cbcb/docs/PDCA/1-Pre-Plan/PENDING.md?plain=1#L76-L82
 [worktrees]: https://github.com/JoaoPedroCS/Supergravity-cli/blob/894e027dfb73cdf8285d8bdc535fbc78e474cbcb/docs/PDCA/1-Pre-Plan/PENDING.md?plain=1#L94-L100
 [restore]: https://github.com/JoaoPedroCS/Supergravity-cli/blob/894e027dfb73cdf8285d8bdc535fbc78e474cbcb/docs/PDCA/1-Pre-Plan/PENDING.md?plain=1#L108-L120
