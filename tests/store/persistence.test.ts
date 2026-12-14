@@ -52,6 +52,7 @@ import {
   resolveStatsPath,
 } from "../../src/store/state-dir.js";
 import { onStateWriteError } from "../../src/store/state-file.js";
+import { lockPathFor, tryAcquireFileLock } from "../../src/store/state-lock.js";
 import { isPosix, withPlatform } from "../helpers/env.js";
 
 const roots: string[] = [];
@@ -1365,6 +1366,433 @@ describe("local-history (history.json)", () => {
       expect(reloaded.list("/b").map((entry) => entry.text)).toEqual(["kept elsewhere"]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("concurrent state-file transactions (§1.1)", () => {
+  it.each([
+    [
+      "history.json",
+      (file: string) => {
+        const a = createLocalHistoryStore(file, () => 100);
+        const b = createLocalHistoryStore(file, () => 200);
+        return {
+          writeA1: () => a.record("from-a-1", "/w"),
+          writeB: () => b.record("from-b", "/w"),
+          writeA2: () => a.record("from-a-2", "/w"),
+          readAll: () => loadPromptHistory(file).map((e) => e.text),
+          expected: ["from-b", "from-a-1", "from-a-2"],
+        };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const a = createLocalSessionMetaStore(file);
+        const b = createLocalSessionMetaStore(file);
+        return {
+          writeA1: () => a.setSessionMeta("s-1", { title: "Title A", modeId: undefined }),
+          writeB: () => {
+            b.setSessionMeta("s-1", { color: "blue", modeId: "plan" });
+            b.setSessionMeta("s-2", { title: "From B" });
+          },
+          writeA2: () => a.setSessionMeta("s-1", { thoughtLevel: "high" }),
+          readAll: () => loadSessionMeta(file),
+          expected: {
+            "s-1": { title: "Title A", color: "blue", thoughtLevel: "high" },
+            "s-2": { title: "From B" },
+          },
+        };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const a = createLocalOpenSessionsStore(file);
+        const b = createLocalOpenSessionsStore(file);
+        return {
+          writeA1: () => a.upsert("/w", { sessionId: "s-a1", cwd: "/w" }),
+          writeB: () => {
+            b.upsert("/w", { sessionId: "s-closed", cwd: "/w" });
+            b.upsert("/w", { sessionId: "s-b", cwd: "/w" });
+            b.remove("/w", "s-closed");
+          },
+          writeA2: () => a.upsert("/w", { sessionId: "s-a2", cwd: "/w" }),
+          readAll: () => (loadOpenSessions(file)["/w"] ?? []).map((s) => s.sessionId),
+          expected: ["s-a2", "s-a1", "s-b"],
+        };
+      },
+    ],
+  ])("%s preserves another writer's commit after a failed save instead of clobbering it", (name, setup) => {
+    const file = path.join(mk(), name);
+    const messages: string[] = [];
+    const stop = onStateWriteError((m) => messages.push(m));
+    try {
+      const ctx = setup(file);
+      // Fail Writer A's first save by throwing on renameSync.
+      const spy = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+        throw errno("ENOSPC");
+      });
+      ctx.writeA1();
+      spy.mockRestore();
+      expect(messages).toHaveLength(1);
+
+      // Writer B commits successfully while Writer A still has pending ops.
+      ctx.writeB();
+
+      // Writer A's next mutation replays its pending ops onto Writer B's state.
+      ctx.writeA2();
+      expect(ctx.readAll()).toEqual(ctx.expected);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    [
+      "history.json",
+      (file: string) => {
+        const store = createLocalHistoryStore(file, () => 100);
+        return {
+          mutate: (v: string) => store.record(v, "/w"),
+          held: () => store.list("/w").map((e) => e.text),
+          readDisk: () => loadPromptHistory(file).map((e) => e.text),
+          validSeed: JSON.stringify([{ text: "disk-entry", ts: 1, cwd: "/w" }]),
+          expectedAfterRepair: ["disk-entry", "pending-1", "pending-2"],
+        };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const store = createLocalSessionMetaStore(file);
+        return {
+          mutate: (v: string) => store.setSessionMeta(v, { title: v }),
+          held: () => Object.keys(store.getAll()),
+          readDisk: () => Object.keys(loadSessionMeta(file)).sort(),
+          validSeed: JSON.stringify({ "disk-entry": { title: "Disk" } }),
+          expectedAfterRepair: ["disk-entry", "pending-1", "pending-2"],
+        };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const store = createLocalOpenSessionsStore(file);
+        return {
+          mutate: (v: string) => store.upsert("/w", { sessionId: v, cwd: "/w" }),
+          held: () =>
+            store
+              .getForWorkspace("/w")
+              .map((s) => s.sessionId)
+              .reverse(),
+          readDisk: () => (loadOpenSessions(file)["/w"] ?? []).map((s) => s.sessionId).sort(),
+          validSeed: JSON.stringify({ "/w": [{ sessionId: "disk-entry", cwd: "/w" }] }),
+          expectedAfterRepair: ["disk-entry", "pending-1", "pending-2"],
+        };
+      },
+    ],
+  ])(
+    "%s uses strict transaction reads: corrupt JSON or non-ENOENT read errors never clobber disk and preserve pending changes",
+    (name, open) => {
+      const file = path.join(mk(), name);
+      const corruptContent = "{truncated-json";
+      fs.writeFileSync(file, corruptContent, "utf8");
+      const messages: string[] = [];
+      const stop = onStateWriteError((m) => messages.push(m));
+      try {
+        const store = open(file);
+        store.mutate("pending-1");
+        // Corrupt file must NOT be overwritten, pending change must remain in memory, error reported once.
+        expect(fs.readFileSync(file, "utf8")).toBe(corruptContent);
+        expect(store.held()).toEqual(["pending-1"]);
+        expect(messages).toHaveLength(1);
+
+        // Non-ENOENT read error (e.g. EACCES) also aborts without clobbering.
+        fs.writeFileSync(file, store.validSeed, "utf8");
+        const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+          if (String(target) === file) throw errno("EACCES");
+          return (fs.readFileSync as unknown as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+        });
+        // Restore immediately after one call using mockImplementationOnce on the real target check:
+        readSpy.mockRestore();
+        const origReadFileSync = fs.readFileSync;
+        const eaccesSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+          if (String(target) === file) throw errno("EACCES");
+          return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+        });
+        try {
+          store.mutate("pending-2");
+        } finally {
+          eaccesSpy.mockRestore();
+        }
+        // Disk still has untouched validSeed; both pending ops are preserved in memory.
+        expect(fs.readFileSync(file, "utf8")).toBe(store.validSeed);
+        expect(store.held()).toEqual(["pending-1", "pending-2"]);
+        expect(messages).toHaveLength(1);
+
+        // Once readable again, flush/next mutation merges disk + both pending ops.
+        store.mutate("pending-2");
+        expect(store.readDisk()).toEqual(store.expectedAfterRepair);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it.each([
+    [
+      "history.json",
+      (file: string) => {
+        const a = createLocalHistoryStore(file, () => 100, { retryDelaysMs: [10, 20, 40] });
+        a.record("seed", "/w");
+        const b = createLocalHistoryStore(file, () => 200, { retryDelaysMs: [10, 20, 40] });
+        return {
+          writerB: () => {
+            b.record("from-b", "/w");
+            // Duplicate right after is deduplicated locally and on replay.
+            b.record("from-b", "/w");
+          },
+          heldB: () => b.list("/w").map((e) => e.text),
+          expectedHeldB: ["seed", "from-b"],
+          commitAWhileHoldingLock: () => {
+            const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Array<{ text: string; ts: number; cwd: string }>;
+            raw.push({ text: "from-a", ts: 150, cwd: "/w" });
+            writeFileAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
+          },
+          flushB: () => b.flush!(500),
+          readDisk: () => loadPromptHistory(file).map((e) => e.text),
+          expectedDisk: ["seed", "from-a", "from-b"],
+        };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const a = createLocalSessionMetaStore(file, { retryDelaysMs: [10, 20, 40] });
+        a.setSessionMeta("s-1", { title: "Initial", color: "red", modeId: "plan" });
+        const b = createLocalSessionMetaStore(file, { retryDelaysMs: [10, 20, 40] });
+        return {
+          writerB: () => {
+            b.setSessionMeta("s-1", { color: undefined, thoughtLevel: "high" });
+            b.setSessionMeta("s-b", { title: "Only B" });
+          },
+          heldB: () => b.getAll(),
+          expectedHeldB: {
+            "s-1": { title: "Initial", modeId: "plan", thoughtLevel: "high" },
+            "s-b": { title: "Only B" },
+          },
+          commitAWhileHoldingLock: () => {
+            const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, Record<string, unknown>>;
+            raw["s-1"] = { ...raw["s-1"], title: "Updated by A" };
+            raw["s-a"] = { title: "Only A" };
+            writeFileAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
+          },
+          flushB: () => b.flush!(500),
+          readDisk: () => loadSessionMeta(file),
+          expectedDisk: {
+            "s-1": { title: "Updated by A", modeId: "plan", thoughtLevel: "high" },
+            "s-a": { title: "Only A" },
+            "s-b": { title: "Only B" },
+          },
+        };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const a = createLocalOpenSessionsStore(file, { retryDelaysMs: [10, 20, 40] });
+        a.upsert("/w", { sessionId: "s-closed", cwd: "/w" });
+        a.upsert("/w", { sessionId: "s-keep", cwd: "/w" });
+        const b = createLocalOpenSessionsStore(file, { retryDelaysMs: [10, 20, 40] });
+        return {
+          writerB: () => {
+            // Unrelated write + stale ifPresent update for s-closed must not reopen s-closed.
+            b.upsert("/w", { sessionId: "s-b", cwd: "/w" });
+            b.upsert("/w", { sessionId: "s-closed", cwd: "/w", title: "Stale title" }, { ifPresent: true });
+          },
+          heldB: () => b.getForWorkspace("/w").map((s) => s.sessionId),
+          expectedHeldB: ["s-closed", "s-b", "s-keep"],
+          commitAWhileHoldingLock: () => {
+            const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<
+              string,
+              Array<{ sessionId: string; cwd: string }>
+            >;
+            raw["/w"] = [
+              { sessionId: "s-a", cwd: "/w" },
+              ...(raw["/w"] ?? []).filter((s) => s.sessionId !== "s-closed"),
+            ];
+            writeFileAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
+          },
+          flushB: () => b.flush!(500),
+          readDisk: () => (loadOpenSessions(file)["/w"] ?? []).map((s) => s.sessionId),
+          expectedDisk: ["s-b", "s-a", "s-keep"],
+        };
+      },
+    ],
+  ])("%s preserves both writers' changes across a held lock barrier without blocking", async (name, setup) => {
+    const file = path.join(mk(), name);
+    const ctx = setup(file);
+
+    // Barrier: Writer A acquires the exclusive lock and holds it between read and commit.
+    const lockA = tryAcquireFileLock(file);
+    expect(lockA.status).toBe("acquired");
+    if (lockA.status !== "acquired") return;
+
+    try {
+      // Writer B attempts a change while Writer A holds the lock: returns immediately
+      // with local state updated, without blocking the event loop.
+      ctx.writerB();
+      expect(ctx.heldB()).toEqual(ctx.expectedHeldB);
+
+      // Writer A finishes its commit and releases the lock.
+      ctx.commitAWhileHoldingLock();
+    } finally {
+      expect(lockA.handle.release()).toBe(true);
+    }
+
+    // Writer B retries and replays its ordered operations onto Writer A's committed state.
+    expect(await ctx.flushB()).toBe(true);
+    expect(ctx.readDisk()).toEqual(ctx.expectedDisk);
+  });
+
+  it("exhausted lock retries retain pending ops, report once, and commit on the next mutation", async () => {
+    const file = path.join(mk(), "history.json");
+    const messages: string[] = [];
+    const stop = onStateWriteError((m) => messages.push(m));
+    const held = tryAcquireFileLock(file);
+    expect(held.status).toBe("acquired");
+    if (held.status !== "acquired") return;
+
+    try {
+      const store = createLocalHistoryStore(file, () => 100, { retryDelaysMs: [5, 5] });
+      store.record("first", "/w");
+      store.record("second", "/w");
+      expect(store.list("/w").map((e) => e.text)).toEqual(["first", "second"]);
+
+      // Wait for bounded retries to exhaust and report once.
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+      expect(messages[0]).toContain("history.json");
+
+      // Bounded flush returns false promptly while lock is still held.
+      expect(await store.flush!(30)).toBe(false);
+
+      // Release lock: next mutation commits all retained pending ops + itself without duplicates.
+      held.handle.release();
+      store.record("third", "/w");
+      expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["first", "second", "third"]);
+      expect(messages).toHaveLength(1);
+    } finally {
+      held.handle.release();
+      stop();
+    }
+  });
+});
+
+describe("per-file state lock (state-lock.ts)", () => {
+  it("enforces ownership-safe release so a handle never removes another owner's lock", () => {
+    const file = path.join(mk(), "sessions.json");
+    const first = tryAcquireFileLock(file);
+    expect(first.status).toBe("acquired");
+    if (first.status !== "acquired") return;
+
+    // Simulate external replacement of the lock file with a different owner token.
+    const otherPayload = JSON.stringify({ pid: process.pid, token: "other-owner-token", createdAt: Date.now() });
+    fs.writeFileSync(lockPathFor(file), `${otherPayload}\n`, "utf8");
+
+    expect(first.handle.release()).toBe(false);
+    expect(fs.existsSync(lockPathFor(file))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(lockPathFor(file), "utf8")).token).toBe("other-owner-token");
+  });
+
+  it("never breaks a live or indeterminate owner lock on age alone", () => {
+    const file = path.join(mk(), "sessions.json");
+    const lockPath = lockPathFor(file);
+    const ancientMs = Date.now() - 365 * 24 * 60 * 60 * 1000;
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 4242, token: "ancient-live", createdAt: ancientMs })}\n`);
+    fs.utimesSync(lockPath, new Date(ancientMs), new Date(ancientMs));
+
+    const liveResult = tryAcquireFileLock(file, { isPidAlive: () => true });
+    expect(liveResult).toEqual({ status: "busy", ownerPid: 4242 });
+
+    const indeterminateResult = tryAcquireFileLock(file, { isPidAlive: () => undefined });
+    expect(indeterminateResult).toEqual({ status: "busy", ownerPid: 4242 });
+    expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe("ancient-live");
+  });
+
+  it("reclaims a dead owner's lock and handles death during creation with a grace period", () => {
+    const file = path.join(mk(), "history.json");
+    const lockPath = lockPathFor(file);
+
+    // Dead PID lock: reclaimed immediately.
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 999999, token: "dead-owner", createdAt: Date.now() })}\n`);
+    const acquired = tryAcquireFileLock(file, { isPidAlive: (pid) => pid !== 999999 });
+    expect(acquired.status).toBe("acquired");
+    if (acquired.status === "acquired") {
+      expect(acquired.handle.release()).toBe(true);
+    }
+
+    // 0-byte lock (death during creation): busy within grace window, reclaimed after grace window.
+    fs.writeFileSync(lockPath, "");
+    const mtime = fs.statSync(lockPath).mtimeMs;
+    const withinGrace = tryAcquireFileLock(file, { now: () => mtime + 100, creatingGraceMs: 500 });
+    expect(withinGrace.status).toBe("busy");
+
+    const afterGrace = tryAcquireFileLock(file, { now: () => mtime + 1000, creatingGraceMs: 500 });
+    expect(afterGrace.status).toBe("acquired");
+    if (afterGrace.status === "acquired") {
+      expect(afterGrace.handle.release()).toBe(true);
+    }
+  });
+
+  it("prevents competing stale-lock reclaimers from unlinking a winner's freshly acquired live lock", () => {
+    const file = path.join(mk(), "open-sessions.json");
+    const lockPath = lockPathFor(file);
+
+    // Case 1: dead-PID stale lock.
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 888888, token: "stale-dead", createdAt: 1 })}\n`);
+    const winnerBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
+    const loser = tryAcquireFileLock(file, {
+      pid: 2222,
+      isPidAlive: (pid) => pid !== 888888,
+      beforeReclaim: () => {
+        // While Reclaimer C is about to reclaim, Reclaimer B wins and acquires a live lock.
+        winnerBox.result = tryAcquireFileLock(file, {
+          pid: 1111,
+          isPidAlive: (pid) => pid !== 888888,
+        });
+      },
+    });
+    expect(winnerBox.result?.status).toBe("acquired");
+    expect(loser.status).toBe("busy");
+    if (winnerBox.result?.status === "acquired") {
+      // Winner's lock file MUST still be intact with winner's token!
+      expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe(winnerBox.result.handle.token);
+      expect(winnerBox.result.handle.release()).toBe(true);
+    }
+
+    // Case 2: 0-byte death-during-creation stale lock.
+    fs.writeFileSync(lockPath, "");
+    const mtime = fs.statSync(lockPath).mtimeMs;
+    const corruptBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
+    const corruptLoser = tryAcquireFileLock(file, {
+      pid: 2222,
+      now: () => mtime + 1000,
+      creatingGraceMs: 500,
+      beforeReclaim: () => {
+        corruptBox.result = tryAcquireFileLock(file, {
+          pid: 1111,
+          now: () => mtime + 1000,
+          creatingGraceMs: 500,
+        });
+      },
+    });
+    expect(corruptBox.result?.status).toBe("acquired");
+    expect(corruptLoser.status).toBe("busy");
+    if (corruptBox.result?.status === "acquired") {
+      expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe(corruptBox.result.handle.token);
+      expect(corruptBox.result.handle.release()).toBe(true);
     }
   });
 });

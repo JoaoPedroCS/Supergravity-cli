@@ -12,6 +12,7 @@ import { createInternalErrorChannel, describeRejection } from "./ui/app/internal
 import { resolveLaunchFolders, resolveWorkspaceRoot, type LaunchFolders } from "./acp/workspace.js";
 import { createLocalSessionMetaStore, type LocalSessionMetaStore } from "./store/local-session-meta.js";
 import { createLocalOpenSessionsStore, type LocalOpenSessionsStore } from "./store/local-open-sessions.js";
+import { DEFAULT_STATE_FLUSH_TIMEOUT_MS } from "./store/state-file.js";
 import { migrateLegacyStateDir, resolveStateDir } from "./store/state-dir.js";
 import { readCheckout } from "./acp/git-checkout.js";
 import { SessionStore } from "./store/session-store.js";
@@ -486,6 +487,24 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     }
   };
 
+  const flushStateStoresSync = (): void => {
+    for (const stateStore of [localMetaStore, openSessionsStore, localHistoryStore]) {
+      try {
+        stateStore.flushSync?.();
+      } catch {
+        // Ignore state flush errors during teardown.
+      }
+    }
+  };
+
+  const flushStateStoresAsync = async (): Promise<void> => {
+    await Promise.allSettled([
+      localMetaStore.flush?.(DEFAULT_STATE_FLUSH_TIMEOUT_MS),
+      openSessionsStore.flush?.(DEFAULT_STATE_FLUSH_TIMEOUT_MS),
+      localHistoryStore.flush?.(DEFAULT_STATE_FLUSH_TIMEOUT_MS),
+    ]);
+  };
+
   const cleanupSync = (): void => {
     // Still runs when async teardown started but has not finished (e.g. it hung).
     if (syncCleanedUp || asyncCleanupDone) {
@@ -497,6 +516,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     client.stopSync?.();
     quotaManager.dispose();
     remoteControl?.dispose();
+    flushStateStoresSync();
     flushStatsSync();
     debugLogger.close();
     store.dispose();
@@ -520,6 +540,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
       } catch {
         // Ignore shutdown errors during teardown.
       }
+      await flushStateStoresAsync();
       flushStatsSync();
       asyncCleanupDone = true;
       debugLogger.close();
