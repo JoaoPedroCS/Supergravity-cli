@@ -4,20 +4,21 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 
 ## 1. Custom Orchestrator
 
-- **Measure delegation first.** In 0.2.0, Neon delegated 0 of 6 small tasks to Hydrogen. Use manual checklist §1 to check tool discovery, invocation and routing. Before adding README instructions, verify that at least 4 of 6 tasks and the explicit request reach a Builder.
+- **Measure delegation first.** In 0.2.0, Neon delegated 0 of 6 small tasks to Hydrogen. Use manual checklist §1 to check tool discovery, MCP handshake/version negotiation, invocation and routing. Label Custom Orchestrator experimental until at least 4 of 6 tasks and the explicit request reach a Builder, before adding README instructions.
 - **Follow Joao’s routing rule.** After recording the baseline, remove the one-file exception from `delegate_task`. Builders edit files and run commands, even for small tasks. The Planner answers, plans and reviews. Track native `invoke_subagent` calls separately.
 - **Keep live Planners connected.** Toggling orchestration off and on replaces the bridge and strands existing sessions. Show whether a Planner actually has the tool after reload or `/clear`.
 
 ## 2. Reliability and release
 
-- **[Concurrent writes][writes].** Separate `sgy` processes can overwrite each other’s changes in `history.json`, `sessions.json` and `open-sessions.json`. Retry pending changes against fresh state without blocking input. Fix this before making history writes asynchronous.
-- **Version mismatch.** The package and CLI report 0.6.0 after the 0.7.0 merge. Align the version and lockfile, publish a tagged npm release with provenance, and refresh the README’s install steps and screenshots.
+- **[Concurrent writes][writes].** Separate `sgy` processes can overwrite each other’s changes in `history.json`, `sessions.json` and `open-sessions.json`. Retry pending changes against fresh state without blocking input (or move `history.json` to an append-only `.jsonl` log like `stats.jsonl`). Fix this before making history writes asynchronous.
+- **Version mismatch.** The package and CLI report 0.6.0 after the 0.7.0 merge. Align the version and lockfile, drop `.d.ts`/`.map` files from the published `dist/` tarball, add a `CHANGELOG.md`, publish a tagged npm release with provenance, and refresh and trim the README’s install steps, release notes and screenshots.
 
 ## 3. Everyday use
 
 - **`/resume`.** Show newest first using `updatedAt`, with relative times and short IDs to break ties. Give failed listings a retry action instead of showing empty history.
 - **[Launch options][launch].** Add `-c`/`--continue` for the latest session here and `-r`/`--resume <id>` for a specific session. Restore the saved folder and settings without creating a session. Follow with `--model`, `--effort`, `--mode` and `sgy "prompt"`.
 - **Small panes.** At 54×14, show both quota percentages before reset times and give a focused `/diff` enough room for both sides of a replacement.
+- **Agents view density.** On wide terminals (e.g. 120×36), use spare row width to show model, last activity/latest action, or token usage per session.
 - **Input.** Guard `ask_question` against an Enter typed before the picker opens.
 - **Terminals.** Skip mouse reporting and the alternate screen under `TERM=dumb`. Offer a transcript dump to native scrollback. See manual checklist §§6–7 for Ctrl+Backspace, tmux copy and macOS/Windows checks.
 
