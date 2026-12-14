@@ -1158,6 +1158,74 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
     while (stops.length > 0) await stops.pop()!();
   });
 
+  it("updates nested activity in place and keeps attention and sharing across resize", async () => {
+    const workspaceRoot = "/workspace/app";
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: async (cwd) => ({ kind: "folder", cwd }) });
+    const { server, client } = createConnectedClient({}, { store });
+    await client.start();
+    const planner = await client.createSession(workspaceRoot);
+    const builder = await client.createSession(workspaceRoot);
+    const other = await client.createSession(workspaceRoot);
+    store.setActiveSession(planner);
+    store.setSessionRole(planner, "planner");
+    store.setSessionRole(builder, "builder", planner);
+    store.setSessionLocalTitle(planner, "Route plan");
+    store.setSessionLocalTitle(builder, "Routes");
+    store.setSessionLocalTitle(other, "Docs");
+    store.beginTurn(other, "Read docs");
+    store.applySessionUpdate(other, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Docs updated" },
+    });
+    store.completeTurn(other);
+    store.beginTurn(other, "Hidden ping", { hidden: true });
+    store.completeTurn(other);
+    store.beginTurn(builder, "Review routes");
+    store.applySessionUpdate(builder, {
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      title: "Inspect routes",
+      status: "in_progress",
+    });
+    const tty = await renderTty(<App store={store} client={client} workspaceRoot={workspaceRoot} />, {
+      columns: 120,
+      rows: 36,
+    });
+    stops.push(async () => {
+      await tty.unmount();
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    const count = server.requests.length;
+    await act(async () => {
+      tty.stdin.write(LEFT);
+    });
+    const wide = await waitForFrame(tty.getLastFrame, (f) => /Routes.*⚠/.test(f));
+    expect(wide).toMatch(/└ Builder.*Routes.*⚠.*Neon.*Inspect routes/);
+    expect(wide).toMatch(/Docs.*Neon.*Docs updated/);
+    expect(wide).not.toContain("Hidden ping");
+    store.applySessionUpdate(builder, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Checked" },
+    });
+    await waitForFrame(tty.getLastFrame, (f) => /Routes.*Checked/.test(f));
+    store.applySessionUpdate(builder, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "\n\x1b]0;secret\x07路由".repeat(30) },
+    });
+    const updated = await waitForFrame(tty.getLastFrame, (f) => /Routes.*Checked 路由/.test(f));
+    expect(updated).not.toContain("secret");
+    store.setPendingPermission(builder, { sessionId: builder, toolCallId: "t", title: "Write routes", options: [] });
+    await waitForFrame(tty.getLastFrame, (f) => /Routes.*Needs Approval.*Neon.*Write routes/.test(f));
+    await tty.resize(40, 36);
+    const narrow = await waitForFrame(tty.getLastFrame, (f) => f.includes("Routes") && !/Routes.*Neon/.test(f));
+    expect(narrow).toMatch(/└.*Routes.*⚠.*Needs Approval/);
+    expect(narrow).not.toContain("Write routes");
+    await tty.resize(120, 36);
+    await waitForFrame(tty.getLastFrame, (f) => /└ Builder.*Routes.*⚠.*Needs Approval.*Neon.*Write routes/.test(f));
+    expect(server.requests).toHaveLength(count);
+  });
+
   it("groups, previews, closes, restores lazily with saved settings, and keeps a row whose load failed", async () => {
     const workspaceRoot = "/workspace/app";
     const openSessionsStore = createInMemoryOpenSessionsStore({
@@ -1166,6 +1234,7 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
           sessionId: "saved-ok",
           cwd: workspaceRoot,
           title: "Saved plan work",
+          firstPrompt: "Design the API",
           modelId: "claude-opus-5-5",
           thoughtLevel: "low",
           modeId: "plan",
@@ -1207,8 +1276,8 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
       options: [{ optionId: "a", name: "Allow", kind: "allow_once" }],
     });
     const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot, openSessionsStore }), {
-      columns: 110,
-      rows: 30,
+      columns: 120,
+      rows: 36,
     });
     stops.push(async () => {
       await tty.unmount();
@@ -1237,6 +1306,9 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
 
     // Groups: the background session waiting for approval comes first, persisted ones under Idle.
     const agents = await openAgents();
+    expect(agents).toMatch(/Waiting chat.*Needs Approval.*Neon.*Run it/);
+    expect(agents).toMatch(/Saved plan work.*Opus.*Design the API/);
+    expect(agents).not.toMatch(/Broken load.*Neon/);
     const order = ["Waiting chat", "Front chat", "Saved plan work", "Broken load", "Warn twice"].map((t) =>
       agents.indexOf(t),
     );
