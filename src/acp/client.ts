@@ -10,7 +10,7 @@ import { CATALOG_VERIFIED_AGY, compareCatalog } from "../domain/models.js";
 import { checkAgyAvailability, type AgyAvailabilityResult } from "./agy-command.js";
 import { parseAccountTier, parseInitializeResponse, type AccountTier, type AgentInfo } from "./agent-info.js";
 import type { DebugLogger } from "./debug-log.js";
-import { OrchestratorManager } from "./orchestrator.js";
+import { OrchestratorManager, type OrchestratorTaskLimits } from "./orchestrator.js";
 import { PermissionBroker } from "./permissions.js";
 import { extractSessionMetadata, normalizePermissionContent, type RawNewSessionResponse } from "./session-config.js";
 import {
@@ -52,6 +52,8 @@ export interface AcpClientOptions {
   appVersion?: string;
   /** Initial orchestrator configuration. */
   orchestratorConfig?: OrchestratorConfig;
+  /** Optional overrides for background task queue and retention limits. */
+  orchestratorTaskLimits?: Partial<OrchestratorTaskLimits>;
   /** Optional clock override (primarily for tests). */
   now?: () => number;
 }
@@ -144,6 +146,7 @@ export class AcpClient {
         setConfigOption: (sid, configId, value) => this.setConfigOption(sid, configId, value),
       },
       ...(options.orchestratorConfig ? { config: options.orchestratorConfig } : {}),
+      ...(options.orchestratorTaskLimits ? { taskLimits: options.orchestratorTaskLimits } : {}),
       ...(options.now ? { now: options.now } : {}),
       onBridgeEvent: (event) => this.debugLogger.log("mcp", event),
       onBridgeSecret: (secret) => {
@@ -391,7 +394,7 @@ export class AcpClient {
     await this.waitForSessionRecovery(sessionId);
     if (this.sessionLoads.has(sessionId)) throw new Error("A reload is already running");
     const conn = this.transport.requireConnection();
-    return this.trackSessionLoad(
+    await this.trackSessionLoad(
       sessionId,
       reloadSessionLifecycle({
         conn,
@@ -402,6 +405,7 @@ export class AcpClient {
         loadApply: (id, cwd) => this.runLoad(id, cwd, { replay: "apply" }, conn),
       }),
     );
+    await this.orchestrator.resetParentSession(sessionId);
   }
 
   private async waitForSessionLoads(sessionId: string): Promise<void> {
