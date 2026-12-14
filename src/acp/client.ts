@@ -668,7 +668,11 @@ export class AcpClient {
   ): Promise<void> {
     if (!this.orchestrator.isPlannerSession(sessionId)) return request([]);
     const { slotId, mcpServers } = await this.orchestrator.getMcpServersForNewSession();
-    if (!slotId) return request([]);
+    if (!slotId) {
+      await request([]);
+      this.orchestrator.detachSession(sessionId);
+      return;
+    }
     try {
       await request(mcpServers);
     } catch (error) {

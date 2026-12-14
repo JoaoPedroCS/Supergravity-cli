@@ -154,6 +154,7 @@ export class OrchestratorManager {
   private config: OrchestratorConfig;
   private mcpServer: OrchestratorMcpServer | null = null;
   private startPromise: Promise<OrchestratorMcpServer> | null = null;
+  private readonly closingServers = new Set<Promise<void>>();
   private availableModelIds: string[] = [];
   private slotSeq = 0;
   private stopped = false;
@@ -225,7 +226,19 @@ export class OrchestratorManager {
     if (!this.config.enabled || this.stopped) {
       return { slotId: undefined, mcpServers: [] };
     }
-    const server = await this.ensureServerStarted();
+    let server: OrchestratorMcpServer;
+    try {
+      server = await this.ensureServerStarted();
+    } catch (err) {
+      if (!this.config.enabled || this.stopped) {
+        return { slotId: undefined, mcpServers: [] };
+      }
+      throw err;
+    }
+    if (!this.config.enabled || this.stopped || this.mcpServer !== server) {
+      this.maybeReleaseIdleServer();
+      return { slotId: undefined, mcpServers: [] };
+    }
     this.slotSeq += 1;
     const slotId = `slot-${this.slotSeq}`;
     this.links.begin(slotId);
@@ -236,9 +249,13 @@ export class OrchestratorManager {
   }
 
   bindParentSession(slotId: string | undefined, sessionId: string): void {
-    if (slotId && this.mcpServer && this.links.bind(slotId, sessionId)) {
-      this.mcpServer.bindSession(slotId, sessionId);
+    if (!slotId || !this.mcpServer) return;
+    const replaced = this.links.bind(slotId, sessionId);
+    if (replaced === null) return;
+    for (const oldSlot of replaced) {
+      this.mcpServer.unbindSession(oldSlot);
     }
+    this.mcpServer.bindSession(slotId, sessionId);
   }
 
   /** How far this session's bridge got with agy; undefined when it was never attached. */
@@ -250,12 +267,20 @@ export class OrchestratorManager {
   resetLinks(): void {
     this.mcpServer?.clearSessionBindings();
     this.links.reset();
+    this.maybeReleaseIdleServer();
   }
 
   registerParentSession(sessionId: string): void {
-    if (this.config.enabled) {
+    if (this.config.enabled || this.links.get(sessionId) !== undefined) {
       this.store.setSessionRole(sessionId, "planner");
     }
+  }
+
+  /** Revoke a session's MCP attachment slots without discarding its builder records. */
+  detachSession(sessionId: string): void {
+    this.mcpServer?.unbindSession(sessionId);
+    this.links.drop(sessionId);
+    this.maybeReleaseIdleServer();
   }
 
   unbindSession(sessionId: string): void {
@@ -268,6 +293,7 @@ export class OrchestratorManager {
         delegation.cancelled = true;
       }
     }
+    this.maybeReleaseIdleServer();
   }
 
   noteRealPromptActivity(sessionId: string): void {
@@ -308,11 +334,7 @@ export class OrchestratorManager {
       while (this.queue.length > 0) {
         this.queue.shift()!.resolve(false);
       }
-      if (this.mcpServer) {
-        const srv = this.mcpServer;
-        this.mcpServer = null;
-        void srv.close();
-      }
+      this.maybeReleaseIdleServer();
       return;
     }
 
@@ -411,6 +433,30 @@ export class OrchestratorManager {
     if (server) {
       await server.close();
     }
+    if (this.closingServers.size > 0) {
+      await Promise.allSettled([...this.closingServers]);
+    }
+  }
+
+  private hasLiveBridgeNeeds(): boolean {
+    return this.links.hasLiveSlots() || this.activeDelegations.size > 0;
+  }
+
+  private closeServerInBackground(server: OrchestratorMcpServer): void {
+    const closing = server.close().catch(() => {});
+    this.closingServers.add(closing);
+    void closing.finally(() => {
+      this.closingServers.delete(closing);
+    });
+  }
+
+  private maybeReleaseIdleServer(): void {
+    if (this.config.enabled && !this.stopped) return;
+    if (this.hasLiveBridgeNeeds()) return;
+    if (!this.mcpServer) return;
+    const srv = this.mcpServer;
+    this.mcpServer = null;
+    this.closeServerInBackground(srv);
   }
 
   private ensureSweepTimer(): void {
@@ -471,11 +517,12 @@ export class OrchestratorManager {
     });
 
     const promise = server.start().then(() => {
-      if (this.stopped || !this.config.enabled) {
-        void server.close();
+      if (this.stopped || (!this.config.enabled && !this.hasLiveBridgeNeeds())) {
+        this.closeServerInBackground(server);
         throw new Error("Orchestrator MCP server stopped before startup completed");
       }
       this.mcpServer = server;
+      server.updateToolOptions(this.buildToolOptions());
       return server;
     });
     this.startPromise = promise;
@@ -560,6 +607,9 @@ export class OrchestratorManager {
     if (!this.store.getSession(parentSessionId)) {
       return { status: "error", error: `Parent session not found: ${parentSessionId}` };
     }
+    if (this.stopped || !this.config.enabled) {
+      return { status: "error", error: "Custom Orchestrator is disabled" };
+    }
 
     const acquired = await this.acquireSlot(parentSessionId);
     if (!acquired) {
@@ -579,6 +629,9 @@ export class OrchestratorManager {
     let unregisteredBuilderId: string | undefined;
     let setupError = "";
     try {
+      if (this.stopped || !this.config.enabled) {
+        return { status: "cancelled", error: "Delegation cancelled while queued" };
+      }
       const parent = this.store.getSession(parentSessionId);
       if (!parent || delegation.cancelled) {
         return { status: "cancelled", error: "Parent session is no longer active" };
@@ -792,6 +845,7 @@ export class OrchestratorManager {
       }
       this.activeDelegations.delete(delegation);
       this.releaseSlot();
+      this.maybeReleaseIdleServer();
       if (unregisteredBuilderId !== undefined) {
         await this.closeBuilderSession(unregisteredBuilderId).catch(() => {});
         this.store.setSessionMetaBatch(unregisteredBuilderId, {
