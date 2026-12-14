@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <title>Supergravity manual tests</title>
 <!--
-  For agents: one <li> per check, one short line, grouped by <h2> section.
+  For agents: one <li> per check, one short line, grouped by workflow. Keep checks that share a session together. Never add release sections.
   Text the human must paste (a prompt or a command) goes in its own <pre>, exactly as typed; the script adds Copy buttons and notes boxes.
   Escape & < > in text (&amp; &lt; &gt;) so a Save changes only checked="" and <textarea> notes.
   Remove a check once it passes and nothing depends on it.
@@ -14,15 +14,34 @@ li { margin: .5em 0; } pre { background: #f3f3f3; padding: 4px 8px; margin: 3px 
 pre button { position: absolute; top: 2px; right: 2px; font-size: 11px; } code { background: #f3f3f3; padding: 0 3px; }
 textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; margin-top: 3px; }
 ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070; } #bar { position: sticky; top: 0; background: #fff; padding: 6px 0; border-bottom: 1px solid #ccc; }
+h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1em; }
 </style>
 </head>
 <body>
 <div id="bar"><button id="save">Save (Ctrl+S)</button> <span id="status"></span></div>
 <h1>Manual tests</h1>
-<p><b>How to save:</b> press Save or Ctrl+S, then replace <code>docs/MANUAL-TESTS.html</code> with the downloaded <code>MANUAL-TESTS.html</code> (or set Firefox to ask where to save and pick <code>docs/</code>), then commit. Ticks and notes also survive a reload until you save.</p>
-<p>Checks that need a person, a real <code>agy</code> or a real terminal. Tick a box and write what you saw in its notes; a failure is a result.</p>
+<p>Build master once and work through the unticked checks that apply to your setup. Tick each check you run and note any failures. Repeat relevant checks after changes to agy or your terminal.</p>
+<p>Press Save or Ctrl+S, replace <code>docs/MANUAL-TESTS.html</code> with the download and commit it. Unsaved ticks and notes survive reloads while the file stays unchanged.</p>
+<nav aria-label="Jump to a workflow">
+<a href="#setup">Setup</a>
+<a href="#chat">Send messages and inspect replies</a>
+<a href="#input">Edit drafts and use the terminal</a>
+<a href="#logs">Quit and inspect the debug log</a>
+<a href="#editors">Edit in an external editor</a>
+<a href="#folders">Switch folders and complete paths</a>
+<a href="#worktrees">Compare worktrees and shared checkouts</a>
+<a href="#diff">Review Git changes</a>
+<a href="#orchestrator">Test Custom Orchestrator delegation</a>
+<a href="#appearance">Check themes and motion</a>
+<a href="#tmux">Use tmux, screen and SSH</a>
+<a href="#suspend">Suspend, resume and close the terminal</a>
+<a href="#platforms">Use macOS and Windows terminals</a>
+<a href="#windows">Check Windows startup, input and exit</a>
+<a href="#diagnostics">Check debug log rotation and pruning</a>
+<a href="#finish">Finish</a>
+</nav>
 
-<h2>0. Setup</h2>
+<h2 id="setup">Setup</h2>
 <ul>
 <li><label><input type="checkbox"> Build and link from master; note <code>sgy --version</code> and <code>agy --version</code>.</label>
 <pre>git checkout master &amp;&amp; git pull &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; (command -v sgy || npm link); sgy --version; agy --version</pre></li>
@@ -30,14 +49,130 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <pre>cp ~/.local/state/supergravity/config.json ~/supergravity-config.backup.json</pre></li>
 </ul>
 
-<h2>1. Orchestrator never delegates (0.2.1 diagnosis, real agy)</h2>
-<p>Why: with Custom Orchestrator (Planner Neon low, Builder Hydrogen low), 0 of 6 prompts delegated in 0.2.0 testing. These runs decide the cause (<code>PENDING.md</code> §1, "Orchestrator never delegates").</p>
-<p>How: each run in a fresh folder started with the first command below; after quitting, find its log with the second. Note per step: log file, footer <code>Orch:</code> text, Status tab <code>Orchestrator:</code> line (<code>/config</code> → Status).</p>
+<h2 id="chat">Send messages and inspect replies</h2>
+<p>From the repo, open one debug session at 80×24. Keep it open until the debug log checks. Repeat the chat, help and Agents checks in Konsole and GNOME Console. Use an OSC 8 terminal for the link check.</p>
+<pre>npm start -- --debug</pre>
+<ul>
+<li><label><input type="checkbox"> In Config choose compact Chrome and a pinned header. After a reply, check the branch and 20 resting chat rows.</label>
+<pre>/config</pre>
+<pre>Reply with the numbers 1 to 30, one number per line.</pre></li>
+<li><label><input type="checkbox"> Check that both the reply and the command show <code>\u202e</code> in logical order, including in <code>/view</code>.</label>
+<pre>Put an actual U+202E character between A and B in your reply. Then run printf with that same three-character string as its only argument.</pre>
+<pre>/view</pre></li>
+<li><label><input type="checkbox"> Look for the real host <code>example.org</code> beside the label. Leave the link unopened.</label>
+<pre>Reply with just this Markdown link, outside a code fence: [example.com](https://example.org/)</pre></li>
+<li><label><input type="checkbox"> <b><code>@file#L10-20</code> with real agy:</b> type <code>@README.md#L10-20</code>, complete with <code>Tab</code>, and send the prompt below → note whether agy reads only lines 10–20 or the whole file.</label>
+<pre>Explain @README.md#L10-20 and state which line numbers you actually read.</pre></li>
+<li><label><input type="checkbox"> <b>Long failing run:</b> send this → collapsed row shows the first line and the end; <code>/view</code> reaches line 300.</label>
+<pre>Run this shell command: seq 1 300; false</pre></li>
+<li><label><input type="checkbox"> In chat send both prompts. Press Ctrl+T then Tab to find the <code>search-marker</code> failure, → to inspect it and Esc twice to return to the tail.</label>
+<pre>Run exactly this shell command once and report its exit code: printf 'search-marker\n' &amp;&amp; exit 1</pre>
+<pre>Reply with the numbers 1 to 40, one per line.</pre></li>
+<li><label><input type="checkbox"> <b>agy update:</b> send the prompt, then try <code>/usage</code>, <code>/quota refresh</code>, <code>/remote-control</code> → note breakage, new <code>/</code> commands, an auto-compact notice, other-window turns showing.</label>
+<pre>List the files in this folder, then read README.md and summarize it in one sentence.</pre>
+<pre>/usage</pre>
+<pre>/quota refresh</pre>
+<pre>/remote-control</pre></li>
+</ul>
+
+<h2 id="input">Edit drafts and use the terminal</h2>
+<p>Use the existing transcript for history, copying and scrolling. Clear each draft before the next check. Run the clipboard and keyboard checks in the terminals indicated.</p>
+<ul>
+<li><label><input type="checkbox"> Open help, type the filter and check that queue shortcuts appear. Esc clears, then closes.</label>
+<pre>?</pre>
+<pre>queue</pre></li>
+<li><label><input type="checkbox"> Open Agents with ←. Fix the typo mid-line and use Tab to complete the path to README.md. Check that ↑ leaves the session selected while editing. Clear the draft and return to chat.</label>
+<pre>Read teh @README</pre></li>
+<li><label><input type="checkbox"> <b>History search:</b> <code>Ctrl+R</code> then <code>Ctrl+S</code> → no freeze (else <code>Ctrl+Q</code>).</label></li>
+<li><label><input type="checkbox"> <b>Word keys:</b> <code>Alt+←</code>/<code>Alt+→</code> move by word; <code>Ctrl+Backspace</code> on <code>one two three</code> deletes <code>three</code> (note terminals that delete one letter).</label></li>
+<li><label><input type="checkbox"> <b>X11 image paste:</b> copy an image, <code>Ctrl+V</code> → <code>[Image #1]</code>.</label></li>
+<li><label><input type="checkbox"> <b>Clipboard (Wayland):</b> <code>/copy</code> and image <code>Ctrl+V</code>.</label></li>
+<li><label><input type="checkbox"> <b>Alerts:</b> iTerm2, kitty, WezTerm, Windows Terminal: permission request in a background session → bell or notification.</label></li>
+<li><label><input type="checkbox"> <b>Keys:</b> <code>Ctrl+Shift+C</code> in kitty, WezTerm, foot, Ghostty.</label></li>
+<li><label><input type="checkbox"> <b>Mouse:</b> wheel, click, drag, <code>Shift</code>+drag in each terminal.</label></li>
+<li><label><input type="checkbox"> <b>Resize:</b> shrink to <code>Terminal too small</code> and back → no leftovers.</label></li>
+<li><label><input type="checkbox"> <b>Resize tearing:</b> fast resize → no half-drawn frames.</label></li>
+<li><label><input type="checkbox"> On POSIX, type ! alone, run the pipeline and press Esc. Check that output stops and the row settles.</label>
+<pre>while true; do echo tick; sleep 1; done | cat</pre></li>
+</ul>
+
+<h2 id="logs">Quit and inspect the debug log</h2>
+<p>Use the log path shown on exit for both checks. If you skipped chat, start a debug session first. Run the fixture test from the repo.</p>
+<pre>sgy --debug</pre>
+<ul>
+<li><label><input type="checkbox"> Quit with Ctrl+C twice. Check that the log path remains visible on the restored screen.</label></li>
+<li><label><input type="checkbox"> <b><code>/view</code> collision:</b> after quitting, check that <code>available_commands_update</code> in the debug log has no <code>view</code>.</label></li>
+<li><label><input type="checkbox"> <b>Record the model catalog from real agy.</b> From the same log, save the full <code>models</code> and <code>configOptions</code> from the <code>session/new</code> result as two top-level JSON fields in <code>tests/fixtures/acp/models-1.5.25.json</code>. Use the installed agy version in the filename and strip account-tier <code>_meta</code> fields. Run the test below and confirm your filename appears in a passing row. A <code>.synthetic.json</code> row alone means the capture was missed.</label>
+<pre>npx vitest run tests/acp/wire-parsers.test.ts -t "compares advertised base IDs" --reporter=verbose</pre></li>
+</ul>
+
+<h2 id="editors">Edit in an external editor</h2>
+<p>Keep the vi session open for the approval check. Quit before launching the GUI editor.</p>
+<ul>
+<li><label><input type="checkbox"> On Linux and macOS, open Ctrl+G, edit in vi, resize and save. Check the unsent draft and usable keys on return.</label>
+<pre>VISUAL=vi npm start</pre>
+<pre>Edit this draft.</pre></li>
+<li><label><input type="checkbox"> In default approval mode, open Ctrl+G during the turn. Check that the pending approval appears in full on return.</label>
+<pre>Run the shell command pwd and report the result.</pre></li>
+<li><label><input type="checkbox"> Use Ctrl+G in Agents. Check that the GUI editor waits for close and returns the edited draft.</label>
+<pre>VISUAL="code --wait" npm start</pre>
+<pre>Change this line.</pre></li>
+</ul>
+
+<h2 id="folders">Switch folders and complete paths</h2>
+<p>For the switch check, open a second session in the launch folder. Run each separate setup in a fresh shell.</p>
+<ul>
+<li><label><input type="checkbox"> <b><code>--cwd</code> read and list:</b> start in Y from X, send the prompt → Y's file and Y's listing.</label>
+<pre>mkdir -p /tmp/sgy-x /tmp/sgy-y &amp;&amp; echo X &gt; /tmp/sgy-x/probe.txt &amp;&amp; echo Y &gt; /tmp/sgy-y/probe.txt &amp;&amp; cd /tmp/sgy-x &amp;&amp; sgy --cwd /tmp/sgy-y</pre>
+<pre>Read probe.txt and list the current folder</pre></li>
+<li><label><input type="checkbox"> <b><code>@</code> after a switch:</b> two sessions in different folders → <code>@</code> lists the active session's files; a pasted relative image path becomes <code>[Image #1]</code>.</label></li>
+<li><label><input type="checkbox"> <b><code>/init</code> target:</b> run this, then <code>/init</code> → note which <code>AGENTS.md</code> agy writes.</label>
+<pre>mkdir -p /tmp/sgy-init/sub &amp;&amp; cd /tmp/sgy-init &amp;&amp; git init -q &amp;&amp; echo '# root' &gt; AGENTS.md &amp;&amp; cd sub &amp;&amp; sgy</pre></li>
+<li><label><input type="checkbox"> <b>Separate git dir:</b> in <code>/tmp/sgy-dot/work</code> with <code>GIT_DIR=/tmp/sgy-dot/repo.git GIT_WORK_TREE=/tmp/sgy-dot/work</code> (bare repo, <code>.gitignore</code> with <code>ignored.log</code>, files <code>tracked.txt</code>, <code>nested/inside.txt</code>, all added), <code>sgy</code>, type <code>@</code> → <code>tracked.txt</code> and <code>nested/</code> listed, <code>ignored.log</code> not.</label></li>
+<li><label><input type="checkbox"> <b>Late <code>@</code> match:</b> repo with &gt;10,000 files, then <code>sgy</code>, type <code>@z-last</code> → <code>z-last.ts</code> offered.</label>
+<pre>mkdir big &amp;&amp; cd big &amp;&amp; git init &amp;&amp; seq -f 'f%g.txt' 10001 | xargs touch &amp;&amp; touch z-last.ts &amp;&amp; git add . &amp;&amp; git commit -qm x &amp;&amp; sgy</pre></li>
+<li><label><input type="checkbox"> <b>Removed folder:</b> version and help exit 0; plain <code>sgy</code> says the folder is gone, exit 1, terminal normal.</label>
+<pre>mkdir /tmp/g &amp;&amp; cd /tmp/g &amp;&amp; rmdir /tmp/g; sgy --version; sgy --help; sgy; cd</pre></li>
+</ul>
+
+<h2 id="worktrees">Compare worktrees and shared checkouts</h2>
+<p>Prepare the two checkouts once. Quit the linked session before starting in main. Reuse both folders for the Agents checks.</p>
+<pre>rm -rf /tmp/sgy-wt &amp;&amp; mkdir /tmp/sgy-wt &amp;&amp; cd /tmp/sgy-wt &amp;&amp; git init -q &amp;&amp; echo main &gt; marker.txt &amp;&amp; git add . &amp;&amp; git commit -qm init &amp;&amp; git worktree add -q .sgy/worktrees/w1 -b sgy/w1 &amp;&amp; echo linked &gt; .sgy/worktrees/w1/marker.txt</pre>
+<ul>
+<li><label><input type="checkbox"> <b>Read:</b> start in the worktree, send the prompt → <code>linked</code>.</label>
+<pre>sgy --cwd /tmp/sgy-wt/.sgy/worktrees/w1</pre>
+<pre>Read marker.txt</pre></li>
+<li><label><input type="checkbox"> <b>Write:</b> same session → file in <code>w1/</code>, nothing in <code>/tmp/sgy-wt</code>.</label>
+<pre>Write out.txt with hi</pre></li>
+<li><label><input type="checkbox"> <b>Search:</b> same session → only <code>w1</code> files.</label>
+<pre>Search for the word linked</pre></li>
+<li><label><input type="checkbox"> <b>Main search skips worktrees:</b> start in main, send the prompt → no hit under <code>.sgy/worktrees/</code>.</label>
+<pre>sgy --cwd /tmp/sgy-wt</pre>
+<pre>Search for the word linked</pre></li>
+<li><label><input type="checkbox"> <b>Main unchanged:</b> prints <code>main</code>.</label>
+<pre>cat /tmp/sgy-wt/marker.txt</pre></li>
+<li><label><input type="checkbox"> <b>Shared tag:</b> two sessions in one checkout (main, then <code>/tmp/sgy-wt/.sgy</code>) → both rows <code>⚠ shared</code>; a session in <code>.sgy/worktrees/w1</code> → not shared.</label></li>
+<li><label><input type="checkbox"> <b>Narrow Agents view:</b> at 40 columns the branch drops first, the tag shortens to <code>⚠</code>, never disappears.</label></li>
+</ul>
+
+<h2 id="diff">Review Git changes</h2>
+<ul>
+<li><label><input type="checkbox"> <b><code>/diff</code>:</b> run this, then type <code>/diff</code> → <code>a.txt</code> under Staged and Unstaged with different hunks, <code>b.txt</code> deleted, <code>my file.txt</code> untracked; <code>Enter</code>, <code>n</code>/<code>p</code>, <code>r</code> and <code>Esc</code> work.</label>
+<pre>rm -rf /tmp/sgy-diff &amp;&amp; mkdir /tmp/sgy-diff &amp;&amp; cd /tmp/sgy-diff &amp;&amp; git init -q &amp;&amp; printf '1\n2\n3\n' &gt; a.txt &amp;&amp; echo b &gt; b.txt &amp;&amp; git add . &amp;&amp; git commit -qm init &amp;&amp; echo 4 &gt;&gt; a.txt &amp;&amp; git add a.txt &amp;&amp; echo 5 &gt;&gt; a.txt &amp;&amp; rm b.txt &amp;&amp; echo new &gt; 'my file.txt' &amp;&amp; sgy</pre></li>
+<li><label><input type="checkbox"> <b><code>/diff</code> on macOS and Windows:</b> the same <code>/tmp/sgy-diff</code> steps (on Windows in Git Bash) → same groups; paths with spaces shown correctly.</label></li>
+<li><label><input type="checkbox"> <b><code>/diff</code> with Git LFS installed:</b> in a repository with an LFS-tracked file you changed, <code>/diff</code> lists it with <code>filter</code> and says it isn't shown; nothing hangs and <code>git status</code> afterwards is unchanged.</label></li>
+<li><label><input type="checkbox"> <b><code>/diff</code> on a large repository</b> (for example a Linux kernel checkout): note how long the list takes in the notes; over 5 s it must say it timed out, not hang.</label></li>
+</ul>
+
+<h2 id="orchestrator">Test Custom Orchestrator delegation</h2>
+<p>Run the probe from the repo. Start each delegation run in a fresh folder with Neon low as Planner and Hydrogen low as Builder unless specified. Record the footer, the Orchestrator line in <code>/config</code> → Status and the log filename. After the probe, use the first shell command to launch each run and the second to locate its log after quitting.</p>
+<ul>
+<li><label><input type="checkbox"> <b>Probe (no agy):</b> prints <code>PASS</code>; on <code>FAIL</code> copy the output.</label>
+<pre>npm run probe:mcp</pre></li>
+</ul>
 <pre>cd "$(mktemp -d)" &amp;&amp; sgy --debug</pre>
 <pre>ls -t ~/.local/state/supergravity/debug-*.jsonl | head -1</pre>
 <ul>
-<li><label><input type="checkbox"> <b>Probe (no agy):</b> prints <code>PASS</code>; on <code>FAIL</code> copy the output.</label>
-<pre>npm run build &amp;&amp; npm run probe:mcp</pre></li>
 <li><label><input type="checkbox"> <b>1. Mid-session pick:</b> <code>←</code> → <code>+ New session</code> (normal model) → <code>/model</code> → Custom Orchestrator → <code>Enter</code> → notice <code>applies to new sessions</code>, no builder count.</label></li>
 <li><label><input type="checkbox"> <b>2. Path B:</b> <code>←</code> → <code>+ New session</code> → Custom Orchestrator; wait 10 s → note footer and Status line.</label></li>
 <li><label><input type="checkbox"> <b>3. Path C:</b> <code>/model</code> → Custom Orchestrator → <code>s</code> (save as default) → <code>/new</code> → note footer and Status line.</label></li>
@@ -55,112 +190,46 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <li><label><input type="checkbox"> <b>7. Other tier:</b> steps 5 and 6 with Hydrogen high as Planner (skip if not offered); same notes.</label></li>
 <li><label><input type="checkbox"> <b>8. Only if step 2 never reached <code>connected</code>/<code>delegate_task listed</code>:</b> rerun the probe, copy the output.</label>
 <pre>npm run probe:mcp</pre></li>
-<li><label><input type="checkbox"> <b>After the fix (M4):</b> repeat steps 2, 5 and 6 with the same prompts → target 4 of 6 delegated, step 6 delegates.</label></li>
+<li><label><input type="checkbox"> <b>After a routing fix:</b> repeat steps 2, 5 and 6 with the same prompts → target 4 of 6 delegated, step 6 delegates.</label></li>
 <li><label><input type="checkbox"> <b>Routing count:</b> 10 delegation-worthy prompts in Custom Orchestrator → count <code>delegate_task</code> vs native <code>invoke_subagent</code> (no pass mark).</label></li>
+<li><label><input type="checkbox"> In a folder containing <code>README.md</code>, with Planner keepalive enabled and a Builder running, submit during a refresh. Check one reply and continued Builder activity.</label>
+<pre>Delegate a read-only review of README.md to a Builder.</pre>
+<pre>Report progress without stopping the Builder.</pre></li>
 </ul>
 
-<h2>2. 0.3.0 checks (real agy)</h2>
+<h2 id="appearance">Check themes and motion</h2>
+<p>Check the light and dark themes during the automatic detection runs.</p>
 <ul>
-<li><label><input type="checkbox"> <b><code>/view</code> collision:</b> start a session → <code>available_commands_update</code> in the debug log has no <code>view</code>.</label>
-<pre>sgy --debug</pre></li>
-<li><label><input type="checkbox"> <b>Long failing run:</b> send this → collapsed row shows the first line and the end; <code>/view</code> reaches line 300.</label>
-<pre>Run this shell command: seq 1 300; false</pre></li>
-<li><label><input type="checkbox"> <b>Late <code>@</code> match:</b> repo with &gt;10,000 files, then <code>sgy</code>, type <code>@z-last</code> → <code>z-last.ts</code> offered.</label>
-<pre>mkdir big &amp;&amp; cd big &amp;&amp; git init &amp;&amp; seq -f 'f%g.txt' 10001 | xargs touch &amp;&amp; touch z-last.ts &amp;&amp; git add . &amp;&amp; git commit -qm x &amp;&amp; sgy</pre></li>
-<li><label><input type="checkbox"> <b>Shared tag:</b> two sessions in one checkout (main, then a subfolder) → both rows <code>⚠ shared</code>; a session in a linked worktree (<code>git worktree add ../wt</code>) → not shared.</label></li>
-<li><label><input type="checkbox"> <b>Narrow Agents view:</b> at 40 columns the branch drops first, the tag shortens to <code>⚠</code>, never disappears.</label></li>
-<li><label><input type="checkbox"> <b>Windows checkouts:</b> same shared-tag check in Windows Terminal, including a <code>C:</code> vs <code>c:</code> spelling.</label></li>
-</ul>
-
-<h2>3. Worktree isolation (blocks 0.3.0 §4b worktree creation, see <code>PENDING.md</code> 4.2)</h2>
-<p>Setup first:</p>
-<pre>rm -rf /tmp/sgy-wt &amp;&amp; mkdir /tmp/sgy-wt &amp;&amp; cd /tmp/sgy-wt &amp;&amp; git init -q &amp;&amp; echo main &gt; marker.txt &amp;&amp; git add . &amp;&amp; git commit -qm init &amp;&amp; git worktree add -q .sgy/worktrees/w1 -b sgy/w1 &amp;&amp; echo linked &gt; .sgy/worktrees/w1/marker.txt</pre>
-<ul>
-<li><label><input type="checkbox"> <b>Read:</b> start in the worktree, send the prompt → <code>linked</code>.</label>
-<pre>sgy --cwd /tmp/sgy-wt/.sgy/worktrees/w1</pre>
-<pre>Read marker.txt</pre></li>
-<li><label><input type="checkbox"> <b>Write:</b> same session → file in <code>w1/</code>, nothing in <code>/tmp/sgy-wt</code>.</label>
-<pre>Write out.txt with hi</pre></li>
-<li><label><input type="checkbox"> <b>Search:</b> same session → only <code>w1</code> files.</label>
-<pre>Search for the word linked</pre></li>
-<li><label><input type="checkbox"> <b>Main search skips worktrees:</b> start in main, send the prompt → no hit under <code>.sgy/worktrees/</code>.</label>
-<pre>sgy --cwd /tmp/sgy-wt</pre>
-<pre>Search for the word linked</pre></li>
-<li><label><input type="checkbox"> <b>Main unchanged:</b> prints <code>main</code>.</label>
-<pre>cat /tmp/sgy-wt/marker.txt</pre></li>
-</ul>
-
-<h2>4. 0.2.1 checks (real terminal)</h2>
-<ul>
-<li><label><input type="checkbox"> <b>Removed folder:</b> version and help exit 0; plain <code>sgy</code> says the folder is gone, exit 1, terminal normal.</label>
-<pre>mkdir /tmp/g &amp;&amp; cd /tmp/g &amp;&amp; rmdir /tmp/g; sgy --version; sgy --help; sgy; cd</pre></li>
-<li><label><input type="checkbox"> <b>Separate git dir:</b> in <code>/tmp/sgy-dot/work</code> with <code>GIT_DIR=/tmp/sgy-dot/repo.git GIT_WORK_TREE=/tmp/sgy-dot/work</code> (bare repo, <code>.gitignore</code> with <code>ignored.log</code>, files <code>tracked.txt</code>, <code>nested/inside.txt</code>, all added), <code>sgy</code>, type <code>@</code> → <code>tracked.txt</code> and <code>nested/</code> listed, <code>ignored.log</code> not.</label></li>
+<li><label><input type="checkbox"> <b>Automatic theme detection.</b> Set the theme to <code>auto</code> in a running session, then relaunch on dark and light terminals, both directly and inside tmux. Check that the palette matches each background and the approval box, inline diffs, usage bar, and session pills are legible.</label>
+<pre>/config set theme auto</pre>
+<pre>sgy</pre></li>
+<li><label><input type="checkbox"> <b>Themes:</b> light and dark terminal themes look right.</label></li>
 <li><label><input type="checkbox"> <b>Pill label:</b> GNOME Console and Konsole, run both commands; <code>/color peach|sand|lime|rose</code> → header, Agents and <code>/resume</code> pills read black (white on rose), never gray; bold only in full color.</label>
 <pre>sgy</pre>
 <pre>COLORTERM= TERM=xterm sgy</pre></li>
+<li><label><input type="checkbox"> <b>Colorblind mode.</b> Enable colorblind mode. On a dark terminal run the dark command, then on a light terminal run the light command. Capture diffs, status icons, and warnings in each palette and check that they remain distinguishable under both protanopia and deuteranopia simulation.</label>
+<pre>/config set colorblind true</pre>
+<pre>/config set theme dark</pre>
+<pre>/config set theme light</pre></li>
+<li><label><input type="checkbox"> <b>Reduced motion:</b> run a turn → nothing animates.</label>
+<pre>SUPERGRAVITY_REDUCED_MOTION=1 sgy</pre>
+<pre>Reply with just OK.</pre></li>
 </ul>
 
-<h2>5. 0.2.0 checks (real agy)</h2>
+<h2 id="tmux">Use tmux, screen and SSH</h2>
+<p>Use the reply from the shortcut check for copying in tmux.</p>
 <ul>
-<li><label><input type="checkbox"> <b><code>/init</code> target:</b> run this, then <code>/init</code> → note which <code>AGENTS.md</code> agy writes.</label>
-<pre>mkdir -p /tmp/sgy-init/sub &amp;&amp; cd /tmp/sgy-init &amp;&amp; git init -q &amp;&amp; echo '# root' &gt; AGENTS.md &amp;&amp; cd sub &amp;&amp; sgy</pre></li>
-<li><label><input type="checkbox"> <b><code>--cwd</code> read and list:</b> start in Y from X, send the prompt → Y's file and Y's listing.</label>
-<pre>mkdir -p /tmp/sgy-x /tmp/sgy-y &amp;&amp; echo X &gt; /tmp/sgy-x/probe.txt &amp;&amp; echo Y &gt; /tmp/sgy-y/probe.txt &amp;&amp; cd /tmp/sgy-x &amp;&amp; sgy --cwd /tmp/sgy-y</pre>
-<pre>Read probe.txt and list the current folder</pre></li>
-<li><label><input type="checkbox"> <b><code>@</code> after a switch:</b> two sessions in different folders → <code>@</code> lists the active session's files; a pasted relative image path becomes <code>[Image #1]</code>.</label></li>
-</ul>
-
-<h2>6. Linux terminals</h2>
-<ul>
-<li><label><input type="checkbox"> <b>X11 image paste:</b> copy an image, <code>Ctrl+V</code> → <code>[Image #1]</code>.</label></li>
-<li><label><input type="checkbox"> <b>History search:</b> <code>Ctrl+R</code> then <code>Ctrl+S</code> → no freeze (else <code>Ctrl+Q</code>).</label></li>
-<li><label><input type="checkbox"> <b>Word keys:</b> <code>Alt+←</code>/<code>Alt+→</code> move by word; <code>Ctrl+Backspace</code> on <code>one two three</code> deletes <code>three</code> (note terminals that delete one letter).</label></li>
+<li><label><input type="checkbox"> In tmux or screen, try Ctrl+X Ctrl+S and Ctrl+Enter. Each should send the draft once.</label>
+<pre>Reply with just OK.</pre></li>
+<li><label><input type="checkbox"> In tmux with compact Chrome, drag over the second word of this unsent draft. Check that the copied text is exactly “world”.</label>
+<pre>hello world</pre></li>
 <li><label><input type="checkbox"> <b>tmux copy:</b> <code>/copy</code> in tmux with each <code>set-clipboard on|off</code> × <code>allow-passthrough on|off</code> → note which pairs paste.</label></li>
 <li><label><input type="checkbox"> <b>SSH copy:</b> <code>/copy</code> over SSH → pastes locally.</label></li>
-<li><label><input type="checkbox"> <b>Resize:</b> shrink to <code>Terminal too small</code> and back → no leftovers.</label></li>
-<li><label><input type="checkbox"> <b>Reduced motion:</b> run a turn → nothing animates.</label>
-<pre>SUPERGRAVITY_REDUCED_MOTION=1 sgy</pre></li>
 </ul>
 
-<h2>7. macOS and Windows</h2>
-<p>Each check: tick it when it passes in Terminal.app, iTerm2 and Windows Terminal; note any terminal that fails.</p>
+<h2 id="suspend">Suspend, resume and close the terminal</h2>
+<p>Reuse the same shell and session for the first four checks. Close the window last.</p>
 <ul>
-<li><label><input type="checkbox"> <code>sgy</code> starts agy (<code>agy.cmd</code>/<code>agy.exe</code> on Windows).</label></li>
-<li><label><input type="checkbox"> State files in <code>~/.local/state/supergravity</code> or <code>%LOCALAPPDATA%\supergravity</code>.</label></li>
-<li><label><input type="checkbox"> Colors right.</label></li>
-<li><label><input type="checkbox"> <code>Ctrl+V</code> text, then image.</label></li>
-<li><label><input type="checkbox"> <code>/copy</code> and drag-select copy.</label></li>
-<li><label><input type="checkbox"> Drag a file into the prompt.</label></li>
-<li><label><input type="checkbox"> File link click opens the file.</label></li>
-<li><label><input type="checkbox"> <code>Ctrl+C</code> twice: clean exit, no <code>agy</code>/<code>node</code> left.</label></li>
-<li><label><input type="checkbox"> <b>Windows ACL:</b> PowerShell → exit 2, <code>can't open folder</code>; then undo with the second command.</label>
-<pre>mkdir C:\temp\sgy-deny; icacls C:\temp\sgy-deny /deny "*S-1-1-0:(RD)"; sgy --cwd C:\temp\sgy-deny</pre>
-<pre>icacls C:\temp\sgy-deny /remove:d "*S-1-1-0"</pre></li>
-<li><label><input type="checkbox"> <b>Windows <code>NODE_ENV</code>:</b> with it unset, send this → empty.</label>
-<pre>Run this command: echo $env:NODE_ENV</pre></li>
-<li><label><input type="checkbox"> <b>Windows <code>.cmd</code> shim:</b> start and quit <code>sgy</code> → no <code>agy</code>/<code>node</code> in Task Manager.</label></li>
-</ul>
-
-<h2>8. Standing checks (<code>TEST_FEATURE_MAP.md</code> §19)</h2>
-<p>After a change in the area or an agy update.</p>
-<ul>
-<li><label><input type="checkbox"> <b>agy update:</b> a multi-step prompt, <code>/usage</code>, <code>/quota refresh</code>, <code>/remote-control</code> → note breakage, new <code>/</code> commands, an auto-compact notice, other-window turns showing.</label></li>
-<li><label><input type="checkbox"> <b>Clipboard (Wayland):</b> <code>/copy</code> and image <code>Ctrl+V</code>.</label></li>
-<li><label><input type="checkbox"> <b>Alerts:</b> iTerm2, kitty, WezTerm, Windows Terminal: permission request in a background session → bell or notification.</label></li>
-<li><label><input type="checkbox"> <b>Themes:</b> light and dark terminal themes look right.</label></li>
-<li><label><input type="checkbox"> <b>Wide text:</b> paste into the prompt in macOS Terminal and Windows conhost → cursor and wrapping right.</label>
-<pre>漢字 👨‍👩‍👧 🇧🇷 é</pre></li>
-<li><label><input type="checkbox"> <b>Resize tearing:</b> fast resize → no half-drawn frames.</label></li>
-<li><label><input type="checkbox"> <b>Mouse:</b> wheel, click, drag, <code>Shift</code>+drag in each terminal.</label></li>
-<li><label><input type="checkbox"> <b>Keys:</b> <code>Ctrl+Shift+C</code> in kitty, WezTerm, foot, Ghostty.</label></li>
-<li><label><input type="checkbox"> <b>Path case (macOS, Windows):</b> <code>~/Code/Repo</code> vs <code>~/code/repo</code> (or <code>C:</code> vs <code>c:</code>) → history and open sessions not split.</label></li>
-</ul>
-
-<h2>9. 0.4.0 checks (merged; build <code>master</code>)</h2>
-<ul>
-<li><label><input type="checkbox"> <b>Close the window mid-turn (SIGHUP):</b> in Konsole or GNOME Console start <code>sgy</code>, send this, close the window while it runs → no <code>agy</code> left, and <code>stats.jsonl</code> has the turn.</label>
-<pre>Run this shell command: sleep 30; echo done</pre>
-<pre>pgrep -a agy; tail -n 2 ~/.local/state/supergravity/stats.jsonl</pre></li>
 <li><label><input type="checkbox"> <b><code>Ctrl+Z</code> and <code>fg</code>:</b> in bash, zsh, fish and inside tmux → shell prompt back with a clean terminal (mouse clicks don't print junk, long lines wrap); <code>fg</code> brings back the same screen and draft.</label>
 <pre>sgy</pre></li>
 <li><label><input type="checkbox"> <b><code>Ctrl+Z</code> during a running turn:</b> send this, press <code>Ctrl+Z</code> while it runs → the line says agy is paused too; wait 10 s, <code>fg</code> → the turn finishes normally.</label>
@@ -170,87 +239,56 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <li><label><input type="checkbox"> <b><code>Ctrl+Z</code> with the kitty keyboard protocol:</b> same check in Konsole or kitty (sends <code>CSI 122;5u</code>, not the plain byte).</label></li>
 <li><label><input type="checkbox"> <b><code>Ctrl+Z</code> under npm:</b> run from the repo, press <code>Ctrl+Z</code> → the shell prompt comes back (not a blank screen); <code>fg</code> resumes.</label>
 <pre>npm run dev</pre></li>
-<li><label><input type="checkbox"> <b>Windows:</b> <code>Ctrl+Z</code> shows the not-available notice; closing the console window mid-turn leaves no <code>agy</code>/<code>node</code> in Task Manager.</label></li>
-<li><label><input type="checkbox"> <b><code>/diff</code>:</b> run this, then type <code>/diff</code> → <code>a.txt</code> under Staged and Unstaged with different hunks, <code>b.txt</code> deleted, <code>my file.txt</code> untracked; <code>Enter</code>, <code>n</code>/<code>p</code>, <code>r</code> and <code>Esc</code> work.</label>
-<pre>rm -rf /tmp/sgy-diff &amp;&amp; mkdir /tmp/sgy-diff &amp;&amp; cd /tmp/sgy-diff &amp;&amp; git init -q &amp;&amp; printf '1\n2\n3\n' &gt; a.txt &amp;&amp; echo b &gt; b.txt &amp;&amp; git add . &amp;&amp; git commit -qm init &amp;&amp; echo 4 &gt;&gt; a.txt &amp;&amp; git add a.txt &amp;&amp; echo 5 &gt;&gt; a.txt &amp;&amp; rm b.txt &amp;&amp; echo new &gt; 'my file.txt' &amp;&amp; sgy</pre></li>
-<li><label><input type="checkbox"> <b><code>/diff</code> with Git LFS installed:</b> in a repository with an LFS-tracked file you changed, <code>/diff</code> lists it with <code>filter</code> and says it isn't shown; nothing hangs and <code>git status</code> afterwards is unchanged.</label></li>
-<li><label><input type="checkbox"> <b><code>/diff</code> on a large repository</b> (for example a Linux kernel checkout): note how long the list takes in the Do log; over 5 s it must say it timed out, not hang.</label></li>
-<li><label><input type="checkbox"> <b><code>/diff</code> on macOS and Windows:</b> the same <code>/tmp/sgy-diff</code> steps (on Windows in Git Bash) → same groups; paths with spaces shown correctly.</label></li>
+<li><label><input type="checkbox"> <b>Close the window mid-turn (SIGHUP):</b> in Konsole or GNOME Console start <code>sgy</code>, send this, close the window while it runs → no <code>agy</code> left, and <code>stats.jsonl</code> has the turn.</label>
+<pre>Run this shell command: sleep 30; echo done</pre>
+<pre>pgrep -a agy; tail -n 2 ~/.local/state/supergravity/stats.jsonl</pre></li>
 </ul>
 
-<h2>10. Supergravity 0.5.0</h2>
-<p>Stay on the 0.5.0 checkout for this section. Run in Konsole and GNOME Console. Use a terminal with OSC 8 support for the link check.</p>
+<h2 id="platforms">Use macOS and Windows terminals</h2>
+<p>Run through the list once per terminal in Terminal.app, iTerm2 and Windows Terminal. Follow any terminal-specific instructions and note results by terminal.</p>
 <ul>
-<li><label><input type="checkbox"> Start the build at 80×24. In Config choose compact Chrome and a pinned header. After a reply, check the branch and 20 resting chat rows.</label>
-<pre>npm run build &amp;&amp; npm start</pre>
-<pre>/config</pre>
-<pre>Reply with the numbers 1 to 30, one number per line.</pre></li>
-<li><label><input type="checkbox"> Check that both the reply and the command show <code>\u202e</code> in logical order, including in <code>/view</code>.</label>
-<pre>Put an actual U+202E character between A and B in your reply. Then run printf with that same three-character string as its only argument.</pre>
-<pre>/view</pre></li>
-<li><label><input type="checkbox"> Look for the real host <code>example.org</code> beside the label. Leave the link unopened.</label>
-<pre>Reply with just this Markdown link, outside a code fence: [example.com](https://example.org/)</pre></li>
-<li><label><input type="checkbox"> Open help, type the filter and check that queue shortcuts appear. Esc clears, then closes.</label>
-<pre>?</pre>
-<pre>queue</pre></li>
-<li><label><input type="checkbox"> Open Agents with ←. Fix the typo mid-line and use Tab to complete the path to README.md. Check that ↑ leaves the session selected while editing.</label>
-<pre>Read teh @README</pre></li>
-<li><label><input type="checkbox"> In chat send both prompts. Press Ctrl+T then Tab to find the old failure, → to inspect it and Esc twice to return to the tail.</label>
-<pre>Run exactly this shell command once and report its exit code: printf 'search-marker\n' &amp;&amp; exit 1</pre>
-<pre>Reply with the numbers 1 to 40, one per line.</pre></li>
-<li><label><input type="checkbox"> In tmux with compact Chrome, drag over the second word of this unsent draft. Check that the copied text is exactly “world”.</label>
-<pre>hello world</pre></li>
-<li><label><input type="checkbox"> Quit the debug build with Ctrl+C twice. Check that the log path remains visible on the restored screen.</label>
-<pre>npm start -- --debug</pre></li>
+<li><label><input type="checkbox"> <code>sgy</code> starts agy (<code>agy.cmd</code>/<code>agy.exe</code> on Windows).</label></li>
+<li><label><input type="checkbox"> State files in <code>~/.local/state/supergravity</code> or <code>%LOCALAPPDATA%\supergravity</code>.</label></li>
+<li><label><input type="checkbox"> Colors right.</label></li>
+<li><label><input type="checkbox"> <code>Ctrl+V</code> text, then image.</label></li>
+<li><label><input type="checkbox"> <b>Wide text:</b> paste into the prompt in macOS Terminal and Windows conhost → cursor and wrapping right.</label>
+<pre>漢字 👨‍👩‍👧 🇧🇷 é</pre></li>
+<li><label><input type="checkbox"> <code>/copy</code> and drag-select copy.</label></li>
+<li><label><input type="checkbox"> Drag a file into the prompt.</label></li>
+<li><label><input type="checkbox"> File link click opens the file.</label></li>
+<li><label><input type="checkbox"> <b>Path case (macOS, Windows):</b> <code>~/Code/Repo</code> vs <code>~/code/repo</code> (or <code>C:</code> vs <code>c:</code>) → history and open sessions not split.</label></li>
+<li><label><input type="checkbox"> <code>Ctrl+C</code> twice: clean exit, no <code>agy</code>/<code>node</code> left.</label></li>
+</ul>
+
+<h2 id="windows">Check Windows startup, input and exit</h2>
+<ul>
+<li><label><input type="checkbox"> In Windows PowerShell, check startup from an absolute agy PATH entry and a diagnostic with only relative entries.</label>
+<pre>npm start</pre>
+<pre>$save = $env:Path; $node = (Get-Command node).Source; try { $env:Path = '.'; &amp; $node dist/cli.js } finally { $env:Path = $save }</pre></li>
+<li><label><input type="checkbox"> On Windows, check that Ctrl+G keeps the draft and explains why editing is unavailable.</label>
+<pre>Preserve this draft.</pre></li>
+<li><label><input type="checkbox"> <b>Windows <code>NODE_ENV</code>:</b> with it unset, send this → empty.</label>
+<pre>Run this command: echo $env:NODE_ENV</pre></li>
+<li><label><input type="checkbox"> On Windows, type ! alone, then run the pipeline. Check the quoted words in local output.</label>
+<pre>echo "a b" | findstr "a b"</pre></li>
+<li><label><input type="checkbox"> <b>Windows checkouts:</b> same shared-tag check in Windows Terminal, including a <code>C:</code> vs <code>c:</code> spelling.</label></li>
+<li><label><input type="checkbox"> <b>Windows:</b> <code>Ctrl+Z</code> shows the not-available notice; closing the console window mid-turn leaves no <code>agy</code>/<code>node</code> in Task Manager.</label></li>
+<li><label><input type="checkbox"> <b>Windows <code>.cmd</code> shim:</b> start and quit <code>sgy</code> → no <code>agy</code>/<code>node</code> in Task Manager.</label></li>
+<li><label><input type="checkbox"> <b>Windows ACL:</b> PowerShell → exit 2, <code>can't open folder</code>; then undo with the second command.</label>
+<pre>mkdir C:\temp\sgy-deny; icacls C:\temp\sgy-deny /deny "*S-1-1-0:(RD)"; sgy --cwd C:\temp\sgy-deny</pre>
+<pre>icacls C:\temp\sgy-deny /remove:d "*S-1-1-0"</pre></li>
+</ul>
+
+<h2 id="diagnostics">Check debug log rotation and pruning</h2>
+<p>Run both commands from the repo on Linux and the first on Windows.</p>
+<ul>
 <li><label><input type="checkbox"> On Windows and Linux, check small-cap rotation in the test directory on a filesystem with hard links. The bounded-parts tests should keep two readable files and the newest frames.</label>
 <pre>npm test -- tests/acp/subprocess-policy.test.ts -t "bounded parts"</pre></li>
 <li><label><input type="checkbox"> On Linux, check pruning in a temporary directory. Five runs and protected exceptions should survive in the test directory.</label>
 <pre>TMPDIR=/var/tmp npm test -- tests/acp/subprocess-policy.test.ts -t "prunes old debug runs"</pre></li>
 </ul>
 
-<h2>11. Supergravity 0.6.0</h2>
-<ul>
-<li><label><input type="checkbox"> On Linux and macOS, open Ctrl+G, edit in vi, resize and save. Check the unsent draft and usable keys on return.</label>
-<pre>VISUAL=vi npm start</pre>
-<pre>Edit this draft.</pre></li>
-<li><label><input type="checkbox"> Use Ctrl+G in Agents. Check that the GUI editor waits for close and returns the edited draft.</label>
-<pre>VISUAL="code --wait" npm start</pre>
-<pre>Change this line.</pre></li>
-<li><label><input type="checkbox"> In default approval mode, open Ctrl+G during the turn. Check that the pending approval appears in full on return.</label>
-<pre>Run the shell command pwd and report the result.</pre></li>
-<li><label><input type="checkbox"> In tmux or screen, try Ctrl+X Ctrl+S and Ctrl+Enter. Each should send the draft once.</label>
-<pre>Reply with just OK.</pre></li>
-<li><label><input type="checkbox"> On Windows, check that Ctrl+G keeps the draft and explains why editing is unavailable.</label>
-<pre>Preserve this draft.</pre></li>
-<li><label><input type="checkbox"> In Windows PowerShell, check startup from an absolute agy PATH entry and a diagnostic with only relative entries.</label>
-<pre>npm start</pre>
-<pre>$save = $env:Path; $node = (Get-Command node).Source; try { $env:Path = '.'; &amp; $node dist/cli.js } finally { $env:Path = $save }</pre></li>
-<li><label><input type="checkbox"> On Windows, type ! alone, then run the pipeline. Check the quoted words in local output.</label>
-<pre>echo "a b" | findstr "a b"</pre></li>
-<li><label><input type="checkbox"> On POSIX, type ! alone, run the pipeline and press Esc. Check that output stops and the row settles.</label>
-<pre>while true; do echo tick; sleep 1; done | cat</pre></li>
-<li><label><input type="checkbox"> With Planner keepalive enabled and a Builder running, submit during a refresh. Check one reply and continued Builder activity.</label>
-<pre>Delegate a read-only review of README.md to a Builder.</pre>
-<pre>Report progress without stopping the Builder.</pre></li>
-</ul>
-
-<h2>12. Supergravity 0.7.0</h2>
-<ul>
-<li><label><input type="checkbox"> <b><code>@file#L10-20</code> with real agy:</b> type <code>@README.md#L10-20</code>, complete with <code>Tab</code>, and send the prompt below → note whether agy reads only lines 10–20 or the whole file (informs decision 12.7).</label>
-<pre>Explain @README.md#L10-20 and state which line numbers you actually read.</pre></li>
-<li><label><input type="checkbox"> <b>Record the model catalog from real agy.</b> Open a session with debug logging and save the full <code>models</code> and <code>configOptions</code> from the <code>session/new</code> result as two top-level JSON fields in <code>tests/fixtures/acp/models-1.5.25.json</code>. Use the installed agy version in the filename and strip account-tier <code>_meta</code> fields. Run the test below and confirm your filename appears in a passing row. A <code>.synthetic.json</code> row alone means the capture was missed.</label>
-<pre>sgy --debug</pre>
-<pre>npx vitest run tests/acp/wire-parsers.test.ts -t "compares advertised base IDs" --reporter=verbose</pre></li>
-<li><label><input type="checkbox"> <b>Automatic theme detection.</b> Set the theme to <code>auto</code> in a running session, then relaunch on dark and light terminals, both directly and inside tmux. Check that the palette matches each background and the approval box, inline diffs, usage bar, and session pills are legible.</label>
-<pre>/config set theme auto</pre>
-<pre>sgy</pre></li>
-<li><label><input type="checkbox"> <b>Colorblind mode.</b> Enable colorblind mode. On a dark terminal run the dark command, then on a light terminal run the light command. Capture diffs, status icons, and warnings in each palette and check that they remain distinguishable under both protanopia and deuteranopia simulation.</label>
-<pre>/config set colorblind true</pre>
-<pre>/config set theme dark</pre>
-<pre>/config set theme light</pre></li>
-</ul>
-
-<h2>Finish</h2>
+<h2 id="finish">Finish</h2>
 <ul>
 <li><label><input type="checkbox"> Restore settings.</label>
 <pre>cp ~/supergravity-config.backup.json ~/.local/state/supergravity/config.json</pre></li>

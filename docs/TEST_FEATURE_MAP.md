@@ -294,7 +294,7 @@ Format: what → why untestable → how to check. Also do the per-release list i
 - Kitty keyboard support per terminal → terminal-side (negotiation is tested) → Ctrl+Shift+C in kitty, WezTerm, foot, Ghostty.
 - Never reading `~/.gemini`, agy tokens or the keyring at runtime → a test proves only paths it runs (static check exists) → review any new `$HOME` access.
 - `NODE_ENV` unset in children on Windows with the React preload → Windows CI can't start the full app → on Windows run `sgy` with `NODE_ENV` unset; a tool agy runs must not see it.
-- Planner choosing `delegate_task` over `invoke_subagent`; delegation count → a model's choice → with real agy, Custom Orchestrator and `--debug`, count calls over 10 delegation-heavy prompts (`MANUAL-TESTS.html` §1); `npm run probe:mcp` checks the shim.
+- Planner choosing `delegate_task` over `invoke_subagent`; delegation count → a model's choice → with real agy, Custom Orchestrator and `--debug`, count calls over 10 delegation-heavy prompts ([the delegation checks](MANUAL-TESTS.html#orchestrator)); `npm run probe:mcp` checks the shim.
 - `--cwd` on a Windows folder whose ACL denies listing → real ACL/user differs from CI admin → deny listing, `sgy --cwd <folder>` exits 2 with `can't open folder`.
 - Which `AGENTS.md` real agy writes on `/init` (session folder vs git root) → needs real agy → in a subfolder with `AGENTS.md` only at the root, run `/init`, see which file is written.
 - agy file tools resolving relative paths from the session folder (`sgy --cwd Y` run from X) → agy keeps the shell's folder → different `probe.txt` in X and Y: agy must read Y's and write `Y/out.txt`.
