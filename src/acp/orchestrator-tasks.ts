@@ -330,7 +330,7 @@ export class BackgroundTaskRegistry {
     return record;
   }
 
-  markRunning(taskId: string, now: number): boolean {
+  private getActiveTask(taskId: string): BackgroundTaskRecord | undefined {
     const record = this.tasks.get(taskId);
     if (
       !record ||
@@ -338,8 +338,14 @@ export class BackgroundTaskRegistry {
       record.disposed ||
       !this.isCurrentGeneration(record.parentSessionId, record.parentEpoch, record.parentGeneration)
     ) {
-      return false;
+      return undefined;
     }
+    return record;
+  }
+
+  markRunning(taskId: string, now: number): boolean {
+    const record = this.getActiveTask(taskId);
+    if (!record) return false;
     if (record.status === "running") {
       return true;
     }
@@ -351,30 +357,15 @@ export class BackgroundTaskRegistry {
   }
 
   attachChildSession(taskId: string, childSessionId: string): void {
-    const record = this.tasks.get(taskId);
-    if (
-      !record ||
-      record.settled ||
-      record.disposed ||
-      !this.isCurrentGeneration(record.parentSessionId, record.parentEpoch, record.parentGeneration)
-    ) {
-      return;
-    }
-    if (record.childSessionId === childSessionId) return;
+    const record = this.getActiveTask(taskId);
+    if (!record || record.childSessionId === childSessionId) return;
     record.childSessionId = childSessionId;
     this.publish(record.parentSessionId);
   }
 
   settleTask(taskId: string, status: TerminalTaskStatus, result: DelegateTaskResult, now: number): boolean {
-    const record = this.tasks.get(taskId);
-    if (
-      !record ||
-      record.settled ||
-      record.disposed ||
-      !this.isCurrentGeneration(record.parentSessionId, record.parentEpoch, record.parentGeneration)
-    ) {
-      return false;
-    }
+    const record = this.getActiveTask(taskId);
+    if (!record) return false;
 
     const bounded = boundTerminalResult(taskId, { ...result, status }, this.limits);
     record.settled = true;

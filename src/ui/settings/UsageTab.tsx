@@ -1,7 +1,7 @@
-import { cellWidth } from "../text-layout.js";
-import { useShowHints } from "../hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
+import { cellWidth } from "../text-layout.js";
+import { useShowHints } from "../hint-preference.js";
 import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaGroup, QuotaViewState } from "../../acp/quota.js";
 import {

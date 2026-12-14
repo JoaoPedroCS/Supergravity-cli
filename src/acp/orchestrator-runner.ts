@@ -123,6 +123,15 @@ export async function executeBuilderDelegation(
   let record: BuilderRecord | null = null;
   let unregisteredBuilderId: string | undefined;
   let setupError = "";
+  const isAborted = () =>
+    env.isStopped() || delegation.cancelled || env.isStaleParent() || !env.store.getSession(parentSessionId);
+  const cancelledResult = (sessionId: string, summary = "", filesChanged: string[] = []): DelegateTaskResult => ({
+    status: "cancelled",
+    session_id: sessionId,
+    reusable_for_seconds: 0,
+    summary,
+    files_changed: filesChanged,
+  });
 
   try {
     const config = env.getConfig();
@@ -152,14 +161,8 @@ export async function executeBuilderDelegation(
     if (!record) {
       const childId = await env.client.createBuilderSession(parent.cwd);
       unregisteredBuilderId = childId;
-      if (env.isStopped() || delegation.cancelled || env.isStaleParent() || !env.store.getSession(parentSessionId)) {
-        return {
-          status: "cancelled",
-          session_id: childId,
-          reusable_for_seconds: 0,
-          summary: "",
-          files_changed: [],
-        };
+      if (isAborted()) {
+        return cancelledResult(childId);
       }
       const now = env.now();
       const effectiveModel = targetModel ?? env.store.getSession(childId)?.modelId;
@@ -179,14 +182,8 @@ export async function executeBuilderDelegation(
         { missingModel: "warn" },
       );
 
-      if (env.isStopped() || delegation.cancelled || env.isStaleParent() || !env.store.getSession(parentSessionId)) {
-        return {
-          status: "cancelled",
-          session_id: childId,
-          reusable_for_seconds: 0,
-          summary: "",
-          files_changed: [],
-        };
+      if (isAborted()) {
+        return cancelledResult(childId);
       }
       setupError = warnings.join(" · ");
 
@@ -235,13 +232,7 @@ export async function executeBuilderDelegation(
     env.onAttachChildSession(record.sessionId);
     if (delegation.cancelled || env.isStaleParent()) {
       record.cold = true;
-      return {
-        status: "cancelled",
-        session_id: record.sessionId,
-        reusable_for_seconds: 0,
-        summary: "",
-        files_changed: [],
-      };
+      return cancelledResult(record.sessionId);
     }
 
     const childBeforePrompt = env.store.getSession(record.sessionId);
@@ -302,13 +293,7 @@ export async function executeBuilderDelegation(
       if (stillOwnsBuilder) {
         record.cold = true;
       }
-      return {
-        status: "cancelled",
-        session_id: record.sessionId,
-        reusable_for_seconds: 0,
-        summary,
-        files_changed: filesChanged,
-      };
+      return cancelledResult(record.sessionId, summary, filesChanged);
     }
 
     const turnFailure = promptError ?? inspectTurnFailure(assistantEntry?.toolCalls ?? []);

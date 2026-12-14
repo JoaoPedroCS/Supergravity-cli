@@ -1,6 +1,6 @@
-import { useShowHints } from "./hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import { resolveModelSpec } from "../domain/models.js";
 import type { AvailableModel, AvailableThoughtLevel, SessionState } from "../types/acp.js";
 import { EffortBar } from "./EffortBar.js";

@@ -1,6 +1,6 @@
-import { useShowHints } from "../hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
+import { useShowHints } from "../hint-preference.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../domain/models.js";
 import type { AvailableMode, AvailableModel } from "../../types/acp.js";

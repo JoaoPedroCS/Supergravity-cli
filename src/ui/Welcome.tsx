@@ -1,6 +1,6 @@
-import { useShowHints } from "./hint-preference.js";
 import React, { useRef } from "react";
 import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import { ModelArt, type OrchestratorArtPair } from "../mascot/ModelArt.js";
 import { MODEL_BIG_COLS, MODEL_BIG_ROWS, MODEL_NORMAL_ROWS } from "../mascot/model-art.generated.js";
 import type { AvailableModel, MascotState } from "../types/acp.js";

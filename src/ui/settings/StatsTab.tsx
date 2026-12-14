@@ -1,6 +1,6 @@
-import { useShowHints } from "../hint-preference.js";
 import React, { useMemo } from "react";
 import { Box, Text } from "ink";
+import { useShowHints } from "../hint-preference.js";
 import type { StatsRange, StatsSummary, TurnStatRecord } from "../../store/local-stats.js";
 import { padRight, truncateText } from "../slash-menu-layout.js";
 import { formatTokenCount } from "../token-format.js";

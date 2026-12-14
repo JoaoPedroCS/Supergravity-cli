@@ -1,5 +1,5 @@
-import { HintPreference } from "./hint-preference.js";
 import React from "react";
+import { HintPreference } from "./hint-preference.js";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";

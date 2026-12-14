@@ -1,6 +1,6 @@
-import { useShowHints } from "./hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
 import { KeyHints, fitKeyHints } from "./KeyHints.js";
 import { useTheme } from "./theme.js";
