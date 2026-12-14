@@ -204,9 +204,11 @@ export function DiffOverlay({
       }
       {...(location && !singlePane ? { subtitle: truncateCells(location, width) } : {})}
       hint={
-        focusedFile
-          ? shortcutHints("diffBack", "diffClose", "diffHunk", "diffReload")
-          : shortcutHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")
+        status?.kind === "error"
+          ? shortcutHints("diffReload", "diffClose")
+          : focusedFile
+            ? shortcutHints("diffBack", "diffClose", "diffHunk", "diffReload")
+            : shortcutHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")
       }
       {...(status?.kind === "error" ? { essentialHints: shortcutHints("diffReload") } : {})}
       columns={columns}

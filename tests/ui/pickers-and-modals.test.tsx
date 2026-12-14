@@ -3970,24 +3970,26 @@ describe("/diff overlay", () => {
     expect(shown.getLastRawFrame()).not.toMatch(/[\u007f-\u009f\u202e]/);
     await shown.unmount();
 
-    const failed = await renderTty(
-      <HintPreference value={false}>
-        <DiffOverlay
-          folder="/work/repo"
-          columns={120}
-          maxHeightRows={20}
-          onClose={vi.fn()}
-          reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })}
-        />
-      </HintPreference>,
-      { columns: 120, rows: 24 },
-    );
-    await waitForFrame(failed.getLastFrame, (f) => f.includes("fatal:"));
-    expect(failed.getLastFrame()).toContain("r reload");
-    expect(failed.getLastFrame()).not.toContain("Enter diff");
-    expect(failed.getLastRawFrame()).toContain("fatal: bad repo");
-    expect(failed.getLastRawFrame()).not.toMatch(/[\u0007\u007f-\u009f]|pwned/);
-    await failed.unmount();
+    for (const showHints of [true, false]) {
+      const failed = await renderTty(
+        <HintPreference value={showHints}>
+          <DiffOverlay
+            folder="/work/repo"
+            columns={54}
+            maxHeightRows={20}
+            onClose={vi.fn()}
+            reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })}
+          />
+        </HintPreference>,
+        { columns: 54, rows: 24 },
+      );
+      await waitForFrame(failed.getLastFrame, (f) => f.includes("fatal:"));
+      expect(failed.getLastFrame()).toContain("r reload");
+      expect(failed.getLastFrame()).not.toContain("Enter diff");
+      expect(failed.getLastRawFrame()).toContain("fatal: bad repo");
+      expect(failed.getLastRawFrame()).not.toMatch(/[\u0007\u007f-\u009f]|pwned/);
+      await failed.unmount();
+    }
   });
 
   it("stacks the list above the diff under 100 columns, still showing the attribution warning under a long root", async () => {
