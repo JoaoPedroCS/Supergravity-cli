@@ -6,6 +6,7 @@ import type { SessionStore } from "../store/session-store.js";
 import type { AvailableModel, SessionState, SessionStatus } from "../types/acp.js";
 import type { OrchestratorFooterStatus } from "./Footer.js";
 import { formatRemainingTtl, type LiveBuilderItem } from "./SubagentStrip.js";
+import { sanitizeBackgroundText } from "./app/use-background-task-notices.js";
 
 export function formatShortModelLabel(
   modelId: string | undefined,
@@ -120,6 +121,13 @@ export function buildLiveBuilders(options: {
   if (records.length === 0) {
     return [];
   }
+  const runningPreviewByChild = new Map<string, string>();
+  for (const task of activeSession.backgroundTasks ?? []) {
+    if (task.status === "running" && task.childSessionId) {
+      const preview = sanitizeBackgroundText(task.taskPreview, 80);
+      if (preview) runningPreviewByChild.set(task.childSessionId, preview);
+    }
+  }
   return records.map((record) => {
     const childSession = store.getSession(record.sessionId);
     const modelId = childSession?.modelId || record.modelId;
@@ -128,6 +136,7 @@ export function buildLiveBuilders(options: {
     const modelLabel = formatShortModelLabel(modelId, childSession?.availableModels ?? activeSession.availableModels);
     const status: SessionStatus = childSession?.status ?? (record.active ? "working" : "idle");
     const remainingSeconds = orchestrator.getBuilderWarmRemainingSeconds(record.sessionId);
+    const taskPreview = runningPreviewByChild.get(record.sessionId);
     return {
       sessionId: record.sessionId,
       modelLabel,
@@ -136,6 +145,7 @@ export function buildLiveBuilders(options: {
       active: record.active,
       cold: record.cold,
       remainingSeconds,
+      ...(taskPreview ? { taskPreview } : {}),
     };
   });
 }

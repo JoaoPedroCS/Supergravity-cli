@@ -104,8 +104,8 @@ export const SHORTCUTS = {
   },
   cancelTurn: {
     keys: `${KEYS.esc} / ${KEYS.ctrlX}`,
-    action: "Cancel the running turn",
-    terms: "stop interrupt",
+    action: "Cancel the running turn (Esc also cancels active background builders while idle)",
+    terms: "stop interrupt background builders",
     hint: "interrupt",
   },
   localCommand: { keys: "!", action: "Run a local command from an empty prompt", terms: "shell terminal" },

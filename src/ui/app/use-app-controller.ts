@@ -32,6 +32,11 @@ import { isBlockingOverlay } from "./overlay.js";
 import { useAppNotices } from "./use-app-notices.js";
 import { useAppOverlayState, useOverlayHandlers } from "./use-app-overlay.js";
 import { useAttention } from "./use-attention.js";
+import {
+  countActiveBackgroundTasks,
+  hasActiveBackgroundTasks as sessionHasActiveBackgroundTasks,
+  useBackgroundTaskNotices,
+} from "./use-background-task-notices.js";
 import { useCtrlCExit } from "./use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./use-layout-budget.js";
 import { useLocalCommands } from "./use-local-commands.js";
@@ -90,6 +95,7 @@ export function useAppController(props: AppProps) {
   const remoteStatus = useRemoteStatus(remoteControl);
 
   useQuotaAfterTurn(activeSession, quotaManager);
+  useBackgroundTaskNotices(store, client.orchestrator);
   useRedraw();
 
   const promptStash = useRef<string | null>(null);
@@ -337,12 +343,15 @@ export function useAppController(props: AppProps) {
 
   let queuedPromptCount = 0;
   for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
+  const hasActiveBackgroundTasks = sessionHasActiveBackgroundTasks(activeSession);
+  const activeBackgroundTaskCount = countActiveBackgroundTasks(store, client.orchestrator);
   const { exitNotice } = useCtrlCExit({
     exitWindowMs: ctrlCExitWindowMs,
     // The too-small screen hides the prompt and picker, so Ctrl+C never clears them unseen.
     overlayOpen: hasOverlay || searching || layout.tooSmall,
     askOpen: !layout.tooSmall && pendingAskQuestions !== null,
     queuedPromptCount,
+    activeBackgroundTaskCount,
     promptRef: promptInputRef,
     askRef: askQuestionRef,
   });
@@ -508,6 +517,7 @@ export function useAppController(props: AppProps) {
     orchestratorStatus,
     backgroundAttention,
     isTurnRunning,
+    hasActiveBackgroundTasks,
     pendingPermission,
     permissionDetailLines,
     pendingAskQuestions,

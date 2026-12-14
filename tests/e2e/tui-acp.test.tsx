@@ -2581,6 +2581,44 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   };
   const listTools = (socket: net.Socket) =>
     socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+  const createBridgeCaller = (socket: net.Socket) => {
+    let nextId = 10;
+    let buffer = "";
+    const pending = new Map<number, (payload: Record<string, unknown>) => void>();
+    socket.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      for (;;) {
+        const idx = buffer.indexOf("\n");
+        if (idx === -1) break;
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line) as {
+          id?: number;
+          result?: { content?: Array<{ text?: string }> };
+          error?: { message?: string };
+        };
+        if (typeof msg.id !== "number") continue;
+        const resolve = pending.get(msg.id);
+        if (!resolve) continue;
+        pending.delete(msg.id);
+        if (msg.error) {
+          resolve({ status: "rpc_error", error: msg.error.message });
+          continue;
+        }
+        const text = msg.result?.content?.[0]?.text ?? "{}";
+        resolve(JSON.parse(text) as Record<string, unknown>);
+      }
+    });
+    return (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      new Promise((resolve) => {
+        const id = nextId++;
+        pending.set(id, resolve);
+        socket.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`,
+        );
+      });
+  };
   const openStatusTab = async (instance: Awaited<ReturnType<typeof mountRealApp>>["instance"]) => {
     const frame = () => instance.lastFrame() ?? "";
     await typeAndSubmit(instance, "/config");
@@ -2886,6 +2924,425 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(frame()).not.toContain("builders");
     await openStatusTab(instance);
     await waitForFrame(frame, (f) => f.includes("Orchestrator: not attached"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("shows queued and running background Builders in parent UI, keeps follow-ups clean, and emits one sanitized notice per task even while unfocused", async () => {
+    const heldBuilders: Array<{
+      sid: string;
+      task: string;
+      finish: (text: string) => void;
+      fail: (message: string) => void;
+    }> = [];
+    let plannerId = "";
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-bg-ui-"), "config.json"));
+    const orchestrator: OrchestratorConfig = {
+      ...plannerConfig(true),
+      builder: { model: "gemini-4-neon", effort: "medium" },
+      maxParallel: 1,
+      plannerCacheKeepalive: { ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive, enabled: false },
+    };
+    configStore.update({ orchestrator });
+
+    const { server, store, client, instance } = await mountRealApp(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          const blocks = (msg.params?.prompt as Array<{ text?: string }>) ?? [];
+          const text = blocks.map((b) => b.text ?? "").join("");
+          if (sid === plannerId || store.getSession(sid)?.role !== "builder") {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `planner:${text}` } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          heldBuilders.push({
+            sid,
+            task: text,
+            finish: (reply) => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } },
+              });
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            },
+            fail: (message) => {
+              child.respondError(msg.id!, -32000, message);
+            },
+          });
+        },
+      },
+      { localConfigStore: configStore },
+    );
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    plannerId = await client.createSession("/workspace/app", { role: "planner" });
+    const otherSessionId = await client.createSession("/workspace/app");
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    const plannerNewReq = server.requests.filter((r) => r.method === "session/new")[1]!;
+    const env = new Map(
+      (plannerNewReq.params.mcpServers as Array<{ env: Array<{ name: string; value: string }> }>)[0]!.env.map((e) => [
+        e.name,
+        e.value,
+      ]),
+    );
+    const socket = net.createConnection({ host: "127.0.0.1", port: Number(env.get("SUPERGRAVITY_MCP_PORT")) });
+    socket.resume();
+    sockets.push(socket);
+    socket.write(
+      `${JSON.stringify({ type: "auth", token: env.get("SUPERGRAVITY_MCP_TOKEN"), sessionId: env.get("SUPERGRAVITY_PARENT_SESSION_ID") })}\n`,
+    );
+    const callTool = createBridgeCaller(socket);
+    listTools(socket);
+    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+
+    // Delegate 2 background tasks with maxParallel=1: task1 runs, task2 is queued.
+    const started1 = await callTool("delegate_task", {
+      task: "Audit\x1b[31m auth module\nnow",
+      mode: "background",
+    });
+    const started2 = await callTool("delegate_task", {
+      task: "Check\x1b[32m billing tests",
+      mode: "background",
+    });
+    expect(started1.status).toBe("running");
+    expect(started2.status).toBe("queued");
+    const taskId1 = String(started1.task_id);
+    const taskId2 = String(started2.task_id);
+    await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
+
+    // Parent UI shows both running Builder and queued Builder + discoverable idle cancel cue.
+    await waitForFrame(
+      frame,
+      (f) =>
+        f.includes("◇ Builder") &&
+        f.includes("Audit auth module") &&
+        f.includes("◷ Builder · queued · Check billing tests") &&
+        f.includes("Esc to cancel builders"),
+    );
+    expect(frame().replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(24);
+
+    // Send an ordinary follow-up prompt while Planner is idle: wire prompt is verbatim, Builders stay active.
+    const plannerPromptsBefore = server.prompts.filter((p) => p.sessionId === plannerId).length;
+    await typeAndSubmit(instance, "What else should we check?");
+    await vi.waitFor(() =>
+      expect(server.prompts.filter((p) => p.sessionId === plannerId)).toHaveLength(plannerPromptsBefore + 1),
+    );
+    const sent = server.prompts.filter((p) => p.sessionId === plannerId).at(-1)!;
+    expect(sent.prompt).toEqual([{ type: "text", text: "What else should we check?" }]);
+    await waitForFrame(frame, (f) => f.includes("planner:What else should we check?"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("queued");
+
+    // Switch focus to another session before both Builders finish simultaneously (one succeeds, one errors).
+    await act(async () => {
+      store.setActiveSession(otherSessionId);
+    });
+    await waitForFrame(frame, (f) => !f.includes("Audit auth module"));
+
+    // Finish task 1, which starts task 2 immediately; fail task 2 with control characters in error.
+    heldBuilders.shift()!.finish("auth audit ok");
+    await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
+    heldBuilders.shift()!.fail("boom\x1b[31m\nfatal error");
+
+    await vi.waitFor(async () => {
+      expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("completed");
+      expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("error");
+    });
+
+    // Focused unrelated session never receives Planner's completion notices, and no unsolicited turns were sent.
+    expect(frame()).not.toContain(taskId1);
+    expect(frame()).not.toContain(taskId2);
+    expect(server.prompts.filter((p) => p.sessionId === plannerId)).toHaveLength(plannerPromptsBefore + 1);
+
+    // Switch back to Planner: exactly one local sanitized notice per task is visible in parent UI.
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    await waitForFrame(frame, (f) => f.includes(taskId1) && f.includes(taskId2));
+    const plannerEntries = store.getSession(plannerId)!.entries.filter((e) => e.role === "system");
+    expect(plannerEntries.filter((e) => e.text.includes(taskId1))).toHaveLength(1);
+    expect(plannerEntries.filter((e) => e.text.includes(taskId2))).toHaveLength(1);
+    const errEntry = plannerEntries.find((e) => e.text.includes(taskId2))!;
+    expect(errEntry.tone).toBe("error");
+    expect(errEntry.text).not.toContain("\x1b");
+    expect(errEntry.text).not.toContain("\n");
+    expect(frame().replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(24);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("supports discoverable idle Esc cancel, individual Builder cancel, and keeps follow-ups, force-send, hidden-refresh, Ctrl+C and permissions safe", async () => {
+    const heldBuilders: Array<{ sid: string; task: string; finish: () => void }> = [];
+    let plannerId = "";
+    let holdHiddenPlannerTurn: (() => void) | null = null;
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-bg-cancel-"), "config.json"));
+    const orchestrator: OrchestratorConfig = {
+      ...plannerConfig(true),
+      builder: { model: "gemini-4-neon", effort: "medium" },
+      maxParallel: 2,
+      plannerCacheKeepalive: { ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive, enabled: false },
+    };
+    configStore.update({ orchestrator });
+
+    const { server, store, client, instance } = await mountRealApp(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          const blocks = (msg.params?.prompt as Array<{ text?: string }>) ?? [];
+          const text = blocks.map((b) => b.text ?? "").join("");
+          if (sid === plannerId) {
+            if (text === "keepalive ping") {
+              holdHiddenPlannerTurn = () => child.respond(msg.id!, { stopReason: "cancelled" });
+              return;
+            }
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `ok:${text}` } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          heldBuilders.push({
+            sid,
+            task: text,
+            finish: () => child.respond(msg.id!, { stopReason: "end_turn" }),
+          });
+        },
+        onSessionCancel: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          if (sid === plannerId && holdHiddenPlannerTurn) {
+            const release = holdHiddenPlannerTurn;
+            holdHiddenPlannerTurn = null;
+            release();
+            return;
+          }
+          const idx = heldBuilders.findIndex((b) => b.sid === sid);
+          if (idx >= 0) {
+            heldBuilders.splice(idx, 1);
+            const promptReq = server.requests
+              .filter((r) => r.method === "session/prompt" && r.params.sessionId === sid)
+              .at(-1);
+            if (promptReq?.id !== undefined && promptReq.id !== null) {
+              child.respond(promptReq.id, { stopReason: "cancelled" });
+            }
+          }
+        },
+      },
+      { localConfigStore: configStore },
+    );
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    plannerId = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    const socket = connectAsShim(server, sockets);
+    const callTool = createBridgeCaller(socket);
+    listTools(socket);
+    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+
+    // Start 2 running background Builders + 1 queued background Builder.
+    const t1 = await callTool("delegate_task", { task: "Builder one", mode: "background" });
+    const t2 = await callTool("delegate_task", { task: "Builder two", mode: "background" });
+    const t3 = await callTool("delegate_task", { task: "Builder three", mode: "background" });
+    const taskId1 = String(t1.task_id);
+    const taskId2 = String(t2.task_id);
+    const taskId3 = String(t3.task_id);
+    await vi.waitFor(() => expect(heldBuilders).toHaveLength(2));
+    await waitForFrame(frame, (f) => f.includes("Esc to cancel builders") && f.includes("Builder three"));
+
+    // 1. Ctrl+Enter force-send while Planner is idle does NOT cancel Builders.
+    await writeKeys(instance, ["idle force", "\u001b[13;5u"]);
+    await waitForFrame(frame, (f) => f.includes("ok:idle force"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
+
+    // 2. Ctrl+X Ctrl+S chord while Planner is idle does NOT cancel Builders.
+    await writeKeys(instance, ["chord force", "\u0018", "\u0013"]);
+    await waitForFrame(frame, (f) => f.includes("ok:chord force"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
+
+    // 3. Hidden keepalive preemption by a real user prompt does NOT cancel Builders.
+    const keepalivePromise = client
+      .sendPrompt(plannerId, "keepalive ping", { internalKeepalive: true })
+      .catch(() => {});
+    await vi.waitFor(() => expect(holdHiddenPlannerTurn).not.toBeNull());
+    await typeAndSubmit(instance, "preempt keepalive");
+    await keepalivePromise;
+    await waitForFrame(frame, (f) => f.includes("ok:preempt keepalive"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
+
+    // 4. First Ctrl+C on empty prompt arms exit notice mentioning active background builders without cancelling them.
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => f.includes("Press Ctrl+C again to exit") && f.includes("background builder"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+
+    // 5. A Builder waiting for approval surfaces in Planner's ActivityDock and Footer attention badge;
+    //    switching to that Builder and pressing Esc cancels ONLY that Builder's permission/turn while Builder 2 keeps running.
+    const builder1Id = heldBuilders[0]!.sid;
+    await act(async () => {
+      store.setPendingPermission(builder1Id, {
+        requestId: "perm-bg-1",
+        sessionId: builder1Id,
+        toolCallId: "tc-perm-1",
+        title: "Run check",
+        name: "run_command",
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+    });
+    await waitForFrame(frame, (f) => f.includes("waiting approval") && f.includes("1 needs approval"));
+    await act(async () => {
+      store.setActiveSession(builder1Id);
+    });
+    await waitForFrame(frame, (f) => f.includes("Run check") && f.includes("Allow"));
+    await pressEsc(instance.stdin);
+    await vi.waitFor(() => expect(store.getSession(builder1Id)?.pendingPermission).toBeNull());
+    await vi.waitFor(async () =>
+      expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("cancelled"),
+    );
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+    await vi.waitFor(async () => expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("running"));
+
+    // Return to idle Planner: Esc cancels remaining Builders without sending a spurious session/cancel to Planner.
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    await waitForFrame(frame, (f) => f.includes("Builder two") && f.includes("Builder three"));
+    const plannerCancelsBefore = server.notifications.filter(
+      (n) => n.method === "session/cancel" && (n.params as { sessionId?: string })?.sessionId === plannerId,
+    ).length;
+    await pressEsc(instance.stdin);
+    await vi.waitFor(async () => {
+      expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("cancelled");
+      expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("cancelled");
+    });
+    const plannerCancelsAfter = server.notifications.filter(
+      (n) => n.method === "session/cancel" && (n.params as { sessionId?: string })?.sessionId === plannerId,
+    ).length;
+    expect(plannerCancelsAfter).toBe(plannerCancelsBefore);
+
+    // Every cancelled task produced exactly one local cancellation notice in parent's transcript.
+    const notices = store.getSession(plannerId)!.entries.filter((e) => e.role === "system");
+    for (const id of [taskId1, taskId2, taskId3]) {
+      expect(notices.filter((e) => e.text.includes(id))).toHaveLength(1);
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("clears background work without stale completion notices on /reload, parent close, and backend crash", async () => {
+    const heldBuilders: Array<{ sid: string }> = [];
+    let plannerId = "";
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-bg-teardown-"), "config.json"));
+    const orchestrator: OrchestratorConfig = {
+      ...plannerConfig(true),
+      builder: { model: "gemini-4-neon", effort: "medium" },
+      maxParallel: 1,
+      plannerCacheKeepalive: { ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive, enabled: false },
+    };
+    configStore.update({ orchestrator });
+
+    const { server, store, client, instance } = await mountRealApp(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          if (store.getSession(sid)?.role !== "builder") {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          heldBuilders.push({ sid });
+        },
+        onSessionCancel: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          const promptReq = server.requests
+            .filter((r) => r.method === "session/prompt" && r.params.sessionId === sid)
+            .at(-1);
+          if (promptReq?.id !== undefined && promptReq.id !== null) {
+            child.respond(promptReq.id, { stopReason: "cancelled" });
+          }
+        },
+      },
+      { localConfigStore: configStore },
+    );
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    // 1. /reload disposes tasks and clears background UI with no stale notices.
+    plannerId = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    const sock1 = connectAsShim(server, sockets);
+    const call1 = createBridgeCaller(sock1);
+    listTools(sock1);
+    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+
+    const r1 = await call1("delegate_task", { task: "Reload target", mode: "background" });
+    const r2 = await call1("delegate_task", { task: "Reload queued", mode: "background" });
+    await vi.waitFor(() => expect(heldBuilders.length).toBeGreaterThanOrEqual(1));
+    await waitForFrame(frame, (f) => f.includes("Reload queued"));
+
+    await typeAndSubmit(instance, "/reload");
+    await vi.waitFor(() => expect(store.getSession(plannerId)?.backgroundTasks).toBeUndefined());
+    await waitForFrame(frame, (f) => !f.includes("Reload queued"));
+    expect(
+      store
+        .getSession(plannerId)!
+        .entries.filter(
+          (e) => e.role === "system" && (e.text.includes(String(r1.task_id)) || e.text.includes(String(r2.task_id))),
+        ),
+    ).toHaveLength(0);
+
+    // 2. Parent close disposes tasks with no stale notices.
+    const planner2 = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(planner2);
+    });
+    const sock2 = connectAsShim(server, sockets);
+    const call2 = createBridgeCaller(sock2);
+    listTools(sock2);
+    await vi.waitFor(() => expect(store.getSession(planner2)?.orchestratorLink).toBe("listed"));
+    await call2("delegate_task", { task: "Close target", mode: "background" });
+    await waitForFrame(frame, (f) => f.includes("Close target"));
+    await client.closeSession(planner2);
+    await act(async () => {
+      store.removeSession(planner2);
+    });
+    expect(store.getSession(planner2)).toBeUndefined();
+
+    // 3. Backend crash disposes tasks with no stale notices.
+    const planner3 = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(planner3);
+    });
+    const sock3 = connectAsShim(server, sockets);
+    const call3 = createBridgeCaller(sock3);
+    listTools(sock3);
+    await vi.waitFor(() => expect(store.getSession(planner3)?.orchestratorLink).toBe("listed"));
+    const c1 = await call3("delegate_task", { task: "Crash target", mode: "background" });
+    await waitForFrame(frame, (f) => f.includes("Crash target"));
+    server.children.at(-1)!.crash(1);
+    await vi.waitFor(() => expect(store.getSession(planner3)?.backgroundTasks).toBeUndefined());
+    expect(
+      store.getSession(planner3)!.entries.filter((e) => e.role === "system" && e.text.includes(String(c1.task_id))),
+    ).toHaveLength(0);
     expect(server.invariantErrors).toEqual([]);
   });
 

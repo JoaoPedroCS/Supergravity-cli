@@ -16,6 +16,7 @@ import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "
 const REMOTE_TEXT = "⇄ remote";
 const SHORTCUT_TEXT = "? for shortcuts";
 const INTERRUPT_TEXT = "Esc to interrupt";
+const CANCEL_BUILDERS_TEXT = "Esc to cancel builders";
 const CYCLE_TEXT = " (shift+tab to cycle)";
 const SEP = " · ";
 
@@ -263,6 +264,8 @@ export interface FooterProps {
   /** Transient notice (e.g. "Press Ctrl+C again to exit"); replaces the hint. */
   notice?: string | null;
   isTurnRunning?: boolean;
+  /** True when the active Planner has queued or running background Builders while idle. */
+  hasActiveBackgroundTasks?: boolean;
   quotaState?: QuotaViewState | null;
   remoteActive?: boolean;
   /** Background sessions waiting for approval or user input/error. */
@@ -281,6 +284,7 @@ export const Footer = React.memo(function Footer({
   modelId,
   notice = null,
   isTurnRunning = false,
+  hasActiveBackgroundTasks = false,
   quotaState = null,
   remoteActive = false,
   backgroundAttention = null,
@@ -298,7 +302,8 @@ export const Footer = React.memo(function Footer({
   const { text: ctxText, level: ctxLevel } = formatStatusLineContext(contextUsage, launchAutoCompact);
   const quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
   const attention = formatBackgroundAttention(backgroundAttention);
-  const hintText = notice ?? (isTurnRunning ? INTERRUPT_TEXT : SHORTCUT_TEXT);
+  const hintText =
+    notice ?? (isTurnRunning ? INTERRUPT_TEXT : hasActiveBackgroundTasks ? CANCEL_BUILDERS_TEXT : SHORTCUT_TEXT);
   const orchestratorFullText = orchestratorStatus ? formatOrchestratorFull(orchestratorStatus) : null;
   const orchestratorCompactText = orchestratorStatus ? formatOrchestratorCompact(orchestratorStatus) : null;
   const plan = planFooter({

@@ -606,8 +606,8 @@ export class SessionStore {
     }));
   }
 
-  appendSystemMessage(sessionId: string, text: string): void {
-    this.transitionSession(sessionId, (session) => applySystemMessage(session, text, this.nextEntryId()));
+  appendSystemMessage(sessionId: string, text: string, tone?: "error"): void {
+    this.transitionSession(sessionId, (session) => applySystemMessage(session, text, this.nextEntryId(), tone));
   }
 
   setSessionError(sessionId: string, message: string): void {

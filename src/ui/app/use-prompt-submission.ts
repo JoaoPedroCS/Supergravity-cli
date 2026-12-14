@@ -26,6 +26,7 @@ import {
 import type { Overlay } from "./overlay.js";
 import type { ClipboardTextWriter } from "../copy-targets.js";
 import { dispatchSlash, type SessionlessSlashContext } from "./slash-dispatch.js";
+import { hasActiveBackgroundTasks } from "./use-background-task-notices.js";
 import { usePromptQueue, type QueuedPrompt, type PromptQueues } from "./use-prompt-queue.js";
 
 /**
@@ -83,6 +84,8 @@ export interface PromptSubmissionActions {
   handleSubmitEmpty: () => void;
   handleRecallQueued: () => boolean;
   handleCancelTurn: () => void;
+  /** Cancel active background Builders while the Planner is idle; returns true when handled. */
+  handleCancelBackgroundTasks: () => boolean;
   handleOpenHelp: () => void;
   runSessionlessSlash: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
@@ -454,6 +457,11 @@ export function usePromptSubmission({
     setBannerError(null);
     showStatusNotice("Interrupting…");
     void client.cancelTurn(sessionId).catch(() => {});
+    // A hidden keepalive's `cancelTurn` intentionally preserves Builders during prompt preemption;
+    // an explicit user Esc/Ctrl+X during a hidden refresh still cancels active background Builders.
+    if (session.activeTurn?.hidden && hasActiveBackgroundTasks(session)) {
+      void client.orchestrator?.cancelChildrenOf(sessionId).catch(() => {});
+    }
   }, [
     activeSessionRef,
     client,
@@ -462,6 +470,17 @@ export function usePromptSubmission({
     setBannerError,
     showStatusNotice,
   ]);
+
+  const handleCancelBackgroundTasks = useCallback((): boolean => {
+    const session = activeSessionRef.current;
+    if (!session || isSessionTurnRunning(session.status) || !hasActiveBackgroundTasks(session)) {
+      return false;
+    }
+    setBannerError(null);
+    showStatusNotice("Cancelling background builders…");
+    void client.orchestrator?.cancelChildrenOf(session.sessionId).catch(() => {});
+    return true;
+  }, [activeSessionRef, client, setBannerError, showStatusNotice]);
 
   const handleOpenHelp = useCallback(() => {
     const slash: ParsedSlashCommand = { name: "help", args: "", raw: "/help" };
@@ -488,6 +507,7 @@ export function usePromptSubmission({
     handleSubmitEmpty,
     handleRecallQueued,
     handleCancelTurn,
+    handleCancelBackgroundTasks,
     handleOpenHelp,
     runSessionlessSlash,
   };
