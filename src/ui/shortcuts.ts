@@ -196,6 +196,7 @@ export const SHORTCUTS = {
   viewClose: { keys: KEYS.esc, action: "Close the tool call viewer", terms: "view pager", hint: "close" },
   // Changes (/diff)
   diffFiles: { keys: KEYS.upDown, action: "Move between changed files", terms: "diff changes", hint: "files" },
+  diffBack: { keys: KEYS.left, action: "Return to the changed files", terms: "diff changes", hint: "files" },
   diffOpen: { keys: KEYS.enter, action: "Open the file's diff", terms: "diff changes", hint: "diff" },
   diffHunk: { keys: "n/p", action: "Next / previous hunk", terms: "diff changes hunk", hint: "hunk" },
   diffReload: { keys: "r", action: "Reload the changes", terms: "diff refresh", hint: "reload" },
@@ -253,7 +254,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   { title: "Lists and pickers", ids: ["listMove", "listJump", "listChoose", "settingsTabs"] },
   { title: "Agents view", ids: ["agentsNavigate", "agentsOpen", "agentsCancel", "agentsClose", "agentsBack"] },
   { title: "Tool call viewer (/view)", ids: ["viewScroll", "viewCalls", "viewClose"] },
-  { title: "Changes (/diff)", ids: ["diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose"] },
+  { title: "Changes (/diff)", ids: ["diffFiles", "diffOpen", "diffBack", "diffHunk", "diffReload", "diffClose"] },
 ];
 
 /** Structured `{ keys, action }` items for `<KeyHints>` from catalog ids. */
