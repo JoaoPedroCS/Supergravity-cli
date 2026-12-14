@@ -273,6 +273,7 @@ function toSummary(record: BackgroundTaskRecord): BackgroundTaskSummary {
 export class BackgroundTaskRegistry {
   private taskSeq = 0;
   private globalEpoch = 1;
+  private nextGeneration = 0;
   private readonly parentGenerations = new Map<string, number>();
   private readonly tasks = new Map<string, BackgroundTaskRecord>();
   private readonly tasksByParent = new Map<string, string[]>();
@@ -289,14 +290,16 @@ export class BackgroundTaskRegistry {
   ) {}
 
   getParentGeneration(parentSessionId: string): { epoch: number; generation: number } {
-    return {
-      epoch: this.globalEpoch,
-      generation: this.parentGenerations.get(parentSessionId) ?? 1,
-    };
+    let generation = this.parentGenerations.get(parentSessionId);
+    if (generation === undefined) {
+      generation = ++this.nextGeneration;
+      this.parentGenerations.set(parentSessionId, generation);
+    }
+    return { epoch: this.globalEpoch, generation };
   }
 
   isCurrentGeneration(parentSessionId: string, epoch: number, generation: number): boolean {
-    return epoch === this.globalEpoch && generation === (this.parentGenerations.get(parentSessionId) ?? 1);
+    return epoch === this.globalEpoch && generation === this.parentGenerations.get(parentSessionId);
   }
 
   createTask(
@@ -424,8 +427,7 @@ export class BackgroundTaskRegistry {
   }
 
   disposeParent(parentSessionId: string): void {
-    const nextGen = (this.parentGenerations.get(parentSessionId) ?? 1) + 1;
-    this.parentGenerations.set(parentSessionId, nextGen);
+    this.parentGenerations.delete(parentSessionId);
 
     const ids = this.tasksByParent.get(parentSessionId);
     if (ids) {
@@ -448,6 +450,7 @@ export class BackgroundTaskRegistry {
 
   disposeAll(): void {
     this.globalEpoch += 1;
+    this.parentGenerations.clear();
     const affectedParents = new Set<string>(this.tasksByParent.keys());
     for (const record of this.tasks.values()) {
       record.disposed = true;

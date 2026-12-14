@@ -3434,6 +3434,18 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         }
       },
     },
+    {
+      row: "disposing parents forgets their generations without reviving old work",
+      run: async () => {
+        const ctx = await startPlanner();
+        const registry = ctx.client.orchestrator["tasks"];
+        const old = registry.getParentGeneration(ctx.parentId);
+        registry.disposeParent(ctx.parentId);
+        expect(registry["parentGenerations"].has(ctx.parentId)).toBe(false);
+        registry.getParentGeneration(ctx.parentId);
+        expect(registry.isCurrentGeneration(ctx.parentId, old.epoch, old.generation)).toBe(false);
+      },
+    },
   ])("attachment facts through the client: $row", async ({ run }) => {
     await run();
   });
