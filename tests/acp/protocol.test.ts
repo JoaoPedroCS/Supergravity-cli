@@ -3330,6 +3330,19 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         cleanups.push(() => replacement.close());
         await replacement.listTools();
         await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+        // Repeating /add-dir for an already-added folder sends no session/resume and must keep the live shim.
+        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        expect(ctx.server.requests.filter((r) => r.method === "session/resume")).toHaveLength(1);
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+        await expect(replacement.listTools()).resolves.toBeDefined();
+
+        // Even while disabled (preserved bridge), a duplicate /add-dir must not detach the live shim.
+        ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
+        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        expect(ctx.server.requests.filter((r) => r.method === "session/resume")).toHaveLength(1);
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+        await expect(replacement.listTools()).resolves.toBeDefined();
       },
     },
   ])("attachment facts through the client: $row", async ({ run }) => {
