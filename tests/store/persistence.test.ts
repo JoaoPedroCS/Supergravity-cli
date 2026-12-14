@@ -2192,6 +2192,24 @@ describe("per-file state lock (state-lock.ts)", () => {
           releaseSpy.mockRestore();
         }
 
+        // Another reader can hold owner open for longer than all synchronous retries.
+        vi.useFakeTimers();
+        const slow = tryAcquireFileLock(file);
+        expect(slow.status).toBe("acquired");
+        if (slow.status !== "acquired") return;
+        const blocked = vi.spyOn(fs, "renameSync").mockImplementation(() => {
+          throw errno("EACCES");
+        });
+        try {
+          expect(slow.handle.release()).toBe(false);
+          expect(fs.existsSync(lockPath)).toBe(true);
+        } finally {
+          blocked.mockRestore();
+        }
+        vi.runOnlyPendingTimers();
+        vi.useRealTimers();
+        expect(fs.existsSync(lockPath)).toBe(false);
+
         // Contended directory rename returning EBUSY is treated as busy, not a fatal error.
         const held = tryAcquireFileLock(file, { pid: 2222, isPidAlive: () => true });
         expect(held.status).toBe("acquired");

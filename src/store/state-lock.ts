@@ -326,20 +326,22 @@ function removeLockEntry(lockPath: string, isDir: boolean): void {
   rmDirQuiet(trashDir);
 }
 
-function releaseOwnedLock(filePath: string, pid: number, token: string): boolean {
-  let current: LockInspection;
-  try {
-    current = inspectLock(filePath);
-  } catch {
+function releaseOwnedLock(filePath: string, pid: number, token: string, delay = 25): boolean {
+  // An open Windows owner handle can outlast the synchronous retries. Recheck
+  // ownership on each later attempt, including for reclaim gates.
+  const retry = (): false => {
+    setTimeout(() => releaseOwnedLock(filePath, pid, token, Math.min(delay * 2, 1000)), delay).unref();
     return false;
-  }
-  if (current.kind !== "valid" || current.pid !== pid || current.token !== token) {
-    return false;
-  }
+  };
   try {
+    const current = inspectLock(filePath);
+    if (current.kind === "transient" && process.platform === "win32") return retry();
+    if (current.kind !== "valid" || current.pid !== pid || current.token !== token) return false;
     removeLockEntry(filePath, current.isDir);
     return true;
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (process.platform === "win32" && code && WIN32_BUSY_ERRORS.has(code)) return retry();
     return false;
   }
 }
