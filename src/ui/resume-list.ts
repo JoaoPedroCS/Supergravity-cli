@@ -1,5 +1,5 @@
 import { stripTerminalControls } from "../util/terminal-text.js";
-import { cellWidth, truncateCells } from "./text-layout.js";
+import { cellWidth, graphemes, truncateCells } from "./text-layout.js";
 
 export interface SortablePastSession {
   sessionId: string;
@@ -101,7 +101,7 @@ export function computeDistinguishingIds(
   const entries = sessionIds
     .map((raw) => ({
       raw,
-      chars: Array.from(stripTerminalControls(raw)),
+      chars: graphemes(stripTerminalControls(raw)),
     }))
     .sort((a, b) => compareCharArrays(a.chars, b.chars) || compareIds(a.raw, b.raw));
 
@@ -127,7 +127,7 @@ function takePrefixCells(text: string, maxCols: number): string {
   if (maxCols <= 0) return "";
   let out = "";
   let cols = 0;
-  for (const ch of text) {
+  for (const ch of graphemes(text)) {
     const w = cellWidth(ch);
     if (cols + w > maxCols) break;
     out += ch;
@@ -138,7 +138,7 @@ function takePrefixCells(text: string, maxCols: number): string {
 
 function takeSuffixCells(text: string, maxCols: number): string {
   if (maxCols <= 0) return "";
-  const chars = Array.from(text);
+  const chars = graphemes(text);
   const kept: string[] = [];
   let cols = 0;
   for (let i = chars.length - 1; i >= 0; i -= 1) {
