@@ -3380,6 +3380,27 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await closing;
       },
     },
+    {
+      row: "reloadSession keeps sessionLoads active while resetParentSession is in flight",
+      run: async () => {
+        const ctx = await startPlanner();
+        let finishReset!: () => void;
+        const origReset = ctx.client.orchestrator.resetParentSession.bind(ctx.client.orchestrator);
+        const resetSpy = vi.spyOn(ctx.client.orchestrator, "resetParentSession").mockImplementationOnce(async (sid) => {
+          await new Promise<void>((resolve) => {
+            finishReset = resolve;
+          });
+          await origReset(sid);
+        });
+        cleanups.push(() => resetSpy.mockRestore());
+
+        const firstReload = ctx.client.reloadSession(ctx.parentId);
+        await vi.waitFor(() => expect(finishReset).toBeDefined());
+        await expect(ctx.client.reloadSession(ctx.parentId)).rejects.toThrow("A reload is already running");
+        finishReset();
+        await firstReload;
+      },
+    },
   ])("attachment facts through the client: $row", async ({ run }) => {
     await run();
   });
