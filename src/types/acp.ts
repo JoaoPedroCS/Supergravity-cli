@@ -216,6 +216,27 @@ export interface SessionMetadata {
  */
 export type OrchestratorLink = "attached" | "connected" | "listed";
 
+export type BackgroundTaskStatus = "queued" | "running" | "completed" | "error" | "cancelled" | "escalated";
+
+/**
+ * Runtime-only summary of a background Builder task owned by a Planner session.
+ * Published to `SessionState.backgroundTasks` so UI components can display active work
+ * and completion state without polling the orchestrator.
+ */
+export interface BackgroundTaskSummary {
+  taskId: string;
+  parentSessionId: string;
+  status: BackgroundTaskStatus;
+  /** Short sanitized preview of the delegated task. */
+  taskPreview: string;
+  childSessionId?: string;
+  createdAt: number;
+  startedAt?: number;
+  completedAt?: number;
+  /** Short sanitized terminal error or last_error, when present. */
+  error?: string;
+}
+
 export interface SessionState extends SessionMetadata {
   sessionId: string;
   cwd: string;
@@ -240,6 +261,8 @@ export interface SessionState extends SessionMetadata {
   lastActivityAt?: number;
   /** Runtime only, never persisted: set by the orchestrator for attached Planners. */
   orchestratorLink?: OrchestratorLink;
+  /** Runtime only, never persisted: background Builder tasks owned by this Planner. */
+  backgroundTasks?: readonly BackgroundTaskSummary[];
   /** Runtime only, never persisted: an unfinished escape held back from the active turn's last chunk. */
   heldEscape?: HeldEscape;
 }

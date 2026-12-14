@@ -1358,6 +1358,50 @@ describe("mcp probe", () => {
     expect(output).not.toContain("\u001b");
     expect(output).not.toContain("\u0007");
   });
+
+  it("discovers delegate_task, task_status, and task_cancel via the real shim in --src mode and from an installed --root", () => {
+    // 1. Source mode via real tsx shim
+    const srcResult = runProbe({});
+    expect(srcResult.status).toBe(0);
+    expect(srcResult.stdout).toContain("ok   tools/list (delegate_task, task_status, task_cancel)");
+    expect(srcResult.stdout).toContain("PASS");
+
+    // 2. Installed package root mode (compiled JS shim under <root>/dist/acp/mcp-shim.js, no tsx loader)
+    const installedRoot = tmpDir("sgy-probe-installed-root-");
+    fs.writeFileSync(path.join(installedRoot, "package.json"), JSON.stringify({ type: "module" }));
+    const tscBin = path.join(REPO_ROOT, "node_modules/typescript/bin/tsc");
+    const build = spawnSync(
+      process.execPath,
+      [tscBin, "-p", path.join(REPO_ROOT, "tsconfig.json"), "--outDir", path.join(installedRoot, "dist")],
+      { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(build.status).toBe(0);
+
+    const installedResult = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", installedRoot],
+      {
+        cwd: installedRoot,
+        env: { ...process.env, NODE_DEBUG: undefined, NODE_OPTIONS: undefined },
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
+    expect(installedResult.status).toBe(0);
+    expect(installedResult.stdout).toContain(path.join(installedRoot, "dist", "acp", "mcp-shim.js"));
+    expect(installedResult.stdout).toContain("ok   tools/list (delegate_task, task_status, task_cancel)");
+    expect(installedResult.stdout).toContain("PASS");
+
+    // 3. Invalid --root argument exits 2 cleanly
+    const badArg = spawnSync(process.execPath, [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root"], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, NODE_DEBUG: undefined, NODE_OPTIONS: undefined },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(badArg.status).toBe(2);
+    expect(badArg.stdout).toContain("--root requires a directory path");
+  });
 });
 
 // ---- workspace ----

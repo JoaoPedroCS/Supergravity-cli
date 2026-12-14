@@ -1,6 +1,7 @@
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 import { CheckoutCache, type CheckoutReader } from "./checkout-cache.js";
 import type {
+  BackgroundTaskSummary,
   BadgeSummary,
   OrchestratorLink,
   PendingPermission,
@@ -225,6 +226,20 @@ export class SessionStore {
     this.commitSession(session, link !== undefined ? { ...rest, orchestratorLink: link } : rest);
   }
 
+  /** Runtime-only background Builder task summaries for a Planner session. */
+  setBackgroundTasks(sessionId: string, tasks: readonly BackgroundTaskSummary[] | undefined): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+    const normalized = tasks && tasks.length > 0 ? tasks : undefined;
+    if (session.backgroundTasks === normalized) {
+      return;
+    }
+    const { backgroundTasks: _prev, ...rest } = session;
+    this.commitSession(session, normalized !== undefined ? { ...rest, backgroundTasks: normalized } : rest);
+  }
+
   touchSessionActivity(sessionId: string, timestamp: number = this.now()): void {
     const session = this.sessions.get(sessionId);
     if (!session || session.lastActivityAt === timestamp) {
@@ -372,12 +387,16 @@ export class SessionStore {
     } else {
       this.loadingSessions.add(session.sessionId);
     }
-    // A load or fork upserts a fresh state; the attachment state is the orchestrator's to change.
+    // A load or fork upserts a fresh state; orchestrator runtime fields are owned by the orchestrator.
     const keepLink =
       prev?.orchestratorLink !== undefined && session.orchestratorLink === undefined
         ? { orchestratorLink: prev.orchestratorLink }
         : {};
-    this.commitSession(prev, { ...session, ...keepLink });
+    const keepBackgroundTasks =
+      prev?.backgroundTasks !== undefined && session.backgroundTasks === undefined
+        ? { backgroundTasks: prev.backgroundTasks }
+        : {};
+    this.commitSession(prev, { ...session, ...keepLink, ...keepBackgroundTasks });
     if (session.modelId && !prev) {
       this.persistSettings(session);
     }
