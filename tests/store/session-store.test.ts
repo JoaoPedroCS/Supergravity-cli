@@ -614,6 +614,77 @@ describe("SessionStore", () => {
     },
   );
 
+  it.each([
+    {
+      row: "interrupted invoke_subagent completing during turn 2",
+      toolCall: { toolCallId: "sub-1", name: "invoke_subagent", title: "Subagent", status: "in_progress" },
+      stopReason: "cancelled",
+      lateUpdates: [{ toolCallId: "sub-1", status: "completed", rawOutput: { done: true } }],
+      expectedStatus: "completed",
+      expectedRawOutput: { done: true },
+    },
+    {
+      row: "completed invoke_subagent receiving a trailing update during turn 2",
+      toolCall: { toolCallId: "sub-2", name: "invoke_subagent", title: "Subagent", status: "in_progress" },
+      stopReason: "end_turn",
+      lateUpdates: [
+        { toolCallId: "sub-2", status: "completed" },
+        { toolCallId: "sub-2", status: "completed", rawOutput: { summary: "ok" } },
+      ],
+      expectedStatus: "completed",
+      expectedRawOutput: { summary: "ok" },
+    },
+    {
+      row: "run_workflow completing during turn 2",
+      toolCall: { toolCallId: "wf-1", name: "run_workflow", title: "Workflow", status: "in_progress" },
+      stopReason: "end_turn",
+      lateUpdates: [{ toolCallId: "wf-1", status: "completed", rawOutput: { ok: 1 } }],
+      expectedStatus: "completed",
+      expectedRawOutput: { ok: 1 },
+    },
+  ])(
+    "late subagent tool_call_update during a follow-up turn updates turn 1 without duplicating on turn 2 ($row)",
+    ({ toolCall, stopReason, lateUpdates, expectedStatus, expectedRawOutput }) => {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession("s"));
+      store.beginTurn("s", "first");
+      store.applySessionUpdate("s", { sessionUpdate: "tool_call", ...toolCall });
+      store.completeTurn("s", stopReason);
+
+      store.beginTurn("s", "follow-up");
+      for (const update of lateUpdates) {
+        store.applySessionUpdate("s", { sessionUpdate: "tool_call_update", ...update });
+      }
+
+      const session = store.getSession("s")!;
+      expect(session.activeTurn?.toolCalls ?? []).toEqual([]);
+      const turn1Call = session.entries.flatMap((e) => e.toolCalls).find((c) => c.toolCallId === toolCall.toolCallId);
+      expect(turn1Call).toMatchObject({ status: expectedStatus, rawOutput: expectedRawOutput });
+    },
+  );
+
+  it("dispose cancels pending subscribeActivity timers and clears activity listeners", () => {
+    vi.useFakeTimers();
+    try {
+      const store = new SessionStore({ badgeThrottleMs: 50 });
+      store.upsertSession(makeSession("s1"));
+      const onActivity = vi.fn();
+      store.subscribeActivity(onActivity);
+
+      store.applySessionUpdate("s1", agentChunk("hello"));
+      store.dispose();
+      vi.advanceTimersByTime(200);
+      expect(onActivity).not.toHaveBeenCalled();
+
+      // Post-dispose updates must not schedule any new timer either.
+      store.applySessionUpdate("s1", agentChunk("after"));
+      vi.advanceTimersByTime(200);
+      expect(onActivity).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("populates firstPrompt on BadgeSummary from the first user prompt and updates cache when added", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("0b720136-543b-4c7d-9b3e-1234567890ab"));

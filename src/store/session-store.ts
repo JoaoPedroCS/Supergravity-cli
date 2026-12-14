@@ -97,7 +97,7 @@ export class SessionStore {
   private activeSessionId: string | null = null;
   private agentInfo: AgentInfo | null = null;
   private accountTier: AccountTier | null = null;
-  private readonly activityListeners = new Set<() => void>();
+  private readonly activityListeners = new Map<() => void, () => void>();
   private activityRevision = 0;
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
   private localMeta: SessionLocalMetaMap;
@@ -661,10 +661,14 @@ export class SessionStore {
       }, this.badgeThrottleMs);
       timer.unref?.();
     };
-    this.activityListeners.add(schedule);
+    const cancel = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    this.activityListeners.set(schedule, cancel);
     return () => {
       this.activityListeners.delete(schedule);
-      clearTimeout(timer);
+      cancel();
     };
   }
 
@@ -693,6 +697,9 @@ export class SessionStore {
     this.activeListeners.clear();
     this.badgeListeners.clear();
     this.localMetaListeners.clear();
+    this.transcriptDropListeners.clear();
+    for (const cancel of this.activityListeners.values()) cancel();
+    this.activityListeners.clear();
   }
 
   private transitionSession(sessionId: string, fn: (session: SessionState) => SessionState): void {
@@ -796,7 +803,7 @@ export class SessionStore {
       prev?.errorMessage !== stored.errorMessage
     ) {
       this.activityRevision++;
-      for (const listener of this.activityListeners) listener();
+      for (const listener of this.activityListeners.keys()) listener();
     }
     const badgeChanged =
       prev === undefined ||

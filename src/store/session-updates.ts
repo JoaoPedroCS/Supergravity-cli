@@ -15,7 +15,7 @@ import { parseConfigUpdate, parseModeUpdate } from "../acp/session-config.js";
 import { resolveTurnTokens } from "../acp/usage.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
 import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
-import { isUnfinishedToolCall, parseToolCall } from "./tool-call-model.js";
+import { parseToolCall } from "./tool-call-model.js";
 import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
 
 export interface UpdateContext {
@@ -390,9 +390,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
       (entry) =>
         !entry.local &&
         entry.toolCalls.some(
-          (tc) =>
-            tc.toolCallId === toolCallId &&
-            (!session.activeTurn || (tc.name === "invoke_subagent" && isUnfinishedToolCall(tc) && !tc.interrupted)),
+          (tc) => tc.toolCallId === toolCallId && (!session.activeTurn || tc.subagent !== undefined),
         ),
       (entry) => ({
         ...entry,
