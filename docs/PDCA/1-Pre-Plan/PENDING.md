@@ -41,6 +41,8 @@ After the isolation checks pass (manual checklist §3), add `/new --worktree [na
 
 ## 6. Owner requests and ideas
 
+- **First launch.** Design a beautiful welcome screen with Supergravity’s model art and a live preview of themes, layout and accessibility settings. Let users revisit setup from `/config`.
+- **Antigravity account and version.** Show the signed-in account and `agy` version in the header and together in `/config` → Status. Use only supported account data and show “unavailable” if `agy` omits it.
 - Let users talk to the parent while subagents or Builders run.
 - Show paths, change counts, aligned line numbers and clear omissions in inline diffs.
 - Add a `$` skills picker. Hint at `@` files, `$` skills and `/` commands in the empty prompt. Send skills as advertised `/name` commands.
