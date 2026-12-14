@@ -18,7 +18,8 @@
     "node": ">=22.15.0"
   },
   "files": [
-    "dist",
+    "dist/**/*.js",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],

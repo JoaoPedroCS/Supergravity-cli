@@ -2,53 +2,30 @@
 
 [![CI](https://github.com/JoaoPedroCS/Supergravity-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/JoaoPedroCS/Supergravity-cli/actions/workflows/ci.yml)
 
-An improved terminal UI for Google's Antigravity CLI (`agy`).
+Supergravity is a keyboard-first terminal UI for Google's Antigravity CLI. Run parallel sessions, search their transcripts and review working-tree changes. Supergravity connects to unmodified `agy acp` over JSON-RPC and sends your prompts verbatim.
 
-![Supergravity start screen with the Gemini 4 Neon theme, showing the model, effort, permission mode and weekly quota](docs/images/start-screen-neon.png)
+**0.8.0 is unpublished.** It adds first-launch setup, retryable session listings and clearer diffs. The [changelog](./CHANGELOG.md) also covers the 0.7.0 work that merged without a separate npm release.
 
-With **Gemini 4 Neon** putting Antigravity back on the map — and Google's student perks bringing a wave of new developers to `agy` — Supergravity gives `agy` a faster, cleaner, keyboard-first terminal interface. It is a pure ACP client for **unmodified** `agy acp` over JSON-RPC stdio, built with React 19, Ink 8, and TypeScript.
+## Install from source
 
-## Why Supergravity?
-
-- **Multi-session workflow:** Run sessions in parallel, switch or manage them from the **Agents view** (`←`), and pick up where you left off with `/resume`, `/fork`, `/reload`, `/restart`, and `/add-dir`.
-- **Zero prompt overhead:** Changing `/model`, `/effort`, or permission mode (`Shift+Tab`), answering `ask_question` prompts, and approving tool calls all go through native ACP RPCs. Your prompts are sent verbatim.
-- **Live quota & context bar:** Always-visible one-line footer showing permission mode, account quota, and context usage against the auto-compact window — plus full `/context`, `/usage`, and `/config` panels.
-- **Fast terminal ergonomics:** Fuzzy `/` slash menu and `@` file mentions, `Ctrl+V` image paste and path drop, mouse wheel scrolling, drag-to-copy selection, `/focus` mode, and per-model themes.
-- **Policy-safe by design:** Uses only unmodified `agy acp`, `agy usage --json` (agy 1.5.22+), and `agy remote-control`. Never reads agy credentials, keyrings, or `~/.gemini/`. Turn quota polling off anytime with `/quota off`.
-
-## Screenshots
-
-**Agents view:** run and switch between parallel sessions.
-
-![Agents view listing five parallel sessions, with the quota line and the new chat prompt at the bottom](docs/images/agents-view.png)
-
-**Usage panel:** account quota and context usage at a glance.
-
-![Usage panel showing weekly and 5-hour quota bars for Gemini and for Claude and GPT models, plus context window usage](docs/images/usage-panel.png)
-
-**Config panel:** defaults for model, mode, effort, layout and orchestration.
-
-![Config panel listing settings such as default model, default mode, quota polling, chat view and max parallel builders](docs/images/config-panel.png)
-
-## Install
-
-Requires **Node.js 22.15+** (22 LTS or 24+) and **`agy`** (Antigravity CLI 1.5.0+) logged in via `agy acp --login`.
-
-### From source (recommended until published to npm)
+Use Node.js 22.15+ and Antigravity CLI 1.5.0+ on your `PATH`. Sign in once with `agy acp --login`. From the root of the [source checkout](https://github.com/JoaoPedroCS/Supergravity-cli) you want to run, build and link both `sgy` and `supergravity-cli`.
 
 ```bash
-git clone https://github.com/JoaoPedroCS/Supergravity-cli.git
-cd Supergravity-cli
-npm install
+npm ci
 npm run build
 npm link
+sgy --version
 ```
 
-Once published to npm:
+Run `sgy` in your project folder in an interactive terminal. On first launch, use the arrows to preview settings, then press Enter to save or Esc to skip. Reopen setup from `/config`.
 
-```bash
-npm i -g supergravity-cli
-```
+![First launch showing the Neon artwork and a live preview of theme, layout and hints](docs/images/first-launch.png)
+
+Press ← at an empty prompt to open **Agents**. Select a session with ↑ or ↓ and press Enter to open it. Wide terminals show the model and latest activity beside each title.
+
+![Agents showing one working session and four idle sessions with their latest activity](docs/images/agents-view.png)
+
+Both screenshots use synthetic sessions and quota data. Quota reporting requires agy 1.5.22+ and uses `agy usage --json`. Run `/quota off` to stop polling. Supergravity never reads agy credentials or the keyring.
 
 ## Usage
 
@@ -62,7 +39,7 @@ sgy --help       # requirements, options, environment, files and in-app keys
 sgy --version
 ```
 
-`supergravity-cli` is also installed as a full alias for `sgy`. It needs an interactive terminal: when stdin or stdout is not a TTY, or an option is unknown, it exits with code 2. New sessions open in the folder you launch from, not the repository root; `--cwd` picks another folder (for example the repository root). A setup error prints its own `sgy:` line and exits with code 1.
+New sessions use the launch folder unless you pass `--cwd`. Invalid options and non-interactive input or output exit with code 2. Setup errors exit with code 1.
 
 ### Environment
 
@@ -80,27 +57,13 @@ sgy --version
 
 Supergravity supports dark, light, and colorblind-safe palettes via two `config.json` settings — `theme` (`"auto" | "dark" | "light"`, default `"auto"`) and `colorblind` (`true | false`, default `false`). With `theme: "auto"`, Supergravity queries the terminal background at startup via OSC 11 and falls back to `COLORFGBG`, then dark. Change them live in **Settings › Config** (`/config`) or with `/config set theme light` / `/config set colorblind true`.
 
-## What's new in 0.6.0
-
-- **Force-send moved from `Ctrl+G` to `Ctrl+X Ctrl+S`.** The first key interrupts a running turn immediately. Press the second within 1.5 seconds to send the draft or the next queued prompt. `Ctrl+Enter` still works in terminals that report it.
-- **Edit with `Ctrl+G`** in chat or Agents on Linux and macOS. Supergravity tries `$VISUAL`, then `$EDITOR` if unset, then `vi`. For a GUI editor, use a wait flag such as `VISUAL="code --wait"`. Save and close to return to the draft. Editing alone never sends it. Keep image labels intact. Windows editing awaits terminal input and signal verification.
-- **Run a local command** by typing `!` alone in an empty session prompt. Check for the `!` marker, type or paste the command, then press Enter separately. The command runs immediately with your permissions. Supergravity sends neither the command nor its output to agy. Use `Esc` to stop it. While it stops, further presses are ignored. A fresh `Esc` then interrupts agy.
-- A real prompt takes priority over a Planner cache refresh. Large diffs keep more unchanged lines between scattered edits.
-
 ### Local commands
+
+Type `!` alone in an empty session prompt. Check for the `!` marker, enter a command and press Enter. It runs with your permissions. The command and output stay local. Esc stops the command.
 
 Each invocation starts in the session folder with no interactive input. It uses an absolute `$SHELL` or `/bin/sh` on POSIX and a fully qualified `ComSpec` or the system `cmd.exe` on Windows. A `cd` lasts for that invocation. Run one command per session alongside an agy turn. Inspect output with `/view` or search with `Ctrl+T`. Supergravity keeps the first 64 KiB and last 192 KiB and marks any missing middle. Reloading the transcript drops local rows.
 
 Use ↑ or `Ctrl+R` in command mode for that session's in-memory command history. It clears on close. Backspace or Esc leaves an empty command. A pasted line starting with `!` in the ordinary prompt stays ordinary text. A batch containing `!command` and Enter waits for another key. Terminals that split an unbracketed paste into individual keystrokes make it indistinguishable from typing. Check the prompt marker before submitting sensitive text.
-
-## What's new in 0.5.0
-
-- **Find a turn** with `Ctrl+T` or `/find [text]`. Type to filter, press `Enter` or `↑` for older matches and `↓` for newer ones. `Tab` and `Shift+Tab` cycle through text, failures and edits. `Ctrl+U` clears the query.
-- **Inspect a match** with `Ctrl+O` to toggle that entry or `→` to open the matched tool call in `/view`. `Esc` leaves the viewer, then another `Esc` restores your original scroll position. Press `Ctrl+T` to stay where you are. Your prompt draft stays in place.
-- **Search help** by typing a shortcut, command or action. Try `queue`. The first `q` now starts a search. `Esc` clears the filter, then closes help. With an empty filter, `?` also closes it.
-- **Make room for chat** in Settings → Config → Chrome. Compact mode uses a one-line header and a top rule above the prompt. With a pinned header and an empty prompt, an idle 80×24 window has 20 conversation rows. Standard remains the default. Both modes show the branch or detached commit when space permits.
-- **Edit drafts in Agents** with the main editor, including multiline input, selection, images, `@` completion and `Ctrl+R` history in the launch folder. Arrows navigate sessions only on an empty draft. While editing, `↑` and `↓` stop at the first and last line.
-- **Read untrusted text** with hidden direction overrides and zero-width marks shown as escapes such as `\u202e`. Ordinary language marks remain in prose. Tool commands, paths and output reveal the full set. A link labeled with a different host shows its actual destination host beside it.
 
 ## Highlights & Shortcuts
 
