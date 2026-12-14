@@ -629,13 +629,23 @@ export class OrchestratorManager {
       return this.startBackgroundDelegation(parentSessionId, args);
     }
 
+    // Keep the grant cancellable even after dequeue and before the await resumes.
+    const { epoch, generation } = this.tasks.getParentGeneration(parentSessionId);
+    const delegation: ActiveDelegation = {
+      parentSessionId,
+      parentEpoch: epoch,
+      parentGeneration: generation,
+      cancelled: false,
+    };
+    this.activeDelegations.add(delegation);
     const slot = await this.acquireBlockingSlot(parentSessionId);
     if (!slot.ok) {
+      this.activeDelegations.delete(delegation);
+      this.maybeReleaseIdleServer();
       return slot.result;
     }
 
-    const { epoch, generation } = this.tasks.getParentGeneration(parentSessionId);
-    return this.runDelegation(parentSessionId, args, { parentEpoch: epoch, parentGeneration: generation });
+    return this.runDelegation(delegation, args);
   }
 
   private startBackgroundDelegation(parentSessionId: string, args: DelegateTaskArgs): DelegateTaskResult {
@@ -670,11 +680,15 @@ export class OrchestratorManager {
   private async runBackgroundDelegation(task: BackgroundTaskRecord, args: DelegateTaskArgs): Promise<void> {
     let result: DelegateTaskResult;
     try {
-      result = await this.runDelegation(task.parentSessionId, args, {
+      const delegation: ActiveDelegation = {
+        parentSessionId: task.parentSessionId,
+        cancelled: false,
         taskId: task.taskId,
         parentEpoch: task.parentEpoch,
         parentGeneration: task.parentGeneration,
-      });
+      };
+      this.activeDelegations.add(delegation);
+      result = await this.runDelegation(delegation, args);
     } catch (err) {
       result = { status: "error", error: errorMessage(err) };
     }
@@ -793,20 +807,8 @@ export class OrchestratorManager {
     };
   }
 
-  private async runDelegation(
-    parentSessionId: string,
-    args: DelegateTaskArgs,
-    ctx: { taskId?: string; parentEpoch: number; parentGeneration: number },
-  ): Promise<DelegateTaskResult> {
-    const delegation: ActiveDelegation = {
-      parentSessionId,
-      ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
-      parentEpoch: ctx.parentEpoch,
-      parentGeneration: ctx.parentGeneration,
-      cancelled: false,
-    };
-    this.activeDelegations.add(delegation);
-
+  private async runDelegation(delegation: ActiveDelegation, args: DelegateTaskArgs): Promise<DelegateTaskResult> {
+    const { parentSessionId } = delegation;
     let slotReleased = false;
     const releaseSlotOnce = () => {
       if (slotReleased) return;

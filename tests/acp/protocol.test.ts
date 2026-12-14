@@ -3421,6 +3421,19 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         expect(ctx.store.getSession(id)?.orchestratorLink).toBe("listed");
       },
     },
+    {
+      row: "cancel or reset between a blocking grant and its continuation prevents Builder creation",
+      run: async () => {
+        const ctx = await startPlanner({}, { maxParallel: 1 });
+        const manager = ctx.client.orchestrator;
+        for (const action of ["cancelChildrenOf", "resetParentSession"] as const) {
+          const result = manager["handleDelegateTask"](ctx.parentId, { task: "never start" });
+          await manager[action](ctx.parentId);
+          expect((await result).status).toBe("cancelled");
+          expect(ctx.server.requests.filter((r) => r.method === "session/new")).toHaveLength(1);
+        }
+      },
+    },
   ])("attachment facts through the client: $row", async ({ run }) => {
     await run();
   });
