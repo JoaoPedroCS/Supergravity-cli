@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { cellWidth } from "../text-layout.js";
+import { cellWidth, truncateCells } from "../text-layout.js";
 import { useShowHints } from "../hint-preference.js";
 import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaGroup, QuotaViewState } from "../../acp/quota.js";
@@ -31,9 +31,24 @@ function formatBucketSummary(
 }
 
 function bucketSummary(group: QuotaGroup, withColon: boolean, columns: number | null): string {
+  if (!group.buckets.length) return "—";
   const full = group.buckets.map((b) => formatBucketSummary(b, withColon)).join(" · ");
   if (columns === null || cellWidth(group.name + ": " + full) <= columns) return full;
   return group.buckets.map((b) => `${formatBucketLabel(b.window, b.name)} ${b.usedPercent}%`).join(" · ") + " used";
+}
+
+function quotaLine(groups: QuotaGroup[], columns: number | null): string {
+  const populated = groups.filter((group) => group.buckets.length);
+  if (!populated.length) return "Quota unavailable";
+  const join = (format: (group: QuotaGroup) => string) => populated.map(format).join(" | ");
+  const full = join((group) => `${group.name}: ${bucketSummary(group, false, null)}`);
+  if (columns === null || cellWidth(full) <= columns) return full;
+  const short = join((group) => `${group.name}: ${bucketSummary(group, false, 0)}`);
+  if (cellWidth(short) <= columns) return short;
+  const percentages = (group: QuotaGroup) => group.buckets.map((b) => `${b.usedPercent}%`).join(" ");
+  const values = join(percentages);
+  const nameWidth = Math.floor((columns - cellWidth(values)) / populated.length) - 2;
+  return nameWidth >= 2 ? join((group) => `${truncateCells(group.name, nameWidth)}: ${percentages(group)}`) : values;
 }
 
 const BAR_LABEL_WIDTH = 6;
@@ -158,13 +173,9 @@ export function UsageTabView({
   } else if (quotaState.snapshot) {
     const { snapshot } = quotaState;
     if (isUltraCompact) {
-      const groupSummaries = snapshot.groups.map((group) => {
-        const bucketsStr = bucketSummary(group, false, innerColumns);
-        return `${group.name}: ${bucketsStr}`;
-      });
       quotaNodes.push(
         <Text key="q-ultra" wrap="truncate">
-          {groupSummaries.join(" | ")}
+          {quotaLine(snapshot.groups, innerColumns)}
         </Text>,
       );
     } else if (isCompact) {
