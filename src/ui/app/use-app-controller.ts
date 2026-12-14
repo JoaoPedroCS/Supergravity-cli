@@ -406,10 +406,12 @@ export function useAppController(props: AppProps) {
 
   const activeTitle = activeSession ? localMeta[activeSession.sessionId]?.title : undefined;
   const branch = activeSession ? refLabel(store.getCheckout(activeSession.cwd)) : undefined;
+  const headerVersion = props.agyVersion ?? store.getAgentInfo()?.version;
   const headerElement = useMemo(
     () =>
       activeSession && layout.headerMode !== "hidden"
         ? React.createElement(Header, {
+            agyVersion: headerVersion,
             session: activeSession,
             overrideTitle: activeTitle,
             chrome: localConfig.chrome,
@@ -425,6 +427,7 @@ export function useAppController(props: AppProps) {
     [
       activeSession,
       activeTitle,
+      headerVersion,
       branch,
       localConfig.chrome,
       activeAccentColor,

@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { RemoteControlStatus } from "../../acp/remote-control.js";
-import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
+import { accountLabel, type AccountTier, type AgentInfo } from "../../acp/agent-info.js";
 import { CATALOG_VERIFIED_AGY, compareCatalog } from "../../domain/models.js";
 import { getFirstUserPrompt, resolveSessionDisplayTitle } from "../../store/session-title.js";
 import type { SessionState, SessionStatus } from "../../types/acp.js";
@@ -69,7 +69,9 @@ export function StatusTabView({
     : "no session";
 
   const appVerText = appVersion ? (appVersion.startsWith("v") ? appVersion : `v${appVersion}`) : "unknown";
-  const agyVerText = agentInfo?.version ?? agyVersion ?? "unknown";
+  const agyVerText = accountLabel(agyVersion) || accountLabel(agentInfo?.version) || "unknown";
+  const tier = accountLabel(accountTier?.name);
+  const account = tier ? `Account: unavailable · Plan: ${tier}` : "Account: unavailable";
   const agyStatusText = !session
     ? "connected · no session"
     : session.status === "error"
@@ -84,25 +86,23 @@ export function StatusTabView({
     return <Box />;
   }
 
+  const app = `App: Supergravity ${appVerText}`;
+  const agy = `agy: ${agyVerText} (${agyStatusText})`;
+  const model = `Model: ${modelName} · Effort: ${effortName}`;
   let lines: string[];
-  if (contentBudget !== null && contentBudget <= 4) {
+  if (contentBudget !== null && contentBudget <= 6) {
     lines = [
-      `App: Supergravity ${appVerText} · agy: ${agyVerText} (${agyStatusText})`,
-      `Session: ${sessionText} · CWD: ${cwdText}`,
-      `Model: ${modelName} · Effort: ${effortName} · Mode: ${modeName}`,
+      `${app} · ${agy}`,
+      account,
+      ...(contentBudget <= 4
+        ? [`Session: ${sessionText} · CWD: ${cwdText}`]
+        : [`Session: ${sessionText}`, `CWD: ${cwdText}`]),
+      ...(contentBudget <= 5 ? [`${model} · Mode: ${modeName}`] : [model, `Mode: ${modeName}`]),
     ].slice(0, contentBudget);
-  } else if (contentBudget === 5) {
-    lines = [
-      `App: Supergravity ${appVerText} · agy: ${agyVerText} (${agyStatusText})`,
-      `Session: ${sessionText}`,
-      `CWD: ${cwdText}`,
-      `Model: ${modelName} · Effort: ${effortName}`,
-      `Mode: ${modeName}`,
-    ];
   } else {
     // Optional rows in priority order; each shows only when a row is free.
-    const spare = contentBudget === null ? Infinity : contentBudget - 6;
-    type OptionalKey = "catalog" | "orch" | "extra" | "plan" | "login" | "remote";
+    const spare = contentBudget === null ? Infinity : contentBudget - 7;
+    type OptionalKey = "catalog" | "orch" | "extra" | "login" | "remote";
     const optional: Array<{ key: OptionalKey; text: string }> = [];
     const unknownModels = session ? compareCatalog(session.availableModels.map((m) => m.modelId)).unknown : [];
     if (unknownModels.length > 0) {
@@ -119,9 +119,6 @@ export function StatusTabView({
     if (extraDirs.length > 0 && (contentBudget === null || contentBudget >= 7)) {
       optional.push({ key: "extra", text: `Extra folders: ${extraDirs.join(", ")}` });
     }
-    if (accountTier) {
-      optional.push({ key: "plan", text: `Plan: ${collapseWhitespace(accountTier.name)}` });
-    }
     const methods = agentInfo?.authMethods ?? [];
     if (methods.length > 0) {
       optional.push({
@@ -137,12 +134,12 @@ export function StatusTabView({
     const shown = optional.slice(0, Math.max(0, spare));
     const pick = (key: OptionalKey): string[] => shown.filter((o) => o.key === key).map((o) => o.text);
     lines = [
-      `App: Supergravity ${appVerText}`,
-      `agy: ${agyVerText} (${agyStatusText})`,
-      ...pick("plan"),
+      app,
+      agy,
+      account,
       `Session: ${sessionText}`,
       `CWD: ${cwdText}`,
-      `Model: ${modelName} · Effort: ${effortName}`,
+      model,
       `Mode: ${modeName}`,
       ...pick("catalog"),
       ...pick("orch"),

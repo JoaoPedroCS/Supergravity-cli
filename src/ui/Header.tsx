@@ -1,6 +1,7 @@
 import path from "node:path";
 import React from "react";
 import { Box, Text } from "ink";
+import { accountLabel } from "../acp/agent-info.js";
 import { MODEL_ART_NORMAL_MIN_COLS, ModelArt, type OrchestratorArtPair } from "../mascot/ModelArt.js";
 import { MODEL_NORMAL_COLS, MODEL_NORMAL_ROWS, MODEL_SMALL_COLS } from "../mascot/model-art.generated.js";
 import type { Chrome } from "../store/local-config.js";
@@ -24,6 +25,7 @@ export type HeaderMode = "full" | "compact" | "line";
 
 export interface HeaderProps {
   session: SessionState;
+  agyVersion?: string;
   /** Local title override (e.g. from `/rename`), taking precedence over ACP/prompt titles. */
   overrideTitle?: string;
   /** Local accent color override (e.g. from `/color`) applied to the session title. */
@@ -161,6 +163,7 @@ export function computeFullHeaderRows(showMascot: boolean, hasErrorMessage: bool
  */
 export const Header = React.memo(function Header({
   session,
+  agyVersion,
   overrideTitle,
   accentColor,
   showMascot = true,
@@ -310,7 +313,14 @@ export const Header = React.memo(function Header({
   const minHeight = computeFullHeaderRows(showTile, Boolean(session.errorMessage));
   const extraDirs = session.additionalDirectories?.length ?? 0;
   const extraDirsText = extraDirs > 0 ? `  +${extraDirs} dirs` : "";
-  const showBranch = branchFits(cellWidth(folderName + extraDirsText), 4 + (showTile ? MODEL_NORMAL_COLS + 2 : 0));
+  const inset = 4 + (showTile ? MODEL_NORMAL_COLS + 2 : 0);
+  const showBranch = branchFits(cellWidth(folderName + extraDirsText), inset);
+  const version = accountLabel(agyVersion);
+  const versionText = `agy ${version}`;
+  const showVersion =
+    version &&
+    columns !== undefined &&
+    cellWidth(identityParts.join(" · ")) + 1 + cellWidth(versionText) <= columns - inset;
 
   return (
     <Box
@@ -339,7 +349,10 @@ export const Header = React.memo(function Header({
           showBrand={showBrand}
         />
 
-        <Text wrap="truncate">{modelIdentity}</Text>
+        <Box justifyContent="space-between" flexShrink={0}>
+          <Text wrap="truncate">{modelIdentity}</Text>
+          {showVersion ? <Text color={semantic.textMuted}>{versionText}</Text> : null}
+        </Box>
 
         <Text wrap="truncate-middle">
           <Text color={semantic.textMuted}>{folderName}</Text>
