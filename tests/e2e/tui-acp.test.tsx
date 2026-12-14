@@ -26,6 +26,7 @@ import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
+import { ASK_QUESTION_ENTER_GUARD_MS } from "../../src/ui/AskQuestionPicker.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import {
   createConnectedClient,
@@ -1354,6 +1355,38 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             sendAsk(child, sid, { question: "Which?", options: ["A", "B", "C"], is_multi_select: true });
           if (text === "pick other") sendAsk(child, sid, { question: "Name?", options: ["Red", "Blue"] });
           if (text === "pick later") sendAsk(child, sid, { question: "Size?", options: ["Small", "Large"] });
+          if (text === "pick two") {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-ask-two",
+                name: "ask_question",
+                title: "Ask",
+                status: "pending",
+                args: {
+                  questions: [
+                    { question: "First?", options: ["Red", "Blue"] },
+                    { question: "Second?", options: ["Fast", "Slow"] },
+                  ],
+                },
+              },
+            });
+            return;
+          }
+          if (text === "pick replace") {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-ask-replace",
+                name: "ask_question",
+                title: "Ask",
+                status: "pending",
+                args: { questions: [{ question: "Old?", options: ["One", "Two"] }] },
+              },
+            });
+          }
           child.respond(msg.id!, { stopReason: "end_turn" });
           activePromptId = null;
         },
@@ -1472,26 +1505,28 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
 
     it("reveals bidi controls in ask_question options while sending the raw value back to agy", async () => {
-      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick color");
       await vi.waitFor(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc dismiss"));
       expect(frame()).not.toContain("[1] Red");
+      passEnterGuard();
       await writeKeys(instance, ["\u001b[B", "\r"]);
       await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
     });
 
     it("submits comma-joined options for a multi-select ask_question", async () => {
-      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick many");
       await vi.waitFor(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("Space toggle"));
+      passEnterGuard();
       await writeKeys(instance, [" ", "\u001b[B", " ", "\r"]);
       await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("A, B"));
     });
 
     it("clears ask_question Other input on Ctrl+C without dismissing before sending retyped text", async () => {
-      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick other");
       await vi.waitFor(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("Name?"));
@@ -1499,6 +1534,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(frame, (f) => f.includes("Other: xyz"));
       await writeKeys(instance, ["\u0003"]);
       await waitForFrame(frame, (f) => !f.includes("xyz") && f.includes("Name?"));
+      passEnterGuard();
       await writeKeys(instance, ["n", "e", "w", " ", "o", "n", "e", "\r"]);
       await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("new one"));
     });
@@ -1513,6 +1549,99 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(frame, (f) => f.includes("[2] Large") && !f.includes("Esc Dismiss"));
       expect(status()).toBe("idle");
       expect(server.prompts).toHaveLength(sentBefore + 1);
+    });
+
+    it("guards early Enter on ask_question open, second question, Back and replacement without leaking to the prompt", async () => {
+      const { server, sessionId, instance, frame, status, promptTexts, finishActivePrompt } = await mountApprovalApp();
+      let now = 50_000;
+      const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        // Trigger a 2-question ask_question and leave a prompt draft while the turn finishes.
+        await typeAndSubmit(instance, "pick two");
+        await vi.waitFor(() => expect(status()).toBe("working"));
+        await writeKeys(instance, ["unsent draft"]);
+        await waitForFrame(frame, (f) => f.includes("unsent draft"));
+
+        const sentBefore = server.prompts.length;
+        finishActivePrompt();
+        await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+        await waitForFrame(frame, (f) => f.includes("First?") && f.includes("Red"));
+
+        // Early Enter (and repeated Enter in one chunk) during the 250ms guard sends nothing and leaks nothing.
+        await writeKeys(instance, ["\r\r"]);
+        now += 150;
+        await writeKeys(instance, ["\r"]);
+        expect(server.prompts).toHaveLength(sentBefore);
+        expect(frame()).toContain("First?");
+
+        // Advance past the guard, then deliver an unrelated session/update (must not reset the guard).
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+        server.children[0]!.notify("session/update", {
+          sessionId: sessionId!,
+          update: {
+            sessionUpdate: "session_info_update",
+            title: "Renamed while asking",
+          },
+        });
+        await waitForFrame(frame, (f) => f.includes("First?"));
+
+        // Down + repeated Enter in one chunk advances to Q2 without answering Q2.
+        await writeKeys(instance, ["\u001b[B\r\r"]);
+        await waitForFrame(frame, (f) => f.includes("Second?"));
+        expect(server.prompts).toHaveLength(sentBefore);
+
+        // Esc (Back) inside Q2's guard returns to Q1 and restarts Q1's 250ms guard.
+        await pressEsc(instance.stdin);
+        await waitForFrame(frame, (f) => f.includes("First?"));
+        await writeKeys(instance, ["\r"]);
+        expect(frame()).toContain("First?");
+        expect(server.prompts).toHaveLength(sentBefore);
+
+        // After Q1's guard expires, advance to Q2; Q2's early Enter is guarded, then repeated Enter submits once.
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+        await writeKeys(instance, ["\r"]);
+        await waitForFrame(frame, (f) => f.includes("Second?"));
+        await writeKeys(instance, ["\r"]);
+        expect(server.prompts).toHaveLength(sentBefore);
+
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+        await writeKeys(instance, ["\r\r"]);
+        await vi.waitFor(() => expect(server.prompts).toHaveLength(sentBefore + 1));
+        expect(promptTexts().at(-1)).toBe("Blue\nFast");
+        expect(frame()).toContain("unsent draft");
+
+        // Clear the draft, then test replacement ask_question while the picker is already open.
+        await writeKeys(instance, ["\u0003"]);
+        await waitForFrame(frame, (f) => !f.includes("unsent draft"));
+        await typeAndSubmit(instance, "pick replace");
+        await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+        await waitForFrame(frame, (f) => f.includes("Old?"));
+        const sentAfterFirst = server.prompts.length;
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+
+        server.children[0]!.notify("session/update", {
+          sessionId: sessionId!,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "tc-ask-replace",
+            name: "ask_question",
+            title: "Ask",
+            status: "pending",
+            args: { questions: [{ question: "New?", options: ["Alpha", "Beta"] }] },
+          },
+        });
+        await waitForFrame(frame, (f) => f.includes("New?"));
+        await writeKeys(instance, ["\r"]);
+        expect(server.prompts).toHaveLength(sentAfterFirst);
+
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+        await writeKeys(instance, ["\r"]);
+        await vi.waitFor(() => expect(server.prompts).toHaveLength(sentAfterFirst + 1));
+        expect(promptTexts().at(-1)).toBe("Alpha");
+        expect(server.invariantErrors).toEqual([]);
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
   });
 
