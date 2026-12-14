@@ -43,7 +43,7 @@ import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
-import { computeDistinguishingIds } from "../../src/ui/resume-list.js";
+import { computeDistinguishingIds, fitDistinguishingId } from "../../src/ui/resume-list.js";
 import { computeDiffStats } from "../../src/util/diff.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
@@ -2545,6 +2545,15 @@ describe("<ResumePicker />", () => {
   });
 
   it("computes distinguishing IDs with sorted neighbors preserving Unicode code-point and raw-ID semantics", () => {
+    const id = "1234567❤️more";
+    expect(computeDistinguishingIds([id]).get(id)?.label).toBe("1234567❤️");
+    for (const label of ["long-id-❤️❤️", "long-id-éabc", "❤️❤️long-id"]) {
+      for (let width = 3; width <= 10; width++) {
+        const fitted = fitDistinguishingId({ label, widened: true }, width);
+        expect(cellWidth(fitted)).toBeLessThanOrEqual(width);
+        expect(fitted).not.toMatch(/…[\u0301\ufe0f]/u);
+      }
+    }
     const rawPlain = "session-2026-12-14-same";
     const rawColored = "session-2026-12-14-\u001b[31msame";
     const loneHighA = "prefix-1234-\uD83Da-one";
