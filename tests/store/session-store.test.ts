@@ -2436,6 +2436,33 @@ describe("checkout lookups", () => {
     expect(store.getCheckout("/launch")).toBeDefined();
   });
 
+  it("ensureCheckouts reads only uncached folders without re-reading cached or in-flight ones", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("a"));
+    store.refreshCheckout("/workspace/a");
+    expect(reader.calls.map((c) => c.cwd)).toEqual(["/workspace/a"]);
+
+    // Calling ensureCheckouts while /workspace/a is in flight does not schedule a rerun;
+    // it only starts the uncached extra folder.
+    store.ensureCheckouts(["/saved/b"]);
+    expect(reader.calls.map((c) => c.cwd)).toEqual(["/workspace/a", "/saved/b"]);
+
+    reader.calls[0]!.resolve(onBranch("/workspace/a", "main"));
+    reader.calls[1]!.resolve(onBranch("/saved/b", "main"));
+    await vi.waitFor(() => expect(store.getCheckout("/saved/b")).toBeDefined());
+
+    // Calling ensureCheckouts again with the same folders triggers zero additional reads.
+    store.ensureCheckouts(["/saved/b"]);
+    expect(reader.calls).toHaveLength(2);
+
+    // Dropping an extra folder retains only active sessions and discards the removed folder.
+    store.ensureCheckouts([]);
+    expect(store.getCheckout("/saved/b")).toBeUndefined();
+    expect(store.getCheckout("/workspace/a")).toBeDefined();
+    expect(reader.calls).toHaveLength(2);
+  });
+
   it("does no lookups without a reader", () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession("s1"));

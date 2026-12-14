@@ -8,7 +8,7 @@ import type { SessionState } from "../../types/acp.js";
 import type { AppProps } from "../App.js";
 import { activityDockRows } from "../ActivityDock.js";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
-import { refLabel } from "../checkout-sharing.js";
+import { computeCheckoutSharing, mergeOpenSessionBadges, refLabel } from "../checkout-sharing.js";
 import { bannerRows } from "../ErrorBanner.js";
 import { Header } from "../Header.js";
 import { MASCOT_MIN_COLUMNS } from "../layout-rect.js";
@@ -210,6 +210,31 @@ export function useAppController(props: AppProps) {
     activeSession,
   });
 
+  // Keep open and unloaded persisted sessions' checkouts cached for the chat sharing warning
+  // without re-reading folders that already have a result or an active lookup.
+  const allOpenBadges = useMemo(
+    () => mergeOpenSessionBadges(badges, openSessions.persistedSessions, localMeta, (cwd) => store.getCheckout(cwd)),
+    [badges, openSessions.persistedSessions, localMeta, store],
+  );
+  const unloadedCheckoutCwds = useMemo(() => {
+    const liveIds = new Set(badges.map((b) => b.sessionId));
+    return openSessions.persistedSessions.filter((p) => !liveIds.has(p.sessionId)).map((p) => p.cwd);
+  }, [badges, openSessions.persistedSessions]);
+  const checkoutFolderKey = useMemo(
+    () => [...new Set([...badges.map((b) => b.cwd), ...unloadedCheckoutCwds])].sort().join("\0"),
+    [badges, unloadedCheckoutCwds],
+  );
+  useEffect(() => {
+    if (overlay?.kind === "sessions") return;
+    store.ensureCheckouts(unloadedCheckoutCwds);
+    // checkoutFolderKey changes only when the set of open/unloaded folders changes.
+  }, [store, checkoutFolderKey, overlay?.kind]);
+
+  const sharedCheckoutWarning = useMemo(() => {
+    if (!activeSession) return null;
+    return computeCheckoutSharing(allOpenBadges, localMeta).describe(activeSession.sessionId);
+  }, [activeSession, allOpenBadges, localMeta]);
+
   const promptWiring = usePromptWiring({
     activeSession,
     launchFolder,
@@ -292,6 +317,7 @@ export function useAppController(props: AppProps) {
     mascotFitsWidth,
     pendingPermission,
     bannerRows: bannerHeight,
+    promptWarningRows: sharedCheckoutWarning !== null ? 1 : 0,
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
     chrome: localConfig.chrome,
@@ -467,6 +493,8 @@ export function useAppController(props: AppProps) {
     themeEffort,
     themeBackground,
     themeColorblind,
+    themeSemantic,
+    sharedCheckoutWarning,
     orchestratorPair,
     effortBorderLabel,
     headerScrollsWithChat,

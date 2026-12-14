@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { cleanup, render } from "ink-testing-library";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../src/acp/remote-control.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
@@ -3687,6 +3688,241 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["First prompt", "While locked"]),
       );
       expect(server.invariantErrors).toEqual([]);
+    });
+
+    describe("shared-checkout warning above the prompt", () => {
+      const gitCheckout = (cwd: string, toplevel: string, commonDir = `${toplevel}/.git`): CheckoutInfo => ({
+        kind: "git",
+        cwd,
+        toplevel,
+        commonDir,
+        head: "abc1234",
+        branch: "main",
+      });
+
+      it.each([
+        {
+          row: "two teams in the same checkout",
+          otherCwd: "/workspace/repo",
+          otherRole: undefined as "builder" | undefined,
+          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
+          expected: "⚠ Shares repo with 1 other session",
+        },
+        {
+          row: "two teams in subdirectories of the same git worktree",
+          otherCwd: "/workspace/repo/pkg-b",
+          otherRole: undefined as "builder" | undefined,
+          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
+          expected: "⚠ Shares repo with 1 other session",
+        },
+        {
+          row: "a Planner with only its own Builder in the same checkout",
+          otherCwd: "/workspace/repo",
+          otherRole: "builder" as const,
+          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
+          expected: null,
+        },
+        {
+          row: "two teams in distinct git worktrees",
+          otherCwd: "/workspace/repo-wt",
+          otherRole: undefined as "builder" | undefined,
+          checkoutFor: (cwd: string) =>
+            cwd === "/workspace/repo-wt"
+              ? gitCheckout(cwd, "/workspace/repo-wt", "/workspace/repo/.git")
+              : gitCheckout(cwd, "/workspace/repo", "/workspace/repo/.git"),
+          expected: null,
+        },
+        {
+          row: "unavailable checkout metadata",
+          otherCwd: "/workspace/repo",
+          otherRole: undefined as "builder" | undefined,
+          checkoutFor: (cwd: string): CheckoutInfo => ({ kind: "unavailable", cwd, reason: "failed" }),
+          expected: null,
+        },
+      ])("$row", async ({ otherCwd, otherRole, checkoutFor, expected }) => {
+        const readCheckout = vi.fn(async (cwd: string) => checkoutFor(cwd));
+        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+        const { server, client } = createConnectedClient({}, { store });
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+
+        const firstId = await client.createSession("/workspace/repo");
+        const secondId = await client.createSession(otherCwd);
+        if (otherRole === "builder") {
+          store.setSessionRole(firstId, "planner");
+          store.setSessionRole(secondId, "builder", firstId);
+        }
+        store.setActiveSession(firstId);
+
+        const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/repo" }), {
+          columns: 80,
+          rows: 24,
+        });
+        try {
+          await vi.waitFor(() => {
+            expect(store.getCheckout("/workspace/repo")).toBeDefined();
+            expect(store.getCheckout(otherCwd)).toBeDefined();
+          });
+          if (expected) {
+            await waitForFrame(tty.getLastFrame, (f) => f.includes(expected));
+            const frame = tty.getLastFrame();
+            // Warning appears above the prompt box, before any message is sent.
+            expect(frame.indexOf(expected)).toBeLessThan(frame.lastIndexOf("╭"));
+          } else {
+            await flushMicrotasks();
+            expect(tty.getLastFrame()).not.toContain("Shares ");
+          }
+          expect(server.prompts).toHaveLength(0);
+        } finally {
+          await tty.unmount();
+        }
+      });
+
+      it("never delays a prompt for Git, updates on late lookup, switch, close, and avoids lookup churn", async () => {
+        const resolvers = new Map<string, Array<(info: CheckoutInfo) => void>>();
+        const readCheckout = vi.fn(
+          (cwd: string) =>
+            new Promise<CheckoutInfo>((resolve) => {
+              const list = resolvers.get(cwd) ?? [];
+              list.push(resolve);
+              resolvers.set(cwd, list);
+            }),
+        );
+        const resolveAll = (cwd: string, info: CheckoutInfo) => {
+          const list = resolvers.get(cwd) ?? [];
+          resolvers.set(cwd, []);
+          for (const resolve of list) resolve(info);
+        };
+
+        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+        const { server, client } = createConnectedClient({}, { store });
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+
+        const s1 = await client.createSession("/workspace/repo/a");
+        const s2 = await client.createSession("/workspace/repo/b");
+        const s3 = await client.createSession("/workspace/other-wt");
+        store.setActiveSession(s1);
+
+        const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/repo" }), {
+          columns: 80,
+          rows: 24,
+        });
+        try {
+          await vi.waitFor(() => {
+            expect(resolvers.get("/workspace/repo/a")?.length).toBe(1);
+            expect(resolvers.get("/workspace/repo/b")?.length).toBe(1);
+          });
+          // CheckoutCache limits concurrency to 2, so the 3rd folder stays queued until one finishes.
+          expect(readCheckout).toHaveBeenCalledTimes(2);
+          expect(tty.getLastFrame()).not.toContain("Shares ");
+
+          // Send a prompt while Git lookups are still pending: must not wait and must be unchanged.
+          await act(async () => {
+            tty.stdin.write("hello without git wait\r");
+          });
+          await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+          expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "hello without git wait" }]);
+          await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
+
+          // Resolve late lookups: s1 and s2 share /workspace/repo; s3 is a distinct worktree.
+          await act(async () => {
+            resolveAll("/workspace/repo/a", gitCheckout("/workspace/repo/a", "/workspace/repo"));
+            resolveAll("/workspace/repo/b", gitCheckout("/workspace/repo/b", "/workspace/repo"));
+          });
+          await vi.waitFor(() => expect(resolvers.get("/workspace/other-wt")?.length).toBe(1));
+          await act(async () => {
+            resolveAll(
+              "/workspace/other-wt",
+              gitCheckout("/workspace/other-wt", "/workspace/other-wt", "/workspace/repo/.git"),
+            );
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1 other session"));
+
+          // Switch to s3 (distinct worktree): warning disappears.
+          await act(async () => {
+            store.setActiveSession(s3);
+          });
+          await waitForFrame(tty.getLastFrame, (f) => !f.includes("Shares repo"));
+
+          // Switch back to s1: warning reappears immediately from cache.
+          await act(async () => {
+            store.setActiveSession(s1);
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1 other session"));
+
+          // Close s2: no other team shares /workspace/repo anymore; warning disappears without extra lookups.
+          const callsBeforeClose = readCheckout.mock.calls.length;
+          await act(async () => {
+            store.removeSession(s2);
+          });
+          await waitForFrame(tty.getLastFrame, (f) => !f.includes("Shares repo"));
+          expect(readCheckout).toHaveBeenCalledTimes(callsBeforeClose);
+        } finally {
+          await tty.unmount();
+        }
+      });
+
+      it("matches Agents for persisted unloaded rows, budgets its row, and stays visible when footer hints are hidden", async () => {
+        const readCheckout = vi.fn(async (cwd: string) => gitCheckout(cwd, "/workspace/repo"));
+        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+        const { server, client } = createConnectedClient({}, { store });
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+
+        const openSessionsStore = createInMemoryOpenSessionsStore();
+        openSessionsStore.upsert("/workspace/repo", {
+          sessionId: "persisted-unloaded-1",
+          cwd: "/workspace/repo/sub",
+          title: "Saved teammate",
+        });
+
+        const s1 = await client.createSession("/workspace/repo");
+        store.setActiveSession(s1);
+
+        // Narrow & short terminal (30x12): Footer drops routine hints, warning stays visible and within 12 rows.
+        const tty = await renderTty(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/repo",
+            openSessionsStore,
+          }),
+          { columns: 30, rows: 12 },
+        );
+        try {
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1"));
+          const chatFrame = tty.getLastFrame();
+          expect(chatFrame.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(12);
+          // Routine footer hints are dropped at 30 columns, yet the shared-files warning remains visible.
+          expect(chatFrame).not.toContain("? for shortcuts");
+
+          // Submitting a prompt while warned sends the exact text unchanged to agy.
+          await act(async () => {
+            tty.stdin.write("ship it\r");
+          });
+          await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+          expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "ship it" }]);
+          await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
+
+          // Open Agents (← on empty prompt) and verify Agents agrees with chat on the shared warning.
+          await act(async () => {
+            tty.stdin.write("\u001b[D");
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("Saved teammate") && f.includes("⚠"));
+        } finally {
+          await tty.unmount();
+        }
+      });
     });
   });
 });

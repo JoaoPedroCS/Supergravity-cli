@@ -38,6 +38,20 @@ export class CheckoutCache {
     this.pump();
   }
 
+  /** Look up any folder in `cwds` that is not already cached, in flight, or queued. */
+  ensure(cwds: Iterable<string>): void {
+    if (this.disposed) return;
+    for (const cwd of cwds) {
+      if (!cwd) continue;
+      if (this.inFlight.has(cwd)) {
+        if (this.discarded.has(cwd)) this.rerun.add(cwd);
+      } else if (!this.results.has(cwd) && !this.queue.includes(cwd)) {
+        this.queue.push(cwd);
+      }
+    }
+    this.pump();
+  }
+
   /** Forget every folder not in `keep`; their reads in flight are discarded when they land. */
   retain(keep: ReadonlySet<string>): void {
     const known = new Set([...this.results.keys(), ...this.inFlight, ...this.queue]);
