@@ -35,10 +35,14 @@ export type AcquireLockResult = { status: "acquired"; handle: FileLockHandle } |
 
 type LockInspection =
   | { kind: "missing" }
+  | { kind: "transient" }
   | { kind: "valid"; pid: number; token: string; isDir: boolean; createdAt?: number }
   | { kind: "corrupt"; isDir: boolean; fingerprint: string; mtimeMs: number };
 
+type ConcreteLockInspection = Extract<LockInspection, { kind: "valid" | "corrupt" }>;
+
 const FALLBACK_LINK_ERRORS = new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV"]);
+const WIN32_BUSY_ERRORS = new Set(["EPERM", "EACCES", "EBUSY"]);
 const DIR_LOCK_OWNER_FILE = "owner";
 const MAX_RECLAIM_DEPTH = 2;
 
@@ -97,7 +101,7 @@ function sanitizeKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "unknown";
 }
 
-function staleGateKey(expected: Exclude<LockInspection, { kind: "missing" }>): string {
+function staleGateKey(expected: ConcreteLockInspection): string {
   const raw =
     expected.kind === "valid"
       ? `v:${expected.isDir ? "d" : "f"}:${expected.pid}:${expected.token}`
@@ -142,7 +146,11 @@ function createExclusiveDirAtomic(targetPath: string, payload: string, pid: numb
       if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR") {
         return false;
       }
-      if ((code === "EPERM" || code === "EACCES") && pathExists(targetPath)) {
+      if (
+        code &&
+        WIN32_BUSY_ERRORS.has(code) &&
+        (pathExists(targetPath) || (process.platform === "win32" && code === "EBUSY"))
+      ) {
         return false;
       }
       throw error;
@@ -205,22 +213,39 @@ function inspectLock(lockPath: string): LockInspection {
     throw error;
   }
 
+  if (stat.isSymbolicLink()) {
+    return {
+      kind: "corrupt",
+      isDir: false,
+      fingerprint: `link-${stat.dev}-${stat.ino}-${Math.trunc(stat.mtimeMs)}`,
+      mtimeMs: stat.mtimeMs,
+    };
+  }
+
   const isDir = stat.isDirectory();
   const contentPath = isDir ? path.join(lockPath, DIR_LOCK_OWNER_FILE) : lockPath;
   let raw: string;
   try {
     raw = fs.readFileSync(contentPath, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      if (!isDir || !pathExists(lockPath)) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") {
+      if (!pathExists(lockPath)) {
         return { kind: "missing" };
       }
       return {
         kind: "corrupt",
-        isDir: true,
-        fingerprint: `dir-${stat.dev}-${stat.ino}-${Math.trunc(stat.mtimeMs)}`,
+        isDir,
+        fingerprint: `${isDir ? "dir" : "file"}-${stat.dev}-${stat.ino}-${Math.trunc(stat.mtimeMs)}`,
         mtimeMs: stat.mtimeMs,
       };
+    }
+    if (
+      code === "EISDIR" ||
+      code === "ENOTDIR" ||
+      (process.platform === "win32" && code && WIN32_BUSY_ERRORS.has(code))
+    ) {
+      return { kind: "transient" };
     }
     throw error;
   }
@@ -258,8 +283,8 @@ function inspectLock(lockPath: string): LockInspection {
 
 function matchesInspection(
   current: LockInspection,
-  expected: Exclude<LockInspection, { kind: "missing" }>,
-): current is Exclude<LockInspection, { kind: "missing" }> {
+  expected: ConcreteLockInspection,
+): current is ConcreteLockInspection {
   if (expected.kind === "valid") {
     return (
       current.kind === "valid" &&
@@ -271,9 +296,24 @@ function matchesInspection(
   return current.kind === "corrupt" && current.isDir === expected.isDir && current.fingerprint === expected.fingerprint;
 }
 
+function runWithWin32BusyRetry(fn: () => void): void {
+  const maxAttempts = process.platform === "win32" ? 4 : 1;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fn();
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= maxAttempts || !code || !WIN32_BUSY_ERRORS.has(code)) {
+        throw error;
+      }
+    }
+  }
+}
+
 function removeLockEntry(lockPath: string, isDir: boolean): void {
   if (!isDir) {
-    fs.unlinkSync(lockPath);
+    runWithWin32BusyRetry(() => fs.unlinkSync(lockPath));
     return;
   }
   // Atomically move the nonempty directory out of the way before removing its
@@ -282,7 +322,7 @@ function removeLockEntry(lockPath: string, isDir: boolean): void {
     path.dirname(lockPath),
     `.${path.basename(lockPath)}.${process.pid}.${crypto.randomUUID()}.rm.tmp`,
   );
-  fs.renameSync(lockPath, trashDir);
+  runWithWin32BusyRetry(() => fs.renameSync(lockPath, trashDir));
   rmDirQuiet(trashDir);
 }
 
@@ -306,7 +346,7 @@ function releaseOwnedLock(filePath: string, pid: number, token: string): boolean
 
 function reclaimStaleTarget(
   targetPath: string,
-  expected: Exclude<LockInspection, { kind: "missing" }>,
+  expected: ConcreteLockInspection,
   pid: number,
   now: () => number,
   isPidAlive: (pid: number) => boolean | undefined,
@@ -337,6 +377,9 @@ function reclaimStaleTarget(
     }
     if (gate.kind === "missing") {
       continue;
+    }
+    if (gate.kind === "transient") {
+      return false;
     }
     const gateStale =
       (gate.kind === "valid" && isPidAlive(gate.pid) === false) ||
@@ -372,8 +415,12 @@ function reclaimStaleTarget(
       removeLockEntry(targetPath, current.isDir);
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
         return true;
+      }
+      if (process.platform === "win32" && code && WIN32_BUSY_ERRORS.has(code)) {
+        return false;
       }
       throw error;
     }
@@ -416,6 +463,9 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
     const inspected = inspectLock(lockPath);
     if (inspected.kind === "missing") {
       continue;
+    }
+    if (inspected.kind === "transient") {
+      return { status: "busy" };
     }
     if (inspected.kind === "valid") {
       const alive = isPidAlive(inspected.pid);
