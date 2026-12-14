@@ -16,6 +16,7 @@ export type Overlay =
   | { kind: "logout" }
   | { kind: "init_confirm" }
   | { kind: "restart_confirm"; activeTurnCount: number }
+  | { kind: "setup"; firstLaunch: boolean }
   | { kind: "settings"; tab: SettingsTab }
   | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string }
   | { kind: "tool_view"; target: ToolViewTarget }

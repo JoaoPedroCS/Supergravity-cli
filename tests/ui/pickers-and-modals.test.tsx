@@ -21,6 +21,7 @@ import {
 import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
+import { WelcomeSetup } from "../../src/ui/WelcomeSetup.js";
 import { App } from "../../src/ui/App.js";
 import {
   applySessionSettings,
@@ -2637,6 +2638,31 @@ describe("SettingsModal tabs, colors and motion", () => {
     } finally {
       chalk.level = prevLevel;
     }
+  });
+
+  it("keeps setup actions and the selected value readable in a narrow monochrome pane", async () => {
+    const baseConfig = makeProps().localConfig;
+    const onFinish = vi.fn();
+    const view = await mount(
+      <ThemeProvider modelId="neon" colorMode="none">
+        <WelcomeSetup
+          columns={20}
+          rows={6}
+          config={baseConfig}
+          modelId="neon"
+          detectedBackground="dark"
+          firstLaunch={false}
+          notice={null}
+          onFinish={onFinish}
+        />
+      </ThemeProvider>,
+    );
+    await view.run(LEFT, "\x1b[Z", " ", UP, " ");
+    expect(view.frame()).toMatch(/forced/);
+    expect(view.frame()).toContain("Esc cancel");
+    expect(view.frame()).toContain("Enter save");
+    await view.run(ENTER);
+    expect(onFinish).toHaveBeenCalledWith({ setupCompleted: true, chrome: baseConfig.chrome, showHints: false });
   });
 
   it("toggles reduced motion from the Config tab", async () => {

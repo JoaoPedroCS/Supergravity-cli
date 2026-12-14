@@ -923,6 +923,128 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     return store;
   }
 
+  it.each(["save", "skip", "failure"] as const)("first launch %s keeps setup keys local", async (action) => {
+    const file = path.join(mkTemp("sgy-setup-"), "config.json");
+    const localConfigStore = createLocalConfigStore(file);
+    const update = vi.spyOn(localConfigStore, "update");
+    const { instance, server } = await mountRealApp({}, { localConfigStore, firstLaunch: true });
+    const frame = () => instance.lastFrame() ?? "";
+    await waitForFrame(frame, (f) => /Esc.*skip/.test(f));
+    await writeKeys(instance, ["ignored", "\x1b[C", "\x1b[B", " ", "\x1b[B", " ", "\x1b[B", " ", "\x1b[B"]);
+    await waitForFrame(frame, (f) => f.includes("compact") && f.includes("? for shortcuts"));
+    await writeKeys(instance, [" "]);
+    await waitForFrame(frame, (f) => /Hints.*off/.test(f));
+    expect(frame()).not.toContain("? for shortcuts");
+    expect(update).not.toHaveBeenCalled();
+    if (action === "failure") fs.mkdirSync(file);
+    if (action === "skip") await pressEsc(instance.stdin);
+    else await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => f.includes("Ctx:"));
+    expect(update).toHaveBeenCalledTimes(1);
+    if (action === "failure") {
+      expect(frame()).toContain("Failed to save");
+      expect(localConfigStore.get().setupCompleted).toBeUndefined();
+    } else {
+      const saved = createLocalConfigStore(file).get();
+      expect(saved.setupCompleted).toBe(true);
+      if (action === "skip") expect(update).toHaveBeenCalledWith({ setupCompleted: true });
+      else
+        expect(saved).toMatchObject({
+          theme: "dark",
+          chrome: "compact",
+          colorblind: true,
+          reducedMotion: true,
+          showHints: false,
+        });
+    }
+    await typeAndSubmit(instance, "hello");
+    await vi.waitFor(() => expect(server.prompts.map((p) => p.prompt)).toEqual([[{ type: "text", text: "hello" }]]));
+  });
+
+  it("keeps setup focus and draft across tiny and wide Ink frames, honoring forced motion", async () => {
+    vi.stubEnv("SUPERGRAVITY_REDUCED_MOTION", "1");
+    const { client, server, store } = createConnectedClient({});
+    stopClients.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    await client.start();
+    store.setActiveSession(await client.createSession("/workspace/app"));
+    const localConfigStore = createInMemoryConfigStore({ reducedMotion: false });
+    const tty = await renderTty(
+      React.createElement(App, {
+        client,
+        store,
+        localConfigStore,
+        workspaceRoot: "/workspace/app",
+        firstLaunch: true,
+        detectedBackground: "light",
+      }),
+    );
+    const frame = tty.getLastFrame;
+    try {
+      await waitForFrame(frame, (f) => f.includes("Supergravity · light") && f.includes("Run the tests"));
+      await act(async () => {
+        tty.stdin.write("\x1b[C\x1b[B");
+      });
+      await waitForFrame(frame, (f) => f.includes("Supergravity · dark") && f.includes("❯ Chrome"));
+      await tty.resize(54, 14);
+      await waitForFrame(
+        frame,
+        (f) => f.includes("❯ Chrome") && f.includes("Run the tests") && f.includes("Ask anything"),
+      );
+      expect(frame().trimEnd().split("\n").length).toBeLessThanOrEqual(14);
+      await tty.resize(26, 4);
+      await waitForFrame(frame, (f) => f.includes("❯ Chrome") && !f.includes("Run the tests"));
+      expect(frame().trimEnd().split("\n").length).toBeLessThanOrEqual(4);
+      await act(async () => {
+        tty.stdin.write(" ");
+      });
+      await tty.resize(80, 24);
+      await waitForFrame(frame, (f) => /❯ Chrome +compact/.test(f) && f.includes("Enter save"));
+      await act(async () => {
+        tty.stdin.write("\x1b[B\x1b[B");
+      });
+      await waitForFrame(frame, (f) => /❯ Reduce motion.*forced/.test(f));
+      await act(async () => {
+        tty.stdin.write(" ");
+      });
+      await act(async () => {
+        tty.stdin.write("\r");
+      });
+      await waitForFrame(frame, (f) => f.includes("Ctx:"));
+      expect(localConfigStore.get()).toMatchObject({ reducedMotion: false, theme: "dark", chrome: "compact" });
+      expect(server.prompts).toEqual([]);
+    } finally {
+      await tty.unmount();
+    }
+  });
+
+  it("reopens setup from Config and discards changes under NO_COLOR", async () => {
+    vi.stubEnv("NO_COLOR", "1");
+    const localConfigStore = createInMemoryConfigStore({ showHints: false });
+    const before = localConfigStore.get();
+    const { instance, server } = await mountRealApp({}, { localConfigStore });
+    const frame = () => instance.lastFrame() ?? "";
+    // A new draft can arrive in the same tick as the command opens Settings.
+    await act(async () => {
+      instance.stdin.write("/config");
+      instance.stdin.write("\r");
+      instance.stdin.write("keep my draft");
+    });
+    await waitForFrame(frame, (f) => f.includes("Quota polling"));
+    await writeKeys(instance, ["setup", "\r"]);
+    await waitForFrame(frame, (f) => /Esc.*cancel/.test(f));
+    expect(frame()).not.toMatch(COLOR_SGR);
+    expect(frame()).toContain("forced");
+    await writeKeys(instance, ["\x1b[B", " "]);
+    await waitForFrame(frame, (f) => f.includes("compact"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && f.includes("keep my draft"));
+    expect(localConfigStore.get()).toBe(before);
+    expect(server.prompts).toEqual([]);
+  });
+
   it("toggles routine hints live while keeping help searchable, interrupts and queued text visible", async () => {
     const localConfigStore = createInMemoryConfigStore();
     let finish = () => {};

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { parseAutoCompactOverride } from "./auto-compact.js";
 import { resolveStateDir } from "./state-dir.js";
@@ -82,6 +83,7 @@ function parseChatDetail(value: unknown): ChatDetail | undefined {
 
 export interface LocalConfig {
   quotaEnabled: boolean;
+  setupCompleted?: boolean;
   notifications?: boolean;
   reducedMotion?: boolean;
   stickyHeader: boolean;
@@ -214,6 +216,7 @@ const oneOf =
 /** One entry per config key: its default (if any) and a parser returning `undefined` for invalid input. */
 const FIELDS = {
   quotaEnabled: { default: true, parse: bool },
+  setupCompleted: { parse: bool },
   notifications: { parse: bool },
   reducedMotion: { parse: bool },
   stickyHeader: { default: true, parse: bool },
@@ -274,6 +277,7 @@ export interface LocalConfigStore {
 }
 
 function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
+  const setupCompleted = FIELDS.setupCompleted.parse(raw.setupCompleted);
   const notifications = FIELDS.notifications.parse(raw.notifications);
   const reducedMotion = FIELDS.reducedMotion.parse(raw.reducedMotion);
   const defaultModel = FIELDS.defaultModel.parse(raw.defaultModel);
@@ -292,6 +296,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
     defaultMode: FIELDS.defaultMode.parse(raw.defaultMode) ?? FIELDS.defaultMode.default,
+    ...(setupCompleted !== undefined ? { setupCompleted } : {}),
     ...(notifications !== undefined ? { notifications } : {}),
     ...(reducedMotion !== undefined ? { reducedMotion } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
@@ -327,6 +332,7 @@ function resolveRequiredField<
 
 function resolveOptionalField<
   K extends
+    | "setupCompleted"
     | "notifications"
     | "reducedMotion"
     | "defaultModel"
@@ -345,6 +351,7 @@ function resolveOptionalField<
 }
 
 function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConfig {
+  const setupCompleted = resolveOptionalField("setupCompleted", base, patch);
   const notifications = resolveOptionalField("notifications", base, patch);
   const reducedMotion = resolveOptionalField("reducedMotion", base, patch);
   const defaultModel = resolveOptionalField("defaultModel", base, patch);
@@ -367,6 +374,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     fileIcons: resolveRequiredField("fileIcons", base, patch),
     chatDetail: resolveRequiredField("chatDetail", base, patch),
     defaultMode: resolveRequiredField("defaultMode", base, patch),
+    ...(setupCompleted !== undefined ? { setupCompleted } : {}),
     ...(notifications !== undefined ? { notifications } : {}),
     ...(reducedMotion !== undefined ? { reducedMotion } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
@@ -462,7 +470,21 @@ export function createInMemoryConfigStore(initial: LocalConfigPatch = {}): Local
 
 export function createLocalConfigStore(filePath: string = resolveConfigPath()): LocalConfigStore {
   return buildConfigStore(
-    () => loadLocalConfig(filePath),
+    () => {
+      // Defaults are safe for display. A write needs a readable baseline so it
+      // cannot replace a damaged file or a dangling symlink with defaults.
+      if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) return normalizeLocalConfig({});
+      const contents = fs.readFileSync(filePath, "utf8");
+      let raw: unknown;
+      try {
+        raw = JSON.parse(contents);
+      } catch {
+        // The native syntax error can quote private file contents in the banner.
+        throw new Error("Invalid JSON in config.json");
+      }
+      if (!isRecord(raw)) throw new Error("Invalid config.json");
+      return normalizeLocalConfig(raw);
+    },
     (next) => saveLocalConfig(next, filePath),
     loadLocalConfig(filePath),
   );

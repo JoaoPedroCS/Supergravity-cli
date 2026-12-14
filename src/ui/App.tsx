@@ -66,6 +66,8 @@ export interface AppProps {
   quotaManager?: QuotaManager;
   /** Remote-control daemon wrapper (`/remote-control`); omitted in tests. */
   remoteControl?: RemoteControl;
+  /** Snapshot taken before the first session creates state files. */
+  firstLaunch?: boolean;
   /** Local persistent preferences (`config.json`), e.g. saved default effort. */
   localConfigStore?: LocalConfigStore;
   /** Local persistent workspace open sessions (`open-sessions.json`). */
