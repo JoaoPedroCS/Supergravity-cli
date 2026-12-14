@@ -4,7 +4,7 @@
 
 Supergravity is a keyboard-first terminal UI for Google's Antigravity CLI. Run parallel sessions, search their transcripts and review working-tree changes. Supergravity connects to unmodified `agy acp` over JSON-RPC and sends your prompts verbatim.
 
-**0.8.0 is unpublished.** It adds first-launch setup, retryable session listings and clearer diffs. The [changelog](./CHANGELOG.md) also covers the 0.7.0 work that merged without a separate npm release.
+**0.8.0 is already published.** It adds first-launch setup, retryable session listings and clearer diffs. The [changelog](./CHANGELOG.md) also covers the 0.7.0 work that merged without a separate npm release.
 
 ## Install from source
 
