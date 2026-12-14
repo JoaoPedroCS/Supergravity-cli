@@ -3401,6 +3401,26 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await firstReload;
       },
     },
+    {
+      row: "a retired bridge cannot disconnect a replacement with the same connection number",
+      run: async () => {
+        const ctx = await startPlanner();
+        const manager = ctx.client.orchestrator;
+        const old = manager["mcpServer"]!;
+        await ctx.client.closeSession(ctx.parentId);
+        ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
+        ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true });
+        const id = await ctx.client.createSession("/other");
+        const next = await connectMcpClientFromNewSession(
+          ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
+        );
+        cleanups.push(() => next.close());
+        await next.listTools();
+        expect(ctx.store.getSession(id)?.orchestratorLink).toBe("listed");
+        old["emit"]({ event: "disconnect", connection: 1 });
+        expect(ctx.store.getSession(id)?.orchestratorLink).toBe("listed");
+      },
+    },
   ])("attachment facts through the client: $row", async ({ run }) => {
     await run();
   });

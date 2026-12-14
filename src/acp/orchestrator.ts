@@ -476,7 +476,7 @@ export class OrchestratorManager {
       onTaskStatus: (parentSessionId, args) => this.handleTaskStatus(parentSessionId, args),
       onTaskCancel: (parentSessionId, args) => this.handleTaskCancel(parentSessionId, args),
       onEvent: (event) => {
-        this.links.onBridgeEvent(event);
+        if (this.mcpServer === server) this.links.onBridgeEvent(event);
         try {
           this.onBridgeEvent?.(event);
         } catch {
