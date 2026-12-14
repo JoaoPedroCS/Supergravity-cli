@@ -519,6 +519,12 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     ]);
   };
 
+  const disposeStateStores = (): void => {
+    localMetaStore.dispose?.();
+    openSessionsStore.dispose?.();
+    localHistoryStore.dispose?.();
+  };
+
   const cleanupSync = (): void => {
     // Still runs when async teardown started but has not finished (e.g. it hung).
     if (syncCleanedUp || asyncCleanupDone) {
@@ -531,6 +537,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     quotaManager.dispose();
     remoteControl?.dispose();
     flushStateStoresSync();
+    disposeStateStores();
     flushStatsSync();
     debugLogger.close();
     store.dispose();
@@ -555,6 +562,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
         // Ignore shutdown errors during teardown.
       }
       await flushStateStoresAsync();
+      disposeStateStores();
       flushStatsSync();
       asyncCleanupDone = true;
       debugLogger.close();
@@ -626,6 +634,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
       process.exit(signalCode);
     }
     signalCode = code;
+    process.exitCode = code;
     const deadline = setTimeout(() => process.exit(code), SIGNAL_TEARDOWN_DEADLINE_MS);
     deadline.unref?.();
     void cleanupAsync().finally(() => {

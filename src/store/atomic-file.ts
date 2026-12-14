@@ -99,21 +99,33 @@ export function readJsonRecord(filePath: string): Record<string, unknown> {
 }
 
 /**
+ * Strictly read and parse a JSON file for write transactions.
+ * Only a missing entry (`!lstatSync`) returns `undefined`; dangling symlinks,
+ * other I/O errors, and empty/malformed JSON throw without quoting raw file contents.
+ */
+export function readJsonStrict(filePath: string): unknown {
+  if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) {
+    return undefined;
+  }
+  const raw = fs.readFileSync(filePath, "utf8");
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // The native SyntaxError can quote private file contents into the UI banner.
+    throw new Error(`Invalid JSON in ${path.basename(filePath)}`);
+  }
+}
+
+/**
  * Strictly read and parse a JSON object file for write transactions.
- * Only `ENOENT` returns `{}`; any other I/O error, empty/malformed JSON, or
- * non-object root throws so a transaction never clobbers an unreadable file.
+ * Only a missing file returns `{}`; any other I/O error, dangling symlink,
+ * empty/malformed JSON, or non-object root throws so a transaction never clobbers disk.
  */
 export function readJsonRecordStrict(filePath: string): Record<string, unknown> {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return {};
-    }
-    throw error;
+  const parsed = readJsonStrict(filePath);
+  if (parsed === undefined) {
+    return {};
   }
-  const parsed: unknown = JSON.parse(raw);
   if (!isRecord(parsed)) {
     throw new Error(`Expected JSON object in ${path.basename(filePath)}`);
   }

@@ -37,6 +37,8 @@ export interface LocalOpenSessionsStore {
   flush?(timeoutMs?: number): Promise<boolean>;
   /** Attempt one nonblocking flush of pending writes. */
   flushSync?(): boolean;
+  /** Cancel any scheduled retry timers without discarding pending operations. */
+  dispose?(): void;
 }
 
 const MAX_SESSIONS_PER_WORKSPACE = 50;
@@ -168,7 +170,7 @@ function applyOpenSessionsOp(
 function buildOpenSessionsStore(
   getCurrent: () => OpenSessionsByWorkspace,
   applyOp: (op: OpenSessionsOp) => OpenSessionsByWorkspace,
-  lifecycle?: { flush: (timeoutMs?: number) => Promise<boolean>; flushSync: () => boolean },
+  lifecycle?: { flush: (timeoutMs?: number) => Promise<boolean>; flushSync: () => boolean; dispose: () => void },
 ): LocalOpenSessionsStore {
   return {
     getForWorkspace(workspaceRoot: string): PersistedOpenSession[] {
@@ -204,7 +206,7 @@ function buildOpenSessionsStore(
       const nextMap = applyOp({ type: "remove", workspaceRoot, sessionId });
       return getWorkspaceList(nextMap, workspaceRoot);
     },
-    ...(lifecycle ? { flush: lifecycle.flush, flushSync: lifecycle.flushSync } : {}),
+    ...(lifecycle ? { flush: lifecycle.flush, flushSync: lifecycle.flushSync, dispose: lifecycle.dispose } : {}),
   };
 }
 
@@ -239,5 +241,6 @@ export function createLocalOpenSessionsStore(
   return buildOpenSessionsStore(file.get, file.apply, {
     flush: file.flush,
     flushSync: file.flushSync,
+    dispose: file.dispose,
   });
 }
