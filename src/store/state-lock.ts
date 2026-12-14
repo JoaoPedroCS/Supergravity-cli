@@ -17,7 +17,7 @@ export interface FileLockOptions {
   /** Grace window (ms) before reclaiming a corrupt/empty lock file. */
   creatingGraceMs?: number;
   /** Optional test seam invoked right after deciding a lock is stale, before entering the reclaim gate. */
-  beforeReclaim?: () => void;
+  beforeReclaim?: (targetPath?: string) => void;
 }
 
 export interface FileLockHandle {
@@ -35,10 +35,12 @@ export type AcquireLockResult = { status: "acquired"; handle: FileLockHandle } |
 
 type LockInspection =
   | { kind: "missing" }
-  | { kind: "valid"; pid: number; token: string; createdAt?: number }
-  | { kind: "corrupt"; fingerprint: string; mtimeMs: number };
+  | { kind: "valid"; pid: number; token: string; isDir: boolean; createdAt?: number }
+  | { kind: "corrupt"; isDir: boolean; fingerprint: string; mtimeMs: number };
 
 const FALLBACK_LINK_ERRORS = new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV"]);
+const DIR_LOCK_OWNER_FILE = "owner";
+const MAX_RECLAIM_DEPTH = 2;
 
 export function defaultIsPidAlive(pid: number): boolean | undefined {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -74,8 +76,33 @@ function closeQuiet(fd: number): void {
   }
 }
 
+function rmDirQuiet(dirPath: string): void {
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup races.
+  }
+}
+
+function pathExists(targetPath: string): boolean {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function sanitizeKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "unknown";
+}
+
+function staleGateKey(expected: Exclude<LockInspection, { kind: "missing" }>): string {
+  const raw =
+    expected.kind === "valid"
+      ? `v:${expected.isDir ? "d" : "f"}:${expected.pid}:${expected.token}`
+      : `c:${expected.isDir ? "d" : "f"}:${expected.fingerprint}`;
+  return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
 }
 
 function formatLockPayload(pid: number, token: string, createdAt: number): string {
@@ -83,11 +110,57 @@ function formatLockPayload(pid: number, token: string, createdAt: number): strin
 }
 
 /**
- * Create `targetPath` exclusively with `payload` already written (mode 0600).
- * Uses temp file + atomic `linkSync` so there is no 0-byte creation window; falls
- * back to `O_CREAT | O_EXCL` only when the filesystem does not support hardlinks.
+ * Fallback for filesystems without hardlinks: prepare a `0o700` temp directory
+ * containing the complete `0o600` owner file, then publish it atomically with
+ * `renameSync`. Renaming a nonempty directory onto an existing nonempty directory
+ * or regular file fails atomically (`ENOTEMPTY`/`EEXIST`/`ENOTDIR`) without ever
+ * publishing a blank lock or overwriting a live owner.
  */
-function createExclusiveFileAtomic(targetPath: string, payload: string, pid: number, token: string): boolean {
+function createExclusiveDirAtomic(targetPath: string, payload: string, pid: number, token: string): boolean {
+  const dir = path.dirname(targetPath);
+  const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
+  const tmpDir = path.join(dir, `.${path.basename(targetPath)}.${pid}.${sanitizeKey(token)}.dir.tmp`);
+  const ownerPath = path.join(tmpDir, DIR_LOCK_OWNER_FILE);
+
+  let dirCreated = false;
+  let fd: number | null = null;
+  let published = false;
+  try {
+    withEnsuredDir(dir, () => fs.mkdirSync(tmpDir, { mode: 0o700 }));
+    dirCreated = true;
+    fd = fs.openSync(ownerPath, O_WRONLY | O_CREAT | O_EXCL, 0o600);
+    fs.writeSync(fd, payload, null, "utf8");
+    fs.closeSync(fd);
+    fd = null;
+
+    try {
+      fs.renameSync(tmpDir, targetPath);
+      published = true;
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR") {
+        return false;
+      }
+      if ((code === "EPERM" || code === "EACCES") && pathExists(targetPath)) {
+        return false;
+      }
+      throw error;
+    }
+  } finally {
+    if (fd !== null) closeQuiet(fd);
+    if (dirCreated && !published) rmDirQuiet(tmpDir);
+  }
+}
+
+/**
+ * Create `targetPath` exclusively with `payload` already written.
+ * Prefers a `0o600` temp file + atomic `linkSync`; when hardlinks are unsupported
+ * by the filesystem, falls back to an atomic nonempty directory rename so there
+ * is never a 0-byte publication window. Fails closed by throwing if neither
+ * atomic primitive is supported.
+ */
+function createExclusiveAtomic(targetPath: string, payload: string, pid: number, token: string): boolean {
   const dir = path.dirname(targetPath);
   const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
   const tmpPath = path.join(dir, `.${path.basename(targetPath)}.${pid}.${sanitizeKey(token)}.tmp`);
@@ -118,38 +191,40 @@ function createExclusiveFileAtomic(targetPath: string, payload: string, pid: num
     if (tmpCreated) unlinkQuiet(tmpPath);
   }
 
-  // Fallback for filesystems without hardlinks.
-  let fallbackFd: number | null = null;
-  let createdTarget = false;
-  try {
-    fallbackFd = withEnsuredDir(dir, () => fs.openSync(targetPath, O_WRONLY | O_CREAT | O_EXCL, 0o600));
-    createdTarget = true;
-    fs.writeSync(fallbackFd, payload, null, "utf8");
-    fs.closeSync(fallbackFd);
-    fallbackFd = null;
-    return true;
-  } catch (error) {
-    if (fallbackFd !== null) closeQuiet(fallbackFd);
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      return false;
-    }
-    if (createdTarget) unlinkQuiet(targetPath);
-    throw error;
-  }
+  return createExclusiveDirAtomic(targetPath, payload, pid, token);
 }
 
-function inspectLockFile(lockPath: string): LockInspection {
+function inspectLock(lockPath: string): LockInspection {
   let stat: fs.Stats;
-  let raw: string;
   try {
-    stat = fs.statSync(lockPath);
-    raw = fs.readFileSync(lockPath, "utf8");
+    stat = fs.lstatSync(lockPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return { kind: "missing" };
     }
     throw error;
   }
+
+  const isDir = stat.isDirectory();
+  const contentPath = isDir ? path.join(lockPath, DIR_LOCK_OWNER_FILE) : lockPath;
+  let raw: string;
+  try {
+    raw = fs.readFileSync(contentPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (!isDir || !pathExists(lockPath)) {
+        return { kind: "missing" };
+      }
+      return {
+        kind: "corrupt",
+        isDir: true,
+        fingerprint: `dir-${stat.dev}-${stat.ino}-${Math.trunc(stat.mtimeMs)}`,
+        mtimeMs: stat.mtimeMs,
+      };
+    }
+    throw error;
+  }
+
   try {
     const parsed: unknown = JSON.parse(raw);
     if (
@@ -164,6 +239,7 @@ function inspectLockFile(lockPath: string): LockInspection {
         kind: "valid",
         pid: parsed.pid,
         token: parsed.token,
+        isDir,
         ...(typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt)
           ? { createdAt: parsed.createdAt }
           : {}),
@@ -174,22 +250,46 @@ function inspectLockFile(lockPath: string): LockInspection {
   }
   return {
     kind: "corrupt",
-    fingerprint: `${stat.dev}-${stat.ino}-${stat.size}-${Math.trunc(stat.mtimeMs)}`,
+    isDir,
+    fingerprint: `${isDir ? "dir" : "file"}-${stat.dev}-${stat.ino}-${stat.size}-${Math.trunc(stat.mtimeMs)}`,
     mtimeMs: stat.mtimeMs,
   };
 }
 
-function matchesInspection(current: LockInspection, expected: Exclude<LockInspection, { kind: "missing" }>): boolean {
+function matchesInspection(
+  current: LockInspection,
+  expected: Exclude<LockInspection, { kind: "missing" }>,
+): current is Exclude<LockInspection, { kind: "missing" }> {
   if (expected.kind === "valid") {
-    return current.kind === "valid" && current.pid === expected.pid && current.token === expected.token;
+    return (
+      current.kind === "valid" &&
+      current.isDir === expected.isDir &&
+      current.pid === expected.pid &&
+      current.token === expected.token
+    );
   }
-  return current.kind === "corrupt" && current.fingerprint === expected.fingerprint;
+  return current.kind === "corrupt" && current.isDir === expected.isDir && current.fingerprint === expected.fingerprint;
 }
 
-function releaseOwnedFile(filePath: string, pid: number, token: string): boolean {
+function removeLockEntry(lockPath: string, isDir: boolean): void {
+  if (!isDir) {
+    fs.unlinkSync(lockPath);
+    return;
+  }
+  // Atomically move the nonempty directory out of the way before removing its
+  // contents so `lockPath` is never observed as an empty directory.
+  const trashDir = path.join(
+    path.dirname(lockPath),
+    `.${path.basename(lockPath)}.${process.pid}.${crypto.randomUUID()}.rm.tmp`,
+  );
+  fs.renameSync(lockPath, trashDir);
+  rmDirQuiet(trashDir);
+}
+
+function releaseOwnedLock(filePath: string, pid: number, token: string): boolean {
   let current: LockInspection;
   try {
-    current = inspectLockFile(filePath);
+    current = inspectLock(filePath);
   } catch {
     return false;
   }
@@ -197,54 +297,79 @@ function releaseOwnedFile(filePath: string, pid: number, token: string): boolean
     return false;
   }
   try {
-    fs.unlinkSync(filePath);
+    removeLockEntry(filePath, current.isDir);
     return true;
   } catch {
     return false;
   }
 }
 
-function reclaimStaleLock(
-  lockPath: string,
+function reclaimStaleTarget(
+  targetPath: string,
   expected: Exclude<LockInspection, { kind: "missing" }>,
   pid: number,
   now: () => number,
   isPidAlive: (pid: number) => boolean | undefined,
   creatingGraceMs: number,
-  beforeReclaim?: () => void,
+  beforeReclaim: ((targetPath?: string) => void) | undefined,
+  depth: number,
 ): boolean {
-  beforeReclaim?.();
-  const staleKey =
-    expected.kind === "valid" ? sanitizeKey(expected.token) : `corrupt-${sanitizeKey(expected.fingerprint)}`;
-  const reclaimPath = `${lockPath}.reclaim.${staleKey}`;
-  const reclaimToken = crypto.randomUUID();
-  const reclaimPayload = formatLockPayload(pid, reclaimToken, now());
+  beforeReclaim?.(targetPath);
+  const gateKey = staleGateKey(expected);
+  const gatePath = depth === 0 ? `${targetPath}.reclaim.${gateKey}` : `${targetPath}.r.${gateKey}`;
+  const gateToken = crypto.randomUUID();
 
-  if (!createExclusiveFileAtomic(reclaimPath, reclaimPayload, pid, reclaimToken)) {
-    // Another reclaimer owns the gate. Clean up only if that reclaimer itself died.
-    try {
-      const gate = inspectLockFile(reclaimPath);
-      if (gate.kind === "valid" && isPidAlive(gate.pid) === false) {
-        releaseOwnedFile(reclaimPath, gate.pid, gate.token);
-      } else if (gate.kind === "corrupt" && now() - gate.mtimeMs >= creatingGraceMs) {
-        const recheck = inspectLockFile(reclaimPath);
-        if (recheck.kind === "corrupt" && recheck.fingerprint === gate.fingerprint) {
-          unlinkQuiet(reclaimPath);
-        }
-      }
-    } catch {
-      // Ignore inspection errors on the reclaim gate.
+  let acquiredGate = false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const gatePayload = formatLockPayload(pid, gateToken, now());
+    if (createExclusiveAtomic(gatePath, gatePayload, pid, gateToken)) {
+      acquiredGate = true;
+      break;
     }
+
+    // Another reclaimer owns the gate. Recover it only through a nested keyed gate
+    // so competing recoverers can never delete a newer live gate via check-unlink races.
+    let gate: LockInspection;
+    try {
+      gate = inspectLock(gatePath);
+    } catch {
+      return false;
+    }
+    if (gate.kind === "missing") {
+      continue;
+    }
+    const gateStale =
+      (gate.kind === "valid" && isPidAlive(gate.pid) === false) ||
+      (gate.kind === "corrupt" && now() - gate.mtimeMs >= creatingGraceMs);
+    if (!gateStale || depth >= MAX_RECLAIM_DEPTH) {
+      return false;
+    }
+    const recovered = reclaimStaleTarget(
+      gatePath,
+      gate,
+      pid,
+      now,
+      isPidAlive,
+      creatingGraceMs,
+      beforeReclaim,
+      depth + 1,
+    );
+    if (!recovered) {
+      return false;
+    }
+  }
+
+  if (!acquiredGate) {
     return false;
   }
 
   try {
-    const current = inspectLockFile(lockPath);
+    const current = inspectLock(targetPath);
     if (!matchesInspection(current, expected)) {
       return false;
     }
     try {
-      fs.unlinkSync(lockPath);
+      removeLockEntry(targetPath, current.isDir);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -253,7 +378,7 @@ function reclaimStaleLock(
       throw error;
     }
   } finally {
-    releaseOwnedFile(reclaimPath, pid, reclaimToken);
+    releaseOwnedLock(gatePath, pid, gateToken);
   }
 }
 
@@ -271,7 +396,7 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const payload = formatLockPayload(pid, token, now());
-    if (createExclusiveFileAtomic(lockPath, payload, pid, token)) {
+    if (createExclusiveAtomic(lockPath, payload, pid, token)) {
       let released = false;
       const handle: FileLockHandle = {
         lockPath,
@@ -282,13 +407,13 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
             return false;
           }
           released = true;
-          return releaseOwnedFile(lockPath, pid, token);
+          return releaseOwnedLock(lockPath, pid, token);
         },
       };
       return { status: "acquired", handle };
     }
 
-    const inspected = inspectLockFile(lockPath);
+    const inspected = inspectLock(lockPath);
     if (inspected.kind === "missing") {
       continue;
     }
@@ -297,7 +422,7 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
       if (alive !== false) {
         return { status: "busy", ownerPid: inspected.pid };
       }
-      const reclaimed = reclaimStaleLock(
+      const reclaimed = reclaimStaleTarget(
         lockPath,
         inspected,
         pid,
@@ -305,6 +430,7 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
         isPidAlive,
         creatingGraceMs,
         options.beforeReclaim,
+        0,
       );
       if (reclaimed) {
         continue;
@@ -312,11 +438,11 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
       return { status: "busy", ownerPid: inspected.pid };
     }
 
-    // Corrupt or 0-byte lock file (e.g., writer died during creation).
+    // Corrupt or 0-byte lock file (e.g., left by a crashed external writer).
     if (now() - inspected.mtimeMs < creatingGraceMs) {
       return { status: "busy" };
     }
-    const reclaimed = reclaimStaleLock(
+    const reclaimed = reclaimStaleTarget(
       lockPath,
       inspected,
       pid,
@@ -324,6 +450,7 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
       isPidAlive,
       creatingGraceMs,
       options.beforeReclaim,
+      0,
     );
     if (reclaimed) {
       continue;
