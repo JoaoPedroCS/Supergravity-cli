@@ -2066,4 +2066,134 @@ describe("per-file state lock (state-lock.ts)", () => {
       expect(recovered.handle.release()).toBe(true);
     }
   });
+
+  it.runIf(isPosix)("treats dangling and live symlinks at lockPath as corrupt and reclaims them after grace", () => {
+    const dir = mk();
+    const file = path.join(dir, "sessions.json");
+    const lockPath = lockPathFor(file);
+
+    // Dangling symlink must never livelock as "missing".
+    fs.symlinkSync(path.join(dir, "nonexistent-target"), lockPath);
+    const danglingMtime = fs.lstatSync(lockPath).mtimeMs;
+    expect(tryAcquireFileLock(file, { now: () => danglingMtime + 100, creatingGraceMs: 500 }).status).toBe("busy");
+    const afterDangling = tryAcquireFileLock(file, { now: () => danglingMtime + 1000, creatingGraceMs: 500 });
+    expect(afterDangling.status).toBe("acquired");
+    if (afterDangling.status === "acquired") {
+      expect(afterDangling.handle.release()).toBe(true);
+    }
+
+    // Live symlink pointing at valid lock JSON must not be followed as a valid live lock.
+    const decoy = path.join(dir, "decoy.json");
+    fs.writeFileSync(decoy, `${JSON.stringify({ pid: process.pid, token: "decoy", createdAt: 1 })}\n`, "utf8");
+    fs.symlinkSync(decoy, lockPath);
+    const liveLinkMtime = fs.lstatSync(lockPath).mtimeMs;
+    const afterLiveLink = tryAcquireFileLock(file, {
+      now: () => liveLinkMtime + 1000,
+      creatingGraceMs: 500,
+      isPidAlive: () => true,
+    });
+    expect(afterLiveLink.status).toBe("acquired");
+    expect(fs.existsSync(decoy)).toBe(true);
+    if (afterLiveLink.status === "acquired") {
+      expect(afterLiveLink.handle.release()).toBe(true);
+    }
+  });
+
+  it("treats EISDIR/ENOTDIR races during lock inspection as busy instead of throwing", () => {
+    const file = path.join(mk(), "history.json");
+    const lockPath = lockPathFor(file);
+    fs.writeFileSync(lockPath, "placeholder", "utf8");
+
+    const origReadFileSync = fs.readFileSync;
+    const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+      if (String(target) === lockPath) {
+        throw errno("EISDIR");
+      }
+      return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+    });
+    try {
+      expect(tryAcquireFileLock(file)).toEqual({ status: "busy" });
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("retries Windows directory-lock release on transient EPERM/EBUSY and treats EBUSY contention as busy", () => {
+    withPlatform("win32", () => {
+      const file = path.join(mk(), "open-sessions.json");
+      const lockPath = lockPathFor(file);
+      const linkSpy = vi.spyOn(fs, "linkSync").mockImplementation(() => {
+        throw errno("EPERM");
+      });
+      const origRenameSync = fs.renameSync;
+      try {
+        const acquired = tryAcquireFileLock(file, { pid: 1111, isPidAlive: () => true });
+        expect(acquired.status).toBe("acquired");
+        if (acquired.status !== "acquired") return;
+
+        // Release retries transient EBUSY on Windows instead of leaking a live-PID dir lock.
+        let releaseAttempts = 0;
+        const releaseSpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(from) === lockPath && releaseAttempts < 2) {
+            releaseAttempts += 1;
+            throw errno(releaseAttempts === 1 ? "EBUSY" : "EPERM");
+          }
+          return origRenameSync.call(fs, from, to);
+        });
+        try {
+          expect(acquired.handle.release()).toBe(true);
+          expect(releaseAttempts).toBe(2);
+          expect(fs.existsSync(lockPath)).toBe(false);
+        } finally {
+          releaseSpy.mockRestore();
+        }
+
+        // Contended directory rename returning EBUSY is treated as busy, not a fatal error.
+        const held = tryAcquireFileLock(file, { pid: 2222, isPidAlive: () => true });
+        expect(held.status).toBe("acquired");
+        if (held.status !== "acquired") return;
+        const busySpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(to) === lockPath) {
+            throw errno("EBUSY");
+          }
+          return origRenameSync.call(fs, from, to);
+        });
+        try {
+          expect(tryAcquireFileLock(file, { pid: 3333, isPidAlive: () => true })).toEqual({
+            status: "busy",
+            ownerPid: 2222,
+          });
+        } finally {
+          busySpy.mockRestore();
+          expect(held.handle.release()).toBe(true);
+        }
+
+        // Stale directory reclaim hitting EBUSY during removal returns busy instead of throwing.
+        const dead = tryAcquireFileLock(file, { pid: 999999 });
+        expect(dead.status).toBe("acquired");
+        const reclaimBusySpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(from) === lockPath) {
+            throw errno("EBUSY");
+          }
+          return origRenameSync.call(fs, from, to);
+        });
+        try {
+          expect(tryAcquireFileLock(file, { pid: 4444, isPidAlive: (p) => p !== 999999 })).toEqual({
+            status: "busy",
+            ownerPid: 999999,
+          });
+        } finally {
+          reclaimBusySpy.mockRestore();
+        }
+        // Once transient EBUSY clears, reclaim succeeds.
+        const reclaimed = tryAcquireFileLock(file, { pid: 4444, isPidAlive: (p) => p !== 999999 });
+        expect(reclaimed.status).toBe("acquired");
+        if (reclaimed.status === "acquired") {
+          expect(reclaimed.handle.release()).toBe(true);
+        }
+      } finally {
+        linkSpy.mockRestore();
+      }
+    });
+  });
 });
