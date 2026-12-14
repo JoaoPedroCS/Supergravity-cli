@@ -524,7 +524,7 @@ describe("palette contrast and colorblind distinguishability", () => {
     });
     const removeSpan = preview.lines.flatMap((l) => l.spans ?? []).find((s) => s.backgroundColor);
     const addSpan = preview.lines
-      .filter((l) => l.text.startsWith("+"))
+      .filter((l) => l.text.includes("+ const"))
       .flatMap((l) => l.spans ?? [])
       .find((s) => s.backgroundColor);
     expect(removeSpan?.backgroundColor).toBe(lightCb.diffRemoveBg);
