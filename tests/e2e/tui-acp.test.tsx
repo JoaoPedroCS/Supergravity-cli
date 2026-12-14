@@ -2558,16 +2558,21 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  /** Authenticates a raw socket as the shim of the last `session/new`, as agy's shim would. */
-  const connectAsShim = (server: FakeAgyServer, sockets: net.Socket[]): net.Socket => {
+  /** Authenticates a raw socket as the shim of the last `session/new` or `session/load`, as agy's shim would. */
+  const connectAsShim = (
+    server: FakeAgyServer,
+    sockets: net.Socket[],
+    method: "session/new" | "session/load" = "session/new",
+  ): net.Socket => {
     const env = new Map(
       (
-        server.requests.filter((r) => r.method === "session/new").at(-1)!.params.mcpServers as Array<{
+        server.requests.filter((r) => r.method === method).at(-1)!.params.mcpServers as Array<{
           env: Array<{ name: string; value: string }>;
         }>
       )[0]!.env.map((e) => [e.name, e.value]),
     );
     const socket = net.createConnection({ host: "127.0.0.1", port: Number(env.get("SUPERGRAVITY_MCP_PORT")) });
+    socket.resume();
     sockets.push(socket);
     socket.write(
       `${JSON.stringify({ type: "auth", token: env.get("SUPERGRAVITY_MCP_TOKEN"), sessionId: env.get("SUPERGRAVITY_PARENT_SESSION_ID") })}\n`,
@@ -2673,6 +2678,214 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
     socket.destroy();
     await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("preserves Footer and Status across orchestrator toggle for both listed and never-listed Planners", async () => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-toggle-"), "config.json"));
+    const orchestrator = plannerConfig(true);
+    configStore.update({ orchestrator });
+    const { server, store, client, instance } = await mountRealApp({}, { localConfigStore: configStore });
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    // Planner 1: connected and listed tools.
+    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const listedSocket = connectAsShim(server, sockets);
+    listTools(listedSocket);
+    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+
+    // Planner 2: connected, never listed tools.
+    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    const neverListedSocket = connectAsShim(server, sockets);
+    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("connected"));
+
+    await act(async () => {
+      store.setActiveSession(listedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+
+    // Toggle off via /config set: Footer hides Orch:, Status shows off, sockets remain alive.
+    await typeAndSubmit(instance, "/config set orchestrator.enabled false");
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: off"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator: off"));
+    expect(listedSocket.destroyed).toBe(false);
+    expect(neverListedSocket.destroyed).toBe(false);
+
+    // Toggle back on: listed Planner returns to ready, never-listed Planner stays waiting (never inferred ready).
+    await typeAndSubmit(instance, "/config set orchestrator.enabled true");
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator: delegate_task listed"));
+
+    await act(async () => {
+      store.setActiveSession(neverListedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: connected · tools not listed"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("drives Footer and Status from replacement slots on /reload for listed and never-listed Planners", async () => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-reload-"), "config.json"));
+    const orchestrator = plannerConfig(true);
+    configStore.update({ orchestrator });
+    const { server, store, client, instance } = await mountRealApp({}, { localConfigStore: configStore });
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const oldSocket = connectAsShim(server, sockets);
+    listTools(oldSocket);
+    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+
+    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
+
+    // 1. /reload on a listed Planner revokes the old slot and drops Footer/Status back to waiting until the new slot lists.
+    await act(async () => {
+      store.setActiveSession(listedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    await typeAndSubmit(instance, "/reload");
+    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(1));
+    await vi.waitFor(() => expect(oldSocket.destroyed).toBe(true));
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+
+    const reloadedSocket = connectAsShim(server, sockets, "session/load");
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: connected · tools not listed"));
+    listTools(reloadedSocket);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+
+    // 2. /reload on a never-listed Planner keeps it waiting (never inferred ready).
+    await act(async () => {
+      store.setActiveSession(neverListedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    await typeAndSubmit(instance, "/reload");
+    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(2));
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator: attached"));
+
+    // 3. /reload while disabled sends mcpServers: [] and revokes the live slot; re-enabling shows not attached.
+    await act(async () => {
+      store.setActiveSession(listedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    await typeAndSubmit(instance, "/config set orchestrator.enabled false");
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
+    await typeAndSubmit(instance, "/reload");
+    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(3));
+    expect(server.requests.filter((r) => r.method === "session/load").at(-1)!.params.mcpServers).toEqual([]);
+    await vi.waitFor(() => expect(reloadedSocket.destroyed).toBe(true));
+
+    await typeAndSubmit(instance, "/config set orchestrator.enabled true");
+    await waitForFrame(frame, (f) => f.includes("Orch: not attached"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: not attached"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("drives Footer and Status from fresh slots on /clear for listed and never-listed Planners", async () => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-clear-"), "config.json"));
+    const orchestrator = plannerConfig(true);
+    configStore.update({ orchestrator });
+    const { server, store, client, instance } = await mountRealApp({}, { localConfigStore: configStore });
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const oldSocket = connectAsShim(server, sockets);
+    listTools(oldSocket);
+    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+
+    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
+
+    // 1. /clear on a listed Planner creates a fresh session with a new slot and revokes the closed session's slot.
+    await act(async () => {
+      store.setActiveSession(listedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    const newsBeforeClear1 = server.requests.filter((r) => r.method === "session/new").length;
+    await typeAndSubmit(instance, "/clear");
+    await vi.waitFor(() =>
+      expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear1 + 1),
+    );
+    await vi.waitFor(() => expect(oldSocket.destroyed).toBe(true));
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+
+    const clearedSocket = connectAsShim(server, sockets, "session/new");
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: connected · tools not listed"));
+    listTools(clearedSocket);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+
+    // 2. /clear on a never-listed Planner keeps the replacement session unready until its own slot lists.
+    const clearedListedId = store.getActiveSessionId()!;
+    await act(async () => {
+      store.setActiveSession(neverListedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    const newsBeforeClear2 = server.requests.filter((r) => r.method === "session/new").length;
+    await typeAndSubmit(instance, "/clear");
+    await vi.waitFor(() =>
+      expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear2 + 1),
+    );
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator: attached"));
+
+    // 3. /clear while disabled sends mcpServers: [] and revokes the old slot; re-enabling shows not attached.
+    await act(async () => {
+      store.setActiveSession(clearedListedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    await typeAndSubmit(instance, "/config set orchestrator.enabled false");
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
+    const newsBeforeClear3 = server.requests.filter((r) => r.method === "session/new").length;
+    await typeAndSubmit(instance, "/clear");
+    await vi.waitFor(() =>
+      expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear3 + 1),
+    );
+    expect(server.requests.filter((r) => r.method === "session/new").at(-1)!.params.mcpServers).toEqual([]);
+    await vi.waitFor(() => expect(clearedSocket.destroyed).toBe(true));
+
+    await typeAndSubmit(instance, "/config set orchestrator.enabled true");
+    await waitForFrame(frame, (f) => f.includes("Orch: not attached"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: not attached"));
     expect(server.invariantErrors).toEqual([]);
   });
 

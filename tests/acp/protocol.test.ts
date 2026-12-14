@@ -3226,6 +3226,95 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         ]);
       },
     },
+    {
+      row: "reload replaces the live slot, revokes the old shim, and waits for the new slot to connect and list",
+      run: async () => {
+        const ctx = await startPlanner();
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+        const original = ctx.server.requests.find((r) => r.method === "session/new")!.params;
+        await ctx.client.reloadSession(ctx.parentId);
+
+        // Replacement must drop link back to attached (not inherit listed from the old slot)
+        // and revoke the old shim socket + token.
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+
+        const stale = await connectMcpClientFromNewSession(original);
+        cleanups.push(() => stale.close());
+        await expect(stale.listTools()).rejects.toThrow("socket closed");
+
+        const reload = ctx.server.requests.find((r) => r.method === "session/load")!.params;
+        expect(mcpEnvironment(reload).get("SUPERGRAVITY_MCP_PORT")).toBe(
+          mcpEnvironment(original).get("SUPERGRAVITY_MCP_PORT"),
+        );
+        expect(mcpEnvironment(reload).get("SUPERGRAVITY_PARENT_SESSION_ID")).not.toBe(
+          mcpEnvironment(original).get("SUPERGRAVITY_PARENT_SESSION_ID"),
+        );
+
+        const replacement = await connectMcpClientFromNewSession(reload);
+        cleanups.push(() => replacement.close());
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("connected"));
+        await replacement.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+        const res = await replacement.callDelegateTask({ task: "after reload" });
+        expect(res.status).toBe("completed");
+      },
+    },
+    {
+      row: "reload while disabled sends empty mcpServers, revokes the old slot, and releases the idle bridge",
+      run: async () => {
+        const ctx = await startPlanner();
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+        const port = Number(
+          mcpEnvironment(ctx.server.requests.find((r) => r.method === "session/new")!.params).get(
+            "SUPERGRAVITY_MCP_PORT",
+          ),
+        );
+
+        ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
+        await ctx.client.reloadSession(ctx.parentId);
+
+        const reload = ctx.server.requests.find((r) => r.method === "session/load")!.params;
+        expect(reload.mcpServers).toEqual([]);
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBeUndefined();
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+
+        // Last binding was revoked while disabled: the idle TCP bridge must be closed.
+        await vi.waitFor(async () => {
+          await expect(
+            new Promise<void>((resolve, reject) => {
+              const probe = net.createConnection({ host: "127.0.0.1", port });
+              probe.once("connect", () => {
+                probe.destroy();
+                resolve();
+              });
+              probe.once("error", reject);
+            }),
+          ).rejects.toThrow();
+        });
+      },
+    },
+    {
+      row: "add-dir replaces the live slot and revokes the old shim",
+      run: async () => {
+        const ctx = await startPlanner();
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+
+        const resumed = ctx.server.requests.find((r) => r.method === "session/resume")!.params;
+        const replacement = await connectMcpClientFromNewSession(resumed);
+        cleanups.push(() => replacement.close());
+        await replacement.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+      },
+    },
   ])("attachment facts through the client: $row", async ({ run }) => {
     await run();
   });
@@ -4671,7 +4760,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(unbindRes.status).toBe("cancelled");
     expect(unbindRes.reusable_for_seconds).toBe(0);
 
-    // 5. Disabling orchestrator closes MCP server and returns empty MCP list
+    // 5. Disabling orchestrator returns empty MCP list for new sessions
     client.updateOrchestratorConfig({
       ...DEFAULT_ORCHESTRATOR_CONFIG,
       enabled: false,
@@ -4682,6 +4771,188 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     });
 
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("preserves the bound bridge across disable -> re-enable, rejects new starts, settles queued work, allows running work to finish or cancel, and releases idle resources", async () => {
+    const heldPrompts: Array<{ sessionId: string; finish: (stopReason?: string) => void }> = [];
+    const ctx = await startPlanner(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          heldPrompts.push({
+            sessionId: sid,
+            finish: (stopReason = "end_turn") => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `done:${sid}` } },
+              });
+              child.respond(msg.id!, { stopReason });
+            },
+          });
+        },
+        onSessionCancel: (msg) => {
+          const sid = String(msg.params?.sessionId);
+          const idx = heldPrompts.findIndex((p) => p.sessionId === sid);
+          if (idx !== -1) {
+            heldPrompts.splice(idx, 1)[0]!.finish("cancelled");
+          }
+        },
+      },
+      { maxParallel: 1 },
+    );
+    await ctx.mcp.listTools();
+    await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+    const originalParams = ctx.server.requests.find((r) => r.method === "session/new")!.params;
+    const originalPort = Number(mcpEnvironment(originalParams).get("SUPERGRAVITY_MCP_PORT"));
+
+    // Start one running Builder and queue a second delegation behind maxParallel=1.
+    const runningP = ctx.mcp.callDelegateTask({ task: "running before disable" });
+    await vi.waitFor(() => expect(heldPrompts).toHaveLength(1));
+    const queuedP = ctx.mcp.callDelegateTask({ task: "queued before disable" });
+    // Yield a microtask so the queued call enters OrchestratorManager's FIFO queue.
+    await new Promise((r) => setImmediate(r));
+
+    // Disable orchestrator while running + queued work exist on a live Planner.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 1 });
+
+    // Queued work settles immediately.
+    const queuedRes = await queuedP;
+    expect(queuedRes.status).toBe("cancelled");
+
+    // New starts while disabled are rejected without spawning a Builder.
+    const rejectedRes = await ctx.mcp.callDelegateTask({ task: "new start while disabled" });
+    expect(rejectedRes.status).toBe("error");
+    expect(heldPrompts).toHaveLength(1);
+
+    // New sessions created while disabled attach no new slots.
+    const unattachedId = await ctx.client.createSession("/repo", { role: "planner" });
+    const unattachedReq = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
+    expect(unattachedReq.mcpServers).toEqual([]);
+    expect(ctx.store.getSession(unattachedId)?.orchestratorLink).toBeUndefined();
+
+    // Already-running work finishes cleanly over the preserved bridge.
+    heldPrompts.shift()!.finish("end_turn");
+    const runningRes = await runningP;
+    expect(runningRes.status).toBe("completed");
+    expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+
+    // Re-enable on the SAME bridge: existing Planner delegates without reconnect, and new Planner shares port.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 1 });
+    const cancelTargetP = ctx.mcp.callDelegateTask({ task: "cancel while disabled" });
+    await vi.waitFor(() => expect(heldPrompts).toHaveLength(1));
+
+    // Disable again and cancel the running work via parent cancelTurn.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 1 });
+    await ctx.client.cancelTurn(ctx.parentId);
+    const cancelledRes = await cancelTargetP;
+    expect(cancelledRes.status).toBe("cancelled");
+
+    // Re-enable and create a second Planner: must reuse the exact same bridge port with its own token.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 2 });
+    const secondId = await ctx.client.createSession("/repo", { role: "planner" });
+    const secondReq = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
+    expect(Number(mcpEnvironment(secondReq).get("SUPERGRAVITY_MCP_PORT"))).toBe(originalPort);
+    expect(mcpEnvironment(secondReq).get("SUPERGRAVITY_MCP_TOKEN")).not.toBe(
+      mcpEnvironment(originalParams).get("SUPERGRAVITY_MCP_TOKEN"),
+    );
+    const secondMcp = await connectMcpClientFromNewSession(secondReq);
+    cleanups.push(() => secondMcp.close());
+    await secondMcp.listTools();
+    await vi.waitFor(() => expect(ctx.store.getSession(secondId)?.orchestratorLink).toBe("listed"));
+
+    // Disable, close first Planner: bridge stays alive for second Planner, first slot is revoked.
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 2 });
+    await ctx.client.closeSession(ctx.parentId);
+    await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+    await expect(secondMcp.listTools()).resolves.toBeDefined();
+
+    // Close the last bound Planner: idle bridge is now released and stops listening.
+    await ctx.client.closeSession(secondId);
+    await expect(secondMcp.listTools()).rejects.toThrow("socket closed");
+    await vi.waitFor(async () => {
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const probe = net.createConnection({ host: "127.0.0.1", port: originalPort });
+          probe.once("connect", () => {
+            probe.destroy();
+            resolve();
+          });
+          probe.once("error", reject);
+        }),
+      ).rejects.toThrow();
+    });
+  });
+
+  it("handles pending bridge startup races across disable and re-enable without leaking a listening server or throwing on session creation", async () => {
+    const origStart = OrchestratorMcpServer.prototype.start;
+    let releaseStart: (() => void) | null = null;
+    const startedPorts: number[] = [];
+    const startSpy = vi.spyOn(OrchestratorMcpServer.prototype, "start").mockImplementation(async function (
+      this: OrchestratorMcpServer,
+    ) {
+      const port = await origStart.call(this);
+      startedPorts.push(port);
+      if (releaseStart) {
+        await new Promise<void>((resolve) => {
+          const prev = releaseStart;
+          releaseStart = () => {
+            prev?.();
+            resolve();
+          };
+        });
+      }
+      return port;
+    });
+    cleanups.push(() => startSpy.mockRestore());
+
+    const ctx = createConnectedClient({}, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+    cleanups.push(async () => {
+      await ctx.client.stop();
+      expect(ctx.server.invariantErrors).toEqual([]);
+    });
+    await ctx.client.start();
+
+    // Race A: disable while startup is pending -> session gets no slot (no throw) and started server is closed.
+    releaseStart = () => {};
+    const pendingSlotA = ctx.client.orchestrator.getMcpServersForNewSession();
+    await vi.waitFor(() => expect(startedPorts).toHaveLength(1));
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
+    const releaseA = releaseStart;
+    releaseStart = null;
+    releaseA?.();
+    await expect(pendingSlotA).resolves.toEqual({ slotId: undefined, mcpServers: [] });
+    const leakedPort = startedPorts[0]!;
+    await vi.waitFor(async () => {
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const probe = net.createConnection({ host: "127.0.0.1", port: leakedPort });
+          probe.once("connect", () => {
+            probe.destroy();
+            resolve();
+          });
+          probe.once("error", reject);
+        }),
+      ).rejects.toThrow();
+    });
+
+    // Race B: enable -> pending start -> disable -> re-enable with new maxParallel -> single bridge with updated tool options.
+    releaseStart = () => {};
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 2 });
+    const pendingSlotB = ctx.client.orchestrator.getMcpServersForNewSession();
+    await vi.waitFor(() => expect(startedPorts).toHaveLength(2));
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 2 });
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 5 });
+    const releaseB = releaseStart;
+    releaseStart = null;
+    releaseB?.();
+    const resultB = await pendingSlotB;
+    expect(resultB.slotId).toBeDefined();
+    expect(resultB.mcpServers).toHaveLength(1);
+    const mcp = await connectMcpClientFromNewSession({ mcpServers: resultB.mcpServers });
+    cleanups.push(() => mcp.close());
+    const listed = (await mcp.listTools()) as { tools: Array<{ description: string }> };
+    expect(listed.tools[0]!.description).toContain("Max parallel: 5");
   });
 
   it("restores saved model, effort, and mode even when session/load omits catalogs or returns expanded model IDs", async () => {
