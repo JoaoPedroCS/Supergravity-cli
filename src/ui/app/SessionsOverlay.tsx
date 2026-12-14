@@ -10,6 +10,7 @@ import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { BadgeSummary, SessionState, MascotState, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
+import { latestActivity, rowText, WIDE_AGENTS_COLUMNS } from "../agent-activity.js";
 import { mergeOpenSessionBadges } from "../checkout-sharing.js";
 import { ResumePicker, type ResumeListState } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
@@ -320,6 +321,14 @@ export function SessionsOverlay({
   const defaultModeId = preview.modeId;
   const defaultModeName = (template ?? fallbackSession)?.availableModes.find((m) => m.id === defaultModeId)?.name;
 
+  const wide = focus === "open" && columns >= WIDE_AGENTS_COLUMNS;
+  const subscribeActivity = useCallback(
+    (listener: () => void) => (wide ? store.subscribeActivity(listener) : () => {}),
+    [store, wide],
+  );
+  const getActivity = useCallback(() => (wide ? store.getActivityRevision() : 0), [store, wide]);
+  const activityRevision = useSyncExternalStore(subscribeActivity, getActivity, getActivity);
+
   const sessionPreviews = useMemo<Readonly<Record<string, SessionPreviewInfo>>>(() => {
     const map: Record<string, SessionPreviewInfo> = {};
     for (const badge of badges) {
@@ -334,6 +343,7 @@ export function SessionsOverlay({
         : undefined;
       map[sess.sessionId] = {
         modelId: sess.modelId,
+        ...(wide ? { activity: latestActivity(sess) } : {}),
         modelName,
         availableModels: sess.availableModels,
         ...(sess.thoughtLevel ? { effort: sess.thoughtLevel } : {}),
@@ -363,7 +373,10 @@ export function SessionsOverlay({
             builderEffort: orchestratorConfig?.builder.effort ?? "medium",
           }
         : undefined;
+      const firstPrompt = wide ? rowText(u.firstPrompt) : "";
       map[u.sessionId] = {
+        modelIsDefault: !meta?.modelId && !u.modelId,
+        ...(firstPrompt && (meta?.title || u.title) ? { activity: `First: ${firstPrompt}` } : {}),
         modelId,
         ...(modelName ? { modelName } : {}),
         availableModels: defaultModels,
@@ -379,6 +392,8 @@ export function SessionsOverlay({
     return map;
   }, [
     badges,
+    wide,
+    activityRevision,
     unloadedSessions,
     store,
     localMeta,

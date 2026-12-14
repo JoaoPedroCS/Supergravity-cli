@@ -5,6 +5,7 @@ import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, SessionBadge } from "../types/acp.js";
 import type { CheckoutMark } from "./checkout-sharing.js";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
+import { rowText, WIDE_AGENTS_COLUMNS } from "./agent-activity.js";
 import { formatShortModelLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
@@ -231,94 +232,90 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
             const progressText = progress ? `${progress.done}/${progress.total}` : "";
             const showBadge = badge.badge !== "Working" && badge.badge !== "Idle";
 
-            if (isBuilder) {
-              const preview = sessionPreviews?.[badge.sessionId];
-              const fallbackModel = preview?.modelId || localMeta?.[badge.sessionId]?.modelId;
-              const rawLabel = !displayTitle.isPlaceholder
-                ? displayTitle.text
-                : fallbackModel
-                  ? formatShortModelLabel(fallbackModel, preview?.availableModels)
-                  : displayTitle.text;
-              const prefix = nested ? "  └ Builder · " : "Builder · ";
-              const builderStatusText = showBadge
-                ? null
-                : badge.badge === "Working"
-                  ? "· working"
-                  : `· ${builderTtl?.[badge.sessionId] ?? "idle"}`;
-              const reserved =
-                2 +
-                prefix.length +
-                (showBadge ? badge.badge.length + 3 : 0) +
-                (builderStatusText ? builderStatusText.length + 1 : 0) +
-                (isActive ? 10 : 0) +
-                (progressText ? progressText.length + 1 : 0) +
-                2;
-              const checkoutFit = fitCheckoutMark(
-                checkoutMarks?.get(badge.sessionId),
-                cellWidth(rawLabel),
-                effectiveColumns - 4 - reserved,
-              );
-              const labelText = truncateCells(
-                rawLabel,
-                Math.max(8, effectiveColumns - 4 - reserved - checkoutFit.columns),
-              );
-              return (
-                <Box key={badge.sessionId} flexDirection="row" gap={1}>
-                  <Text color={isSelected ? accent : undefined}>{isSelected ? "›" : " "}</Text>
-                  <Text wrap="truncate">
-                    {nested ? <Text dimColor>{"  └ "}</Text> : null}
-                    <Text color={semantic.toolSubagent} bold={isSelected}>
-                      {"Builder · "}
-                    </Text>
-                    <SessionLabel text={labelText} color={accentColor} isPlaceholder={false} selected={isSelected} />
-                  </Text>
-                  <CheckoutMarkText ref={checkoutFit.ref} tag={checkoutFit.tag} color={semantic.statusWarning} />
-                  {showBadge ? (
-                    <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>[{badge.badge}]</Text>
-                  ) : builderStatusText ? (
-                    <Text
-                      color={badge.badge === "Working" ? semantic.toolSubagent : undefined}
-                      dimColor={badge.badge !== "Working"}
-                    >
-                      {builderStatusText}
-                    </Text>
-                  ) : null}
-                  {progressText ? <Text dimColor>{progressText}</Text> : null}
-                  {isActive ? <Text dimColor>· current</Text> : null}
-                </Box>
-              );
-            }
-
-            const reserved =
-              2 +
-              (showBadge ? badge.badge.length + 3 : 0) +
-              (isActive ? 10 : 0) +
-              (progressText ? progressText.length + 1 : 0) +
-              2;
-            const checkoutFit = fitCheckoutMark(
-              checkoutMarks?.get(badge.sessionId),
-              cellWidth(displayTitle.text),
-              effectiveColumns - 4 - reserved,
-            );
-            const titleText = truncateCells(
-              displayTitle.text,
-              Math.max(8, effectiveColumns - 4 - reserved - checkoutFit.columns),
-            );
+            const preview = sessionPreviews?.[badge.sessionId];
+            const modelId = preview?.modelIsDefault
+              ? undefined
+              : preview?.modelId || localMeta?.[badge.sessionId]?.modelId;
+            const model = modelId ? rowText(formatShortModelLabel(modelId, preview?.availableModels)) : "";
+            const useModelTitle = isBuilder && displayTitle.isPlaceholder && !!model;
+            const title = useModelTitle ? model : displayTitle.text;
+            const titleWidth = cellWidth(title);
+            const mark = checkoutMarks?.get(badge.sessionId);
+            const indent = nested ? "  └ " : "";
+            let prefix = isBuilder ? "Builder · " : "";
+            let status =
+              isBuilder && !showBadge
+                ? `· ${badge.badge === "Working" ? "working" : (builderTtl?.[badge.sessionId] ?? "idle")}`
+                : "";
+            let current = isActive;
+            let progressLabel = progressText;
+            // Keep the selector, title pill, attention and at least the warning glyph.
+            const base = effectiveColumns - 4 - 2 - 2 - indent.length - (showBadge ? badge.badge.length + 3 : 0);
+            const remaining = () =>
+              base -
+              prefix.length -
+              (status ? status.length + 1 : 0) -
+              (current ? 10 : 0) -
+              (progressLabel ? progressLabel.length + 1 : 0);
+            const minimum = Math.min(8, titleWidth) + (mark?.shared ? cellWidth(SHARED_TAG_SHORT) + 1 : 0);
+            if (remaining() < minimum) current = false;
+            if (remaining() < minimum) progressLabel = "";
+            if (remaining() < minimum) status = "";
+            if (remaining() < minimum && isBuilder) prefix = nested ? "" : "B · ";
+            const available = remaining();
+            const checkoutFit = fitCheckoutMark(mark, titleWidth, available);
+            const titleSpace = available - checkoutFit.columns;
+            const spare =
+              effectiveColumns >= WIDE_AGENTS_COLUMNS ? titleSpace - Math.min(titleWidth, TITLE_KEEP_COLUMNS) : 0;
+            // Align the two right-hand columns until the row needs their space.
+            const showModel = !useModelTitle && !!model && spare >= 10;
+            const modelWidth = spare >= 30 ? 18 : showModel ? Math.min(18, spare - 1) : 0;
+            const modelText = showModel ? truncateCells(model, modelWidth) : "";
+            const activityWidth = Math.min(36, spare - modelWidth - 2);
+            const activity = activityWidth >= 10 ? truncateCells(preview?.activity ?? "", activityWidth) : "";
+            const detailsWidth = modelText || activity ? modelWidth + (activityWidth >= 10 ? 1 + activityWidth : 0) : 0;
+            const titleText = truncateCells(title, Math.max(1, titleSpace - (detailsWidth ? detailsWidth + 1 : 0)));
             return (
               <Box key={badge.sessionId} flexDirection="row" gap={1}>
                 <Text color={isSelected ? accent : undefined}>{isSelected ? "›" : " "}</Text>
-                <SessionLabel
-                  text={titleText}
-                  color={accentColor}
-                  isPlaceholder={displayTitle.isPlaceholder}
-                  selected={isSelected}
-                />
+                <Text wrap="truncate">
+                  {nested ? <Text dimColor>{indent}</Text> : null}
+                  {prefix ? (
+                    <Text color={semantic.toolSubagent} bold={isSelected}>
+                      {prefix}
+                    </Text>
+                  ) : null}
+                  <SessionLabel
+                    text={titleText}
+                    color={accentColor}
+                    isPlaceholder={!isBuilder && displayTitle.isPlaceholder}
+                    selected={isSelected}
+                  />
+                </Text>
                 <CheckoutMarkText ref={checkoutFit.ref} tag={checkoutFit.tag} color={semantic.statusWarning} />
                 {showBadge ? (
                   <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>[{badge.badge}]</Text>
                 ) : null}
-                {progressText ? <Text dimColor>{progressText}</Text> : null}
-                {isActive ? <Text dimColor>· current</Text> : null}
+                {status ? (
+                  <Text
+                    color={badge.badge === "Working" ? semantic.toolSubagent : undefined}
+                    dimColor={badge.badge !== "Working"}
+                  >
+                    {status}
+                  </Text>
+                ) : null}
+                {progressLabel ? <Text dimColor>{progressLabel}</Text> : null}
+                {current ? <Text dimColor>· current</Text> : null}
+                {detailsWidth ? (
+                  <Box flexGrow={1} justifyContent="flex-end">
+                    <Box width={detailsWidth} gap={1}>
+                      <Box width={modelWidth}>
+                        <Text dimColor>{modelText}</Text>
+                      </Box>
+                      {activity ? <Text dimColor>{activity}</Text> : null}
+                    </Box>
+                  </Box>
+                ) : null}
               </Box>
             );
           }

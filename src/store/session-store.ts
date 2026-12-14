@@ -97,6 +97,8 @@ export class SessionStore {
   private activeSessionId: string | null = null;
   private agentInfo: AgentInfo | null = null;
   private accountTier: AccountTier | null = null;
+  private readonly activityListeners = new Set<() => void>();
+  private activityRevision = 0;
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
   private localMeta: SessionLocalMetaMap;
   private agyNewSessionBaseline: SessionSettings | null = null;
@@ -644,6 +646,28 @@ export class SessionStore {
     };
   }
 
+  getActivityRevision(): number {
+    return this.activityRevision;
+  }
+
+  /** Only wide Agents rows need background chunks that leave the badge unchanged. */
+  subscribeActivity(listener: () => void): () => void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        listener();
+      }, this.badgeThrottleMs);
+      timer.unref?.();
+    };
+    this.activityListeners.add(schedule);
+    return () => {
+      this.activityListeners.delete(schedule);
+      clearTimeout(timer);
+    };
+  }
+
   subscribeBadges(listener: () => void): () => void {
     this.badgeListeners.add(listener);
     return () => {
@@ -763,6 +787,17 @@ export class SessionStore {
   private commitSession(prev: SessionState | undefined, next: SessionState, coalesce = false): void {
     const stored = this.withCachedFirstPrompt(prev, next);
     this.sessions.set(stored.sessionId, stored);
+    if (
+      prev?.activeTurn !== stored.activeTurn ||
+      prev?.entries !== stored.entries ||
+      prev?.pendingPermission !== stored.pendingPermission ||
+      prev?.modelId !== stored.modelId ||
+      prev?.availableModels !== stored.availableModels ||
+      prev?.errorMessage !== stored.errorMessage
+    ) {
+      this.activityRevision++;
+      for (const listener of this.activityListeners) listener();
+    }
     const badgeChanged =
       prev === undefined ||
       prev.title !== stored.title ||
