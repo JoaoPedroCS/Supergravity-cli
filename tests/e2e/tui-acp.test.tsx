@@ -5,13 +5,20 @@ import os from "node:os";
 import path from "node:path";
 import { cleanup, render } from "ink-testing-library";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../src/acp/remote-control.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
-import { createInMemoryOpenSessionsStore } from "../../src/store/local-open-sessions.js";
+import {
+  createInMemoryOpenSessionsStore,
+  createLocalOpenSessionsStore,
+  loadOpenSessions,
+} from "../../src/store/local-open-sessions.js";
+import { tryAcquireFileLock } from "../../src/store/state-lock.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import {
+  createInMemoryConfigStore,
   createLocalConfigStore,
   DEFAULT_ORCHESTRATOR_CONFIG,
   type OrchestratorConfig,
@@ -21,6 +28,7 @@ import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
+import { ASK_QUESTION_ENTER_GUARD_MS } from "../../src/ui/AskQuestionPicker.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import {
   createConnectedClient,
@@ -28,6 +36,7 @@ import {
   FakeAgyServer,
   type FakeAgyHandlers,
   type FakeChildProcess,
+  type RpcMessage,
 } from "../helpers/fake-agy.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
@@ -437,21 +446,87 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
     });
 
+    function initNotes(workspace: string) {
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], {
+          cwd: workspace,
+          env: gitEnvFor(workspace),
+          stdio: "ignore",
+        });
+      git("init", "-q");
+      fs.writeFileSync(path.join(workspace, "notes.txt"), "zero\nfirst\none\ntwo\n");
+      git("add", "notes.txt");
+      git("commit", "-q", "-m", "init");
+    }
+
+    it.each([true, false])(
+      "focuses a replacement at 54x14 and restores /diff after resize with hints %s",
+      async (showHints) => {
+        const workspaceRoot = mkTemp("sgy-diff-");
+        initNotes(workspaceRoot);
+        fs.writeFileSync(path.join(workspaceRoot, "notes.txt"), "zero\nfirst\none\nchanged\n");
+        fs.writeFileSync(path.join(workspaceRoot, "other.txt"), "another file\n");
+        const { client, store, server } = createConnectedClient({});
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+        store.setActiveSession(await client.createSession(workspaceRoot));
+        const tty = await renderTty(
+          <App
+            client={client}
+            store={store}
+            workspaceRoot={workspaceRoot}
+            localConfigStore={createInMemoryConfigStore({ showHints })}
+          />,
+          { columns: 54, rows: 14 },
+        );
+        const frame = tty.getLastFrame;
+        const press = async (key: string) =>
+          act(async () => {
+            tty.stdin.write(key);
+          });
+        try {
+          await press("/diff");
+          await press("\r");
+          await waitForFrame(frame, (f) => f.includes("notes.txt"));
+          await press("\r");
+          await waitForFrame(frame, (f) => f.includes("- two") && f.includes("+ changed"));
+          expect(frame()).toContain("Not attributed to sessions");
+          expect(frame()).toContain("notes.txt");
+          expect(frame().includes("← files")).toBe(showHints);
+          expect(frame().trimEnd().split("\n").length).toBeLessThanOrEqual(14);
+          await press("\x1b[H");
+          await waitForFrame(frame, (f) => f.includes("@@") && f.includes("zero"));
+          await press("\x1b[F");
+          await waitForFrame(frame, (f) => f.includes("- two") && f.includes("+ changed"));
+          await press("\x1b[D");
+          await waitForFrame(frame, (f) => f.includes("file 1/2"));
+          await press("\x1b[B");
+          await waitForFrame(frame, (f) => f.includes("other.txt") && f.includes("file 2/2"));
+          await press("\x1b[A");
+          await press("\r");
+          await waitForFrame(frame, (f) => f.includes("+ changed"));
+          await tty.resize(120, 36);
+          await waitForFrame(frame, (f) => f.includes("Untracked (1)") && f.includes("+ changed"));
+          expect(frame()).toContain("- two");
+          expect(frame()).toContain("Not attributed to sessions");
+          await press("q");
+          await waitForFrame(frame, (f) => !f.includes("Not attributed to sessions") && f.includes("Ctx:"));
+          expect(server.prompts).toEqual([]);
+        } finally {
+          await tty.unmount();
+        }
+      },
+    );
+
     const rows: SlashRow[] = [
       {
         name: "/diff lists a modified file and opens its hunk, locally even when agy advertises diff",
         handlers: advertise("diff"),
         run: async (c) => {
-          const git = (...args: string[]) =>
-            execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], {
-              cwd: c.workspace,
-              env: gitEnvFor(c.workspace),
-              stdio: "ignore",
-            });
-          git("init", "-q");
-          fs.writeFileSync(path.join(c.workspace, "notes.txt"), "one\ntwo\n");
-          git("add", "notes.txt");
-          git("commit", "-q", "-m", "init");
+          initNotes(c.workspace);
           fs.appendFileSync(path.join(c.workspace, "notes.txt"), "three\n");
           const requests = c.server.requests.length;
           await c.submit("/diff");
@@ -914,6 +989,172 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     return store;
   }
 
+  it.each(["save", "skip", "failure"] as const)("first launch %s keeps setup keys local", async (action) => {
+    const file = path.join(mkTemp("sgy-setup-"), "config.json");
+    const localConfigStore = createLocalConfigStore(file);
+    const update = vi.spyOn(localConfigStore, "update");
+    const { instance, server } = await mountRealApp({}, { localConfigStore, firstLaunch: true });
+    const frame = () => instance.lastFrame() ?? "";
+    await waitForFrame(frame, (f) => /Esc.*skip/.test(f));
+    await writeKeys(instance, ["ignored", "\x1b[C", "\x1b[B", " ", "\x1b[B", " ", "\x1b[B", " ", "\x1b[B"]);
+    await waitForFrame(frame, (f) => f.includes("compact") && f.includes("? for shortcuts"));
+    await writeKeys(instance, [" "]);
+    await waitForFrame(frame, (f) => /Hints.*off/.test(f));
+    expect(frame()).not.toContain("? for shortcuts");
+    expect(update).not.toHaveBeenCalled();
+    if (action === "failure") fs.mkdirSync(file);
+    if (action === "skip") await pressEsc(instance.stdin);
+    else await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => f.includes("Ctx:"));
+    expect(update).toHaveBeenCalledTimes(1);
+    if (action === "failure") {
+      expect(frame()).toContain("Failed to save");
+      expect(localConfigStore.get().setupCompleted).toBeUndefined();
+    } else {
+      const saved = createLocalConfigStore(file).get();
+      expect(saved.setupCompleted).toBe(true);
+      if (action === "skip") expect(update).toHaveBeenCalledWith({ setupCompleted: true });
+      else
+        expect(saved).toMatchObject({
+          theme: "dark",
+          chrome: "compact",
+          colorblind: true,
+          reducedMotion: true,
+          showHints: false,
+        });
+    }
+    await typeAndSubmit(instance, "hello");
+    await vi.waitFor(() => expect(server.prompts.map((p) => p.prompt)).toEqual([[{ type: "text", text: "hello" }]]));
+  });
+
+  it("keeps setup focus and draft across tiny and wide Ink frames, honoring forced motion", async () => {
+    vi.stubEnv("SUPERGRAVITY_REDUCED_MOTION", "1");
+    const { client, server, store } = createConnectedClient({});
+    stopClients.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    await client.start();
+    store.setActiveSession(await client.createSession("/workspace/app"));
+    const localConfigStore = createInMemoryConfigStore({ reducedMotion: false });
+    const tty = await renderTty(
+      React.createElement(App, {
+        client,
+        store,
+        localConfigStore,
+        workspaceRoot: "/workspace/app",
+        firstLaunch: true,
+        detectedBackground: "light",
+      }),
+    );
+    const frame = tty.getLastFrame;
+    try {
+      await waitForFrame(frame, (f) => f.includes("Supergravity · light") && f.includes("Run the tests"));
+      await act(async () => {
+        tty.stdin.write("\x1b[C\x1b[B");
+      });
+      await waitForFrame(frame, (f) => f.includes("Supergravity · dark") && f.includes("❯ Chrome"));
+      await tty.resize(54, 14);
+      await waitForFrame(
+        frame,
+        (f) => f.includes("❯ Chrome") && f.includes("Run the tests") && f.includes("Ask anything"),
+      );
+      expect(frame().trimEnd().split("\n").length).toBeLessThanOrEqual(14);
+      await tty.resize(26, 4);
+      await waitForFrame(frame, (f) => f.includes("❯ Chrome") && !f.includes("Run the tests"));
+      expect(frame().trimEnd().split("\n").length).toBeLessThanOrEqual(4);
+      await act(async () => {
+        tty.stdin.write(" ");
+      });
+      await tty.resize(80, 24);
+      await waitForFrame(frame, (f) => /❯ Chrome +compact/.test(f) && f.includes("Enter save"));
+      await act(async () => {
+        tty.stdin.write("\x1b[B\x1b[B");
+      });
+      await waitForFrame(frame, (f) => /❯ Reduce motion.*forced/.test(f));
+      await act(async () => {
+        tty.stdin.write(" ");
+      });
+      await act(async () => {
+        tty.stdin.write("\r");
+      });
+      await waitForFrame(frame, (f) => f.includes("Ctx:"));
+      expect(localConfigStore.get()).toMatchObject({ reducedMotion: false, theme: "dark", chrome: "compact" });
+      expect(server.prompts).toEqual([]);
+    } finally {
+      await tty.unmount();
+    }
+  });
+
+  it("reopens setup from Config and discards changes under NO_COLOR", async () => {
+    vi.stubEnv("NO_COLOR", "1");
+    const localConfigStore = createInMemoryConfigStore({ showHints: false });
+    const before = localConfigStore.get();
+    const { instance, server } = await mountRealApp({}, { localConfigStore });
+    const frame = () => instance.lastFrame() ?? "";
+    // A new draft can arrive in the same tick as the command opens Settings.
+    await act(async () => {
+      instance.stdin.write("/config");
+      instance.stdin.write("\r");
+      instance.stdin.write("keep my draft");
+    });
+    await waitForFrame(frame, (f) => f.includes("Quota polling"));
+    await writeKeys(instance, ["setup", "\r"]);
+    await waitForFrame(frame, (f) => /Esc.*cancel/.test(f));
+    expect(frame()).not.toMatch(COLOR_SGR);
+    expect(frame()).toContain("forced");
+    await writeKeys(instance, ["\x1b[B", " "]);
+    await waitForFrame(frame, (f) => f.includes("compact"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && f.includes("keep my draft"));
+    expect(localConfigStore.get()).toBe(before);
+    expect(server.prompts).toEqual([]);
+  });
+
+  it("toggles routine hints live while keeping help searchable, interrupts and queued text visible", async () => {
+    const localConfigStore = createInMemoryConfigStore();
+    let finish = () => {};
+    const { instance, server } = await mountRealApp(
+      {
+        onSessionPrompt(msg, child) {
+          finish = () => child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { localConfigStore },
+    );
+    const frame = () => instance.lastFrame() ?? "";
+    await waitForFrame(frame, (f) => f.includes("? for shortcuts"));
+    await typeAndSubmit(instance, "/config");
+    await waitForFrame(frame, (f) => f.includes("Quota polling"));
+    await writeKeys(instance, ["show hints"]);
+    await waitForFrame(frame, (f) => /Show hints.*on/.test(f));
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => /Show hints.*off/.test(f));
+    expect(frame()).not.toContain("switch tab");
+    expect(localConfigStore.get().showHints).toBe(false);
+    await pressEsc(instance.stdin);
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Search:"));
+    expect(frame()).not.toMatch(/for shortcuts|to cycle|available commands|All shortcuts|for sessions/);
+    await typeAndSubmit(instance, "/help");
+    await waitForFrame(frame, (f) => f.includes("Search:"));
+    await writeKeys(instance, ["interrupt"]);
+    await waitForFrame(frame, (f) => f.includes("Search: interrupt") && f.includes("Ctrl+X"));
+    expect(frame()).not.toContain("to filter");
+    await pressEsc(instance.stdin);
+    await pressEsc(instance.stdin);
+    await typeAndSubmit(instance, "first");
+    await waitForFrame(frame, (f) => f.includes("Esc to interrupt"));
+    await typeAndSubmit(instance, "second");
+    await waitForFrame(frame, (f) => f.includes("1 queued") && f.includes("second"));
+    expect(frame()).not.toMatch(/send now|↑ edit/);
+    expect(server.prompts.map((p) => p.prompt)).toEqual([[{ type: "text", text: "first" }]]);
+    finish();
+    await vi.waitFor(() => expect(server.prompts[1]?.prompt).toEqual([{ type: "text", text: "second" }]));
+    finish();
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("/new applies the saved default model", async () => {
     const localConfigStore = savedConfig((c) => c.setDefaultModel("claude-opus-5-5"));
     const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
@@ -957,7 +1198,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   });
 
   it("an unadvertised default mode sends nothing", async () => {
-    const localConfigStore = savedConfig(() => {});
+    const localConfigStore = createInMemoryConfigStore();
     const { server, instance } = await mountRealApp({}, { localConfigStore });
     await typeAndSubmit(instance, "/new");
     await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2));
@@ -1118,6 +1359,245 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(1);
       await writeKeys(instance, ["\r"]);
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+    });
+
+    it("orders the full scoped /resume list newest first, excludes open and builder sessions, and resumes the intended raw ID", async () => {
+      const { server, store, instance } = await mountRealApp({
+        onSessionList: (msg, child) => {
+          if (!msg.params?.cursor) {
+            child.respond(msg.id!, {
+              sessions: [
+                { sessionId: "s-1", cwd: "/workspace/app", title: "Already open", updatedAt: "2026-12-14T12:00:00Z" },
+                {
+                  sessionId: "past-builder",
+                  cwd: "/workspace/app",
+                  title: "Release notes",
+                  updatedAt: "2026-12-14T11:59:00Z",
+                },
+                {
+                  sessionId: "shared-prefix-old",
+                  cwd: "/workspace/app",
+                  title: "Release notes",
+                  updatedAt: "2026-12-14T10:00:00Z",
+                },
+              ],
+              nextCursor: "page-2",
+            });
+          } else {
+            child.respond(msg.id!, {
+              sessions: [
+                {
+                  sessionId: "shared-prefix-new",
+                  cwd: "/workspace/app",
+                  title: "Release notes",
+                  updatedAt: "2026-12-14T11:30:00Z",
+                },
+              ],
+            });
+          }
+        },
+        onSessionLoad: (msg, child) => {
+          child.respond(msg.id!, {});
+        },
+      });
+      store.setSessionMetaBatch("past-builder", { role: "builder", parentSessionId: "s-1" });
+
+      await typeAndSubmit(instance, "/resume release");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("shared-prefix-n") && frame.includes("shared-prefix-o"),
+      );
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).not.toContain("Already open");
+      expect(frame).not.toContain("past-builder");
+      // Newer page-2 session is ordered before older page-1 session.
+      expect(frame.indexOf("shared-prefix-n")).toBeLessThan(frame.indexOf("shared-prefix-o"));
+
+      // Select the second (older) session and verify exact raw sessionId in session/load.
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("shared-prefix-old"));
+      const loadReq = server.requests.find((r) => r.method === "session/load");
+      expect(loadReq?.params?.sessionId).toBe("shared-prefix-old");
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("distinguishes loading, later-page failure, empty and populated /resume states and retries once per activation", async () => {
+      const pendingLists: Array<{ msg: RpcMessage; child: FakeChildProcess }> = [];
+
+      const { server, store, instance } = await mountRealApp(
+        {
+          onSessionList: (msg, child) => {
+            pendingLists.push({ msg, child });
+          },
+          onSessionLoad: (msg, child) => {
+            child.respond(msg.id!, {});
+          },
+        },
+        { localConfigStore: createInMemoryConfigStore({ showHints: false }) },
+      );
+
+      // Open /resume with an initial filter; hold page 1 to verify distinct loading state.
+      await typeAndSubmit(instance, "/resume au");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Loading past sessions"),
+      );
+      expect(instance.lastFrame() ?? "").toContain("filter: au");
+      expect(instance.lastFrame() ?? "").not.toContain("No past sessions");
+
+      // Page 1 returns a cursor; page 2 fails.
+      const page1 = pendingLists.shift()!;
+      page1.child.respond(page1.msg.id!, {
+        sessions: [{ sessionId: "past-p1", cwd: "/workspace/app", title: "Auth page 1" }],
+        nextCursor: "cursor-2",
+      });
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      const page2 = pendingLists.shift()!;
+      expect(page2.msg.params?.cursor).toBe("cursor-2");
+      page2.child.respondError(page2.msg.id!, -32000, "page 2 failed");
+
+      // Failed state shows error + retry hint, keeps the filter (and accepts typing), and never claims empty history.
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("page 2 failed"),
+      );
+      await act(async () => {
+        instance.stdin.write("th");
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("filter: auth"),
+      );
+      const failedFrame = instance.lastFrame() ?? "";
+      expect(failedFrame.toLowerCase()).toContain("retry");
+      expect(failedFrame).not.toContain("No past sessions");
+      expect(failedFrame).not.toContain("Auth page 1");
+
+      // Double Enter in one chunk retries only once (one request per activation).
+      await act(async () => {
+        instance.stdin.write("\r\r");
+      });
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Loading past sessions"),
+      );
+      // Pressing Ctrl+R while loading does not start a second request.
+      await act(async () => {
+        instance.stdin.write("\u0012");
+      });
+      await flushMicrotasks();
+      expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(3);
+
+      // Fail this retry too, then retry with Ctrl+R.
+      const retry1 = pendingLists.shift()!;
+      expect(retry1.msg.params?.cursor).toBeUndefined();
+      retry1.child.respondError(retry1.msg.id!, -32000, "retry failed");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("retry failed"),
+      );
+      await act(async () => {
+        instance.stdin.write("\u0012");
+      });
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(4);
+
+      // Resolve retry: populated state keeps the filter and resumes the matching session.
+      const retry2 = pendingLists.shift()!;
+      retry2.child.respond(retry2.msg.id!, {
+        sessions: [
+          { sessionId: "past-auth", cwd: "/workspace/app", title: "Auth migration" },
+          { sessionId: "past-docs", cwd: "/workspace/app", title: "Docs cleanup" },
+        ],
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Auth migration"),
+      );
+      expect(instance.lastFrame() ?? "").toContain("filter: auth");
+      expect(instance.lastFrame() ?? "").not.toContain("Docs cleanup");
+      expect(instance.lastFrame() ?? "").not.toContain("retry failed");
+
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-auth"));
+
+      // Only a successful empty result shows empty history.
+      await typeAndSubmit(instance, "/resume");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      const emptyReq = pendingLists.shift()!;
+      emptyReq.child.respond(emptyReq.msg.id!, { sessions: [] });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("No past sessions"),
+      );
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("ignores late session/list responses after /resume closes or a newer request starts", async () => {
+      const pendingLists: Array<{ msg: RpcMessage; child: FakeChildProcess }> = [];
+      const { server, instance } = await mountRealApp({
+        onSessionList: (msg, child) => {
+          pendingLists.push({ msg, child });
+        },
+      });
+
+      // Open /resume -> hold request #1, then close with Esc.
+      await typeAndSubmit(instance, "/resume");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Loading past sessions"),
+      );
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => !frame.includes("Loading past sessions") && frame.includes("Type a message to start"),
+      );
+
+      // Late error from the closed request must not show an error banner on chat.
+      const closedReq = pendingLists.shift()!;
+      closedReq.child.respondError(closedReq.msg.id!, -32000, "closed request failed");
+      await flushMicrotasks();
+      expect(instance.lastFrame() ?? "").not.toContain("closed request failed");
+
+      // Reopen /resume -> hold request #2, close and reopen again -> hold request #3.
+      await typeAndSubmit(instance, "/resume");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      const staleReq = pendingLists.shift()!;
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => !frame.includes("Loading past sessions") && frame.includes("Type a message to start"),
+      );
+
+      await typeAndSubmit(instance, "/resume");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      const freshReq = pendingLists.shift()!;
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Loading past sessions"),
+      );
+
+      // Resolve stale request #2 first: must be ignored.
+      staleReq.child.respond(staleReq.msg.id!, {
+        sessions: [{ sessionId: "past-stale", cwd: "/workspace/app", title: "Stale session" }],
+      });
+      await flushMicrotasks();
+      expect(instance.lastFrame() ?? "").toContain("Loading past sessions");
+      expect(instance.lastFrame() ?? "").not.toContain("Stale session");
+
+      // Resolve fresh request #3: appears cleanly.
+      freshReq.child.respond(freshReq.msg.id!, {
+        sessions: [{ sessionId: "past-fresh", cwd: "/workspace/app", title: "Fresh session" }],
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Fresh session"),
+      );
+      expect(instance.lastFrame() ?? "").not.toContain("Stale session");
+      expect(server.invariantErrors).toEqual([]);
     });
   });
 
@@ -1332,7 +1812,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     async function mountApprovalApp() {
       let activePromptId: number | string | null = null;
-      const mounted = await mountRealApp({
+      const handlers: FakeAgyHandlers = {
         onSetModel: (msg, child) => child.respondError(msg.id!, -32000, "model down"),
         onSessionCancel: (_msg, child) => {
           if (activePromptId != null) child.respond(activePromptId, { stopReason: "cancelled" });
@@ -1349,9 +1829,44 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             sendAsk(child, sid, { question: "Which?", options: ["A", "B", "C"], is_multi_select: true });
           if (text === "pick other") sendAsk(child, sid, { question: "Name?", options: ["Red", "Blue"] });
           if (text === "pick later") sendAsk(child, sid, { question: "Size?", options: ["Small", "Large"] });
+          if (text === "pick two") {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-ask-two",
+                name: "ask_question",
+                title: "Ask",
+                status: "pending",
+                args: {
+                  questions: [
+                    { question: "First?", options: ["Red", "Blue"] },
+                    { question: "Second?", options: ["Fast", "Slow"] },
+                  ],
+                },
+              },
+            });
+            return;
+          }
+          if (text === "pick replace") {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-ask-replace",
+                name: "ask_question",
+                title: "Ask",
+                status: "pending",
+                args: { questions: [{ question: "Old?", options: ["One", "Two"] }] },
+              },
+            });
+          }
           child.respond(msg.id!, { stopReason: "end_turn" });
           activePromptId = null;
         },
+      };
+      const mounted = await mountRealApp(handlers, {
+        localConfigStore: createInMemoryConfigStore({ showHints: false }),
       });
       const frame = () => mounted.instance.lastFrame() ?? "";
       const status = () => mounted.store.getSession(mounted.sessionId!)?.status;
@@ -1467,26 +1982,28 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
 
     it("reveals bidi controls in ask_question options while sending the raw value back to agy", async () => {
-      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick color");
       await vi.waitFor(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc dismiss"));
       expect(frame()).not.toContain("[1] Red");
+      passEnterGuard();
       await writeKeys(instance, ["\u001b[B", "\r"]);
       await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
     });
 
     it("submits comma-joined options for a multi-select ask_question", async () => {
-      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick many");
       await vi.waitFor(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("Space toggle"));
+      passEnterGuard();
       await writeKeys(instance, [" ", "\u001b[B", " ", "\r"]);
       await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("A, B"));
     });
 
     it("clears ask_question Other input on Ctrl+C without dismissing before sending retyped text", async () => {
-      const { instance, frame, status, promptTexts } = await mountApprovalApp();
+      const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick other");
       await vi.waitFor(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("Name?"));
@@ -1494,6 +2011,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(frame, (f) => f.includes("Other: xyz"));
       await writeKeys(instance, ["\u0003"]);
       await waitForFrame(frame, (f) => !f.includes("xyz") && f.includes("Name?"));
+      passEnterGuard();
       await writeKeys(instance, ["n", "e", "w", " ", "o", "n", "e", "\r"]);
       await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("new one"));
     });
@@ -1508,6 +2026,99 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(frame, (f) => f.includes("[2] Large") && !f.includes("Esc Dismiss"));
       expect(status()).toBe("idle");
       expect(server.prompts).toHaveLength(sentBefore + 1);
+    });
+
+    it("guards early Enter on ask_question open, second question, Back and replacement without leaking to the prompt", async () => {
+      const { server, sessionId, instance, frame, status, promptTexts, finishActivePrompt } = await mountApprovalApp();
+      let now = 50_000;
+      const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        // Trigger a 2-question ask_question and leave a prompt draft while the turn finishes.
+        await typeAndSubmit(instance, "pick two");
+        await vi.waitFor(() => expect(status()).toBe("working"));
+        await writeKeys(instance, ["unsent draft"]);
+        await waitForFrame(frame, (f) => f.includes("unsent draft"));
+
+        const sentBefore = server.prompts.length;
+        finishActivePrompt();
+        await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+        await waitForFrame(frame, (f) => f.includes("First?") && f.includes("Red"));
+
+        // Early Enter (and repeated Enter in one chunk) during the 250ms guard sends nothing and leaks nothing.
+        await writeKeys(instance, ["\r\r"]);
+        now += 150;
+        await writeKeys(instance, ["\r"]);
+        expect(server.prompts).toHaveLength(sentBefore);
+        expect(frame()).toContain("First?");
+
+        // Advance past the guard, then deliver an unrelated session/update (must not reset the guard).
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+        server.children[0]!.notify("session/update", {
+          sessionId: sessionId!,
+          update: {
+            sessionUpdate: "session_info_update",
+            title: "Renamed while asking",
+          },
+        });
+        await waitForFrame(frame, (f) => f.includes("First?"));
+
+        // Down + repeated Enter in one chunk advances to Q2 without answering Q2.
+        await writeKeys(instance, ["\u001b[B\r\r"]);
+        await waitForFrame(frame, (f) => f.includes("Second?"));
+        expect(server.prompts).toHaveLength(sentBefore);
+
+        // Esc (Back) inside Q2's guard returns to Q1 and restarts Q1's 250ms guard.
+        await pressEsc(instance.stdin);
+        await waitForFrame(frame, (f) => f.includes("First?"));
+        await writeKeys(instance, ["\r"]);
+        expect(frame()).toContain("First?");
+        expect(server.prompts).toHaveLength(sentBefore);
+
+        // After Q1's guard expires, advance to Q2; Q2's early Enter is guarded, then repeated Enter submits once.
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+        await writeKeys(instance, ["\r"]);
+        await waitForFrame(frame, (f) => f.includes("Second?"));
+        await writeKeys(instance, ["\r"]);
+        expect(server.prompts).toHaveLength(sentBefore);
+
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+        await writeKeys(instance, ["\r\r"]);
+        await vi.waitFor(() => expect(server.prompts).toHaveLength(sentBefore + 1));
+        expect(promptTexts().at(-1)).toBe("Blue\nFast");
+        expect(frame()).toContain("unsent draft");
+
+        // Clear the draft, then test replacement ask_question while the picker is already open.
+        await writeKeys(instance, ["\u0003"]);
+        await waitForFrame(frame, (f) => !f.includes("unsent draft"));
+        await typeAndSubmit(instance, "pick replace");
+        await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+        await waitForFrame(frame, (f) => f.includes("Old?"));
+        const sentAfterFirst = server.prompts.length;
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+
+        server.children[0]!.notify("session/update", {
+          sessionId: sessionId!,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "tc-ask-replace",
+            name: "ask_question",
+            title: "Ask",
+            status: "pending",
+            args: { questions: [{ question: "New?", options: ["Alpha", "Beta"] }] },
+          },
+        });
+        await waitForFrame(frame, (f) => f.includes("New?"));
+        await writeKeys(instance, ["\r"]);
+        expect(server.prompts).toHaveLength(sentAfterFirst);
+
+        now += ASK_QUESTION_ENTER_GUARD_MS;
+        await writeKeys(instance, ["\r"]);
+        await vi.waitFor(() => expect(server.prompts).toHaveLength(sentAfterFirst + 1));
+        expect(promptTexts().at(-1)).toBe("Alpha");
+        expect(server.invariantErrors).toEqual([]);
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
   });
 
@@ -2186,16 +2797,21 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  /** Authenticates a raw socket as the shim of the last `session/new`, as agy's shim would. */
-  const connectAsShim = (server: FakeAgyServer, sockets: net.Socket[]): net.Socket => {
+  /** Authenticates a raw socket as the shim of the last `session/new` or `session/load`, as agy's shim would. */
+  const connectAsShim = (
+    server: FakeAgyServer,
+    sockets: net.Socket[],
+    method: "session/new" | "session/load" = "session/new",
+  ): net.Socket => {
     const env = new Map(
       (
-        server.requests.filter((r) => r.method === "session/new").at(-1)!.params.mcpServers as Array<{
+        server.requests.filter((r) => r.method === method).at(-1)!.params.mcpServers as Array<{
           env: Array<{ name: string; value: string }>;
         }>
       )[0]!.env.map((e) => [e.name, e.value]),
     );
     const socket = net.createConnection({ host: "127.0.0.1", port: Number(env.get("SUPERGRAVITY_MCP_PORT")) });
+    socket.resume();
     sockets.push(socket);
     socket.write(
       `${JSON.stringify({ type: "auth", token: env.get("SUPERGRAVITY_MCP_TOKEN"), sessionId: env.get("SUPERGRAVITY_PARENT_SESSION_ID") })}\n`,
@@ -2204,12 +2820,75 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   };
   const listTools = (socket: net.Socket) =>
     socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+  const createBridgeCaller = (socket: net.Socket) => {
+    let nextId = 10;
+    let buffer = "";
+    const pending = new Map<number, (payload: Record<string, unknown>) => void>();
+    socket.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      for (;;) {
+        const idx = buffer.indexOf("\n");
+        if (idx === -1) break;
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line) as {
+          id?: number;
+          result?: { content?: Array<{ text?: string }> };
+          error?: { message?: string };
+        };
+        if (typeof msg.id !== "number") continue;
+        const resolve = pending.get(msg.id);
+        if (!resolve) continue;
+        pending.delete(msg.id);
+        if (msg.error) {
+          resolve({ status: "rpc_error", error: msg.error.message });
+          continue;
+        }
+        const text = msg.result?.content?.[0]?.text ?? "{}";
+        resolve(JSON.parse(text) as Record<string, unknown>);
+      }
+    });
+    return (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      new Promise((resolve) => {
+        const id = nextId++;
+        pending.set(id, resolve);
+        socket.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`,
+        );
+      });
+  };
   const openStatusTab = async (instance: Awaited<ReturnType<typeof mountRealApp>>["instance"]) => {
     const frame = () => instance.lastFrame() ?? "";
     await typeAndSubmit(instance, "/config");
     await waitForFrame(frame, (f) => f.includes("Quota polling"));
     await writeKeys(instance, ["\u001b[Z"]);
   };
+  it.each([
+    { tier: { name: "Plus\n  \x1b]0;discarded\x07界", id: "private-id" }, plan: "Plus 界" },
+    { tier: { name: 42 }, plan: null },
+  ])("shows CLI version and unavailable identity with plan $plan", async ({ tier, plan }) => {
+    const { instance, server } = await mountRealApp(
+      {
+        onSessionNew(msg, child) {
+          child.respond(msg.id!, { ...defaultSessionNewPayload("test"), _meta: { antigravity: { tier } } });
+        },
+      },
+      { agyVersion: "1.9.8" },
+    );
+    const frame = () => instance.lastFrame() ?? "";
+    const chat = await waitForFrame(frame, (f) => f.includes("agy 1.9.8"));
+    expect(chat.split("\n")[2]).toMatch(/Neon.*agy 1\.9\.8 │$/);
+    expect(frame()).not.toContain("unavailable");
+    await openStatusTab(instance);
+    const status = await waitForFrame(frame, (f) => f.includes("Account: unavailable"));
+    expect(status).toContain("agy: 1.9.8");
+    expect(status).not.toContain("private-id");
+    if (plan) expect(status).toContain(plan);
+    else expect(status).not.toContain("Plan:");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   const plannerConfig = (enabled: boolean): OrchestratorConfig => ({
     ...DEFAULT_ORCHESTRATOR_CONFIG,
     enabled,
@@ -2301,6 +2980,633 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
     socket.destroy();
     await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("preserves Footer and Status across orchestrator toggle for both listed and never-listed Planners", async () => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-toggle-"), "config.json"));
+    const orchestrator = plannerConfig(true);
+    configStore.update({ orchestrator });
+    const { server, store, client, instance } = await mountRealApp({}, { localConfigStore: configStore });
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    // Planner 1: connected and listed tools.
+    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const listedSocket = connectAsShim(server, sockets);
+    listTools(listedSocket);
+    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+
+    // Planner 2: connected, never listed tools.
+    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    const neverListedSocket = connectAsShim(server, sockets);
+    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("connected"));
+
+    await act(async () => {
+      store.setActiveSession(listedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+
+    // Toggle off via /config set: Footer hides Orch:, Status shows off, sockets remain alive.
+    await typeAndSubmit(instance, "/config set orchestrator.enabled false");
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: off"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator: off"));
+    expect(listedSocket.destroyed).toBe(false);
+    expect(neverListedSocket.destroyed).toBe(false);
+
+    // Toggle back on: listed Planner returns to ready, never-listed Planner stays waiting (never inferred ready).
+    await typeAndSubmit(instance, "/config set orchestrator.enabled true");
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator: delegate_task listed"));
+
+    await act(async () => {
+      store.setActiveSession(neverListedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: connected · tools not listed"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("drives Footer and Status from replacement slots on /reload for listed and never-listed Planners", async () => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-reload-"), "config.json"));
+    const orchestrator = plannerConfig(true);
+    configStore.update({ orchestrator });
+    const { server, store, client, instance } = await mountRealApp({}, { localConfigStore: configStore });
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const oldSocket = connectAsShim(server, sockets);
+    listTools(oldSocket);
+    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+
+    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
+
+    // 1. /reload on a listed Planner revokes the old slot and drops Footer/Status back to waiting until the new slot lists.
+    await act(async () => {
+      store.setActiveSession(listedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    await typeAndSubmit(instance, "/reload");
+    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(1));
+    await vi.waitFor(() => expect(oldSocket.destroyed).toBe(true));
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+
+    const reloadedSocket = connectAsShim(server, sockets, "session/load");
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: connected · tools not listed"));
+    listTools(reloadedSocket);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+
+    // 2. /reload on a never-listed Planner keeps it waiting (never inferred ready).
+    await act(async () => {
+      store.setActiveSession(neverListedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    await typeAndSubmit(instance, "/reload");
+    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(2));
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator: attached"));
+
+    // 3. /reload while disabled sends mcpServers: [] and revokes the live slot; re-enabling shows not attached.
+    await act(async () => {
+      store.setActiveSession(listedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    await typeAndSubmit(instance, "/config set orchestrator.enabled false");
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
+    await typeAndSubmit(instance, "/reload");
+    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(3));
+    expect(server.requests.filter((r) => r.method === "session/load").at(-1)!.params.mcpServers).toEqual([]);
+    await vi.waitFor(() => expect(reloadedSocket.destroyed).toBe(true));
+
+    await typeAndSubmit(instance, "/config set orchestrator.enabled true");
+    await waitForFrame(frame, (f) => f.includes("Orch: not attached"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: not attached"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("drives Footer and Status from fresh slots on /clear for listed and never-listed Planners", async () => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-clear-"), "config.json"));
+    const orchestrator = plannerConfig(true);
+    configStore.update({ orchestrator });
+    const { server, store, client, instance } = await mountRealApp({}, { localConfigStore: configStore });
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const oldSocket = connectAsShim(server, sockets);
+    listTools(oldSocket);
+    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+
+    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
+
+    // 1. /clear on a listed Planner creates a fresh session with a new slot and revokes the closed session's slot.
+    await act(async () => {
+      store.setActiveSession(listedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    const newsBeforeClear1 = server.requests.filter((r) => r.method === "session/new").length;
+    await typeAndSubmit(instance, "/clear");
+    await vi.waitFor(() =>
+      expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear1 + 1),
+    );
+    await vi.waitFor(() => expect(oldSocket.destroyed).toBe(true));
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+
+    const clearedSocket = connectAsShim(server, sockets, "session/new");
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: connected · tools not listed"));
+    listTools(clearedSocket);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+
+    // 2. /clear on a never-listed Planner keeps the replacement session unready until its own slot lists.
+    const clearedListedId = store.getActiveSessionId()!;
+    await act(async () => {
+      store.setActiveSession(neverListedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    const newsBeforeClear2 = server.requests.filter((r) => r.method === "session/new").length;
+    await typeAndSubmit(instance, "/clear");
+    await vi.waitFor(() =>
+      expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear2 + 1),
+    );
+    await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator: attached"));
+
+    // 3. /clear while disabled sends mcpServers: [] and revokes the old slot; re-enabling shows not attached.
+    await act(async () => {
+      store.setActiveSession(clearedListedId);
+    });
+    await waitForFrame(frame, (f) => f.includes("0/3 builders"));
+    await typeAndSubmit(instance, "/config set orchestrator.enabled false");
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
+    const newsBeforeClear3 = server.requests.filter((r) => r.method === "session/new").length;
+    await typeAndSubmit(instance, "/clear");
+    await vi.waitFor(() =>
+      expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear3 + 1),
+    );
+    expect(server.requests.filter((r) => r.method === "session/new").at(-1)!.params.mcpServers).toEqual([]);
+    await vi.waitFor(() => expect(clearedSocket.destroyed).toBe(true));
+
+    await typeAndSubmit(instance, "/config set orchestrator.enabled true");
+    await waitForFrame(frame, (f) => f.includes("Orch: not attached"));
+    expect(frame()).not.toContain("builders");
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: not attached"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("shows queued and running background Builders in parent UI, keeps follow-ups clean, and emits one sanitized notice per task even while unfocused", async () => {
+    const heldBuilders: Array<{
+      sid: string;
+      task: string;
+      finish: (text: string) => void;
+      fail: (message: string) => void;
+    }> = [];
+    let plannerId = "";
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-bg-ui-"), "config.json"));
+    const orchestrator: OrchestratorConfig = {
+      ...plannerConfig(true),
+      builder: { model: "gemini-4-neon", effort: "medium" },
+      maxParallel: 1,
+      plannerCacheKeepalive: { ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive, enabled: false },
+    };
+    configStore.update({ orchestrator, showHints: false });
+
+    const { server, store, client, instance } = await mountRealApp(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          const blocks = (msg.params?.prompt as Array<{ text?: string }>) ?? [];
+          const text = blocks.map((b) => b.text ?? "").join("");
+          if (sid === plannerId || store.getSession(sid)?.role !== "builder") {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `planner:${text}` } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          heldBuilders.push({
+            sid,
+            task: text,
+            finish: (reply) => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } },
+              });
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            },
+            fail: (message) => {
+              child.respondError(msg.id!, -32000, message);
+            },
+          });
+        },
+      },
+      { localConfigStore: configStore },
+    );
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    plannerId = await client.createSession("/workspace/app", { role: "planner" });
+    const otherSessionId = await client.createSession("/workspace/app");
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    const plannerNewReq = server.requests.filter((r) => r.method === "session/new")[1]!;
+    const env = new Map(
+      (plannerNewReq.params.mcpServers as Array<{ env: Array<{ name: string; value: string }> }>)[0]!.env.map((e) => [
+        e.name,
+        e.value,
+      ]),
+    );
+    const socket = net.createConnection({ host: "127.0.0.1", port: Number(env.get("SUPERGRAVITY_MCP_PORT")) });
+    socket.resume();
+    sockets.push(socket);
+    socket.write(
+      `${JSON.stringify({ type: "auth", token: env.get("SUPERGRAVITY_MCP_TOKEN"), sessionId: env.get("SUPERGRAVITY_PARENT_SESSION_ID") })}\n`,
+    );
+    const callTool = createBridgeCaller(socket);
+    listTools(socket);
+    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+
+    // Delegate 2 background tasks with maxParallel=1: task1 runs, task2 is queued.
+    const started1 = await callTool("delegate_task", {
+      task: "Audit\x1b[31m auth module\nnow",
+      mode: "background",
+    });
+    const started2 = await callTool("delegate_task", {
+      task: "Check\x1b[32m billing tests",
+      mode: "background",
+    });
+    expect(started1.status).toBe("running");
+    expect(started2.status).toBe("queued");
+    const taskId1 = String(started1.task_id);
+    const taskId2 = String(started2.task_id);
+    await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
+
+    // Parent UI shows both running Builder and queued Builder + discoverable idle cancel cue.
+    await waitForFrame(
+      frame,
+      (f) =>
+        f.includes("◇ Builder") &&
+        f.includes("Audit auth module") &&
+        f.includes("◷ Builder · queued · Check billing tests") &&
+        f.includes("Esc to cancel builders"),
+    );
+    expect(frame().replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(24);
+
+    // Send an ordinary follow-up prompt while Planner is idle: wire prompt is verbatim, Builders stay active.
+    const plannerPromptsBefore = server.prompts.filter((p) => p.sessionId === plannerId).length;
+    await typeAndSubmit(instance, "What else should we check?");
+    await vi.waitFor(() =>
+      expect(server.prompts.filter((p) => p.sessionId === plannerId)).toHaveLength(plannerPromptsBefore + 1),
+    );
+    const sent = server.prompts.filter((p) => p.sessionId === plannerId).at(-1)!;
+    expect(sent.prompt).toEqual([{ type: "text", text: "What else should we check?" }]);
+    await waitForFrame(frame, (f) => f.includes("planner:What else should we check?"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("queued");
+
+    // Switch focus to another session before both Builders finish simultaneously (one succeeds, one errors).
+    await act(async () => {
+      store.setActiveSession(otherSessionId);
+    });
+    await waitForFrame(frame, (f) => !f.includes("Audit auth module"));
+
+    // Finish task 1, which starts task 2 immediately; fail task 2 with control characters in error.
+    heldBuilders.shift()!.finish("auth audit ok");
+    await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
+    heldBuilders.shift()!.fail("boom\x1b[31m\nfatal error");
+
+    await vi.waitFor(async () => {
+      expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("completed");
+      expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("error");
+    });
+
+    // Focused unrelated session never receives Planner's completion notices, and no unsolicited turns were sent.
+    expect(frame()).not.toContain(taskId1);
+    expect(frame()).not.toContain(taskId2);
+    expect(server.prompts.filter((p) => p.sessionId === plannerId)).toHaveLength(plannerPromptsBefore + 1);
+
+    // Switch back to Planner: exactly one local sanitized notice per task is visible in parent UI.
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    await waitForFrame(frame, (f) => f.includes(taskId1) && f.includes(taskId2));
+    const plannerEntries = store.getSession(plannerId)!.entries.filter((e) => e.role === "system");
+    expect(plannerEntries.filter((e) => e.text.includes(taskId1))).toHaveLength(1);
+    expect(plannerEntries.filter((e) => e.text.includes(taskId2))).toHaveLength(1);
+    const errEntry = plannerEntries.find((e) => e.text.includes(taskId2))!;
+    expect(errEntry.tone).toBe("error");
+    expect(errEntry.text).not.toContain("\x1b");
+    expect(errEntry.text).not.toContain("\n");
+    expect(frame().replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(24);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("supports discoverable idle Esc cancel, individual Builder cancel, and keeps follow-ups, force-send, hidden-refresh, Ctrl+C and permissions safe", async () => {
+    const heldBuilders: Array<{ sid: string; task: string; finish: () => void }> = [];
+    let plannerId = "";
+    let holdHiddenPlannerTurn: (() => void) | null = null;
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-bg-cancel-"), "config.json"));
+    const orchestrator: OrchestratorConfig = {
+      ...plannerConfig(true),
+      builder: { model: "gemini-4-neon", effort: "medium" },
+      maxParallel: 2,
+      plannerCacheKeepalive: { ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive, enabled: false },
+    };
+    configStore.update({ orchestrator });
+
+    const { server, store, client, instance } = await mountRealApp(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          const blocks = (msg.params?.prompt as Array<{ text?: string }>) ?? [];
+          const text = blocks.map((b) => b.text ?? "").join("");
+          if (sid === plannerId) {
+            if (text === "keepalive ping") {
+              holdHiddenPlannerTurn = () => child.respond(msg.id!, { stopReason: "cancelled" });
+              return;
+            }
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `ok:${text}` } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          heldBuilders.push({
+            sid,
+            task: text,
+            finish: () => child.respond(msg.id!, { stopReason: "end_turn" }),
+          });
+        },
+        onSessionCancel: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          if (sid === plannerId && holdHiddenPlannerTurn) {
+            const release = holdHiddenPlannerTurn;
+            holdHiddenPlannerTurn = null;
+            release();
+            return;
+          }
+          const idx = heldBuilders.findIndex((b) => b.sid === sid);
+          if (idx >= 0) {
+            heldBuilders.splice(idx, 1);
+            const promptReq = server.requests
+              .filter((r) => r.method === "session/prompt" && r.params.sessionId === sid)
+              .at(-1);
+            if (promptReq?.id !== undefined && promptReq.id !== null) {
+              child.respond(promptReq.id, { stopReason: "cancelled" });
+            }
+          }
+        },
+      },
+      { localConfigStore: configStore },
+    );
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    plannerId = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    const socket = connectAsShim(server, sockets);
+    const callTool = createBridgeCaller(socket);
+    listTools(socket);
+    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+
+    // Start 2 running background Builders + 1 queued background Builder.
+    const t1 = await callTool("delegate_task", { task: "Builder one", mode: "background" });
+    const t2 = await callTool("delegate_task", { task: "Builder two", mode: "background" });
+    const t3 = await callTool("delegate_task", { task: "Builder three", mode: "background" });
+    const taskId1 = String(t1.task_id);
+    const taskId2 = String(t2.task_id);
+    const taskId3 = String(t3.task_id);
+    await vi.waitFor(() => expect(heldBuilders).toHaveLength(2));
+    await waitForFrame(frame, (f) => f.includes("Esc to cancel builders") && f.includes("Builder three"));
+
+    // 1. Ctrl+Enter force-send while Planner is idle does NOT cancel Builders.
+    await writeKeys(instance, ["idle force", "\u001b[13;5u"]);
+    await waitForFrame(frame, (f) => f.includes("ok:idle force"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
+
+    // 2. Ctrl+X Ctrl+S chord while Planner is idle does NOT cancel Builders.
+    await writeKeys(instance, ["chord force", "\u0018", "\u0013"]);
+    await waitForFrame(frame, (f) => f.includes("ok:chord force"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
+
+    // 3. Hidden keepalive preemption by a real user prompt does NOT cancel Builders.
+    const keepalivePromise = client
+      .sendPrompt(plannerId, "keepalive ping", { internalKeepalive: true })
+      .catch(() => {});
+    await vi.waitFor(() => expect(holdHiddenPlannerTurn).not.toBeNull());
+    await typeAndSubmit(instance, "preempt keepalive");
+    await keepalivePromise;
+    await waitForFrame(frame, (f) => f.includes("ok:preempt keepalive"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
+
+    // 4. First Ctrl+C on empty prompt arms exit notice mentioning active background builders without cancelling them.
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => f.includes("Press Ctrl+C again to exit") && f.includes("background builder"));
+    expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+
+    // 5. A Builder waiting for approval surfaces in Planner's ActivityDock and Footer attention badge;
+    //    switching to that Builder and pressing Esc cancels ONLY that Builder's permission/turn while Builder 2 keeps running.
+    const builder1Id = heldBuilders[0]!.sid;
+    await act(async () => {
+      store.setPendingPermission(builder1Id, {
+        requestId: "perm-bg-1",
+        sessionId: builder1Id,
+        toolCallId: "tc-perm-1",
+        title: "Run check",
+        name: "run_command",
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+    });
+    await waitForFrame(frame, (f) => f.includes("waiting approval") && f.includes("1 needs approval"));
+    await act(async () => {
+      store.setActiveSession(builder1Id);
+    });
+    await waitForFrame(frame, (f) => f.includes("Run check") && f.includes("Allow"));
+    await pressEsc(instance.stdin);
+    await vi.waitFor(() => expect(store.getSession(builder1Id)?.pendingPermission).toBeNull());
+    await vi.waitFor(async () =>
+      expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("cancelled"),
+    );
+    expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
+    await vi.waitFor(async () => expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("running"));
+
+    // Return to idle Planner: Esc cancels remaining Builders without sending a spurious session/cancel to Planner.
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    await waitForFrame(frame, (f) => f.includes("Builder two") && f.includes("Builder three"));
+    const plannerCancelsBefore = server.notifications.filter(
+      (n) => n.method === "session/cancel" && (n.params as { sessionId?: string })?.sessionId === plannerId,
+    ).length;
+    await pressEsc(instance.stdin);
+    await vi.waitFor(async () => {
+      expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("cancelled");
+      expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("cancelled");
+    });
+    const plannerCancelsAfter = server.notifications.filter(
+      (n) => n.method === "session/cancel" && (n.params as { sessionId?: string })?.sessionId === plannerId,
+    ).length;
+    expect(plannerCancelsAfter).toBe(plannerCancelsBefore);
+
+    // Every cancelled task produced exactly one local cancellation notice in parent's transcript.
+    const notices = store.getSession(plannerId)!.entries.filter((e) => e.role === "system");
+    for (const id of [taskId1, taskId2, taskId3]) {
+      expect(notices.filter((e) => e.text.includes(id))).toHaveLength(1);
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("clears background work without stale completion notices on /reload, parent close, and backend crash", async () => {
+    const heldBuilders: Array<{ sid: string }> = [];
+    let plannerId = "";
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-bg-teardown-"), "config.json"));
+    const orchestrator: OrchestratorConfig = {
+      ...plannerConfig(true),
+      builder: { model: "gemini-4-neon", effort: "medium" },
+      maxParallel: 1,
+      plannerCacheKeepalive: { ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive, enabled: false },
+    };
+    configStore.update({ orchestrator });
+
+    const { server, store, client, instance } = await mountRealApp(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          if (store.getSession(sid)?.role !== "builder") {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          heldBuilders.push({ sid });
+        },
+        onSessionCancel: (msg, child) => {
+          const sid = String(msg.params?.sessionId);
+          const promptReq = server.requests
+            .filter((r) => r.method === "session/prompt" && r.params.sessionId === sid)
+            .at(-1);
+          if (promptReq?.id !== undefined && promptReq.id !== null) {
+            child.respond(promptReq.id, { stopReason: "cancelled" });
+          }
+        },
+      },
+      { localConfigStore: configStore },
+    );
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+
+    // 1. /reload disposes tasks and clears background UI with no stale notices.
+    plannerId = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(plannerId);
+    });
+    const sock1 = connectAsShim(server, sockets);
+    const call1 = createBridgeCaller(sock1);
+    listTools(sock1);
+    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+
+    const r1 = await call1("delegate_task", { task: "Reload target", mode: "background" });
+    const r2 = await call1("delegate_task", { task: "Reload queued", mode: "background" });
+    await vi.waitFor(() => expect(heldBuilders.length).toBeGreaterThanOrEqual(1));
+    await waitForFrame(frame, (f) => f.includes("Reload queued"));
+
+    await typeAndSubmit(instance, "/reload");
+    await vi.waitFor(() => expect(store.getSession(plannerId)?.backgroundTasks).toBeUndefined());
+    await waitForFrame(frame, (f) => !f.includes("Reload queued"));
+    expect(
+      store
+        .getSession(plannerId)!
+        .entries.filter(
+          (e) => e.role === "system" && (e.text.includes(String(r1.task_id)) || e.text.includes(String(r2.task_id))),
+        ),
+    ).toHaveLength(0);
+
+    // 2. Parent close disposes tasks with no stale notices.
+    const planner2 = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(planner2);
+    });
+    const sock2 = connectAsShim(server, sockets);
+    const call2 = createBridgeCaller(sock2);
+    listTools(sock2);
+    await vi.waitFor(() => expect(store.getSession(planner2)?.orchestratorLink).toBe("listed"));
+    await call2("delegate_task", { task: "Close target", mode: "background" });
+    await waitForFrame(frame, (f) => f.includes("Close target"));
+    await client.closeSession(planner2);
+    await act(async () => {
+      store.removeSession(planner2);
+    });
+    expect(store.getSession(planner2)).toBeUndefined();
+
+    // 3. Backend crash disposes tasks with no stale notices.
+    const planner3 = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(planner3);
+    });
+    const sock3 = connectAsShim(server, sockets);
+    const call3 = createBridgeCaller(sock3);
+    listTools(sock3);
+    await vi.waitFor(() => expect(store.getSession(planner3)?.orchestratorLink).toBe("listed"));
+    const c1 = await call3("delegate_task", { task: "Crash target", mode: "background" });
+    await waitForFrame(frame, (f) => f.includes("Crash target"));
+    server.children.at(-1)!.crash(1);
+    await vi.waitFor(() => expect(store.getSession(planner3)?.backgroundTasks).toBeUndefined());
+    expect(
+      store.getSession(planner3)!.entries.filter((e) => e.role === "system" && e.text.includes(String(c1.task_id))),
+    ).toHaveLength(0);
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -3255,6 +4561,310 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         expect(instance.lastFrame() ?? "").not.toContain("already exists");
       }
       expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("does not resurrect a session closed by another process on UI sync, and stays responsive while a state lock is held", async () => {
+      const stateDir = mkTemp("sgy-e2e-concurrent-");
+      const openFile = path.join(stateDir, "open-sessions.json");
+      const histFile = path.join(stateDir, "history.json");
+      const workspaceRoot = "/workspace/app";
+      const openSessionsStore = createLocalOpenSessionsStore(openFile, { retryDelaysMs: [10, 20, 40] });
+      const localHistoryStore = createLocalHistoryStore(histFile, () => 1000, { retryDelaysMs: [10, 20, 40] });
+
+      const { server, store, sessionId, instance } = await mountRealApp(
+        {
+          onSessionPrompt: (msg, child) => {
+            child.notify("session/update", {
+              sessionId: msg.params?.sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Reply ok" },
+              },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          },
+        },
+        { workspaceRoot, openSessionsStore, localHistoryStore },
+      );
+
+      // First prompt persists sessionId in open-sessions.json.
+      await typeAndSubmit(instance, "First prompt");
+      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+      await vi.waitFor(() =>
+        expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).toContain(sessionId),
+      );
+
+      // Another process closes sessionId in open-sessions.json.
+      const otherProcessStore = createLocalOpenSessionsStore(openFile);
+      otherProcessStore.remove(workspaceRoot, sessionId!);
+      expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).not.toContain(sessionId);
+
+      // UI synchronization triggers an update for the same sessionId (/rename, /color):
+      // stale same-ID upsert must NOT resurrect the closed session on disk.
+      await typeAndSubmit(instance, "/rename Still open locally");
+      await typeAndSubmit(instance, "/color teal");
+      await vi.waitFor(() => expect(store.getSessionLocalMeta(sessionId!)?.title).toBe("Still open locally"));
+      expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).not.toContain(sessionId);
+
+      // Hold an exclusive lock on history.json: sending a prompt still completes immediately
+      // without blocking input, and commits once the lock is released.
+      const heldLock = tryAcquireFileLock(histFile);
+      expect(heldLock.status).toBe("acquired");
+      if (heldLock.status !== "acquired") return;
+      try {
+        await typeAndSubmit(instance, "While locked");
+        await vi.waitFor(() => expect(server.prompts).toHaveLength(2));
+        expect(localHistoryStore.list(workspaceRoot).map((e) => e.text)).toContain("While locked");
+      } finally {
+        heldLock.handle.release();
+      }
+      await vi.waitFor(() =>
+        expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["First prompt", "While locked"]),
+      );
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    describe("shared-checkout warning above the prompt", () => {
+      const gitCheckout = (cwd: string, toplevel: string, commonDir = `${toplevel}/.git`): CheckoutInfo => ({
+        kind: "git",
+        cwd,
+        toplevel,
+        commonDir,
+        head: "abc1234",
+        branch: "main",
+      });
+
+      it.each([
+        {
+          row: "two teams in the same checkout",
+          otherCwd: "/workspace/repo",
+          otherRole: undefined as "builder" | undefined,
+          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
+          expected: "⚠ Shares repo with 1 other session",
+        },
+        {
+          row: "two teams in subdirectories of the same git worktree",
+          otherCwd: "/workspace/repo/pkg-b",
+          otherRole: undefined as "builder" | undefined,
+          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
+          expected: "⚠ Shares repo with 1 other session",
+        },
+        {
+          row: "a Planner with only its own Builder in the same checkout",
+          otherCwd: "/workspace/repo",
+          otherRole: "builder" as const,
+          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
+          expected: null,
+        },
+        {
+          row: "two teams in distinct git worktrees",
+          otherCwd: "/workspace/repo-wt",
+          otherRole: undefined as "builder" | undefined,
+          checkoutFor: (cwd: string) =>
+            cwd === "/workspace/repo-wt"
+              ? gitCheckout(cwd, "/workspace/repo-wt", "/workspace/repo/.git")
+              : gitCheckout(cwd, "/workspace/repo", "/workspace/repo/.git"),
+          expected: null,
+        },
+        {
+          row: "unavailable checkout metadata",
+          otherCwd: "/workspace/repo",
+          otherRole: undefined as "builder" | undefined,
+          checkoutFor: (cwd: string): CheckoutInfo => ({ kind: "unavailable", cwd, reason: "failed" }),
+          expected: null,
+        },
+      ])("$row", async ({ otherCwd, otherRole, checkoutFor, expected }) => {
+        const readCheckout = vi.fn(async (cwd: string) => checkoutFor(cwd));
+        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+        const { server, client } = createConnectedClient({}, { store });
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+
+        const firstId = await client.createSession("/workspace/repo");
+        const secondId = await client.createSession(otherCwd);
+        if (otherRole === "builder") {
+          store.setSessionRole(firstId, "planner");
+          store.setSessionRole(secondId, "builder", firstId);
+        }
+        store.setActiveSession(firstId);
+
+        const tty = await renderTty(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/repo",
+            localConfigStore: createInMemoryConfigStore({ showHints: false }),
+          }),
+          {
+            columns: 80,
+            rows: 24,
+          },
+        );
+        try {
+          await vi.waitFor(() => {
+            expect(store.getCheckout("/workspace/repo")).toBeDefined();
+            expect(store.getCheckout(otherCwd)).toBeDefined();
+          });
+          if (expected) {
+            await waitForFrame(tty.getLastFrame, (f) => f.includes(expected));
+            const frame = tty.getLastFrame();
+            // Warning appears above the prompt box, before any message is sent.
+            expect(frame.indexOf(expected)).toBeLessThan(frame.lastIndexOf("╭"));
+          } else {
+            await flushMicrotasks();
+            expect(tty.getLastFrame()).not.toContain("Shares ");
+          }
+          expect(server.prompts).toHaveLength(0);
+        } finally {
+          await tty.unmount();
+        }
+      });
+
+      it("never delays a prompt for Git, updates on late lookup, switch, close, and avoids lookup churn", async () => {
+        const resolvers = new Map<string, Array<(info: CheckoutInfo) => void>>();
+        const readCheckout = vi.fn(
+          (cwd: string) =>
+            new Promise<CheckoutInfo>((resolve) => {
+              const list = resolvers.get(cwd) ?? [];
+              list.push(resolve);
+              resolvers.set(cwd, list);
+            }),
+        );
+        const resolveAll = (cwd: string, info: CheckoutInfo) => {
+          const list = resolvers.get(cwd) ?? [];
+          resolvers.set(cwd, []);
+          for (const resolve of list) resolve(info);
+        };
+
+        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+        const { server, client } = createConnectedClient({}, { store });
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+
+        const s1 = await client.createSession("/workspace/repo/a");
+        const s2 = await client.createSession("/workspace/repo/b");
+        const s3 = await client.createSession("/workspace/other-wt");
+        store.setActiveSession(s1);
+
+        const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/repo" }), {
+          columns: 80,
+          rows: 24,
+        });
+        try {
+          await vi.waitFor(() => {
+            expect(resolvers.get("/workspace/repo/a")?.length).toBe(1);
+            expect(resolvers.get("/workspace/repo/b")?.length).toBe(1);
+          });
+          // CheckoutCache limits concurrency to 2, so the 3rd folder stays queued until one finishes.
+          expect(readCheckout).toHaveBeenCalledTimes(2);
+          expect(tty.getLastFrame()).not.toContain("Shares ");
+
+          // Send a prompt while Git lookups are still pending: must not wait and must be unchanged.
+          await act(async () => {
+            tty.stdin.write("hello without git wait\r");
+          });
+          await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+          expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "hello without git wait" }]);
+          await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
+
+          // Resolve late lookups: s1 and s2 share /workspace/repo; s3 is a distinct worktree.
+          await act(async () => {
+            resolveAll("/workspace/repo/a", gitCheckout("/workspace/repo/a", "/workspace/repo"));
+            resolveAll("/workspace/repo/b", gitCheckout("/workspace/repo/b", "/workspace/repo"));
+          });
+          await vi.waitFor(() => expect(resolvers.get("/workspace/other-wt")?.length).toBe(1));
+          await act(async () => {
+            resolveAll(
+              "/workspace/other-wt",
+              gitCheckout("/workspace/other-wt", "/workspace/other-wt", "/workspace/repo/.git"),
+            );
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1 other session"));
+
+          // Switch to s3 (distinct worktree): warning disappears.
+          await act(async () => {
+            store.setActiveSession(s3);
+          });
+          await waitForFrame(tty.getLastFrame, (f) => !f.includes("Shares repo"));
+
+          // Switch back to s1: warning reappears immediately from cache.
+          await act(async () => {
+            store.setActiveSession(s1);
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1 other session"));
+
+          // Close s2: no other team shares /workspace/repo anymore; warning disappears without extra lookups.
+          const callsBeforeClose = readCheckout.mock.calls.length;
+          await act(async () => {
+            store.removeSession(s2);
+          });
+          await waitForFrame(tty.getLastFrame, (f) => !f.includes("Shares repo"));
+          expect(readCheckout).toHaveBeenCalledTimes(callsBeforeClose);
+        } finally {
+          await tty.unmount();
+        }
+      });
+
+      it("matches Agents for persisted unloaded rows, budgets its row, and stays visible when footer hints are hidden", async () => {
+        const readCheckout = vi.fn(async (cwd: string) => gitCheckout(cwd, "/workspace/repo"));
+        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+        const { server, client } = createConnectedClient({}, { store });
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+
+        const openSessionsStore = createInMemoryOpenSessionsStore();
+        openSessionsStore.upsert("/workspace/repo", {
+          sessionId: "persisted-unloaded-1",
+          cwd: "/workspace/repo/sub",
+          title: "Saved teammate",
+        });
+
+        const s1 = await client.createSession("/workspace/repo");
+        store.setActiveSession(s1);
+
+        // Narrow & short terminal (30x12): Footer drops routine hints, warning stays visible and within 12 rows.
+        const tty = await renderTty(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/repo",
+            openSessionsStore,
+          }),
+          { columns: 30, rows: 12 },
+        );
+        try {
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1"));
+          const chatFrame = tty.getLastFrame();
+          expect(chatFrame.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(12);
+          // Routine footer hints are dropped at 30 columns, yet the shared-files warning remains visible.
+          expect(chatFrame).not.toContain("? for shortcuts");
+
+          // Submitting a prompt while warned sends the exact text unchanged to agy.
+          await act(async () => {
+            tty.stdin.write("ship it\r");
+          });
+          await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+          expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "ship it" }]);
+          await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
+
+          // Open Agents (← on empty prompt) and verify Agents agrees with chat on the shared warning.
+          await act(async () => {
+            tty.stdin.write("\u001b[D");
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("Saved teammate") && f.includes("⚠"));
+        } finally {
+          await tty.unmount();
+        }
+      });
     });
   });
 });

@@ -5,12 +5,12 @@ export interface OuterLayout {
   contentBudget: number | null;
 }
 
-export function resolveOuterLayout(maxHeightRows?: number): OuterLayout {
+export function resolveOuterLayout(maxHeightRows?: number, showHints = true): OuterLayout {
   if (maxHeightRows === undefined || !Number.isFinite(maxHeightRows)) {
     return {
       showBorder: true,
       showSpacer: true,
-      showFooter: true,
+      showFooter: showHints,
       contentBudget: null,
     };
   }
@@ -19,8 +19,8 @@ export function resolveOuterLayout(maxHeightRows?: number): OuterLayout {
     return {
       showBorder: true,
       showSpacer: true,
-      showFooter: true,
-      contentBudget: budget - 6,
+      showFooter: showHints,
+      contentBudget: budget - (showHints ? 6 : 4),
     };
   }
   if (budget >= 9) {

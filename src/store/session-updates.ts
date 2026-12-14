@@ -378,12 +378,20 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     return null;
   }
   const toolCallId = u.toolCallId;
-  if (u.sessionUpdate === "tool_call_update" && session.activeTurn === null && !ctx.isReplaying) {
-    // Late tool_call_update after turn completion: update matching record in-place
-    // without reopening an activeTurn or overriding the completed session status.
+  if (
+    u.sessionUpdate === "tool_call_update" &&
+    !ctx.isReplaying &&
+    !session.activeTurn?.toolCalls.some((tc) => tc.toolCallId === toolCallId)
+  ) {
+    // A native child can outlive its parent. Keep its updates on the original
+    // entry even when a follow-up prompt already owns the active turn.
     const updatedEntries = updateLatestEntry(
       session.entries,
-      (entry) => !entry.local && entry.toolCalls.some((tc) => tc.toolCallId === toolCallId),
+      (entry) =>
+        !entry.local &&
+        entry.toolCalls.some(
+          (tc) => tc.toolCallId === toolCallId && (!session.activeTurn || tc.subagent !== undefined),
+        ),
       (entry) => ({
         ...entry,
         toolCalls: entry.toolCalls.map((tc) =>
@@ -391,7 +399,8 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
         ),
       }),
     );
-    return updatedEntries === session.entries ? null : { ...session, entries: updatedEntries };
+    if (updatedEntries !== session.entries) return { ...session, entries: updatedEntries };
+    if (!session.activeTurn) return null;
   }
 
   const { session: base, entries, turn } = prepareActiveTurn(session, "assistant", ctx);

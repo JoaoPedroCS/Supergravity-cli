@@ -9,6 +9,11 @@ const PRINTABLE_ASCII_RE = /^[ -~]*$/;
 const SINGLE_PRINTABLE_ASCII_RE = /^[ -~]$/;
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+export function graphemes(text: string): string[] {
+  if (PRINTABLE_ASCII_RE.test(text)) return text.split("");
+  return Array.from(GRAPHEME_SEGMENTER.segment(text), (part) => part.segment);
+}
+
 function segmentWidth(segment: string): number {
   return SINGLE_PRINTABLE_ASCII_RE.test(segment) ? 1 : stringWidth(segment);
 }
@@ -69,7 +74,7 @@ export function truncateMiddleCells(text: string, maxWidth: number): string {
   const tailBudget = Math.floor((maxWidth - 1) / 2);
   let tail = "";
   let tailWidth = 0;
-  const parts = Array.from(GRAPHEME_SEGMENTER.segment(text), (part) => part.segment);
+  const parts = graphemes(text);
   for (let i = parts.length - 1; i >= 0; i -= 1) {
     const partWidth = segmentWidth(parts[i]!);
     if (tailWidth + partWidth > tailBudget) break;

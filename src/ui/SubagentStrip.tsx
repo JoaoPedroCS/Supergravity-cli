@@ -1,6 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
-import type { SessionStatus, ToolCallRecord } from "../types/acp.js";
+import type { BackgroundTaskSummary, SessionStatus, ToolCallRecord } from "../types/acp.js";
+import { sanitizeBackgroundText } from "./app/use-background-task-notices.js";
 import { useTheme, type SemanticPalette } from "./theme.js";
 
 export interface LiveBuilderItem {
@@ -11,6 +12,34 @@ export interface LiveBuilderItem {
   active: boolean;
   cold: boolean;
   remainingSeconds: number;
+  /** Sanitized short preview of the active background task assigned to this Builder. */
+  taskPreview?: string;
+}
+
+export interface PendingBackgroundTaskItem {
+  taskId: string;
+  status: "queued" | "running";
+  taskPreview: string;
+}
+
+/** Active background tasks not already represented by a `LiveBuilderItem` (queued or starting). */
+export function pendingBackgroundTasks(
+  backgroundTasks: readonly BackgroundTaskSummary[] | undefined,
+  liveBuilders: readonly LiveBuilderItem[] = [],
+): PendingBackgroundTaskItem[] {
+  if (!backgroundTasks || backgroundTasks.length === 0) return [];
+  const liveIds = new Set(liveBuilders.map((b) => b.sessionId));
+  const out: PendingBackgroundTaskItem[] = [];
+  for (const task of backgroundTasks) {
+    if (task.status !== "queued" && task.status !== "running") continue;
+    if (task.status === "running" && task.childSessionId && liveIds.has(task.childSessionId)) continue;
+    out.push({
+      taskId: task.taskId,
+      status: task.status,
+      taskPreview: sanitizeBackgroundText(task.taskPreview, 80),
+    });
+  }
+  return out;
 }
 
 export function formatRemainingTtl(remainingSeconds: number, cold = false): string {
@@ -32,14 +61,15 @@ export function swarmSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRe
   return toolCalls.filter((tc) => tc.subagent !== undefined && tc.name === "swarm");
 }
 
-/** Total rows the SubagentStrip wants (live builders + running subagents + swarm header/rows). */
+/** Total rows the SubagentStrip wants (live builders + pending background tasks + running subagents + swarm header/rows). */
 export function subagentStripRows(
   toolCalls: readonly ToolCallRecord[],
   liveBuilders: readonly LiveBuilderItem[] = [],
+  pendingTasks: readonly PendingBackgroundTaskItem[] = [],
 ): number {
   const running = runningSubagents(toolCalls).length;
   const swarm = swarmSubagents(toolCalls).length;
-  return liveBuilders.length + running + (swarm > 0 ? 1 + swarm : 0);
+  return liveBuilders.length + pendingTasks.length + running + (swarm > 0 ? 1 + swarm : 0);
 }
 
 export interface SubagentStripProps {
@@ -47,22 +77,25 @@ export interface SubagentStripProps {
   running?: readonly ToolCallRecord[];
   swarm?: readonly ToolCallRecord[];
   liveBuilders?: readonly LiveBuilderItem[];
+  pendingTasks?: readonly PendingBackgroundTaskItem[];
   maxRows: number;
 }
 
 function renderLiveBuilder(builder: LiveBuilderItem, semantic: SemanticPalette): React.JSX.Element {
   const effortPart = builder.effort ? `(${builder.effort})` : "";
+  const preview = sanitizeBackgroundText(builder.taskPreview, 80);
+  const previewPart = preview ? ` · ${preview}` : "";
   if (builder.status === "waiting_approval") {
     return (
       <Text key={builder.sessionId} color={semantic.statusWarning} wrap="truncate-end">
-        {`▲ Builder · ${builder.modelLabel}${effortPart} · waiting approval`}
+        {`▲ Builder · ${builder.modelLabel}${effortPart} · waiting approval${previewPart}`}
       </Text>
     );
   }
   if (builder.active || builder.status === "thinking" || builder.status === "working") {
     return (
       <Text key={builder.sessionId} color={semantic.toolSubagent} wrap="truncate-end">
-        {`◇ Builder · ${builder.modelLabel}${effortPart} · working`}
+        {`◇ Builder · ${builder.modelLabel}${effortPart} · working${previewPart}`}
       </Text>
     );
   }
@@ -76,6 +109,23 @@ function renderLiveBuilder(builder: LiveBuilderItem, semantic: SemanticPalette):
       wrap="truncate-end"
     >
       {`● Builder · ${builder.modelLabel}${effortPart} · ${ttlLabel}`}
+    </Text>
+  );
+}
+
+function renderPendingBackgroundTask(task: PendingBackgroundTaskItem, semantic: SemanticPalette): React.JSX.Element {
+  const preview = sanitizeBackgroundText(task.taskPreview, 80);
+  const previewPart = preview ? ` · ${preview}` : "";
+  if (task.status === "queued") {
+    return (
+      <Text key={task.taskId} color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
+        {`◷ Builder · queued${previewPart}`}
+      </Text>
+    );
+  }
+  return (
+    <Text key={task.taskId} color={semantic.toolSubagent} wrap="truncate-end">
+      {`◇ Builder · starting${previewPart}`}
     </Text>
   );
 }
@@ -103,32 +153,34 @@ function renderSwarmAgent(tc: ToolCallRecord, semantic: SemanticPalette): React.
   );
 }
 
-/** Live builders + swarm checklist section + running subagent rows; hidden when empty. */
+/** Live builders + pending background tasks + swarm checklist section + running subagent rows; hidden when empty. */
 export const SubagentStrip = React.memo(function SubagentStrip({
   toolCalls,
   running: runningProp,
   swarm: swarmProp,
   liveBuilders = [],
+  pendingTasks = [],
   maxRows,
 }: SubagentStripProps): React.JSX.Element | null {
   const { semantic } = useTheme();
   const running = runningProp ?? runningSubagents(toolCalls ?? []);
   const swarm = swarmProp ?? swarmSubagents(toolCalls ?? []);
+  const builderTotal = liveBuilders.length + pendingTasks.length;
   const otherWanted = running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
-  const totalWanted = liveBuilders.length + otherWanted;
+  const totalWanted = builderTotal + otherWanted;
   if (totalWanted === 0 || maxRows < 1) return null;
 
   const buildersBudget =
-    liveBuilders.length > 0
+    builderTotal > 0
       ? otherWanted > 0
         ? Math.max(1, maxRows - Math.min(otherWanted, Math.max(1, maxRows - 1)))
         : maxRows
       : 0;
-  const buildersOverflow = liveBuilders.length > buildersBudget;
-  const shownBuilders = buildersOverflow
-    ? liveBuilders.slice(0, Math.max(0, buildersBudget - 1))
-    : liveBuilders.slice(0, buildersBudget);
-  const buildersUsed = shownBuilders.length + (buildersOverflow && buildersBudget > 0 ? 1 : 0);
+  const buildersOverflow = builderTotal > buildersBudget;
+  const builderSlots = buildersOverflow ? Math.max(0, buildersBudget - 1) : buildersBudget;
+  const shownBuilders = liveBuilders.slice(0, builderSlots);
+  const shownPending = pendingTasks.slice(0, Math.max(0, builderSlots - shownBuilders.length));
+  const buildersUsed = shownBuilders.length + shownPending.length + (buildersOverflow && buildersBudget > 0 ? 1 : 0);
 
   const remainingRows = Math.max(0, maxRows - buildersUsed);
   const swarmBudget =
@@ -153,9 +205,10 @@ export const SubagentStrip = React.memo(function SubagentStrip({
   return (
     <Box flexDirection="column" flexShrink={0}>
       {shownBuilders.map((builder) => renderLiveBuilder(builder, semantic))}
+      {shownPending.map((task) => renderPendingBackgroundTask(task, semantic))}
       {buildersOverflow && buildersBudget > 0 ? (
         <Text dimColor wrap="truncate-end">
-          {`+${liveBuilders.length - shownBuilders.length} more builders`}
+          {`+${builderTotal - shownBuilders.length - shownPending.length} more builders`}
         </Text>
       ) : null}
       {swarm.length > 0 && swarmBudget > 0 ? (

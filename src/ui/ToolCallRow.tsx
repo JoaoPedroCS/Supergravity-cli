@@ -204,10 +204,11 @@ export function oneLine(text: string): string {
 export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string): ToolCallHeader {
   const baseLabel = oneLine(toolCall.title || toolCall.name);
   const label = oneLine(toolCall.subagent?.role ?? toolCall.summary ?? baseLabel);
-  const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
+  const rawPaths = toolCall.diffPaths ?? toolCall.diffs?.map((diff) => diff.path) ?? toolCall.locations ?? [];
   const paths = rawPaths.map((p) => oneLine(workspaceRelativePath(p, workspaceRoot)));
   const fullPath = paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
-  const pathLabel = fullPath && !label.includes(fullPath) && !baseLabel.includes(fullPath) ? fullPath : undefined;
+  const pathLabel =
+    fullPath && !label.includes(fullPath) && (toolCall.diffs || !baseLabel.includes(fullPath)) ? fullPath : undefined;
   const command = toolCall.summary !== undefined && baseLabel.length > 0 ? oneLine(rawCommand(toolCall)) : undefined;
   const fileName = paths.length > 0 ? normalizeLabel(path.basename(paths[0]!)) : "";
   const commandLine =
@@ -332,10 +333,11 @@ export function fittedToolHeader(
   const suffix = [added, removed, exitText, statusWord].filter((part) => part.length > 0);
   const prefixWidth = cellWidth(`${style.statusIcon} ${style.glyph ? `${style.glyph} ` : ""}`);
   const suffixWidth = suffix.length > 0 ? 1 + cellWidth(suffix.join(" ")) : 0;
+  const labelWidth = width - prefixWidth - suffixWidth;
   const fitted = fitHeader(
-    header.label,
+    diffPreview && !header.pathLabel ? truncateMiddleCells(header.label, labelWidth) : header.label,
     header.pathLabel && (pathIcon ? `${pathIcon} ${header.pathLabel}` : header.pathLabel),
-    width - prefixWidth - suffixWidth,
+    labelWidth,
   );
   return {
     style,
@@ -356,6 +358,7 @@ function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowO
   const diffPreview =
     toolCall.diffs && toolCall.diffs.length > 0
       ? buildCompactDiffPreview(toolCall.diffs, {
+          width: width - 2,
           maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
           colorMode: options.colorMode,
           ...(options.semantic ? { semantic: options.semantic } : {}),

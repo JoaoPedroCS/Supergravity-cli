@@ -1,11 +1,11 @@
 import type { CollapsedDiffOp, PendingPermission, PermissionContent, ToolCallDiff } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord } from "../util/guards.js";
-import { showControls } from "../util/terminal-text.js";
+import { cleanTranscriptText, showControls } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
 import { langFromFilePath, normalizeHighlightLang, syntaxTokenColor, tokenizeCodeLine } from "./syntax-highlight.js";
-import { cellWidth } from "./text-layout.js";
+import { cellWidth, truncateMiddleCells } from "./text-layout.js";
 import type { ColorMode } from "./theme.js";
 
 export { diffLines };
@@ -265,6 +265,32 @@ export function computeToolDiffStats(diffs: readonly ToolCallDiff[] | undefined)
   return { added, removed };
 }
 
+/** Size both columns before clipping so the gutter stays put when expanded. */
+function numberDiffRows(ops: readonly CollapsedDiffOp[], lines: DetailLine[]): void {
+  let old = 0;
+  let next = 0;
+  for (const op of ops) {
+    if (op.op !== "+") old += op.op === "…" ? op.unchanged : 1;
+    if (op.op !== "-") next += op.op === "…" ? op.unchanged : 1;
+  }
+  const digits = String(Math.max(old, next)).length;
+  old = 1;
+  next = 1;
+  for (const [index, line] of lines.entries()) {
+    const op = ops[index]!;
+    if (op.op === "…") {
+      old += op.unchanged;
+      next += op.unchanged;
+      continue;
+    }
+    const left = op.op === "+" ? "" : String(old++);
+    const right = op.op === "-" ? "" : String(next++);
+    const gutter = `${left.padStart(digits)} ${right.padStart(digits)} `;
+    line.text = gutter + line.text;
+    if (line.spans) line.spans = [{ text: gutter, dim: true }, ...line.spans];
+  }
+}
+
 /**
  * Build a bounded inline diff preview for transcript rendering (sharing syntax-colored
  * context and intra-line emphasis with `PermissionModal`).
@@ -277,6 +303,7 @@ export function buildCompactDiffPreview(
     semantic?: SemanticPalette;
     workspaceRoot?: string;
     contextLines?: number;
+    width?: number;
   },
 ): CompactDiffPreview {
   const semantic = options.semantic ?? resolveSemanticPalette(options.colorMode);
@@ -284,44 +311,40 @@ export function buildCompactDiffPreview(
   let added = 0;
   let removed = 0;
   let discardedLines = 0;
-  const allLines: DetailLine[] = [];
+  const lines: DetailLine[] = [];
+  const cap = Math.max(0, options.maxLines);
+  let total = 0;
 
   for (const diff of diffs) {
-    let collapsed: readonly CollapsedDiffOp[];
-    if (diff.precomputed) {
-      discardedLines += diff.precomputed.omittedOps ?? 0;
-      added += diff.precomputed.added;
-      removed += diff.precomputed.removed;
-      collapsed = diff.precomputed.ops;
-    } else {
-      const ops = diffLines(diff.oldText, diff.newText);
-      const stats = computeDiffStats(ops);
-      added += stats.added;
-      removed += stats.removed;
-      collapsed = collapseDiffOps(ops, contextLines);
-    }
+    const ops = diff.precomputed ? [] : diffLines(diff.oldText, diff.newText);
+    const stats = diff.precomputed ?? computeDiffStats(ops);
+    const collapsed = diff.precomputed?.ops ?? collapseDiffOps(ops, contextLines);
+    discardedLines += diff.precomputed?.omittedOps ?? 0;
+    added += stats.added;
+    removed += stats.removed;
 
     if (diffs.length > 1) {
-      allLines.push({
-        text: showControls(workspaceRelativePath(diff.path, options.workspaceRoot)),
-        color: semantic.filePath,
-        bold: true,
-      });
+      total++;
+      if (lines.length < cap) {
+        const path = workspaceRelativePath(cleanTranscriptText(diff.path), options.workspaceRoot);
+        const counts = ` +${stats.added} −${stats.removed}`;
+        const room = Math.max(1, (options.width ?? Infinity) - cellWidth(counts));
+        lines.push({
+          text: truncateMiddleCells(path || "?", room) + counts,
+          color: semantic.filePath,
+          bold: true,
+        });
+      }
     }
-    allLines.push(...collapsedOpsToDetailLines(diff.path, collapsed, semantic, options.colorMode));
+    total += collapsed.length;
+    if (lines.length >= cap) continue;
+    const visible = collapsed.slice(0, cap - lines.length);
+    const rows = collapsedOpsToDetailLines(diff.path, visible, semantic, options.colorMode);
+    numberDiffRows(collapsed, rows);
+    lines.push(...rows);
   }
 
-  const cap = Math.max(0, options.maxLines);
-  if (allLines.length <= cap) {
-    return { added, removed, lines: allLines, omittedLines: 0, discardedLines };
-  }
-  return {
-    added,
-    removed,
-    lines: allLines.slice(0, cap),
-    omittedLines: allLines.length - cap,
-    discardedLines,
-  };
+  return { added, removed, lines, omittedLines: total - lines.length, discardedLines };
 }
 
 /** Input keys that hold a shell command; agy 1.5 sends `CommandLine`. */

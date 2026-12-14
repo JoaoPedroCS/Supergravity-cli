@@ -8,6 +8,7 @@ import type { PromptSubmissionActions } from "./use-prompt-submission.js";
 import type { useSessionActions } from "./use-session-actions.js";
 
 export interface UseAppOverlayStateOptions {
+  firstLaunch: boolean;
   activeSessionId: string | null;
   askingUser: boolean;
   setBannerError: (message: string | null) => void;
@@ -24,11 +25,12 @@ export interface AppOverlayState {
 }
 
 export function useAppOverlayState({
+  firstLaunch,
   activeSessionId,
   askingUser,
   setBannerError,
 }: UseAppOverlayStateOptions): AppOverlayState {
-  const [overlay, setOverlay] = useState<Overlay | null>(null);
+  const [overlay, setOverlay] = useState<Overlay | null>(firstLaunch ? { kind: "setup", firstLaunch } : null);
 
   // The tool viewer yields to a permission or a question (they stay pending) and to another session.
   const viewedSessionId = overlay?.kind === "tool_view" ? overlay.target.sessionId : null;
@@ -41,7 +43,7 @@ export function useAppOverlayState({
   useEffect(() => {
     if (!activeSessionId) {
       // The Sessions overlay is the way back to a session, so it stays open.
-      setOverlay((current) => (current?.kind === "sessions" ? current : null));
+      setOverlay((current) => (current?.kind === "sessions" || current?.kind === "setup" ? current : null));
     }
   }, [activeSessionId]);
 
@@ -109,6 +111,7 @@ export function useOverlayHandlers({
       onClose: closeOverlay,
       onSelectModelAndEffort: actions.selectModelAndEffort,
       onSelectCustomOrchestrator: actions.selectCustomOrchestrator,
+      onOpenSetup: () => setOverlay({ kind: "setup", firstLaunch: false }),
       onOpenDefaultModelPicker: openDefaultModelPicker,
       onSelectDefaultModel: actions.selectDefaultModel,
       onSelectDefaultCustomOrchestrator: actions.selectDefaultCustomOrchestrator,

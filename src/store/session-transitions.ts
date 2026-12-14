@@ -297,8 +297,9 @@ export function applyInterruptTurn(
   };
 }
 
-export function applySystemMessage(session: SessionState, text: string, id: string): SessionState {
-  return { ...session, entries: [...session.entries, makeEntry(id, "system", text)] };
+export function applySystemMessage(session: SessionState, text: string, id: string, tone?: "error"): SessionState {
+  const entry = makeEntry(id, "system", text);
+  return { ...session, entries: [...session.entries, tone ? { ...entry, tone } : entry] };
 }
 
 export function applySessionError(

@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text, useInput } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -262,6 +263,7 @@ export function ContextPanel({
     maxHeightRows,
   });
 
+  const showHints = useShowHints();
   const { accent, colorMode, semantic } = useTheme();
   let gridLines: GridCell[][] = [];
   let usedLine = "";
@@ -310,15 +312,17 @@ export function ContextPanel({
               {`Context usage — ${modelName}`}
             </Text>
           </Box>
-          <Box flexShrink={0}>
-            <KeyHints
-              hints={CONTEXT_PANEL_HINTS}
-              maxWidth={Math.max(
-                0,
-                safeColumns - (layout.showBorder ? 4 : 2) - cellWidth(`Context usage — ${modelName}`) - 2,
-              )}
-            />
-          </Box>
+          {showHints ? (
+            <Box flexShrink={0}>
+              <KeyHints
+                hints={CONTEXT_PANEL_HINTS}
+                maxWidth={Math.max(
+                  0,
+                  safeColumns - (layout.showBorder ? 4 : 2) - cellWidth(`Context usage — ${modelName}`) - 2,
+                )}
+              />
+            </Box>
+          ) : null}
         </Box>
       ) : null}
 

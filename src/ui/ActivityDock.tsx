@@ -4,7 +4,14 @@ import type { SessionState, TaskStep, ToolCallRecord } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
 import type { AnimationClock } from "./animation-clock.js";
 import { TaskChecklist } from "./TaskChecklist.js";
-import { runningSubagents, SubagentStrip, swarmSubagents, type LiveBuilderItem } from "./SubagentStrip.js";
+import {
+  pendingBackgroundTasks,
+  runningSubagents,
+  SubagentStrip,
+  swarmSubagents,
+  type LiveBuilderItem,
+  type PendingBackgroundTaskItem,
+} from "./SubagentStrip.js";
 
 export interface ActivityDockProps {
   session: SessionState;
@@ -21,6 +28,7 @@ function dockContent(
   liveBuilders: readonly LiveBuilderItem[] = [],
 ): {
   stepCount: number;
+  pending: PendingBackgroundTaskItem[];
   running: ToolCallRecord[];
   swarm: ToolCallRecord[];
   subagents: number;
@@ -29,11 +37,13 @@ function dockContent(
   const steps = session.taskSteps;
   const stepCount = steps ? steps.length : 0;
   const calls = session.activeTurn?.toolCalls ?? [];
+  const pending = pendingBackgroundTasks(session.backgroundTasks, liveBuilders);
   const running = runningSubagents(calls);
   const swarm = swarmSubagents(calls);
-  const subagents = liveBuilders.length + running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
+  const subagents = liveBuilders.length + pending.length + running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
   return {
     stepCount,
+    pending,
     running,
     swarm,
     subagents,
@@ -51,14 +61,21 @@ function formatDockSummary(
   running: readonly ToolCallRecord[],
   swarm: readonly ToolCallRecord[],
   liveBuilders: readonly LiveBuilderItem[] = [],
+  pending: readonly PendingBackgroundTaskItem[] = [],
 ): string {
   const parts: string[] = [];
   if (taskSteps && taskSteps.length > 0) {
     const { done, total } = stepProgress(taskSteps);
     parts.push(`Tasks ${done}/${total}`);
   }
-  if (liveBuilders.length > 0) {
-    parts.push(`${liveBuilders.length} ${liveBuilders.length === 1 ? "builder" : "builders"}`);
+  const startingCount = pending.filter((t) => t.status === "running").length;
+  const queuedCount = pending.length - startingCount;
+  const builderCount = liveBuilders.length + startingCount;
+  if (builderCount > 0) {
+    parts.push(`${builderCount} ${builderCount === 1 ? "builder" : "builders"}`);
+  }
+  if (queuedCount > 0) {
+    parts.push(`${queuedCount} queued`);
   }
   if (swarm.length > 0) {
     const done = swarm.filter((tc) => tc.status === "completed" || tc.status === "answered").length;
@@ -73,10 +90,16 @@ function formatDockSummary(
 /** `Tasks 3/8 · 2 subagents`, the one-line form when rows are short. */
 export function dockSummary(session: SessionState, liveBuilders: readonly LiveBuilderItem[] = []): string {
   const calls = session.activeTurn?.toolCalls ?? [];
-  return formatDockSummary(session.taskSteps, runningSubagents(calls), swarmSubagents(calls), liveBuilders);
+  return formatDockSummary(
+    session.taskSteps,
+    runningSubagents(calls),
+    swarmSubagents(calls),
+    liveBuilders,
+    pendingBackgroundTasks(session.backgroundTasks, liveBuilders),
+  );
 }
 
-/** Pinned above the prompt while a turn runs: checklist, then the subagent strip. */
+/** Pinned above the prompt while a turn or background work runs: checklist, then the subagent strip. */
 export const ActivityDock = React.memo(function ActivityDock({
   session,
   liveBuilders = [],
@@ -84,7 +107,7 @@ export const ActivityDock = React.memo(function ActivityDock({
   accentColor,
   clock,
 }: ActivityDockProps): React.JSX.Element | null {
-  const { stepCount, running, swarm, subagents, wanted } = dockContent(session, liveBuilders);
+  const { stepCount, pending, running, swarm, subagents, wanted } = dockContent(session, liveBuilders);
   if (maxRows < 1 || wanted === 0) return null;
   const fits = wanted <= maxRows;
   // Collapse to one summary line only when almost no rows are left.
@@ -92,7 +115,7 @@ export const ActivityDock = React.memo(function ActivityDock({
     return (
       <Box flexShrink={0}>
         <Text dimColor wrap="truncate-end">
-          {formatDockSummary(session.taskSteps, running, swarm, liveBuilders)}
+          {formatDockSummary(session.taskSteps, running, swarm, liveBuilders, pending)}
         </Text>
       </Box>
     );
@@ -111,7 +134,13 @@ export const ActivityDock = React.memo(function ActivityDock({
           {...(accentColor ? { accentColor } : {})}
         />
       ) : null}
-      <SubagentStrip running={running} swarm={swarm} liveBuilders={liveBuilders} maxRows={stripRows} />
+      <SubagentStrip
+        running={running}
+        swarm={swarm}
+        liveBuilders={liveBuilders}
+        pendingTasks={pending}
+        maxRows={stripRows}
+      />
     </Box>
   );
 });

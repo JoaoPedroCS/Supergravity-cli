@@ -8,7 +8,7 @@ import type { SessionState } from "../../types/acp.js";
 import type { AppProps } from "../App.js";
 import { activityDockRows } from "../ActivityDock.js";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
-import { refLabel } from "../checkout-sharing.js";
+import { computeCheckoutSharing, mergeOpenSessionBadges, refLabel } from "../checkout-sharing.js";
 import { bannerRows } from "../ErrorBanner.js";
 import { Header } from "../Header.js";
 import { MASCOT_MIN_COLUMNS } from "../layout-rect.js";
@@ -32,6 +32,11 @@ import { isBlockingOverlay } from "./overlay.js";
 import { useAppNotices } from "./use-app-notices.js";
 import { useAppOverlayState, useOverlayHandlers } from "./use-app-overlay.js";
 import { useAttention } from "./use-attention.js";
+import {
+  countActiveBackgroundTasks,
+  hasActiveBackgroundTasks as sessionHasActiveBackgroundTasks,
+  useBackgroundTaskNotices,
+} from "./use-background-task-notices.js";
 import { useCtrlCExit } from "./use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./use-layout-budget.js";
 import { useLocalCommands } from "./use-local-commands.js";
@@ -90,6 +95,7 @@ export function useAppController(props: AppProps) {
   const remoteStatus = useRemoteStatus(remoteControl);
 
   useQuotaAfterTurn(activeSession, quotaManager);
+  useBackgroundTaskNotices(store, client.orchestrator);
   useRedraw();
 
   const promptStash = useRef<string | null>(null);
@@ -141,7 +147,7 @@ export function useAppController(props: AppProps) {
     openDefaultModelPicker,
     reopenConfigSettings,
     handleOpenSwitcher,
-  } = useAppOverlayState({ activeSessionId, askingUser, setBannerError });
+  } = useAppOverlayState({ firstLaunch: props.firstLaunch === true, activeSessionId, askingUser, setBannerError });
 
   const hasOverlay = isBlockingOverlay(overlay) || askingUser;
   const transcript = useTranscriptSearch(activeSession, sessionFolder, askingUser, setOverlay, showStatusNotice);
@@ -209,6 +215,31 @@ export function useAppController(props: AppProps) {
     workspaceRoot,
     activeSession,
   });
+
+  // Keep open and unloaded persisted sessions' checkouts cached for the chat sharing warning
+  // without re-reading folders that already have a result or an active lookup.
+  const allOpenBadges = useMemo(
+    () => mergeOpenSessionBadges(badges, openSessions.persistedSessions, localMeta, (cwd) => store.getCheckout(cwd)),
+    [badges, openSessions.persistedSessions, localMeta, store],
+  );
+  const unloadedCheckoutCwds = useMemo(() => {
+    const liveIds = new Set(badges.map((b) => b.sessionId));
+    return openSessions.persistedSessions.filter((p) => !liveIds.has(p.sessionId)).map((p) => p.cwd);
+  }, [badges, openSessions.persistedSessions]);
+  const checkoutFolderKey = useMemo(
+    () => [...new Set([...badges.map((b) => b.cwd), ...unloadedCheckoutCwds])].sort().join("\0"),
+    [badges, unloadedCheckoutCwds],
+  );
+  useEffect(() => {
+    if (overlay?.kind === "sessions") return;
+    store.ensureCheckouts(unloadedCheckoutCwds);
+    // checkoutFolderKey changes only when the set of open/unloaded folders changes.
+  }, [store, checkoutFolderKey, overlay?.kind]);
+
+  const sharedCheckoutWarning = useMemo(() => {
+    if (!activeSession) return null;
+    return computeCheckoutSharing(allOpenBadges, localMeta).describe(activeSession.sessionId);
+  }, [activeSession, allOpenBadges, localMeta]);
 
   const promptWiring = usePromptWiring({
     activeSession,
@@ -292,6 +323,7 @@ export function useAppController(props: AppProps) {
     mascotFitsWidth,
     pendingPermission,
     bannerRows: bannerHeight,
+    promptWarningRows: sharedCheckoutWarning !== null ? 1 : 0,
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
     chrome: localConfig.chrome,
@@ -311,12 +343,15 @@ export function useAppController(props: AppProps) {
 
   let queuedPromptCount = 0;
   for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
+  const hasActiveBackgroundTasks = sessionHasActiveBackgroundTasks(activeSession);
+  const activeBackgroundTaskCount = countActiveBackgroundTasks(store, client.orchestrator);
   const { exitNotice } = useCtrlCExit({
     exitWindowMs: ctrlCExitWindowMs,
     // The too-small screen hides the prompt and picker, so Ctrl+C never clears them unseen.
     overlayOpen: hasOverlay || searching || layout.tooSmall,
     askOpen: !layout.tooSmall && pendingAskQuestions !== null,
     queuedPromptCount,
+    activeBackgroundTaskCount,
     promptRef: promptInputRef,
     askRef: askQuestionRef,
   });
@@ -371,10 +406,12 @@ export function useAppController(props: AppProps) {
 
   const activeTitle = activeSession ? localMeta[activeSession.sessionId]?.title : undefined;
   const branch = activeSession ? refLabel(store.getCheckout(activeSession.cwd)) : undefined;
+  const headerVersion = props.agyVersion ?? store.getAgentInfo()?.version;
   const headerElement = useMemo(
     () =>
       activeSession && layout.headerMode !== "hidden"
         ? React.createElement(Header, {
+            agyVersion: headerVersion,
             session: activeSession,
             overrideTitle: activeTitle,
             chrome: localConfig.chrome,
@@ -390,6 +427,7 @@ export function useAppController(props: AppProps) {
     [
       activeSession,
       activeTitle,
+      headerVersion,
       branch,
       localConfig.chrome,
       activeAccentColor,
@@ -444,6 +482,8 @@ export function useAppController(props: AppProps) {
     banner,
     bannerHeight,
     footerNotice,
+    detectedBackground: props.detectedBackground ?? "dark",
+    closeOverlayKeepBanner,
     overlay,
     hasOverlay,
     overlayHandlers,
@@ -467,6 +507,8 @@ export function useAppController(props: AppProps) {
     themeEffort,
     themeBackground,
     themeColorblind,
+    themeSemantic,
+    sharedCheckoutWarning,
     orchestratorPair,
     effortBorderLabel,
     headerScrollsWithChat,
@@ -480,6 +522,7 @@ export function useAppController(props: AppProps) {
     orchestratorStatus,
     backgroundAttention,
     isTurnRunning,
+    hasActiveBackgroundTasks,
     pendingPermission,
     permissionDetailLines,
     pendingAskQuestions,

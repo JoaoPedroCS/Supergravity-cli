@@ -80,6 +80,7 @@ export interface OverlayHandlers {
   onClose: () => void;
   onSelectModelAndEffort: (modelId: string, effort?: string) => void | Promise<void>;
   onSelectCustomOrchestrator: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
+  onOpenSetup: () => void;
   onOpenDefaultModelPicker: () => void;
   onSelectDefaultModel: (modelId: string, effort?: string) => void;
   onSelectDefaultCustomOrchestrator: (
@@ -112,7 +113,7 @@ export interface OverlayHandlers {
 }
 
 export interface OverlayHostProps {
-  overlay: Overlay;
+  overlay: Exclude<Overlay, { kind: "setup" }>;
   /** The active session; every overlay except `sessions` needs it. */
   session: SessionState | null;
   store: SessionStore;
@@ -409,6 +410,7 @@ function OverlayHostContent({
           maxHeightRows={overlayBudgetRows}
           columns={columns}
           onUpdateConfig={handlers.onUpdateConfig}
+          onOpenSetup={handlers.onOpenSetup}
           onOpenDefaultModelPicker={handlers.onOpenDefaultModelPicker}
           onRefreshQuota={handlers.onRefreshQuota}
           onClose={handlers.onClose}

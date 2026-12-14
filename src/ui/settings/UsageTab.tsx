@@ -1,7 +1,9 @@
 import React from "react";
 import { Box, Text } from "ink";
+import { cellWidth, truncateCells } from "../text-layout.js";
+import { useShowHints } from "../hint-preference.js";
 import type { AccountTier } from "../../acp/agent-info.js";
-import type { QuotaViewState } from "../../acp/quota.js";
+import type { QuotaGroup, QuotaViewState } from "../../acp/quota.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -26,6 +28,27 @@ function formatBucketSummary(
   const label = formatBucketLabel(bucket.window, bucket.name);
   const sep = withColon ? ": " : " ";
   return `${label}${sep}${bucket.usedPercent}% used (${formatResetTime(bucket.resetTime)})`;
+}
+
+function bucketSummary(group: QuotaGroup, withColon: boolean, columns: number | null): string {
+  if (!group.buckets.length) return "—";
+  const full = group.buckets.map((b) => formatBucketSummary(b, withColon)).join(" · ");
+  if (columns === null || cellWidth(group.name + ": " + full) <= columns) return full;
+  return group.buckets.map((b) => `${formatBucketLabel(b.window, b.name)} ${b.usedPercent}%`).join(" · ") + " used";
+}
+
+function quotaLine(groups: QuotaGroup[], columns: number | null): string {
+  const populated = groups.filter((group) => group.buckets.length);
+  if (!populated.length) return "Quota unavailable";
+  const join = (format: (group: QuotaGroup) => string) => populated.map(format).join(" | ");
+  const full = join((group) => `${group.name}: ${bucketSummary(group, false, null)}`);
+  if (columns === null || cellWidth(full) <= columns) return full;
+  const short = join((group) => `${group.name}: ${bucketSummary(group, false, 0)}`);
+  if (cellWidth(short) <= columns) return short;
+  const percentages = (group: QuotaGroup) => group.buckets.map((b) => `${b.usedPercent}%`).join(" ");
+  const values = join(percentages);
+  const nameWidth = Math.floor((columns - cellWidth(values)) / populated.length) - 2;
+  return nameWidth >= 2 ? join((group) => `${truncateCells(group.name, nameWidth)}: ${percentages(group)}`) : values;
 }
 
 const BAR_LABEL_WIDTH = 6;
@@ -100,6 +123,7 @@ export function UsageTabView({
   innerColumns?: number | null;
 }): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
+  const showHints = useShowHints();
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
   }
@@ -149,18 +173,14 @@ export function UsageTabView({
   } else if (quotaState.snapshot) {
     const { snapshot } = quotaState;
     if (isUltraCompact) {
-      const groupSummaries = snapshot.groups.map((group) => {
-        const bucketsStr = group.buckets.map((b) => formatBucketSummary(b, false)).join(" · ");
-        return `${group.name}: ${bucketsStr}`;
-      });
       quotaNodes.push(
         <Text key="q-ultra" wrap="truncate">
-          {groupSummaries.join(" | ")}
+          {quotaLine(snapshot.groups, innerColumns)}
         </Text>,
       );
     } else if (isCompact) {
       for (const group of snapshot.groups) {
-        const bucketsStr = group.buckets.map((b) => formatBucketSummary(b, true)).join(" · ");
+        const bucketsStr = bucketSummary(group, true, innerColumns);
         quotaNodes.push(
           <Text key={`g-${group.name}`} wrap="truncate">
             <Text bold>{group.name}: </Text>
@@ -221,7 +241,7 @@ export function UsageTabView({
   } else {
     quotaNodes.push(
       <Text key="q-empty" dimColor wrap="truncate">
-        Quota not loaded yet. Press r to refresh.
+        Quota not loaded yet.{showHints ? " Press r to refresh." : ""}
       </Text>,
     );
   }

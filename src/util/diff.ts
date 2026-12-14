@@ -3,10 +3,7 @@ export interface DiffOp {
   line: string;
 }
 
-export interface CollapsedDiffOp {
-  op: " " | "-" | "+" | "…";
-  line: string;
-}
+export type CollapsedDiffOp = DiffOp | { op: "…"; line: string; unchanged: number };
 
 export interface DiffStats {
   added: number;
@@ -306,10 +303,8 @@ export function collapseDiffOps(ops: readonly DiffOp[], contextLines = 3): Colla
       for (let k = idx; k < idx + keepHead; k += 1) {
         out.push(ops[k]!);
       }
-      out.push({
-        op: "…",
-        line: `⋯ ${runLength - keepHead - keepTail} unchanged lines`,
-      });
+      const unchanged = runLength - keepHead - keepTail;
+      out.push({ op: "…", unchanged, line: `⋯ ${unchanged} unchanged lines` });
       for (let k = runEnd - keepTail; k < runEnd; k += 1) {
         out.push(ops[k]!);
       }

@@ -10,7 +10,9 @@ import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { BadgeSummary, SessionState, MascotState, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
-import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
+import { latestActivity, rowText, WIDE_AGENTS_COLUMNS } from "../agent-activity.js";
+import { mergeOpenSessionBadges } from "../checkout-sharing.js";
+import { ResumePicker, type ResumeListState } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
 import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
@@ -120,31 +122,39 @@ export function SessionsOverlay({
     return progress;
   }, [badges, store]);
 
-  const [pastSessions, setPastSessions] = useState<PastSessionSummary[]>([]);
-  const [loadingPast, setLoadingPast] = useState(true);
+  const [resumeListState, setResumeListState] = useState<ResumeListState>({ kind: "loading" });
+  const resumeListStateRef = useRef<ResumeListState>({ kind: "loading" });
+  const updateResumeListState = useCallback((next: ResumeListState) => {
+    resumeListStateRef.current = next;
+    setResumeListState(next);
+  }, []);
   const mountedRef = useRef(true);
   const listRequestSeqRef = useRef(0);
 
   const refreshPastSessions = useCallback(async () => {
     const reqId = ++listRequestSeqRef.current;
-    setLoadingPast(true);
+    updateResumeListState({ kind: "loading" });
     try {
       const listed = await client.listSessions();
       if (!mountedRef.current || reqId !== listRequestSeqRef.current) {
         return;
       }
       const scoped = filterSessionsByRoot(listed, workspaceRoot).filter((s) => !store.getSession(s.sessionId));
-      setPastSessions(scoped);
+      updateResumeListState(scoped.length === 0 ? { kind: "empty" } : { kind: "populated", sessions: scoped });
     } catch (error) {
-      if (mountedRef.current && reqId === listRequestSeqRef.current) {
-        onError(`Failed to list sessions: ${errorMessage(error)}`);
+      if (!mountedRef.current || reqId !== listRequestSeqRef.current) {
+        return;
       }
-    } finally {
-      if (mountedRef.current && reqId === listRequestSeqRef.current) {
-        setLoadingPast(false);
-      }
+      updateResumeListState({ kind: "error", message: errorMessage(error) });
     }
-  }, [client, store, workspaceRoot, onError]);
+  }, [client, store, workspaceRoot, updateResumeListState]);
+
+  const handleRetryPastSessions = useCallback(() => {
+    if (resumeListStateRef.current.kind !== "error") {
+      return;
+    }
+    void refreshPastSessions();
+  }, [refreshPastSessions]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -153,6 +163,7 @@ export function SessionsOverlay({
     }
     return () => {
       mountedRef.current = false;
+      listRequestSeqRef.current += 1;
     };
   }, [refreshPastSessions, focus]);
 
@@ -161,28 +172,10 @@ export function SessionsOverlay({
     [persistedSessions, store, badges],
   );
   const unloadedById = useMemo(() => new Map(unloadedSessions.map((u) => [u.sessionId, u])), [unloadedSessions]);
-  const allBadges = useMemo<BadgeSummary[]>(() => {
-    if (unloadedSessions.length === 0) {
-      return badges;
-    }
-    const restored: BadgeSummary[] = unloadedSessions.map((u) => {
-      const meta = localMeta[u.sessionId];
-      return {
-        sessionId: u.sessionId,
-        ...(u.title ? { title: u.title } : {}),
-        ...(meta?.title ? { overrideTitle: meta.title } : {}),
-        ...(u.firstPrompt ? { firstPrompt: u.firstPrompt } : {}),
-        cwd: u.cwd,
-        ...(store.getCheckout(u.cwd) ? { checkout: store.getCheckout(u.cwd)! } : {}),
-        status: "idle",
-        badge: "Idle",
-        isActive: false,
-        ...(meta?.role ? { role: meta.role } : {}),
-        ...(meta?.parentSessionId ? { parentSessionId: meta.parentSessionId } : {}),
-      };
-    });
-    return [...badges, ...restored];
-  }, [badges, unloadedSessions, localMeta, store]);
+  const allBadges = useMemo<BadgeSummary[]>(
+    () => mergeOpenSessionBadges(badges, unloadedSessions, localMeta, (cwd) => store.getCheckout(cwd)),
+    [badges, unloadedSessions, localMeta, store],
+  );
 
   // Look up checkouts when Agents opens and whenever a row brings a new folder.
   const checkoutExtras = useMemo(
@@ -328,6 +321,14 @@ export function SessionsOverlay({
   const defaultModeId = preview.modeId;
   const defaultModeName = (template ?? fallbackSession)?.availableModes.find((m) => m.id === defaultModeId)?.name;
 
+  const wide = focus === "open" && columns >= WIDE_AGENTS_COLUMNS;
+  const subscribeActivity = useCallback(
+    (listener: () => void) => (wide ? store.subscribeActivity(listener) : () => {}),
+    [store, wide],
+  );
+  const getActivity = useCallback(() => (wide ? store.getActivityRevision() : 0), [store, wide]);
+  const activityRevision = useSyncExternalStore(subscribeActivity, getActivity, getActivity);
+
   const sessionPreviews = useMemo<Readonly<Record<string, SessionPreviewInfo>>>(() => {
     const map: Record<string, SessionPreviewInfo> = {};
     for (const badge of badges) {
@@ -342,6 +343,7 @@ export function SessionsOverlay({
         : undefined;
       map[sess.sessionId] = {
         modelId: sess.modelId,
+        ...(wide ? { activity: latestActivity(sess) } : {}),
         modelName,
         availableModels: sess.availableModels,
         ...(sess.thoughtLevel ? { effort: sess.thoughtLevel } : {}),
@@ -371,7 +373,10 @@ export function SessionsOverlay({
             builderEffort: orchestratorConfig?.builder.effort ?? "medium",
           }
         : undefined;
+      const firstPrompt = wide ? rowText(u.firstPrompt) : "";
       map[u.sessionId] = {
+        modelIsDefault: !meta?.modelId && !u.modelId,
+        ...(firstPrompt && (meta?.title || u.title) ? { activity: `First: ${firstPrompt}` } : {}),
         modelId,
         ...(modelName ? { modelName } : {}),
         availableModels: defaultModels,
@@ -387,6 +392,8 @@ export function SessionsOverlay({
     return map;
   }, [
     badges,
+    wide,
+    activityRevision,
     unloadedSessions,
     store,
     localMeta,
@@ -484,13 +491,13 @@ export function SessionsOverlay({
     return (
       <ThemeProvider modelId={defaultModelId} effort={defaultEffort}>
         <ResumePicker
-          pastSessions={pastSessions}
+          listState={resumeListState}
           localMeta={localMeta}
           filter={resumeFilter}
-          loading={loadingPast}
           rows={rows}
           columns={columns}
           onResume={handleResumeSession}
+          onRetry={handleRetryPastSessions}
           onClose={onClose}
         />
       </ThemeProvider>

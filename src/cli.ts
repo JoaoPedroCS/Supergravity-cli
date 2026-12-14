@@ -12,6 +12,7 @@ import { createInternalErrorChannel, describeRejection } from "./ui/app/internal
 import { resolveLaunchFolders, resolveWorkspaceRoot, type LaunchFolders } from "./acp/workspace.js";
 import { createLocalSessionMetaStore, type LocalSessionMetaStore } from "./store/local-session-meta.js";
 import { createLocalOpenSessionsStore, type LocalOpenSessionsStore } from "./store/local-open-sessions.js";
+import { DEFAULT_STATE_FLUSH_TIMEOUT_MS } from "./store/state-file.js";
 import { migrateLegacyStateDir, resolveStateDir } from "./store/state-dir.js";
 import { readCheckout } from "./acp/git-checkout.js";
 import { SessionStore } from "./store/session-store.js";
@@ -107,6 +108,16 @@ export function formatCliStartupError(error: unknown): string {
 
 const ERASE_LINE = "\r\u001b[2K";
 const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
+
+function isFreshState(dir: string): boolean {
+  try {
+    return ["config.json", "history.json", "sessions.json", "open-sessions.json", "stats.jsonl"].every(
+      (name) => !fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }),
+    );
+  } catch {
+    return false;
+  }
+}
 
 const NOT_A_TTY_ERROR = [
   "needs an interactive terminal (stdin and stdout must be a TTY).",
@@ -229,7 +240,8 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     logError(`sgy: ${message}`);
     process.exitCode = code;
   };
-  const mouseEnabled = !flags.noMouse;
+  const alternateScreen = env.TERM !== "dumb";
+  const mouseEnabled = alternateScreen && !flags.noMouse;
   /**
    * After a hangup the terminal is gone, and a write to it can fail with EIO. Without an
    * `error` listener that failure would be an uncaught exception and exit 1.
@@ -413,6 +425,9 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     });
   }
   const stateDir = resolveStateDir(env);
+  // Snapshot before session creation writes metadata. Legacy installs may
+  // have used the defaults for years without ever writing config.json.
+  const firstLaunch = !deps.localConfigStore && isFreshState(stateDir);
   const localMetaStore = deps.localMetaStore ?? createLocalSessionMetaStore(path.join(stateDir, "sessions.json"));
   const openSessionsStore =
     deps.openSessionsStore ?? createLocalOpenSessionsStore(path.join(stateDir, "open-sessions.json"));
@@ -486,6 +501,30 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     }
   };
 
+  const flushStateStoresSync = (): void => {
+    for (const stateStore of [localMetaStore, openSessionsStore, localHistoryStore]) {
+      try {
+        stateStore.flushSync?.();
+      } catch {
+        // Ignore state flush errors during teardown.
+      }
+    }
+  };
+
+  const flushStateStoresAsync = async (): Promise<void> => {
+    await Promise.allSettled([
+      localMetaStore.flush?.(DEFAULT_STATE_FLUSH_TIMEOUT_MS),
+      openSessionsStore.flush?.(DEFAULT_STATE_FLUSH_TIMEOUT_MS),
+      localHistoryStore.flush?.(DEFAULT_STATE_FLUSH_TIMEOUT_MS),
+    ]);
+  };
+
+  const disposeStateStores = (): void => {
+    localMetaStore.dispose?.();
+    openSessionsStore.dispose?.();
+    localHistoryStore.dispose?.();
+  };
+
   const cleanupSync = (): void => {
     // Still runs when async teardown started but has not finished (e.g. it hung).
     if (syncCleanedUp || asyncCleanupDone) {
@@ -497,6 +536,8 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     client.stopSync?.();
     quotaManager.dispose();
     remoteControl?.dispose();
+    flushStateStoresSync();
+    disposeStateStores();
     flushStatsSync();
     debugLogger.close();
     store.dispose();
@@ -520,6 +561,8 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
       } catch {
         // Ignore shutdown errors during teardown.
       }
+      await flushStateStoresAsync();
+      disposeStateStores();
       flushStatsSync();
       asyncCleanupDone = true;
       debugLogger.close();
@@ -591,6 +634,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
       process.exit(signalCode);
     }
     signalCode = code;
+    process.exitCode = code;
     const deadline = setTimeout(() => process.exit(code), SIGNAL_TEARDOWN_DEADLINE_MS);
     deadline.unref?.();
     void cleanupAsync().finally(() => {
@@ -658,6 +702,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
         quotaManager,
         remoteControl: rc,
         localConfigStore,
+        firstLaunch,
         openSessionsStore,
         localHistoryStore,
         launchAutoCompact,
@@ -675,6 +720,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     handoffInput?.();
     inkInstance = renderApp(makeAppElement(), {
       ...INK_RENDER_OPTIONS,
+      alternateScreen,
       stdout: resizeController.stdout,
     });
     resizeController.attach(inkInstance);

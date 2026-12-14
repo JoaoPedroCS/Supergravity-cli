@@ -14,6 +14,8 @@ import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
+import { createLocalHistoryStore, loadPromptHistory, type LocalHistoryStore } from "../../src/store/local-history.js";
+import { tryAcquireFileLock } from "../../src/store/state-lock.js";
 import {
   createInternalErrorChannel,
   describeRejection,
@@ -109,6 +111,35 @@ async function waitForQuiet(getText: () => string, quietMs = 200, timeoutMs = 50
 describe("CLI real subprocess & terminal contract", () => {
   const tempDirs: string[] = [];
   const children: ChildProcess[] = [];
+  const builtCliRoot = path.resolve(__dirname, `../../node_modules/.cache/sgy-built-cli-${process.pid}`);
+  let builtCliEntry: string | undefined;
+
+  function getBuiltCliEntry(): string {
+    if (!builtCliEntry) {
+      execFileSync(
+        process.execPath,
+        [
+          path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"),
+          "-p",
+          path.resolve(__dirname, "../../tsconfig.json"),
+          "--outDir",
+          path.join(builtCliRoot, "dist"),
+        ],
+        { stdio: "ignore" },
+      );
+      // dist/cli.js reads ../package.json for its version and ESM package type.
+      fs.copyFileSync(path.resolve(__dirname, "../../package.json"), path.join(builtCliRoot, "package.json"));
+      builtCliEntry = path.join(builtCliRoot, "dist", "cli.js");
+    }
+    return builtCliEntry;
+  }
+
+  afterAll(() => {
+    if (builtCliEntry) {
+      fs.rmSync(builtCliRoot, { recursive: true, force: true });
+      builtCliEntry = undefined;
+    }
+  });
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -137,7 +168,8 @@ describe("CLI real subprocess & terminal contract", () => {
     const binDir = path.join(tmp, "bin");
     const stateHome = path.join(tmp, "state");
     fs.mkdirSync(binDir, { recursive: true });
-    fs.mkdirSync(stateHome, { recursive: true });
+    fs.mkdirSync(path.join(stateHome, "supergravity"), { recursive: true });
+    fs.writeFileSync(path.join(stateHome, "supergravity", "config.json"), "{}");
     if (process.platform === "win32") {
       fs.writeFileSync(path.join(binDir, "agy.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`);
     } else {
@@ -463,28 +495,42 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(fs.existsSync(recordFile)).toBe(false);
   });
 
+  it("aligns package manifests and matches source and built --version output without touching agy", {
+    timeout: 60_000,
+  }, async () => {
+    const repoRoot = path.resolve(__dirname, "../..");
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as { version: string };
+    const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, "package-lock.json"), "utf8")) as {
+      version: string;
+      packages?: Record<string, { version?: string }>;
+    };
+
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(lock.version).toBe(pkg.version);
+    expect(lock.packages?.[""]?.version).toBe(pkg.version);
+
+    const { recordFile, env } = makeEnv();
+    const recorded = { ...env, FAKE_AGY_RECORD_FILE: recordFile };
+    const sourceVer = spawnCli(["--version"], recorded, CLI_ENTRY);
+    const builtVer = spawnCli(["--version"], recorded, getBuiltCliEntry());
+    const [sourceRes, builtRes] = await Promise.all([sourceVer.exited, builtVer.exited]);
+
+    const expected = `sgy ${pkg.version}\n`;
+    expect(sourceRes.code).toBe(0);
+    expect(sourceVer.getStderr()).toBe("");
+    expect(sourceVer.getStdout()).toBe(expected);
+    expect(builtRes.code).toBe(0);
+    expect(builtVer.getStderr()).toBe("");
+    expect(builtVer.getStdout()).toBe(expected);
+    expect(fs.existsSync(recordFile)).toBe(false);
+  });
+
   // Windows cannot remove a process's current folder, so the spawned rows are POSIX only. tsx
   // (esbuild) itself reads the current folder at load, so they run a fresh build of src/.
   describe.runIf(isPosix)("a current folder that no longer exists", () => {
-    const buildRoot = path.resolve(__dirname, `../../node_modules/.cache/sgy-gone-cwd-${process.pid}`);
     beforeAll(() => {
-      execFileSync(
-        process.execPath,
-        [
-          path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"),
-          "-p",
-          path.resolve(__dirname, "../../tsconfig.json"),
-          "--outDir",
-          path.join(buildRoot, "dist"),
-        ],
-        { stdio: "ignore" },
-      );
-      // dist/cli.js reads ../package.json for its version.
-      fs.copyFileSync(path.resolve(__dirname, "../../package.json"), path.join(buildRoot, "package.json"));
+      getBuiltCliEntry();
     }, 60_000);
-    afterAll(() => {
-      fs.rmSync(buildRoot, { recursive: true, force: true });
-    });
 
     it.each([
       { row: "--version", argv: () => ["--version"], code: 0, stdout: /^sgy \d+\.\d+\.\d+/, stderr: /^$/ },
@@ -524,7 +570,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           "sh",
           gone,
           process.execPath,
-          path.join(buildRoot, "dist", "cli.js"),
+          getBuiltCliEntry(),
           ...argv(tmp),
         ],
         { env, stdio: ["pipe", "pipe", "pipe"] },
@@ -772,6 +818,30 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   });
 
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
+    it.each([
+      ["save", "0d"],
+      ["skip", "1b"],
+    ])("opens setup once across a real %s and relaunch", { timeout: 25000 }, async (_, key) => {
+      const { stateHome, env } = makeEnv();
+      const file = path.join(stateHome, "supergravity", "config.json");
+      fs.unlinkSync(file);
+      const first = spawnCliTty([], env);
+      await vi.waitFor(() => expect(stripVTControlCharacters(first.getStdout())).toContain("Esc skip"), {
+        timeout: 8000,
+      });
+      await first.waitForRawMode();
+      first.child.stdin?.write(`send ${key}\n`);
+      await waitForPrompt(first);
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).setupCompleted).toBe(true);
+      first.child.kill("SIGTERM");
+      await first.exited;
+      const next = spawnCliTty([], env);
+      await waitForPrompt(next);
+      expect(stripVTControlCharacters(next.getStdout())).not.toContain("Esc skip");
+      next.child.kill("SIGTERM");
+      await next.exited;
+    });
+
     it("the raw-mode gate opens only once the terminal leaves canonical mode", { timeout: 15_000 }, async () => {
       const { tmp, env } = makeEnv();
       const child = path.join(tmp, "raw-child.mjs");
@@ -973,6 +1043,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           chrome: "standard",
           theme: "auto",
           colorblind: false,
+          showHints: true,
           defaultEffort: "high",
           autoCompactOverride: "600K",
         },
@@ -1095,6 +1166,35 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       await vi.waitFor(() => {
         for (const r of spawned) expect(isAlive(r.pid!)).toBe(false);
       });
+    });
+
+    it("TERM=dumb skips alternate screen and mouse through editor return and job suspension", {
+      timeout: 30_000,
+    }, async () => {
+      const { tmp, env } = makeEnv({ TERM: "dumb", SGY_PTY_JOB_CONTROL: "1" });
+      const editor = path.join(tmp, "edit.mjs");
+      fs.writeFileSync(editor, 'import fs from "node:fs"; fs.writeFileSync(process.argv.at(-1), "edited draft");');
+      const proc = spawnCliTty([], { ...env, VISUAL: `"${process.execPath}" "${editor}"` });
+      await waitForPrompt(proc);
+      proc.child.stdin?.write("send 07\n");
+      await waitForPrompt(proc, "edited draft");
+      await proc.waitForRawMode();
+
+      const reports = proc.controlCount();
+      proc.child.stdin?.write("send 1a\n");
+      await proc.report("stopped", reports);
+      const mark = proc.getStdout().length;
+      proc.fg();
+      await vi.waitFor(() => expect(stripVTControlCharacters(proc.getStdout().slice(mark))).toContain("edited draft"), {
+        timeout: 8000,
+      });
+      await proc.waitForRawMode();
+      proc.child.kill("SIGTERM");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
+      const output = proc.getStdout();
+      expect(output.slice(mark)).toContain(ENABLE_AUTOWRAP);
+      expect(output.slice(mark)).toContain("\u001b[?25h");
+      expect(output).not.toMatch(/\x1b\[\?(1049|1000|1002|1006)h/);
     });
 
     it("Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; bg changes no terminal mode; fg brings the same screen and draft back at the new size", {
@@ -1524,6 +1624,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
           chrome: "standard",
           theme: "auto",
           colorblind: false,
+          showHints: true,
           fileIcons: "unicode",
           chatDetail: "detailed",
           defaultMode: "auto",
@@ -1633,6 +1734,8 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-tty-"));
     tempDirs.push(stateDir);
     const events: string[] = [];
+    fs.mkdirSync(path.join(stateDir, "supergravity"));
+    fs.writeFileSync(path.join(stateDir, "supergravity", "config.json"), "{}");
     let capturedStore!: SessionStore;
 
     const stdout = Object.assign(new PassThrough(), {
@@ -2111,6 +2214,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       env?: NodeJS.ProcessEnv;
       checkAgyAvailability?: NonNullable<Parameters<typeof main>[2]>["checkAgyAvailability"];
       onClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => void;
+      localHistoryStore?: LocalHistoryStore;
     } = {},
   ) {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-signals-"));
@@ -2128,6 +2232,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     let written = "";
     stdout.on("data", (c: Buffer) => (written += c.toString()));
+    let firstLaunch: boolean | undefined;
     let channel: InternalErrorChannel | undefined;
     const done = main(
       [],
@@ -2152,10 +2257,12 @@ describe("CLI signals and crash teardown (in-process main)", () => {
           subscribe: () => () => {},
         } as unknown as QuotaManager,
         stderr: (m) => errs.push(m),
+        ...(extra.localHistoryStore ? { localHistoryStore: extra.localHistoryStore } : {}),
         stdin: { isTTY: true },
         stdout: stdout as unknown as NodeJS.WriteStream,
         render: (element) => {
           renders += 1;
+          firstLaunch = (element.props as { firstLaunch: boolean }).firstLaunch;
           channel = (element as { props: { internalErrors?: InternalErrorChannel } }).props.internalErrors;
           return {
             unmount: () => events.push("unmount"),
@@ -2191,8 +2298,33 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       stdout,
       written: () => written,
       renders: () => renders,
+      firstLaunch: () => firstLaunch,
     };
   }
+
+  it.each([
+    [null, null, true],
+    ["config.json", "{}", false],
+    ["config.json", "{broken", false],
+    ["config.json", null, false],
+    ["history.json", "[]", false],
+    ["open-sessions.json", "{}", false],
+    ["sessions.json", "{}", false],
+    ["stats.jsonl", "{}", false],
+  ] as const)("detects first launch before opening stores with %s (%s)", async (name, data, expected) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-first-"));
+    tempDirs.push(home);
+    const dir = path.join(home, "supergravity");
+    fs.mkdirSync(dir);
+    if (name && data !== null) fs.writeFileSync(path.join(dir, name), data);
+    else if (name) fs.mkdirSync(path.join(dir, name));
+    const t = startMain(undefined, { env: { XDG_STATE_HOME: home } });
+    await t.rendered();
+    t.releaseInk();
+    await t.done;
+    expect(t.server.invariantErrors).toEqual([]);
+    expect(t.firstLaunch()).toBe(expected);
+  });
 
   it("SIGINT restores the terminal, disposes quota before client.stop, exits 130; a second signal forces exit; listeners are removed", async () => {
     const t = startMain();
@@ -2308,6 +2440,33 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     t.releaseInk();
     // Teardown is shared and hangs forever, so main() never returns here.
     expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it("bounds state-file exit flushing when a lock is held and still restores the terminal", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-flush-"));
+    tempDirs.push(dir);
+    const histFile = path.join(dir, "history.json");
+    const historyStore = createLocalHistoryStore(histFile, () => 1, { retryDelaysMs: [10] });
+    const held = tryAcquireFileLock(histFile);
+    expect(held.status).toBe("acquired");
+    if (held.status !== "acquired") return;
+
+    try {
+      historyStore.record("pending-on-exit", "/workspace/app");
+      const t = startMain(undefined, { localHistoryStore: historyStore });
+      await t.rendered();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      t.releaseInk();
+      // Advance past the bounded exit flush timeout (500 ms) so cleanupAsync finishes promptly.
+      await vi.advanceTimersByTimeAsync(600);
+      await t.done;
+      expect(t.terminalRestored()).toBe(true);
+      expect(loadPromptHistory(histFile)).toEqual([]);
+      for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+      expect(t.server.invariantErrors).toEqual([]);
+    } finally {
+      held.handle.release();
+    }
   });
 
   it("an uncaught exception restores the terminal, prints the crash and exits 1", async () => {

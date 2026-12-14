@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { isResolvedPathUnderRoot } from "../acp/workspace.js";
 import { isRecord } from "../util/guards.js";
-import { writeJsonAtomic } from "./atomic-file.js";
-import { createStateFile } from "./state-file.js";
+import { readJsonStrict, writeJsonAtomic } from "./atomic-file.js";
+import { createStateFile, type StateFileOptions } from "./state-file.js";
 import { resolveStateDir } from "./state-dir.js";
 
 export interface PromptHistoryEntry {
@@ -23,6 +23,12 @@ export interface LocalHistoryStore {
    * than MAX_HISTORY_ENTRY_LENGTH; caps the file per workspace and overall.
    */
   record(text: string, cwd: string): void;
+  /** Wait (bounded) for any contended pending writes to finish. */
+  flush?(timeoutMs?: number): Promise<boolean>;
+  /** Attempt one nonblocking flush of pending writes. */
+  flushSync?(): boolean;
+  /** Cancel any scheduled retry timers without discarding pending operations. */
+  dispose?(): void;
 }
 
 export const MAX_HISTORY_ENTRIES_PER_CWD = 500;
@@ -101,6 +107,34 @@ export function loadPromptHistory(filePath: string = resolveHistoryPath()): Prom
   return capHistory(entries);
 }
 
+function loadPromptHistoryStrict(filePath: string): PromptHistoryEntry[] {
+  const parsed = readJsonStrict(filePath);
+  if (parsed === undefined) {
+    return [];
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error(`Expected JSON array in ${path.basename(filePath)}`);
+  }
+  const entries: PromptHistoryEntry[] = [];
+  for (const item of parsed) {
+    const entry = sanitizeHistoryEntry(item);
+    if (entry !== null) {
+      entries.push(entry);
+    }
+  }
+  return capHistory(entries);
+}
+
+type HistoryOp = { type: "record"; entry: PromptHistoryEntry };
+
+function applyHistoryOp(state: PromptHistoryEntry[], op: HistoryOp): { state: PromptHistoryEntry[]; changed: boolean } {
+  const last = state[state.length - 1];
+  if (last && last.text === op.entry.text && last.cwd === op.entry.cwd) {
+    return { state, changed: false };
+  }
+  return { state: capHistory([...state, op.entry]), changed: true };
+}
+
 const IMAGE_CHIP_TEXT_RE = /\[Image #\d+\] ?/g;
 
 function trimmedNonRepeating(texts: Iterable<string>): string[] {
@@ -148,12 +182,20 @@ export function historyReadKeys(sessionCwd: string, projectRoot: string): string
 export function createLocalHistoryStore(
   filePath: string = resolveHistoryPath(),
   now: () => number = () => Date.now(),
+  stateFileOptions?: StateFileOptions<PromptHistoryEntry[]>,
 ): LocalHistoryStore {
-  const file = createStateFile(filePath, loadPromptHistory, (value, target) => writeJsonAtomic(target, value));
-  let entries = file.read();
+  const file = createStateFile<PromptHistoryEntry[], HistoryOp>({
+    filePath,
+    loadInitial: loadPromptHistory,
+    loadStrict: loadPromptHistoryStrict,
+    save: (value, target) => writeJsonAtomic(target, value),
+    reduce: applyHistoryOp,
+    ...(stateFileOptions ? { options: stateFileOptions } : {}),
+  });
 
   return {
     list(cwd?: string | readonly string[]): readonly PromptHistoryEntry[] {
+      const entries = file.get();
       if (cwd === undefined) {
         return entries.slice();
       }
@@ -165,15 +207,16 @@ export function createLocalHistoryStore(
       if (trimmed.length === 0 || trimmed.length > MAX_HISTORY_ENTRY_LENGTH) {
         return;
       }
-      const latest = file.read();
-      const last = latest[latest.length - 1];
-      if (last && last.text === trimmed && last.cwd === cwd) {
-        entries = latest;
-        return;
-      }
-      const next = capHistory([...latest, { text: trimmed, ts: now(), cwd }]);
-      file.write(next);
-      entries = next;
+      file.apply({ type: "record", entry: { text: trimmed, ts: now(), cwd } });
+    },
+    flush(timeoutMs?: number): Promise<boolean> {
+      return file.flush(timeoutMs);
+    },
+    flushSync(): boolean {
+      return file.flushSync();
+    },
+    dispose(): void {
+      file.dispose();
     },
   };
 }

@@ -1,3 +1,4 @@
+import { HintPreference } from "../../src/ui/hint-preference.js";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -291,6 +292,35 @@ describe("SessionSwitcher", () => {
     await sw.rerender({ ...props, chrome: "compact" });
     expect(visible()).toBeGreaterThan(standard);
     expect(sw.frame().split("\n").length).toBeLessThanOrEqual(24);
+  });
+
+  it("gives the shortcut row and spacer back to the Agents list without hiding draft notices", async () => {
+    const size = { columns: 100, rows: 24 };
+    const { props } = switcherProps({
+      badges: idleBadges(40),
+      activeSessionId: "s-0",
+      draftNotice: "Loading session",
+      ...size,
+    });
+    const view = (show: boolean) => (
+      <HintPreference value={show}>
+        <SessionSwitcher {...props} />
+      </HintPreference>
+    );
+    const tty = await renderTty(view(true), size);
+    const count = (frame: string) => frame.match(/Session \d+/g)?.length ?? 0;
+    try {
+      const before = await waitForFrame(tty.getLastFrame, (f) => f.includes("navigate"));
+      await act(async () => tty.rerender(view(false)));
+      const after = await waitForFrame(
+        tty.getLastFrame,
+        (f) => f.includes("Loading session") && !f.includes("navigate"),
+      );
+      expect(count(after)).toBe(count(before) + 2);
+      expect(after).not.toContain("available commands");
+    } finally {
+      await tty.unmount();
+    }
   });
 
   // Short terminals drop the optional rows (spacer, divider, defaults strip, quota,
@@ -1128,6 +1158,74 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
     while (stops.length > 0) await stops.pop()!();
   });
 
+  it("updates nested activity in place and keeps attention and sharing across resize", async () => {
+    const workspaceRoot = "/workspace/app";
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: async (cwd) => ({ kind: "folder", cwd }) });
+    const { server, client } = createConnectedClient({}, { store });
+    await client.start();
+    const planner = await client.createSession(workspaceRoot);
+    const builder = await client.createSession(workspaceRoot);
+    const other = await client.createSession(workspaceRoot);
+    store.setActiveSession(planner);
+    store.setSessionRole(planner, "planner");
+    store.setSessionRole(builder, "builder", planner);
+    store.setSessionLocalTitle(planner, "Route plan");
+    store.setSessionLocalTitle(builder, "Routes");
+    store.setSessionLocalTitle(other, "Docs");
+    store.beginTurn(other, "Read docs");
+    store.applySessionUpdate(other, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Docs updated" },
+    });
+    store.completeTurn(other);
+    store.beginTurn(other, "Hidden ping", { hidden: true });
+    store.completeTurn(other);
+    store.beginTurn(builder, "Review routes");
+    store.applySessionUpdate(builder, {
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      title: "Inspect routes",
+      status: "in_progress",
+    });
+    const tty = await renderTty(<App store={store} client={client} workspaceRoot={workspaceRoot} />, {
+      columns: 120,
+      rows: 36,
+    });
+    stops.push(async () => {
+      await tty.unmount();
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    const count = server.requests.length;
+    await act(async () => {
+      tty.stdin.write(LEFT);
+    });
+    const wide = await waitForFrame(tty.getLastFrame, (f) => /Routes.*⚠/.test(f));
+    expect(wide).toMatch(/└ Builder.*Routes.*⚠.*Neon.*Inspect routes/);
+    expect(wide).toMatch(/Docs.*Neon.*Docs updated/);
+    expect(wide).not.toContain("Hidden ping");
+    store.applySessionUpdate(builder, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Checked" },
+    });
+    await waitForFrame(tty.getLastFrame, (f) => /Routes.*Checked/.test(f));
+    store.applySessionUpdate(builder, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "\n\x1b]0;secret\x07路由".repeat(30) },
+    });
+    const updated = await waitForFrame(tty.getLastFrame, (f) => /Routes.*Checked 路由/.test(f));
+    expect(updated).not.toContain("secret");
+    store.setPendingPermission(builder, { sessionId: builder, toolCallId: "t", title: "Write routes", options: [] });
+    await waitForFrame(tty.getLastFrame, (f) => /Routes.*Needs Approval.*Neon.*Write routes/.test(f));
+    await tty.resize(40, 36);
+    const narrow = await waitForFrame(tty.getLastFrame, (f) => f.includes("Routes") && !/Routes.*Neon/.test(f));
+    expect(narrow).toMatch(/└.*Routes.*⚠.*Needs Approval/);
+    expect(narrow).not.toContain("Write routes");
+    await tty.resize(120, 36);
+    await waitForFrame(tty.getLastFrame, (f) => /└ Builder.*Routes.*⚠.*Needs Approval.*Neon.*Write routes/.test(f));
+    expect(server.requests).toHaveLength(count);
+  });
+
   it("groups, previews, closes, restores lazily with saved settings, and keeps a row whose load failed", async () => {
     const workspaceRoot = "/workspace/app";
     const openSessionsStore = createInMemoryOpenSessionsStore({
@@ -1136,6 +1234,7 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
           sessionId: "saved-ok",
           cwd: workspaceRoot,
           title: "Saved plan work",
+          firstPrompt: "Design the API",
           modelId: "claude-opus-5-5",
           thoughtLevel: "low",
           modeId: "plan",
@@ -1177,8 +1276,8 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
       options: [{ optionId: "a", name: "Allow", kind: "allow_once" }],
     });
     const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot, openSessionsStore }), {
-      columns: 110,
-      rows: 30,
+      columns: 120,
+      rows: 36,
     });
     stops.push(async () => {
       await tty.unmount();
@@ -1207,6 +1306,9 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
 
     // Groups: the background session waiting for approval comes first, persisted ones under Idle.
     const agents = await openAgents();
+    expect(agents).toMatch(/Waiting chat.*Needs Approval.*Neon.*Run it/);
+    expect(agents).toMatch(/Saved plan work.*Opus.*Design the API/);
+    expect(agents).not.toMatch(/Broken load.*Neon/);
     const order = ["Waiting chat", "Front chat", "Saved plan work", "Broken load", "Warn twice"].map((t) =>
       agents.indexOf(t),
     );
@@ -1801,5 +1903,29 @@ describe("Agents rows that share a checkout", () => {
     await act(async () => instance.unmount());
     await client.stop();
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("produces the same shared-checkout description for live and persisted rows in chat and Agents", async () => {
+    const { computeCheckoutSharing, mergeOpenSessionBadges } = await import("../../src/ui/checkout-sharing.js");
+    const checkouts = new Map<string, CheckoutInfo>([
+      ["/work/repo/a", onGit("/work/repo", "main")],
+      ["/work/repo/b", onGit("/work/repo", "main")],
+      ["/elsewhere", onGit("/elsewhere", "dev", "/elsewhere/.git")],
+    ]);
+    const live = [row("live-1", "Live", checkouts.get("/work/repo/a"))];
+    const persisted = [
+      { sessionId: "live-1", cwd: "/work/repo/a", title: "Live" },
+      { sessionId: "saved-1", cwd: "/work/repo/b", title: "Saved teammate" },
+      { sessionId: "saved-2", cwd: "/elsewhere", title: "Other worktree" },
+    ];
+    const merged = mergeOpenSessionBadges(live, persisted, {}, (cwd) => checkouts.get(cwd));
+    const sharing = computeCheckoutSharing(merged, {});
+    expect(sharing.describe("live-1")).toBe("Shares repo with 1 other session");
+    expect(sharing.describe("saved-1")).toBe("Shares repo with 1 other session");
+    expect(sharing.describe("saved-2")).toBeNull();
+
+    const { props } = switcherProps({ badges: merged, activeSessionId: "live-1", columns: 100, rows: 30 });
+    const sw = await mountSwitcher(props);
+    expect(sw.frame()).toContain("Shares repo with 1 other session");
   });
 });
