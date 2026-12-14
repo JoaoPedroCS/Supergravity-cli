@@ -1,3 +1,4 @@
+import { HintPreference } from "./hint-preference.js";
 import React from "react";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
@@ -97,5 +98,9 @@ export interface AppProps {
  */
 export function App(props: AppProps): React.JSX.Element {
   const vm = useAppController(props);
-  return <AppView vm={vm} />;
+  return (
+    <HintPreference value={vm.localConfig.showHints}>
+      <AppView vm={vm} />
+    </HintPreference>
+  );
 }

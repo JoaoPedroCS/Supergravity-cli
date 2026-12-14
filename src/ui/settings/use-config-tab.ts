@@ -189,6 +189,9 @@ export function useConfigTab({
         onUpdateConfig({ theme: THEME_CYCLE[(i + 1) % THEME_CYCLE.length]! });
         break;
       }
+      case "showHints":
+        onUpdateConfig({ showHints: !localConfig.showHints });
+        break;
       case "colorblind":
         onUpdateConfig({ colorblind: !localConfig.colorblind });
         break;

@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
@@ -33,11 +34,16 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
 }): React.JSX.Element | null {
   const { semantic } = useTheme();
   const { columns } = useTerminalSize();
+  const routineHints = useShowHints();
   if (prompts.length === 0 || maxRows < 1) return null;
   const head = paused ? `⏸ ${prompts.length} queued · paused` : `⏳ ${prompts.length} queued`;
-  const hints = paused
-    ? shortcutHints("resumeQueue", "recallQueued")
-    : shortcutHints("recallQueued", "forceSend", "cancelTurn");
+  const hints = !routineHints
+    ? paused
+      ? []
+      : shortcutHints("cancelTurn")
+    : paused
+      ? shortcutHints("resumeQueue", "recallQueued")
+      : shortcutHints("recallQueued", "forceSend", "cancelTurn");
   const hintBudget = Math.max(0, columns - 2 - cellWidth(head) - 3);
   const showHints = fitKeyHints(hints, hintBudget).length > 0;
   const visible = Math.min(prompts.length, MAX_VISIBLE_QUEUED, maxRows - 1);

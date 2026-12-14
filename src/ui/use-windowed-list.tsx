@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import React, { useEffect, useState } from "react";
 import { Box, Text, useInput, type Key } from "ink";
 import { KeyHints, type KeyHint } from "./KeyHints.js";
@@ -129,6 +130,8 @@ export interface PickerFrameProps {
   title: string;
   subtitle?: string;
   hint?: readonly KeyHint[];
+  /** Required choices and recovery actions remain available with routine hints hidden. */
+  essentialHints?: readonly KeyHint[];
   columns?: number;
   condensed?: boolean;
   showTitle?: boolean;
@@ -139,7 +142,8 @@ export interface PickerFrameProps {
 export function PickerFrame({
   title,
   subtitle,
-  hint,
+  hint: routineHints,
+  essentialHints,
   columns,
   condensed = false,
   showTitle = true,
@@ -148,6 +152,7 @@ export function PickerFrame({
 }: PickerFrameProps): React.JSX.Element {
   const { accent } = useTheme();
   const safeColumns = useTerminalColumns(columns);
+  const hint = useShowHints() ? (routineHints ?? essentialHints) : essentialHints;
   const chromeColumns = condensed ? 2 : 4;
   const hintMaxWidth = Math.max(0, safeColumns - chromeColumns - cellWidth(title) - 2);
   const chromeRows = showTitle

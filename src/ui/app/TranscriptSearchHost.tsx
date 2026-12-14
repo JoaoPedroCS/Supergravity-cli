@@ -1,3 +1,4 @@
+import { useShowHints } from "../hint-preference.js";
 import React from "react";
 import { Text, useInput } from "ink";
 import { KeyHints, fitKeyHints } from "../KeyHints.js";
@@ -16,6 +17,7 @@ export function TranscriptSearchHost({
 }): React.JSX.Element | null {
   const { search, handleKey, position, count, wrapped, match } = controller;
   useInput(handleKey, { isActive: active });
+  const routineHints = useShowHints();
   if (!search || !active) return null;
   const summary = position + "/" + count + " · " + search.scope + (wrapped ? " · wrapped" : "");
   const query = truncateMiddleCells(search.query, Math.max(1, columns - summary.length - 10));
@@ -24,7 +26,7 @@ export function TranscriptSearchHost({
     : shortcutHints("findMove", "findScope", "findBack");
   const prefixWidth = cellWidth(`Find: ${query} ${summary}`);
   const hintBudget = Math.max(0, columns - prefixWidth - 3);
-  const showHints = fitKeyHints(hints, hintBudget).length > 0;
+  const showHints = routineHints && fitKeyHints(hints, hintBudget).length > 0;
   return (
     <Text wrap="truncate">
       <Text bold>Find: </Text>

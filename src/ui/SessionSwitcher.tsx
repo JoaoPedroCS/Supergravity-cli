@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import { promptRestRows } from "./app/use-layout-budget.js";
 import type { EditDraft } from "./use-external-editor.js";
 import type { Chrome } from "../store/local-config.js";
@@ -161,6 +162,7 @@ export function SessionSwitcher({
   onHoveredPreviewChange,
   onClose,
 }: SessionSwitcherProps): React.JSX.Element {
+  const showHints = useShowHints();
   const currentTheme = useTheme();
   const { columns: effectiveColumns, rows: effectiveRows } = useTerminalSize(columns, rows);
 
@@ -244,8 +246,8 @@ export function SessionSwitcher({
   const sharedLine = sharing.describe(resolvedKey);
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
   // Rows that always stay: the selected list row (and its Ctrl+X confirmation
-  // while one is pending), + New session, the draft box, its hint and the key
-  // hints. The optional rows are added in a fixed order and stop at the first
+  // while one is pending), + New session, the draft box, its notice and any
+  // enabled key hints. The optional rows are added in a fixed order and stop at the first
   // that does not fit, so growing the terminal never removes a row: the header
   // comes first (and is dropped last), then quota, the mode/effort strip, a few
   // list rows, the divider and the footer spacer. The list gets the rest.
@@ -253,7 +255,10 @@ export function SessionSwitcher({
   const sessionLines = lines.length - (pendingLine >= 0 ? 1 : 0);
   const minListRows = sessionLines > 0 ? 1 : 0;
   const rowsBesideDraft =
-    (compact ? 0 : HOME_BORDER_ROWS) + PINNED_NEW_SESSION_ROWS + (hintShown ? 1 : 0) + FOOTER_MIN_ROWS;
+    (compact ? 0 : HOME_BORDER_ROWS) +
+    PINNED_NEW_SESSION_ROWS +
+    (hintShown ? 1 : 0) +
+    (showHints ? FOOTER_MIN_ROWS : 0);
   // The draft (and its completion list) may grow into everything but the selected row.
   const draftMaxRows = Math.max(promptRestRows(chrome), effectiveRows - rowsBesideDraft - minListRows);
   const coreRows = rowsBesideDraft + Math.min(draftBoxRows, draftMaxRows);
@@ -278,7 +283,7 @@ export function SessionSwitcher({
   const extraListRows = Math.max(0, Math.min(sessionLines, MIN_COMFORT_LIST_ROWS) - minListRows);
   const reservedList = fits(extraListRows > 0, extraListRows) ? extraListRows : 0;
   const showPinnedDivider = fits(true, 1);
-  const showFooterSpacer = fits(true, 1);
+  const showFooterSpacer = fits(showHints, 1);
   const listBudget = Math.max(1, minListRows + pendingRows + reservedList + spareRows);
   const showMoreRow = lines.length > listBudget && listBudget >= 2 + pendingRows;
   const windowRows = showMoreRow ? listBudget - 1 : listBudget;
@@ -422,16 +427,18 @@ export function SessionSwitcher({
           />
         </Box>
 
-        <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
-          <KeyHints
-            hints={
-              editingDraft
-                ? shortcutHints("historySearch", "agentsBack", "agentsCancel")
-                : shortcutHints("agentsNavigate", "agentsOpen", "agentsBack", "agentsCancel")
-            }
-            maxWidth={Math.max(0, effectiveColumns - 2)}
-          />
-        </Box>
+        {showHints ? (
+          <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
+            <KeyHints
+              hints={
+                editingDraft
+                  ? shortcutHints("historySearch", "agentsBack", "agentsCancel")
+                  : shortcutHints("agentsNavigate", "agentsOpen", "agentsBack", "agentsCancel")
+              }
+              maxWidth={Math.max(0, effectiveColumns - 2)}
+            />
+          </Box>
+        ) : null}
       </Box>
     </ThemeProvider>
   );

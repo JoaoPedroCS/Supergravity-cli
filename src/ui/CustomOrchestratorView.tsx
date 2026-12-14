@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import React from "react";
 import { Box, Text, useInput } from "ink";
 import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
@@ -347,7 +348,7 @@ export function CustomOrchestratorView({
   const fullSpacerRows = 6 + (showXhighWarning ? 1 : 0);
   const condensed = extraRows < 4;
   const showTitle = extraRows >= 1;
-  const showFooterRow = condensed ? extraRows >= 2 : extraRows >= 5;
+  const showFooterRow = useShowHints() && (condensed ? extraRows >= 2 : extraRows >= 5);
   const showSpacers = !condensed && extraRows >= fullSpacerRows;
 
   const rows: Array<{

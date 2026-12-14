@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
@@ -253,6 +254,7 @@ export const PromptInput = React.memo(function PromptInput({
   onEscape,
   ref,
 }: PromptInputProps): React.JSX.Element {
+  const showHints = useShowHints();
   const { accent, dimAccent, colorMode, background, semantic } = useTheme();
   const explicitSessionColor = resolveSessionColorInk(accentColor, colorMode, background);
   const { columns: terminalColumns, rows: terminalRows } = useTerminalSize(columns, rows);
@@ -752,7 +754,7 @@ export const PromptInput = React.memo(function PromptInput({
           <Text dimColor wrap="truncate-end">
             {shell.active
               ? "a local shell command · never sent to agy"
-              : (placeholder ?? promptPlaceholder(innerWidth - 1 /* caret cell */))}
+              : (placeholder ?? (showHints ? promptPlaceholder(innerWidth - 1 /* caret cell */) : ""))}
           </Text>
         ) : null}
       </Box>

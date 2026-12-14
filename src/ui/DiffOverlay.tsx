@@ -174,6 +174,7 @@ export function DiffOverlay({
       title="Working-tree changes"
       {...(location ? { subtitle: truncateCells(location, width) } : {})}
       hint={shortcutHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")}
+      {...(status?.kind === "error" ? { essentialHints: shortcutHints("diffReload") } : {})}
       columns={columns}
       showSpacer={false}
     >

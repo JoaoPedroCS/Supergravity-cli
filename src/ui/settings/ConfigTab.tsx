@@ -1,3 +1,4 @@
+import { useShowHints } from "../hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
@@ -20,9 +21,9 @@ export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [undefined, ..
 export const FILE_ICON_CYCLE: readonly FileIconMode[] = ["unicode", "nerd", "off"];
 
 const CHAT_DETAIL_NOTES: Record<ChatDetail, string> = {
-  minimal: "Answers & checklists only (Ctrl+O to expand)",
-  balanced: "Grouped action summaries (Ctrl+O to expand)",
-  detailed: "All thoughts & tool calls (Ctrl+O to expand)",
+  minimal: "Answers & checklists only",
+  balanced: "Grouped action summaries",
+  detailed: "All thoughts & tool calls",
 };
 
 export interface ConfigListLayout {
@@ -72,6 +73,7 @@ export interface ConfigSettingRow {
     | "chrome"
     | "theme"
     | "colorblind"
+    | "showHints"
     | "fileicons"
     | "chatdetail"
     | "autocompact"
@@ -176,7 +178,7 @@ export function buildConfigRows(
       id: "chatdetail",
       label: "Chat view",
       value: localConfig.chatDetail,
-      note: CHAT_DETAIL_NOTES[localConfig.chatDetail],
+      note: CHAT_DETAIL_NOTES[localConfig.chatDetail] + (localConfig.showHints ? " (Ctrl+O to expand)" : ""),
       searchText: "chat view focus minimal balanced detailed thinking",
     },
     {
@@ -215,6 +217,13 @@ export function buildConfigRows(
       value: localConfig.colorblind ? "on" : "off",
       note: "Okabe-Ito colors for diffs and statuses",
       searchText: "colorblind palette accessibility okabe ito deuteranopia protanopia",
+    },
+    {
+      id: "showHints",
+      label: "Show hints",
+      value: localConfig.showHints ? "on" : "off",
+      note: "Show keyboard shortcuts in prompts and menus",
+      searchText: "show hints shortcuts keyboard",
     },
     {
       id: "orchestrator",
@@ -302,6 +311,7 @@ export function ConfigTabView({
   contentBudget: number | null;
   listLayout: ConfigListLayout;
 }): React.JSX.Element {
+  const showHints = useShowHints();
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
   }
@@ -363,7 +373,9 @@ export function ConfigTabView({
         ) : (
           <Text wrap="truncate">
             <Text dimColor>Search: </Text>
-            <Text>{searchQuery.length > 0 ? searchQuery : searchFocused ? "" : "(type or / to filter)"}</Text>
+            <Text>
+              {searchQuery.length > 0 ? searchQuery : searchFocused || !showHints ? "" : "(type or / to filter)"}
+            </Text>
             {searchFocused ? <Text inverse> </Text> : null}
           </Text>
         )
