@@ -73,6 +73,8 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <pre>/usage</pre>
 <pre>/quota refresh</pre>
 <pre>/remote-control</pre></li>
+<li><label><input type="checkbox"> Check the agy version in Status. From the debug log record only the account field path in <code>initialize</code> or <code>session/new</code>, or “absent”. If no identity is available, Status should say “unavailable”.</label>
+<pre>/config</pre></li>
 </ul>
 
 <h2 id="input">Edit drafts and use the terminal</h2>
@@ -195,6 +197,13 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <li><label><input type="checkbox"> In a folder containing <code>README.md</code>, with Planner keepalive enabled and a Builder running, submit during a refresh. Check one reply and continued Builder activity.</label>
 <pre>Delegate a read-only review of README.md to a Builder.</pre>
 <pre>Report progress without stopping the Builder.</pre></li>
+<li><label><input type="checkbox"> In a path B Planner, send the second prompt while the Builder runs. Expect one reply before completion, one completion notice and a result on the third prompt sent after completion.</label>
+<pre>Use delegate_task in background mode to have a Builder run sleep 30 and then report READY. Return the task ID immediately without waiting.</pre>
+<pre>Reply only with PARENT. Leave the Builder running.</pre>
+<pre>Use task_status for that task ID and tell me the Builder's result.</pre></li>
+<li><label><input type="checkbox"> In a normal session send the second prompt while the native subagent runs. In the debug log note when the parent turn ends, the follow-up is sent and the child finishes. Record “unavailable” if no native call occurs.</label>
+<pre>Use invoke_subagent to have a native subagent run sleep 30 and report READY. Reply STARTED as soon as possible.</pre>
+<pre>Reply only with PARENT. Leave the subagent running.</pre></li>
 </ul>
 
 <h2 id="appearance">Check themes and motion</h2>
