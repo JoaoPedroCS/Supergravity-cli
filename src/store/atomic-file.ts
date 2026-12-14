@@ -98,6 +98,28 @@ export function readJsonRecord(filePath: string): Record<string, unknown> {
   return isRecord(parsed) ? parsed : {};
 }
 
+/**
+ * Strictly read and parse a JSON object file for write transactions.
+ * Only `ENOENT` returns `{}`; any other I/O error, empty/malformed JSON, or
+ * non-object root throws so a transaction never clobbers an unreadable file.
+ */
+export function readJsonRecordStrict(filePath: string): Record<string, unknown> {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {};
+    }
+    throw error;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) {
+    throw new Error(`Expected JSON object in ${path.basename(filePath)}`);
+  }
+  return parsed;
+}
+
 /** Serialize `value` as formatted JSON and write it atomically with mode `0o600`. */
 export function writeJsonAtomic(filePath: string, value: unknown): void {
   writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);

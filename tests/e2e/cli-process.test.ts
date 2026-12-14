@@ -14,6 +14,8 @@ import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
+import { createLocalHistoryStore, loadPromptHistory, type LocalHistoryStore } from "../../src/store/local-history.js";
+import { tryAcquireFileLock } from "../../src/store/state-lock.js";
 import {
   createInternalErrorChannel,
   describeRejection,
@@ -2111,6 +2113,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       env?: NodeJS.ProcessEnv;
       checkAgyAvailability?: NonNullable<Parameters<typeof main>[2]>["checkAgyAvailability"];
       onClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => void;
+      localHistoryStore?: LocalHistoryStore;
     } = {},
   ) {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-signals-"));
@@ -2152,6 +2155,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
           subscribe: () => () => {},
         } as unknown as QuotaManager,
         stderr: (m) => errs.push(m),
+        ...(extra.localHistoryStore ? { localHistoryStore: extra.localHistoryStore } : {}),
         stdin: { isTTY: true },
         stdout: stdout as unknown as NodeJS.WriteStream,
         render: (element) => {
@@ -2308,6 +2312,33 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     t.releaseInk();
     // Teardown is shared and hangs forever, so main() never returns here.
     expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it("bounds state-file exit flushing when a lock is held and still restores the terminal", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-flush-"));
+    tempDirs.push(dir);
+    const histFile = path.join(dir, "history.json");
+    const historyStore = createLocalHistoryStore(histFile, () => 1, { retryDelaysMs: [10] });
+    const held = tryAcquireFileLock(histFile);
+    expect(held.status).toBe("acquired");
+    if (held.status !== "acquired") return;
+
+    try {
+      historyStore.record("pending-on-exit", "/workspace/app");
+      const t = startMain(undefined, { localHistoryStore: historyStore });
+      await t.rendered();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      t.releaseInk();
+      // Advance past the bounded exit flush timeout (500 ms) so cleanupAsync finishes promptly.
+      await vi.advanceTimersByTimeAsync(600);
+      await t.done;
+      expect(t.terminalRestored()).toBe(true);
+      expect(loadPromptHistory(histFile)).toEqual([]);
+      for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+      expect(t.server.invariantErrors).toEqual([]);
+    } finally {
+      held.handle.release();
+    }
   });
 
   it("an uncaught exception restores the terminal, prints the crash and exits 1", async () => {

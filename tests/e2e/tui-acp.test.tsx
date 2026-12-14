@@ -9,7 +9,12 @@ import type { QuotaManager } from "../../src/acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../src/acp/remote-control.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
-import { createInMemoryOpenSessionsStore } from "../../src/store/local-open-sessions.js";
+import {
+  createInMemoryOpenSessionsStore,
+  createLocalOpenSessionsStore,
+  loadOpenSessions,
+} from "../../src/store/local-open-sessions.js";
+import { tryAcquireFileLock } from "../../src/store/state-lock.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import {
   createLocalConfigStore,
@@ -3254,6 +3259,67 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
         expect(instance.lastFrame() ?? "").not.toContain("already exists");
       }
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("does not resurrect a session closed by another process on UI sync, and stays responsive while a state lock is held", async () => {
+      const stateDir = mkTemp("sgy-e2e-concurrent-");
+      const openFile = path.join(stateDir, "open-sessions.json");
+      const histFile = path.join(stateDir, "history.json");
+      const workspaceRoot = "/workspace/app";
+      const openSessionsStore = createLocalOpenSessionsStore(openFile, { retryDelaysMs: [10, 20, 40] });
+      const localHistoryStore = createLocalHistoryStore(histFile, () => 1000, { retryDelaysMs: [10, 20, 40] });
+
+      const { server, store, sessionId, instance } = await mountRealApp(
+        {
+          onSessionPrompt: (msg, child) => {
+            child.notify("session/update", {
+              sessionId: msg.params?.sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Reply ok" },
+              },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          },
+        },
+        { workspaceRoot, openSessionsStore, localHistoryStore },
+      );
+
+      // First prompt persists sessionId in open-sessions.json.
+      await typeAndSubmit(instance, "First prompt");
+      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+      await vi.waitFor(() =>
+        expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).toContain(sessionId),
+      );
+
+      // Another process closes sessionId in open-sessions.json.
+      const otherProcessStore = createLocalOpenSessionsStore(openFile);
+      otherProcessStore.remove(workspaceRoot, sessionId!);
+      expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).not.toContain(sessionId);
+
+      // UI synchronization triggers an update for the same sessionId (/rename, /color):
+      // stale same-ID upsert must NOT resurrect the closed session on disk.
+      await typeAndSubmit(instance, "/rename Still open locally");
+      await typeAndSubmit(instance, "/color teal");
+      await vi.waitFor(() => expect(store.getSessionLocalMeta(sessionId!)?.title).toBe("Still open locally"));
+      expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).not.toContain(sessionId);
+
+      // Hold an exclusive lock on history.json: sending a prompt still completes immediately
+      // without blocking input, and commits once the lock is released.
+      const heldLock = tryAcquireFileLock(histFile);
+      expect(heldLock.status).toBe("acquired");
+      if (heldLock.status !== "acquired") return;
+      try {
+        await typeAndSubmit(instance, "While locked");
+        await vi.waitFor(() => expect(server.prompts).toHaveLength(2));
+        expect(localHistoryStore.list(workspaceRoot).map((e) => e.text)).toContain("While locked");
+      } finally {
+        heldLock.handle.release();
+      }
+      await vi.waitFor(() =>
+        expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["First prompt", "While locked"]),
+      );
       expect(server.invariantErrors).toEqual([]);
     });
   });
