@@ -34,6 +34,7 @@ import {
   FakeAgyServer,
   type FakeAgyHandlers,
   type FakeChildProcess,
+  type RpcMessage,
 } from "../helpers/fake-agy.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
@@ -1124,6 +1125,182 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(1);
       await writeKeys(instance, ["\r"]);
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+    });
+
+    it("distinguishes loading, later-page failure, empty and populated /resume states and retries once per activation", async () => {
+      const pendingLists: Array<{ msg: RpcMessage; child: FakeChildProcess }> = [];
+
+      const { server, store, instance } = await mountRealApp({
+        onSessionList: (msg, child) => {
+          pendingLists.push({ msg, child });
+        },
+        onSessionLoad: (msg, child) => {
+          child.respond(msg.id!, {});
+        },
+      });
+
+      // Open /resume with an initial filter; hold page 1 to verify distinct loading state.
+      await typeAndSubmit(instance, "/resume au");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Loading past sessions"),
+      );
+      expect(instance.lastFrame() ?? "").toContain("filter: au");
+      expect(instance.lastFrame() ?? "").not.toContain("No past sessions");
+
+      // Page 1 returns a cursor; page 2 fails.
+      const page1 = pendingLists.shift()!;
+      page1.child.respond(page1.msg.id!, {
+        sessions: [{ sessionId: "past-p1", cwd: "/workspace/app", title: "Auth page 1" }],
+        nextCursor: "cursor-2",
+      });
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      const page2 = pendingLists.shift()!;
+      expect(page2.msg.params?.cursor).toBe("cursor-2");
+      page2.child.respondError(page2.msg.id!, -32000, "page 2 failed");
+
+      // Failed state shows error + retry hint, keeps the filter (and accepts typing), and never claims empty history.
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("page 2 failed"),
+      );
+      await act(async () => {
+        instance.stdin.write("th");
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("filter: auth"),
+      );
+      const failedFrame = instance.lastFrame() ?? "";
+      expect(failedFrame.toLowerCase()).toContain("retry");
+      expect(failedFrame).not.toContain("No past sessions");
+      expect(failedFrame).not.toContain("Auth page 1");
+
+      // Double Enter in one chunk retries only once (one request per activation).
+      await act(async () => {
+        instance.stdin.write("\r\r");
+      });
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Loading past sessions"),
+      );
+      // Pressing Ctrl+R while loading does not start a second request.
+      await act(async () => {
+        instance.stdin.write("\u0012");
+      });
+      await flushMicrotasks();
+      expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(3);
+
+      // Fail this retry too, then retry with Ctrl+R.
+      const retry1 = pendingLists.shift()!;
+      expect(retry1.msg.params?.cursor).toBeUndefined();
+      retry1.child.respondError(retry1.msg.id!, -32000, "retry failed");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("retry failed"),
+      );
+      await act(async () => {
+        instance.stdin.write("\u0012");
+      });
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(4);
+
+      // Resolve retry: populated state keeps the filter and resumes the matching session.
+      const retry2 = pendingLists.shift()!;
+      retry2.child.respond(retry2.msg.id!, {
+        sessions: [
+          { sessionId: "past-auth", cwd: "/workspace/app", title: "Auth migration" },
+          { sessionId: "past-docs", cwd: "/workspace/app", title: "Docs cleanup" },
+        ],
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Auth migration"),
+      );
+      expect(instance.lastFrame() ?? "").toContain("filter: auth");
+      expect(instance.lastFrame() ?? "").not.toContain("Docs cleanup");
+      expect(instance.lastFrame() ?? "").not.toContain("retry failed");
+
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-auth"));
+
+      // Only a successful empty result shows empty history.
+      await typeAndSubmit(instance, "/resume");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      const emptyReq = pendingLists.shift()!;
+      emptyReq.child.respond(emptyReq.msg.id!, { sessions: [] });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("No past sessions"),
+      );
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("ignores late session/list responses after /resume closes or a newer request starts", async () => {
+      const pendingLists: Array<{ msg: RpcMessage; child: FakeChildProcess }> = [];
+      const { server, instance } = await mountRealApp({
+        onSessionList: (msg, child) => {
+          pendingLists.push({ msg, child });
+        },
+      });
+
+      // Open /resume -> hold request #1, then close with Esc.
+      await typeAndSubmit(instance, "/resume");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Loading past sessions"),
+      );
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => !frame.includes("Loading past sessions") && frame.includes("Type a message to start"),
+      );
+
+      // Late error from the closed request must not show an error banner on chat.
+      const closedReq = pendingLists.shift()!;
+      closedReq.child.respondError(closedReq.msg.id!, -32000, "closed request failed");
+      await flushMicrotasks();
+      expect(instance.lastFrame() ?? "").not.toContain("closed request failed");
+
+      // Reopen /resume -> hold request #2, close and reopen again -> hold request #3.
+      await typeAndSubmit(instance, "/resume");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      const staleReq = pendingLists.shift()!;
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => !frame.includes("Loading past sessions") && frame.includes("Type a message to start"),
+      );
+
+      await typeAndSubmit(instance, "/resume");
+      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      const freshReq = pendingLists.shift()!;
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Loading past sessions"),
+      );
+
+      // Resolve stale request #2 first: must be ignored.
+      staleReq.child.respond(staleReq.msg.id!, {
+        sessions: [{ sessionId: "past-stale", cwd: "/workspace/app", title: "Stale session" }],
+      });
+      await flushMicrotasks();
+      expect(instance.lastFrame() ?? "").toContain("Loading past sessions");
+      expect(instance.lastFrame() ?? "").not.toContain("Stale session");
+
+      // Resolve fresh request #3: appears cleanly.
+      freshReq.child.respond(freshReq.msg.id!, {
+        sessions: [{ sessionId: "past-fresh", cwd: "/workspace/app", title: "Fresh session" }],
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Fresh session"),
+      );
+      expect(instance.lastFrame() ?? "").not.toContain("Stale session");
+      expect(server.invariantErrors).toEqual([]);
     });
   });
 

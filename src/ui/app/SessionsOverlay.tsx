@@ -10,7 +10,7 @@ import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { BadgeSummary, SessionState, MascotState, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
-import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
+import { ResumePicker, type ResumeListState } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
 import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
@@ -120,31 +120,39 @@ export function SessionsOverlay({
     return progress;
   }, [badges, store]);
 
-  const [pastSessions, setPastSessions] = useState<PastSessionSummary[]>([]);
-  const [loadingPast, setLoadingPast] = useState(true);
+  const [resumeListState, setResumeListState] = useState<ResumeListState>({ kind: "loading" });
+  const resumeListStateRef = useRef<ResumeListState>({ kind: "loading" });
+  const updateResumeListState = useCallback((next: ResumeListState) => {
+    resumeListStateRef.current = next;
+    setResumeListState(next);
+  }, []);
   const mountedRef = useRef(true);
   const listRequestSeqRef = useRef(0);
 
   const refreshPastSessions = useCallback(async () => {
     const reqId = ++listRequestSeqRef.current;
-    setLoadingPast(true);
+    updateResumeListState({ kind: "loading" });
     try {
       const listed = await client.listSessions();
       if (!mountedRef.current || reqId !== listRequestSeqRef.current) {
         return;
       }
       const scoped = filterSessionsByRoot(listed, workspaceRoot).filter((s) => !store.getSession(s.sessionId));
-      setPastSessions(scoped);
+      updateResumeListState(scoped.length === 0 ? { kind: "empty" } : { kind: "populated", sessions: scoped });
     } catch (error) {
-      if (mountedRef.current && reqId === listRequestSeqRef.current) {
-        onError(`Failed to list sessions: ${errorMessage(error)}`);
+      if (!mountedRef.current || reqId !== listRequestSeqRef.current) {
+        return;
       }
-    } finally {
-      if (mountedRef.current && reqId === listRequestSeqRef.current) {
-        setLoadingPast(false);
-      }
+      updateResumeListState({ kind: "error", message: errorMessage(error) });
     }
-  }, [client, store, workspaceRoot, onError]);
+  }, [client, store, workspaceRoot, updateResumeListState]);
+
+  const handleRetryPastSessions = useCallback(() => {
+    if (resumeListStateRef.current.kind !== "error") {
+      return;
+    }
+    void refreshPastSessions();
+  }, [refreshPastSessions]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -153,6 +161,7 @@ export function SessionsOverlay({
     }
     return () => {
       mountedRef.current = false;
+      listRequestSeqRef.current += 1;
     };
   }, [refreshPastSessions, focus]);
 
@@ -484,13 +493,13 @@ export function SessionsOverlay({
     return (
       <ThemeProvider modelId={defaultModelId} effort={defaultEffort}>
         <ResumePicker
-          pastSessions={pastSessions}
+          listState={resumeListState}
           localMeta={localMeta}
           filter={resumeFilter}
-          loading={loadingPast}
           rows={rows}
           columns={columns}
           onResume={handleResumeSession}
+          onRetry={handleRetryPastSessions}
           onClose={onClose}
         />
       </ThemeProvider>

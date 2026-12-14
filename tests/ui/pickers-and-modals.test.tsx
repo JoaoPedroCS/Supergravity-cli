@@ -2355,12 +2355,11 @@ describe("<ResumePicker />", () => {
   ])("filter %j", async (filter, shown, hidden) => {
     const view = await mount(
       React.createElement(ResumePicker, {
-        pastSessions,
+        listState: { kind: "populated", sessions: pastSessions },
         localMeta: {
           "s-planner": { role: "planner" },
           "s-builder": { role: "builder", parentSessionId: "s-planner" },
         },
-        loading: false,
         rows: 20,
         columns: 80,
         filter,
@@ -3343,11 +3342,13 @@ describe("resume picker filter", () => {
     await act(async () => {
       instance = render(
         React.createElement(ResumePicker, {
-          pastSessions: [
-            { sessionId: "s-auth", cwd: "/w/app", title: "Fix auth flow" },
-            { sessionId: "s-docs", cwd: "/w/app", title: "Write docs" },
-          ],
-          loading: false,
+          listState: {
+            kind: "populated",
+            sessions: [
+              { sessionId: "s-auth", cwd: "/w/app", title: "Fix auth flow" },
+              { sessionId: "s-docs", cwd: "/w/app", title: "Write docs" },
+            ],
+          },
           rows: 20,
           columns: 80,
           onResume,
