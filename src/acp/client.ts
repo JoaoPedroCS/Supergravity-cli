@@ -403,9 +403,8 @@ export class AcpClient {
         turnActive: this.activeTurns.has(sessionId),
         closedSessions: this.closedSessions,
         loadApply: (id, cwd) => this.runLoad(id, cwd, { replay: "apply" }, conn),
-      }),
+      }).then(() => this.orchestrator.resetParentSession(sessionId)),
     );
-    await this.orchestrator.resetParentSession(sessionId);
   }
 
   private async waitForSessionLoads(sessionId: string): Promise<void> {
