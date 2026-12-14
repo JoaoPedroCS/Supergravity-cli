@@ -446,21 +446,87 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
     });
 
+    function initNotes(workspace: string) {
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], {
+          cwd: workspace,
+          env: gitEnvFor(workspace),
+          stdio: "ignore",
+        });
+      git("init", "-q");
+      fs.writeFileSync(path.join(workspace, "notes.txt"), "zero\nfirst\none\ntwo\n");
+      git("add", "notes.txt");
+      git("commit", "-q", "-m", "init");
+    }
+
+    it.each([true, false])(
+      "focuses a replacement at 54x14 and restores /diff after resize with hints %s",
+      async (showHints) => {
+        const workspaceRoot = mkTemp("sgy-diff-");
+        initNotes(workspaceRoot);
+        fs.writeFileSync(path.join(workspaceRoot, "notes.txt"), "zero\nfirst\none\nchanged\n");
+        fs.writeFileSync(path.join(workspaceRoot, "other.txt"), "another file\n");
+        const { client, store, server } = createConnectedClient({});
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+        store.setActiveSession(await client.createSession(workspaceRoot));
+        const tty = await renderTty(
+          <App
+            client={client}
+            store={store}
+            workspaceRoot={workspaceRoot}
+            localConfigStore={createInMemoryConfigStore({ showHints })}
+          />,
+          { columns: 54, rows: 14 },
+        );
+        const frame = tty.getLastFrame;
+        const press = async (key: string) =>
+          act(async () => {
+            tty.stdin.write(key);
+          });
+        try {
+          await press("/diff");
+          await press("\r");
+          await waitForFrame(frame, (f) => f.includes("notes.txt"));
+          await press("\r");
+          await waitForFrame(frame, (f) => f.includes("- two") && f.includes("+ changed"));
+          expect(frame()).toContain("Not attributed to sessions");
+          expect(frame()).toContain("notes.txt");
+          expect(frame().includes("← files")).toBe(showHints);
+          expect(frame().trimEnd().split("\n").length).toBeLessThanOrEqual(14);
+          await press("\x1b[H");
+          await waitForFrame(frame, (f) => f.includes("@@") && f.includes("zero"));
+          await press("\x1b[F");
+          await waitForFrame(frame, (f) => f.includes("- two") && f.includes("+ changed"));
+          await press("\x1b[D");
+          await waitForFrame(frame, (f) => f.includes("file 1/2"));
+          await press("\x1b[B");
+          await waitForFrame(frame, (f) => f.includes("other.txt") && f.includes("file 2/2"));
+          await press("\x1b[A");
+          await press("\r");
+          await waitForFrame(frame, (f) => f.includes("+ changed"));
+          await tty.resize(120, 36);
+          await waitForFrame(frame, (f) => f.includes("Untracked (1)") && f.includes("+ changed"));
+          expect(frame()).toContain("- two");
+          expect(frame()).toContain("Not attributed to sessions");
+          await press("q");
+          await waitForFrame(frame, (f) => !f.includes("Not attributed to sessions") && f.includes("Ctx:"));
+          expect(server.prompts).toEqual([]);
+        } finally {
+          await tty.unmount();
+        }
+      },
+    );
+
     const rows: SlashRow[] = [
       {
         name: "/diff lists a modified file and opens its hunk, locally even when agy advertises diff",
         handlers: advertise("diff"),
         run: async (c) => {
-          const git = (...args: string[]) =>
-            execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], {
-              cwd: c.workspace,
-              env: gitEnvFor(c.workspace),
-              stdio: "ignore",
-            });
-          git("init", "-q");
-          fs.writeFileSync(path.join(c.workspace, "notes.txt"), "one\ntwo\n");
-          git("add", "notes.txt");
-          git("commit", "-q", "-m", "init");
+          initNotes(c.workspace);
           fs.appendFileSync(path.join(c.workspace, "notes.txt"), "three\n");
           const requests = c.server.requests.length;
           await c.submit("/diff");
