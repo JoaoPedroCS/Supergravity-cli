@@ -2275,10 +2275,18 @@ describe("<SettingsModal />", () => {
     expect(props.onRefreshQuota).toHaveBeenCalledTimes(1);
     await view.unmount();
 
+    const narrow = await renderTty(<SettingsModal {...makeProps({ ...usage, maxHeightRows: 5, columns: 54 })} />, {
+      columns: 54,
+      rows: 10,
+    });
+    const line = await waitForFrame(narrow.getLastFrame, (f) => f.includes("12%"));
+    for (const pct of ["4%", "35%", "8%"]) expect(line).toContain(pct);
+    await narrow.unmount();
+
     // Height budgets that select the compact and ultra-compact bucket summaries (no quota ring).
     for (const [maxHeightRows, summary] of [
       [8, "5h: 12% used"],
-      [5, "5h 12% used"],
+      [5, /5h 12%.*Weekly 4%.*5h 35%.*Weekly 8%/],
     ] as const) {
       const compact = await mount(React.createElement(SettingsModal, makeProps({ ...usage, maxHeightRows })));
       await compact.run({ sees: [summary], lacks: [/[○◔◑◕●]/] });
