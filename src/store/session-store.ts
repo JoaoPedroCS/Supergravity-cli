@@ -141,6 +141,18 @@ export class SessionStore {
     this.checkouts.refresh(wanted);
   }
 
+  /**
+   * Ensure the checkout of every open session and of `extraCwds` is cached or in flight,
+   * forgetting any other folder without re-reading folders that already have a result or active lookup.
+   */
+  ensureCheckouts(extraCwds: readonly string[] = this.checkoutExtras): void {
+    if (!this.checkouts) return;
+    this.checkoutExtras = [...extraCwds];
+    const wanted = this.checkoutFolders();
+    this.checkouts.retain(wanted);
+    this.checkouts.ensure(wanted);
+  }
+
   /** Look up one folder again (the active session's), leaving the other folders as they are. */
   refreshCheckout(cwd: string): void {
     this.checkouts?.refresh([cwd]);

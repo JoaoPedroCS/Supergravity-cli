@@ -10,6 +10,7 @@ import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { BadgeSummary, SessionState, MascotState, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
+import { mergeOpenSessionBadges } from "../checkout-sharing.js";
 import { ResumePicker, type ResumeListState } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
 import { resolveSessionDisplayTitle } from "../../store/session-title.js";
@@ -170,28 +171,10 @@ export function SessionsOverlay({
     [persistedSessions, store, badges],
   );
   const unloadedById = useMemo(() => new Map(unloadedSessions.map((u) => [u.sessionId, u])), [unloadedSessions]);
-  const allBadges = useMemo<BadgeSummary[]>(() => {
-    if (unloadedSessions.length === 0) {
-      return badges;
-    }
-    const restored: BadgeSummary[] = unloadedSessions.map((u) => {
-      const meta = localMeta[u.sessionId];
-      return {
-        sessionId: u.sessionId,
-        ...(u.title ? { title: u.title } : {}),
-        ...(meta?.title ? { overrideTitle: meta.title } : {}),
-        ...(u.firstPrompt ? { firstPrompt: u.firstPrompt } : {}),
-        cwd: u.cwd,
-        ...(store.getCheckout(u.cwd) ? { checkout: store.getCheckout(u.cwd)! } : {}),
-        status: "idle",
-        badge: "Idle",
-        isActive: false,
-        ...(meta?.role ? { role: meta.role } : {}),
-        ...(meta?.parentSessionId ? { parentSessionId: meta.parentSessionId } : {}),
-      };
-    });
-    return [...badges, ...restored];
-  }, [badges, unloadedSessions, localMeta, store]);
+  const allBadges = useMemo<BadgeSummary[]>(
+    () => mergeOpenSessionBadges(badges, unloadedSessions, localMeta, (cwd) => store.getCheckout(cwd)),
+    [badges, unloadedSessions, localMeta, store],
+  );
 
   // Look up checkouts when Agents opens and whenever a row brings a new folder.
   const checkoutExtras = useMemo(

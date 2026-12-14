@@ -1802,4 +1802,28 @@ describe("Agents rows that share a checkout", () => {
     await client.stop();
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("produces the same shared-checkout description for live and persisted rows in chat and Agents", async () => {
+    const { computeCheckoutSharing, mergeOpenSessionBadges } = await import("../../src/ui/checkout-sharing.js");
+    const checkouts = new Map<string, CheckoutInfo>([
+      ["/work/repo/a", onGit("/work/repo", "main")],
+      ["/work/repo/b", onGit("/work/repo", "main")],
+      ["/elsewhere", onGit("/elsewhere", "dev", "/elsewhere/.git")],
+    ]);
+    const live = [row("live-1", "Live", checkouts.get("/work/repo/a"))];
+    const persisted = [
+      { sessionId: "live-1", cwd: "/work/repo/a", title: "Live" },
+      { sessionId: "saved-1", cwd: "/work/repo/b", title: "Saved teammate" },
+      { sessionId: "saved-2", cwd: "/elsewhere", title: "Other worktree" },
+    ];
+    const merged = mergeOpenSessionBadges(live, persisted, {}, (cwd) => checkouts.get(cwd));
+    const sharing = computeCheckoutSharing(merged, {});
+    expect(sharing.describe("live-1")).toBe("Shares repo with 1 other session");
+    expect(sharing.describe("saved-1")).toBe("Shares repo with 1 other session");
+    expect(sharing.describe("saved-2")).toBeNull();
+
+    const { props } = switcherProps({ badges: merged, activeSessionId: "live-1", columns: 100, rows: 30 });
+    const sw = await mountSwitcher(props);
+    expect(sw.frame()).toContain("Shares repo with 1 other session");
+  });
 });

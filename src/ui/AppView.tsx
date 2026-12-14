@@ -59,6 +59,8 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     themeEffort,
     themeBackground,
     themeColorblind,
+    themeSemantic,
+    sharedCheckoutWarning,
     orchestratorPair,
     effortBorderLabel,
     headerScrollsWithChat,
@@ -261,6 +263,14 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
           />
 
           <QueuedPrompts prompts={activeQueue} paused={queuePaused} maxRows={queueRows} />
+
+          {sharedCheckoutWarning ? (
+            <Box flexShrink={0} paddingX={1}>
+              <Text color={themeSemantic.statusWarning} wrap="truncate">
+                {`⚠ ${sharedCheckoutWarning}`}
+              </Text>
+            </Box>
+          ) : null}
 
           <TranscriptSearchHost controller={transcript} active={!layout.tooSmall && !hasOverlay} columns={columns} />
           <Box ref={promptBoxRef} display={searching ? "none" : "flex"} flexDirection="column" flexShrink={0}>
