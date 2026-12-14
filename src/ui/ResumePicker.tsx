@@ -1,10 +1,10 @@
-import { useShowHints } from "./hint-preference.js";
 import React, { useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { fuzzyFilter } from "../util/fuzzy.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import { useShowHints } from "./hint-preference.js";
 import { KeyHints } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
 import { resolveValidSessionColor } from "./session-colors.js";
@@ -54,7 +54,6 @@ export interface ResumePickerProps {
 const CHROME_ROWS = 8;
 const PURE_ENTER_RE = /^[\r\n]+$/;
 
-/** Dedicated `/resume` picker listing past sessions as `title · cwd`. */
 export function ResumePicker({
   listState,
   localMeta,
@@ -176,26 +175,16 @@ export function ResumePicker({
       ? `Resume past session · filter: ${query}▌`
       : `Resume past session · filter: ${query}▌ · ${items.length}/${candidates.length}`;
 
+  const escHint = { keys: KEYS.esc, action: query ? "clear filter" : "back" };
+  const filterHint = { keys: "Type", action: "to filter" };
   const footerHints =
     listState.kind === "error"
-      ? [
-          { keys: `${KEYS.enter} / ${KEYS.ctrlR}`, action: "retry" },
-          { keys: KEYS.esc, action: query ? "clear filter" : "back" },
-          { keys: "Type", action: "to filter" },
-        ]
+      ? [{ keys: `${KEYS.enter} / ${KEYS.ctrlR}`, action: "retry" }, escHint, filterHint]
       : listState.kind === "loading"
-        ? [
-            { keys: KEYS.esc, action: query ? "clear filter" : "back" },
-            { keys: "Type", action: "to filter" },
-          ]
+        ? [escHint, filterHint]
         : isEmpty
-          ? [{ keys: KEYS.esc, action: query ? "clear filter" : "back" }]
-          : [
-              { keys: KEYS.upDown, action: "navigate" },
-              { keys: KEYS.enter, action: "resume" },
-              { keys: KEYS.esc, action: query ? "clear filter" : "back" },
-              { keys: "Type", action: "to filter" },
-            ];
+          ? [escHint]
+          : [{ keys: KEYS.upDown, action: "navigate" }, { keys: KEYS.enter, action: "resume" }, escHint, filterHint];
 
   return (
     <Box

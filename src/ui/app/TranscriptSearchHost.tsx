@@ -1,6 +1,6 @@
-import { useShowHints } from "../hint-preference.js";
 import React from "react";
 import { Text, useInput } from "ink";
+import { useShowHints } from "../hint-preference.js";
 import { KeyHints, fitKeyHints } from "../KeyHints.js";
 import { shortcutHints } from "../shortcuts.js";
 import { cellWidth, truncateMiddleCells } from "../text-layout.js";

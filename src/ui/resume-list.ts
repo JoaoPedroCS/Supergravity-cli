@@ -18,7 +18,7 @@ const YEAR_MS = 365 * DAY_MS;
 
 /** Parse an ISO/date `updatedAt` timestamp to epoch ms, or `null` when missing or invalid. */
 export function parseUpdatedAtMs(updatedAt: string | undefined): number | null {
-  if (typeof updatedAt !== "string") return null;
+  if (!updatedAt) return null;
   const trimmed = updatedAt.trim();
   if (trimmed.length === 0) return null;
   const ms = Date.parse(trimmed);
@@ -80,6 +80,16 @@ function longestCommonPrefixLength(a: readonly string[], b: readonly string[]): 
   return i;
 }
 
+function compareCharArrays(a: readonly string[], b: readonly string[]): number {
+  const limit = Math.min(a.length, b.length);
+  for (let i = 0; i < limit; i += 1) {
+    if (a[i]! !== b[i]!) {
+      return a[i]! < b[i]! ? -1 : 1;
+    }
+  }
+  return a.length - b.length;
+}
+
 /**
  * Compute sanitized, short distinguishing display IDs for every session in `sessionIds`.
  * Raw IDs are never mutated; colliding prefixes widen past the longest shared prefix.
@@ -88,25 +98,26 @@ export function computeDistinguishingIds(
   sessionIds: readonly string[],
   minLen: number = BASE_SHORT_ID_LEN,
 ): Map<string, DistinguishingIdInfo> {
-  const entries = sessionIds.map((raw) => ({
-    raw,
-    chars: Array.from(stripTerminalControls(raw)),
-  }));
+  const entries = sessionIds
+    .map((raw) => ({
+      raw,
+      chars: Array.from(stripTerminalControls(raw)),
+    }))
+    .sort((a, b) => compareCharArrays(a.chars, b.chars) || compareIds(a.raw, b.raw));
+
   const result = new Map<string, DistinguishingIdInfo>();
+  let prevLcp = 0;
 
   for (let i = 0; i < entries.length; i += 1) {
     const current = entries[i]!;
-    let maxLcp = 0;
-    for (let j = 0; j < entries.length; j += 1) {
-      if (i === j) continue;
-      const lcp = longestCommonPrefixLength(current.chars, entries[j]!.chars);
-      if (lcp > maxLcp) maxLcp = lcp;
-    }
+    const nextLcp = i + 1 < entries.length ? longestCommonPrefixLength(current.chars, entries[i + 1]!.chars) : 0;
+    const maxLcp = Math.max(prevLcp, nextLcp);
     const targetLen = Math.min(current.chars.length, Math.max(minLen, maxLcp + 1));
     result.set(current.raw, {
       label: current.chars.slice(0, targetLen).join(""),
       widened: maxLcp >= minLen,
     });
+    prevLcp = nextLcp;
   }
 
   return result;
@@ -213,8 +224,7 @@ export function formatResumeRow(args: {
   const actualTitleCols = cellWidth(titleText) + pillPadding;
 
   // Use any remaining space after the full title + time + ID for the folder path.
-  const cwdPrefixCols = metaBody ? 3 : 3;
-  const cwdBudget = rowWidth - actualTitleCols - (metaBody ? cellWidth(metaBody) + 3 : 0) - cwdPrefixCols;
+  const cwdBudget = rowWidth - actualTitleCols - metaTotalCols - 3;
   if (cwd && cwdBudget >= 4) {
     const cwdText = truncateCells(cwd, cwdBudget);
     if (cwdText) {

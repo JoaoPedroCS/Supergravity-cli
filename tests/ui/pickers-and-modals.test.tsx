@@ -43,6 +43,7 @@ import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
+import { computeDistinguishingIds } from "../../src/ui/resume-list.js";
 import { computeDiffStats } from "../../src/util/diff.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
@@ -2436,7 +2437,7 @@ describe("<ResumePicker />", () => {
     try {
       vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
       const onResume = vi.fn();
-      const rawIdSecond = "session-2026-12-14-\u001b[31mbeta-9999";
+      const rawIdSecond = "session-2026-12-14-\u001b[31mb🐞-9999";
       const rawIdFirst = "session-2026-12-14-alpha-1111";
       const view = await mount(
         React.createElement(ResumePicker, {
@@ -2456,7 +2457,7 @@ describe("<ResumePicker />", () => {
                 updatedAt: "2026-12-14T11:30:00.000Z",
               },
               {
-                sessionId: "other-unique-1234",
+                sessionId: "session-2026-12-14-b🐝-other",
                 cwd: "/w/app",
                 title: "Unrelated task",
                 updatedAt: "2026-12-14T11:50:00.000Z",
@@ -2478,11 +2479,10 @@ describe("<ResumePicker />", () => {
       expect(frame).toContain("Deploy checklist");
       expect(frame).not.toContain("Unrelated task");
       expect(frame).not.toContain("\u001b[31m");
-      // Colliding prefix "session-2026-12-14-" is widened past the collision point.
+      // The filtered-out session still shares the second ID’s prefix.
       expect(frame).toContain("session-2026-12-14-a");
-      expect(frame).toContain("session-2026-12-14-b");
+      expect(frame).toContain("session-2026-12-14-b🐞");
 
-      // Navigate down to the second matching session and press Enter -> exact raw ID passed.
       await view.run("\u001b[B", "\r");
       expect(onResume).toHaveBeenCalledTimes(1);
       expect(onResume).toHaveBeenCalledWith(rawIdSecond, "/w/app");
@@ -2532,6 +2532,24 @@ describe("<ResumePicker />", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("computes distinguishing IDs with sorted neighbors preserving Unicode code-point and raw-ID semantics", () => {
+    const rawPlain = "session-2026-12-14-same";
+    const rawColored = "session-2026-12-14-\u001b[31msame";
+    const loneHighA = "prefix-1234-\uD83Da-one";
+    const astralMid = "prefix-1234-🐞-two";
+    const loneHighZ = "prefix-1234-\uD83D\uFFFF-three";
+    const unique = "unique-id-9999";
+
+    const ids = computeDistinguishingIds([loneHighZ, rawColored, astralMid, unique, rawPlain, loneHighA]);
+    expect(ids.get(rawPlain)).toEqual({ label: "session-2026-12-14-same", widened: true });
+    expect(ids.get(rawColored)).toEqual({ label: "session-2026-12-14-same", widened: true });
+    // Lone high surrogates still match each other across an intervening astral code point.
+    expect(ids.get(loneHighA)).toEqual({ label: "prefix-1234-\uD83Da", widened: true });
+    expect(ids.get(loneHighZ)).toEqual({ label: "prefix-1234-\uD83D\uFFFF", widened: true });
+    expect(ids.get(astralMid)).toEqual({ label: "prefix-1234-🐞", widened: true });
+    expect(ids.get(unique)).toEqual({ label: "unique-i", widened: false });
   });
 });
 

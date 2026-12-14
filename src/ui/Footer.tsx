@@ -1,6 +1,6 @@
-import { useShowHints } from "./hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { AvailableMode, ContextUsage } from "../types/acp.js";
 import {

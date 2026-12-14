@@ -1,6 +1,6 @@
-import { useShowHints } from "./hint-preference.js";
 import React, { useEffect, useState } from "react";
 import { Box, Text, useInput, type Key } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import { KeyHints, type KeyHint } from "./KeyHints.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { cellWidth, useTerminalColumns } from "./text-layout.js";

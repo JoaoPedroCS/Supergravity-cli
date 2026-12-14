@@ -1,6 +1,6 @@
-import { useShowHints } from "./hint-preference.js";
 import React from "react";
 import { Box, Text, useInput } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { AvailableModel, SessionState } from "../types/acp.js";

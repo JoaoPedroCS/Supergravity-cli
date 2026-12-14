@@ -1,6 +1,6 @@
-import { useShowHints } from "./hint-preference.js";
 import React, { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, useStdout, type DOMElement } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMouseWheelEvents } from "./terminal.js";

@@ -1,6 +1,6 @@
-import { useShowHints } from "./hint-preference.js";
 import React, { useMemo } from "react";
 import { Text, useInput } from "ink";
+import { useShowHints } from "./hint-preference.js";
 import type { AvailableCommand } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import type { KeyHint } from "./KeyHints.js";
