@@ -302,14 +302,18 @@ export class BackgroundTaskRegistry {
     return epoch === this.globalEpoch && generation === this.parentGenerations.get(parentSessionId);
   }
 
+  allocateTaskId(): string {
+    this.taskSeq += 1;
+    return `task-${this.taskSeq}-${crypto.randomBytes(4).toString("hex")}`;
+  }
+
   createTask(
+    taskId: string,
     parentSessionId: string,
     taskText: string,
     initialStatus: "queued" | "running",
     now: number,
   ): BackgroundTaskRecord {
-    this.taskSeq += 1;
-    const taskId = `task-${this.taskSeq}-${crypto.randomBytes(4).toString("hex")}`;
     const { epoch, generation } = this.getParentGeneration(parentSessionId);
     const record: BackgroundTaskRecord = {
       taskId,
@@ -328,8 +332,10 @@ export class BackgroundTaskRegistry {
     if (parentList) parentList.push(taskId);
     else this.tasksByParent.set(parentSessionId, [taskId]);
 
-    this.publish(parentSessionId);
-    this.emit({ type: initialStatus, task: toSummary(record) });
+    if (initialStatus === "queued") {
+      this.publish(parentSessionId);
+      if (this.getActiveTask(taskId)) this.emit({ type: "queued", task: toSummary(record) });
+    }
     return record;
   }
 
@@ -349,13 +355,10 @@ export class BackgroundTaskRegistry {
   markRunning(taskId: string, now: number): boolean {
     const record = this.getActiveTask(taskId);
     if (!record) return false;
-    if (record.status === "running") {
-      return true;
-    }
     record.status = "running";
     record.startedAt ??= now;
     this.publish(record.parentSessionId);
-    this.emit({ type: "running", task: toSummary(record) });
+    if (this.getActiveTask(taskId)) this.emit({ type: "running", task: toSummary(record) });
     return true;
   }
 

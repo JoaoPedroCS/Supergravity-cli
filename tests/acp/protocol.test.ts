@@ -3435,6 +3435,22 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       },
     },
     {
+      row: "background work is cancellable from the first running event",
+      run: async () => {
+        const ctx = await startPlanner();
+        const manager = ctx.client.orchestrator;
+        const events: string[] = [];
+        const off = manager.onBackgroundTaskEvent((event) => {
+          events.push(event.type);
+          if (event.type === "running") void manager.cancelChildrenOf(ctx.parentId);
+        });
+        cleanups.push(off);
+        await ctx.mcp.callDelegateTask({ task: "cancel immediately", mode: "background" });
+        await vi.waitFor(() => expect(events).toContain("terminal"));
+        expect(ctx.server.requests.filter((r) => r.method === "session/new")).toHaveLength(1);
+      },
+    },
+    {
       row: "disposing parents forgets their generations without reviving old work",
       run: async () => {
         const ctx = await startPlanner();
