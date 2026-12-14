@@ -116,7 +116,7 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
 - Bridge token redacted everywhere (`--debug` had written it); `"mcp"` debug events; `npm run probe:mcp`.
 - Planner attachment facts per slot (attached / connected / listed) in footer `Orch:` and Status; mid-session Custom Orchestrator applies to new sessions only.
 - `--version`/`--help` work from a removed folder; one rule for inherited Git variables; literal black/white pill labels (bold palette black renders gray).
-- **Difficulties:** the "orchestrator never delegates" report is still open (0 of 6 prompts delegated in testing); live diagnosis in `MANUAL-TESTS.html` §1. An open disagreement on shim retry slots is in `PDCA/6-HR/v0.2.1.md`. PTY tests could type before raw mode was on.
+- **Difficulties:** the "orchestrator never delegates" report is still open (0 of 6 prompts delegated in testing); live diagnosis in [the delegation checks](MANUAL-TESTS.html#orchestrator). An open disagreement on shim retry slots is in `PDCA/6-HR/v0.2.1.md`. PTY tests could type before raw mode was on.
 
 ### 0.3.0 — viewer, long output, mentions, shared checkouts (PR #8, `3533a2b`, 12 December 2026)
 - `/view` tool-call pager and honest expand hints; long failing output keeps head and tail.
@@ -166,7 +166,7 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
 - **Model catalog drift:** exact-ID catalog comparison against `CATALOG_VERIFIED_AGY` (`1.5.25`) logged once per connection in `--debug`, Status tab unknown-model notices derived from active session models, and version-gated effort defaults and preset labels.
 - **Per-session MCP bridge isolation:** per-session `HMAC-SHA256` tokens from a private 32-byte key, discovery before binding, live binding required for `delegate_task`, socket teardown on `unbindSession`/`resetLinks`, and persistent redaction of issued and revoked tokens in logs and echoed payloads.
 - **Engineering health:** split `App.tsx`, `chat-selection.ts` and `PromptInput.tsx` by concern; added `fast-check` property tests across all `SESSION_UPDATE_HANDLERS` ingresses and Markdown rendering and split the remaining long scenario tests; added recorded CI benchmarks (`.github/workflows/bench.yml`) with machine metadata and `historyRecordMs` timing.
-- **Deferred:** async `history.json` writes await the state-file locking fix; the README orchestrator section awaits live real-agy delegation passing `MANUAL-TESTS.html` §1.
+- **Deferred:** async `history.json` writes await the state-file locking fix; the README orchestrator section awaits live real-agy delegation passing [the delegation checks](MANUAL-TESTS.html#orchestrator).
 - **Difficulties:**
   - Property tests caught unsanitized `available_commands_update` fields (`name`, `description`, `input.hint`) and `tool_call` display fields (`title`, `summary`, `command`, `subagent.role`, diff paths); command identifiers that would change during sanitization are now rejected rather than rewritten into another routable command.
   - Startup `OSC 11` probing can receive oversized or split chunks; non-reply bytes are retained in order and pending OSC input is filtered before Ink reads stdin, with stream restoration on timeout, failure or early SIGINT.

@@ -4,7 +4,7 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 
 ## 1. Custom Orchestrator
 
-- **Measure delegation first.** In 0.2.0, Neon delegated 0 of 6 small tasks to Hydrogen. Use manual checklist §1 to check tool discovery, MCP handshake/version negotiation, invocation and routing. Label Custom Orchestrator experimental until at least 4 of 6 tasks and the explicit request reach a Builder, before adding README instructions.
+- **Measure delegation first.** In 0.2.0, Neon delegated 0 of 6 small tasks to Hydrogen. Use the [delegation checks](../../MANUAL-TESTS.html#orchestrator) to check tool discovery, MCP handshake/version negotiation, invocation and routing. Label Custom Orchestrator experimental until at least 4 of 6 tasks and the explicit request reach a Builder, before adding README instructions.
 - **Follow Joao’s routing rule.** After recording the baseline, remove the one-file exception from `delegate_task`. Builders edit files and run commands, even for small tasks. The Planner answers, plans and reviews. Track native `invoke_subagent` calls separately.
 - **Keep live Planners connected.** Toggling orchestration off and on replaces the bridge and strands existing sessions. Show whether a Planner actually has the tool after reload or `/clear`.
 
@@ -20,7 +20,7 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 - **Small panes.** At 54×14, show both quota percentages before reset times and give a focused `/diff` enough room for both sides of a replacement.
 - **Agents view density.** On wide terminals (e.g. 120×36), use spare row width to show model, last activity/latest action, or token usage per session.
 - **Input.** Guard `ask_question` against an Enter typed before the picker opens.
-- **Terminals.** Skip mouse reporting and the alternate screen under `TERM=dumb`. Offer a transcript dump to native scrollback. See manual checklist §§6–7 for Ctrl+Backspace, tmux copy and macOS/Windows checks.
+- **Terminals.** Skip mouse reporting and the alternate screen under `TERM=dumb`. Offer a transcript dump to native scrollback. See the [input](../../MANUAL-TESTS.html#input), [tmux](../../MANUAL-TESTS.html#tmux) and [macOS and Windows](../../MANUAL-TESTS.html#platforms) checks.
 
 ## 4. Parallel sessions
 
@@ -30,7 +30,7 @@ Warn in chat before the first prompt when another team shares the checkout. Toda
 
 ### 4.2 Worktree creation
 
-After the isolation checks pass (manual checklist §3), add `/new --worktree [name]` and a matching Agents row. Keep ordinary `/new` unchanged. Create `.sgy/worktrees/<name>` on a fresh `sgy/<name>` branch. If startup fails, keep the draft and any new checkout. [Joao’s design][worktrees]
+After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new --worktree [name]` and a matching Agents row. Keep ordinary `/new` unchanged. Create `.sgy/worktrees/<name>` on a fresh `sgy/<name>` branch. If startup fails, keep the draft and any new checkout. [Joao’s design][worktrees]
 
 ## 5. Decisions for Joao
 
