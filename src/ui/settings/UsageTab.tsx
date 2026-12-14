@@ -1,8 +1,9 @@
+import { cellWidth } from "../text-layout.js";
 import { useShowHints } from "../hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
 import type { AccountTier } from "../../acp/agent-info.js";
-import type { QuotaViewState } from "../../acp/quota.js";
+import type { QuotaGroup, QuotaViewState } from "../../acp/quota.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -27,6 +28,12 @@ function formatBucketSummary(
   const label = formatBucketLabel(bucket.window, bucket.name);
   const sep = withColon ? ": " : " ";
   return `${label}${sep}${bucket.usedPercent}% used (${formatResetTime(bucket.resetTime)})`;
+}
+
+function bucketSummary(group: QuotaGroup, withColon: boolean, columns: number | null): string {
+  const full = group.buckets.map((b) => formatBucketSummary(b, withColon)).join(" · ");
+  if (columns === null || cellWidth(group.name + ": " + full) <= columns) return full;
+  return group.buckets.map((b) => `${formatBucketLabel(b.window, b.name)} ${b.usedPercent}%`).join(" · ") + " used";
 }
 
 const BAR_LABEL_WIDTH = 6;
@@ -152,7 +159,7 @@ export function UsageTabView({
     const { snapshot } = quotaState;
     if (isUltraCompact) {
       const groupSummaries = snapshot.groups.map((group) => {
-        const bucketsStr = group.buckets.map((b) => formatBucketSummary(b, false)).join(" · ");
+        const bucketsStr = bucketSummary(group, false, innerColumns);
         return `${group.name}: ${bucketsStr}`;
       });
       quotaNodes.push(
@@ -162,7 +169,7 @@ export function UsageTabView({
       );
     } else if (isCompact) {
       for (const group of snapshot.groups) {
-        const bucketsStr = group.buckets.map((b) => formatBucketSummary(b, true)).join(" · ");
+        const bucketsStr = bucketSummary(group, true, innerColumns);
         quotaNodes.push(
           <Text key={`g-${group.name}`} wrap="truncate">
             <Text bold>{group.name}: </Text>

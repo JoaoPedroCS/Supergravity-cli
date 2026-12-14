@@ -9,7 +9,7 @@ import React from "react";
 import { act } from "react";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { resolveModelSpec } from "../../src/domain/models.js";
-import { type QuotaBucket, type QuotaErrorKind, type QuotaViewState } from "../../src/acp/quota.js";
+import { QuotaManager, type QuotaBucket, type QuotaErrorKind, type QuotaViewState } from "../../src/acp/quota.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import {
   createLocalConfigStore,
@@ -175,6 +175,7 @@ function useAppHarness() {
     config?: LocalConfigPatch;
     session?: Partial<SessionState>;
     store?: SessionStore;
+    quota?: QuotaViewState;
   }): Promise<AppHarness> {
     const { server, store, client } = createConnectedClient({}, { store: opts.store });
     await client.start();
@@ -188,17 +189,27 @@ function useAppHarness() {
       localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
       localConfigStore.update(opts.config);
     }
+    const quotaManager =
+      opts.quota && localConfigStore
+        ? new QuotaManager({
+            configStore: localConfigStore,
+            probe: () => ({ promise: Promise.resolve({ ok: true, snapshot: opts.quota!.snapshot! }), abort: vi.fn() }),
+          })
+        : undefined;
+    await quotaManager?.refresh();
     const tty = await renderTty(
       React.createElement(App, {
         store,
         client,
         workspaceRoot: "/workspace/app",
+        ...(quotaManager ? { quotaManager } : {}),
         ...(localConfigStore ? { localConfigStore } : {}),
       }),
       { columns: opts.columns, rows: opts.rows },
     );
     cleanups.push(async () => {
       await tty.unmount();
+      quotaManager?.dispose();
       await client.stop();
       if (dir) fs.rmSync(dir, { recursive: true, force: true });
       expect(server.invariantErrors).toEqual([]);
@@ -534,6 +545,30 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
 
 describe("layout matrix (real <App /> over the fake agy)", () => {
   const mount = useAppHarness();
+
+  it.each([true, false])(
+    "keeps both quota windows at 54x14 and restores reset times with hints %s",
+    async (showHints) => {
+      const h = await mount({
+        columns: 54,
+        rows: 14,
+        config: { showHints, quotaEnabled: true },
+        quota: makeState({}, Date.now()),
+        session: { contextUsage: showHints ? { used: 42000, size: 1048576 } : null },
+      });
+      const frame = h.getLastFrame;
+      await waitForFrame(frame, (f) => f.includes("Ctx:"));
+      const footer = expectFits(frame(), 54, 14).at(-1)!;
+      await h.send("/usage");
+      await h.send("\r");
+      await waitForFrame(frame, (f) => f.includes("Gemini Models"));
+      expect(expectFits(frame(), 54, 14).find((row) => row.includes("Gemini Models"))).toMatch(/5h.*2%.*Weekly.*1%/);
+      expect(footer).toMatch(/5h.*2%.*(?:Weekly|7d).*1%.*Ctx:/);
+      await h.resize(120, 36);
+      await waitForFrame(frame, (f) => f.includes("resets in"));
+      expect(expectFits(frame(), 120, 36).at(-1)!.includes("shortcuts")).toBe(showHints);
+    },
+  );
 
   it.each(LAYOUT_MATRIX)("%s", async (_name, row) => {
     const h = await mount({
@@ -1417,8 +1452,8 @@ describe("Footer", () => {
       },
     ],
     [
-      "55 cols: remote and quota go, the hint stays",
-      { props: remote, columns: 55, shows: ["Ctx: 42k / 1.0M", "? for shortcuts"], hides: ["⇄ remote", "5h"] },
+      "55 cols: both quota windows take priority over the shortcut",
+      { props: remote, columns: 55, shows: ["Ctx: 42k / 1.0M", "5h 2%", "7d 1%"], hides: ["? for shortcuts"] },
     ],
     [
       "40 cols: quota and the hint go, Ctx stays",
