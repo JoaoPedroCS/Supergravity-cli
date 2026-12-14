@@ -264,13 +264,12 @@ export function createStateFile<T, Op>({
             return;
           }
           pollTimer = setTimeout(poll, pollDelayMs);
-          pollTimer.unref?.();
         };
 
+        // Keep explicit flush timers referenced so Node stays alive through completion
+        // or deadline even when no other handles remain (ordinary retry timers stay unref).
         deadlineTimer = setTimeout(() => finish(false), timeoutMs);
-        deadlineTimer.unref?.();
         pollTimer = setTimeout(poll, pollDelayMs);
-        pollTimer.unref?.();
       });
     },
     dispose(): void {
