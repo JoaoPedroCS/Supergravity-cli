@@ -48,6 +48,8 @@ export interface LocalSessionMetaStore {
   flush?(timeoutMs?: number): Promise<boolean>;
   /** Attempt one nonblocking flush of pending writes. */
   flushSync?(): boolean;
+  /** Cancel any scheduled retry timers without discarding pending operations. */
+  dispose?(): void;
 }
 
 const SETTINGS_KEYS = ["modelId", "thoughtLevel", "modeId"] as const;
@@ -301,7 +303,7 @@ function applySessionMetaOp(
 function buildSessionMetaStore(
   getCurrent: () => SessionLocalMetaMap,
   applyOp: (op: SessionMetaOp) => SessionLocalMetaMap,
-  lifecycle?: { flush: (timeoutMs?: number) => Promise<boolean>; flushSync: () => boolean },
+  lifecycle?: { flush: (timeoutMs?: number) => Promise<boolean>; flushSync: () => boolean; dispose: () => void },
 ): LocalSessionMetaStore {
   const setSessionMeta = (sessionId: string, patch: SessionMetaPatch): SessionLocalMetaMap => {
     if (UNSAFE_KEYS.has(sessionId) || Object.keys(patch).length === 0) {
@@ -337,7 +339,7 @@ function buildSessionMetaStore(
       const patch = buildSettingsPatch(settings);
       return Object.keys(patch).length > 0 ? setSessionMeta(sessionId, patch) : getCurrent();
     },
-    ...(lifecycle ? { flush: lifecycle.flush, flushSync: lifecycle.flushSync } : {}),
+    ...(lifecycle ? { flush: lifecycle.flush, flushSync: lifecycle.flushSync, dispose: lifecycle.dispose } : {}),
   };
 }
 
@@ -375,5 +377,6 @@ export function createLocalSessionMetaStore(
   return buildSessionMetaStore(file.get, file.apply, {
     flush: file.flush,
     flushSync: file.flushSync,
+    dispose: file.dispose,
   });
 }

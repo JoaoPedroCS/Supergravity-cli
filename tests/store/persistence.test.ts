@@ -1523,17 +1523,20 @@ describe("concurrent state-file transactions (§1.1)", () => {
     "%s uses strict transaction reads: corrupt JSON or non-ENOENT read errors never clobber disk and preserve pending changes",
     (name, open) => {
       const file = path.join(mk(), name);
-      const corruptContent = "{truncated-json";
+      const corruptContent = "secret-private-token";
       fs.writeFileSync(file, corruptContent, "utf8");
       const messages: string[] = [];
       const stop = onStateWriteError((m) => messages.push(m));
       try {
         const store = open(file);
         store.mutate("pending-1");
-        // Corrupt file must NOT be overwritten, pending change must remain in memory, error reported once.
+        // Corrupt file must NOT be overwritten, pending change must remain in memory, error reported once
+        // without quoting private file contents from JSON.parse SyntaxError.
         expect(fs.readFileSync(file, "utf8")).toBe(corruptContent);
         expect(store.held()).toEqual(["pending-1"]);
         expect(messages).toHaveLength(1);
+        expect(messages[0]).not.toContain("secret-private-token");
+        expect(messages[0]).toContain(`Invalid JSON in ${name}`);
 
         // Non-ENOENT read error (e.g. EACCES) also aborts without clobbering.
         fs.writeFileSync(file, store.validSeed, "utf8");
@@ -1566,6 +1569,47 @@ describe("concurrent state-file transactions (§1.1)", () => {
       }
     },
   );
+
+  it.runIf(isPosix).each([
+    [
+      "history.json",
+      (file: string) => {
+        const store = createLocalHistoryStore(file, () => 1);
+        return { mutate: (v: string) => store.record(v, "/w"), dispose: () => store.dispose?.() };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const store = createLocalSessionMetaStore(file);
+        return { mutate: (v: string) => store.setSessionTitleOverride("s-1", v), dispose: () => store.dispose?.() };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const store = createLocalOpenSessionsStore(file);
+        return {
+          mutate: (v: string) => store.upsert("/w", { sessionId: v, cwd: "/w" }),
+          dispose: () => store.dispose?.(),
+        };
+      },
+    ],
+  ])("%s strict transaction reads refuse to overwrite a dangling symlink", (name, open) => {
+    const linkFile = path.join(mk(), name);
+    fs.symlinkSync(path.join(mk(), "unmounted-target.json"), linkFile);
+    const messages: string[] = [];
+    const stop = onStateWriteError((m) => messages.push(m));
+    const store = open(linkFile);
+    try {
+      store.mutate("pending-link");
+      expect(fs.lstatSync(linkFile).isSymbolicLink()).toBe(true);
+      expect(messages).toHaveLength(1);
+    } finally {
+      store.dispose();
+      stop();
+    }
+  });
 
   it.each([
     [

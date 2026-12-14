@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isResolvedPathUnderRoot } from "../acp/workspace.js";
 import { isRecord } from "../util/guards.js";
-import { writeJsonAtomic } from "./atomic-file.js";
+import { readJsonStrict, writeJsonAtomic } from "./atomic-file.js";
 import { createStateFile, type StateFileOptions } from "./state-file.js";
 import { resolveStateDir } from "./state-dir.js";
 
@@ -27,6 +27,8 @@ export interface LocalHistoryStore {
   flush?(timeoutMs?: number): Promise<boolean>;
   /** Attempt one nonblocking flush of pending writes. */
   flushSync?(): boolean;
+  /** Cancel any scheduled retry timers without discarding pending operations. */
+  dispose?(): void;
 }
 
 export const MAX_HISTORY_ENTRIES_PER_CWD = 500;
@@ -106,16 +108,10 @@ export function loadPromptHistory(filePath: string = resolveHistoryPath()): Prom
 }
 
 function loadPromptHistoryStrict(filePath: string): PromptHistoryEntry[] {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return [];
-    }
-    throw error;
+  const parsed = readJsonStrict(filePath);
+  if (parsed === undefined) {
+    return [];
   }
-  const parsed: unknown = JSON.parse(raw);
   if (!Array.isArray(parsed)) {
     throw new Error(`Expected JSON array in ${path.basename(filePath)}`);
   }
@@ -218,6 +214,9 @@ export function createLocalHistoryStore(
     },
     flushSync(): boolean {
       return file.flushSync();
+    },
+    dispose(): void {
+      file.dispose();
     },
   };
 }
