@@ -1127,6 +1127,66 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
     });
 
+    it("orders the full scoped /resume list newest first, excludes open and builder sessions, and resumes the intended raw ID", async () => {
+      const { server, store, instance } = await mountRealApp({
+        onSessionList: (msg, child) => {
+          if (!msg.params?.cursor) {
+            child.respond(msg.id!, {
+              sessions: [
+                { sessionId: "s-1", cwd: "/workspace/app", title: "Already open", updatedAt: "2026-12-14T12:00:00Z" },
+                {
+                  sessionId: "past-builder",
+                  cwd: "/workspace/app",
+                  title: "Release notes",
+                  updatedAt: "2026-12-14T11:59:00Z",
+                },
+                {
+                  sessionId: "shared-prefix-old",
+                  cwd: "/workspace/app",
+                  title: "Release notes",
+                  updatedAt: "2026-12-14T10:00:00Z",
+                },
+              ],
+              nextCursor: "page-2",
+            });
+          } else {
+            child.respond(msg.id!, {
+              sessions: [
+                {
+                  sessionId: "shared-prefix-new",
+                  cwd: "/workspace/app",
+                  title: "Release notes",
+                  updatedAt: "2026-12-14T11:30:00Z",
+                },
+              ],
+            });
+          }
+        },
+        onSessionLoad: (msg, child) => {
+          child.respond(msg.id!, {});
+        },
+      });
+      store.setSessionMetaBatch("past-builder", { role: "builder", parentSessionId: "s-1" });
+
+      await typeAndSubmit(instance, "/resume release");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("shared-prefix-n") && frame.includes("shared-prefix-o"),
+      );
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).not.toContain("Already open");
+      expect(frame).not.toContain("past-builder");
+      // Newer page-2 session is ordered before older page-1 session.
+      expect(frame.indexOf("shared-prefix-n")).toBeLessThan(frame.indexOf("shared-prefix-o"));
+
+      // Select the second (older) session and verify exact raw sessionId in session/load.
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("shared-prefix-old"));
+      const loadReq = server.requests.find((r) => r.method === "session/load");
+      expect(loadReq?.params?.sessionId).toBe("shared-prefix-old");
+      expect(server.invariantErrors).toEqual([]);
+    });
+
     it("distinguishes loading, later-page failure, empty and populated /resume states and retries once per activation", async () => {
       const pendingLists: Array<{ msg: RpcMessage; child: FakeChildProcess }> = [];
 
