@@ -29,7 +29,11 @@ import {
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
-import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
+import {
+  ASK_QUESTION_ENTER_GUARD_MS,
+  AskQuestionPicker,
+  type AskQuestionPickerHandle,
+} from "../../src/ui/AskQuestionPicker.js";
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { ContextPanel } from "../../src/ui/ContextPanel.js";
@@ -922,7 +926,12 @@ describe("AskQuestionPicker", () => {
       }),
       [onSubmit, onDismiss],
     );
-    await picker.run(...(steps as readonly Step[]));
+    for (const step of steps as readonly Step[]) {
+      if (step === ENTER) {
+        pastEnterGuard();
+      }
+      await picker.run(step);
+    }
     expect(onSubmit.mock.calls).toEqual(answer === null ? [] : [[answer]]);
     expect(onDismiss).toHaveBeenCalledTimes(dismissed ? 1 : 0);
   });
@@ -951,6 +960,7 @@ describe("AskQuestionPicker", () => {
       }
       frame = await waitForFrame(tty.getLastFrame, (value) => value.includes("❯ Option 10"));
       expect(frame).toContain("↑");
+      pastEnterGuard();
       await act(async () => {
         tty.stdin.write(ENTER);
       });
@@ -979,6 +989,126 @@ describe("AskQuestionPicker", () => {
     expect(cleared).toBe(true);
     await picker.run({ lacks: ["hello"] });
     expect(ref.current?.clearOther()).toBe(false);
+  });
+
+  it("guards Enter for 250ms on open, advance, Back, replacement and repeated Enter in one chunk, without resetting on unrelated renders", async () => {
+    let now = 10_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const onSubmit = vi.fn();
+      const onDismiss = vi.fn();
+      const questions: AskQuestionItem[] = [
+        { question: "First?", options: ["A", "B"] },
+        { question: "Second?", options: ["C", "D"] },
+      ];
+      const picker = await mount(
+        React.createElement(AskQuestionPicker, {
+          questions,
+          onSubmit,
+          onDismiss,
+        }),
+        [onSubmit, onDismiss],
+      );
+
+      // Early Enter right after open is consumed without advancing or submitting.
+      await picker.run({ sees: ["First?"] }, ENTER, { sees: ["First?"], quiet: true });
+      // Repeated Enter in one chunk during the guard is consumed and refreshes the guard.
+      now += 100;
+      await picker.run(`${ENTER}${ENTER}`, { sees: ["First?"], quiet: true });
+      // 200ms after the refreshed guard is still blocked; navigation still works.
+      now += 200;
+      await picker.run(DOWN, ENTER, { sees: ["First?"], quiet: true });
+
+      // Past 250ms: an unrelated rerender with the same questions reference does not reset the guard.
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      await picker.rerender(
+        React.createElement(AskQuestionPicker, {
+          questions,
+          columns: 90,
+          onSubmit,
+          onDismiss,
+        }),
+      );
+      // Repeated Enter in one chunk advances once to Q2 and consumes the trailing Enter.
+      await picker.run(`${ENTER}${ENTER}`, { sees: ["Second?"], quiet: true });
+
+      // Q2 is guarded for 250ms; Esc (Back) works immediately inside the guard window.
+      now += 200;
+      await picker.run(ENTER, { sees: ["Second?"], quiet: true });
+      await picker.run(ESC, { sees: ["First?"], quiet: true });
+
+      // Returning via Back restarts the 250ms Enter guard on Q1.
+      await picker.run(ENTER, { sees: ["First?"], quiet: true });
+      now += 200;
+      await picker.run(ENTER, { sees: ["First?"], quiet: true });
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      await picker.run(ENTER, { sees: ["Second?"], quiet: true });
+
+      // Replacement questions restart the 250ms guard even after Q2's guard has elapsed.
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      const replacement: AskQuestionItem[] = [{ question: "Replaced?", options: ["X", "Y"] }];
+      await picker.rerender(
+        React.createElement(AskQuestionPicker, {
+          questions: replacement,
+          columns: 90,
+          onSubmit,
+          onDismiss,
+        }),
+      );
+      await picker.run({ sees: ["Replaced?"] }, ENTER, { quiet: true });
+      now += ASK_QUESTION_ENTER_GUARD_MS - 1;
+      await picker.run(ENTER, { quiet: true });
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      // Repeated Enter in one chunk after guard submits exactly one unmodified answer.
+      await picker.run(`${ENTER}${ENTER}`);
+      expect(onSubmit.mock.calls).toEqual([["X"]]);
+      expect(onDismiss).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("preserves navigation, multiselect, Other editing and Esc during the Enter guard", async () => {
+    let now = 20_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const onSubmit = vi.fn();
+      const onDismiss = vi.fn();
+      const picker = await mount(
+        React.createElement(AskQuestionPicker, {
+          questions: [multi],
+          onSubmit,
+          onDismiss,
+        }),
+        [onSubmit, onDismiss],
+      );
+
+      // Inside the guard window, Space toggle, arrow navigation, Other editing and Esc-stop-editing all work.
+      await picker.run(" ", DOWN, " ", DOWN, "Z", "\x7f", "C", ESC, {
+        sees: ["[x] A", "[x] B", "Other: C"],
+        quiet: true,
+      });
+      // Enter is still guarded until 250ms elapses.
+      await picker.run(ENTER, { quiet: true });
+      now += ASK_QUESTION_ENTER_GUARD_MS;
+      await picker.run(ENTER);
+      expect(onSubmit.mock.calls).toEqual([["A, B, C"]]);
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      // Esc dismisses immediately inside the guard window.
+      const onDismiss2 = vi.fn();
+      const picker2 = await mount(
+        React.createElement(AskQuestionPicker, {
+          questions: [color],
+          onSubmit: vi.fn(),
+          onDismiss: onDismiss2,
+        }),
+      );
+      await picker2.run(ESC);
+      expect(onDismiss2).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 
@@ -2612,6 +2742,7 @@ describe("keys coalesced into one stdin chunk", () => {
     await act(async () => {
       instance.stdin.write("\u001b[B ");
     });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -2902,6 +3033,7 @@ describe("ask_question layout and layered Esc", () => {
         }),
       );
     });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -2950,6 +3082,7 @@ describe("ask_question layout and layered Esc", () => {
         instance.stdin.write(chunk);
       });
     }
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -2957,9 +3090,11 @@ describe("ask_question layout and layered Esc", () => {
 
     await pressEsc(instance.stdin);
     expect(instance.lastFrame() ?? "").toContain("First?");
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -3272,6 +3407,7 @@ describe("ask_question Other editing and list keys", () => {
     await act(async () => {
       instance.stdin.write("\u001b[H");
     });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });

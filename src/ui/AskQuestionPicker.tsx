@@ -1,4 +1,4 @@
-import React, { useImperativeHandle, useState } from "react";
+import React, { useImperativeHandle, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
@@ -9,6 +9,12 @@ import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
+
+/**
+ * Enter confirms only after this long with no Enter since a question appeared, so
+ * type-ahead or a held key never answers it by accident.
+ */
+export const ASK_QUESTION_ENTER_GUARD_MS = 250;
 
 function printableOtherInput(input: string): string {
   if (isSgrMouseSequence(input)) {
@@ -54,6 +60,7 @@ interface AskQuestionStepProps {
   setSelectedIndices: (update: (prev: Set<number>) => Set<number>) => void;
   /** Row focused when the step opens (the earlier answer's row after Back). */
   initialFocus: number;
+  shownAtRef: React.RefObject<number>;
   onAnswer: (answer: string, focus: number) => void;
   onBack: () => void;
   onDismiss: () => void;
@@ -72,6 +79,7 @@ function AskQuestionStep({
   selectedIndices,
   setSelectedIndices,
   initialFocus,
+  shownAtRef,
   onAnswer,
   onBack,
   onDismiss,
@@ -155,17 +163,34 @@ function AskQuestionStep({
     itemCount,
     maxVisible,
     initialIndex: initialFocus,
+    listen: false,
     onSelect: selectItem,
     onCancel: cancel,
   });
 
   useInput((input, key) => {
-    if (key.escape || key.return) {
+    const isEnter = key.return || /^[\r\n]+$/.test(input);
+    if (isEnter) {
+      const now = performance.now();
+      if (now - shownAtRef.current < ASK_QUESTION_ENTER_GUARD_MS) {
+        shownAtRef.current = now;
+        return;
+      }
+      selectItem(nav.currentIndex());
       return;
     }
+    if (key.escape) {
+      nav.handleKey(input, key);
+      return;
+    }
+    const prevFocused = nav.currentIndex();
+    nav.handleKey(input, key);
     const focused = nav.currentIndex();
     if (isEditingOther && focused !== otherIndex) {
       setIsEditingOther(false);
+      return;
+    }
+    if (focused !== prevFocused) {
       return;
     }
 
@@ -260,7 +285,7 @@ function AskQuestionStep({
   );
 }
 
-export function AskQuestionPicker({
+function AskQuestionPickerBody({
   ref,
   questions,
   onSubmit,
@@ -275,6 +300,7 @@ export function AskQuestionPicker({
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
   const [otherText, readOtherText, setOtherText] = useChunkSafeState("");
   const [isEditingOther, setIsEditingOther] = useState(false);
+  const shownAtRef = useRef(performance.now());
   const terminal = useTerminalSize(columns);
   const rows = maxHeightRows ?? terminal.rows;
 
@@ -293,6 +319,9 @@ export function AskQuestionPicker({
   );
 
   const advanceWithAnswer = (answer: string, focus: number): void => {
+    // Restart the guard synchronously so repeated Enter in the same input chunk
+    // cannot answer the next question or double-submit the final one.
+    shownAtRef.current = performance.now();
     const nextAnswered = [...answered, { answer, focus, selectedIndices, otherText: readOtherText() }];
     if (questionIndex + 1 < questions.length) {
       setAnswered(nextAnswered);
@@ -311,6 +340,7 @@ export function AskQuestionPicker({
     if (!previous) {
       return;
     }
+    shownAtRef.current = performance.now();
     setAnswered(answered.slice(0, -1));
     setQuestionIndex((prev) => prev - 1);
     setInitialFocus(previous.focus);
@@ -351,9 +381,22 @@ export function AskQuestionPicker({
       selectedIndices={selectedIndices}
       setSelectedIndices={setSelectedIndices}
       initialFocus={initialFocus}
+      shownAtRef={shownAtRef}
       onAnswer={advanceWithAnswer}
       onBack={goBack}
       onDismiss={onDismiss}
     />
   );
+}
+
+export function AskQuestionPicker(props: AskQuestionPickerProps): React.JSX.Element {
+  // Only a replacement questions array resets picker state and the Enter guard;
+  // unrelated re-renders keep both intact.
+  const [prevQuestions, setPrevQuestions] = useState(props.questions);
+  const [generation, setGeneration] = useState(0);
+  if (!Object.is(prevQuestions, props.questions)) {
+    setPrevQuestions(props.questions);
+    setGeneration((prev) => prev + 1);
+  }
+  return <AskQuestionPickerBody key={generation} {...props} />;
 }
