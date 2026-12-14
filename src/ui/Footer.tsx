@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
 import type { QuotaViewState } from "../acp/quota.js";
@@ -201,7 +202,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     showMode: true,
     hintText,
     showCycle: input.canCycle,
-    showHint: true,
+    showHint: hintText.length > 0,
     ...(orchestratorFullText !== null ? { orchestratorText: orchestratorFullText } : {}),
     showAttention: attentionText !== null,
     showRemote: remoteText !== null,
@@ -302,16 +303,17 @@ export const Footer = React.memo(function Footer({
   const { text: ctxText, level: ctxLevel } = formatStatusLineContext(contextUsage, launchAutoCompact);
   const quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
   const attention = formatBackgroundAttention(backgroundAttention);
-  const hintText =
-    notice ?? (isTurnRunning ? INTERRUPT_TEXT : hasActiveBackgroundTasks ? CANCEL_BUILDERS_TEXT : SHORTCUT_TEXT);
+  const showHints = useShowHints();
+  const interrupt = isTurnRunning ? INTERRUPT_TEXT : hasActiveBackgroundTasks ? CANCEL_BUILDERS_TEXT : null;
+  const hintText = notice ?? interrupt ?? (showHints ? SHORTCUT_TEXT : "");
   const orchestratorFullText = orchestratorStatus ? formatOrchestratorFull(orchestratorStatus) : null;
   const orchestratorCompactText = orchestratorStatus ? formatOrchestratorCompact(orchestratorStatus) : null;
   const plan = planFooter({
     columns,
     modeText: `${display.prefix} ${display.label}`,
-    canCycle: availableModes.length > 1,
+    canCycle: showHints && availableModes.length > 1,
     hintText,
-    hintIsNotice: notice !== null,
+    hintIsNotice: notice !== null || (!showHints && interrupt !== null),
     orchestratorFullText,
     orchestratorCompactText,
     attentionText: attention?.text ?? null,

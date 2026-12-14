@@ -70,6 +70,7 @@ const cfg = (quotaEnabled: boolean): LocalConfig => ({
   chrome: "standard",
   theme: "auto",
   colorblind: false,
+  showHints: true,
   fileIcons: "unicode",
   chatDetail: "detailed",
   defaultMode: "auto",

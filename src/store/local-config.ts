@@ -89,6 +89,7 @@ export interface LocalConfig {
   chrome: Chrome;
   theme: ThemePreference;
   colorblind: boolean;
+  showHints: boolean;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   defaultModel?: string;
@@ -228,6 +229,7 @@ const FIELDS = {
     default: "auto" as ThemePreference,
     parse: oneOf<ThemePreference>(["auto", "dark", "light"]),
   },
+  showHints: { default: true, parse: bool },
   colorblind: { default: false, parse: bool },
   fileIcons: {
     default: "unicode" as FileIconMode,
@@ -285,6 +287,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     headerSize: FIELDS.headerSize.parse(raw.headerSize) ?? FIELDS.headerSize.default,
     chrome: FIELDS.chrome.parse(raw.chrome) ?? FIELDS.chrome.default,
     theme: FIELDS.theme.parse(raw.theme) ?? FIELDS.theme.default,
+    showHints: FIELDS.showHints.parse(raw.showHints) ?? FIELDS.showHints.default,
     colorblind: FIELDS.colorblind.parse(raw.colorblind) ?? FIELDS.colorblind.default,
     fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
@@ -307,6 +310,7 @@ function resolveRequiredField<
     | "chrome"
     | "theme"
     | "colorblind"
+    | "showHints"
     | "fileIcons"
     | "chatDetail"
     | "defaultMode",
@@ -358,6 +362,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     headerSize: resolveRequiredField("headerSize", base, patch),
     chrome: resolveRequiredField("chrome", base, patch),
     theme: resolveRequiredField("theme", base, patch),
+    showHints: resolveRequiredField("showHints", base, patch),
     colorblind: resolveRequiredField("colorblind", base, patch),
     fileIcons: resolveRequiredField("fileIcons", base, patch),
     chatDetail: resolveRequiredField("chatDetail", base, patch),

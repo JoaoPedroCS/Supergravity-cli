@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import type { Chrome } from "../store/local-config.js";
 import type { EditDraft } from "./use-external-editor.js";
 import React, { useEffect, useRef, useState } from "react";
@@ -117,10 +118,11 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   });
   const modelName =
     defaultPreview.modelName ?? resolveModelDisplayName(defaultPreview.modelId, defaultPreview.availableModels ?? []);
-  const placeholderLead = `New chat with ${modelName || "agy default"} · `;
-  const placeholder =
-    placeholderLead +
-    promptPlaceholder(columns - promptInsets(chrome === "compact").total - cellWidth(placeholderLead));
+  const placeholderLead = `New chat with ${modelName || "agy default"}`;
+  const prefix = placeholderLead + " · ";
+  const placeholder = useShowHints()
+    ? prefix + promptPlaceholder(columns - promptInsets(chrome === "compact").total - cellWidth(prefix))
+    : placeholderLead;
   const modeDisplay = formatModeDisplay(
     defaultPreview.modeId,
     defaultPreview.modeName ? [{ id: defaultPreview.modeId, name: defaultPreview.modeName }] : [],

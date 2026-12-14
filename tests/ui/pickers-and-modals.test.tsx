@@ -2,6 +2,7 @@ import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
 import { Box, render as inkRender } from "ink";
 import React from "react";
+import { HintPreference } from "../../src/ui/hint-preference.js";
 import { act } from "react";
 import fs from "node:fs";
 import os from "node:os";
@@ -431,6 +432,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     chrome: "standard",
     theme: "auto",
     colorblind: false,
+    showHints: true,
   };
   return {
     initialTab: "status",
@@ -1904,6 +1906,7 @@ describe("<SettingsModal />", () => {
     chrome: "standard",
     theme: "auto",
     colorblind: false,
+    showHints: true,
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
@@ -2088,6 +2091,7 @@ describe("<SettingsModal />", () => {
     ["Theme auto -> dark", {}, [{ sees: ["Theme"] }, "theme", ENTER], [{ theme: "dark" }]],
     ["Theme dark -> light", { theme: "dark" }, ["theme", ENTER], [{ theme: "light" }]],
     ["Theme light -> auto", { theme: "light" }, ["theme", ENTER], [{ theme: "auto" }]],
+    ["Show hints toggle", {}, ["show hints", ENTER], [{ showHints: false }]],
     ["Colorblind palette toggle", {}, ["colorblind", ENTER], [{ colorblind: true }]],
     ["File icons cycle", {}, ["file icons", ENTER], [{ fileIcons: "nerd" }]],
     ["Chat view cycles", {}, ["chat view", ENTER], [{ chatDetail: "balanced" }]],
@@ -2346,6 +2350,24 @@ describe("<ResumePicker />", () => {
     { sessionId: "s-builder", cwd: "/w/app", title: "Ephemeral builder" },
     { sessionId: "s-normal", cwd: "/w/app", title: "Normal session" },
   ];
+
+  it("gives the shortcut row back to past sessions and keeps the external turns note", async () => {
+    const tty = await renderTty(
+      <HintPreference value={false}>
+        <ResumePicker listState={{ kind: "populated", sessions: pastSessions }} onResume={vi.fn()} onClose={vi.fn()} />
+      </HintPreference>,
+      { columns: 100, rows: 10 },
+    );
+    try {
+      const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Planner session"));
+      expect(frame).toContain("Normal session");
+      expect(frame).toContain("Ephemeral builder");
+      expect(frame).not.toContain("navigate");
+      expect(frame).toContain("separate agy window");
+    } finally {
+      await tty.unmount();
+    }
+  });
 
   // Builder sessions are never listed; a filter matches titles case-insensitively.
   it.each([
@@ -3610,6 +3632,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
           chrome: "standard",
           theme: "auto",
           colorblind: false,
+          showHints: true,
         },
       });
       let instance!: ReturnType<typeof render>;
@@ -3877,16 +3900,20 @@ describe("/diff overlay", () => {
     await shown.unmount();
 
     const failed = await renderTty(
-      <DiffOverlay
-        folder="/work/repo"
-        columns={120}
-        maxHeightRows={20}
-        onClose={vi.fn()}
-        reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })}
-      />,
+      <HintPreference value={false}>
+        <DiffOverlay
+          folder="/work/repo"
+          columns={120}
+          maxHeightRows={20}
+          onClose={vi.fn()}
+          reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })}
+        />
+      </HintPreference>,
       { columns: 120, rows: 24 },
     );
     await waitForFrame(failed.getLastFrame, (f) => f.includes("fatal:"));
+    expect(failed.getLastFrame()).toContain("r reload");
+    expect(failed.getLastFrame()).not.toContain("Enter diff");
     expect(failed.getLastRawFrame()).toContain("fatal: bad repo");
     expect(failed.getLastRawFrame()).not.toMatch(/[\u0007\u007f-\u009f]|pwned/);
     await failed.unmount();

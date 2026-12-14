@@ -1,3 +1,4 @@
+import { useShowHints } from "../hint-preference.js";
 import React from "react";
 import { Box, Text } from "ink";
 import type { AccountTier } from "../../acp/agent-info.js";
@@ -100,6 +101,7 @@ export function UsageTabView({
   innerColumns?: number | null;
 }): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
+  const showHints = useShowHints();
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
   }
@@ -221,7 +223,7 @@ export function UsageTabView({
   } else {
     quotaNodes.push(
       <Text key="q-empty" dimColor wrap="truncate">
-        Quota not loaded yet. Press r to refresh.
+        Quota not loaded yet.{showHints ? " Press r to refresh." : ""}
       </Text>,
     );
   }

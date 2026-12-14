@@ -1,3 +1,4 @@
+import { useShowHints } from "./hint-preference.js";
 import React, { useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
@@ -108,7 +109,8 @@ export function ResumePicker({
   const isPopulated = listState.kind === "populated" && candidates.length > 0;
   const isEmpty = listState.kind === "empty" || (listState.kind === "populated" && candidates.length === 0);
 
-  const maxVisible = Math.max(1, effectiveRows - CHROME_ROWS);
+  const showHints = useShowHints();
+  const maxVisible = Math.max(1, effectiveRows - CHROME_ROWS + (showHints ? 0 : 1));
   const nav = useWindowedList({
     itemCount: isPopulated ? items.length : 0,
     maxVisible,
@@ -260,7 +262,7 @@ export function ResumePicker({
         <Text dimColor wrap="truncate">
           {EXTERNAL_TURNS_NOTE}
         </Text>
-        <KeyHints hints={footerHints} maxWidth={Math.max(0, effectiveColumns - 4)} />
+        {showHints ? <KeyHints hints={footerHints} maxWidth={Math.max(0, effectiveColumns - 4)} /> : null}
       </Box>
     </Box>
   );

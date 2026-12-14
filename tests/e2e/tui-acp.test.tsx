@@ -18,6 +18,7 @@ import {
 import { tryAcquireFileLock } from "../../src/store/state-lock.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import {
+  createInMemoryConfigStore,
   createLocalConfigStore,
   DEFAULT_ORCHESTRATOR_CONFIG,
   type OrchestratorConfig,
@@ -922,6 +923,50 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     return store;
   }
 
+  it("toggles routine hints live while keeping help searchable, interrupts and queued text visible", async () => {
+    const localConfigStore = createInMemoryConfigStore();
+    let finish = () => {};
+    const { instance, server } = await mountRealApp(
+      {
+        onSessionPrompt(msg, child) {
+          finish = () => child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { localConfigStore },
+    );
+    const frame = () => instance.lastFrame() ?? "";
+    await waitForFrame(frame, (f) => f.includes("? for shortcuts"));
+    await typeAndSubmit(instance, "/config");
+    await waitForFrame(frame, (f) => f.includes("Quota polling"));
+    await writeKeys(instance, ["show hints"]);
+    await waitForFrame(frame, (f) => /Show hints.*on/.test(f));
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => /Show hints.*off/.test(f));
+    expect(frame()).not.toContain("switch tab");
+    expect(localConfigStore.get().showHints).toBe(false);
+    await pressEsc(instance.stdin);
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Search:"));
+    expect(frame()).not.toMatch(/for shortcuts|to cycle|available commands|All shortcuts|for sessions/);
+    await typeAndSubmit(instance, "/help");
+    await waitForFrame(frame, (f) => f.includes("Search:"));
+    await writeKeys(instance, ["interrupt"]);
+    await waitForFrame(frame, (f) => f.includes("Search: interrupt") && f.includes("Ctrl+X"));
+    expect(frame()).not.toContain("to filter");
+    await pressEsc(instance.stdin);
+    await pressEsc(instance.stdin);
+    await typeAndSubmit(instance, "first");
+    await waitForFrame(frame, (f) => f.includes("Esc to interrupt"));
+    await typeAndSubmit(instance, "second");
+    await waitForFrame(frame, (f) => f.includes("1 queued") && f.includes("second"));
+    expect(frame()).not.toMatch(/send now|↑ edit/);
+    expect(server.prompts.map((p) => p.prompt)).toEqual([[{ type: "text", text: "first" }]]);
+    finish();
+    await vi.waitFor(() => expect(server.prompts[1]?.prompt).toEqual([{ type: "text", text: "second" }]));
+    finish();
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("/new applies the saved default model", async () => {
     const localConfigStore = savedConfig((c) => c.setDefaultModel("claude-opus-5-5"));
     const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
@@ -965,7 +1010,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   });
 
   it("an unadvertised default mode sends nothing", async () => {
-    const localConfigStore = savedConfig(() => {});
+    const localConfigStore = createInMemoryConfigStore();
     const { server, instance } = await mountRealApp({}, { localConfigStore });
     await typeAndSubmit(instance, "/new");
     await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2));
@@ -1191,14 +1236,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     it("distinguishes loading, later-page failure, empty and populated /resume states and retries once per activation", async () => {
       const pendingLists: Array<{ msg: RpcMessage; child: FakeChildProcess }> = [];
 
-      const { server, store, instance } = await mountRealApp({
-        onSessionList: (msg, child) => {
-          pendingLists.push({ msg, child });
+      const { server, store, instance } = await mountRealApp(
+        {
+          onSessionList: (msg, child) => {
+            pendingLists.push({ msg, child });
+          },
+          onSessionLoad: (msg, child) => {
+            child.respond(msg.id!, {});
+          },
         },
-        onSessionLoad: (msg, child) => {
-          child.respond(msg.id!, {});
-        },
-      });
+        { localConfigStore: createInMemoryConfigStore({ showHints: false }) },
+      );
 
       // Open /resume with an initial filter; hold page 1 to verify distinct loading state.
       await typeAndSubmit(instance, "/resume au");
@@ -1576,7 +1624,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     async function mountApprovalApp() {
       let activePromptId: number | string | null = null;
-      const mounted = await mountRealApp({
+      const handlers: FakeAgyHandlers = {
         onSetModel: (msg, child) => child.respondError(msg.id!, -32000, "model down"),
         onSessionCancel: (_msg, child) => {
           if (activePromptId != null) child.respond(activePromptId, { stopReason: "cancelled" });
@@ -1628,6 +1676,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           child.respond(msg.id!, { stopReason: "end_turn" });
           activePromptId = null;
         },
+      };
+      const mounted = await mountRealApp(handlers, {
+        localConfigStore: createInMemoryConfigStore({ showHints: false }),
       });
       const frame = () => mounted.instance.lastFrame() ?? "";
       const status = () => mounted.store.getSession(mounted.sessionId!)?.status;
@@ -2942,7 +2993,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       maxParallel: 1,
       plannerCacheKeepalive: { ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive, enabled: false },
     };
-    configStore.update({ orchestrator });
+    configStore.update({ orchestrator, showHints: false });
 
     const { server, store, client, instance } = await mountRealApp(
       {
@@ -4427,10 +4478,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         }
         store.setActiveSession(firstId);
 
-        const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/repo" }), {
-          columns: 80,
-          rows: 24,
-        });
+        const tty = await renderTty(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/repo",
+            localConfigStore: createInMemoryConfigStore({ showHints: false }),
+          }),
+          {
+            columns: 80,
+            rows: 24,
+          },
+        );
         try {
           await vi.waitFor(() => {
             expect(store.getCheckout("/workspace/repo")).toBeDefined();

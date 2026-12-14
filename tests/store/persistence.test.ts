@@ -78,6 +78,7 @@ const CONFIG_DEFAULTS: LocalConfig = {
   chrome: "standard",
   theme: "auto",
   colorblind: false,
+  showHints: true,
   fileIcons: "unicode",
   chatDetail: "detailed",
   // Decided by the owner (ST-020): with nothing saved, new sessions start in auto.
@@ -320,7 +321,7 @@ describe("state-dir", () => {
 
 // ---- local-config ----
 describe("local-config", () => {
-  type Setter = Exclude<keyof LocalConfigStore, "get" | "update">;
+  type Setter = Exclude<keyof LocalConfigStore, "get">;
   const fields: Array<{
     field: keyof LocalConfig;
     setter: Setter;
@@ -337,6 +338,14 @@ describe("local-config", () => {
       valid: false,
       stored: false,
       invalid: ["yes"],
+    },
+    {
+      field: "showHints",
+      setter: "update",
+      def: true,
+      valid: false,
+      stored: false,
+      invalid: ["false", 0, null],
     },
     { field: "stickyHeader", setter: "setStickyHeader", def: true, valid: false, stored: false, invalid: ["nope"] },
     {
@@ -423,7 +432,7 @@ describe("local-config", () => {
     })),
     {
       field: "defaultRole",
-      setter: "update" as never,
+      setter: "update",
       def: undefined,
       valid: "planner",
       stored: "planner",
@@ -477,7 +486,7 @@ describe("local-config", () => {
       "$field: default, valid $valid, invalid values and reset",
       ({ field, setter, def, valid, stored, invalid }) => {
         const set = (store: LocalConfigStore, value: unknown): LocalConfig =>
-          (setter as string) === "update"
+          setter === "update"
             ? store.update({ [field]: value })
             : (store[setter] as (v: unknown) => LocalConfig)(value);
         const { store, reload, onDisk } = open();

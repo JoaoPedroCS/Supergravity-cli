@@ -246,7 +246,7 @@ function AskQuestionStep({
   return (
     <PickerFrame
       title={questionCount > 1 ? `Question ${questionIndex + 1} of ${questionCount}` : "Question"}
-      hint={hint}
+      essentialHints={hint}
       columns={columns}
       condensed={condensed}
     >

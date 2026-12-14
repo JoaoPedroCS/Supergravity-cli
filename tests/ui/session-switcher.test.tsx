@@ -1,3 +1,4 @@
+import { HintPreference } from "../../src/ui/hint-preference.js";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -291,6 +292,35 @@ describe("SessionSwitcher", () => {
     await sw.rerender({ ...props, chrome: "compact" });
     expect(visible()).toBeGreaterThan(standard);
     expect(sw.frame().split("\n").length).toBeLessThanOrEqual(24);
+  });
+
+  it("gives the shortcut row and spacer back to the Agents list without hiding draft notices", async () => {
+    const size = { columns: 100, rows: 24 };
+    const { props } = switcherProps({
+      badges: idleBadges(40),
+      activeSessionId: "s-0",
+      draftNotice: "Loading session",
+      ...size,
+    });
+    const view = (show: boolean) => (
+      <HintPreference value={show}>
+        <SessionSwitcher {...props} />
+      </HintPreference>
+    );
+    const tty = await renderTty(view(true), size);
+    const count = (frame: string) => frame.match(/Session \d+/g)?.length ?? 0;
+    try {
+      const before = await waitForFrame(tty.getLastFrame, (f) => f.includes("navigate"));
+      await act(async () => tty.rerender(view(false)));
+      const after = await waitForFrame(
+        tty.getLastFrame,
+        (f) => f.includes("Loading session") && !f.includes("navigate"),
+      );
+      expect(count(after)).toBe(count(before) + 2);
+      expect(after).not.toContain("available commands");
+    } finally {
+      await tty.unmount();
+    }
   });
 
   // Short terminals drop the optional rows (spacer, divider, defaults strip, quota,
