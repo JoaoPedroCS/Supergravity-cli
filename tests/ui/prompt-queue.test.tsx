@@ -120,6 +120,57 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     return q;
   }
 
+  it.each(["child", "parent"])("native invoke_subagent with the %s finishing first", async (first) => {
+    const q = await mount();
+    const sessionId = q.ids[0]!;
+    const native = (status: "in_progress" | "completed") =>
+      act(async () => {
+        q.server.children[0]!.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update",
+            toolCallId: "native",
+            name: "invoke_subagent",
+            title: "Run invoke_subagent",
+            args: { Role: "Sleeper", TypeName: "research" },
+            status,
+          },
+        });
+      });
+
+    await q.submit("start");
+    await q.expectSent("start");
+    await native("in_progress");
+    await q.waitFrame(/Sleeper · working/);
+    if (first === "parent") {
+      await q.finish();
+      await q.submit("follow up");
+      await q.expectSent("follow up");
+      await native("completed");
+    } else {
+      await q.submit("follow up");
+      await q.waitFrame(/1 queued/);
+      await native("completed");
+      await waitForFrame(q.frame, (frame) => !frame.includes("Sleeper · working") && frame.includes("1 queued"));
+      expect(q.sent()).toEqual(prompts("start"));
+      await q.finish();
+      await q.expectSent("follow up");
+    }
+    await waitForFrame(q.frame, (frame) => frame.includes("follow up") && !frame.includes("1 queued"));
+    await vi.waitFor(() => {
+      const session = q.store.getSession(sessionId)!;
+      expect(session.entries.flatMap((entry) => entry.toolCalls)).toMatchObject([
+        { toolCallId: "native", status: "completed" },
+      ]);
+      expect(session.activeTurn?.toolCalls).toEqual([]);
+    });
+    await q.finish();
+    await vi.waitFor(() => expect(q.store.getSession(sessionId)?.status).toBe("done"));
+    expect(q.sent()).toEqual(prompts("start", "follow up"));
+    expect(q.overlaps).toEqual([]);
+    await q.expectCancels(0);
+  });
+
   it("running turn: queue, ↑ recall, drain, Esc/Ctrl+X interrupt, pause and resume, failed send, force-send", async () => {
     const q = await mount();
 

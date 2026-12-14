@@ -56,6 +56,8 @@ After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new 
 
 ## 7. Blocked on agy
 
+**Native subagents.** In the [timing check](../../MANUAL-TESTS.html#orchestrator) on agy 1.5.25, `invoke_subagent` reported completion before the parent returned `end_turn`. Recheck whether a native child can outlive that turn and whether ACP supports steering a busy parent. Keep follow-ups queued until release in the meantime.
+
 Add `npm run probe` to compare advertised models, commands and capabilities against the 1.5.25 baseline. Watch for cross-process conversation updates, automatic compaction notices, accurate post-compact usage and [ACP exclusions](../../PROJECT_SCOPE.md#unsupported-commands-and-excluded-features).
 
 [writes]: https://github.com/JoaoPedroCS/Supergravity-cli/blob/894e027dfb73cdf8285d8bdc535fbc78e474cbcb/docs/PDCA/1-Pre-Plan/PENDING.md?plain=1#L34-L39
