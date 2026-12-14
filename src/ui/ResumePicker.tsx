@@ -8,8 +8,14 @@ import { KeyHints } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
+import {
+  computeDistinguishingIds,
+  formatRelativeTime,
+  formatResumeRow,
+  parseUpdatedAtMs,
+  sortPastSessions,
+} from "./resume-list.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
-import { truncateText } from "./slash-menu-layout.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
@@ -71,24 +77,29 @@ export function ResumePicker({
 
   const pastSessions = listState.kind === "populated" ? listState.sessions : [];
 
-  const candidates = useMemo(
-    () =>
-      pastSessions
-        .filter((session) => localMeta?.[session.sessionId]?.role !== "builder")
-        .map((session) => {
-          const display = resolveSessionDisplayTitle({
-            sessionId: session.sessionId,
-            title: session.title,
-            overrideTitle: localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
-          });
-          return {
-            session,
-            color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),
-            display: { ...display, text: stripTerminalControls(display.text) },
-          };
-        }),
-    [pastSessions, localMeta],
-  );
+  const candidates = useMemo(() => {
+    const visibleSessions = sortPastSessions(
+      pastSessions.filter((session) => localMeta?.[session.sessionId]?.role !== "builder"),
+    );
+    const idMap = computeDistinguishingIds(visibleSessions.map((session) => session.sessionId));
+    const nowMs = Date.now();
+    return visibleSessions.map((session) => {
+      const display = resolveSessionDisplayTitle({
+        sessionId: session.sessionId,
+        title: session.title,
+        overrideTitle: localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
+      });
+      const updatedAtMs = parseUpdatedAtMs(session.updatedAt);
+      return {
+        session,
+        color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),
+        display: { ...display, text: stripTerminalControls(display.text) },
+        relativeTime: formatRelativeTime(updatedAtMs, nowMs),
+        idInfo: idMap.get(session.sessionId) ?? { label: stripTerminalControls(session.sessionId), widened: false },
+        sanitizedCwd: stripTerminalControls(session.cwd),
+      };
+    });
+  }, [pastSessions, localMeta]);
   const items = useMemo(
     () => fuzzyFilter(candidates, query.trim(), ({ display }) => display.text),
     [candidates, query],
@@ -214,17 +225,17 @@ export function ResumePicker({
         ) : items.length === 0 ? (
           <Text dimColor>{`No past sessions matching "${query}"`}</Text>
         ) : (
-          visible.map(({ session, display, color }, idx) => {
+          visible.map(({ session, display, color, relativeTime, idInfo, sanitizedCwd }, idx) => {
             const isSelected = nav.windowStart + idx === nav.selectedIndex;
             const pillPadding = color ? 2 : 0;
-            // " " gap + "· " prefix take 3 columns when a cwd is shown.
-            const titleBudget = Math.max(
-              6,
-              Math.min(Array.from(display.text).length + pillPadding, Math.ceil(rowWidth * 0.6)),
-            );
-            const titleText = truncateText(display.text, titleBudget - pillPadding);
-            const cwdBudget = rowWidth - titleBudget - 3;
-            const cwdText = truncateText(stripTerminalControls(session.cwd), cwdBudget);
+            const { titleText, metaText } = formatResumeRow({
+              title: display.text,
+              pillPadding,
+              relativeTime,
+              idInfo,
+              cwd: sanitizedCwd,
+              rowWidth,
+            });
             return (
               <Box key={session.sessionId} flexDirection="row" gap={1}>
                 <Text color={isSelected ? accent : undefined}>{isSelected ? "›" : " "}</Text>
@@ -234,9 +245,9 @@ export function ResumePicker({
                   isPlaceholder={display.isPlaceholder}
                   selected={isSelected}
                 />
-                {cwdText ? (
+                {metaText ? (
                   <Text dimColor wrap="truncate">
-                    · {cwdText}
+                    · {metaText}
                   </Text>
                 ) : null}
               </Box>

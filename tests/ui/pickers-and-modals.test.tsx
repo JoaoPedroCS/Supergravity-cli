@@ -2369,6 +2369,147 @@ describe("<ResumePicker />", () => {
     );
     await view.run({ sees: shown, lacks: hidden });
   });
+
+  it("orders newest valid updatedAt first, unknown/invalid dates last with stable ID ties, and formats relative time", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const view = await mount(
+        React.createElement(ResumePicker, {
+          listState: {
+            kind: "populated",
+            sessions: [
+              { sessionId: "id-invalid-b", cwd: "/w/app", title: "Invalid B", updatedAt: "not-a-date" },
+              { sessionId: "id-tie-b", cwd: "/w/app", title: "Tie B", updatedAt: "2026-12-14T10:00:00.000Z" },
+              { sessionId: "id-missing-a", cwd: "/w/app", title: "Missing A" },
+              { sessionId: "id-newest", cwd: "/w/app", title: "Newest", updatedAt: "2026-12-14T11:55:00.000Z" },
+              { sessionId: "id-tie-a", cwd: "/w/app", title: "Tie A", updatedAt: "2026-12-14T10:00:00.000Z" },
+              { sessionId: "id-oldest", cwd: "/w/app", title: "Oldest", updatedAt: "2026-12-12T12:00:00.000Z" },
+            ],
+          },
+          rows: 20,
+          columns: 90,
+          onResume: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+      const frame = view.frame();
+      const order = ["Newest", "Tie A", "Tie B", "Oldest", "Invalid B", "Missing A"].map((label) =>
+        frame.indexOf(label),
+      );
+      expect(order.every((idx) => idx >= 0)).toBe(true);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(frame).toContain("5m ago");
+      expect(frame).toContain("2h ago");
+      expect(frame).toContain("2d ago");
+      expect(frame).not.toContain("NaN");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("widens colliding ID prefixes, sanitizes display without mutating raw IDs, and resumes the intended filtered match", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const onResume = vi.fn();
+      const rawIdSecond = "session-2026-12-14-\u001b[31mbeta-9999";
+      const rawIdFirst = "session-2026-12-14-alpha-1111";
+      const view = await mount(
+        React.createElement(ResumePicker, {
+          listState: {
+            kind: "populated",
+            sessions: [
+              {
+                sessionId: rawIdSecond,
+                cwd: "/w/app",
+                title: "Original second",
+                updatedAt: "2026-12-14T11:00:00.000Z",
+              },
+              {
+                sessionId: rawIdFirst,
+                cwd: "/w/app",
+                title: "Original first",
+                updatedAt: "2026-12-14T11:30:00.000Z",
+              },
+              {
+                sessionId: "other-unique-1234",
+                cwd: "/w/app",
+                title: "Unrelated task",
+                updatedAt: "2026-12-14T11:50:00.000Z",
+              },
+            ],
+          },
+          localMeta: {
+            [rawIdFirst]: { title: "Deploy checklist" },
+            [rawIdSecond]: { title: "Deploy checklist" },
+          },
+          filter: "deploy",
+          rows: 20,
+          columns: 90,
+          onResume,
+          onClose: vi.fn(),
+        }),
+      );
+      const frame = view.frame();
+      expect(frame).toContain("Deploy checklist");
+      expect(frame).not.toContain("Unrelated task");
+      expect(frame).not.toContain("\u001b[31m");
+      // Colliding prefix "session-2026-12-14-" is widened past the collision point.
+      expect(frame).toContain("session-2026-12-14-a");
+      expect(frame).toContain("session-2026-12-14-b");
+
+      // Navigate down to the second matching session and press Enter -> exact raw ID passed.
+      await view.run("\u001b[B", "\r");
+      expect(onResume).toHaveBeenCalledTimes(1);
+      expect(onResume).toHaveBeenCalledWith(rawIdSecond, "/w/app");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps colliding IDs distinguishable and within bounds on narrow widths", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const view = await mount(
+        React.createElement(ResumePicker, {
+          listState: {
+            kind: "populated",
+            sessions: [
+              {
+                sessionId: "very-long-shared-prefix-2026-12-14-alpha",
+                cwd: "/workspace/very/deep/folder",
+                title: "Same long session title",
+                updatedAt: "2026-12-14T11:50:00.000Z",
+              },
+              {
+                sessionId: "very-long-shared-prefix-2026-12-14-beta",
+                cwd: "/workspace/very/deep/folder",
+                title: "Same long session title",
+                updatedAt: "2026-12-14T11:50:00.000Z",
+              },
+            ],
+          },
+          rows: 16,
+          columns: 40,
+          onResume: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+      const lines = view
+        .frame()
+        .split("\n")
+        .filter((line) => line.includes("Same"));
+      expect(lines).toHaveLength(2);
+      // Both rows have identical titles and timestamps yet stay visibly distinct at 40 columns.
+      expect(lines[0]!.replace("›", " ")).not.toBe(lines[1]!.replace("›", " "));
+      expect(lines[0]!).toContain("10m ago");
+      expect(lines[1]!).toContain("10m ago");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("lazy overlay loading", () => {
