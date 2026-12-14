@@ -3345,6 +3345,41 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await expect(replacement.listTools()).resolves.toBeDefined();
       },
     },
+    {
+      row: "closeSession unbinds the parent MCP bridge before awaiting child close",
+      run: async () => {
+        let releaseChildClose: (() => void) | null = null;
+        let finishBuilderTurn: (() => void) | null = null;
+        const ctx = await startPlanner({
+          onSessionPrompt: (msg, child) => {
+            finishBuilderTurn = () => child.respond(msg.id!, { stopReason: "cancelled" });
+          },
+          onSessionClose: (msg, child) => {
+            if (String(msg.params?.sessionId) !== ctx.parentId) {
+              releaseChildClose = () => child.respond(msg.id!, null);
+              return;
+            }
+            child.respond(msg.id!, null);
+          },
+        });
+        await ctx.mcp.listTools();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
+
+        await ctx.mcp.callDelegateTask({ task: "child work", mode: "background" });
+        await vi.waitFor(() => expect(finishBuilderTurn).not.toBeNull());
+
+        const closing = ctx.client.closeSession(ctx.parentId);
+        await vi.waitFor(() => expect(releaseChildClose).not.toBeNull());
+
+        // While child close is still pending, parent's MCP socket must already be revoked.
+        await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBeUndefined();
+
+        releaseChildClose!();
+        finishBuilderTurn!();
+        await closing;
+      },
+    },
   ])("attachment facts through the client: $row", async ({ run }) => {
     await run();
   });
