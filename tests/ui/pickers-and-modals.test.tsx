@@ -917,6 +917,16 @@ describe("AskQuestionPicker", () => {
       false,
     ],
     ["multi-select with nothing ticked submits nothing", [multi], [ENTER, { quiet: true }], null, false],
+    ["final character and Enter together", [color], [DOWN, DOWN, DOWN, "Re", "d" + ENTER], "Red", false],
+    ["leave Other and submit together", [color], [DOWN, DOWN, DOWN, "custom", UP + ENTER], "Green", false],
+    ["toggle and submit together", [multi], [" " + ENTER], "A", false],
+    [
+      "batched Back keeps answers aligned",
+      [color, multi],
+      [ENTER, KITTY_ESC + KITTY_ESC, { sees: ["Pick a color"] }],
+      null,
+      false,
+    ],
     ["Esc dismisses", [color], [ESC], null, true],
     ["Esc dismisses the empty-question prompt", [], [ESC], null, true],
   ] as const)("%s", async (_name, questions, steps, answer, dismissed) => {
@@ -931,7 +941,7 @@ describe("AskQuestionPicker", () => {
       [onSubmit, onDismiss],
     );
     for (const step of steps as readonly Step[]) {
-      if (step === ENTER) {
+      if (typeof step === "string" && step.endsWith(ENTER)) {
         pastEnterGuard();
       }
       await picker.run(step);

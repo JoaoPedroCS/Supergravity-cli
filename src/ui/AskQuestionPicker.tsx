@@ -1,5 +1,5 @@
 import React, { useImperativeHandle, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, type Key } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
 import type { KeyHint } from "./KeyHints.js";
@@ -8,6 +8,7 @@ import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
 import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
+import { splitTrailingEnter } from "./prompt-keys.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 /**
@@ -47,6 +48,7 @@ interface AnsweredStep {
 }
 
 interface AskQuestionStepProps {
+  readDraft: () => Pick<AnsweredStep, "otherText" | "selectedIndices"> & { editing: boolean };
   question: AskQuestionItem;
   questionIndex: number;
   questionCount: number;
@@ -67,6 +69,7 @@ interface AskQuestionStepProps {
 }
 
 function AskQuestionStep({
+  readDraft,
   question,
   questionIndex,
   questionCount,
@@ -108,49 +111,25 @@ function AskQuestionStep({
   const chromeRows = (condensed ? 2 : 5) + questionLines.length;
   const maxVisible = Math.max(1, rows - chromeRows);
 
-  const [escLabel, cancel] = isEditingOther
-    ? ["stop typing", () => setIsEditingOther(false)]
-    : questionIndex > 0
-      ? ["back", onBack]
-      : ["dismiss", onDismiss];
+  const escLabel = isEditingOther ? "stop typing" : questionIndex > 0 ? "back" : "dismiss";
+  const cancel = () => {
+    if (readDraft().editing) setIsEditingOther(false);
+    else if (questionIndex > 0) onBack();
+    else onDismiss();
+  };
 
   const selectItem = (index: number): void => {
-    if (isEditingOther) {
-      if (isMultiSelect) {
-        const chosen = options.filter((_, optionIndex) => selectedIndices.has(optionIndex));
-        if (otherText.trim().length > 0) {
-          chosen.push(otherText.trim());
-        }
-        if (chosen.length > 0) {
-          onAnswer(chosen.join(", "), index);
-        }
-      } else if (otherText.length > 0) {
-        onAnswer(otherText, index);
-      }
-      return;
-    }
-
+    const { editing, otherText: text, selectedIndices: selected } = readDraft();
     if (isMultiSelect) {
-      if (index === otherIndex && otherText.trim().length === 0 && selectedIndices.size === 0) {
-        setIsEditingOther(true);
-        return;
-      }
-      const chosen = options.filter((_, optionIndex) => selectedIndices.has(optionIndex));
-      if (otherText.trim().length > 0) {
-        chosen.push(otherText.trim());
-      }
-      if (chosen.length > 0) {
-        onAnswer(chosen.join(", "), index);
-      }
+      const chosen = options.filter((_, optionIndex) => selected.has(optionIndex));
+      if (text.trim()) chosen.push(text.trim());
+      if (chosen.length > 0) onAnswer(chosen.join(", "), index);
+      else if (index === otherIndex) setIsEditingOther(true);
       return;
     }
-
-    if (index === otherIndex) {
-      if (otherText.length > 0) {
-        onAnswer(otherText, index);
-      } else {
-        setIsEditingOther(true);
-      }
+    if (editing || index === otherIndex) {
+      if (text.length > 0) onAnswer(text, index);
+      else setIsEditingOther(true);
       return;
     }
     const chosen = options[index];
@@ -168,17 +147,7 @@ function AskQuestionStep({
     onCancel: cancel,
   });
 
-  useInput((input, key) => {
-    const isEnter = key.return || /^[\r\n]+$/.test(input);
-    if (isEnter) {
-      const now = performance.now();
-      if (now - shownAtRef.current < ASK_QUESTION_ENTER_GUARD_MS) {
-        shownAtRef.current = now;
-        return;
-      }
-      selectItem(nav.currentIndex());
-      return;
-    }
+  const edit = (input: string, key: Key) => {
     if (key.escape) {
       nav.handleKey(input, key);
       return;
@@ -186,7 +155,7 @@ function AskQuestionStep({
     const prevFocused = nav.currentIndex();
     nav.handleKey(input, key);
     const focused = nav.currentIndex();
-    if (isEditingOther && focused !== otherIndex) {
+    if (readDraft().editing && focused !== otherIndex) {
       setIsEditingOther(false);
       return;
     }
@@ -195,7 +164,7 @@ function AskQuestionStep({
     }
 
     const printableInput = printableOtherInput(input);
-    if (isEditingOther) {
+    if (readDraft().editing) {
       if (key.backspace || key.delete) {
         setOtherText((prev) => prev.slice(0, -1));
         return;
@@ -227,6 +196,19 @@ function AskQuestionStep({
       setIsEditingOther(true);
       setOtherText((prev) => prev + printableInput);
     }
+  };
+
+  useInput((input, key) => {
+    const typed = splitTrailingEnter(input);
+    if (typed !== null) edit(typed, key);
+    else if (!key.return && !/^[\r\n]+$/.test(input)) return edit(input, key);
+
+    const now = performance.now();
+    if (now - shownAtRef.current < ASK_QUESTION_ENTER_GUARD_MS) {
+      shownAtRef.current = now;
+      return;
+    }
+    selectItem(nav.currentIndex());
   });
 
   const hint: KeyHint[] = isMultiSelect
@@ -293,13 +275,13 @@ function AskQuestionPickerBody({
   maxHeightRows,
   columns,
 }: AskQuestionPickerProps): React.JSX.Element {
-  const [questionIndex, setQuestionIndex] = useState(0);
   // One entry per answered question, so Back can restore what was chosen there.
-  const [answered, setAnswered] = useState<AnsweredStep[]>([]);
+  const [answered, readAnswered, setAnswered] = useChunkSafeState<AnsweredStep[]>([]);
+  const questionIndex = answered.length;
   const [initialFocus, setInitialFocus] = useState(0);
-  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
+  const [selectedIndices, readSelected, setSelectedIndices] = useChunkSafeState(new Set<number>());
   const [otherText, readOtherText, setOtherText] = useChunkSafeState("");
-  const [isEditingOther, setIsEditingOther] = useState(false);
+  const [isEditingOther, readEditing, setIsEditingOther] = useChunkSafeState(false);
   const shownAtRef = useRef(performance.now());
   const terminal = useTerminalSize(columns);
   const rows = maxHeightRows ?? terminal.rows;
@@ -322,10 +304,9 @@ function AskQuestionPickerBody({
     // Restart the guard synchronously so repeated Enter in the same input chunk
     // cannot answer the next question or double-submit the final one.
     shownAtRef.current = performance.now();
-    const nextAnswered = [...answered, { answer, focus, selectedIndices, otherText: readOtherText() }];
+    const nextAnswered = [...answered, { answer, focus, selectedIndices: readSelected(), otherText: readOtherText() }];
     if (questionIndex + 1 < questions.length) {
       setAnswered(nextAnswered);
-      setQuestionIndex((prev) => prev + 1);
       setInitialFocus(0);
       setSelectedIndices(new Set());
       setOtherText("");
@@ -336,13 +317,13 @@ function AskQuestionPickerBody({
   };
 
   const goBack = (): void => {
-    const previous = answered.at(-1);
+    const history = readAnswered();
+    const previous = history.at(-1);
     if (!previous) {
       return;
     }
     shownAtRef.current = performance.now();
-    setAnswered(answered.slice(0, -1));
-    setQuestionIndex((prev) => prev - 1);
+    setAnswered(history.slice(0, -1));
     setInitialFocus(previous.focus);
     setSelectedIndices(previous.selectedIndices);
     setOtherText(previous.otherText);
@@ -369,6 +350,7 @@ function AskQuestionPickerBody({
   return (
     <AskQuestionStep
       key={questionIndex}
+      readDraft={() => ({ otherText: readOtherText(), selectedIndices: readSelected(), editing: readEditing() })}
       question={currentQuestion}
       questionIndex={questionIndex}
       questionCount={questions.length}
