@@ -147,7 +147,7 @@ export function useAppController(props: AppProps) {
     openDefaultModelPicker,
     reopenConfigSettings,
     handleOpenSwitcher,
-  } = useAppOverlayState({ activeSessionId, askingUser, setBannerError });
+  } = useAppOverlayState({ firstLaunch: props.firstLaunch === true, activeSessionId, askingUser, setBannerError });
 
   const hasOverlay = isBlockingOverlay(overlay) || askingUser;
   const transcript = useTranscriptSearch(activeSession, sessionFolder, askingUser, setOverlay, showStatusNotice);
@@ -479,6 +479,8 @@ export function useAppController(props: AppProps) {
     banner,
     bannerHeight,
     footerNotice,
+    detectedBackground: props.detectedBackground ?? "dark",
+    closeOverlayKeepBanner,
     overlay,
     hasOverlay,
     overlayHandlers,

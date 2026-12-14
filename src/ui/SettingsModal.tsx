@@ -43,6 +43,7 @@ export interface SettingsModalProps {
   maxHeightRows?: number;
   columns?: number;
   onUpdateConfig: (patch: LocalConfigPatch) => void;
+  onOpenSetup?: () => void;
   onOpenDefaultModelPicker?: () => void;
   onRefreshQuota: () => void;
   onClose: () => void;
@@ -134,6 +135,7 @@ export function SettingsModal({
   maxHeightRows,
   columns,
   onUpdateConfig,
+  onOpenSetup,
   onOpenDefaultModelPicker,
   onRefreshQuota,
   onClose,
@@ -169,6 +171,7 @@ export function SettingsModal({
     contentBudget: layout.contentBudget,
     catalog,
     onUpdateConfig,
+    ...(onOpenSetup ? { onOpenSetup } : {}),
     ...(onOpenDefaultModelPicker ? { onOpenDefaultModelPicker } : {}),
     onClose,
     isActive: activeTab === "config",

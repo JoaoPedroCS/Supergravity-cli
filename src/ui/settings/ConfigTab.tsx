@@ -62,6 +62,7 @@ export function resolveConfigListLayout({
 
 export interface ConfigSettingRow {
   id:
+    | "setup"
     | "quota"
     | "notifications"
     | "motion"
@@ -259,6 +260,13 @@ export function buildConfigRows(
         : "off",
       note: "Keep planner cache warm during long builder runs",
       searchText: "planner cache keepalive orchestrator",
+    },
+    {
+      id: "setup",
+      label: "Welcome setup",
+      value: "Open →",
+      note: "Preview appearance and accessibility settings",
+      searchText: "first launch preview appearance accessibility",
     },
   ];
 }

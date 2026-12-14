@@ -8,6 +8,7 @@ import { Footer } from "./Footer.js";
 import { formatWorkspaceFolderName } from "./Header.js";
 import { QueuedPrompts } from "./QueuedPrompts.js";
 import { ThemeProvider } from "./theme.js";
+import { WelcomeSetup } from "./WelcomeSetup.js";
 import { Welcome } from "./Welcome.js";
 import { MainPrompt } from "./app/MainPrompt.js";
 import type { Overlay } from "./app/overlay.js";
@@ -97,39 +98,57 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     </Box>
   ) : null;
 
-  const renderOverlay = (open: Overlay): React.JSX.Element => (
-    <OverlayHost
-      imagesSupported={imagesSupported}
-      editDraft={editDraft}
-      overlay={open}
-      session={activeSession}
-      store={store}
-      client={client}
-      workspaceRoot={workspaceRoot}
-      launchFolder={launchFolder}
-      columns={columns}
-      sessionsRows={sessionsRows}
-      mascotState={activeMascotState}
-      mouseEnabled={mouseEnabled}
-      overlayBudgetRows={layout.overlayBudgetRows}
-      hasMessages={hasMessages}
-      localConfig={localConfig}
-      localMeta={localMeta}
-      persistedSessions={persistedSessions}
-      onRemovePersistedSession={onRemovePersistedSession}
-      accentColor={activeAccentColor}
-      launchAutoCompact={activeAutoCompact}
-      quotaState={quotaState}
-      remoteControl={remoteControl}
-      remoteStatus={remoteStatus}
-      newSessionDefaults={newSessionDefaults}
-      statsStore={statsStore}
-      appVersion={appVersion}
-      agyVersion={agyVersion}
-      localHistoryStore={localHistoryStore}
-      handlers={overlayHandlers}
-    />
-  );
+  const setup =
+    overlay?.kind === "setup" ? (
+      <WelcomeSetup
+        columns={columns}
+        rows={rows}
+        config={localConfig}
+        modelId={themeModelId}
+        detectedBackground={vm.detectedBackground}
+        firstLaunch={overlay.firstLaunch}
+        notice={footerNotice}
+        onFinish={(patch) => {
+          vm.closeOverlayKeepBanner();
+          if (patch) overlayHandlers.onUpdateConfig(patch);
+        }}
+      />
+    ) : null;
+
+  const renderOverlay = (open: Overlay): React.JSX.Element | null =>
+    open.kind === "setup" ? null : (
+      <OverlayHost
+        imagesSupported={imagesSupported}
+        editDraft={editDraft}
+        overlay={open}
+        session={activeSession}
+        store={store}
+        client={client}
+        workspaceRoot={workspaceRoot}
+        launchFolder={launchFolder}
+        columns={columns}
+        sessionsRows={sessionsRows}
+        mascotState={activeMascotState}
+        mouseEnabled={mouseEnabled}
+        overlayBudgetRows={layout.overlayBudgetRows}
+        hasMessages={hasMessages}
+        localConfig={localConfig}
+        localMeta={localMeta}
+        persistedSessions={persistedSessions}
+        onRemovePersistedSession={onRemovePersistedSession}
+        accentColor={activeAccentColor}
+        launchAutoCompact={activeAutoCompact}
+        quotaState={quotaState}
+        remoteControl={remoteControl}
+        remoteStatus={remoteStatus}
+        newSessionDefaults={newSessionDefaults}
+        statsStore={statsStore}
+        appVersion={appVersion}
+        agyVersion={agyVersion}
+        localHistoryStore={localHistoryStore}
+        handlers={overlayHandlers}
+      />
+    );
 
   if (overlay?.kind === "sessions") {
     return (
@@ -152,20 +171,23 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     return (
       <ThemeProvider modelId="" effort={undefined} background={themeBackground} colorblind={themeColorblind}>
         <Box flexDirection="column" width={columns} height={rows}>
-          {banner ? <ErrorBanner banner={banner} columns={columns} fixedHeight={false} /> : null}
-          <NoSessionBanner />
-          {overlay !== null ? renderOverlay(overlay) : null}
-          <MainPrompt
-            shared={sharedPromptProps}
-            disabled={hasOverlay}
-            isTurnRunning={false}
-            availableCommands={EMPTY_COMMANDS}
-            maxRows={Math.max(
-              promptRestRows(localConfig.chrome),
-              rows - bannerHeight - noSessionBannerRows(columns) - (footerNotice ? 1 : 0),
-            )}
-          />
-          {exitNoticeLine}
+          {setup}
+          <Box flexDirection="column" display={setup ? "none" : "flex"}>
+            {banner ? <ErrorBanner banner={banner} columns={columns} fixedHeight={false} /> : null}
+            <NoSessionBanner />
+            {overlay !== null ? renderOverlay(overlay) : null}
+            <MainPrompt
+              shared={sharedPromptProps}
+              disabled={hasOverlay}
+              isTurnRunning={false}
+              availableCommands={EMPTY_COMMANDS}
+              maxRows={Math.max(
+                promptRestRows(localConfig.chrome),
+                rows - bannerHeight - noSessionBannerRows(columns) - (footerNotice ? 1 : 0),
+              )}
+            />
+            {exitNoticeLine}
+          </Box>
         </Box>
       </ThemeProvider>
     );
@@ -179,14 +201,15 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
       colorblind={themeColorblind}
     >
       <Box flexDirection="column" width={columns} height={rows}>
-        {layout.tooSmall ? (
+        {setup}
+        {setup ? null : layout.tooSmall ? (
           <Box flexGrow={1} paddingX={1}>
             <Text wrap="truncate">
               {pendingPermission !== null ? "Terminal too small · an approval is pending" : "Terminal too small"}
             </Text>
           </Box>
         ) : null}
-        <Box display={layout.tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1} overflow="hidden">
+        <Box display={setup || layout.tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1} overflow="hidden">
           {headerScrollsWithChat ? null : headerElement}
 
           {banner ? <ErrorBanner banner={banner} columns={columns} oneLine={layout.bannerForm === "line"} /> : null}
@@ -299,21 +322,23 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
           </Box>
         </Box>
 
-        <Footer
-          modeId={activeSession.modeId}
-          availableModes={activeSession.availableModes}
-          contextUsage={activeSession.contextUsage}
-          modelId={activeSession.modelId}
-          notice={footerNotice}
-          isTurnRunning={isTurnRunning}
-          hasActiveBackgroundTasks={hasActiveBackgroundTasks}
-          quotaState={quotaState}
-          remoteActive={remoteStatus?.state === "active"}
-          backgroundAttention={backgroundAttention}
-          orchestratorStatus={orchestratorStatus}
-          launchAutoCompact={activeAutoCompact}
-          columns={columns}
-        />
+        {setup ? null : (
+          <Footer
+            modeId={activeSession.modeId}
+            availableModes={activeSession.availableModes}
+            contextUsage={activeSession.contextUsage}
+            modelId={activeSession.modelId}
+            notice={footerNotice}
+            isTurnRunning={isTurnRunning}
+            hasActiveBackgroundTasks={hasActiveBackgroundTasks}
+            quotaState={quotaState}
+            remoteActive={remoteStatus?.state === "active"}
+            backgroundAttention={backgroundAttention}
+            orchestratorStatus={orchestratorStatus}
+            launchAutoCompact={activeAutoCompact}
+            columns={columns}
+          />
+        )}
       </Box>
     </ThemeProvider>
   );

@@ -168,7 +168,8 @@ describe("CLI real subprocess & terminal contract", () => {
     const binDir = path.join(tmp, "bin");
     const stateHome = path.join(tmp, "state");
     fs.mkdirSync(binDir, { recursive: true });
-    fs.mkdirSync(stateHome, { recursive: true });
+    fs.mkdirSync(path.join(stateHome, "supergravity"), { recursive: true });
+    fs.writeFileSync(path.join(stateHome, "supergravity", "config.json"), "{}");
     if (process.platform === "win32") {
       fs.writeFileSync(path.join(binDir, "agy.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`);
     } else {
@@ -817,6 +818,30 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   });
 
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
+    it.each([
+      ["save", "0d"],
+      ["skip", "1b"],
+    ])("opens setup once across a real %s and relaunch", { timeout: 25000 }, async (_, key) => {
+      const { stateHome, env } = makeEnv();
+      const file = path.join(stateHome, "supergravity", "config.json");
+      fs.unlinkSync(file);
+      const first = spawnCliTty([], env);
+      await vi.waitFor(() => expect(stripVTControlCharacters(first.getStdout())).toContain("Esc skip"), {
+        timeout: 8000,
+      });
+      await first.waitForRawMode();
+      first.child.stdin?.write(`send ${key}\n`);
+      await waitForPrompt(first);
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).setupCompleted).toBe(true);
+      first.child.kill("SIGTERM");
+      await first.exited;
+      const next = spawnCliTty([], env);
+      await waitForPrompt(next);
+      expect(stripVTControlCharacters(next.getStdout())).not.toContain("Esc skip");
+      next.child.kill("SIGTERM");
+      await next.exited;
+    });
+
     it("the raw-mode gate opens only once the terminal leaves canonical mode", { timeout: 15_000 }, async () => {
       const { tmp, env } = makeEnv();
       const child = path.join(tmp, "raw-child.mjs");
@@ -1680,6 +1705,8 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-tty-"));
     tempDirs.push(stateDir);
     const events: string[] = [];
+    fs.mkdirSync(path.join(stateDir, "supergravity"));
+    fs.writeFileSync(path.join(stateDir, "supergravity", "config.json"), "{}");
     let capturedStore!: SessionStore;
 
     const stdout = Object.assign(new PassThrough(), {
@@ -2176,6 +2203,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     let written = "";
     stdout.on("data", (c: Buffer) => (written += c.toString()));
+    let firstLaunch: boolean | undefined;
     let channel: InternalErrorChannel | undefined;
     const done = main(
       [],
@@ -2205,6 +2233,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         stdout: stdout as unknown as NodeJS.WriteStream,
         render: (element) => {
           renders += 1;
+          firstLaunch = (element.props as { firstLaunch: boolean }).firstLaunch;
           channel = (element as { props: { internalErrors?: InternalErrorChannel } }).props.internalErrors;
           return {
             unmount: () => events.push("unmount"),
@@ -2240,8 +2269,33 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       stdout,
       written: () => written,
       renders: () => renders,
+      firstLaunch: () => firstLaunch,
     };
   }
+
+  it.each([
+    [null, null, true],
+    ["config.json", "{}", false],
+    ["config.json", "{broken", false],
+    ["config.json", null, false],
+    ["history.json", "[]", false],
+    ["open-sessions.json", "{}", false],
+    ["sessions.json", "{}", false],
+    ["stats.jsonl", "{}", false],
+  ] as const)("detects first launch before opening stores with %s (%s)", async (name, data, expected) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-first-"));
+    tempDirs.push(home);
+    const dir = path.join(home, "supergravity");
+    fs.mkdirSync(dir);
+    if (name && data !== null) fs.writeFileSync(path.join(dir, name), data);
+    else if (name) fs.mkdirSync(path.join(dir, name));
+    const t = startMain(undefined, { env: { XDG_STATE_HOME: home } });
+    await t.rendered();
+    t.releaseInk();
+    await t.done;
+    expect(t.server.invariantErrors).toEqual([]);
+    expect(t.firstLaunch()).toBe(expected);
+  });
 
   it("SIGINT restores the terminal, disposes quota before client.stop, exits 130; a second signal forces exit; listeners are removed", async () => {
     const t = startMain();

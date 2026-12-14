@@ -340,6 +340,14 @@ describe("local-config", () => {
       invalid: ["yes"],
     },
     {
+      field: "setupCompleted",
+      setter: "update",
+      def: undefined,
+      valid: true,
+      stored: true,
+      invalid: ["true", 1],
+    },
+    {
       field: "showHints",
       setter: "update",
       def: true,
@@ -536,6 +544,14 @@ describe("local-config", () => {
       autoCompactOverride: "80%",
     });
     expect(createLocalConfigStore(f).get()).toEqual(b.get());
+  });
+
+  it.each(["{broken", "[]", "null", ""])("refuses to overwrite invalid config %j during setup", (raw) => {
+    const file = path.join(mk(), "config.json");
+    const store = createLocalConfigStore(file);
+    fs.writeFileSync(file, raw);
+    expect(() => store.update({ setupCompleted: true })).toThrow();
+    expect(fs.readFileSync(file, "utf8")).toBe(raw);
   });
 
   it("Review Focus #3: local-config.update keeps previous in-memory state on disk write failure and skips no-op writes", () => {

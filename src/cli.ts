@@ -109,6 +109,16 @@ export function formatCliStartupError(error: unknown): string {
 const ERASE_LINE = "\r\u001b[2K";
 const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
 
+function isFreshState(dir: string): boolean {
+  try {
+    return ["config.json", "history.json", "sessions.json", "open-sessions.json", "stats.jsonl"].every(
+      (name) => !fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }),
+    );
+  } catch {
+    return false;
+  }
+}
+
 const NOT_A_TTY_ERROR = [
   "needs an interactive terminal (stdin and stdout must be a TTY).",
   "Run sgy directly in a terminal; piping into or out of it is not supported.",
@@ -414,6 +424,9 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     });
   }
   const stateDir = resolveStateDir(env);
+  // Snapshot before session creation writes metadata. Legacy installs may
+  // have used the defaults for years without ever writing config.json.
+  const firstLaunch = !deps.localConfigStore && isFreshState(stateDir);
   const localMetaStore = deps.localMetaStore ?? createLocalSessionMetaStore(path.join(stateDir, "sessions.json"));
   const openSessionsStore =
     deps.openSessionsStore ?? createLocalOpenSessionsStore(path.join(stateDir, "open-sessions.json"));
@@ -679,6 +692,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
         quotaManager,
         remoteControl: rc,
         localConfigStore,
+        firstLaunch,
         openSessionsStore,
         localHistoryStore,
         launchAutoCompact,

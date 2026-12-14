@@ -26,6 +26,7 @@ import {
 
 export interface ConfigTabCallbacks {
   onUpdateConfig: (patch: LocalConfigPatch) => void;
+  onOpenSetup?: () => void;
   onOpenDefaultModelPicker?: () => void;
   onClose: () => void;
 }
@@ -60,6 +61,7 @@ export function useConfigTab({
   contentBudget,
   catalog,
   onUpdateConfig,
+  onOpenSetup,
   onOpenDefaultModelPicker,
   onClose,
   isActive = true,
@@ -134,6 +136,9 @@ export function useConfigTab({
 
   const activateConfigRow = (row: ConfigSettingRow): void => {
     switch (row.id) {
+      case "setup":
+        onOpenSetup?.();
+        break;
       case "quota":
         onUpdateConfig({ quotaEnabled: !localConfig.quotaEnabled });
         break;
