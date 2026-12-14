@@ -62,7 +62,7 @@ export function formatQuotaBar(usedPercent: number, width: number): { filled: st
 export function formatStatusLineQuota(
   state: QuotaViewState | null | undefined,
   options: { modelId?: string; now?: number } = {},
-): { text: string; percent: number; dim: boolean } | null {
+): { text: string; compactText?: string; percent: number; dim: boolean } | null {
   if (!state || !state.enabled || state.error === "too_old" || !state.snapshot) {
     return null;
   }
@@ -82,17 +82,20 @@ export function formatStatusLineQuota(
       const p = pickBucket(g);
       if (p && (!picked || p.usedPercent > picked.usedPercent)) {
         picked = p;
+        target = g;
       }
     }
   }
   if (!picked) return null;
   const pct = picked.usedPercent;
-  const result: { text: string; percent: number; dim: boolean } = {
+  const fiveHour = target?.buckets.find((b) => b.window === "5h");
+  const weekly = target?.buckets.find((b) => b.window === "weekly");
+  return {
+    ...(fiveHour && weekly ? { compactText: `5h ${fiveHour.usedPercent}% · 7d ${weekly.usedPercent}%` } : {}),
     text: `${formatBucketLabel(picked.window, picked.name)} ${pct}% used`,
     percent: pct,
     dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
   };
-  return result;
 }
 
 export interface AgentsGeminiQuotaLine {

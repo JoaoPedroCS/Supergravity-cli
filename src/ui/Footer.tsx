@@ -308,7 +308,7 @@ export const Footer = React.memo(function Footer({
   const hintText = notice ?? interrupt ?? (showHints ? SHORTCUT_TEXT : "");
   const orchestratorFullText = orchestratorStatus ? formatOrchestratorFull(orchestratorStatus) : null;
   const orchestratorCompactText = orchestratorStatus ? formatOrchestratorCompact(orchestratorStatus) : null;
-  const plan = planFooter({
+  const input = {
     columns,
     modeText: `${display.prefix} ${display.label}`,
     canCycle: showHints && availableModes.length > 1,
@@ -320,7 +320,17 @@ export const Footer = React.memo(function Footer({
     remoteText: remoteActive ? REMOTE_TEXT : null,
     usageText: quota?.text ?? null,
     ctxText,
-  });
+  };
+  let plan = planFooter(input);
+  let usageText = input.usageText;
+  // In a narrow pane, both windows outrank the idle shortcut.
+  if (columns < 60 && quota?.compactText && notice === null && !interrupt) {
+    const compact = planFooter({ ...input, usageText: quota.compactText, hintText: "", canCycle: false });
+    if (compact.showUsage) {
+      plan = compact;
+      usageText = quota.compactText;
+    }
+  }
 
   const sepColor = theme.semantic.textFaint;
   const mutedColor = theme.semantic.textMuted;
@@ -395,7 +405,7 @@ export const Footer = React.memo(function Footer({
         {plan.showUsage && quota ? (
           <>
             <Text color={usageColor(quota.percent, theme.colorMode, theme.semantic)} dimColor={quota.dim}>
-              {quota.text}
+              {usageText}
             </Text>
             <Text color={sepColor} dimColor={!sepColor}>
               {SEP}
