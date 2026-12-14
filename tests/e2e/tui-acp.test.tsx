@@ -2798,6 +2798,31 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => f.includes("Quota polling"));
     await writeKeys(instance, ["\u001b[Z"]);
   };
+  it.each([
+    { tier: { name: "Plus\n  \x1b]0;discarded\x07界", id: "private-id" }, plan: "Plus 界" },
+    { tier: { name: 42 }, plan: null },
+  ])("shows CLI version and unavailable identity with plan $plan", async ({ tier, plan }) => {
+    const { instance, server } = await mountRealApp(
+      {
+        onSessionNew(msg, child) {
+          child.respond(msg.id!, { ...defaultSessionNewPayload("test"), _meta: { antigravity: { tier } } });
+        },
+      },
+      { agyVersion: "1.9.8" },
+    );
+    const frame = () => instance.lastFrame() ?? "";
+    const chat = await waitForFrame(frame, (f) => f.includes("agy 1.9.8"));
+    expect(chat.split("\n")[2]).toMatch(/Neon.*agy 1\.9\.8 │$/);
+    expect(frame()).not.toContain("unavailable");
+    await openStatusTab(instance);
+    const status = await waitForFrame(frame, (f) => f.includes("Account: unavailable"));
+    expect(status).toContain("agy: 1.9.8");
+    expect(status).not.toContain("private-id");
+    if (plan) expect(status).toContain(plan);
+    else expect(status).not.toContain("Plan:");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   const plannerConfig = (enabled: boolean): OrchestratorConfig => ({
     ...DEFAULT_ORCHESTRATOR_CONFIG,
     enabled,

@@ -1,4 +1,9 @@
 import { isRecord } from "../util/guards.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
+
+export function accountLabel(value: unknown): string {
+  return typeof value === "string" ? cleanTranscriptText(value, { keepLayout: true }).replace(/\s+/g, " ").trim() : "";
+}
 
 export interface AgentInfo {
   version?: string;
