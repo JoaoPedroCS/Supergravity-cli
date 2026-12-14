@@ -1168,6 +1168,35 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       });
     });
 
+    it("TERM=dumb skips alternate screen and mouse through editor return and job suspension", {
+      timeout: 30_000,
+    }, async () => {
+      const { tmp, env } = makeEnv({ TERM: "dumb", SGY_PTY_JOB_CONTROL: "1" });
+      const editor = path.join(tmp, "edit.mjs");
+      fs.writeFileSync(editor, 'import fs from "node:fs"; fs.writeFileSync(process.argv.at(-1), "edited draft");');
+      const proc = spawnCliTty([], { ...env, VISUAL: `"${process.execPath}" "${editor}"` });
+      await waitForPrompt(proc);
+      proc.child.stdin?.write("send 07\n");
+      await waitForPrompt(proc, "edited draft");
+      await proc.waitForRawMode();
+
+      const reports = proc.controlCount();
+      proc.child.stdin?.write("send 1a\n");
+      await proc.report("stopped", reports);
+      const mark = proc.getStdout().length;
+      proc.fg();
+      await vi.waitFor(() => expect(stripVTControlCharacters(proc.getStdout().slice(mark))).toContain("edited draft"), {
+        timeout: 8000,
+      });
+      await proc.waitForRawMode();
+      proc.child.kill("SIGTERM");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
+      const output = proc.getStdout();
+      expect(output.slice(mark)).toContain(ENABLE_AUTOWRAP);
+      expect(output.slice(mark)).toContain("\u001b[?25h");
+      expect(output).not.toMatch(/\x1b\[\?(1049|1000|1002|1006)h/);
+    });
+
     it("Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; bg changes no terminal mode; fg brings the same screen and draft back at the new size", {
       timeout: 30_000,
     }, async () => {

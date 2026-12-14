@@ -240,7 +240,8 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     logError(`sgy: ${message}`);
     process.exitCode = code;
   };
-  const mouseEnabled = !flags.noMouse;
+  const alternateScreen = env.TERM !== "dumb";
+  const mouseEnabled = alternateScreen && !flags.noMouse;
   /**
    * After a hangup the terminal is gone, and a write to it can fail with EIO. Without an
    * `error` listener that failure would be an uncaught exception and exit 1.
@@ -710,6 +711,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv, deps: MainDeps, s
     handoffInput?.();
     inkInstance = renderApp(makeAppElement(), {
       ...INK_RENDER_OPTIONS,
+      alternateScreen,
       stdout: resizeController.stdout,
     });
     resizeController.attach(inkInstance);
