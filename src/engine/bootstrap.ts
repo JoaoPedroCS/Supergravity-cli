@@ -209,17 +209,17 @@ function createEngineTeardown(
     );
 
   const stopPreflightAsync = async (): Promise<void> => {
-    const handles = [...preflightHandles];
-    preflightHandles.clear();
-    if (handles.length === 0) return;
+    // A second signal runs stopSync while graceful termination is still pending.
     await Promise.allSettled(
-      handles.map((handle) =>
-        Promise.resolve()
-          .then(() => handle.stop())
-          .catch(() => {
-            ignoreSync(() => handle.stopSync());
-          }),
-      ),
+      [...preflightHandles].map(async (handle) => {
+        try {
+          await handle.stop();
+        } catch {
+          ignoreSync(() => handle.stopSync());
+        } finally {
+          preflightHandles.delete(handle);
+        }
+      }),
     );
   };
 
