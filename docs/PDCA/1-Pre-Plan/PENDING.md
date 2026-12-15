@@ -10,6 +10,7 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 ## 2. Reliability and release
 
 - **Release 0.8.0.** Tag the verified commit and publish to npm with provenance when authorized. The package includes the 0.7.0 changes.
+- **Async `history.json` writes.** Now that per-file state locking is in place (0.8.0), move `history.json` persistence off the synchronous prompt-submit path (or onto an append-only `.jsonl` log) so large histories never block input.
 
 ## 3. Everyday use
 
