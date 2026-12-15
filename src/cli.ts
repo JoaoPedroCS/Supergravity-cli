@@ -9,7 +9,7 @@ import type { AcpClient } from "./acp/client.js";
 import type { DebugLogFile } from "./acp/debug-log.js";
 import type { QuotaManager } from "./acp/quota.js";
 import { formatStartupError } from "./acp/startup-errors.js";
-import type { LaunchFolders, resolveWorkspaceRoot } from "./acp/workspace.js";
+import type { LaunchFolders, resolveWorkspaceRoot, WorkspaceLookupOptions } from "./acp/workspace.js";
 import { formatArgumentErrors, parseCliFlags, resolveCwdArg, type CliFlags } from "./cli-args.js";
 import type { EngineClient, EngineTeardown } from "./engine/bootstrap.js";
 import { releaseActiveEditor } from "./input/external-editor.js";
@@ -34,7 +34,7 @@ export interface MainDeps {
   /** Test seam: both folders are this root (the launch folder is not told apart from it). */
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
   /** Test seam: the session folder and the project root of a launch in `dir`. */
-  resolveLaunchFolders?: (dir: string) => Promise<LaunchFolders>;
+  resolveLaunchFolders?: (dir: string, options?: WorkspaceLookupOptions) => Promise<LaunchFolders>;
   createClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => EngineClient;
   stderr?: (message: string) => void;
   stdin?: TerminalBackgroundStdin;
@@ -244,25 +244,39 @@ export async function main(
     }
   };
 
+  const ignoreSync = (fn: () => void): void => {
+    try {
+      fn();
+    } catch {
+      // Isolate cleanup failures so later resources still dispose.
+    }
+  };
+
   const cleanupSync = (): void => {
     // Still runs when async teardown started but has not finished (e.g. it hung).
     if (syncCleanedUp || asyncCleanupDone) return;
     syncCleanedUp = true;
-    releaseActiveEditor();
-    stopAllLocalCommands();
-    tuiController?.dispose();
-    engineTeardown?.stopSync();
+    ignoreSync(releaseActiveEditor);
+    ignoreSync(stopAllLocalCommands);
+    ignoreSync(() => tuiController?.dispose());
+    ignoreSync(() => engineTeardown?.stopSync());
   };
 
   const cleanupAsync = (): Promise<void> => {
-    if (cleanupPromise) return cleanupPromise;
     if (syncCleanedUp) return Promise.resolve();
+    if (cleanupPromise) return cleanupPromise;
     cleanupPromise = (async () => {
       // Dispose interactive probes before stopping the engine so a hanging client.stop() cannot keep them alive.
-      releaseActiveEditor();
-      stopAllLocalCommands();
-      tuiController?.dispose();
-      await engineTeardown?.stop();
+      ignoreSync(releaseActiveEditor);
+      ignoreSync(stopAllLocalCommands);
+      ignoreSync(() => tuiController?.dispose());
+      if (syncCleanedUp) return;
+      try {
+        await engineTeardown?.stop();
+      } catch {
+        ignoreSync(() => engineTeardown?.stopSync());
+      }
+      if (syncCleanedUp) return;
       asyncCleanupDone = true;
     })();
     return cleanupPromise;
@@ -326,6 +340,13 @@ export async function main(
     }
     signalCode = code;
     process.exitCode = code;
+    const needsAsyncCleanup = tuiController !== null || (engineTeardown?.hasAsyncWork?.() ?? true);
+    bootstrapAbort.abort();
+    if (!needsAsyncCleanup) {
+      cleanupSync();
+      process.exit(code);
+      return;
+    }
     const deadline = setTimeout(() => process.exit(code), SIGNAL_TEARDOWN_DEADLINE_MS);
     deadline.unref?.();
     void cleanupAsync().finally(() => {

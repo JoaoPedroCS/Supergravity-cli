@@ -50,15 +50,28 @@ export async function createSessionWithDefaults(
   store: Pick<SessionStore, "getSession">,
   cwd: string,
   defaults: NewSessionDefaults | null,
+  options?: { signal?: AbortSignal },
 ): Promise<CreatedSession> {
+  const signal = options?.signal;
+  const throwIfAborted = (): void => {
+    if (!signal?.aborted) return;
+    if (signal.reason instanceof Error) throw signal.reason;
+    const error = new Error(typeof signal.reason === "string" ? signal.reason : "Session creation aborted");
+    error.name = "AbortError";
+    throw error;
+  };
+  throwIfAborted();
   const role = defaults?.role === "planner" ? "planner" : null;
   const sessionId = await client.createSession(cwd, { role });
+  throwIfAborted();
   if (!defaults) {
     return { sessionId, warnings: [] };
   }
   const warnings = await applySessionSettings(client, store, sessionId, defaults, {
     missingModel: "warn",
+    ...(signal ? { signal } : {}),
   });
+  throwIfAborted();
   return { sessionId, warnings };
 }
 
