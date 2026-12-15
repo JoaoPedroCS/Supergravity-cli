@@ -1914,9 +1914,13 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     stdout.on("data", (c: Buffer) => {
       written += c.toString();
     });
+    const backgroundRestored = Promise.withResolvers<void>();
     const stdin = Object.assign(new PassThrough(), {
       isTTY: true,
-      setRawMode: () => stdin,
+      setRawMode: (raw: boolean) => {
+        if (!raw) backgroundRestored.resolve();
+        return stdin;
+      },
       ref: () => stdin,
       unref: () => stdin,
     });
@@ -1944,7 +1948,11 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       [],
       { XDG_STATE_HOME: stateDir },
       {
-        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        checkAgyAvailability: async () => {
+          // Engine and OSC 11 imports can finish in either order on a cold start.
+          await backgroundRestored.promise;
+          return { ok: true, version: "1.5.25" };
+        },
         resolveWorkspaceRoot: async () => "/workspace/app",
         createClient: (options) => {
           // Detection timed out while agy was starting. The remaining bytes arrive before Ink mounts.
