@@ -77,6 +77,7 @@ if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {
 
 let sessionSeq = 0;
 let buffer = "";
+const heldPrompts = new Map();
 process.stdin.setEncoding("utf8");
 
 const send = (obj) => {
@@ -132,22 +133,82 @@ process.stdin.on("data", (chunk) => {
                   { value: "high", name: "High" },
                 ],
               },
+              {
+                id: "mode",
+                category: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "plan", name: "Plan" },
+                ],
+              },
             ],
           },
         });
-      } else if (msg.method === "session/set_config_option" && msg.id != null) {
+      } else if (msg.method === "session/load" && msg.id != null) {
         send({ id: msg.id, result: {} });
+      } else if (msg.method === "session/set_model" && msg.id != null) {
+        if (process.env.FAKE_AGY_REJECT_SETTING === "model") {
+          send({ id: msg.id, error: { code: -32602, message: "Model rejected" } });
+        } else {
+          send({ id: msg.id, result: {} });
+        }
+      } else if (msg.method === "session/set_config_option" && msg.id != null) {
+        if (
+          process.env.FAKE_AGY_REJECT_SETTING &&
+          (process.env.FAKE_AGY_REJECT_SETTING === msg.params?.configId ||
+            process.env.FAKE_AGY_REJECT_SETTING === msg.params?.value)
+        ) {
+          send({ id: msg.id, error: { code: -32602, message: `Setting rejected: ${msg.params?.configId}` } });
+        } else {
+          send({ id: msg.id, result: {} });
+        }
       } else if (msg.method === "session/prompt" && msg.id != null) {
-        const finish = () => send({ id: msg.id, result: { stopReason: "end_turn" } });
+        const sid = msg.params?.sessionId;
+        const finish = (stopReason = "end_turn") => send({ id: msg.id, result: { stopReason } });
         if (process.env.FAKE_AGY_HOLD_PROMPT) {
-          process.once("SIGUSR2", () => {
-            send({ method: "session/update", params: { sessionId: msg.params.sessionId, update: {
-              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "held response" },
-            } } });
+          const onSigUsr2 = () => {
+            if (!heldPrompts.delete(sid)) return;
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "held response" },
+                },
+              },
+            });
             finish();
             record({ event: "finished", pid: process.pid });
-          });
-        } else finish();
+          };
+          heldPrompts.set(sid, { finish, onSigUsr2 });
+          process.once("SIGUSR2", onSigUsr2);
+        } else {
+          if (process.env.FAKE_AGY_PROMPT_REPLY) {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: process.env.FAKE_AGY_PROMPT_REPLY },
+                },
+              },
+            });
+          }
+          finish();
+        }
+      } else if (msg.method === "session/cancel") {
+        const sid = msg.params?.sessionId;
+        const held = heldPrompts.get(sid);
+        if (held) {
+          heldPrompts.delete(sid);
+          process.removeListener("SIGUSR2", held.onSigUsr2);
+          held.finish("cancelled");
+        }
       } else if (msg.method === "session/close" && msg.id != null) {
         send({ id: msg.id, result: {} });
       }

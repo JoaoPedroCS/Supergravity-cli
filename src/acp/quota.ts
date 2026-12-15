@@ -1,6 +1,6 @@
 import type { spawn } from "node:child_process";
 import fs from "node:fs";
-import { runAgyCommand } from "./agy-command.js";
+import { mergeEnv, runAgyCommand } from "./agy-command.js";
 import { AUTH_TEXT_RE } from "./startup-errors.js";
 import { writeFileAtomic } from "../store/atomic-file.js";
 import { isRecord } from "../util/guards.js";
@@ -48,6 +48,8 @@ export interface ProbeAgyQuotaOptions {
   /** Test seam; defaults to `child_process.spawn`. */
   spawnImpl?: typeof spawn;
   now?: () => number;
+  /** Environment for spawning `agy usage --json` (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
 }
 
 interface QuotaProbe {
@@ -64,6 +66,8 @@ export interface QuotaManagerOptions {
   now?: () => number;
   /** Persistent last-snapshot cache (inside Supergravity's own state dir). */
   cacheFilePath?: string;
+  /** Environment for spawning `agy usage --json` (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
 }
 
 function deriveWindow(id: string): string {
@@ -138,7 +142,11 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): QuotaProbe {
   const command = runAgyCommand(["usage", "--json"], {
     timeoutMs,
     output: { maxBytes, onOverflow: "fail" },
-    env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" },
+    env: mergeEnv(
+      options.env ?? process.env,
+      { AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" },
+      process.platform,
+    ),
     ...(options.spawnImpl ? { spawnImpl: options.spawnImpl } : {}),
   });
 
@@ -217,6 +225,7 @@ export class QuotaManager {
   private readonly probeFn: NonNullable<QuotaManagerOptions["probe"]>;
   private readonly now: () => number;
   private readonly cacheFilePath: string | undefined;
+  private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly listeners = new Set<() => void>();
   private state: QuotaViewState;
   private inFlight: Promise<QuotaViewState> | null = null;
@@ -233,6 +242,7 @@ export class QuotaManager {
     this.probeFn = options.probe ?? probeAgyQuota;
     this.now = options.now ?? Date.now;
     this.cacheFilePath = options.cacheFilePath;
+    this.env = options.env;
     const enabled = this.store.get().quotaEnabled;
     this.state = {
       enabled,
@@ -275,6 +285,7 @@ export class QuotaManager {
     this.lastAttemptAt = this.now();
     const probeOptions: ProbeAgyQuotaOptions = { now: this.now };
     if (this.agyVersion) probeOptions.agyVersion = this.agyVersion;
+    if (this.env) probeOptions.env = this.env;
     const { promise, abort, child } = this.probeFn(probeOptions);
     this.abortInFlight = abort;
     if (child) {

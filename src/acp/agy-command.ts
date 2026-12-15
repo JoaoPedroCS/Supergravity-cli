@@ -166,6 +166,7 @@ export interface TerminationHandle {
 export interface CheckAgyAvailabilityOptions {
   signal?: AbortSignal;
   killGraceMs?: number;
+  env?: NodeJS.ProcessEnv;
   onTermination?: (handle: TerminationHandle) => void;
 }
 
@@ -552,6 +553,7 @@ export async function checkAgyAvailability(
     timeoutMs: AVAILABILITY_TIMEOUT_MS,
     output: { maxBytes: 4096, onOverflow: "tail" },
     spawnImpl: spawnFn,
+    ...(options.env ? { env: options.env } : {}),
     ...(options.killGraceMs !== undefined ? { killGraceMs: options.killGraceMs } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   });

@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { AcpClient } from "../../src/acp/client.js";
 import { checkAgyAvailability } from "../../src/acp/agy-command.js";
 import { bootstrapEngine } from "../../src/engine/bootstrap.js";
+import { createSessionDriver, SessionDriverError } from "../../scripts/lib/session-driver.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
@@ -3702,5 +3703,255 @@ describe("bootstrapEngine lifecycle", () => {
         }
       }
     }
+  });
+});
+
+describe("bounded session driver with fake agy on PATH", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  function makeFakeAgyEnv(extra: Record<string, string | undefined> = {}) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-driver-e2e-"));
+    tempDirs.push(tmp);
+    const binDir = path.join(tmp, "bin");
+    const outerStateHome = path.join(tmp, "outer-state");
+    fs.mkdirSync(binDir, { recursive: true });
+    // Seed a legacy anti-friction dir in the caller's outer XDG_STATE_HOME to prove the driver
+    // allocates its own private state home BEFORE migration and never touches the caller's state.
+    fs.mkdirSync(path.join(outerStateHome, "anti-friction"), { recursive: true });
+    fs.writeFileSync(path.join(outerStateHome, "anti-friction", "sentinel.txt"), "do-not-migrate");
+    if (process.platform === "win32") {
+      fs.writeFileSync(path.join(binDir, "agy.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`);
+    } else {
+      fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
+    }
+    const existingPathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+    const recordFile = path.join(tmp, "agy-record.jsonl");
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      [existingPathKey]: `${binDir}${path.delimiter}${process.env[existingPathKey] ?? ""}`,
+      XDG_STATE_HOME: outerStateHome,
+      FAKE_AGY_RECORD_FILE: recordFile,
+      ...extra,
+    };
+    return { tmp, outerStateHome, recordFile, env };
+  }
+
+  function recordedPids(recordFile: string): number[] {
+    if (!fs.existsSync(recordFile)) return [];
+    const pids: number[] = [];
+    for (const line of fs.readFileSync(recordFile, "utf8").split("\n")) {
+      if (!line) continue;
+      const entry = JSON.parse(line) as { event?: string; pid?: number };
+      if (entry.event === "spawn" && typeof entry.pid === "number") pids.push(entry.pid);
+    }
+    return pids;
+  }
+
+  it("starts in an isolated temp state home and disposable workspace, sends, resumes after restart, and cleans up", {
+    timeout: 30_000,
+  }, async () => {
+    const { outerStateHome, recordFile, env } = makeFakeAgyEnv({
+      FAKE_AGY_PROMPT_REPLY: "pong from fake agy",
+    });
+    const driver = createSessionDriver({
+      env,
+      debug: true,
+      settings: { modelId: "gemini-4-neon", effort: "high", modeId: "plan" },
+      signals: false,
+    });
+
+    const started = await driver.start();
+    const isolation = driver.isolation!;
+    expect(isolation.stateHome).not.toBe(outerStateHome);
+    expect(isolation.workspaceDir).not.toBe(isolation.stateHome);
+    expect(isolation.workspaceDir.startsWith(isolation.stateHome)).toBe(false);
+    expect(fs.existsSync(isolation.stateDir)).toBe(true);
+    expect(fs.existsSync(isolation.workspaceDir)).toBe(true);
+    // Outer caller state home must remain untouched (legacy anti-friction never migrated).
+    expect(fs.existsSync(path.join(outerStateHome, "anti-friction", "sentinel.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(outerStateHome, "supergravity"))).toBe(false);
+    // Debug log lives inside the private state home.
+    expect(driver.engine?.debugLogger.filePath?.startsWith(isolation.stateDir)).toBe(true);
+
+    const turn = await driver.send("ping");
+    expect(turn.parentReleased).toBe(true);
+    expect(turn.status).toBe("done");
+    expect(turn.output).toBe("pong from fake agy");
+    const outputEvent = await driver.waitFor("output");
+    expect(outputEvent.text).toContain("pong from fake agy");
+
+    // Restart reuses ONLY the scenario's own private state home, then resumes the first session.
+    const firstSessionId = started.sessionId;
+    const restarted = await driver.restart();
+    expect(restarted.stateHome).toBe(isolation.stateHome);
+    const resumed = await driver.resume(firstSessionId);
+    expect(resumed.sessionId).toBe(firstSessionId);
+    expect(driver.sessionId).toBe(firstSessionId);
+
+    const pids = recordedPids(recordFile);
+    expect(pids.length).toBeGreaterThanOrEqual(2);
+    await driver.stop();
+
+    for (const pid of pids) {
+      await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+    }
+    expect(fs.existsSync(isolation.stateHome)).toBe(false);
+    expect(fs.existsSync(isolation.workspaceDir)).toBe(false);
+  });
+
+  it("accepts explicit --cwd through the shared resolver and preserves the caller directory on stop", {
+    timeout: 30_000,
+  }, async () => {
+    const { tmp, env } = makeFakeAgyEnv();
+    const explicitDir = path.join(tmp, "explicit-workspace");
+    fs.mkdirSync(explicitDir);
+
+    const driver = createSessionDriver({
+      cwd: explicitDir,
+      env,
+      signals: false,
+    });
+    const started = await driver.start();
+    const expectedReal = fs.realpathSync(explicitDir);
+    expect(started.launchFolder).toBe(expectedReal);
+    expect(driver.isolation?.ownsWorkspace).toBe(false);
+
+    await driver.stop();
+    expect(fs.existsSync(explicitDir)).toBe(true);
+    expect(fs.existsSync(driver.isolation!.stateHome)).toBe(false);
+  });
+
+  it.each<{
+    name: string;
+    extraEnv?: Record<string, string>;
+    cwd?: (tmp: string) => string;
+    startupTimeoutMs?: number;
+    expectedCode: string;
+  }>([
+    {
+      name: "invalid --cwd",
+      cwd: (tmp) => path.join(tmp, "does-not-exist"),
+      expectedCode: "INVALID_CWD",
+    },
+    {
+      name: "outdated agy on PATH",
+      extraEnv: { FAKE_AGY_HELP: "agy 1.4.0\n" },
+      expectedCode: "STARTUP_FAILED",
+    },
+    {
+      name: "agy initialize auth error",
+      extraEnv: { FAKE_AGY_AUTH_ERROR: "1" },
+      expectedCode: "STARTUP_FAILED",
+    },
+    {
+      name: "startup timeout with held availability probe",
+      extraEnv: { FAKE_AGY_HOLD_PROBE: "help" },
+      startupTimeoutMs: 150,
+      expectedCode: "STARTUP_TIMEOUT",
+    },
+  ])(
+    "fails early and cleans up on $name",
+    { timeout: 30_000 },
+    async ({ extraEnv, cwd, startupTimeoutMs, expectedCode }) => {
+      const { tmp, recordFile, env } = makeFakeAgyEnv(extraEnv);
+      const driver = createSessionDriver({
+        ...(cwd ? { cwd: cwd(tmp) } : {}),
+        env,
+        signals: false,
+        bounds: {
+          ...(startupTimeoutMs !== undefined ? { startupTimeoutMs } : {}),
+          shutdownTimeoutMs: 2_000,
+        },
+      });
+
+      const err = await driver.start().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SessionDriverError);
+      expect((err as SessionDriverError).code).toBe(expectedCode);
+
+      for (const pid of recordedPids(recordFile)) {
+        await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+      }
+      if (driver.isolation) {
+        expect(fs.existsSync(driver.isolation.stateHome)).toBe(false);
+        if (driver.isolation.ownsWorkspace) {
+          expect(fs.existsSync(driver.isolation.workspaceDir)).toBe(false);
+        }
+      }
+    },
+  );
+
+  it.each<{
+    name: string;
+    extraEnv?: Record<string, string>;
+    settings: { modelId?: string; effort?: string; modeId?: string };
+  }>([
+    { name: "unadvertised model", settings: { modelId: "unknown-model-999" } },
+    { name: "unadvertised mode", settings: { modeId: "super-auto" } },
+    {
+      name: "RPC-rejected thought_level",
+      extraEnv: { FAKE_AGY_REJECT_SETTING: "thought_level" },
+      settings: { effort: "high" },
+    },
+  ])("rejects $name and tears down cleanly", { timeout: 30_000 }, async ({ extraEnv, settings }) => {
+    const { recordFile, env } = makeFakeAgyEnv(extraEnv);
+    const driver = createSessionDriver({
+      env,
+      settings,
+      signals: false,
+    });
+
+    const err = await driver.start().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SessionDriverError);
+    expect((err as SessionDriverError).code).toBe("SETTINGS_REJECTED");
+
+    for (const pid of recordedPids(recordFile)) {
+      await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+    }
+    expect(fs.existsSync(driver.isolation!.stateHome)).toBe(false);
+    expect(fs.existsSync(driver.isolation!.workspaceDir)).toBe(false);
+  });
+
+  it("cancels a held turn and tears down on signal or broken stdout", { timeout: 30_000 }, async () => {
+    // 1. Explicit turn cancellation against fake agy on PATH.
+    const env1 = makeFakeAgyEnv({ FAKE_AGY_HOLD_PROMPT: "1" });
+    const driver1 = createSessionDriver({ env: env1.env, signals: false });
+    await driver1.start();
+    const pendingTurn = driver1.send("hold until cancelled");
+    await driver1.waitFor("turn_started");
+    await driver1.cancel();
+    const cancelledResult = await pendingTurn;
+    expect(cancelledResult.status).toBe("interrupted");
+    await driver1.stop();
+    for (const pid of recordedPids(env1.recordFile)) {
+      await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+    }
+
+    // 2. Broken stdout triggers immediate teardown and cleanup.
+    const env2 = makeFakeAgyEnv();
+    const fakeStdout = new PassThrough();
+    const driver2 = createSessionDriver({
+      env: env2.env,
+      signals: false,
+      outputStream: fakeStdout,
+    });
+    await driver2.start();
+    const iso2 = driver2.isolation!;
+    const stoppedWait = driver2.waitFor("stopped");
+    fakeStdout.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    const stoppedEvent = await stoppedWait;
+    expect(stoppedEvent.reason).toBe("broken_stdout");
+    for (const pid of recordedPids(env2.recordFile)) {
+      await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+    }
+    expect(fs.existsSync(iso2.stateHome)).toBe(false);
+    expect(fs.existsSync(iso2.workspaceDir)).toBe(false);
   });
 });
