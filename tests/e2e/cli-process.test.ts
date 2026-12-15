@@ -807,6 +807,47 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(run.getStderr()).not.toContain("IMPORT_TRACE");
   });
 
+  it.each([
+    { rel: "src/engine/bootstrap.ts", exportName: "bootstrapEngine", expectUi: false },
+    { rel: "src/engine/new-session.ts", exportName: "createSessionWithDefaults", expectUi: false },
+    { rel: "src/ui/run-tui.ts", exportName: "runTui", expectUi: true },
+  ])("Node import probe for $rel (expectUi=$expectUi)", { timeout: 20_000 }, ({ rel, exportName, expectUi }) => {
+    const moduleUrl = pathToFileURL(path.resolve(__dirname, "../..", rel)).href;
+    const run = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        TSX_LOADER,
+        "--import",
+        IMPORT_TRACE,
+        "--input-type=module",
+        "-e",
+        `const mod = await import(${JSON.stringify(moduleUrl)}); if (typeof mod[${JSON.stringify(exportName)}] !== "function") process.exit(1); process.stdout.write("OK\\n");`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe("OK\n");
+    const lines = run.stderr.split("\n").filter(Boolean);
+    const uiPackages = lines.filter((line) =>
+      /^IMPORT_TRACE (?:ink|react|react-reconciler|scheduler)(?:\/|$)/.test(line),
+    );
+    const uiModules = lines.filter((line) => line.startsWith("UI_MODULE_TRACE "));
+    const reactBuilds = lines.filter((line) => line.startsWith("REACT_BUILD "));
+    if (expectUi) {
+      for (const pkg of ["ink", "react", "react-reconciler", "scheduler"]) {
+        expect(uiPackages).toContain(`IMPORT_TRACE ${pkg}`);
+      }
+      expect(uiModules.some((line) => line.includes(`/${rel}`))).toBe(true);
+      expect(reactBuilds.length).toBeGreaterThan(0);
+      return;
+    }
+    expect(uiPackages).toEqual([]);
+    expect(uiModules).toEqual([]);
+    expect(reactBuilds).toEqual([]);
+  });
+
   // `true` and `false` are POSIX commands; `false` runs but exits non-zero.
   it.runIf(isPosix).each([
     { name: "true", present: true },
@@ -1027,7 +1068,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     it("the import trace sees Ink, React and the ACP SDK on a normal start", async () => {
       const { env } = makeEnv();
       const run = spawnCliTty([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" }, ["--import", IMPORT_TRACE]);
-      await run.exited;
+      expect((await run.exited).code).toBe(1);
       // The old-agy check fails after the UI modules have been resolved.
       for (const module of ["ink", "react", "@agentclientprotocol/sdk"]) {
         expect(run.getStderr()).toContain(`IMPORT_TRACE ${module}`);

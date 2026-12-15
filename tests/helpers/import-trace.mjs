@@ -1,16 +1,24 @@
-// Loaded with `node --import <this file>`: prints one line to stderr for each
-// resolve of the UI or ACP SDK packages, so a test can check that a code path
-// never loads them, without timing anything. On exit it also prints one
-// `REACT_BUILD {...}` line naming the build (production, development or mixed)
-// of each React package that actually ran.
+// Loaded with `node --import <this file>`: prints one `IMPORT_TRACE <specifier>`
+// line to stderr for each resolve of the UI or ACP SDK packages, and one
+// `UI_MODULE_TRACE <url>` line for resolved UI, mascot, react-runtime or cli
+// modules, so tests can check that a code path never loads them, without timing
+// anything. On exit it also prints one `REACT_BUILD {...}` line naming the build
+// (production, development or mixed) of each React package that actually ran.
 import { createRequire, registerHooks } from "node:module";
+
+const TRACED_PACKAGES = /^(ink|react|react-reconciler|scheduler|@agentclientprotocol\/sdk)(\/|$)/;
+const TRACED_UI_MODULES = /\/(?:src|dist)\/(?:ui|mascot)\/|\/(?:src|dist)\/(?:react-runtime|cli)\.[cm]?[jt]s$/;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (/^(ink|react|@agentclientprotocol\/sdk)(\/|$)/.test(specifier)) {
+    if (TRACED_PACKAGES.test(specifier)) {
       process.stderr.write(`IMPORT_TRACE ${specifier}\n`);
     }
-    return nextResolve(specifier, context);
+    const resolved = nextResolve(specifier, context);
+    if (resolved.url && TRACED_UI_MODULES.test(resolved.url)) {
+      process.stderr.write(`UI_MODULE_TRACE ${resolved.url}\n`);
+    }
+    return resolved;
   },
 });
 
