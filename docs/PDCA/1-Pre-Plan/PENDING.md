@@ -31,6 +31,7 @@ After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new 
 ## 6. Owner requests and ideas
 
 - **Account identity.** If agy exposes a supported identity field, show it in Status and the full header. Keep it in memory and clear it on logout or account change.
+- **Detailed usage and token breakdown.** Upgrade `/stats` to give dashboard-level visibility into token usage (inspired by T3 Code’s Usage view): switchable time windows (`24h`, `7d`, `30d`, `90d`, `all`) and views (Tokens, Cost estimate, Limits); clear totals and proportional splits for processed tokens, cached input (read), cache write, uncached input, output, and thought tokens (already recorded in `stats.jsonl`), plus cache savings; daily trend chart and a ranked breakdown by model or day with share % and session counts. Prioritize understanding the different token types; estimated API-equivalent pricing is a secondary nice-to-have.
 - Add a `$` skills picker. Hint at `@` files, `$` skills and `/` commands in the empty prompt. Send skills as advertised `/name` commands.
 - Offer `/handoff [focus]` to start a fresh session with a user-reviewed summary.
 - Expose `sgy` sessions over MCP so external agents can list, start, read, message and settle them. Define authentication and approval limits first.
