@@ -212,7 +212,7 @@ export async function executeBuilderDelegation(
       if (effort !== currentEffort || updates.modelId) {
         updates.effort = effort;
       }
-      if (parent.modeId && childSession && childSession.modeId !== parent.modeId) {
+      if (parent.modeId && childSession && (childSession.modeId !== parent.modeId || updates.modelId !== undefined)) {
         updates.modeId = parent.modeId;
       }
       if (Object.keys(updates).length > 0) {
@@ -237,13 +237,14 @@ export async function executeBuilderDelegation(
 
     const childBeforePrompt = env.store.getSession(record.sessionId);
     requireValidBuilderEffort(args.effort, childBeforePrompt?.modelId);
-    if (
-      parent.modeId &&
-      childBeforePrompt &&
-      childBeforePrompt.availableModes.some((m) => m.id === parent.modeId) &&
-      childBeforePrompt.modeId !== parent.modeId
-    ) {
-      setupError = `Failed to enforce parent permission mode "${parent.modeId}" on builder`;
+    if (parent.modeId && (!childBeforePrompt || childBeforePrompt.modeId !== parent.modeId)) {
+      const modeUnavailable =
+        childBeforePrompt !== undefined &&
+        childBeforePrompt.availableModes.length > 0 &&
+        !childBeforePrompt.availableModes.some((m) => m.id === parent.modeId);
+      setupError = modeUnavailable
+        ? `Parent permission mode "${parent.modeId}" is not available on builder`
+        : `Failed to enforce parent permission mode "${parent.modeId}" on builder`;
     }
     if (setupError) {
       record.cold = true;

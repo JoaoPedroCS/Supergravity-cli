@@ -13,7 +13,12 @@ import type {
 } from "../../src/types/acp.js";
 import { isRecord } from "../../src/util/guards.js";
 import type { HeadlessRedactor, WritableTextStream } from "./headless-redaction.js";
-import type { DriverEvent, DriverStopReason } from "./session-driver-types.js";
+import type {
+  DriverBlockedInput,
+  DriverEvent,
+  DriverPermissionPolicy,
+  DriverStopReason,
+} from "./session-driver-types.js";
 
 export const HEADLESS_EVENT_VERSION = 1 as const;
 
@@ -43,12 +48,14 @@ export interface HeadlessResultEvent extends HeadlessEventBase {
   sessionId?: string;
   turnId?: number;
   status?: SessionStatus;
+  stopReason?: string;
   output?: string;
   outputTruncated?: boolean;
   settings?: {
     modelId?: string;
     effort?: string;
     modeId?: string;
+    permissionPolicy?: DriverPermissionPolicy;
     role?: "planner" | "builder";
     orchestratorLink?: OrchestratorLink;
   };
@@ -59,6 +66,7 @@ export interface HeadlessResultEvent extends HeadlessEventBase {
   };
   outstandingChildTaskIds?: string[];
   blockedBy?: "permission" | "question";
+  blockedSessionId?: string;
   invariantFailures?: string[];
   warnings?: string[];
   error?: string;
@@ -83,6 +91,7 @@ export type HeadlessEvent =
       modelId: string;
       effort: string;
       modeId: string;
+      permissionPolicy: DriverPermissionPolicy;
       role?: "planner" | "builder";
       orchestratorLink?: OrchestratorLink;
     })
@@ -166,6 +175,15 @@ export type HeadlessEvent =
       questions: AskQuestionItem[];
     })
   | (HeadlessEventBase & {
+      type: "blocked_input";
+      reason: "permission" | "question";
+      sessionId: string;
+      turnId?: number;
+      requestId?: string;
+      toolCallId?: string;
+      cause: string;
+    })
+  | (HeadlessEventBase & {
       type: "bridge";
       sessionId?: string;
       event: McpBridgeEvent["event"];
@@ -182,9 +200,11 @@ export type HeadlessEvent =
       sessionId: string;
       turnId: number;
       status: SessionStatus;
+      stopReason?: string;
       output: string;
       outputTruncated: boolean;
       error?: string;
+      blockedInput?: DriverBlockedInput;
       outstandingChildTaskIds: string[];
     })
   | (HeadlessEventBase & {
@@ -262,6 +282,7 @@ export function mapDriverEventToHeadless(event: DriverEvent): HeadlessEventPaylo
         modelId: event.modelId,
         effort: event.effort,
         modeId: event.modeId,
+        permissionPolicy: event.permissionPolicy,
         ...(event.role ? { role: event.role } : {}),
         ...(event.orchestratorLink ? { orchestratorLink: event.orchestratorLink } : {}),
       };
@@ -350,6 +371,16 @@ export function mapDriverEventToHeadless(event: DriverEvent): HeadlessEventPaylo
         toolCallId: event.toolCallId,
         questions: event.questions,
       };
+    case "blocked_input":
+      return {
+        type: "blocked_input",
+        reason: event.reason,
+        sessionId: event.sessionId,
+        ...(event.turnId !== undefined ? { turnId: event.turnId } : {}),
+        ...(event.requestId ? { requestId: event.requestId } : {}),
+        ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
+        cause: event.cause,
+      };
     case "bridge": {
       const b = event.bridgeEvent;
       return {
@@ -371,9 +402,11 @@ export function mapDriverEventToHeadless(event: DriverEvent): HeadlessEventPaylo
         sessionId: event.sessionId,
         turnId: event.turnId,
         status: event.status,
+        ...(event.stopReason !== undefined ? { stopReason: event.stopReason } : {}),
         output: event.output,
         outputTruncated: event.outputTruncated,
         ...(event.error ? { error: event.error } : {}),
+        ...(event.blockedInput ? { blockedInput: event.blockedInput } : {}),
         outstandingChildTaskIds: event.outstandingChildTaskIds,
       };
     case "child_queued":

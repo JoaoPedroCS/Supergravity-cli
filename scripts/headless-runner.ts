@@ -21,8 +21,10 @@ import {
 import {
   createSessionDriver,
   SessionDriverError,
+  type DriverBlockedInput,
   type DriverBounds,
   type DriverOutputTarget,
+  type DriverPermissionDecisionCallback,
   type DriverProcessTarget,
   type DriverSessionSettings,
   type DriverTurnResult,
@@ -55,6 +57,10 @@ export interface HeadlessRunDeps {
   signals?: readonly NodeJS.Signals[] | false;
   processTarget?: DriverProcessTarget;
   bootstrapDeps?: SessionDriverOptions["bootstrapDeps"];
+  /** Optional direct supervisor permission callback (internal programmatic API, not a CLI flag). */
+  onPermissionRequest?: DriverPermissionDecisionCallback;
+  /** Optional decision timeout override when `onPermissionRequest` is provided. */
+  permissionDecisionTimeoutMs?: number;
   now?: () => number;
   /** Optional extra diagnostic warnings (primarily for tests). */
   extraWarnings?: readonly string[];
@@ -218,13 +224,26 @@ function classifyDriverError(error: unknown): {
 function classifyTurnResult(
   turn: DriverTurnResult,
   invariantFailures: readonly string[],
+  firstBlockedInput: DriverBlockedInput | null,
 ): {
   ok: boolean;
   exitCode: HeadlessExitCode;
   outcome: HeadlessOutcome;
   blockedBy?: "permission" | "question";
+  blockedSessionId?: string;
   error?: string;
 } {
+  const blocked = firstBlockedInput ?? turn.blockedInput ?? null;
+  if (blocked) {
+    return {
+      ok: false,
+      exitCode: 3,
+      outcome: "blocked_input",
+      blockedBy: blocked.reason,
+      blockedSessionId: blocked.sessionId,
+      error: blocked.cause,
+    };
+  }
   if (invariantFailures.length > 0) {
     return {
       ok: false,
@@ -233,12 +252,13 @@ function classifyTurnResult(
       error: invariantFailures.join("; "),
     };
   }
-  if (turn.status === "waiting_input") {
+  if (turn.status === "waiting_input" || turn.waitingInput) {
     return {
       ok: false,
       exitCode: 3,
       outcome: "blocked_input",
       blockedBy: "question",
+      blockedSessionId: turn.sessionId,
       error: "Session is waiting for user question input",
     };
   }
@@ -248,10 +268,19 @@ function classifyTurnResult(
       exitCode: 3,
       outcome: "blocked_input",
       blockedBy: "permission",
+      blockedSessionId: turn.sessionId,
       error: "Session is waiting for permission approval",
     };
   }
-  if (turn.status === "interrupted") {
+  if (turn.transportLost) {
+    return {
+      ok: false,
+      exitCode: 1,
+      outcome: "runtime_error",
+      error: turn.error ?? "Transport lost before turn completed",
+    };
+  }
+  if (turn.status === "interrupted" || turn.stopReason === "cancelled") {
     return {
       ok: false,
       exitCode: 1,
@@ -259,12 +288,30 @@ function classifyTurnResult(
       error: turn.error ?? "Turn was cancelled",
     };
   }
-  if (turn.status === "error") {
+  if (turn.status === "error" || (turn.stopReason !== undefined && turn.stopReason !== "end_turn")) {
     return {
       ok: false,
       exitCode: 1,
       outcome: "runtime_error",
-      error: turn.error ?? "Turn ended with error status",
+      error:
+        turn.error ??
+        (turn.stopReason ? `Turn ended with stopReason '${turn.stopReason}'` : "Turn ended with error status"),
+    };
+  }
+  if (turn.outstandingChildTaskIds.length > 0) {
+    return {
+      ok: false,
+      exitCode: 1,
+      outcome: "runtime_error",
+      error: `Turn returned with ${turn.outstandingChildTaskIds.length} outstanding background child task(s)`,
+    };
+  }
+  if (turn.status !== "done") {
+    return {
+      ok: false,
+      exitCode: 1,
+      outcome: "runtime_error",
+      error: turn.error ?? `Turn did not settle cleanly (status: '${turn.status}')`,
     };
   }
   return { ok: true, exitCode: 0, outcome: "success" };
@@ -280,11 +327,14 @@ function buildDriverSettings(args: HeadlessCliArgs): DriverSessionSettings | und
   return Object.keys(settings).length > 0 ? settings : undefined;
 }
 
-function buildDriverBounds(args: HeadlessCliArgs): DriverBounds | undefined {
+function buildDriverBounds(args: HeadlessCliArgs, deps: HeadlessRunDeps): DriverBounds | undefined {
   const bounds: DriverBounds = {
     ...(args.timeoutMs !== undefined ? { waitTimeoutMs: args.timeoutMs } : {}),
     ...(args.startupTimeoutMs !== undefined ? { startupTimeoutMs: args.startupTimeoutMs } : {}),
     ...(args.maxOutputBytes !== undefined ? { maxOutputBytes: args.maxOutputBytes } : {}),
+    ...(deps.permissionDecisionTimeoutMs !== undefined
+      ? { permissionDecisionTimeoutMs: deps.permissionDecisionTimeoutMs }
+      : {}),
   };
   return Object.keys(bounds).length > 0 ? bounds : undefined;
 }
@@ -331,14 +381,17 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
   let sessionId: string | undefined;
   let turnId: number | undefined;
   let finalStatus: SessionStatus | undefined;
+  let finalStopReason: string | undefined;
   let finalOutput: string | undefined;
   let outputTruncated: boolean | undefined;
   let outstandingChildTaskIds: string[] | undefined;
+  let firstBlockedInput: DriverBlockedInput | null = null;
+  let sendInFlight = false;
   const warnings: string[] = [];
   const invariantFailures: string[] = [];
 
   const settings = buildDriverSettings(args);
-  const bounds = buildDriverBounds(args);
+  const bounds = buildDriverBounds(args, deps);
   const outputTarget = asOutputTarget(stdout);
 
   const driver = createSessionDriver({
@@ -353,6 +406,7 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
     ...(deps.processTarget ? { processTarget: deps.processTarget } : {}),
     ...(outputTarget ? { outputStream: outputTarget } : {}),
     ...(deps.bootstrapDeps ? { bootstrapDeps: deps.bootstrapDeps } : {}),
+    ...(deps.onPermissionRequest ? { onPermissionRequest: deps.onPermissionRequest } : {}),
     onRedact: (secret) => redactor.addSecret(secret),
     onEvent: (event) => {
       if (event.type === "started") {
@@ -366,6 +420,7 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
           modelId: event.modelId,
           effort: event.effort,
           modeId: event.modeId,
+          permissionPolicy: event.permissionPolicy,
           ...(event.role ? { role: event.role } : {}),
           ...(event.orchestratorLink ? { orchestratorLink: event.orchestratorLink } : {}),
         };
@@ -377,6 +432,12 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
         };
       } else if (event.type === "invariant_failure") {
         invariantFailures.push(event.message);
+      } else if (event.type === "blocked_input") {
+        const { type: _type, seq: _seq, ts: _ts, ...blocked } = event;
+        firstBlockedInput ??= blocked;
+        if (event.reason === "permission" && sendInFlight) {
+          void driver.stop({ reason: "blocked_input", error: event.cause });
+        }
       }
       emitter?.emit(mapDriverEventToHeadless(event));
     },
@@ -386,14 +447,22 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
   let outcome: HeadlessOutcome = "runtime_error";
   let ok = false;
   let blockedBy: "permission" | "question" | undefined;
+  let blockedSessionId: string | undefined;
   let errorText: string | undefined;
 
   try {
     await driver.start();
-    const turn = await driver.send(args.prompt!);
+    sendInFlight = true;
+    let turn: DriverTurnResult;
+    try {
+      turn = await driver.send(args.prompt!);
+    } finally {
+      sendInFlight = false;
+    }
     sessionId = turn.sessionId;
     turnId = turn.turnId;
     finalStatus = turn.status;
+    finalStopReason = turn.stopReason;
     finalOutput = turn.output;
     outputTruncated = turn.outputTruncated;
     outstandingChildTaskIds = turn.outstandingChildTaskIds;
@@ -404,6 +473,7 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
         modelId: snapshot.modelId,
         effort: snapshot.thoughtLevel,
         modeId: snapshot.modeId,
+        permissionPolicy: driver.permissionPolicy,
         ...(snapshot.role ? { role: snapshot.role } : {}),
         ...(snapshot.orchestratorLink ? { orchestratorLink: snapshot.orchestratorLink } : {}),
       };
@@ -416,21 +486,32 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
       }
     }
 
-    const classified = classifyTurnResult(turn, invariantFailures);
+    const classified = classifyTurnResult(turn, invariantFailures, firstBlockedInput ?? driver.getBlockedInput());
     ok = classified.ok;
     exitCode = classified.exitCode;
     outcome = classified.outcome;
     blockedBy = classified.blockedBy;
+    blockedSessionId = classified.blockedSessionId;
     errorText = classified.error;
     if (errorText) {
       stderr.writeLine(`headless-runner: ${errorText}`);
     }
   } catch (error) {
-    const classified = classifyDriverError(error);
-    ok = false;
-    exitCode = classified.exitCode;
-    outcome = classified.outcome;
-    errorText = classified.message;
+    const blocked = firstBlockedInput ?? driver.getBlockedInput();
+    if (blocked) {
+      ok = false;
+      exitCode = 3;
+      outcome = "blocked_input";
+      blockedBy = blocked.reason;
+      blockedSessionId = blocked.sessionId;
+      errorText = blocked.cause;
+    } else {
+      const classified = classifyDriverError(error);
+      ok = false;
+      exitCode = classified.exitCode;
+      outcome = classified.outcome;
+      errorText = classified.message;
+    }
     stderr.writeLine(`headless-runner: ${errorText}`);
   } finally {
     await driver.stop();
@@ -444,12 +525,14 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
       ...(sessionId ? { sessionId } : {}),
       ...(turnId !== undefined ? { turnId } : {}),
       ...(finalStatus ? { status: finalStatus } : {}),
+      ...(finalStopReason !== undefined ? { stopReason: finalStopReason } : {}),
       ...(finalOutput !== undefined ? { output: finalOutput } : {}),
       ...(outputTruncated !== undefined ? { outputTruncated } : {}),
       ...(effectiveSettings ? { settings: effectiveSettings } : {}),
       ...(latestUsage ? { usage: latestUsage } : {}),
       ...(outstandingChildTaskIds ? { outstandingChildTaskIds } : {}),
       ...(blockedBy ? { blockedBy } : {}),
+      ...(blockedSessionId ? { blockedSessionId } : {}),
       ...(invariantFailures.length > 0 ? { invariantFailures } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
       ...(errorText ? { error: errorText } : {}),

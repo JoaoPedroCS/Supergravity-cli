@@ -167,6 +167,7 @@ export function applyBeginTurn(
       makeEntry(nextEntryId(), "user", stripTerminalControls(userText, { keepLayout: true }), now, hidden),
     ],
     activeTurn: makeEntry(nextEntryId(), "assistant", "", undefined, hidden),
+    lastStopReason: undefined,
     errorMessage: undefined,
     lastActivityAt: now,
   };
@@ -230,6 +231,7 @@ export function applyCompleteTurn(
     status: nextStatus,
     entries: nextEntries,
     activeTurn: null,
+    lastStopReason: normalizedStopReason || undefined,
     pendingPermission: isCancelled || isError ? null : session.pendingPermission,
     turnUsage: usage !== undefined ? usage : session.turnUsage,
     ...(nextSessionUsage !== undefined ? { sessionUsage: nextSessionUsage } : {}),
@@ -292,6 +294,7 @@ export function applyInterruptTurn(
     status: "interrupted",
     entries: [...flushed, tone ? { ...notice, tone } : notice],
     activeTurn: null,
+    lastStopReason: undefined,
     taskSteps: null,
     pendingPermission: null,
   };
@@ -322,6 +325,7 @@ export function applySessionError(
     status: "error",
     entries,
     activeTurn: null,
+    lastStopReason: undefined,
     taskSteps: null,
     pendingPermission: null,
     errorMessage: safeMessage,

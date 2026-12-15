@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createSessionDriver,
   SessionDriverError,
+  type DriverPermissionDecision,
+  type DriverPermissionProposal,
   type SessionDriverOptions,
 } from "../../scripts/lib/session-driver.js";
 import { parseNdjsonEvents, type HeadlessEvent, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
@@ -6585,17 +6587,17 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
       blockedBy: "question",
     });
 
-    // Also verify permission_requested / permission_cleared events when a permission is resolved.
+    // Without a callback, a permission request is cancelled and reported as blocked input (exit 3),
+    // even if agy still responds end_turn to the prompt.
     const permHarness = makeHeadlessHarness({
       onSessionPrompt: (msg, child) => {
         const sid = String(msg.params?.sessionId ?? "");
         child.requestClient("perm-1", "session/request_permission", {
           sessionId: sid,
           toolCall: { toolCallId: "tc-perm-1", title: "Run command", name: "bash" },
-          options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          options: [{ optionId: "opt-once-1", name: "Allow once", kind: "allow_once" }],
         });
         setImmediate(() => {
-          // Resolve on client side via driver's client once permission appears.
           child.respond(msg.id!, { stopReason: "end_turn" });
         });
       },
@@ -6606,10 +6608,16 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
       stderr: permHarness.stderr,
       signals: false,
     });
-    expect(permExit).toBe(0);
+    expect(permExit).toBe(3);
     expect(permHarness.servers[0]!.invariantErrors).toEqual([]);
     const permParsed = assertStrictNdjson(permHarness.readStdout());
     expect(permParsed.events.some((e) => e.type === "permission" && e.toolCallId === "tc-perm-1")).toBe(true);
+    expect(permParsed.result).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      outcome: "blocked_input",
+      blockedBy: "permission",
+    });
   });
 
   it.each<{
@@ -6860,5 +6868,830 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
         .map((e) => e.text)
         .join(""),
     ).toBe("héllo 🚀 世界 — Café");
+  });
+
+  it("separates agent mode from permission policy, defaults to non-auto-approving mode, and verifies mode before send including reused Builders", async () => {
+    // 1. When agy starts in an auto-approving mode ('auto') and advertises 'default', driver switches to 'default'.
+    const autoToDefaultHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const base = defaultSessionNewPayload("s-auto-default");
+        child.respond(msg.id!, {
+          ...base,
+          modes: {
+            currentModeId: "auto",
+            availableModes: [
+              { id: "auto", name: "Auto" },
+              { id: "accept-edits", name: "Accept Edits" },
+              { id: "default", name: "Default" },
+              { id: "plan", name: "Plan" },
+            ],
+          },
+          configOptions: [
+            ...(base.configOptions as Array<{ id: string }>).filter((c) => c.id !== "mode"),
+            {
+              id: "mode",
+              category: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "auto",
+              options: [
+                { value: "auto", name: "Auto" },
+                { value: "accept-edits", name: "Accept Edits" },
+                { value: "default", name: "Default" },
+                { value: "plan", name: "Plan" },
+              ],
+            },
+          ],
+        });
+      },
+    });
+    const autoExit = await runHeadless(["-p", "safe default", "--json"], {
+      bootstrapDeps: autoToDefaultHarness.bootstrapDeps,
+      stdout: autoToDefaultHarness.stdout,
+      stderr: autoToDefaultHarness.stderr,
+      signals: false,
+    });
+    expect(autoExit).toBe(0);
+    expect(autoToDefaultHarness.servers[0]!.invariantErrors).toEqual([]);
+    expect(
+      autoToDefaultHarness.servers[0]!.requests.some(
+        (r) => r.method === "session/set_config_option" && r.params.configId === "mode" && r.params.value === "default",
+      ),
+    ).toBe(true);
+    const autoResult = assertStrictNdjson(autoToDefaultHarness.readStdout()).result;
+    expect(autoResult.settings).toMatchObject({ modeId: "default", permissionPolicy: "fail_closed" });
+
+    // 2. When agy ONLY offers auto-approving modes, driver stops with exit 2 and sends no prompt.
+    const onlyAutoHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const base = defaultSessionNewPayload("s-only-auto");
+        child.respond(msg.id!, {
+          ...base,
+          modes: {
+            currentModeId: "auto",
+            availableModes: [
+              { id: "auto", name: "Auto" },
+              { id: "accept-edits", name: "Accept Edits" },
+            ],
+          },
+          configOptions: [
+            ...(base.configOptions as Array<{ id: string }>).filter((c) => c.id !== "mode"),
+            {
+              id: "mode",
+              category: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "auto",
+              options: [
+                { value: "auto", name: "Auto" },
+                { value: "accept-edits", name: "Accept Edits" },
+              ],
+            },
+          ],
+        });
+      },
+    });
+    const onlyAutoExit = await runHeadless(["-p", "must not run", "--json"], {
+      bootstrapDeps: onlyAutoHarness.bootstrapDeps,
+      stdout: onlyAutoHarness.stdout,
+      stderr: onlyAutoHarness.stderr,
+      signals: false,
+    });
+    expect(onlyAutoExit).toBe(2);
+    expect(onlyAutoHarness.servers[0]!.invariantErrors).toEqual([]);
+    expect(onlyAutoHarness.servers[0]!.prompts).toEqual([]);
+
+    // 3. Mode drift before send() is detected and stops if the requested mode is no longer available.
+    const driftHarness = makeHeadlessHarness({
+      onSetConfigOption: (msg, child) => {
+        if (msg.params?.configId === "mode") {
+          child.respond(msg.id!, {
+            configOptions: [
+              {
+                id: "mode",
+                category: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: String(msg.params.value),
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "plan", name: "Plan" },
+                ],
+              },
+            ],
+          });
+          return;
+        }
+        child.respond(msg.id!, {});
+      },
+    });
+    const driftDriver = createSessionDriver({
+      settings: { modeId: "plan" },
+      signals: false,
+      bootstrapDeps: driftHarness.bootstrapDeps,
+    });
+    cleanups.push(() => driftDriver.stop());
+    const driftStarted = await driftDriver.start();
+    // Simulate agy removing 'plan' and switching mode to 'auto' before send().
+    driftHarness.servers[0]!.children[0]!.notify("session/update", {
+      sessionId: driftStarted.sessionId,
+      update: {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "mode",
+            category: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: "auto",
+            options: [{ value: "auto", name: "Auto" }],
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(driftDriver.getSession(driftStarted.sessionId)?.modeId).toBe("auto"));
+    const driftErr = await driftDriver.send("must be blocked before prompt").catch((e: unknown) => e);
+    expect(driftErr).toBeInstanceOf(SessionDriverError);
+    expect((driftErr as SessionDriverError).code).toBe("SETTINGS_REJECTED");
+    expect(driftHarness.servers[0]!.prompts).toEqual([]);
+    await driftDriver.stop();
+    expect(driftHarness.servers[0]!.invariantErrors).toEqual([]);
+
+    // 4. Reused Builder mode verification: when parent mode becomes unavailable on a reused Builder,
+    // delegation stops with error and does NOT send the prompt to the Builder.
+    let builderPrompts = 0;
+    let parentId = "";
+    const builderHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const sid = parentId ? "s-reused-builder" : "s-reused-planner";
+        if (!parentId) parentId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid !== parentId) builderPrompts += 1;
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const builderDriver = createSessionDriver({
+      settings: { role: "planner", orchestrator: { enabled: true }, modeId: "default" },
+      signals: false,
+      bootstrapDeps: builderHarness.bootstrapDeps,
+    });
+    cleanups.push(() => builderDriver.stop());
+    await builderDriver.start();
+    const mcp = await connectMcpClientFromNewSession(
+      builderHarness.servers[0]!.requests.find((r) => r.method === "session/new")!.params,
+    );
+    cleanups.push(() => mcp.close());
+
+    // First delegation creates warm Builder in 'default' mode.
+    const firstDelegation = await mcp.callDelegateTask({ task: "first warm task" });
+    expect(firstDelegation.status).toBe("completed");
+    expect(firstDelegation.session_id).toBe("s-reused-builder");
+    expect(builderPrompts).toBe(1);
+
+    // Parent switches to 'plan', while reused Builder's advertised modes drop 'plan' (only 'auto' remains).
+    await builderDriver.engine!.client.setConfigOption(parentId, "mode", "plan");
+    builderHarness.servers[0]!.children[0]!.notify("session/update", {
+      sessionId: "s-reused-builder",
+      update: {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "mode",
+            category: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: "auto",
+            options: [{ value: "auto", name: "Auto" }],
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(builderDriver.getSession("s-reused-builder")?.modeId).toBe("auto"));
+
+    // Reusing the Builder must refuse to run because requested parent mode 'plan' is unavailable.
+    const reusedRes = await mcp.callDelegateTask({
+      task: "must not run in auto",
+      session_id: "s-reused-builder",
+    });
+    expect(reusedRes.status).toBe("error");
+    expect(String(reusedRes.error ?? "")).toMatch(/mode/i);
+    expect(builderPrompts).toBe(1);
+    await builderDriver.stop();
+    expect(builderHarness.servers[0]!.invariantErrors).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    options: Array<{ optionId: string; name: string; kind: string }>;
+    callback?: (req: DriverPermissionProposal) => DriverPermissionDecision | Promise<DriverPermissionDecision>;
+    decisionTimeoutMs?: number;
+    expectedWireOutcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
+    expectedExit: number;
+    expectBlocked?: boolean;
+  }>([
+    {
+      name: "explicit approval selects custom allow_once option ID (never persistent grant)",
+      options: [
+        { optionId: "opt-always-persist", name: "Always allow", kind: "allow_always" },
+        { optionId: "opt-custom-once-42", name: "Allow once", kind: "allow_once" },
+        { optionId: "opt-reject-1", name: "Reject", kind: "reject_once" },
+      ],
+      callback: () => ({ action: "approve" }),
+      expectedWireOutcome: { outcome: "selected", optionId: "opt-custom-once-42" },
+      expectedExit: 0,
+    },
+    {
+      name: "without a callback cancels pending request and reports blocked input (exit 3)",
+      options: [
+        { optionId: "opt-once-1", name: "Allow once", kind: "allow_once" },
+        { optionId: "opt-always-1", name: "Always allow", kind: "allow_always" },
+      ],
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "supervisor refusal cancels pending request and reports blocked input (exit 3)",
+      options: [{ optionId: "opt-once-1", name: "Allow once", kind: "allow_once" }],
+      callback: () => ({ action: "refuse", reason: "command rejected by policy" }),
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "decision timeout cancels pending request and reports blocked input (exit 3)",
+      options: [{ optionId: "opt-once-1", name: "Allow once", kind: "allow_once" }],
+      callback: () => new Promise<DriverPermissionDecision>(() => {}),
+      decisionTimeoutMs: 30,
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "unavailable allow_once option (persistent only) cancels and never selects allow_always",
+      options: [
+        { optionId: "opt-always-only", name: "Allow always", kind: "allow_always" },
+        { optionId: "opt-reject-1", name: "Reject", kind: "reject_once" },
+      ],
+      callback: () => ({ action: "approve" }),
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "explicitly requesting an allow_always optionId is refused and cancelled (never persistent grant)",
+      options: [
+        { optionId: "opt-always-1", name: "Allow always", kind: "allow_always" },
+        { optionId: "opt-once-1", name: "Allow once", kind: "allow_once" },
+      ],
+      callback: () => ({ action: "approve", optionId: "opt-always-1" }),
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+  ])(
+    "permission policy: $name",
+    async ({ options, callback, decisionTimeoutMs, expectedWireOutcome, expectedExit, expectBlocked }) => {
+      const seenProposals: DriverPermissionProposal[] = [];
+      const secretArg = "sk-unredacted-supervisor-secret-99999";
+      const harness = makeHeadlessHarness({
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          child.requestClient("perm-req-1", "session/request_permission", {
+            sessionId: sid,
+            toolCall: {
+              toolCallId: "tc-perm-policy",
+              title: "Execute bash",
+              name: "bash",
+              rawInput: { command: "echo hi", apiKey: secretArg },
+              content: [{ kind: "text", text: `secret=${secretArg}` }],
+            },
+            options,
+          });
+        },
+        onMessage: (msg, child) => {
+          if (msg.id === "perm-req-1" && !msg.method) {
+            const promptReq = harness.servers[0]!.requests.find((r) => r.method === "session/prompt");
+            if (promptReq?.id != null) {
+              child.notify("session/update", {
+                sessionId: String(promptReq.params.sessionId ?? ""),
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "after perm" } },
+              });
+              child.respond(promptReq.id, { stopReason: "end_turn" });
+            }
+            return true;
+          }
+          return false;
+        },
+      });
+
+      const wrappedCallback = callback
+        ? (proposal: DriverPermissionProposal) => {
+            seenProposals.push(proposal);
+            return callback(proposal);
+          }
+        : undefined;
+
+      const exitCode = await runHeadless(
+        ["-p", "run tool", "--json", ...(decisionTimeoutMs ? ["--timeout", "5000"] : [])],
+        {
+          bootstrapDeps: harness.bootstrapDeps,
+          stdout: harness.stdout,
+          stderr: harness.stderr,
+          signals: false,
+          ...(wrappedCallback ? { onPermissionRequest: wrappedCallback } : {}),
+          ...(decisionTimeoutMs ? { permissionDecisionTimeoutMs: decisionTimeoutMs } : {}),
+        },
+      );
+
+      expect(exitCode).toBe(expectedExit);
+      const server = harness.servers[0]!;
+      expect(server.invariantErrors).toEqual([]);
+
+      const clientReply = server.clientResponses.find((r) => r.id === "perm-req-1");
+      expect(clientReply?.result).toEqual({ outcome: expectedWireOutcome });
+
+      // Supervisor channel receives full unredacted proposal, while NDJSON stdout stays redacted.
+      const rawStdout = harness.readStdout();
+      expect(rawStdout).not.toContain(secretArg);
+      if (wrappedCallback) {
+        expect(seenProposals).toHaveLength(1);
+        expect(seenProposals[0]).toMatchObject({
+          sessionId: "s-1",
+          toolCallId: "tc-perm-policy",
+          title: "Execute bash",
+          name: "bash",
+          rawInput: { command: "echo hi", apiKey: secretArg },
+          options,
+        });
+        expect(seenProposals[0]!.requestId).toBeTruthy();
+      }
+
+      const { result } = assertStrictNdjson(rawStdout);
+      expect(result.exitCode).toBe(expectedExit);
+      if (expectBlocked) {
+        expect(result).toMatchObject({ ok: false, outcome: "blocked_input", blockedBy: "permission" });
+      } else {
+        expect(result).toMatchObject({ ok: true, outcome: "success" });
+      }
+    },
+  );
+
+  it("drops a stale permission reply after FIFO replacement without approving the next request", async () => {
+    const callbacks: Array<{
+      proposal: DriverPermissionProposal;
+      resolve: (decision: DriverPermissionDecision) => void;
+    }> = [];
+    let promptMsgId: number | string | undefined;
+
+    const harness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        promptMsgId = msg.id!;
+        const sid = String(msg.params?.sessionId ?? "");
+        // Queue TWO permission requests in FIFO order on the same session.
+        child.requestClient("perm-fifo-1", "session/request_permission", {
+          sessionId: sid,
+          toolCall: { toolCallId: "tc-fifo-1", title: "First command", name: "bash" },
+          options: [{ optionId: "opt-once-first", name: "Allow once", kind: "allow_once" }],
+        });
+        child.requestClient("perm-fifo-2", "session/request_permission", {
+          sessionId: sid,
+          toolCall: { toolCallId: "tc-fifo-2", title: "Second dangerous command", name: "bash" },
+          options: [{ optionId: "opt-once-second", name: "Allow once", kind: "allow_once" }],
+        });
+      },
+      onMessage: (msg, child) => {
+        if (msg.id === "perm-fifo-2" && !msg.method && promptMsgId != null) {
+          child.respond(promptMsgId, { stopReason: "end_turn" });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const driver = createSessionDriver({
+      signals: false,
+      bootstrapDeps: harness.bootstrapDeps,
+      bounds: { permissionDecisionTimeoutMs: 5_000 },
+      onPermissionRequest: (proposal) =>
+        new Promise<DriverPermissionDecision>((resolve) => {
+          callbacks.push({ proposal, resolve });
+        }),
+    });
+    cleanups.push(() => driver.stop());
+    const started = await driver.start();
+
+    const turnPromise = driver.send("two permissions");
+    await vi.waitFor(() => expect(callbacks).toHaveLength(1));
+    const first = callbacks[0]!;
+    expect(first.proposal.toolCallId).toBe("tc-fifo-1");
+
+    // Replace FIFO head #1 externally (e.g. cancelled) so #2 becomes the new FIFO head BEFORE callback #1 replies.
+    driver.engine!.client.resolvePermission(started.sessionId, { outcome: "cancelled" }, first.proposal.requestId);
+    await vi.waitFor(() => expect(callbacks).toHaveLength(2));
+    const second = callbacks[1]!;
+    expect(second.proposal.toolCallId).toBe("tc-fifo-2");
+    expect(second.proposal.requestId).not.toBe(first.proposal.requestId);
+
+    // Now callback #1 sends a LATE approval! It MUST be dropped and MUST NOT approve request #2.
+    first.resolve({ action: "approve" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.servers[0]!.clientResponses.find((r) => r.id === "perm-fifo-2")).toBeUndefined();
+    expect(driver.getSession(started.sessionId)?.pendingPermission?.requestId).toBe(second.proposal.requestId);
+
+    // Now callback #2 explicitly refuses request #2.
+    second.resolve({ action: "refuse", reason: "second refused" });
+    const turn = await turnPromise;
+    expect(harness.servers[0]!.clientResponses.find((r) => r.id === "perm-fifo-1")?.result).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+    expect(harness.servers[0]!.clientResponses.find((r) => r.id === "perm-fifo-2")?.result).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+    expect(turn.blockedInput).toMatchObject({ reason: "permission", toolCallId: "tc-fifo-2" });
+
+    await driver.stop();
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+  });
+
+  it("observes a blocked Builder permission request even while its Planner has focus and preserves blocked_input across teardown cancellation", async () => {
+    let parentId = "";
+    let builderId = "";
+    const mcpCleanups: Array<() => Promise<void> | void> = [];
+    cleanups.push(async () => {
+      while (mcpCleanups.length > 0) await mcpCleanups.pop()!();
+    });
+
+    const heldPrompts = new Map<string, () => void>();
+    const harness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const sid = parentId ? "s-unfocused-builder" : "s-focused-planner";
+        if (!parentId) parentId = sid;
+        else builderId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid === parentId) {
+          heldPrompts.set(sid, () => child.respond(msg.id!, { stopReason: "cancelled" }));
+          const newReq = harness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+          void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+            mcpCleanups.push(() => mcp.close());
+            await mcp.callDelegateTask({ task: "builder needing approval" }).catch(() => {});
+          });
+          return;
+        }
+        // Unfocused Builder requests permission and holds its turn until teardown cancels it.
+        heldPrompts.set(sid, () => child.respond(msg.id!, { stopReason: "cancelled" }));
+        child.requestClient("builder-perm-1", "session/request_permission", {
+          sessionId: sid,
+          toolCall: { toolCallId: "tc-builder-perm", title: "Write file", name: "edit" },
+          options: [{ optionId: "opt-builder-once", name: "Allow once", kind: "allow_once" }],
+        });
+      },
+      onSessionCancel: (msg) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        heldPrompts.get(sid)?.();
+        heldPrompts.delete(sid);
+      },
+    });
+
+    // Unattended runHeadless (no callback): Planner keeps focus, Builder triggers permission,
+    // runner cancels permission + triggers teardown cancellation, and STILL reports exit 3 with original cause!
+    const exitCode = await runHeadless(["-p", "delegate to builder", "--json", "--orchestrator"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+    });
+
+    expect(exitCode).toBe(3);
+    expect(builderId).toBe("s-unfocused-builder");
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+    const permReply = harness.servers[0]!.clientResponses.find((r) => r.id === "builder-perm-1");
+    expect(permReply?.result).toEqual({ outcome: { outcome: "cancelled" } });
+
+    const { events, result } = assertStrictNdjson(harness.readStdout());
+    expect(
+      events.some((e) => e.type === "permission" && e.state === "requested" && e.sessionId === "s-unfocused-builder"),
+    ).toBe(true);
+    expect(events.some((e) => e.type === "blocked_input" && e.sessionId === "s-unfocused-builder")).toBe(true);
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      outcome: "blocked_input",
+      blockedBy: "permission",
+      blockedSessionId: "s-unfocused-builder",
+    });
+  });
+
+  it("handles waiting_input explicitly in a scenario via the normal path, and never lets resolved prompts mask cancel, transport loss, pending work, or error stops", async () => {
+    // 1. waiting_input answered explicitly through the normal send() path (no wrappers)
+    let turnNum = 0;
+    const askHarness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        turnNum += 1;
+        const sid = String(msg.params?.sessionId ?? "");
+        if (turnNum === 1) {
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-ask-scenario",
+              name: "ask_question",
+              title: "Ask question",
+              status: "pending",
+              rawInput: { questions: [{ question: "Deploy now?", options: ["Yes", "No"] }] },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
+        const answer = String((msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "");
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Answered: ${answer}` } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const askDriver = createSessionDriver({ signals: false, bootstrapDeps: askHarness.bootstrapDeps });
+    cleanups.push(() => askDriver.stop());
+    await askDriver.start();
+    const first = await askDriver.send("start deploy");
+    expect(first.status).toBe("waiting_input");
+    expect(first.waitingInput).toBe(true);
+    expect(first.pendingQuestions).toEqual([{ question: "Deploy now?", options: ["Yes", "No"] }]);
+    expect(first.blockedInput).toMatchObject({ reason: "question", toolCallId: "tc-ask-scenario" });
+
+    // Scenario answers explicitly through normal send() path — sent verbatim with zero wrapper text!
+    const second = await askDriver.send("Yes");
+    expect(second.status).toBe("done");
+    expect(second.waitingInput).toBe(false);
+    expect(second.output).toBe("Answered: Yes");
+    expect(askHarness.servers[0]!.prompts[1]).toEqual({
+      sessionId: "s-1",
+      prompt: [{ type: "text", text: "Yes" }],
+    });
+    await askDriver.stop();
+    expect(askHarness.servers[0]!.invariantErrors).toEqual([]);
+
+    // 2. Resolved prompt promise must NOT mask error stop, refusal, cancellation, transport loss, or pending child work.
+    for (const stopReason of ["error", "refusal", "max_tokens", "cancelled"] as const) {
+      const stopHarness = makeHeadlessHarness({
+        onSessionPrompt: (msg, child) => {
+          child.respond(msg.id!, { stopReason });
+        },
+      });
+      const code = await runHeadless(["-p", `stop ${stopReason}`, "--json"], {
+        bootstrapDeps: stopHarness.bootstrapDeps,
+        stdout: stopHarness.stdout,
+        stderr: stopHarness.stderr,
+        signals: false,
+      });
+      expect(code).toBe(1);
+      expect(stopHarness.servers[0]!.invariantErrors).toEqual([]);
+      const { result } = assertStrictNdjson(stopHarness.readStdout());
+      expect(result.ok).toBe(false);
+      expect(result.exitCode).toBe(1);
+      expect(result.stopReason).toBe(stopReason);
+    }
+
+    // 3. Transport loss (agy acp crash mid-turn) must NOT be masked as success.
+    const crashHarness = makeHeadlessHarness({
+      onSessionPrompt: (_msg, child) => {
+        setImmediate(() => child.crash(1));
+      },
+    });
+    const crashCode = await runHeadless(["-p", "crash mid-turn", "--json"], {
+      bootstrapDeps: crashHarness.bootstrapDeps,
+      stdout: crashHarness.stdout,
+      stderr: crashHarness.stderr,
+      signals: false,
+    });
+    expect(crashCode).toBe(1);
+    expect(crashHarness.servers[0]!.invariantErrors).toEqual([]);
+    const crashRes = assertStrictNdjson(crashHarness.readStdout()).result;
+    expect(crashRes).toMatchObject({ ok: false, exitCode: 1, outcome: "runtime_error" });
+
+    // 4. Pending background child work when one-shot parent returns must NOT be masked as exit 0.
+    let pendingParentId = "";
+    const pendingMcps: Array<() => void> = [];
+    cleanups.push(() => {
+      while (pendingMcps.length > 0) pendingMcps.pop()!();
+    });
+    const pendingChildHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const sid = pendingParentId ? "s-bg-pending" : "s-parent-early-return";
+        if (!pendingParentId) pendingParentId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid !== pendingParentId) {
+          // Hold background child open until teardown.
+          return;
+        }
+        const newReq = pendingChildHarness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+        void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+          pendingMcps.push(() => mcp.close());
+          await mcp.callDelegateTask({ task: "slow background task", mode: "background" });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        });
+      },
+    });
+    const pendingCode = await runHeadless(["-p", "launch background", "--json", "--orchestrator"], {
+      bootstrapDeps: pendingChildHarness.bootstrapDeps,
+      stdout: pendingChildHarness.stdout,
+      stderr: pendingChildHarness.stderr,
+      signals: false,
+    });
+    expect(pendingCode).toBe(1);
+    expect(pendingChildHarness.servers[0]!.invariantErrors).toEqual([]);
+    const pendingRes = assertStrictNdjson(pendingChildHarness.readStdout()).result;
+    expect(pendingRes.ok).toBe(false);
+    expect(pendingRes.exitCode).toBe(1);
+    expect(pendingRes.outstandingChildTaskIds?.length).toBeGreaterThan(0);
+  });
+
+  it("exercises two independent sessions, crash with one closed session, persist/reopen with same settings/folder, and post-parent child follow-up exactly once", async () => {
+    // 1. Two sessions progressing independently
+    const held = new Map<string, () => void>();
+    const parallelHarness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid === "s-1") {
+          held.set(sid, () => {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply A" } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          });
+          return;
+        }
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply B" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const parallelDriver = createSessionDriver({ signals: false, bootstrapDeps: parallelHarness.bootstrapDeps });
+    cleanups.push(() => parallelDriver.stop());
+    const started1 = await parallelDriver.start();
+    const sid2 = await parallelDriver.createSession();
+    const turnA = parallelDriver.send("slow A", { sessionId: started1.sessionId });
+    await vi.waitFor(() => expect(held.has(started1.sessionId)).toBe(true));
+    // Session B completes independently while session A is still held.
+    const turnB = await parallelDriver.send("fast B", { sessionId: sid2 });
+    expect(turnB.status).toBe("done");
+    expect(turnB.output).toBe("reply B");
+    held.get(started1.sessionId)!();
+    const resA = await turnA;
+    expect(resA.status).toBe("done");
+    expect(resA.output).toBe("reply A");
+
+    // 2. Crash with one closed session: closed session must NOT be reloaded; open session IS reloaded.
+    await parallelDriver.closeSession(sid2);
+    const loadsBeforeCrash = parallelHarness.servers[0]!.requests.filter((r) => r.method === "session/load").length;
+    parallelHarness.servers[0]!.children[0]!.crash(1);
+    await vi.waitFor(() =>
+      expect(parallelHarness.servers[0]!.requests.filter((r) => r.method === "session/load").length).toBeGreaterThan(
+        loadsBeforeCrash,
+      ),
+    );
+    const reloadedIds = parallelHarness.servers[0]!.requests.filter((r) => r.method === "session/load").map(
+      (r) => r.params.sessionId,
+    );
+    expect(reloadedIds).toContain(started1.sessionId);
+    expect(reloadedIds).not.toContain(sid2);
+    await parallelDriver.stop();
+    expect(parallelHarness.servers[0]!.invariantErrors).toEqual([]);
+
+    // 3. Persist / reopen with the same settings and folder in a fresh SessionDriver
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-persist-reopen-"));
+    tempDirs.push(projectDir);
+    const h1 = makeHeadlessHarness({
+      onSessionNew: (msg, child) => child.respond(msg.id!, defaultSessionNewPayload("s-persisted-1")),
+    });
+    const d1 = createSessionDriver({
+      cwd: projectDir,
+      preserveStateOnStop: true,
+      settings: { modelId: "claude-opus-5-5", effort: "low", modeId: "plan" },
+      signals: false,
+      bootstrapDeps: h1.bootstrapDeps,
+    });
+    const s1 = await d1.start();
+    const savedStateHome = s1.stateHome;
+    tempDirs.push(savedStateHome);
+    await d1.send("first session prompt");
+    await d1.stop({ keepState: true, keepWorkspace: true });
+
+    const h2 = makeHeadlessHarness({
+      onSessionNew: (msg, child) => child.respond(msg.id!, defaultSessionNewPayload("s-reopened-boot")),
+    });
+    const d2 = createSessionDriver({
+      cwd: projectDir,
+      stateHome: savedStateHome,
+      signals: false,
+      bootstrapDeps: h2.bootstrapDeps,
+    });
+    cleanups.push(() => d2.stop());
+    const s2 = await d2.start();
+    expect(s2.launchFolder).toBe(s1.launchFolder);
+    const resumed = await d2.resume(s1.sessionId);
+    expect(resumed.sessionId).toBe(s1.sessionId);
+    expect(resumed.cwd).toBe(s1.launchFolder);
+    const reopenedSession = d2.getSession(s1.sessionId)!;
+    expect(reopenedSession.modelId).toBe("claude-opus-5-5");
+    expect(reopenedSession.thoughtLevel).toBe("low");
+    expect(reopenedSession.modeId).toBe("plan");
+    await d2.stop();
+    expect(h1.servers[0]!.invariantErrors).toEqual([]);
+    expect(h2.servers[0]!.invariantErrors).toEqual([]);
+
+    // 4. Scenario waits for child AFTER parent returns and sends follow-up EXACTLY once.
+    let parentSessionId = "";
+    let releaseChild!: () => void;
+    const childGate = new Promise<void>((r) => (releaseChild = r));
+    const followMcps: Array<() => void> = [];
+    cleanups.push(() => {
+      while (followMcps.length > 0) followMcps.pop()!();
+    });
+    const followHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const sid = parentSessionId ? "s-bg-child" : "s-bg-parent";
+        if (!parentSessionId) parentSessionId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        const text = String((msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "");
+        if (sid !== parentSessionId) {
+          void childGate.then(() => {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "child work done" } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          });
+          return;
+        }
+        if (text === "start work") {
+          const newReq = followHarness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+          void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+            followMcps.push(() => mcp.close());
+            await mcp.callDelegateTask({ task: "async build", mode: "background" });
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "delegated" } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          });
+          return;
+        }
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "follow-up settled" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const followDriver = createSessionDriver({
+      settings: { role: "planner", orchestrator: { enabled: true } },
+      signals: false,
+      bootstrapDeps: followHarness.bootstrapDeps,
+    });
+    cleanups.push(() => followDriver.stop());
+    await followDriver.start();
+    const initialTurn = await followDriver.send("start work");
+    expect(initialTurn.parentReleased).toBe(true);
+    expect(initialTurn.outstandingChildTaskIds).toHaveLength(1);
+    const bgTaskId = initialTurn.outstandingChildTaskIds[0]!;
+
+    // Wait for child AFTER parent returned, then send follow-up exactly once.
+    const settledWait = followDriver.waitFor("children_settled", { sessionId: parentSessionId });
+    releaseChild();
+    await followDriver.waitFor("child_completed", { taskId: bgTaskId });
+    await settledWait;
+
+    const followUpTurn = await followDriver.send("summarize child result");
+    expect(followUpTurn.status).toBe("done");
+    expect(followUpTurn.output).toBe("follow-up settled");
+    expect(followUpTurn.outstandingChildTaskIds).toEqual([]);
+    const parentPrompts = followHarness.servers[0]!.prompts.filter((p) => p.sessionId === parentSessionId);
+    expect(parentPrompts).toHaveLength(2);
+    expect(parentPrompts[1]?.prompt).toEqual([{ type: "text", text: "summarize child result" }]);
+    await followDriver.stop();
+    expect(followHarness.servers[0]!.invariantErrors).toEqual([]);
   });
 });
