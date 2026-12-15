@@ -11,6 +11,9 @@ import {
   SessionDriverError,
   type SessionDriverOptions,
 } from "../../scripts/lib/session-driver.js";
+import { parseNdjsonEvents, type HeadlessEvent, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
+import { createBoundedStderrWriter, createHeadlessRedactor } from "../../scripts/lib/headless-redaction.js";
+import { runHeadless } from "../../scripts/headless-runner.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { createLoggedStream, teardownChildAndConnection } from "../../src/acp/transport.js";
 import {
@@ -6290,5 +6293,572 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     expect((await brokenWait).reason).toBe("broken_stdout");
     expect(fs.existsSync(iso5.stateHome)).toBe(false);
     assertNoInvariantsOrLiveChildren(ctx5.servers);
+  });
+});
+
+describe("headless runner and NDJSON events (in-process over createConnectedClient)", () => {
+  const tempDirs: string[] = [];
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  const makeQuotaStub = () =>
+    ({
+      start: vi.fn(),
+      dispose: vi.fn(),
+      getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+      subscribe: () => () => {},
+    }) as unknown as QuotaManager;
+
+  function makeHeadlessHarness(
+    handlers: FakeAgyHandlers = {},
+    extraDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {},
+  ) {
+    const servers: FakeAgyServer[] = [];
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on("data", (chunk: Buffer | string) => {
+      stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8"));
+    });
+    stderr.on("data", (chunk: Buffer | string) => {
+      stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8"));
+    });
+    const bootstrapDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+      resolveLaunchFolders: async (dir) => ({ sessionFolder: dir, projectRoot: dir }),
+      quotaManager: makeQuotaStub(),
+      createClient: (options) => {
+        const { server, client } = createConnectedClient(handlers, {
+          store: options.store,
+          debugLogger: options.debugLogger,
+          isolated: options.isolated,
+          orchestratorConfig: options.orchestratorConfig,
+          autoCompactOverride: options.autoCompactOverride,
+          killGraceMs: 30,
+        });
+        servers.push(server);
+        return client;
+      },
+      ...extraDeps,
+    };
+    const readStdout = () => Buffer.concat(stdoutChunks).toString("utf8");
+    const readStderr = () => Buffer.concat(stderrChunks).toString("utf8");
+    return { servers, bootstrapDeps, stdout, stderr, readStdout, readStderr };
+  }
+
+  function assertStrictNdjson(raw: string): { events: HeadlessEvent[]; result: HeadlessResultEvent } {
+    const events = parseNdjsonEvents(raw);
+    expect(events.length).toBeGreaterThan(0);
+    let prevSeq = 0;
+    let prevTs = 0;
+    for (const ev of events) {
+      expect(ev.v).toBe(1);
+      expect(ev.seq).toBe(prevSeq + 1);
+      expect(ev.ts).toBeGreaterThanOrEqual(prevTs);
+      prevSeq = ev.seq;
+      prevTs = ev.ts;
+    }
+    const results = events.filter((e): e is HeadlessResultEvent => e.type === "result");
+    expect(results).toHaveLength(1);
+    expect(events.at(-1)?.type).toBe("result");
+    return { events, result: results[0]! };
+  }
+
+  it("emits ordered v1 NDJSON covering startup, settings RPCs, Planner bridge, tool/usage/output, child lifecycle, redaction, and final result", async () => {
+    let parentId = "";
+    let bridgeToken = "";
+    const mcpCleanups: Array<() => Promise<void> | void> = [];
+    cleanups.push(async () => {
+      while (mcpCleanups.length > 0) await mcpCleanups.pop()!();
+    });
+
+    const harness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const mcpServers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+        const tokenEntry = mcpServers[0]?.env?.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN");
+        if (tokenEntry) {
+          bridgeToken = tokenEntry.value;
+        }
+        const sid = parentId ? `s-builder-${harness.servers[0]!.requests.length}` : "s-planner-1";
+        if (!parentId) parentId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid !== parentId) {
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "builder result" } },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
+        const newReq = harness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+        void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+          mcpCleanups.push(() => mcp.close());
+          // Trigger real MCP bridge events (connect, initialize, tools/list, tools/call) and background child lifecycle.
+          const bg = await mcp.callDelegateTask({ task: "child check", mode: "background" });
+          const bgTaskId = String(bg.task_id);
+          // Poll task_status over the real MCP bridge until the background Builder settles.
+          await vi.waitFor(async () => {
+            const st = await mcp.callTaskStatus({ task_id: bgTaskId });
+            expect(st.status).toBe("completed");
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-1",
+              name: "fetch",
+              title: "API Call",
+              kind: "fetch",
+              status: "in_progress",
+              rawInput: {
+                url: "https://api.example.test/v1",
+                apiKey: "sk-live-secret-key-9876543210",
+                authorization: `Bearer ${bridgeToken}`,
+                image: { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB" },
+              },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed" },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "usage_update", used: 3200, size: 128_000 },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: `pong ok token=${bridgeToken}` },
+            },
+          });
+          child.respond(msg.id!, {
+            stopReason: "end_turn",
+            usage: { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
+          });
+        });
+      },
+    });
+
+    const exitCode = await runHeadless(
+      [
+        "-p",
+        "ping verbatim",
+        "--json",
+        "--model",
+        "claude-opus-5-5",
+        "--effort",
+        "low",
+        "--mode",
+        "plan",
+        "--orchestrator",
+      ],
+      {
+        bootstrapDeps: harness.bootstrapDeps,
+        stdout: harness.stdout,
+        stderr: harness.stderr,
+        signals: false,
+      },
+    );
+
+    expect(exitCode).toBe(0);
+    const server = harness.servers[0]!;
+    expect(server.invariantErrors).toEqual([]);
+    // Prompt bytes sent unchanged with zero wrappers.
+    expect(server.prompts[0]).toEqual({
+      sessionId: "s-planner-1",
+      prompt: [{ type: "text", text: "ping verbatim" }],
+    });
+    // Picker changes went through model/config RPCs.
+    expect(
+      server.requests.some((r) => r.method === "session/set_model" && r.params.modelId === "claude-opus-5-5"),
+    ).toBe(true);
+    expect(
+      server.requests.some(
+        (r) =>
+          r.method === "session/set_config_option" && r.params.configId === "thought_level" && r.params.value === "low",
+      ),
+    ).toBe(true);
+    expect(
+      server.requests.some(
+        (r) => r.method === "session/set_config_option" && r.params.configId === "mode" && r.params.value === "plan",
+      ),
+    ).toBe(true);
+
+    const rawStdout = harness.readStdout();
+    const rawStderr = harness.readStderr();
+    expect(bridgeToken.length).toBeGreaterThanOrEqual(16);
+    // Secrets, sensitive args, and base64 image payloads must never leak to stdout or stderr.
+    for (const leaked of [bridgeToken, "sk-live-secret-key-9876543210", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"]) {
+      expect(rawStdout).not.toContain(leaked);
+      expect(rawStderr).not.toContain(leaked);
+    }
+
+    const { events, result } = assertStrictNdjson(rawStdout);
+    const types = events.map((e) => e.type);
+    expect(types).toEqual(
+      expect.arrayContaining([
+        "startup",
+        "settings",
+        "turn_started",
+        "bridge",
+        "child_started",
+        "child_completed",
+        "children_settled",
+        "tool_call",
+        "output",
+        "usage",
+        "turn_released",
+        "stopped",
+        "result",
+      ]),
+    );
+    expect(types.indexOf("startup")).toBeLessThan(types.indexOf("settings"));
+    expect(types.indexOf("settings")).toBeLessThan(types.indexOf("turn_started"));
+    expect(types.indexOf("turn_started")).toBeLessThan(types.indexOf("turn_released"));
+    expect(types.indexOf("turn_released")).toBeLessThan(types.indexOf("stopped"));
+    expect(types.indexOf("stopped")).toBeLessThan(types.indexOf("result"));
+
+    expect(result).toMatchObject({
+      v: 1,
+      type: "result",
+      ok: true,
+      exitCode: 0,
+      outcome: "success",
+      sessionId: "s-planner-1",
+      turnId: 1,
+      settings: { modelId: "claude-opus-5-5", effort: "low", modeId: "plan", role: "planner" },
+    });
+    expect(result.usage?.turnUsage?.totalTokens).toBe(125);
+    expect(result.usage?.contextUsage).toEqual({ used: 3200, size: 128_000 });
+  });
+
+  it("emits permission and question events and reports blocked input (exit 3) on waiting_input", async () => {
+    const harness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-q-1",
+            name: "ask_question",
+            title: "Ask question",
+            status: "pending",
+            rawInput: {
+              questions: [{ question: "Proceed with migration?", options: ["Yes", "No"] }],
+            },
+          },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const exitCode = await runHeadless(["-p", "migrate", "--json"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+    });
+    expect(exitCode).toBe(3);
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+    const { events, result } = assertStrictNdjson(harness.readStdout());
+    expect(events.some((e) => e.type === "question" && e.toolCallId === "tc-q-1")).toBe(true);
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      outcome: "blocked_input",
+      blockedBy: "question",
+    });
+
+    // Also verify permission_requested / permission_cleared events when a permission is resolved.
+    const permHarness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        child.requestClient("perm-1", "session/request_permission", {
+          sessionId: sid,
+          toolCall: { toolCallId: "tc-perm-1", title: "Run command", name: "bash" },
+          options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+        });
+        setImmediate(() => {
+          // Resolve on client side via driver's client once permission appears.
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        });
+      },
+    });
+    const permExit = await runHeadless(["-p", "need perm", "--json"], {
+      bootstrapDeps: permHarness.bootstrapDeps,
+      stdout: permHarness.stdout,
+      stderr: permHarness.stderr,
+      signals: false,
+    });
+    expect(permExit).toBe(0);
+    expect(permHarness.servers[0]!.invariantErrors).toEqual([]);
+    const permParsed = assertStrictNdjson(permHarness.readStdout());
+    expect(permParsed.events.some((e) => e.type === "permission" && e.toolCallId === "tc-perm-1")).toBe(true);
+  });
+
+  it.each<{
+    name: string;
+    prompt: string;
+    availableCommands?: Array<{ name: string; description: string }>;
+    expectedExit: number;
+    expectReachedAgy: boolean;
+  }>([
+    {
+      name: "normal prompt with terminal escapes sent byte-for-byte",
+      prompt: "fix \u001b[31mthis\u001b[0m\nnow",
+      expectedExit: 0,
+      expectReachedAgy: true,
+    },
+    {
+      name: "path exception (/etc/hosts explain) sent as normal prompt",
+      prompt: "/etc/hosts explain",
+      expectedExit: 0,
+      expectReachedAgy: true,
+    },
+    {
+      name: "advertised slash command forwarded verbatim",
+      prompt: "/compact keep tests",
+      availableCommands: [{ name: "compact", description: "Compact context" }],
+      expectedExit: 0,
+      expectReachedAgy: true,
+    },
+    {
+      name: "unadvertised slash command blocked from ACP",
+      prompt: "/not-advertised foo",
+      availableCommands: [{ name: "compact", description: "Compact context" }],
+      expectedExit: 1,
+      expectReachedAgy: false,
+    },
+    {
+      name: "bare slash blocked from ACP",
+      prompt: "/",
+      expectedExit: 1,
+      expectReachedAgy: false,
+    },
+    {
+      name: "local ! command kept out of ACP",
+      prompt: "!echo should-never-reach-acp",
+      expectedExit: 1,
+      expectReachedAgy: false,
+    },
+  ])("protocol invariant: $name", async ({ prompt, availableCommands, expectedExit, expectReachedAgy }) => {
+    const harness = makeHeadlessHarness({
+      ...(availableCommands ? { availableCommands } : {}),
+    });
+    const exitCode = await runHeadless(["-p", prompt, "--json"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+    });
+    expect(exitCode).toBe(expectedExit);
+    const server = harness.servers[0]!;
+    expect(server.invariantErrors).toEqual([]);
+    if (expectReachedAgy) {
+      expect(server.prompts).toEqual([{ sessionId: "s-1", prompt: [{ type: "text", text: prompt }] }]);
+    } else {
+      expect(server.prompts).toEqual([]);
+      const { events, result } = assertStrictNdjson(harness.readStdout());
+      expect(events.some((e) => e.type === "invariant_failure")).toBe(true);
+      expect(result.outcome).toBe("invariant_failure");
+    }
+  });
+
+  it.each<{
+    name: string;
+    argv: string[];
+    handlers?: FakeAgyHandlers;
+    expectedOutcome: "invalid_invocation" | "preflight_failed";
+    expectSettingsRejected?: boolean;
+  }>([
+    {
+      name: "missing prompt",
+      argv: ["--json"],
+      expectedOutcome: "invalid_invocation",
+    },
+    {
+      name: "empty prompt",
+      argv: ["-p", "", "--json"],
+      expectedOutcome: "invalid_invocation",
+    },
+    {
+      name: "unknown flag",
+      argv: ["-p", "ping", "--json", "--bogus"],
+      expectedOutcome: "invalid_invocation",
+    },
+    {
+      name: "invalid --cwd",
+      argv: ["-p", "ping", "--json", "--cwd", path.join(os.tmpdir(), "sgy-headless-missing-dir")],
+      expectedOutcome: "preflight_failed",
+    },
+    {
+      name: "unadvertised --model",
+      argv: ["-p", "ping", "--json", "--model", "does-not-exist"],
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "unadvertised --mode",
+      argv: ["-p", "ping", "--json", "--mode", "auto"],
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "unapplied silent no-op --mode",
+      argv: ["-p", "ping", "--json", "--mode", "plan"],
+      handlers: {
+        onSetConfigOption: (msg, child) => {
+          child.respond(msg.id!, {
+            configOptions: [
+              {
+                id: "mode",
+                category: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "plan", name: "Plan" },
+                ],
+              },
+            ],
+          });
+        },
+      },
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+  ])(
+    "rejects $name with exit 2 and no prompt sent",
+    async ({ argv, handlers, expectedOutcome, expectSettingsRejected }) => {
+      const harness = makeHeadlessHarness(handlers);
+      const exitCode = await runHeadless(argv, {
+        bootstrapDeps: harness.bootstrapDeps,
+        stdout: harness.stdout,
+        stderr: harness.stderr,
+        signals: false,
+      });
+      expect(exitCode).toBe(2);
+      for (const server of harness.servers) {
+        expect(server.invariantErrors).toEqual([]);
+        expect(server.prompts).toEqual([]);
+      }
+      const { events, result } = assertStrictNdjson(harness.readStdout());
+      expect(result).toMatchObject({ ok: false, exitCode: 2, outcome: expectedOutcome });
+      if (expectSettingsRejected) {
+        expect(events.some((e) => e.type === "settings" && e.status === "rejected")).toBe(true);
+      }
+      expect(harness.readStderr().length).toBeGreaterThan(0);
+    },
+  );
+
+  it("redacts secrets, images, and sensitive args and bounds stderr UTF-8 safely", () => {
+    const redactor = createHeadlessRedactor();
+    const secret = "a".repeat(64);
+    redactor.addSecret(secret);
+
+    const scrubbed = redactor.redactValue({
+      token: "tok-123",
+      apiKey: "sk-proj-secret1234567890",
+      nested: {
+        env: [{ name: "SUPERGRAVITY_MCP_TOKEN", value: "plain-token-value" }],
+        image: { type: "image", mimeType: "image/png", data: "QUJDREVGR0hJSktMTU5PUA==" },
+      },
+      note: `Bearer my-secret-jwt-token and data:image/png;base64,QUJDRA== and \u001b[31m${secret}\u001b[0m`,
+      safe: "keep me",
+    });
+    const serialized = JSON.stringify(scrubbed);
+    for (const forbidden of [
+      secret,
+      "tok-123",
+      "sk-proj-secret1234567890",
+      "plain-token-value",
+      "QUJDREVGR0hJSktMTU5PUA==",
+      "my-secret-jwt-token",
+      "QUJDRA==",
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
+    expect(scrubbed.safe).toBe("keep me");
+
+    // Bounded stderr never exceeds maxBytes, never splits multi-byte UTF-8, and redacts secrets.
+    const chunks: Buffer[] = [];
+    const target = new PassThrough();
+    target.on("data", (c: Buffer | string) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c, "utf8")));
+    const writer = createBoundedStderrWriter(target, redactor, 48);
+    writer.write(`warn ${secret}\n`);
+    writer.write("🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀\n");
+    const out = Buffer.concat(chunks).toString("utf8");
+    expect(out).not.toContain(secret);
+    expect(out).not.toContain("\uFFFD");
+    expect(Buffer.byteLength(out, "utf8")).toBeLessThanOrEqual(48);
+  });
+
+  it("preserves event ordering and clean NDJSON parsing with stderr warnings and split multi-byte UTF-8 output", async () => {
+    const harness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        // Write a raw JSON-RPC notification split mid-codepoint inside a 4-byte UTF-8 emoji.
+        const frame = Buffer.from(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "héllo 🚀 世界 — Café" },
+              },
+            },
+          })}\n`,
+          "utf8",
+        );
+        const emojiByte = frame.indexOf(0xf0);
+        expect(emojiByte).toBeGreaterThan(0);
+        child.stderr.write("agy child stderr warning\n");
+        child.stdout.write(frame.subarray(0, emojiByte + 2));
+        child.stdout.write(frame.subarray(emojiByte + 2));
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const exitCode = await runHeadless(["-p", "utf8", "--json"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+      extraWarnings: ["startup advisory warning"],
+    });
+
+    expect(exitCode).toBe(0);
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+    const rawStdout = harness.readStdout();
+    expect(rawStdout).not.toContain("\uFFFD");
+    expect(rawStdout).not.toContain("startup advisory warning");
+    expect(harness.readStderr()).toContain("startup advisory warning");
+    const { events, result } = assertStrictNdjson(rawStdout);
+    expect(result.output).toBe("héllo 🚀 世界 — Café");
+    expect(
+      events
+        .filter((e) => e.type === "output")
+        .map((e) => e.text)
+        .join(""),
+    ).toBe("héllo 🚀 世界 — Café");
   });
 });
