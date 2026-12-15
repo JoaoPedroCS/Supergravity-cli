@@ -1446,6 +1446,52 @@ describe("workspace root & filtering", () => {
     expect(await resolveWorkspaceRoot(nonGit)).toBe(fs.realpathSync(nonGit));
   });
 
+  it.runIf(isPosix)("aborts a held git lookup and terminates the git child process", async () => {
+    const tmp = fs.realpathSync.native(tmpDir("sgy-git-abort-"));
+    const binDir = path.join(tmp, "bin");
+    const repoDir = path.join(tmp, "linked");
+    const pidFile = path.join(tmp, "git.pid");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, ".git"), "gitdir: /nonexistent\n");
+    const fakeGit = path.join(binDir, "git");
+    fs.writeFileSync(
+      fakeGit,
+      `#!/bin/sh\necho $$ > "${pidFile}"\nexec "${process.execPath}" -e "setInterval(() => {}, 1000)"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${binDir}:${process.env.PATH ?? ""}`);
+    vi.stubEnv("GIT_DIR", undefined);
+    vi.stubEnv("GIT_WORK_TREE", undefined);
+
+    const controller = new AbortController();
+    let handle: { stop(): Promise<void>; stopSync(): void } | undefined;
+    const lookup = resolveLaunchFolders(repoDir, undefined, {
+      signal: controller.signal,
+      killGraceMs: 30,
+      onTermination: (h) => {
+        handle = h;
+      },
+    });
+
+    await vi.waitFor(() => expect(fs.existsSync(pidFile)).toBe(true));
+    const gitPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    expect(Number.isInteger(gitPid) && gitPid > 0).toBe(true);
+
+    controller.abort();
+    await expect(lookup).rejects.toThrow();
+    await handle?.stop();
+    await vi.waitFor(() => {
+      let alive = true;
+      try {
+        process.kill(gitPid, 0);
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(false);
+    });
+  });
+
   describe("resolveLaunchFolders: the session folder and the project root", () => {
     const git = (cwd: string, ...args: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
@@ -1601,13 +1647,23 @@ describe("workspace root & filtering", () => {
 // ---- policy static checks (AGENTS.md "Layering" and "Policy-safe agy access") ----
 describe("policy static checks over src/", () => {
   const SRC = path.join(REPO_ROOT, "src");
+  const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/;
+  const JSX_FILE_RE = /\.[jt]sx$/;
+
+  function selectSourceFiles(relPaths: readonly string[]): string[] {
+    return relPaths.map((rel) => rel.split(path.sep).join("/")).filter((rel) => SOURCE_FILE_RE.test(rel));
+  }
+
   const topDirs = fs
     .readdirSync(SRC, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name);
-  const files = (fs.readdirSync(SRC, { recursive: true }) as string[])
-    .filter((rel) => /\.(ts|tsx|mts|mjs|js)$/.test(rel))
-    .map((rel) => ({ rel: rel.split(path.sep).join("/"), text: fs.readFileSync(path.join(SRC, rel), "utf8") }));
+  const files = selectSourceFiles(
+    fs
+      .readdirSync(SRC, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.relative(SRC, path.join(entry.parentPath, entry.name))),
+  ).map((rel) => ({ rel, text: fs.readFileSync(path.join(SRC, rel), "utf8") }));
 
   /**
    * Allowed imports: same-level or downward.
@@ -1617,29 +1673,71 @@ describe("policy static checks over src/", () => {
    * - Level 1: `acp`, `store`, `git`, `input`, `types` (`types/acp.ts` imports `CheckoutInfo` from `acp`)
    * - Level 0: `domain`, `util`, `cli-args.ts` (shared rules, utilities and UI-free argument parsing)
    */
-  const DIR_LAYER: Record<string, number> = {
-    ui: 3,
-    mascot: 3,
-    engine: 2,
-    acp: 1,
-    store: 1,
-    git: 1,
-    input: 1,
-    types: 1,
-    domain: 0,
-    util: 0,
-  };
-  const ROOT_LAYER: Record<string, number> = {
-    cli: 4,
-    "react-runtime": 3,
-    "cli-args": 0,
-  };
+  const DIR_LAYER: ReadonlyMap<string, number> = new Map([
+    ["ui", 3],
+    ["mascot", 3],
+    ["engine", 2],
+    ["acp", 1],
+    ["store", 1],
+    ["git", 1],
+    ["input", 1],
+    ["types", 1],
+    ["domain", 0],
+    ["util", 0],
+  ]);
+  const ROOT_LAYER: ReadonlyMap<string, number> = new Map([
+    ["cli", 4],
+    ["react-runtime", 3],
+    ["cli-args", 0],
+  ]);
   const UI_RUNTIME_PACKAGE = /^(?:react|ink|react-reconciler|scheduler)(?:\/|$)/;
 
-  type Token = { kind: "ident" | "string" | "punct" | "other"; value: string };
+  type Token = {
+    kind: "ident" | "string" | "number" | "punct" | "template" | "other";
+    value: string;
+    canFollowWithRegex?: boolean;
+  };
+
+  const MULTI_PUNCT = [
+    ">>>=",
+    "===",
+    "!==",
+    ">>>",
+    "<<=",
+    ">>=",
+    "**=",
+    "&&=",
+    "||=",
+    "??=",
+    "...",
+    "=>",
+    "<=",
+    ">=",
+    "==",
+    "!=",
+    "&&",
+    "||",
+    "??",
+    "++",
+    "--",
+    "<<",
+    ">>",
+    "**",
+    "?.",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "%=",
+    "&=",
+    "|=",
+    "^=",
+  ] as const;
 
   const REGEX_PREV_PUNCT = new Set([
     "=",
+    "=>",
+    "...",
     "(",
     "[",
     "{",
@@ -1653,9 +1751,40 @@ describe("policy static checks over src/", () => {
     "+",
     "-",
     "*",
+    "/",
     "%",
     "^",
     "~",
+    "<",
+    ">",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "%=",
+    "**=",
+    "<<=",
+    ">>=",
+    ">>>=",
+    "&=",
+    "|=",
+    "^=",
+    "&&=",
+    "||=",
+    "??=",
+    "&&",
+    "||",
+    "??",
+    "==",
+    "!=",
+    "===",
+    "!==",
+    "<=",
+    ">=",
+    "<<",
+    ">>",
+    ">>>",
+    "**",
   ]);
   const REGEX_PREV_KW = new Set([
     "return",
@@ -1671,19 +1800,27 @@ describe("policy static checks over src/", () => {
     "await",
     "else",
     "do",
+    "instanceof",
+    "export",
+    "default",
   ]);
+  const STMT_PAREN_KW = new Set(["if", "while", "for", "with"]);
 
-  function tokenizeTs(text: string): Token[] {
+  function tokenizeTs(text: string, isJsx = false): Token[] {
     const tokens: Token[] = [];
     const n = text.length;
     let i = 0;
 
-    const canStartRegex = () => {
-      const prev = tokens[tokens.length - 1];
+    const canStartExpr = (prev: Token | undefined): boolean => {
       if (!prev) return true;
+      if (prev.canFollowWithRegex) return true;
       if (prev.kind === "punct") return REGEX_PREV_PUNCT.has(prev.value);
       if (prev.kind === "ident") return REGEX_PREV_KW.has(prev.value);
       return false;
+    };
+
+    const skipWhitespace = (): void => {
+      while (i < n && /\s/.test(text[i]!)) i += 1;
     };
 
     const skipComment = (): boolean => {
@@ -1706,44 +1843,22 @@ describe("policy static checks over src/", () => {
       while (i < n) {
         const ch = text[i++]!;
         if (ch === "\\") {
-          if (i < n) out += text[i++]!;
+          if (i < n) {
+            const escaped = text[i++]!;
+            if (escaped === "\r" && text[i] === "\n") i += 1;
+            else if (escaped !== "\n" && escaped !== "\r") out += escaped;
+          }
           continue;
         }
         if (ch === quote) break;
+        // Single/double-quoted strings cannot cross unescaped newlines in valid JS/TS.
+        if (ch === "\n" || ch === "\r") break;
         out += ch;
       }
       return out;
     };
 
-    const skipTemplateExpr = (): string => {
-      const exprStart = i;
-      let depth = 1;
-      while (i < n && depth > 0) {
-        if (skipComment()) continue;
-        const c = text[i]!;
-        if (c === '"' || c === "'") {
-          readQuoted(c);
-        } else if (c === "`") {
-          i += 1;
-          while (i < n) {
-            const x = text[i++]!;
-            if (x === "\\") i += 1;
-            else if (x === "`") break;
-            else if (x === "$" && text[i] === "{") {
-              i += 1;
-              skipTemplateExpr();
-            }
-          }
-        } else {
-          if (c === "{") depth += 1;
-          else if (c === "}") depth -= 1;
-          i += 1;
-        }
-      }
-      return text.slice(exprStart, i - 1);
-    };
-
-    const readTemplate = () => {
+    const readTemplate = (): void => {
       i += 1;
       let out = "";
       let hasExpr = false;
@@ -1757,93 +1872,355 @@ describe("policy static checks over src/", () => {
         if (ch === "$" && text[i] === "{") {
           hasExpr = true;
           i += 1;
-          tokens.push(...tokenizeTs(skipTemplateExpr()));
+          scanRange(true);
           continue;
         }
         out += ch;
       }
-      tokens.push(hasExpr ? { kind: "other", value: "" } : { kind: "string", value: out });
+      tokens.push(hasExpr ? { kind: "template", value: out } : { kind: "string", value: out });
     };
 
-    while (i < n) {
-      const ch = text[i]!;
-      if (/\s/.test(ch)) {
+    const skipJsxTypeArgs = (): void => {
+      if (text[i] !== "<") return;
+      let depth = 0;
+      while (i < n) {
+        if (skipComment()) continue;
+        const ch = text[i]!;
+        if (ch === '"' || ch === "'") {
+          readQuoted(ch);
+          continue;
+        }
+        if (ch === "<") depth += 1;
+        else if (ch === ">") {
+          depth -= 1;
+          i += 1;
+          if (depth <= 0) return;
+          continue;
+        }
         i += 1;
-        continue;
       }
-      if (skipComment()) continue;
-      if (ch === '"' || ch === "'") {
-        tokens.push({ kind: "string", value: readQuoted(ch) });
-        continue;
-      }
-      if (ch === "`") {
-        readTemplate();
-        continue;
-      }
-      if (ch === "/" && canStartRegex()) {
+    };
+
+    const scanJsxOpenTag = (): "self-closing" | "open" | "not-jsx" => {
+      const start = i;
+      i += 1; // skip `<`
+      if (text[i] === ">") {
         i += 1;
-        let inClass = false;
-        while (i < n) {
-          const c = text[i++]!;
-          if (c === "\\") {
-            i += 1;
+        return "open";
+      }
+      if (!/[A-Za-z_$]/.test(text[i] ?? "")) {
+        i = start;
+        return "not-jsx";
+      }
+      while (i < n && /[A-Za-z0-9_$.:-]/.test(text[i]!)) i += 1;
+      skipWhitespace();
+      // Distinguish TypeScript generic arrow params `<T,>` / `<T extends ...>` / `<T = ...>` from JSX.
+      if (text[i] === "," || text[i] === "=" || /^extends\b/.test(text.slice(i))) {
+        i = start;
+        return "not-jsx";
+      }
+      if (text[i] === "<") skipJsxTypeArgs();
+      while (i < n) {
+        skipWhitespace();
+        if (skipComment()) continue;
+        if (text[i] === "/" && text[i + 1] === ">") {
+          i += 2;
+          return "self-closing";
+        }
+        if (text[i] === ">") {
+          i += 1;
+          return "open";
+        }
+        if (text[i] === '"' || text[i] === "'") {
+          readQuoted(text[i]!);
+          continue;
+        }
+        if (text[i] === "{") {
+          i += 1;
+          scanRange(true);
+          continue;
+        }
+        i += 1;
+      }
+      return "self-closing";
+    };
+
+    const tryReadJsx = (): boolean => {
+      const tagKind = scanJsxOpenTag();
+      if (tagKind === "not-jsx") return false;
+      if (tagKind === "self-closing") {
+        tokens.push({ kind: "other", value: "jsx" });
+        return true;
+      }
+      let depth = 1;
+      while (i < n && depth > 0) {
+        const ch = text[i]!;
+        if (ch === "{") {
+          i += 1;
+          scanRange(true);
+          continue;
+        }
+        if (ch === "<") {
+          if (text[i + 1] === "/") {
+            i += 2;
+            while (i < n && text[i] !== ">") i += 1;
+            if (i < n) i += 1;
+            depth -= 1;
             continue;
           }
-          if (c === "[") inClass = true;
-          else if (c === "]") inClass = false;
-          else if (c === "/" && !inClass) break;
-          else if (c === "\n") break;
+          const nested = scanJsxOpenTag();
+          if (nested === "open") {
+            depth += 1;
+            continue;
+          }
+          if (nested === "self-closing") continue;
         }
-        while (i < n && /[a-z]/i.test(text[i]!)) i += 1;
-        tokens.push({ kind: "other", value: "" });
-        continue;
+        i += 1;
       }
-      if (/[A-Za-z_$]/.test(ch)) {
-        const start = i;
-        while (i < n && /[A-Za-z0-9_$]/.test(text[i]!)) i += 1;
-        tokens.push({ kind: "ident", value: text.slice(start, i) });
-        continue;
+      tokens.push({ kind: "other", value: "jsx" });
+      return true;
+    };
+
+    const scanRange = (stopAtCloseBrace: boolean): void => {
+      const parenStack: Array<"stmt" | "expr"> = [];
+      let braceDepth = 0;
+      while (i < n) {
+        const ch = text[i]!;
+        if (/\s/.test(ch)) {
+          i += 1;
+          continue;
+        }
+        if (skipComment()) continue;
+        if (stopAtCloseBrace && ch === "}" && braceDepth === 0) {
+          i += 1;
+          return;
+        }
+        if (ch === '"' || ch === "'") {
+          tokens.push({ kind: "string", value: readQuoted(ch) });
+          continue;
+        }
+        if (ch === "`") {
+          readTemplate();
+          continue;
+        }
+        if (isJsx && ch === "<" && canStartExpr(tokens[tokens.length - 1])) {
+          if (tryReadJsx()) continue;
+        }
+        if (ch === "/" && canStartExpr(tokens[tokens.length - 1])) {
+          i += 1;
+          let inClass = false;
+          while (i < n) {
+            const c = text[i++]!;
+            if (c === "\\") {
+              i += 1;
+              continue;
+            }
+            if (c === "[") inClass = true;
+            else if (c === "]") inClass = false;
+            else if (c === "/" && !inClass) break;
+            else if (c === "\n") break;
+          }
+          while (i < n && /[a-z]/i.test(text[i]!)) i += 1;
+          tokens.push({ kind: "other", value: "regex" });
+          continue;
+        }
+        if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(text[i + 1] ?? ""))) {
+          const start = i;
+          while (i < n && /[0-9A-Za-z_.]/.test(text[i]!)) {
+            if ((text[i] === "e" || text[i] === "E") && (text[i + 1] === "+" || text[i + 1] === "-")) {
+              i += 2;
+              continue;
+            }
+            i += 1;
+          }
+          tokens.push({ kind: "number", value: text.slice(start, i) });
+          continue;
+        }
+        if (/[A-Za-z_$]/.test(ch)) {
+          const start = i;
+          while (i < n && /[A-Za-z0-9_$]/.test(text[i]!)) i += 1;
+          tokens.push({ kind: "ident", value: text.slice(start, i) });
+          continue;
+        }
+        let matchedPunct: string | undefined;
+        for (const op of MULTI_PUNCT) {
+          if (text.startsWith(op, i)) {
+            matchedPunct = op;
+            break;
+          }
+        }
+        if (matchedPunct) {
+          tokens.push({ kind: "punct", value: matchedPunct });
+          i += matchedPunct.length;
+          continue;
+        }
+        if (ch === "(") {
+          const prev = tokens[tokens.length - 1];
+          parenStack.push(prev?.kind === "ident" && STMT_PAREN_KW.has(prev.value) ? "stmt" : "expr");
+          tokens.push({ kind: "punct", value: "(" });
+          i += 1;
+          continue;
+        }
+        if (ch === ")") {
+          const kind = parenStack.pop();
+          tokens.push({ kind: "punct", value: ")", ...(kind === "stmt" ? { canFollowWithRegex: true } : {}) });
+          i += 1;
+          continue;
+        }
+        if (ch === "{") {
+          braceDepth += 1;
+          tokens.push({ kind: "punct", value: "{" });
+          i += 1;
+          continue;
+        }
+        if (ch === "}") {
+          braceDepth = Math.max(0, braceDepth - 1);
+          tokens.push({ kind: "punct", value: "}", canFollowWithRegex: true });
+          i += 1;
+          continue;
+        }
+        tokens.push({ kind: "punct", value: ch });
+        i += 1;
       }
-      tokens.push({ kind: "punct", value: ch });
-      i += 1;
-    }
+    };
+
+    scanRange(false);
     return tokens;
   }
 
+  type ExtractedSpecifier = { kind: "static"; specifier: string } | { kind: "dynamic"; callee: string };
+
+  function sliceFirstCallArg(tokens: readonly Token[], openParenIndex: number): Token[] {
+    const out: Token[] = [];
+    let depth = 0;
+    for (let i = openParenIndex + 1; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (tok.kind === "punct") {
+        if (tok.value === "(" || tok.value === "[" || tok.value === "{") {
+          depth += 1;
+        } else if (tok.value === ")" || tok.value === "]" || tok.value === "}") {
+          if (depth === 0) break;
+          depth -= 1;
+        } else if (tok.value === "," && depth === 0) {
+          break;
+        }
+      }
+      out.push(tok);
+    }
+    return out;
+  }
+
+  function resolveStaticStringExpr(raw: readonly Token[]): string | null {
+    let slice = raw;
+    if (slice.length === 0) return null;
+
+    // Unwrap balanced outer parentheses, e.g. `(("../cli.js"))`.
+    while (slice.length >= 2 && slice[0]!.kind === "punct" && slice[0]!.value === "(") {
+      let depth = 0;
+      let wrapsAll = true;
+      for (let i = 0; i < slice.length - 1; i += 1) {
+        const tok = slice[i]!;
+        if (tok.kind === "punct" && tok.value === "(") depth += 1;
+        else if (tok.kind === "punct" && tok.value === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            wrapsAll = false;
+            break;
+          }
+        }
+      }
+      if (!wrapsAll || slice[slice.length - 1]!.kind !== "punct" || slice[slice.length - 1]!.value !== ")") {
+        break;
+      }
+      slice = slice.slice(1, -1);
+      if (slice.length === 0) return null;
+    }
+
+    // Unwrap top-level TypeScript `as` / `satisfies` assertions.
+    {
+      let depth = 0;
+      for (let i = 0; i < slice.length; i += 1) {
+        const tok = slice[i]!;
+        if (tok.kind === "punct") {
+          if (tok.value === "(" || tok.value === "[" || tok.value === "{") depth += 1;
+          else if (tok.value === ")" || tok.value === "]" || tok.value === "}") depth -= 1;
+        } else if (depth === 0 && tok.kind === "ident" && (tok.value === "as" || tok.value === "satisfies")) {
+          return resolveStaticStringExpr(slice.slice(0, i));
+        }
+      }
+    }
+
+    // Fold top-level string concatenation (`"../ui/" + "App.js"`).
+    const parts: Token[][] = [];
+    let start = 0;
+    let depth = 0;
+    for (let i = 0; i < slice.length; i += 1) {
+      const tok = slice[i]!;
+      if (tok.kind === "punct") {
+        if (tok.value === "(" || tok.value === "[" || tok.value === "{") depth += 1;
+        else if (tok.value === ")" || tok.value === "]" || tok.value === "}") depth -= 1;
+        else if (tok.value === "+" && depth === 0) {
+          parts.push(slice.slice(start, i));
+          start = i + 1;
+        }
+      }
+    }
+    if (parts.length > 0) {
+      parts.push(slice.slice(start));
+      let joined = "";
+      for (const part of parts) {
+        const resolved = resolveStaticStringExpr(part);
+        if (resolved === null) return null;
+        joined += resolved;
+      }
+      return joined;
+    }
+
+    if (slice.length === 1 && slice[0]!.kind === "string") {
+      return slice[0]!.value;
+    }
+    return null;
+  }
+
   /** Extracts static imports, type imports, re-exports, dynamic/inline `import()`, `require()`, and `import.meta.resolve()`. */
-  function extractModuleSpecifiers(text: string): string[] {
-    const t = tokenizeTs(text);
-    const specs: string[] = [];
+  function extractModuleSpecifiers(text: string, rel = ""): ExtractedSpecifier[] {
+    const t = tokenizeTs(text, JSX_FILE_RE.test(rel));
+    const specs: ExtractedSpecifier[] = [];
+    const recordCallArg = (openParenIdx: number, callee: string): void => {
+      const resolved = resolveStaticStringExpr(sliceFirstCallArg(t, openParenIdx));
+      if (resolved !== null) specs.push({ kind: "static", specifier: resolved });
+      else specs.push({ kind: "dynamic", callee });
+    };
     for (let i = 0; i < t.length; i += 1) {
       const prev = t[i - 1];
       const cur = t[i]!;
       const next = t[i + 1];
       if (cur.kind === "ident" && cur.value === "from" && prev?.value !== "." && next?.kind === "string") {
-        specs.push(next.value);
+        specs.push({ kind: "static", specifier: next.value });
       } else if (cur.kind === "ident" && cur.value === "import" && prev?.value !== ".") {
         if (next?.kind === "string") {
-          specs.push(next.value);
-        } else if (next?.kind === "punct" && next.value === "(" && t[i + 2]?.kind === "string") {
-          specs.push(t[i + 2]!.value);
+          specs.push({ kind: "static", specifier: next.value });
+        } else if (next?.kind === "punct" && next.value === "(") {
+          recordCallArg(i + 1, "import");
         } else if (
           next?.value === "." &&
           t[i + 2]?.value === "meta" &&
           t[i + 3]?.value === "." &&
           t[i + 4]?.value === "resolve" &&
-          t[i + 5]?.value === "(" &&
-          t[i + 6]?.kind === "string"
+          t[i + 5]?.kind === "punct" &&
+          t[i + 5]?.value === "("
         ) {
-          specs.push(t[i + 6]!.value);
+          recordCallArg(i + 5, "import.meta.resolve");
         }
       } else if (
         cur.kind === "ident" &&
         cur.value === "require" &&
         prev?.value !== "." &&
+        prev?.value !== "function" &&
         next?.kind === "punct" &&
-        next.value === "(" &&
-        t[i + 2]?.kind === "string"
+        next.value === "("
       ) {
-        specs.push(t[i + 2]!.value);
+        recordCallArg(i + 1, "require");
       }
     }
     return specs;
@@ -1851,14 +2228,14 @@ describe("policy static checks over src/", () => {
 
   function classifySourceFile(rel: string): number | undefined {
     const slash = rel.indexOf("/");
-    if (slash === -1) return rel.endsWith(".ts") ? ROOT_LAYER[rel.slice(0, -3)] : undefined;
-    return DIR_LAYER[rel.slice(0, slash)];
+    if (slash === -1) return rel.endsWith(".ts") ? ROOT_LAYER.get(rel.slice(0, -3)) : undefined;
+    return DIR_LAYER.get(rel.slice(0, slash));
   }
 
   function classifyTarget(target: string): number | undefined {
     const slash = target.indexOf("/");
-    if (slash === -1) return ROOT_LAYER[target.replace(/\.(?:[cm]?[jt]sx?)$/, "")];
-    return DIR_LAYER[target.slice(0, slash)];
+    if (slash === -1) return ROOT_LAYER.get(target.replace(SOURCE_FILE_RE, ""));
+    return DIR_LAYER.get(target.slice(0, slash));
   }
 
   function findLayerViolations(
@@ -1867,7 +2244,7 @@ describe("policy static checks over src/", () => {
   ): string[] {
     const violations: string[] = [];
     for (const dir of dirs) {
-      if (DIR_LAYER[dir] === undefined) violations.push(`unknown source directory: ${dir}`);
+      if (!DIR_LAYER.has(dir)) violations.push(`unknown source directory: ${dir}`);
     }
     for (const { rel, text } of entries) {
       const from = classifySourceFile(rel);
@@ -1875,7 +2252,12 @@ describe("policy static checks over src/", () => {
         violations.push(rel.includes("/") ? `unknown source directory: ${rel}` : `unknown root file: ${rel}`);
         continue;
       }
-      for (const spec of extractModuleSpecifiers(text)) {
+      for (const extracted of extractModuleSpecifiers(text, rel)) {
+        if (extracted.kind === "dynamic") {
+          violations.push(`${rel} -> <dynamic ${extracted.callee}> (unclassifiable dynamic import)`);
+          continue;
+        }
+        const spec = extracted.specifier;
         if (spec.startsWith(".")) {
           const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
           if (target === "." || target === ".." || target.startsWith("../")) {
@@ -1895,6 +2277,23 @@ describe("policy static checks over src/", () => {
     }
     return violations;
   }
+
+  it("selects all JS/TS source extensions including .cts, .cjs, and .jsx while skipping non-source files", () => {
+    expect(
+      selectSourceFiles([
+        "cli.ts",
+        "ui/App.tsx",
+        "util/a.mts",
+        "stray.cts",
+        "stray.cjs",
+        "stray.jsx",
+        "util/b.mjs",
+        "util/c.js",
+        "README.md",
+        "data.json",
+      ]),
+    ).toEqual(["cli.ts", "ui/App.tsx", "util/a.mts", "stray.cts", "stray.cjs", "stray.jsx", "util/b.mjs", "util/c.js"]);
+  });
 
   it("keeps every src file under 1000 lines, keeps the layering, and never names ~/.gemini or a keyring", () => {
     expect(files.length).toBeGreaterThan(50);
@@ -2003,16 +2402,83 @@ describe("policy static checks over src/", () => {
       ],
     },
     {
-      name: "allows valid same-level and downward imports and ignores comments and strings",
+      name: "catches upward imports after arrow-function regexes, parenthesized/concatenated dynamic imports, and unclassifiable dynamic paths",
+      entries: [
+        {
+          rel: "engine/regex.ts",
+          text: 'const matches = (s: string) => /\'/.test(s);\nexport type { AppProps } from "../ui/App.js";',
+        },
+        {
+          rel: "engine/if-regex.ts",
+          text: 'if (ok) /\'/.test(s);\nimport { App } from "../ui/App.js";',
+        },
+        {
+          rel: "engine/template-regex.ts",
+          text: 'const t = `${/\'/.test(s)}`;\nexport type { AppProps } from "../ui/App.js";',
+        },
+        {
+          rel: "engine/parens.ts",
+          text: 'const m = await import(("../cli.js"));\nconst n = await import("../ui/" + "App.js");',
+        },
+        {
+          rel: "engine/interpolated.ts",
+          text: "const m = await import(`../ui/${name}.js`);\nconst r = require(dynamicPath);",
+        },
+        {
+          rel: "ui/JsxImport.tsx",
+          text: 'export const View = () => {\n  const label = <Text>Don\'t break parsing</Text>;\n  return <Box>{() => import("../cli.js")}</Box>;\n};',
+        },
+      ],
+      expected: [
+        "engine/regex.ts -> ui/App.js (level 2 -> 3)",
+        "engine/if-regex.ts -> ui/App.js (level 2 -> 3)",
+        "engine/template-regex.ts -> ui/App.js (level 2 -> 3)",
+        "engine/parens.ts -> cli.js (level 2 -> 4)",
+        "engine/parens.ts -> ui/App.js (level 2 -> 3)",
+        "engine/interpolated.ts -> <dynamic import> (unclassifiable dynamic import)",
+        "engine/interpolated.ts -> <dynamic require> (unclassifiable dynamic import)",
+        "ui/JsxImport.tsx -> cli.js (level 3 -> 4)",
+      ],
+    },
+    {
+      name: "rejects Object.prototype inherited names and unknown root source extensions",
+      entries: [
+        { rel: "constructor.ts", text: 'import React from "react";' },
+        { rel: "toString/new.ts", text: 'import React from "react";' },
+        { rel: "util/target.ts", text: 'import "../constructor.js";\nimport "../toString/a.js";' },
+        { rel: "stray.cts", text: "export const a = 1;" },
+        { rel: "stray.cjs", text: "module.exports = 1;" },
+        { rel: "stray.jsx", text: "export const View = () => <div />;" },
+        { rel: "engine/up.cjs", text: 'const m = require("../ui/App.js");' },
+      ],
+      dirs: ["toString", "constructor"],
+      expected: [
+        "unknown source directory: toString",
+        "unknown source directory: constructor",
+        "unknown root file: constructor.ts",
+        "unknown source directory: toString/new.ts",
+        "util/target.ts -> constructor.js (unknown target)",
+        "util/target.ts -> toString/a.js (unknown target)",
+        "unknown root file: stray.cts",
+        "unknown root file: stray.cjs",
+        "unknown root file: stray.jsx",
+        "engine/up.cjs -> ui/App.js (level 2 -> 3)",
+      ],
+    },
+    {
+      name: "allows valid same-level and downward imports, regexes, JSX text, comments, and strings",
       entries: [
         {
           rel: "cli.ts",
           text: 'import React from "react";\nimport { render } from "ink";\nimport { App } from "./ui/App.js";\nimport { boot } from "./engine/bootstrap.js";\nimport { parseCliFlags } from "./cli-args.js";\nimport { preloadProductionReact } from "./react-runtime.js";',
         },
-        { rel: "mascot/ModelArt.tsx", text: 'import { useTheme } from "../ui/theme.js";\nimport React from "react";' },
+        {
+          rel: "mascot/ModelArt.tsx",
+          text: 'import { useTheme } from "../ui/theme.js";\nimport React from "react";\nconst id = <T,>(x: T) => x;\nexport const Art = () => <Text>Don\'t import from "../cli.js"</Text>;',
+        },
         {
           rel: "engine/bootstrap.ts",
-          text: 'import { AcpClient } from "../acp/client.js";\nimport { SessionStore } from "../store/session-store.js";\nimport type { CliFlags } from "../cli-args.js";\n// import "../ui/App.js"\n/* export * from "../cli.js" */\nconst note = \'import("../ui/App.js")\';',
+          text: 'import { AcpClient } from "../acp/client.js";\nimport { SessionStore } from "../store/session-store.js";\nimport type { CliFlags } from "../cli-args.js";\nconst matches = (s: string) => /\'/.test(s);\nconst ratio = 10 / 2;\n// import "../ui/App.js"\n/* export * from "../cli.js" */\nconst note = \'import("../ui/App.js")\';',
         },
         { rel: "types/acp.ts", text: 'import type { CheckoutInfo } from "../acp/git-checkout.js";' },
         { rel: "cli-args.ts", text: 'import { stripTerminalControls } from "./util/terminal-text.js";' },
