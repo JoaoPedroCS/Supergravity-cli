@@ -1,13 +1,8 @@
-import fs from "node:fs";
-import path from "node:path";
 import type { McpBridgeEvent } from "../../src/acp/mcp-server.js";
 import type { BackgroundTaskEvent } from "../../src/acp/orchestrator.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
 import { bootstrapEngine, type BootstrappedEngine, type EngineTeardown } from "../../src/engine/bootstrap.js";
-import { createLocalConfigStore, type OrchestratorConfigPatch } from "../../src/store/local-config.js";
-import { migrateLegacyStateDir } from "../../src/store/state-dir.js";
-import type { BackgroundTaskSummary, SessionState, SessionStatus } from "../../src/types/acp.js";
-import { isAdvertisedCommand, parseSlashCommand } from "../../src/ui/slash-commands.js";
+import type { BackgroundTaskSummary, SessionState } from "../../src/types/acp.js";
 import { errorMessage } from "../../src/util/guards.js";
 import {
   applyAndVerifySessionSettings,
@@ -16,9 +11,13 @@ import {
   matchesDriverEvent,
   resolveBounds,
   syncSessionSnapshot,
+  verifyEffectiveMode,
+  type DriverBlockedInput,
+  type DriverCreateSessionOptions,
   type DriverEvent,
   type DriverEventName,
   type DriverEventPayload,
+  type DriverPermissionPolicy,
   type DriverProcessTarget,
   type DriverResumeOptions,
   type DriverResumeResult,
@@ -35,6 +34,12 @@ import {
   type TurnAccumulator,
 } from "./session-driver-types.js";
 import { allocateSessionIsolation, SessionDriverError, type SessionIsolation } from "./session-isolation.js";
+import {
+  assertPromptProtocolInvariants,
+  dispatchPermissionHead,
+  finalizeTurnResult,
+  seedScenarioConfig,
+} from "./session-permission-policy.js";
 
 export {
   allocateSessionIsolation,
@@ -46,10 +51,16 @@ export {
 } from "./session-isolation.js";
 
 export type {
+  DriverBlockedInput,
   DriverBounds,
+  DriverCreateSessionOptions,
   DriverEvent,
   DriverEventName,
   DriverOutputTarget,
+  DriverPermissionDecision,
+  DriverPermissionDecisionCallback,
+  DriverPermissionPolicy,
+  DriverPermissionProposal,
   DriverProcessTarget,
   DriverResumeOptions,
   DriverResumeResult,
@@ -87,11 +98,15 @@ export class SessionDriver {
   private readonly cursors = new Map<string, SessionCursor>();
   private readonly activeParentTurns = new Map<string, TurnAccumulator>();
   private readonly outstandingChildTasks = new Map<string, Set<string>>();
+  private readonly expectedModes = new Map<string, string | undefined>();
+  private readonly handledPermissions = new Set<string>();
+  private readonly permissionTimers = new Set<ReturnType<typeof setTimeout>>();
 
   private _isolation: SessionIsolation | null = null;
   private _engine: BootstrappedEngine | null = null;
   private _sessionId: string | null = null;
   private _stopReason: DriverStopReason | null = null;
+  private _blockedInput: DriverBlockedInput | null = null;
 
   private activeTeardown: EngineTeardown | null = null;
   private startupAbort: AbortController | null = null;
@@ -126,6 +141,14 @@ export class SessionDriver {
 
   get stopReason(): DriverStopReason | null {
     return this._stopReason;
+  }
+
+  get permissionPolicy(): DriverPermissionPolicy {
+    return this.options.onPermissionRequest ? "supervisor" : "fail_closed";
+  }
+
+  getBlockedInput(): DriverBlockedInput | null {
+    return this._blockedInput;
   }
 
   subscribe(listener: (event: DriverEvent) => void): () => void {
@@ -202,6 +225,9 @@ export class SessionDriver {
     this.cursors.clear();
     this.activeParentTurns.clear();
     this.outstandingChildTasks.clear();
+    this.expectedModes.clear();
+    this.handledPermissions.clear();
+    this._blockedInput = null;
     this.starting = true;
     this._stopReason = null;
     this.stopPromise = null;
@@ -215,6 +241,41 @@ export class SessionDriver {
     }
   }
 
+  async createSession(options: DriverCreateSessionOptions = {}): Promise<string> {
+    const engine = this.requireEngine();
+    const targetCwd = options.cwd ?? engine.launchFolder;
+    const createTask = (async () => {
+      const role = options.settings?.role;
+      const sid = await engine.client.createSession(targetCwd, role !== undefined ? { role } : undefined);
+      this.syncAllSessions();
+      await this.verifySettings(engine, sid, options.settings, { teardownOnFailure: false });
+      this.expectedModes.set(sid, options.settings?.modeId);
+      if (options.activate) {
+        engine.store.setActiveSession(sid);
+        this._sessionId = sid;
+      }
+      return sid;
+    })();
+    createTask.catch(() => {});
+    return this.raceWithBound(createTask, this.bounds.waitTimeoutMs, "Creating session");
+  }
+
+  async closeSession(sessionId: string, options?: { timeoutMs?: number }): Promise<void> {
+    const engine = this.requireEngine();
+    const timeoutMs = clampPositiveInt(options?.timeoutMs, this.bounds.shutdownTimeoutMs);
+    const closeTask = (async () => {
+      await engine.client.closeSession(sessionId);
+      engine.store.removeSession(sessionId);
+      this.expectedModes.delete(sessionId);
+      this.cursors.delete(sessionId);
+      if (this._sessionId === sessionId) {
+        this._sessionId = engine.store.getActiveSessionId();
+      }
+    })();
+    closeTask.catch(() => {});
+    await this.raceWithBound(closeTask, timeoutMs, `Closing session ${sessionId}`);
+  }
+
   async send(text: string, options: DriverSendOptions = {}): Promise<DriverTurnResult> {
     const engine = this.requireEngine();
     const targetSessionId = options.sessionId ?? this._sessionId;
@@ -223,9 +284,29 @@ export class SessionDriver {
     }
 
     this.syncAllSessions();
-    const invariantCheck = this.assertPromptProtocolInvariants(engine, targetSessionId, text);
+    const invariantCheck = assertPromptProtocolInvariants({
+      engine,
+      sessionId: targetSessionId,
+      text,
+      stopSignal: this.stopAbort.signal,
+      waitTimeoutMs: this.bounds.waitTimeoutMs,
+      emit: (payload) => this.emit(payload),
+    });
     if (invariantCheck) {
       await invariantCheck;
+    }
+
+    const requestedMode = options.modeId ?? this.expectedModes.get(targetSessionId);
+    const modeReasons = await verifyEffectiveMode(engine, targetSessionId, requestedMode);
+    if (modeReasons.length > 0) {
+      this.emit({ type: "settings_rejected", sessionId: targetSessionId, reasons: modeReasons });
+      throw new SessionDriverError("SETTINGS_REJECTED", modeReasons.join("; "), { reasons: modeReasons });
+    }
+
+    const sessionBeforeSend = engine.store.getSession(targetSessionId);
+    const preSendEntryCount = sessionBeforeSend?.entries.length ?? 0;
+    if (sessionBeforeSend?.status === "waiting_input") {
+      engine.store.markAskQuestionAnswered(targetSessionId);
     }
 
     const turnId = ++this.turnSeq;
@@ -263,6 +344,7 @@ export class SessionDriver {
         output: accumulator.output,
         outputTruncated: accumulator.truncated,
         error: message,
+        ...(accumulator.blockedInput ? { blockedInput: accumulator.blockedInput } : {}),
         outstandingChildTaskIds,
       });
       throw error;
@@ -272,28 +354,29 @@ export class SessionDriver {
     this.activeParentTurns.delete(targetSessionId);
 
     const session = engine.store.getSession(targetSessionId);
-    const status: SessionStatus = session?.status ?? "done";
     const outstandingChildTaskIds = this.getOutstandingChildTasks(targetSessionId).map((t) => t.taskId);
-    const result: DriverTurnResult = {
+    const result = finalizeTurnResult({
       sessionId: targetSessionId,
-      turnId,
-      status,
-      output: accumulator.output,
-      outputTruncated: accumulator.truncated,
-      totalOutputBytes: accumulator.totalBytes,
-      parentReleased: true,
+      session,
+      accumulator,
+      preSendEntryCount,
       outstandingChildTaskIds,
-      ...(session?.errorMessage ? { error: session.errorMessage } : {}),
-    };
+      onBlocked: (blocked, parentSessionId) => {
+        this.recordBlockedInput(blocked, parentSessionId);
+        this.emit({ type: "blocked_input", ...blocked });
+      },
+    });
 
     this.emit({
       type: "turn_released",
       sessionId: targetSessionId,
       turnId,
-      status,
+      status: result.status,
+      ...(result.stopReason !== undefined ? { stopReason: result.stopReason } : {}),
       output: result.output,
       outputTruncated: result.outputTruncated,
       ...(result.error ? { error: result.error } : {}),
+      ...(result.blockedInput ? { blockedInput: result.blockedInput } : {}),
       outstandingChildTaskIds,
     });
 
@@ -362,9 +445,9 @@ export class SessionDriver {
       engine.store.setActiveSession(sessionId);
       this._sessionId = sessionId;
       this.syncAllSessions();
-      if (options.settings) {
-        await this.verifySettings(engine, sessionId, options.settings, { teardownOnFailure: false });
-      }
+      await this.verifySettings(engine, sessionId, options.settings, { teardownOnFailure: false });
+      const effectiveMode = options.settings?.modeId ?? (engine.store.getSession(sessionId)?.modeId || undefined);
+      this.expectedModes.set(sessionId, effectiveMode);
       return warnings;
     })();
     loadTask.catch(() => {});
@@ -383,6 +466,10 @@ export class SessionDriver {
     const targetSessionId = sessionId ?? this._sessionId;
     if (!targetSessionId) {
       throw new SessionDriverError("NOT_STARTED", "No active session to cancel");
+    }
+    const activeTurn = this.activeParentTurns.get(targetSessionId);
+    if (activeTurn) {
+      activeTurn.cancelledByCaller = true;
     }
     const timeoutMs = clampPositiveInt(options?.timeoutMs, this.bounds.shutdownTimeoutMs);
     const cancelTask = engine.client.cancelTurn(targetSessionId);
@@ -427,7 +514,7 @@ export class SessionDriver {
 
   private async bootEngine(settings?: DriverSessionSettings): Promise<DriverStartResult> {
     const isolation = this._isolation!;
-    this.seedScenarioConfig(isolation, settings);
+    seedScenarioConfig(isolation, settings);
 
     const startupAbort = new AbortController();
     this.startupAbort = startupAbort;
@@ -504,9 +591,8 @@ export class SessionDriver {
     this.attachEngineSubscriptions(engine);
     this.syncAllSessions();
 
-    if (settings) {
-      await this.verifySettings(engine, engine.sessionId, settings, { teardownOnFailure: true, emitApplied: false });
-    }
+    await this.verifySettings(engine, engine.sessionId, settings, { teardownOnFailure: true, emitApplied: false });
+    this.expectedModes.set(engine.sessionId, settings?.modeId);
 
     this.started = true;
     this.starting = false;
@@ -541,6 +627,7 @@ export class SessionDriver {
         modelId: effectiveSession.modelId,
         effort: effectiveSession.thoughtLevel,
         modeId: effectiveSession.modeId,
+        permissionPolicy: this.permissionPolicy,
         ...(effectiveSession.role ? { role: effectiveSession.role } : {}),
         ...(effectiveSession.orchestratorLink ? { orchestratorLink: effectiveSession.orchestratorLink } : {}),
       });
@@ -548,25 +635,10 @@ export class SessionDriver {
     return startResult;
   }
 
-  private seedScenarioConfig(isolation: SessionIsolation, settings?: DriverSessionSettings): void {
-    if (!settings?.orchestrator && settings?.role !== "planner") return;
-    migrateLegacyStateDir(isolation.env);
-    fs.mkdirSync(isolation.stateDir, { recursive: true, mode: 0o700 });
-    const configStore = createLocalConfigStore(path.join(isolation.stateDir, "config.json"));
-    const orchestratorPatch: OrchestratorConfigPatch = {
-      ...(settings.orchestrator ?? {}),
-      ...(settings.role === "planner" && settings.orchestrator?.enabled === undefined ? { enabled: true } : {}),
-    };
-    configStore.update({
-      ...(Object.keys(orchestratorPatch).length > 0 ? { orchestrator: orchestratorPatch } : {}),
-      ...(settings.role === "planner" ? { defaultRole: "planner" } : {}),
-    });
-  }
-
   private async verifySettings(
     engine: BootstrappedEngine,
     sessionId: string,
-    settings: DriverSessionSettings,
+    settings: DriverSessionSettings | undefined,
     options: { teardownOnFailure: boolean; emitApplied?: boolean },
   ): Promise<void> {
     const reasons = await applyAndVerifySessionSettings(engine, sessionId, settings);
@@ -587,78 +659,12 @@ export class SessionDriver {
           modelId: effective.modelId,
           effort: effective.thoughtLevel,
           modeId: effective.modeId,
+          permissionPolicy: this.permissionPolicy,
           ...(effective.role ? { role: effective.role } : {}),
           ...(effective.orchestratorLink ? { orchestratorLink: effective.orchestratorLink } : {}),
         });
       }
     }
-  }
-
-  private assertPromptProtocolInvariants(
-    engine: BootstrappedEngine,
-    sessionId: string,
-    text: string,
-  ): Promise<void> | undefined {
-    if (text.trimStart().startsWith("!")) {
-      const message = "Local '!' commands must stay out of ACP and cannot be sent via session/prompt";
-      this.emit({ type: "invariant_failure", sessionId, code: "LOCAL_COMMAND_BLOCKED", message });
-      throw new SessionDriverError("LOCAL_COMMAND_BLOCKED", message);
-    }
-
-    const slash = parseSlashCommand(text);
-    if (!slash) {
-      return undefined;
-    }
-
-    const initial = engine.store.getSession(sessionId)?.availableCommands ?? [];
-    if (isAdvertisedCommand(slash.name, initial)) {
-      return undefined;
-    }
-
-    const rejectUnadvertised = (): never => {
-      const shown = slash.name ? `/${slash.name}` : "/";
-      const message = `Slash command '${shown}' is not advertised by agy and cannot be sent to ACP`;
-      this.emit({ type: "invariant_failure", sessionId, code: "UNADVERTISED_SLASH_COMMAND", message });
-      throw new SessionDriverError("UNADVERTISED_SLASH_COMMAND", message);
-    };
-
-    if (initial.length > 0) {
-      rejectUnadvertised();
-    }
-
-    return this.waitForInitialCommands(engine, sessionId).then((available) => {
-      if (!isAdvertisedCommand(slash.name, available)) {
-        rejectUnadvertised();
-      }
-    });
-  }
-
-  private waitForInitialCommands(engine: BootstrappedEngine, sessionId: string, graceMs = 150) {
-    const current = engine.store.getSession(sessionId)?.availableCommands ?? [];
-    if (current.length > 0) return Promise.resolve(current);
-    return new Promise<typeof current>((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        unsub();
-        this.stopAbort.signal.removeEventListener("abort", finish);
-        resolve(engine.store.getSession(sessionId)?.availableCommands ?? []);
-      };
-      const unsub = engine.store.subscribeActive(() => {
-        if ((engine.store.getSession(sessionId)?.availableCommands.length ?? 0) > 0) {
-          finish();
-        }
-      });
-      this.stopAbort.signal.addEventListener("abort", finish, { once: true });
-      const timer = setTimeout(finish, Math.min(graceMs, this.bounds.waitTimeoutMs));
-      timer.unref?.();
-      // Re-check synchronously in case availableCommands arrived before subscribing.
-      if ((engine.store.getSession(sessionId)?.availableCommands.length ?? 0) > 0) {
-        finish();
-      }
-    });
   }
 
   private handleBridgeEvent(bridgeEvent: McpBridgeEvent): void {
@@ -758,6 +764,45 @@ export class SessionDriver {
         this.bounds.maxOutputBytes,
         (payload) => this.emit(payload),
       );
+      const perm = session.pendingPermission;
+      if (perm) {
+        const key = `${session.sessionId}:${perm.requestId ?? perm.toolCallId}`;
+        if (!this.handledPermissions.has(key)) {
+          this.handledPermissions.add(key);
+          const turnId =
+            this.activeParentTurns.get(session.sessionId)?.turnId ??
+            (session.parentSessionId ? this.activeParentTurns.get(session.parentSessionId)?.turnId : undefined);
+          dispatchPermissionHead({
+            engine,
+            session,
+            permission: perm,
+            ...(turnId !== undefined ? { turnId } : {}),
+            ...(this.options.onPermissionRequest ? { callback: this.options.onPermissionRequest } : {}),
+            timeoutMs: this.bounds.permissionDecisionTimeoutMs,
+            stopSignal: this.stopAbort.signal,
+            timers: this.permissionTimers,
+            isEngineCurrent: () => this._engine === engine,
+            onBlocked: (blocked, parentSessionId) => {
+              this.recordBlockedInput(blocked, parentSessionId);
+              this.emit({ type: "blocked_input", ...blocked });
+            },
+          });
+        }
+      }
+    }
+  }
+
+  private recordBlockedInput(blocked: DriverBlockedInput, parentSessionId?: string): void {
+    this._blockedInput ??= blocked;
+    const directTurn = this.activeParentTurns.get(blocked.sessionId);
+    if (directTurn && !directTurn.blockedInput) {
+      directTurn.blockedInput = blocked;
+    }
+    if (parentSessionId) {
+      const parentTurn = this.activeParentTurns.get(parentSessionId);
+      if (parentTurn && !parentTurn.blockedInput) {
+        parentTurn.blockedInput = blocked;
+      }
     }
   }
 
@@ -822,6 +867,10 @@ export class SessionDriver {
   private async stopEngineOnly(): Promise<void> {
     this.started = false;
     this.starting = false;
+    for (const timer of this.permissionTimers) {
+      clearTimeout(timer);
+    }
+    this.permissionTimers.clear();
     if (this.startupAbort && !this.startupAbort.signal.aborted) {
       this.startupAbort.abort(new SessionDriverError("STOPPED", "SessionDriver stopping"));
     }

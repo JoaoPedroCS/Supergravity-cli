@@ -1,6 +1,5 @@
 import type { McpBridgeEvent } from "../../src/acp/mcp-server.js";
-import { baseModelId, isOrchestratorModel } from "../../src/domain/models.js";
-import type { BootstrappedEngine, EngineBootstrapDeps } from "../../src/engine/bootstrap.js";
+import type { EngineBootstrapDeps } from "../../src/engine/bootstrap.js";
 import { isAskQuestionToolCall } from "../../src/store/ask-question.js";
 import type { OrchestratorConfigPatch } from "../../src/store/local-config.js";
 import type {
@@ -17,8 +16,26 @@ import type {
   ToolCallStatus,
   TurnUsage,
 } from "../../src/types/acp.js";
-import { errorMessage } from "../../src/util/guards.js";
 import type { DriverErrorCode } from "./session-isolation.js";
+import type {
+  DriverBlockedInput,
+  DriverPermissionDecisionCallback,
+  DriverPermissionPolicy,
+} from "./session-permission-policy.js";
+
+export {
+  applyAndVerifySessionSettings,
+  buildPermissionProposal,
+  isAutoApprovingMode,
+  pickDefaultNonAutoMode,
+  selectAllowOnceOption,
+  verifyEffectiveMode,
+  type DriverBlockedInput,
+  type DriverPermissionDecision,
+  type DriverPermissionDecisionCallback,
+  type DriverPermissionPolicy,
+  type DriverPermissionProposal,
+} from "./session-permission-policy.js";
 
 export interface DriverSessionSettings {
   modelId?: string;
@@ -32,6 +49,7 @@ export interface DriverBounds {
   startupTimeoutMs?: number;
   waitTimeoutMs?: number;
   shutdownTimeoutMs?: number;
+  permissionDecisionTimeoutMs?: number;
   maxOutputBytes?: number;
   maxEvents?: number;
   /** Tear down the engine automatically on startup or wait timeout (default `true`). */
@@ -42,12 +60,14 @@ export interface ResolvedBounds {
   startupTimeoutMs: number;
   waitTimeoutMs: number;
   shutdownTimeoutMs: number;
+  permissionDecisionTimeoutMs: number;
   maxOutputBytes: number;
   maxEvents: number;
   teardownOnTimeout: boolean;
 }
 
-export type DriverStopReason = "stop" | "timeout" | "signal" | "broken_stdout" | "startup_failed" | "settings_rejected";
+export type DriverStopReason =
+  "stop" | "timeout" | "signal" | "broken_stdout" | "startup_failed" | "settings_rejected" | "blocked_input";
 
 interface DriverEventBase {
   seq: number;
@@ -72,6 +92,7 @@ export type DriverEvent =
       modelId: string;
       effort: string;
       modeId: string;
+      permissionPolicy: DriverPermissionPolicy;
       role?: "planner" | "builder";
       orchestratorLink?: OrchestratorLink;
     })
@@ -152,6 +173,15 @@ export type DriverEvent =
       questions: AskQuestionItem[];
     })
   | (DriverEventBase & {
+      type: "blocked_input";
+      reason: "permission" | "question";
+      sessionId: string;
+      turnId?: number;
+      requestId?: string;
+      toolCallId?: string;
+      cause: string;
+    })
+  | (DriverEventBase & {
       type: "bridge";
       sessionId?: string;
       bridgeEvent: McpBridgeEvent;
@@ -161,9 +191,11 @@ export type DriverEvent =
       sessionId: string;
       turnId: number;
       status: SessionStatus;
+      stopReason?: string;
       output: string;
       outputTruncated: boolean;
       error?: string;
+      blockedInput?: DriverBlockedInput;
       outstandingChildTaskIds: string[];
     })
   | (DriverEventBase & {
@@ -246,8 +278,16 @@ export interface SessionDriverOptions {
   processTarget?: DriverProcessTarget;
   outputStream?: DriverOutputTarget;
   bootstrapDeps?: Omit<EngineBootstrapDeps, "env" | "launchDir" | "signal">;
+  /** Optional direct supervisor callback for each session's FIFO permission head (unredacted). */
+  onPermissionRequest?: DriverPermissionDecisionCallback;
   onEvent?: (event: DriverEvent) => void;
   onRedact?: (secret: string) => void;
+}
+
+export interface DriverCreateSessionOptions {
+  cwd?: string;
+  settings?: DriverSessionSettings;
+  activate?: boolean;
 }
 
 export interface DriverStartResult {
@@ -266,16 +306,22 @@ export interface DriverSendOptions {
   sessionId?: string;
   timeoutMs?: number;
   attachments?: PromptAttachments;
+  modeId?: string;
 }
 
 export interface DriverTurnResult {
   sessionId: string;
   turnId: number;
   status: SessionStatus;
+  stopReason?: string;
   output: string;
   outputTruncated: boolean;
   totalOutputBytes: number;
   parentReleased: boolean;
+  waitingInput: boolean;
+  pendingQuestions?: AskQuestionItem[];
+  blockedInput?: DriverBlockedInput;
+  transportLost: boolean;
   outstandingChildTaskIds: string[];
   error?: string;
 }
@@ -312,6 +358,7 @@ const DEFAULT_BOUNDS: ResolvedBounds = {
   startupTimeoutMs: 15_000,
   waitTimeoutMs: 15_000,
   shutdownTimeoutMs: 5_000,
+  permissionDecisionTimeoutMs: 5_000,
   maxOutputBytes: 256 * 1024,
   maxEvents: 4096,
   teardownOnTimeout: true,
@@ -327,6 +374,10 @@ export function resolveBounds(bounds?: DriverBounds): ResolvedBounds {
     startupTimeoutMs: clampPositiveInt(bounds?.startupTimeoutMs, DEFAULT_BOUNDS.startupTimeoutMs),
     waitTimeoutMs: clampPositiveInt(bounds?.waitTimeoutMs, DEFAULT_BOUNDS.waitTimeoutMs),
     shutdownTimeoutMs: clampPositiveInt(bounds?.shutdownTimeoutMs, DEFAULT_BOUNDS.shutdownTimeoutMs),
+    permissionDecisionTimeoutMs: clampPositiveInt(
+      bounds?.permissionDecisionTimeoutMs,
+      DEFAULT_BOUNDS.permissionDecisionTimeoutMs,
+    ),
     maxOutputBytes: clampPositiveInt(bounds?.maxOutputBytes, DEFAULT_BOUNDS.maxOutputBytes),
     maxEvents: clampPositiveInt(bounds?.maxEvents, DEFAULT_BOUNDS.maxEvents),
     teardownOnTimeout: bounds?.teardownOnTimeout ?? DEFAULT_BOUNDS.teardownOnTimeout,
@@ -354,132 +405,14 @@ export function takeUtf8Bytes(
   return { slice: text.slice(0, endIndex), bytes: used, truncated: true };
 }
 
-function supportedThoughtLevelsFor(session: SessionState, modelId: string): string[] | null {
-  const map = session.modelThoughtLevels;
-  if (!map) return null;
-  return map[modelId] ?? map[baseModelId(modelId)] ?? null;
-}
-
-/**
- * Apply requested model, effort and mode overrides via ACP RPCs and verify that every
- * requested value is advertised and took effect in the session store. Returns rejection
- * reasons (empty when all requested settings succeeded).
- */
-export async function applyAndVerifySessionSettings(
-  engine: BootstrappedEngine,
-  sessionId: string,
-  settings: DriverSessionSettings,
-): Promise<string[]> {
-  const reasons: string[] = [];
-  const current = () => engine.store.getSession(sessionId);
-
-  const initial = current();
-  if (!initial) {
-    return [`Session ${sessionId} not found in store`];
-  }
-
-  if (settings.role === "planner" && (initial.orchestratorLink === undefined || initial.role !== "planner")) {
-    reasons.push("Requested planner role was not attached to session");
-  }
-
-  let modelChanged = false;
-  if (settings.modelId !== undefined) {
-    const targetBase = baseModelId(settings.modelId);
-    const hasCatalog = initial.availableModels.length > 0;
-    const listed =
-      !hasCatalog ||
-      initial.availableModels.some((m) => m.modelId === settings.modelId || baseModelId(m.modelId) === targetBase);
-    if (!listed) {
-      reasons.push(`Model '${settings.modelId}' is not advertised by agy`);
-      return reasons;
-    }
-    if (baseModelId(initial.modelId) !== targetBase) {
-      try {
-        await engine.client.setModel(sessionId, settings.modelId);
-        modelChanged = true;
-      } catch (error) {
-        reasons.push(`Failed to apply model '${settings.modelId}': ${errorMessage(error)}`);
-        return reasons;
-      }
-      const afterModel = current();
-      if (!afterModel || baseModelId(afterModel.modelId) !== targetBase) {
-        reasons.push(
-          `Requested model '${settings.modelId}' did not take effect (effective: '${afterModel?.modelId ?? ""}')`,
-        );
-        return reasons;
-      }
-    }
-  }
-
-  if (settings.effort !== undefined) {
-    const latest = current() ?? initial;
-    const targetModel = settings.modelId ?? latest.modelId;
-    if (isOrchestratorModel(targetModel)) {
-      reasons.push(`Effort '${settings.effort}' is not supported for orchestrator model '${targetModel}'`);
-      return reasons;
-    }
-    const levels = supportedThoughtLevelsFor(latest, targetModel);
-    const hasCatalog = levels !== null || latest.availableThoughtLevels.length > 0;
-    const listed = !hasCatalog
-      ? true
-      : levels !== null
-        ? levels.includes(settings.effort)
-        : latest.availableThoughtLevels.some((l) => l.value === settings.effort);
-    if (!listed) {
-      reasons.push(`Effort '${settings.effort}' is not advertised for model '${targetModel}'`);
-      return reasons;
-    }
-    if (modelChanged || latest.thoughtLevel !== settings.effort) {
-      try {
-        await engine.client.setConfigOption(sessionId, "thought_level", settings.effort);
-      } catch (error) {
-        reasons.push(`Failed to apply effort '${settings.effort}': ${errorMessage(error)}`);
-        return reasons;
-      }
-      const afterEffort = current();
-      if (afterEffort?.thoughtLevel !== settings.effort) {
-        reasons.push(
-          `Requested effort '${settings.effort}' did not take effect (effective: '${afterEffort?.thoughtLevel ?? ""}')`,
-        );
-        return reasons;
-      }
-    }
-  }
-
-  if (settings.modeId !== undefined) {
-    const latest = current() ?? initial;
-    const hasCatalog = latest.availableModes.length > 0;
-    const listed = !hasCatalog || latest.availableModes.some((m) => m.id === settings.modeId);
-    if (!listed) {
-      reasons.push(`Mode '${settings.modeId}' is not advertised by agy`);
-      return reasons;
-    }
-    if (latest.modeId !== settings.modeId) {
-      try {
-        await engine.client.setConfigOption(sessionId, "mode", settings.modeId);
-      } catch (error) {
-        reasons.push(`Failed to apply mode '${settings.modeId}': ${errorMessage(error)}`);
-        return reasons;
-      }
-      const afterMode = current();
-      if (afterMode?.modeId !== settings.modeId) {
-        reasons.push(
-          `Requested mode '${settings.modeId}' did not take effect (effective: '${afterMode?.modeId ?? ""}')`,
-        );
-        return reasons;
-      }
-    }
-  }
-
-  return reasons;
-}
-
 export interface TurnAccumulator {
   turnId: number;
   output: string;
   capturedBytes: number;
   totalBytes: number;
   truncated: boolean;
+  blockedInput?: DriverBlockedInput;
+  cancelledByCaller?: boolean;
 }
 
 export interface SessionCursor {

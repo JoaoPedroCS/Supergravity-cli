@@ -250,6 +250,8 @@ export interface SessionState extends SessionMetadata {
   /** Live task checklist (agy `update_steps` / ACP `plan`); replaced on every update. */
   taskSteps: TaskStep[] | null;
   pendingPermission: PendingPermission | null;
+  /** Normalized stopReason of the most recently completed turn (`undefined` while running or after interrupt/error). */
+  lastStopReason?: string;
   turnUsage: TurnUsage | null;
   sessionUsage?: SessionUsageTotals;
   contextUsage: ContextUsage | null;

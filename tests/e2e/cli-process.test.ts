@@ -14,6 +14,7 @@ import { checkAgyAvailability } from "../../src/acp/agy-command.js";
 import { bootstrapEngine } from "../../src/engine/bootstrap.js";
 import { createSessionDriver, SessionDriverError } from "../../scripts/lib/session-driver.js";
 import { parseNdjsonEvents, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
+import { runHeadless } from "../../scripts/headless-runner.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
@@ -4247,4 +4248,236 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
       }
     },
   );
+
+  it.each<{
+    name: string;
+    args: string[];
+    extraEnv: Record<string, string>;
+    expectedExit: 0 | 1 | 2 | 3;
+    expectedOutcome: HeadlessResultEvent["outcome"];
+    expectedBlockedBy?: "permission" | "question";
+    expectedStopReason?: string;
+    expectCancelledPerm?: boolean;
+  }>([
+    {
+      name: "exit 0: defaults from auto to non-auto-approving default mode and completes cleanly",
+      args: ["-p", "clean check", "--json"],
+      extraEnv: {
+        FAKE_AGY_MODES: "auto,default,plan",
+        FAKE_AGY_INITIAL_MODE: "auto",
+        FAKE_AGY_PROMPT_REPLY: "clean reply",
+      },
+      expectedExit: 0,
+      expectedOutcome: "success",
+      expectedStopReason: "end_turn",
+    },
+    {
+      name: "exit 1: failed error stopReason is never masked as success",
+      args: ["-p", "fail stop", "--json"],
+      extraEnv: { FAKE_AGY_STOP_REASON: "error" },
+      expectedExit: 1,
+      expectedOutcome: "runtime_error",
+      expectedStopReason: "error",
+    },
+    {
+      name: "exit 1: refusal stopReason is never masked as success",
+      args: ["-p", "refuse stop", "--json"],
+      extraEnv: { FAKE_AGY_STOP_REASON: "refusal" },
+      expectedExit: 1,
+      expectedOutcome: "runtime_error",
+      expectedStopReason: "refusal",
+    },
+    {
+      name: "exit 2: stops before prompt when only auto-approving modes are advertised",
+      args: ["-p", "blocked preflight", "--json"],
+      extraEnv: { FAKE_AGY_MODES: "auto,accept-edits", FAKE_AGY_INITIAL_MODE: "auto" },
+      expectedExit: 2,
+      expectedOutcome: "preflight_failed",
+    },
+    {
+      name: "exit 3: blocked permission followed by teardown cancellation preserves original cause",
+      args: ["-p", "needs approval", "--json"],
+      extraEnv: { FAKE_AGY_REQUEST_PERMISSION: "hold" },
+      expectedExit: 3,
+      expectedOutcome: "blocked_input",
+      expectedBlockedBy: "permission",
+      expectCancelledPerm: true,
+    },
+    {
+      name: "exit 3: waiting_input after end_turn reports blocked question input and stops",
+      args: ["-p", "asks question", "--json"],
+      extraEnv: { FAKE_AGY_ASK_QUESTION: "1" },
+      expectedExit: 3,
+      expectedOutcome: "blocked_input",
+      expectedBlockedBy: "question",
+    },
+  ])(
+    "exit criteria at command boundary: $name",
+    { timeout: 30_000 },
+    async ({
+      args,
+      extraEnv,
+      expectedExit,
+      expectedOutcome,
+      expectedBlockedBy,
+      expectedStopReason,
+      expectCancelledPerm,
+    }) => {
+      const { recordFile, env } = makeFakeAgyEnv(extraEnv);
+      const res = runHeadlessProc(args, env);
+      expect(res.status).toBe(expectedExit);
+
+      const events = parseNdjsonEvents(res.stdout.toString("utf8"));
+      const final = events.at(-1) as HeadlessResultEvent;
+      expect(final).toMatchObject({
+        v: 1,
+        type: "result",
+        ok: expectedExit === 0,
+        exitCode: expectedExit,
+        outcome: expectedOutcome,
+        ...(expectedBlockedBy ? { blockedBy: expectedBlockedBy } : {}),
+        ...(expectedStopReason ? { stopReason: expectedStopReason } : {}),
+      });
+      if (expectedExit === 0) {
+        expect(final.outstandingChildTaskIds).toEqual([]);
+        expect(final.settings?.modeId).toBe("default");
+      } else {
+        expect(final.error).toBeTruthy();
+      }
+
+      const records = readRecords(recordFile);
+      if (expectCancelledPerm) {
+        const permReply = records.find(
+          (r) => r.event === "client_response" && (r as { id?: string }).id === "perm-1",
+        ) as { result?: unknown } | undefined;
+        expect(permReply?.result).toEqual({ outcome: { outcome: "cancelled" } });
+      }
+      for (const r of records) {
+        if (r.event === "spawn" && typeof r.pid === "number") {
+          await vi.waitFor(() => expect(isAlive(r.pid!)).toBe(false), { timeout: 5_000 });
+        }
+      }
+    },
+  );
+
+  it("captures the same clean-turn scenario result in-process and at the command boundary, and persists/reopens with same settings and folder", {
+    timeout: 30_000,
+  }, async () => {
+    const { tmp, env } = makeFakeAgyEnv({
+      FAKE_AGY_PROMPT_REPLY: "parity response",
+      FAKE_AGY_USAGE: "1",
+    });
+    const workspace = path.join(tmp, "parity-ws");
+    fs.mkdirSync(workspace);
+    const args = [
+      "-p",
+      "parity ping",
+      "--json",
+      "--cwd",
+      workspace,
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "low",
+      "--mode",
+      "plan",
+    ];
+
+    // 1. Command boundary run
+    const procRes = runHeadlessProc(args, env);
+    expect(procRes.status).toBe(0);
+    const procEvents = parseNdjsonEvents(procRes.stdout.toString("utf8"));
+    const procFinal = procEvents.at(-1) as HeadlessResultEvent;
+
+    // 2. In-process run with matching fake server behavior
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on("data", (c: Buffer | string) => stdoutChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c, "utf8")));
+    stderr.on("data", (c: Buffer | string) => stderrChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c, "utf8")));
+    const server = new FakeAgyServer({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "parity response" } },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "usage_update", used: 1200, size: 200000 },
+        });
+        child.respond(msg.id!, {
+          stopReason: "end_turn",
+          usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+        });
+      },
+    });
+    const inProcExit = await runHeadless(args, {
+      stdout,
+      stderr,
+      signals: false,
+      bootstrapDeps: {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: dir, projectRoot: dir }),
+        quotaManager: {
+          start: vi.fn(),
+          dispose: vi.fn(),
+          getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as unknown as QuotaManager,
+        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
+      },
+    });
+    expect(inProcExit).toBe(0);
+    expect(server.invariantErrors).toEqual([]);
+    const inProcEvents = parseNdjsonEvents(Buffer.concat(stdoutChunks).toString("utf8"));
+    const inProcFinal = inProcEvents.at(-1) as HeadlessResultEvent;
+
+    const normalize = (r: HeadlessResultEvent) => ({
+      v: r.v,
+      type: r.type,
+      ok: r.ok,
+      exitCode: r.exitCode,
+      outcome: r.outcome,
+      status: r.status,
+      stopReason: r.stopReason,
+      output: r.output,
+      outputTruncated: r.outputTruncated,
+      settings: r.settings,
+      usage: r.usage,
+      outstandingChildTaskIds: r.outstandingChildTaskIds,
+    });
+    expect(normalize(procFinal)).toEqual(normalize(inProcFinal));
+
+    // 3. Persist/reopen with the same settings and folder via fake agy on PATH
+    const d1 = createSessionDriver({
+      cwd: workspace,
+      env: { ...env, FAKE_AGY_SESSION_PREFIX: "s-run1" },
+      preserveStateOnStop: true,
+      settings: { modelId: "claude-opus-5-5", effort: "low", modeId: "plan" },
+      signals: false,
+    });
+    const started1 = await d1.start();
+    const persistedStateHome = started1.stateHome;
+    tempDirs.push(persistedStateHome);
+    await d1.send("persist me");
+    await d1.stop({ keepState: true, keepWorkspace: true });
+
+    const d2 = createSessionDriver({
+      cwd: workspace,
+      stateHome: persistedStateHome,
+      env: { ...env, FAKE_AGY_SESSION_PREFIX: "s-run2" },
+      signals: false,
+    });
+    const started2 = await d2.start();
+    expect(started2.launchFolder).toBe(started1.launchFolder);
+    const resumed = await d2.resume(started1.sessionId);
+    expect(resumed.cwd).toBe(started1.launchFolder);
+    const reopened = d2.getSession(started1.sessionId)!;
+    expect(reopened.modelId).toBe("claude-opus-5-5");
+    expect(reopened.thoughtLevel).toBe("low");
+    expect(reopened.modeId).toBe("plan");
+    await d2.stop();
+  });
 });
