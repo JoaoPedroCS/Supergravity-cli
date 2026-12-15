@@ -59,9 +59,12 @@ export async function applySessionSettings(
   store: Pick<SessionStore, "getSession">,
   sessionId: string,
   defaults: NewSessionDefaults,
-  opts: { missingModel: "warn" | "skip" },
+  opts: { missingModel: "warn" | "skip"; signal?: AbortSignal },
 ): Promise<string[]> {
   const warnings: string[] = [];
+  if (opts.signal?.aborted) {
+    return warnings;
+  }
   const created = store.getSession(sessionId);
   const targetModel = defaults.modelId ?? created?.modelId;
   let modelOk = true;
@@ -89,9 +92,12 @@ export async function applySessionSettings(
     }
   }
 
+  if (opts.signal?.aborted) {
+    return warnings;
+  }
   const latest = store.getSession(sessionId) ?? created;
   const applyEffort = async (): Promise<string | undefined> => {
-    if (!modelOk || !defaults.effort || !targetModel || isOrchestratorModel(targetModel)) {
+    if (opts.signal?.aborted || !modelOk || !defaults.effort || !targetModel || isOrchestratorModel(targetModel)) {
       return;
     }
     const levels = latest ? levelsFor(latest, targetModel) : null;
@@ -113,6 +119,7 @@ export async function applySessionSettings(
   const applyMode = async (): Promise<string | undefined> => {
     const hasModeCatalog = latest !== undefined && latest.availableModes.length > 0;
     if (
+      opts.signal?.aborted ||
       !defaults.modeId ||
       defaults.modeId === latest?.modeId ||
       (hasModeCatalog && !latest.availableModes.some((m) => m.id === defaults.modeId))

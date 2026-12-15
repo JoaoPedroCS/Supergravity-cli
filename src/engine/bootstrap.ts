@@ -1,11 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { checkAgyAvailability } from "../acp/agy-command.js";
-import { AcpClient } from "../acp/client.js";
+import { checkAgyAvailability, type TerminationHandle } from "../acp/agy-command.js";
+import type { AcpClient } from "../acp/client.js";
 import { createDebugLogger, isDebugEnabled, type DebugLogFile, type DebugLogger } from "../acp/debug-log.js";
 import { readCheckout } from "../acp/git-checkout.js";
 import { QuotaManager } from "../acp/quota.js";
-import { resolveLaunchFolders, resolveWorkspaceRoot, type LaunchFolders } from "../acp/workspace.js";
+import {
+  resolveLaunchFolders,
+  resolveWorkspaceRoot,
+  type LaunchFolders,
+  type WorkspaceLookupOptions,
+} from "../acp/workspace.js";
 import { resolveCwdArg, type CliFlags } from "../cli-args.js";
 import { parseAutoCompactOverride, type ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { createLocalConfigStore, resolveOrchestratorConfig, type LocalConfigStore } from "../store/local-config.js";
@@ -56,6 +61,8 @@ export interface EngineTeardown {
   stop(): Promise<void>;
   /** Idempotent synchronous last-resort fallback (e.g. fatal crash or process `exit`). */
   stopSync(): void;
+  /** Whether any asynchronous teardown work (active preflight probes, client or stores) is registered. */
+  hasAsyncWork?(): boolean;
 }
 
 export interface EngineBootstrapDiagnostics {
@@ -80,7 +87,7 @@ export interface EngineBootstrapDeps {
   /** Test seam: both folders are this root (the launch folder is not told apart from it). */
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
   /** Test seam: the session folder and the project root of a launch in `dir`. */
-  resolveLaunchFolders?: (dir: string) => Promise<LaunchFolders>;
+  resolveLaunchFolders?: (dir: string, options?: WorkspaceLookupOptions) => Promise<LaunchFolders>;
   createClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => EngineClient;
   localMetaStore?: LocalSessionMetaStore;
   openSessionsStore?: LocalOpenSessionsStore;
@@ -130,6 +137,11 @@ interface EngineResources {
   client?: EngineClient;
 }
 
+interface InternalEngineTeardown extends EngineTeardown {
+  /** Internal rollback drain used by `bootstrapEngine` to clean up every acquired resource. */
+  drainRollback(): Promise<void>;
+}
+
 let cachedPackageVersion: string | undefined;
 
 function readPackageVersion(): string {
@@ -157,6 +169,14 @@ function abortErrorFor(signal: AbortSignal): Error {
   return error;
 }
 
+function ignoreSync(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Isolate cleanup failures so later resources still dispose.
+  }
+}
+
 function resolveInitialLaunchDir(flags: EngineBootstrapFlags, launchDir?: string): string {
   if (launchDir !== undefined) return launchDir;
   if (flags.cwd !== undefined) {
@@ -167,12 +187,18 @@ function resolveInitialLaunchDir(flags: EngineBootstrapFlags, launchDir?: string
   return process.cwd();
 }
 
-function createEngineTeardown(resources: EngineResources): EngineTeardown {
+function createEngineTeardown(
+  resources: EngineResources,
+  options: { preflightHandles: Set<TerminationHandle>; onExternalStop?: () => void },
+): InternalEngineTeardown {
+  const { preflightHandles, onExternalStop } = options;
   let syncStopped = false;
   let asyncStopDone = false;
   let stopPromise: Promise<void> | null = null;
   let quotaDisposed = false;
-  let stateStoresDisposed = false;
+  let clientStopInitiated = false;
+  let clientStopSyncAttempted = false;
+  const disposedStateStores = new WeakSet<object>();
   let statsFlushed = false;
   let debugLoggerClosed = false;
   let storeDisposed = false;
@@ -182,61 +208,102 @@ function createEngineTeardown(resources: EngineResources): EngineTeardown {
       (s): s is NonNullable<typeof s> => s !== undefined,
     );
 
+  const stopPreflightAsync = async (): Promise<void> => {
+    const handles = [...preflightHandles];
+    preflightHandles.clear();
+    if (handles.length === 0) return;
+    await Promise.allSettled(
+      handles.map((handle) =>
+        Promise.resolve()
+          .then(() => handle.stop())
+          .catch(() => {
+            ignoreSync(() => handle.stopSync());
+          }),
+      ),
+    );
+  };
+
+  const stopPreflightSync = (): void => {
+    const handles = [...preflightHandles];
+    preflightHandles.clear();
+    for (const handle of handles) {
+      ignoreSync(() => handle.stopSync());
+    }
+  };
+
   const disposeQuota = (): void => {
     if (quotaDisposed || !resources.quotaManager) return;
     quotaDisposed = true;
-    resources.quotaManager.dispose();
+    ignoreSync(() => resources.quotaManager!.dispose());
+  };
+
+  const stopClientSyncOnce = (): void => {
+    if (clientStopSyncAttempted || !resources.client) return;
+    clientStopSyncAttempted = true;
+    ignoreSync(() => resources.client!.stopSync?.());
   };
 
   const flushStateStoresSync = (): void => {
     for (const stateStore of stateStores()) {
-      try {
+      if (disposedStateStores.has(stateStore)) continue;
+      ignoreSync(() => {
         stateStore.flushSync?.();
-      } catch {
-        // Ignore state flush errors during teardown.
-      }
+      });
     }
   };
 
   const flushStateStoresAsync = async (): Promise<void> => {
-    await Promise.allSettled(stateStores().map((stateStore) => stateStore.flush?.(DEFAULT_STATE_FLUSH_TIMEOUT_MS)));
+    if (syncStopped) return;
+    const pending = stateStores().filter((stateStore) => !disposedStateStores.has(stateStore));
+    if (pending.length === 0) return;
+    await Promise.allSettled(
+      pending.map((stateStore) => {
+        try {
+          return Promise.resolve(stateStore.flush?.(DEFAULT_STATE_FLUSH_TIMEOUT_MS));
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      }),
+    );
   };
 
   const disposeStateStores = (): void => {
-    if (stateStoresDisposed) return;
-    stateStoresDisposed = true;
     for (const stateStore of stateStores()) {
-      stateStore.dispose?.();
+      if (disposedStateStores.has(stateStore)) continue;
+      disposedStateStores.add(stateStore);
+      ignoreSync(() => {
+        stateStore.dispose?.();
+      });
     }
   };
 
   const flushStatsSync = (): void => {
     if (statsFlushed || !resources.statsStore) return;
     statsFlushed = true;
-    try {
-      resources.statsStore.flushSync?.();
-    } catch {
-      // Ignore stats flush errors during teardown.
-    }
+    ignoreSync(() => {
+      resources.statsStore!.flushSync?.();
+    });
   };
 
   const closeDebugLogger = (): void => {
     if (debugLoggerClosed || !resources.debugLogger) return;
     debugLoggerClosed = true;
-    resources.debugLogger.close();
+    ignoreSync(() => {
+      resources.debugLogger!.close();
+    });
   };
 
   const disposeStore = (): void => {
     if (storeDisposed || !resources.store) return;
     storeDisposed = true;
-    resources.store.dispose();
+    ignoreSync(() => {
+      resources.store!.dispose();
+    });
   };
 
-  const stopSync = (): void => {
-    // Still runs when async teardown started but has not finished (e.g. it hung).
-    if (syncStopped || asyncStopDone) return;
-    syncStopped = true;
-    resources.client?.stopSync?.();
+  const runSyncDisposalPass = (): void => {
+    stopPreflightSync();
+    stopClientSyncOnce();
     disposeQuota();
     flushStateStoresSync();
     disposeStateStores();
@@ -245,39 +312,90 @@ function createEngineTeardown(resources: EngineResources): EngineTeardown {
     disposeStore();
   };
 
-  const stop = (): Promise<void> => {
-    if (stopPromise) return stopPromise;
-    if (syncStopped) return Promise.resolve();
-    stopPromise = (async () => {
-      // Dispose probes first so a hanging client.stop() cannot keep background probes alive.
-      disposeQuota();
-      if (resources.client) {
-        try {
-          await resources.client.stop();
-        } catch {
-          // Ignore shutdown errors during teardown.
-        }
+  const runAsyncDisposalPass = async (): Promise<void> => {
+    if (preflightHandles.size > 0) {
+      await stopPreflightAsync();
+      if (syncStopped) return;
+    }
+    // Dispose probes first so a hanging client.stop() cannot keep background probes alive.
+    disposeQuota();
+    if (syncStopped) return;
+    if (resources.client && !clientStopInitiated) {
+      clientStopInitiated = true;
+      try {
+        await resources.client.stop();
+      } catch {
+        // Async stop failed (possibly before transport shutdown); attempt synchronous fallback once.
+        stopClientSyncOnce();
       }
-      await flushStateStoresAsync();
-      disposeStateStores();
-      flushStatsSync();
-      asyncStopDone = true;
-      closeDebugLogger();
-      disposeStore();
-    })();
-    return stopPromise;
+    }
+    if (syncStopped) return;
+    await flushStateStoresAsync();
+    if (syncStopped) return;
+    disposeStateStores();
+    flushStatsSync();
+    closeDebugLogger();
+    disposeStore();
   };
 
-  return { stop, stopSync };
+  const stopSync = (): void => {
+    onExternalStop?.();
+    // Still runs when async teardown started but has not finished (e.g. it hung).
+    if (syncStopped || asyncStopDone) return;
+    syncStopped = true;
+    runSyncDisposalPass();
+  };
+
+  const stop = (): Promise<void> => {
+    onExternalStop?.();
+    if (syncStopped) return Promise.resolve();
+    if (stopPromise) return stopPromise;
+    const promise = runAsyncDisposalPass().then(() => {
+      if (!syncStopped) asyncStopDone = true;
+    });
+    stopPromise = promise;
+    return promise;
+  };
+
+  const drainRollback = async (): Promise<void> => {
+    if (syncStopped) {
+      runSyncDisposalPass();
+      return;
+    }
+    if (stopPromise) {
+      await stopPromise;
+      if (syncStopped) {
+        runSyncDisposalPass();
+        return;
+      }
+    }
+    await runAsyncDisposalPass();
+    if (!syncStopped) asyncStopDone = true;
+  };
+
+  const hasAsyncWork = (): boolean =>
+    preflightHandles.size > 0 ||
+    resources.client !== undefined ||
+    resources.quotaManager !== undefined ||
+    resources.localMetaStore !== undefined ||
+    resources.openSessionsStore !== undefined ||
+    resources.localHistoryStore !== undefined ||
+    resources.statsStore !== undefined ||
+    resources.debugLogger !== undefined ||
+    resources.store !== undefined;
+
+  return { stop, stopSync, hasAsyncWork, drainRollback };
 }
 
 /**
  * Shared non-UI engine startup: checks `agy` availability and resolves launch/project folders
- * in parallel, migrates legacy state, opens stores and debug logging, starts quota probing,
- * constructs and starts the ACP client, and creates and activates the initial session.
+ * in parallel (while dynamically loading the default ACP client), migrates legacy state,
+ * opens stores and debug logging, starts quota probing, constructs and starts the ACP client,
+ * and creates and activates the initial session.
  *
- * Every resource is registered for teardown before the next fallible step, so a startup error
- * or abort leaves no probes, stores, logs or child processes behind.
+ * Cancellation and teardown handles are registered before preflight begins, and every resource
+ * is registered before the next fallible step, so a startup error or abort leaves no probes,
+ * stores, logs or child processes behind.
  */
 export async function bootstrapEngine(
   flags: EngineBootstrapFlags,
@@ -289,32 +407,171 @@ export async function bootstrapEngine(
     throw abortErrorFor(signal);
   }
   const launchDir = resolveInitialLaunchDir(flags, deps.launchDir);
-  const checkAvailability = deps.checkAgyAvailability ?? checkAgyAvailability;
-  const availabilityPromise = checkAvailability();
-  const foldersPromise = deps.resolveLaunchFolders
-    ? deps.resolveLaunchFolders(launchDir)
-    : deps.resolveWorkspaceRoot
-      ? deps.resolveWorkspaceRoot(launchDir).then((root) => ({ sessionFolder: root, projectRoot: root }))
-      : resolveLaunchFolders(launchDir);
-
-  const [availability, folders] = await Promise.all([availabilityPromise, foldersPromise]);
-  if (signal?.aborted) {
-    throw abortErrorFor(signal);
-  }
-  if (!availability.ok) {
-    return { ok: false, error: availability.error };
-  }
 
   const resources: EngineResources = {};
-  const teardown = createEngineTeardown(resources);
-  deps.diagnostics?.onTeardownReady?.(teardown);
+  const preflightHandles = new Set<TerminationHandle>();
+  const cancelAbort = new AbortController();
+  const preflightAbort = new AbortController();
+  let bootstrapActive = true;
+  let awaitingAsync = false;
+
+  const isCancelled = (): boolean => cancelAbort.signal.aborted || Boolean(signal?.aborted);
+  const cancelError = (): Error => (signal?.aborted ? abortErrorFor(signal) : abortErrorFor(cancelAbort.signal));
+  const throwIfCancelled = (): void => {
+    if (isCancelled()) throw cancelError();
+  };
+
+  const teardown = createEngineTeardown(resources, {
+    preflightHandles,
+    onExternalStop: () => {
+      if (!bootstrapActive) return;
+      if (!cancelAbort.signal.aborted) cancelAbort.abort("Engine bootstrap aborted");
+      if (!preflightAbort.signal.aborted) preflightAbort.abort();
+    },
+  });
 
   const onAbort = (): void => {
-    void teardown.stop();
+    if (!cancelAbort.signal.aborted) cancelAbort.abort(signal?.reason);
+    if (!preflightAbort.signal.aborted) preflightAbort.abort(signal?.reason);
+    if (awaitingAsync) {
+      void teardown.stop();
+    }
   };
   signal?.addEventListener("abort", onAbort, { once: true });
 
+  const runAsyncStep = async <T>(fn: () => Promise<T>): Promise<T> => {
+    awaitingAsync = true;
+    try {
+      return await fn();
+    } finally {
+      awaitingAsync = false;
+    }
+  };
+
+  let clientModulePromise: Promise<typeof import("../acp/client.js")> | undefined;
+
   try {
+    deps.diagnostics?.onTeardownReady?.({
+      stop: teardown.stop,
+      stopSync: teardown.stopSync,
+      hasAsyncWork: teardown.hasAsyncWork,
+    });
+    throwIfCancelled();
+
+    let availabilityHandle: TerminationHandle | undefined;
+    const availabilityOptions = {
+      signal: preflightAbort.signal,
+      onTermination: (handle: TerminationHandle) => {
+        availabilityHandle = handle;
+        preflightHandles.add(handle);
+      },
+    };
+    const checkAvailability = deps.checkAgyAvailability ?? checkAgyAvailability;
+    const availabilityPromise = checkAvailability(undefined, availabilityOptions).finally(() => {
+      if (availabilityHandle && !preflightAbort.signal.aborted) {
+        preflightHandles.delete(availabilityHandle);
+      }
+    });
+
+    let folderHandle: TerminationHandle | undefined;
+    const folderOptions: WorkspaceLookupOptions = {
+      signal: preflightAbort.signal,
+      onTermination: (handle: TerminationHandle) => {
+        folderHandle = handle;
+        preflightHandles.add(handle);
+      },
+    };
+    const foldersPromise = (
+      deps.resolveLaunchFolders
+        ? deps.resolveLaunchFolders(launchDir, folderOptions)
+        : deps.resolveWorkspaceRoot
+          ? deps
+              .resolveWorkspaceRoot(launchDir, undefined, folderOptions)
+              .then((root) => ({ sessionFolder: root, projectRoot: root }))
+          : resolveLaunchFolders(launchDir, undefined, folderOptions)
+    ).finally(() => {
+      if (folderHandle && !preflightAbort.signal.aborted) {
+        preflightHandles.delete(folderHandle);
+      }
+    });
+
+    // Load the default ACP client (and SDK) in parallel with preflight rather than before it.
+    if (!deps.createClient) {
+      clientModulePromise = import("../acp/client.js");
+    }
+
+    const preflight = await runAsyncStep(
+      () =>
+        new Promise<
+          | { ok: false; error: string }
+          | { ok: true; availability: { ok: true; version?: string }; folders: LaunchFolders }
+        >((resolve, reject) => {
+          let settled = false;
+          let availabilityResult: Awaited<typeof availabilityPromise> | undefined;
+          let foldersResult: LaunchFolders | undefined;
+
+          const cleanup = (): void => {
+            cancelAbort.signal.removeEventListener("abort", onCancel);
+          };
+          const fail = (error: unknown): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (!preflightAbort.signal.aborted) preflightAbort.abort();
+            reject(error);
+          };
+          const finishUnavailable = (error: string): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (!preflightAbort.signal.aborted) preflightAbort.abort();
+            resolve({ ok: false, error });
+          };
+          const tryComplete = (): void => {
+            if (settled || !availabilityResult || !foldersResult) return;
+            settled = true;
+            cleanup();
+            if (!availabilityResult.ok) {
+              resolve({ ok: false, error: availabilityResult.error });
+              return;
+            }
+            resolve({ ok: true, availability: availabilityResult, folders: foldersResult });
+          };
+          const onCancel = (): void => {
+            fail(cancelError());
+          };
+          if (isCancelled()) {
+            onCancel();
+            return;
+          }
+          cancelAbort.signal.addEventListener("abort", onCancel, { once: true });
+
+          availabilityPromise.then((res) => {
+            availabilityResult = res;
+            if (!res.ok) {
+              finishUnavailable(res.error);
+              return;
+            }
+            tryComplete();
+          }, fail);
+
+          foldersPromise.then((res) => {
+            foldersResult = res;
+            tryComplete();
+          }, fail);
+        }),
+    );
+
+    throwIfCancelled();
+    if (!preflight.ok) {
+      clientModulePromise?.catch(() => {});
+      await teardown.drainRollback();
+      throwIfCancelled();
+      return { ok: false, error: preflight.error };
+    }
+
+    const { availability, folders } = preflight;
+
     // Migrate before the debug logger / meta store create `supergravity/`.
     let migrationWarning: string | undefined;
     try {
@@ -329,6 +586,8 @@ export async function bootstrapEngine(
     });
     resources.debugLogger = debugLogger;
     deps.diagnostics?.onDebugLogger?.(debugLogger);
+    throwIfCancelled();
+
     if (migrationWarning) {
       debugLogger.log("out", {
         event: "state_migration_warning",
@@ -370,6 +629,14 @@ export async function bootstrapEngine(
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
     resources.quotaManager = quotaManager;
+    throwIfCancelled();
+
+    let createClient = deps.createClient;
+    if (!createClient) {
+      const clientMod = await runAsyncStep(() => clientModulePromise!);
+      throwIfCancelled();
+      createClient = (options: ConstructorParameters<typeof AcpClient>[0]) => new clientMod.AcpClient(options);
+    }
 
     const config = localConfigStore.get();
     const launchAutoCompact = parseAutoCompactOverride(config.autoCompactOverride);
@@ -385,8 +652,6 @@ export async function bootstrapEngine(
       },
       close: () => debugLogger.close(),
     };
-    const createClient =
-      deps.createClient ?? ((options: ConstructorParameters<typeof AcpClient>[0]) => new AcpClient(options));
     const client = createClient({
       store,
       debugLogger: clientDebugLogger,
@@ -396,23 +661,28 @@ export async function bootstrapEngine(
       ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
     });
     resources.client = client;
+    throwIfCancelled();
 
     // Probe quota in parallel with `agy acp` boot and session creation.
     quotaManager.start();
+    throwIfCancelled();
 
-    await client.start();
-    const { sessionId, warnings } = await createSessionWithDefaults(
-      client,
-      store,
-      folders.sessionFolder,
-      newSessionDefaultsFromConfig(localConfigStore.get()),
+    await runAsyncStep(() => client.start());
+    throwIfCancelled();
+
+    const { sessionId, warnings } = await runAsyncStep(() =>
+      createSessionWithDefaults(
+        client,
+        store,
+        folders.sessionFolder,
+        newSessionDefaultsFromConfig(localConfigStore.get()),
+        { signal: cancelAbort.signal },
+      ),
     );
-    store.setActiveSession(sessionId);
+    throwIfCancelled();
 
-    if (signal?.aborted) {
-      await teardown.stop();
-      throw abortErrorFor(signal);
-    }
+    store.setActiveSession(sessionId);
+    throwIfCancelled();
 
     const startupWarning = formatSessionWarnings(warnings);
     return {
@@ -438,12 +708,18 @@ export async function bootstrapEngine(
         ...(availability.version ? { agyVersion: availability.version } : {}),
         stop: teardown.stop,
         stopSync: teardown.stopSync,
+        hasAsyncWork: teardown.hasAsyncWork,
       },
     };
   } catch (error) {
-    await teardown.stop();
-    throw error;
+    const abortedBeforeRollback = isCancelled();
+    awaitingAsync = false;
+    if (!preflightAbort.signal.aborted) preflightAbort.abort();
+    clientModulePromise?.catch(() => {});
+    await teardown.drainRollback();
+    throw abortedBeforeRollback ? cancelError() : error;
   } finally {
+    bootstrapActive = false;
     signal?.removeEventListener("abort", onAbort);
   }
 }

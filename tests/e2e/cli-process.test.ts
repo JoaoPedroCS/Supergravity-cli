@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import { render as inkRender } from "ink";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
+import { checkAgyAvailability } from "../../src/acp/agy-command.js";
 import { bootstrapEngine } from "../../src/engine/bootstrap.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
@@ -807,30 +808,76 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(run.getStderr()).not.toContain("IMPORT_TRACE");
   });
 
+  function runNodeProbe(args: string[], timeoutMs = 15_000) {
+    const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+    children.push(child);
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (d) => {
+      stdout += String(d);
+    });
+    child.stderr?.on("data", (d) => {
+      stderr += String(d);
+    });
+    return new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>(
+      (resolve, reject) => {
+        let settled = false;
+        let killTimer: NodeJS.Timeout | undefined;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // already exited
+          }
+          killTimer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // already exited
+              }
+            }
+          }, 500);
+          killTimer.unref?.();
+          reject(new Error(`Node probe timed out after ${timeoutMs}ms\nstdout:\n${stdout}\nstderr:\n${stderr}`));
+        }, timeoutMs);
+        timer.unref?.();
+        const finish = (fn: () => void): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (killTimer) clearTimeout(killTimer);
+          fn();
+        };
+        child.once("error", (error) => finish(() => reject(error)));
+        child.once("close", (code, signal) => finish(() => resolve({ code, signal, stdout, stderr })));
+      },
+    );
+  }
+
   it.each([
     { rel: "src/engine/bootstrap.ts", exportName: "bootstrapEngine", expectUi: false },
     { rel: "src/engine/new-session.ts", exportName: "createSessionWithDefaults", expectUi: false },
     { rel: "src/ui/run-tui.ts", exportName: "runTui", expectUi: true },
-  ])("Node import probe for $rel (expectUi=$expectUi)", { timeout: 20_000 }, ({ rel, exportName, expectUi }) => {
+  ])("Node import probe for $rel (expectUi=$expectUi)", { timeout: 20_000 }, async ({ rel, exportName, expectUi }) => {
     const moduleUrl = pathToFileURL(path.resolve(__dirname, "../..", rel)).href;
-    const run = spawnSync(
-      process.execPath,
-      [
-        "--import",
-        TSX_LOADER,
-        "--import",
-        IMPORT_TRACE,
-        "--input-type=module",
-        "-e",
-        `const mod = await import(${JSON.stringify(moduleUrl)}); if (typeof mod[${JSON.stringify(exportName)}] !== "function") process.exit(1); process.stdout.write("OK\\n");`,
-      ],
-      { encoding: "utf8" },
-    );
-    expect(run.error).toBeUndefined();
-    expect(run.status).toBe(0);
+    const run = await runNodeProbe([
+      "--import",
+      TSX_LOADER,
+      "--import",
+      IMPORT_TRACE,
+      "--input-type=module",
+      "-e",
+      `const mod = await import(${JSON.stringify(moduleUrl)}); if (typeof mod[${JSON.stringify(exportName)}] !== "function") process.exit(1); process.stdout.write("OK\\n");`,
+    ]);
+    expect(run.code, `stderr:\n${run.stderr}`).toBe(0);
+    expect(run.signal, `stderr:\n${run.stderr}`).toBeNull();
     expect(run.stdout).toBe("OK\n");
     const lines = run.stderr.split("\n").filter(Boolean);
-    const uiPackages = lines.filter((line) =>
+    const tracedPackages = lines.filter((line) => line.startsWith("IMPORT_TRACE "));
+    const uiPackages = tracedPackages.filter((line) =>
       /^IMPORT_TRACE (?:ink|react|react-reconciler|scheduler)(?:\/|$)/.test(line),
     );
     const uiModules = lines.filter((line) => line.startsWith("UI_MODULE_TRACE "));
@@ -843,9 +890,58 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(reactBuilds.length).toBeGreaterThan(0);
       return;
     }
+    expect(tracedPackages).toEqual([]);
     expect(uiPackages).toEqual([]);
     expect(uiModules).toEqual([]);
     expect(reactBuilds).toEqual([]);
+  });
+
+  it("loads the ACP SDK dynamically in parallel with preflight rather than before it", {
+    timeout: 20_000,
+  }, async () => {
+    const cliUrl = pathToFileURL(CLI_ENTRY).href;
+    const script = [
+      'import { registerHooks } from "node:module";',
+      'import { PassThrough } from "node:stream";',
+      "const events = [];",
+      "let sdkRecorded = false;",
+      "let releaseCheck;",
+      "const checkGate = new Promise((r) => (releaseCheck = r));",
+      "registerHooks({",
+      "  resolve(specifier, context, nextResolve) {",
+      '    if (!sdkRecorded && specifier.startsWith("@agentclientprotocol/sdk")) {',
+      "      sdkRecorded = true;",
+      '      events.push("sdk");',
+      "      releaseCheck();",
+      "    }",
+      "    return nextResolve(specifier, context);",
+      "  },",
+      "});",
+      `const { main } = await import(${JSON.stringify(cliUrl)});`,
+      "const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });",
+      "await main([], {}, {",
+      "  stdin: { isTTY: true },",
+      "  stdout,",
+      "  stderr: () => {},",
+      "  detectTerminalBackground: async () => null,",
+      "  checkAgyAvailability: async () => {",
+      '    events.push("check");',
+      "    await checkGate;",
+      '    return { ok: false, error: "probe-done" };',
+      "  },",
+      "  resolveLaunchFolders: async () => {",
+      '    events.push("folders");',
+      '    return { sessionFolder: "/ws", projectRoot: "/ws" };',
+      "  },",
+      "});",
+      "if (process.exitCode !== 1) throw new Error(`unexpected exitCode ${process.exitCode}`);",
+      "process.exitCode = 0;",
+      "process.stdout.write(JSON.stringify(events));",
+    ].join("\n");
+    const run = await runNodeProbe(["--import", TSX_LOADER, "--input-type=module", "-e", script]);
+    expect(run.code, `stderr:\n${run.stderr}`).toBe(0);
+    expect(run.signal, `stderr:\n${run.stderr}`).toBeNull();
+    expect(JSON.parse(run.stdout)).toEqual(["check", "folders", "sdk"]);
   });
 
   // `true` and `false` are POSIX commands; `false` runs but exits non-zero.
@@ -2438,6 +2534,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     async ({ signal, code, held }) => {
       let answerHeld: (() => void) | undefined;
       let created = false;
+      let activated = false;
       const t = startMain(
         async (originalStop) => {
           if (held === "answered during the teardown") {
@@ -2453,9 +2550,14 @@ describe("CLI signals and crash teardown (in-process main)", () => {
             },
           },
           onClient: (options) => {
+            const upsert = options.store.upsertSession.bind(options.store);
+            options.store.upsertSession = (session) => {
+              if (session.sessionId === "s-late") created = true;
+              return upsert(session);
+            };
             const setActive = options.store.setActiveSession.bind(options.store);
             options.store.setActiveSession = (id) => {
-              created = true;
+              activated = true;
               setActive(id);
             };
           },
@@ -2472,6 +2574,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       const afterStarting = t.written().slice(t.written().indexOf("Starting agy acp"));
       expect(afterStarting).toContain("\r\u001b[2K");
       expect(created).toBe(held === "answered during the teardown");
+      expect(activated).toBe(false);
       for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
       expect(t.server.invariantErrors).toEqual([]);
     },
@@ -2624,6 +2727,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     {
       row: "createClient throws synchronously",
       stage: "createClient",
+      ignoreSigterm: false,
       expectedError: /client factory failed/,
       expectClientStop: false,
       expectChildSpawned: false,
@@ -2631,6 +2735,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     {
       row: "quotaManager.start throws synchronously",
       stage: "quotaStart",
+      ignoreSigterm: false,
       expectedError: /probe setup failed/,
       expectClientStop: true,
       expectChildSpawned: false,
@@ -2638,6 +2743,15 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     {
       row: "agy initialize rejects through the injected client",
       stage: "initialize",
+      ignoreSigterm: false,
+      expectedError: /init boom/,
+      expectClientStop: true,
+      expectChildSpawned: true,
+    },
+    {
+      row: "agy initialize rejects with a stubborn child that ignores SIGTERM",
+      stage: "initialize",
+      ignoreSigterm: true,
       expectedError: /init boom/,
       expectClientStop: true,
       expectChildSpawned: true,
@@ -2645,20 +2759,26 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     {
       row: "session/new rejects with an auth error through the injected client",
       stage: "sessionNew",
+      ignoreSigterm: false,
       expectedError: /agy acp --login/,
       expectClientStop: true,
       expectChildSpawned: true,
     },
   ] as const)(
     "disposes partial initialization without leaving listeners, probes, or child processes when $row",
-    async ({ stage, expectedError, expectClientStop, expectChildSpawned }) => {
+    async ({ stage, ignoreSigterm, expectedError, expectClientStop, expectChildSpawned }) => {
       const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-partial-"));
       tempDirs.push(stateDir);
       const events: string[] = [];
       const errs: string[] = [];
       let capturedStore: SessionStore | undefined;
       let storeDisposed = false;
+      const exitedChildren = new WeakSet<object>();
       const server = new FakeAgyServer({
+        onSpawn: (child) => {
+          if (ignoreSigterm) child.ignoreSigterm = true;
+          child.once("exit", () => exitedChildren.add(child));
+        },
         ...(stage === "initialize"
           ? {
               onInitialize: (msg, child) => child.respondError(msg.id!, -32603, "init boom"),
@@ -2772,7 +2892,13 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       if (expectChildSpawned) {
         expect(server.children.length).toBeGreaterThan(0);
         for (const child of server.children) {
-          expect(child.killed || child.exitCode !== null || child.signalCode !== null).toBe(true);
+          await vi.waitFor(() =>
+            expect(exitedChildren.has(child) || child.exitCode !== null || child.signalCode !== null).toBe(true),
+          );
+          if (ignoreSigterm) {
+            expect(child.killCalls).toEqual(["SIGTERM", "SIGKILL"]);
+            expect(child.signalCode).toBe("SIGKILL");
+          }
         }
       }
       expect(server.invariantErrors).toEqual([]);
@@ -2787,52 +2913,79 @@ describe("CLI signals and crash teardown (in-process main)", () => {
   ] as const)(
     "$signal during startup ($stage): stops probes and child processes, erases Starting, leaves no listeners, never mounts",
     async ({ stage, signal, code }) => {
-      let releaseCheck!: () => void;
-      const checkHeld = new Promise<void>((r) => (releaseCheck = r));
+      const probeReady = Promise.withResolvers<ChildProcess>();
+      let probeChild: ChildProcess | undefined;
       let initArrived!: () => void;
       const initReady = new Promise<void>((r) => (initArrived = r));
-      const t = startMain(undefined, {
-        ...(stage === "preflight"
-          ? {
-              checkAgyAvailability: async () => {
-                await checkHeld;
-                return { ok: true, version: "1.5.25" };
-              },
-            }
-          : {
-              handlers: {
-                onInitialize: () => {
-                  initArrived();
+      try {
+        const t = startMain(undefined, {
+          ...(stage === "preflight"
+            ? {
+                checkAgyAvailability: (_spawnFn, opts) =>
+                  checkAgyAvailability(
+                    (() => {
+                      const child = spawn(
+                        process.execPath,
+                        ["-e", 'process.stdout.write("PROBE_READY\\n"); setInterval(() => {}, 1000);'],
+                        { stdio: ["ignore", "pipe", "pipe"] },
+                      );
+                      probeChild = child;
+                      child.stdout?.on("data", (chunk: Buffer) => {
+                        if (String(chunk).includes("PROBE_READY")) probeReady.resolve(child);
+                      });
+                      return child;
+                    }) as unknown as typeof spawn,
+                    { ...opts, killGraceMs: 30 },
+                  ),
+              }
+            : {
+                handlers: {
+                  onInitialize: () => {
+                    initArrived();
+                  },
                 },
-              },
-            }),
-      });
-      if (stage === "preflight") {
-        await vi.waitFor(() => expect(t.written()).toContain("Starting agy acp"));
-        handlerFor(signal)(signal);
-        releaseCheck();
-      } else {
-        await initReady;
-        expect(t.written()).toContain("Starting agy acp");
-        handlerFor(signal)(signal);
-      }
-      await t.done;
-      expect(t.exits).toEqual([code]);
-      expect(t.errs).toEqual([]);
-      expect(t.renders()).toBe(0);
-      const afterStarting = t.written().slice(t.written().indexOf("Starting agy acp"));
-      expect(afterStarting).toContain("\r\u001b[2K");
-      if (stage === "initialize") {
-        expect(t.events.slice(0, 2)).toEqual(["quota.dispose", "client.stop"]);
-        expect(t.server.children.length).toBeGreaterThan(0);
-        for (const child of t.server.children) {
-          expect(child.killed || child.exitCode !== null || child.signalCode !== null).toBe(true);
+              }),
+        });
+        if (stage === "preflight") {
+          const spawned = await probeReady.promise;
+          expect(t.written()).toContain("Starting agy acp");
+          // Signal while the real probe child is still running; never manually complete it.
+          handlerFor(signal)(signal);
+          await t.done;
+          await vi.waitFor(() => expect(t.exits).toEqual([code]));
+          expect(spawned.exitCode !== null || spawned.signalCode !== null).toBe(true);
+          if (spawned.pid !== undefined) expect(isAlive(spawned.pid)).toBe(false);
+        } else {
+          await initReady;
+          expect(t.written()).toContain("Starting agy acp");
+          handlerFor(signal)(signal);
+          await t.done;
+          expect(t.exits).toEqual([code]);
         }
-      } else {
-        expect(t.server.children).toHaveLength(0);
+        expect(t.errs).toEqual([]);
+        expect(t.renders()).toBe(0);
+        const afterStarting = t.written().slice(t.written().indexOf("Starting agy acp"));
+        expect(afterStarting).toContain("\r\u001b[2K");
+        if (stage === "initialize") {
+          expect(t.events.slice(0, 2)).toEqual(["quota.dispose", "client.stop"]);
+          expect(t.server.children.length).toBeGreaterThan(0);
+          for (const child of t.server.children) {
+            expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+          }
+        } else {
+          expect(t.server.children).toHaveLength(0);
+        }
+        expect(t.server.invariantErrors).toEqual([]);
+        for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+      } finally {
+        if (probeChild && probeChild.exitCode === null && probeChild.signalCode === null) {
+          try {
+            probeChild.kill("SIGKILL");
+          } catch {
+            // already exited
+          }
+        }
       }
-      expect(t.server.invariantErrors).toEqual([]);
-      for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
     },
   );
 });
@@ -2981,15 +3134,18 @@ describe("bootstrapEngine lifecycle", () => {
     },
   );
 
-  it("stopSync() runs as a fallback when async stop() hangs, and prevents a later stop() from double-stopping", async () => {
+  it("stopSync() is authoritative when async stop() is held: completes later stop() and prevents flush after dispose", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-engine-sync-"));
     tempDirs.push(stateDir);
     const server = new FakeAgyServer();
     const events: string[] = [];
     const quota = makeQuotaStub(() => events.push("quota.dispose"));
     const metaDispose = vi.fn(() => events.push("meta.dispose"));
+    const historyEvents: string[] = [];
     const statsFlushSync = vi.fn(() => events.push("stats.flushSync"));
+    let stopCalls = 0;
     let stopSyncCalls = 0;
+    const stopHold = Promise.withResolvers<void>();
 
     const result = await bootstrapEngine(
       { isolated: false, debug: false, cwd: undefined },
@@ -3007,9 +3163,31 @@ describe("bootstrapEngine lifecycle", () => {
           setSessionColorOverride: () => ({}),
           setSessionAdditionalDirectories: () => ({}),
           setSessionSettings: () => ({}),
-          flushSync: vi.fn(() => true),
+          flush: vi.fn(async () => {
+            events.push("meta.flush");
+            return true;
+          }),
+          flushSync: vi.fn(() => {
+            events.push("meta.flushSync");
+            return true;
+          }),
           dispose: metaDispose,
         } as unknown as LocalSessionMetaStore,
+        localHistoryStore: {
+          list: () => [],
+          record: () => {},
+          flush: vi.fn(async () => {
+            historyEvents.push("flush");
+            return true;
+          }),
+          flushSync: vi.fn(() => {
+            historyEvents.push("flushSync");
+            return true;
+          }),
+          dispose: vi.fn(() => {
+            historyEvents.push("dispose");
+          }),
+        } as unknown as LocalHistoryStore,
         statsStore: {
           getTurns: () => [],
           recordTurn: () => {},
@@ -3018,7 +3196,10 @@ describe("bootstrapEngine lifecycle", () => {
         } as unknown as LocalStatsStore,
         createClient: (options) => {
           const client = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
-          client.stop = () => new Promise(() => {});
+          client.stop = async () => {
+            stopCalls += 1;
+            await stopHold.promise;
+          };
           const origStopSync = client.stopSync.bind(client);
           client.stopSync = () => {
             stopSyncCalls += 1;
@@ -3033,20 +3214,295 @@ describe("bootstrapEngine lifecycle", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    // Async stop starts and hangs in client.stop(); synchronous fallback still runs once.
-    void result.engine.stop();
+    // Async stop starts and holds in client.stop(); synchronous fallback takes ownership.
+    const firstStop = result.engine.stop();
     result.engine.stopSync();
     result.engine.stopSync();
 
+    // A later stop() after synchronous completion resolves immediately without a second client.stop().
+    await result.engine.stop();
+    expect(stopCalls).toBe(1);
     expect(stopSyncCalls).toBe(1);
+
+    // Releasing the earlier client.stop() hold must not flush already-disposed stores.
+    stopHold.resolve();
+    await firstStop;
+
+    expect(historyEvents).toEqual(["flushSync", "dispose"]);
     expect(quota.dispose).toHaveBeenCalledTimes(1);
     expect(metaDispose).toHaveBeenCalledTimes(1);
     expect(statsFlushSync).toHaveBeenCalledTimes(1);
     for (const child of server.children) {
-      expect(child.killed || child.exitCode !== null || child.signalCode !== null).toBe(true);
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
     }
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("isolates cleanup failures, falls back to client.stopSync when client.stop rejects, and preserves startup errors", async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-engine-isolate-"));
+    tempDirs.push(stateDir);
+    const server = new FakeAgyServer();
+    let stopSyncCalls = 0;
+    const disposed: string[] = [];
+
+    const result = await bootstrapEngine(
+      { isolated: false, debug: false, cwd: undefined },
+      {
+        env: { XDG_STATE_HOME: stateDir },
+        launchDir: "/repo/root",
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => "/repo/root",
+        quotaManager: {
+          start: vi.fn(),
+          dispose: vi.fn(() => {
+            disposed.push("quota");
+            throw new Error("quota dispose failed");
+          }),
+          getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as unknown as QuotaManager,
+        localMetaStore: {
+          getAll: () => ({}),
+          getSessionMeta: () => undefined,
+          setSessionMeta: () => ({}),
+          setSessionTitleOverride: () => ({}),
+          setSessionColorOverride: () => ({}),
+          setSessionAdditionalDirectories: () => ({}),
+          setSessionSettings: () => ({}),
+          flush: vi.fn(() => {
+            throw new Error("sync flush boom");
+          }),
+          flushSync: vi.fn(() => true),
+          dispose: vi.fn(() => {
+            disposed.push("meta");
+            throw new Error("meta dispose boom");
+          }),
+        } as unknown as LocalSessionMetaStore,
+        openSessionsStore: {
+          getForWorkspace: () => [],
+          upsert: () => [],
+          remove: () => [],
+          flush: vi.fn(async () => {
+            disposed.push("open.flush");
+            return true;
+          }),
+          flushSync: vi.fn(() => true),
+          dispose: vi.fn(() => {
+            disposed.push("open");
+          }),
+        } as unknown as LocalOpenSessionsStore,
+        localHistoryStore: {
+          list: () => [],
+          record: () => {},
+          flush: vi.fn(async () => {
+            disposed.push("history.flush");
+            return true;
+          }),
+          flushSync: vi.fn(() => true),
+          dispose: vi.fn(() => {
+            disposed.push("history");
+          }),
+        } as unknown as LocalHistoryStore,
+        statsStore: {
+          getTurns: () => [],
+          recordTurn: () => {},
+          subscribe: () => () => {},
+          flushSync: vi.fn(() => {
+            disposed.push("stats");
+          }),
+        } as unknown as LocalStatsStore,
+        createClient: (options) => {
+          const origStoreDispose = options.store.dispose.bind(options.store);
+          options.store.dispose = () => {
+            disposed.push("store");
+            origStoreDispose();
+          };
+          const client = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
+          client.stop = async () => {
+            throw new Error("client stop rejected before transport shutdown");
+          };
+          const origStopSync = client.stopSync.bind(client);
+          client.stopSync = () => {
+            stopSyncCalls += 1;
+            disposed.push("client.stopSync");
+            origStopSync();
+          };
+          return client;
+        },
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    await result.engine.stop();
+    result.engine.stopSync();
+    expect(stopSyncCalls).toBe(1);
+    expect(disposed).toEqual(
+      expect.arrayContaining([
+        "quota",
+        "client.stopSync",
+        "open.flush",
+        "history.flush",
+        "meta",
+        "open",
+        "history",
+        "stats",
+        "store",
+      ]),
+    );
+    for (const child of server.children) {
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+    }
+    expect(server.invariantErrors).toEqual([]);
+
+    // Rollback with throwing disposers must preserve the original startup error.
+    const rollbackDisposed: string[] = [];
+    const failServer = new FakeAgyServer({
+      onSessionNew: (msg, child) => child.respondError(msg.id!, -32603, "original startup failure"),
+    });
+    await expect(
+      bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          env: { XDG_STATE_HOME: stateDir },
+          launchDir: "/repo/root",
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+          resolveWorkspaceRoot: async () => "/repo/root",
+          quotaManager: {
+            start: vi.fn(),
+            dispose: vi.fn(() => {
+              rollbackDisposed.push("quota");
+              throw new Error("teardown quota boom");
+            }),
+            getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+            subscribe: () => () => {},
+          } as unknown as QuotaManager,
+          localMetaStore: {
+            getAll: () => ({}),
+            getSessionMeta: () => undefined,
+            setSessionMeta: () => ({}),
+            setSessionTitleOverride: () => ({}),
+            setSessionColorOverride: () => ({}),
+            setSessionAdditionalDirectories: () => ({}),
+            setSessionSettings: () => ({}),
+            flush: vi.fn(async () => true),
+            flushSync: vi.fn(() => true),
+            dispose: vi.fn(() => {
+              rollbackDisposed.push("meta");
+              throw new Error("teardown meta boom");
+            }),
+          } as unknown as LocalSessionMetaStore,
+          localHistoryStore: {
+            list: () => [],
+            record: () => {},
+            flush: vi.fn(async () => true),
+            flushSync: vi.fn(() => true),
+            dispose: vi.fn(() => {
+              rollbackDisposed.push("history");
+            }),
+          } as unknown as LocalHistoryStore,
+          createClient: (options) => new AcpClient({ ...options, spawnFn: failServer.spawnFn, killGraceMs: 30 }),
+        },
+      ),
+    ).rejects.toThrow(/original startup failure/);
+    expect(rollbackDisposed).toEqual(["quota", "meta", "history"]);
+    for (const child of failServer.children) {
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+    }
+    expect(failServer.invariantErrors).toEqual([]);
+  });
+
+  it.each([
+    { stage: "onDebugLogger", expectClientStop: false, expectQuotaDispose: false },
+    { stage: "createClient", expectClientStop: true, expectQuotaDispose: true },
+    { stage: "quotaStart", expectClientStop: true, expectQuotaDispose: true },
+    { stage: "afterSessionNew", expectClientStop: true, expectQuotaDispose: true },
+  ] as const)(
+    "makes cancellation terminal when aborted at $stage",
+    async ({ stage, expectClientStop, expectQuotaDispose }) => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-engine-abort-stage-"));
+      tempDirs.push(stateDir);
+      const controller = new AbortController();
+      let clientStopCalls = 0;
+      let capturedStore: SessionStore | undefined;
+      let loggerClosed = false;
+      const quotaDispose = vi.fn();
+      const quotaStart = vi.fn(() => {
+        if (stage === "quotaStart") controller.abort("aborted in quotaStart");
+      });
+      const server = new FakeAgyServer({
+        ...(stage === "afterSessionNew"
+          ? {
+              onSessionNew: (msg, child) => {
+                child.respond(msg.id!, defaultSessionNewPayload("s-aborted"));
+                controller.abort("aborted during session/new");
+              },
+            }
+          : {}),
+      });
+      fs.mkdirSync(path.join(stateDir, "supergravity"), { recursive: true });
+      fs.writeFileSync(
+        path.join(stateDir, "supergravity", "config.json"),
+        JSON.stringify({ defaultModel: "claude-opus-5-5", defaultEffort: "low" }),
+      );
+
+      await expect(
+        bootstrapEngine(
+          { isolated: false, debug: false, cwd: undefined },
+          {
+            env: { XDG_STATE_HOME: stateDir },
+            launchDir: "/repo/root",
+            signal: controller.signal,
+            checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+            resolveWorkspaceRoot: async () => "/repo/root",
+            quotaManager: {
+              start: quotaStart,
+              dispose: quotaDispose,
+              getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+              subscribe: () => () => {},
+            } as unknown as QuotaManager,
+            createClient: (options) => {
+              capturedStore = options.store;
+              if (stage === "createClient") controller.abort("aborted in createClient");
+              const client = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
+              const origStop = client.stop.bind(client);
+              client.stop = async () => {
+                clientStopCalls += 1;
+                await origStop();
+              };
+              return client;
+            },
+            diagnostics: {
+              onDebugLogger: (logger) => {
+                const origClose = logger.close.bind(logger);
+                logger.close = () => {
+                  loggerClosed = true;
+                  origClose();
+                };
+                if (stage === "onDebugLogger") controller.abort("aborted in onDebugLogger");
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow();
+
+      expect(loggerClosed).toBe(true);
+      expect(quotaDispose).toHaveBeenCalledTimes(expectQuotaDispose ? 1 : 0);
+      expect(clientStopCalls).toBe(expectClientStop ? 1 : 0);
+      if (stage !== "afterSessionNew") {
+        expect(server.requests).toEqual([]);
+        expect(server.children).toHaveLength(0);
+      } else {
+        expect(server.requests.map((r) => r.method)).toEqual(["initialize", "session/new"]);
+        expect(capturedStore?.getActiveSession()).toBeNull();
+        for (const child of server.children) {
+          expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+        }
+      }
+      expect(server.invariantErrors).toEqual([]);
+    },
+  );
 
   it("aborts cleanly via AbortSignal before start and while session/new is held, leaving no probes or children", async () => {
     const preAborted = new AbortController();
@@ -3093,8 +3549,125 @@ describe("bootstrapEngine lifecycle", () => {
     expect(quota.dispose).toHaveBeenCalledTimes(1);
     expect(server.children.length).toBeGreaterThan(0);
     for (const child of server.children) {
-      expect(child.killed || child.exitCode !== null || child.signalCode !== null).toBe(true);
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
     }
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("aborts held preflight probes directly and cancels the sibling probe on preflight failure", async () => {
+    const spawned: ChildProcess[] = [];
+    const spawnHeldNode = (onReady: (child: ChildProcess) => void): typeof spawn =>
+      (() => {
+        const child = spawn(
+          process.execPath,
+          ["-e", 'process.stdout.write("READY\\n"); setInterval(() => {}, 1000);'],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        spawned.push(child);
+        child.stdout?.on("data", (chunk: Buffer) => {
+          if (String(chunk).includes("READY")) onReady(child);
+        });
+        return child;
+      }) as unknown as typeof spawn;
+
+    try {
+      // 1. Direct AbortSignal aborts held availability probe + held folder lookup without waiting for them.
+      const controller = new AbortController();
+      const probeReady = Promise.withResolvers<ChildProcess>();
+      let folderAborted = false;
+      const booting = bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          launchDir: "/repo/root",
+          signal: controller.signal,
+          checkAgyAvailability: (_s, opts) =>
+            checkAgyAvailability(
+              spawnHeldNode((c) => probeReady.resolve(c)),
+              { ...opts, killGraceMs: 30 },
+            ),
+          resolveLaunchFolders: (_dir, opts) =>
+            new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener(
+                "abort",
+                () => {
+                  folderAborted = true;
+                  reject(new Error("folders aborted"));
+                },
+                { once: true },
+              );
+            }),
+        },
+      );
+      const probeChild = await probeReady.promise;
+      controller.abort("cancel preflight");
+      await expect(booting).rejects.toThrow("cancel preflight");
+      expect(probeChild.exitCode !== null || probeChild.signalCode !== null).toBe(true);
+      if (probeChild.pid !== undefined) expect(isAlive(probeChild.pid)).toBe(false);
+      expect(folderAborted).toBe(true);
+
+      // 2. Unavailable agy cancels a held sibling folder lookup and waits for its child termination.
+      const gitStopped = vi.fn();
+      let siblingAborted = false;
+      const unavailable = await bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          launchDir: "/repo/root",
+          checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }),
+          resolveLaunchFolders: (_dir, opts) => {
+            opts?.onTermination?.({
+              stop: async () => {
+                gitStopped();
+              },
+              stopSync: () => {
+                gitStopped();
+              },
+            });
+            return new Promise(() => {
+              opts?.signal?.addEventListener(
+                "abort",
+                () => {
+                  siblingAborted = true;
+                },
+                { once: true },
+              );
+            });
+          },
+        },
+      );
+      expect(unavailable).toEqual({ ok: false, error: "agy missing" });
+      expect(siblingAborted).toBe(true);
+      expect(gitStopped).toHaveBeenCalledTimes(1);
+
+      // 3. A rejecting folder lookup cancels a running availability probe child and waits for exit.
+      const probeReady2 = Promise.withResolvers<ChildProcess>();
+      const folderFail = Promise.withResolvers<never>();
+      const failing = bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          launchDir: "/repo/root",
+          checkAgyAvailability: (_s, opts) =>
+            checkAgyAvailability(
+              spawnHeldNode((c) => probeReady2.resolve(c)),
+              { ...opts, killGraceMs: 30 },
+            ),
+          resolveLaunchFolders: () => folderFail.promise,
+        },
+      );
+      const probeChild2 = await probeReady2.promise;
+      folderFail.reject(new Error("folder lookup boom"));
+      await expect(failing).rejects.toThrow("folder lookup boom");
+      expect(probeChild2.exitCode !== null || probeChild2.signalCode !== null).toBe(true);
+      if (probeChild2.pid !== undefined) expect(isAlive(probeChild2.pid)).toBe(false);
+    } finally {
+      for (const child of spawned) {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // already exited
+          }
+        }
+      }
+    }
   });
 });
