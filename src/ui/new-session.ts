@@ -1,16 +1,32 @@
 import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
 import type { SessionLocalMeta, SessionSettings } from "../store/local-session-meta.js";
-import type { LocalConfig } from "../store/local-config.js";
-import { applySessionSettings, restoreSessionSettings, type NewSessionDefaults } from "../acp/session-settings.js";
+import {
+  applySessionSettings,
+  createAndActivateSession,
+  createSessionWithDefaults,
+  formatSessionWarnings,
+  newSessionDefaultsFromConfig,
+  restoreSessionSettings,
+  type CreatedSession,
+  type NewSessionClient,
+  type NewSessionDefaults,
+  type SessionSettingsClient,
+} from "../engine/new-session.js";
 import type { AcpClientLike } from "./App.js";
 
-export { applySessionSettings, restoreSessionSettings, type NewSessionDefaults };
-
-export interface CreatedSession {
-  sessionId: string;
-  warnings: string[];
-}
+export {
+  applySessionSettings,
+  createAndActivateSession,
+  createSessionWithDefaults,
+  formatSessionWarnings,
+  newSessionDefaultsFromConfig,
+  restoreSessionSettings,
+  type CreatedSession,
+  type NewSessionClient,
+  type NewSessionDefaults,
+  type SessionSettingsClient,
+};
 
 /**
  * What a new session will start with, for the Agents draft bar: the saved default
@@ -35,44 +51,6 @@ export function resolveNewSessionPreview(
     baseline?.modeId ??
     "default";
   return { modelId, ...(effort ? { effort } : {}), modeId };
-}
-
-/** The `NewSessionDefaults` saved in `config.json` (unset keys omitted). */
-export function newSessionDefaultsFromConfig(
-  config: Pick<LocalConfig, "defaultModel" | "defaultEffort" | "defaultRole" | "defaultMode" | "orchestrator">,
-): NewSessionDefaults {
-  const planner = config.orchestrator?.enabled ? config.orchestrator.planner : undefined;
-  const modelId = config.defaultModel ?? planner?.model;
-  const effort = config.defaultEffort ?? planner?.effort;
-  const role = config.defaultRole === "planner" && config.orchestrator?.enabled ? "planner" : undefined;
-  return {
-    ...(modelId ? { modelId } : {}),
-    ...(effort ? { effort } : {}),
-    ...(role ? { role } : {}),
-    ...(config.defaultMode ? { modeId: config.defaultMode } : {}),
-  };
-}
-
-/**
- * Create a session, then apply the optional defaults via `session/set_model` and
- * `session/set_config_option` only (no prompt text). Failures to apply defaults
- * become warnings; the new session id is still returned.
- */
-export async function createSessionWithDefaults(
-  client: Pick<AcpClientLike, "createSession" | "setModel" | "setConfigOption">,
-  store: Pick<SessionStore, "getSession">,
-  cwd: string,
-  defaults: NewSessionDefaults | null,
-): Promise<CreatedSession> {
-  const role = defaults?.role === "planner" ? "planner" : null;
-  const sessionId = await client.createSession(cwd, { role });
-  if (!defaults) {
-    return { sessionId, warnings: [] };
-  }
-  const warnings = await applySessionSettings(client, store, sessionId, defaults, {
-    missingModel: "warn",
-  });
-  return { sessionId, warnings };
 }
 
 /**
@@ -116,26 +94,6 @@ export async function resetCurrentSessionInPlace(
   onOldSessionRemoved?.(current.sessionId);
   await closing;
   return created;
-}
-
-/**
- * Create a session with the defaults, make it the active session and report the
- * first defaults warning (if any) through `onWarning`. Rejects when the session
- * itself can't be created.
- */
-export async function createAndActivateSession(
-  client: Pick<AcpClientLike, "createSession" | "setModel" | "setConfigOption">,
-  store: Pick<SessionStore, "getSession" | "setActiveSession">,
-  cwd: string,
-  defaults: NewSessionDefaults | null,
-  onWarning: (message: string) => void,
-): Promise<string> {
-  const { sessionId, warnings } = await createSessionWithDefaults(client, store, cwd, defaults);
-  store.setActiveSession(sessionId);
-  if (warnings.length > 0) {
-    onWarning(warnings.join(" · "));
-  }
-  return sessionId;
 }
 
 /**

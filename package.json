@@ -39,6 +39,7 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
+    "verify": "npm run lint && npm run typecheck && npm run build && npm test && npm run probe:mcp",
     "prepublishOnly": "npm run typecheck && npm run build && npm test",
     "generate:mascot": "tsx scripts/generate-mascot.ts",
     "start": "node dist/cli.js",
@@ -57,6 +58,8 @@
     "wrap-ansi": "^10.0.2"
   },
   "devDependencies": {
+    "@babel/parser": "7.29.19",
+    "@babel/types": "7.29.18",
     "@biomejs/biome": "2.6.11",
     "@types/node": "22.15.35",
     "@types/react": "^19.3.3",

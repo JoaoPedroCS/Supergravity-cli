@@ -86,7 +86,16 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
 - **`src/mascot/`:** periodic model tiles (`ModelArt.tsx`) and generated art (`model-art.generated.ts`).
 
 ## Layering
-- `ui → store/acp/git → domain/util`. Lower layers never import from `ui`.
+Same-level and downward imports are allowed; upward imports, unknown `src/` directories, and unclassified root files are rejected (`tests/acp/subprocess-policy.test.ts`). Modules below level 3 never import `react`, `ink`, `react-reconciler`, or `scheduler`.
+
+| Level | Directories / root files | Role |
+|---|---|---|
+| 4 | `cli.ts` | Top-level CLI composition; nothing in `src/` may import it. |
+| 3 | `ui`, `mascot`, `react-runtime.ts` | TUI, model art (imports UI helpers), and React/Ink preload (out of `engine` and below). |
+| 2 | `engine` | Non-UI lifecycle composing clients and stores without React, Ink, or UI imports. |
+| 1 | `acp`, `store`, `git`, `input`, `types` | Core adapters, stores, git, input, and shared ACP types (`types/acp.ts` imports `CheckoutInfo` from `acp`). |
+| 0 | `domain`, `util`, `cli-args.ts` | Shared rules, utilities, and UI-free CLI argument parsing. |
+
 - Every `src` file stays under 1000 lines.
 
 ## Invariants (never break)

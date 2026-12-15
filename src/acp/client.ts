@@ -189,7 +189,11 @@ export class AcpClient {
     const starting = this.startPromise;
     const restarting = this.restartState?.promise;
     const stopping = (async () => {
-      await this.orchestrator.stop();
+      try {
+        await this.orchestrator.stop();
+      } catch {
+        // Still shut down the ACP transport even if the orchestrator bridge failed to stop.
+      }
       const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
       await this.transport.cancelInFlightAndStop(
         inFlight,
@@ -721,6 +725,7 @@ export class AcpClient {
       spawnFn: this.spawnFn,
       debugLogger: this.debugLogger,
       appVersion: this.appVersion,
+      killGraceMs: this.killGraceMs,
       ...(this.autoCompactOverride ? { autoCompactOverride: this.autoCompactOverride } : {}),
       onSessionUpdate: (params) => this.handleSessionUpdate(params),
       onRequestPermission: (params, signal) => this.permissions.handleRequest(params, signal),

@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { errorMessage, isRecord } from "../util/guards.js";
@@ -152,6 +152,21 @@ export interface AgyCommandOptions {
   spawnImpl?: typeof spawn;
   /** Delay between SIGTERM and SIGKILL (default 2000ms). */
   killGraceMs?: number;
+  /** Optional abort signal to cancel the command and terminate the child. */
+  signal?: AbortSignal;
+}
+
+export interface TerminationHandle {
+  /** Abort and wait for bounded termination (SIGTERM -> SIGKILL / taskkill) of the subprocess. */
+  stop(): Promise<void>;
+  /** Synchronous last-resort termination for the process `exit` handler. */
+  stopSync(): void;
+}
+
+export interface CheckAgyAvailabilityOptions {
+  signal?: AbortSignal;
+  killGraceMs?: number;
+  onTermination?: (handle: TerminationHandle) => void;
 }
 
 export type AgyCommandResult =
@@ -170,6 +185,35 @@ export type AgyAvailabilityResult = { ok: true; version?: string } | { ok: false
 
 function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
+}
+
+/**
+ * Synchronous last-resort termination for a child process (e.g. from a process `exit` handler).
+ * On Windows, terminates wrapped `.cmd`/`.bat` trees via `taskkill /T /F` before falling back to `kill()`.
+ */
+export function killChildProcessSync(
+  child: ChildProcess,
+  platform: NodeJS.Platform = process.platform,
+  force = false,
+): void {
+  if (hasChildExited(child)) return;
+  if (platform === "win32" && wrappedChildren.has(child) && child.pid !== undefined) {
+    try {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        timeout: 500,
+        stdio: "ignore",
+      });
+      return;
+    } catch {
+      // Fall back to signaling the wrapper.
+    }
+  }
+  try {
+    child.kill(force || child.killed ? "SIGKILL" : "SIGTERM");
+  } catch {
+    // Already gone.
+  }
 }
 
 function taskkillTree(pid: number): Promise<boolean> {
@@ -295,7 +339,15 @@ function pushTailChunk(chunks: Buffer[], totalBytes: number, buf: Buffer, maxByt
 export function runAgyCommand(
   args: readonly string[],
   options: AgyCommandOptions,
-): { promise: Promise<AgyCommandResult>; abort(): void } {
+): { promise: Promise<AgyCommandResult>; abort(): void; stop(): Promise<void>; stopSync(): void } {
+  if (options.signal?.aborted) {
+    return {
+      promise: Promise.resolve({ kind: "spawn_error", error: new Error("aborted") }),
+      abort: () => {},
+      stop: () => Promise.resolve(),
+      stopSync: () => {},
+    };
+  }
   const spawnFn = options.spawnImpl ?? spawn;
   const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const platform = options.platform ?? process.platform;
@@ -322,6 +374,8 @@ export function runAgyCommand(
     return {
       promise: Promise.resolve({ kind: "spawn_error", error }),
       abort: () => {},
+      stop: () => Promise.resolve(),
+      stopSync: () => {},
     };
   }
   if (resolved.wrapped) {
@@ -336,6 +390,7 @@ export function runAgyCommand(
   let exited = false;
   let timeoutTimer: NodeJS.Timeout | undefined;
   let exitDrainTimer: NodeJS.Timeout | undefined;
+  let terminationPromise: Promise<void> | null = null;
 
   const outChunks: Buffer[] = [];
   const errChunks: Buffer[] = [];
@@ -351,7 +406,7 @@ export function runAgyCommand(
     }
     outBytes += buf.length;
     if (outBytes > maxBytes) {
-      stop({ kind: "overflow" });
+      void stop({ kind: "overflow" });
       return;
     }
     outChunks.push(buf);
@@ -366,7 +421,7 @@ export function runAgyCommand(
     }
     errBytes += buf.length;
     if (errBytes > maxBytes) {
-      stop({ kind: "overflow" });
+      void stop({ kind: "overflow" });
       return;
     }
     errChunks.push(buf);
@@ -377,28 +432,53 @@ export function runAgyCommand(
     child.stderr?.off("data", onStderr);
   };
 
+  const destroyPipes = (): void => {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  };
+
+  const ensureTerminated = (): Promise<void> => {
+    if (exited || hasChildExited(child)) {
+      destroyPipes();
+      return Promise.resolve();
+    }
+    if (!terminationPromise) {
+      terminationPromise = terminateChildProcess(child, killGraceMs, platform).finally(destroyPipes);
+    }
+    return terminationPromise;
+  };
+
   const finish = (result: AgyCommandResult): void => {
     if (settled) return;
     settled = true;
     clearTimeout(timeoutTimer);
     clearTimeout(exitDrainTimer);
     detachStreams();
+    options.signal?.removeEventListener("abort", onSignalAbort);
     settle(result);
   };
 
-  const stop = (result: AgyCommandResult): void => {
-    if (settled) return;
+  const stop = (result: AgyCommandResult): Promise<void> => {
     finish(result);
-    if (exited) {
-      destroyPipes();
-    } else {
-      void terminateChildProcess(child, killGraceMs, platform).then(destroyPipes);
-    }
+    return ensureTerminated();
   };
 
-  const destroyPipes = (): void => {
-    child.stdout?.destroy();
-    child.stderr?.destroy();
+  const stopAsync = (): Promise<void> => stop({ kind: "spawn_error", error: new Error("aborted") });
+
+  const abort = (): void => {
+    void stopAsync();
+  };
+
+  const stopSync = (): void => {
+    finish({ kind: "spawn_error", error: new Error("aborted") });
+    if (!exited && !hasChildExited(child)) {
+      killChildProcessSync(child, platform);
+    }
+    destroyPipes();
+  };
+
+  const onSignalAbort = (): void => {
+    abort();
   };
 
   const finishExit = (code: number | null, signal: NodeJS.Signals | null): void => {
@@ -414,9 +494,13 @@ export function runAgyCommand(
   };
 
   if (options.timeoutMs !== undefined) {
-    timeoutTimer = setTimeout(() => stop({ kind: "timeout" }), options.timeoutMs);
+    timeoutTimer = setTimeout(() => {
+      void stop({ kind: "timeout" });
+    }, options.timeoutMs);
     timeoutTimer.unref?.();
   }
+
+  options.signal?.addEventListener("abort", onSignalAbort, { once: true });
 
   child.stdout?.on("data", onStdout);
   child.stderr?.on("data", onStderr);
@@ -440,7 +524,9 @@ export function runAgyCommand(
 
   return {
     promise,
-    abort: () => stop({ kind: "spawn_error", error: new Error("aborted") }),
+    abort,
+    stop: stopAsync,
+    stopSync,
   };
 }
 
@@ -458,12 +544,25 @@ function describeSpawnError(error: unknown): string {
 /**
  * Verify that `agy` is installed and supports `agy acp` (Antigravity CLI v1.5.0+).
  */
-export async function checkAgyAvailability(spawnFn: typeof spawn = spawn): Promise<AgyAvailabilityResult> {
-  const result = await runAgyCommand(["acp", "--help"], {
+export async function checkAgyAvailability(
+  spawnFn: typeof spawn = spawn,
+  options: CheckAgyAvailabilityOptions = {},
+): Promise<AgyAvailabilityResult> {
+  const cmd = runAgyCommand(["acp", "--help"], {
     timeoutMs: AVAILABILITY_TIMEOUT_MS,
     output: { maxBytes: 4096, onOverflow: "tail" },
     spawnImpl: spawnFn,
-  }).promise;
+    ...(options.killGraceMs !== undefined ? { killGraceMs: options.killGraceMs } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  options.onTermination?.({
+    stop: () => cmd.stop(),
+    stopSync: () => cmd.stopSync(),
+  });
+  const result = await cmd.promise;
+  if (options.signal?.aborted || result.kind === "timeout") {
+    await cmd.stop();
+  }
 
   if (result.kind === "spawn_error") {
     return { ok: false, error: describeSpawnError(result.error) };

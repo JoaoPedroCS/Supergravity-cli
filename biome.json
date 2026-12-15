@@ -18,12 +18,19 @@
       "preset": "none",
       "nursery": { "noFloatingPromises": "error" },
       "correctness": {
+        "noConstAssign": "error",
+        "noInvalidUseBeforeDeclaration": "error",
+        "noSwitchDeclarations": "error",
+        "noUnreachable": "error",
         "noUnusedImports": "error",
         "noUnusedVariables": "error",
-        "noUnreachable": "error",
-        "noInvalidUseBeforeDeclaration": "error"
+        "useHookAtTopLevel": "error"
       },
-      "suspicious": { "noDuplicateObjectKeys": "error", "noFallthroughSwitchClause": "error" }
+      "suspicious": {
+        "noDuplicateObjectKeys": "error",
+        "noFallthroughSwitchClause": "error",
+        "noShadowRestrictedNames": "error"
+      }
     }
   }
 }

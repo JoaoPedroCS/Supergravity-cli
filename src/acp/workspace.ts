@@ -1,23 +1,137 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
+import { killChildProcessSync, terminateChildProcess, type TerminationHandle } from "./agy-command.js";
 
-const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 5_000;
+const DEFAULT_GIT_KILL_GRACE_MS = 2_000;
 
-type GitRootRunner = (cwd: string, timeoutMs: number) => Promise<string>;
+export interface WorkspaceLookupOptions {
+  signal?: AbortSignal;
+  killGraceMs?: number;
+  onTermination?: (handle: TerminationHandle) => void;
+}
 
-async function runGitRoot(cwd: string, timeoutMs: number): Promise<string> {
+interface GitLookupTracker {
+  readonly signal?: AbortSignal;
+  readonly killGraceMs: number;
+  aborted: boolean;
+  activeChild: ChildProcess | null;
+  stop(): Promise<void>;
+  stopSync(): void;
+  dispose(): void;
+}
+
+function createGitLookupTracker(options?: WorkspaceLookupOptions): GitLookupTracker {
+  const killGraceMs = options?.killGraceMs ?? DEFAULT_GIT_KILL_GRACE_MS;
+  let aborted = Boolean(options?.signal?.aborted);
+  let activeChild: ChildProcess | null = null;
+  let terminatingChild: ChildProcess | null = null;
+  let terminationPromise: Promise<void> | null = null;
+
+  const stop = (): Promise<void> => {
+    aborted = true;
+    const child = activeChild;
+    if (!child || child.exitCode != null || child.signalCode != null) {
+      return terminationPromise ?? Promise.resolve();
+    }
+    if (terminatingChild === child && terminationPromise) {
+      return terminationPromise;
+    }
+    terminatingChild = child;
+    const promise = terminateChildProcess(child, killGraceMs).finally(() => {
+      if (terminatingChild === child) {
+        terminatingChild = null;
+        terminationPromise = null;
+      }
+    });
+    terminationPromise = promise;
+    return promise;
+  };
+
+  const stopSync = (): void => {
+    aborted = true;
+    const child = activeChild ?? terminatingChild;
+    if (child && child.exitCode == null && child.signalCode == null) {
+      killChildProcessSync(child);
+    }
+  };
+
+  const onAbort = (): void => {
+    void stop();
+  };
+  options?.signal?.addEventListener("abort", onAbort, { once: true });
+
+  const tracker: GitLookupTracker = {
+    ...(options?.signal ? { signal: options.signal } : {}),
+    killGraceMs,
+    get aborted() {
+      return aborted || Boolean(options?.signal?.aborted);
+    },
+    set aborted(value: boolean) {
+      aborted = value;
+    },
+    get activeChild() {
+      return activeChild;
+    },
+    set activeChild(child: ChildProcess | null) {
+      activeChild = child;
+    },
+    stop,
+    stopSync,
+    dispose: () => {
+      options?.signal?.removeEventListener("abort", onAbort);
+    },
+  };
+  return tracker;
+}
+
+function execGit(
+  args: readonly string[],
+  {
+    cwd,
+    env,
+    timeoutMs,
+    tracker,
+  }: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; tracker?: GitLookupTracker },
+): Promise<string> {
+  if (tracker?.aborted) {
+    return Promise.reject(new Error("git lookup aborted"));
+  }
+  return new Promise<string>((resolve, reject) => {
+    const child = execFile("git", [...args], { cwd, env, timeout: timeoutMs }, (error, stdout) => {
+      if (tracker && tracker.activeChild === child) {
+        tracker.activeChild = null;
+      }
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve(stdout);
+    });
+    if (tracker) {
+      tracker.activeChild = child;
+      if (tracker.aborted) {
+        void tracker.stop();
+      }
+    }
+  });
+}
+
+type GitRootRunner = (cwd: string, timeoutMs: number, options?: WorkspaceLookupOptions) => Promise<string>;
+
+async function runGitRoot(cwd: string, timeoutMs: number, tracker?: GitLookupTracker): Promise<string> {
+  if (tracker?.aborted) throw new Error("git lookup aborted");
   const started = Date.now();
-  const association = await inheritedGitAssociation(cwd, process.env, timeoutMs);
+  const association = await inheritedGitAssociation(cwd, process.env, timeoutMs, tracker);
+  if (tracker?.aborted) throw new Error("git lookup aborted");
   if (association === "elsewhere") return cwd;
   if (typeof association === "object") return association.root;
   // A linked checkout needs Git for discovery even without GIT_DIR.
   const env = withoutGitLocation(process.env);
   const remaining = timeoutMs - (Date.now() - started);
   if (remaining <= 0) return cwd;
-  const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd, env, timeout: remaining });
+  const stdout = await execGit(["rev-parse", "--show-toplevel"], { cwd, env, timeoutMs: remaining, tracker });
   return stdout.replace(/\r?\n$/, "");
 }
 
@@ -27,44 +141,60 @@ async function runGitRoot(cwd: string, timeoutMs: number): Promise<string> {
  */
 export async function resolveWorkspaceRoot(
   cwd: string = process.cwd(),
-  gitRootRunner: GitRootRunner = runGitRoot,
+  gitRootRunner?: GitRootRunner,
+  options?: WorkspaceLookupOptions,
 ): Promise<string> {
-  const targetCwd = path.resolve(cwd);
+  const tracker = options ? createGitLookupTracker(options) : undefined;
+  if (tracker && options?.onTermination) {
+    options.onTermination({ stop: () => tracker.stop(), stopSync: () => tracker.stopSync() });
+  }
+  try {
+    const targetCwd = path.resolve(cwd);
 
-  let useGit = Boolean(process.env.GIT_DIR);
-  if (!useGit) {
-    let dir = targetCwd;
-    while (true) {
-      try {
-        const gitPath = await fs.promises.stat(path.join(dir, ".git"));
-        if (gitPath.isDirectory()) {
-          return fs.realpathSync(dir);
+    let useGit = Boolean(process.env.GIT_DIR);
+    if (!useGit) {
+      let dir = targetCwd;
+      while (true) {
+        if (tracker?.aborted) throw new Error("git lookup aborted");
+        try {
+          const gitPath = await fs.promises.stat(path.join(dir, ".git"));
+          if (gitPath.isDirectory()) {
+            return fs.realpathSync(dir);
+          }
+          useGit = true;
+          break;
+        } catch {
+          // Continue walking toward the filesystem root.
         }
-        useGit = true;
-        break;
-      } catch {
-        // Continue walking toward the filesystem root.
-      }
 
-      const parent = path.dirname(dir);
-      if (parent === dir) {
-        break;
+        const parent = path.dirname(dir);
+        if (parent === dir) {
+          break;
+        }
+        dir = parent;
       }
-      dir = parent;
     }
-  }
 
-  if (useGit) {
-    try {
-      const toplevel = await gitRootRunner(targetCwd, GIT_TIMEOUT_MS);
-      if (toplevel.length > 0) {
-        return fs.realpathSync(toplevel);
+    if (useGit) {
+      if (tracker?.aborted) throw new Error("git lookup aborted");
+      try {
+        const toplevel = gitRootRunner
+          ? options
+            ? await gitRootRunner(targetCwd, GIT_TIMEOUT_MS, options)
+            : await gitRootRunner(targetCwd, GIT_TIMEOUT_MS)
+          : await runGitRoot(targetCwd, GIT_TIMEOUT_MS, tracker);
+        if (toplevel.length > 0) {
+          return fs.realpathSync(toplevel);
+        }
+      } catch (error) {
+        if (tracker?.aborted) throw error;
+        // Non-git directories, invalid worktrees or missing git fall back to cwd.
       }
-    } catch {
-      // Non-git directories, invalid worktrees or missing git fall back to cwd.
     }
+    return fs.realpathSync(targetCwd);
+  } finally {
+    tracker?.dispose();
   }
-  return fs.realpathSync(targetCwd);
 }
 
 const GIT_LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
@@ -115,6 +245,7 @@ async function inheritedGitAssociation(
   folder: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  tracker?: GitLookupTracker,
 ): Promise<"none" | "unassociated" | { root: string } | "elsewhere"> {
   if (!envHas(env, "GIT_DIR")) return "none";
   const deadline = Date.now() + timeoutMs;
@@ -123,24 +254,27 @@ async function inheritedGitAssociation(
     if (!envHas(env, "GIT_WORK_TREE")) {
       const timeout = left();
       if (timeout <= 0) return "elsewhere";
-      const { stdout } = await execFileAsync("git", ["config", "--get", "core.worktree"], {
+      const stdout = await execGit(["config", "--get", "core.worktree"], {
         cwd: folder,
         env,
-        timeout,
+        timeoutMs: timeout,
+        tracker,
       });
       if (stdout.trim().length === 0) return "unassociated";
     }
-  } catch {
+  } catch (error) {
+    if (tracker?.aborted) throw error;
     // `git config --get` exits 1 when the key is unset.
     return "unassociated";
   }
   try {
     const timeout = left();
     if (timeout <= 0) return "elsewhere";
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], {
+    const stdout = await execGit(["rev-parse", "--show-toplevel"], {
       cwd: folder,
       env,
-      timeout,
+      timeoutMs: timeout,
+      tracker,
     });
     const toplevel = stdout.replace(/\r?\n$/, "");
     if (!toplevel) return "elsewhere";
@@ -150,7 +284,8 @@ async function inheritedGitAssociation(
     // A worktree Supergravity made inside that work tree is a checkout of its own: Git
     // discovers it from its own `.git` file instead.
     return isManagedWorktreePath(realFolder, root) ? "unassociated" : { root };
-  } catch {
+  } catch (error) {
+    if (tracker?.aborted) throw error;
     return "elsewhere";
   }
 }
@@ -192,10 +327,11 @@ export interface LaunchFolders {
  */
 export async function resolveLaunchFolders(
   dir: string = process.cwd(),
-  gitRootRunner: GitRootRunner = runGitRoot,
+  gitRootRunner?: GitRootRunner,
+  options?: WorkspaceLookupOptions,
 ): Promise<LaunchFolders> {
   const sessionFolder = fs.realpathSync(dir);
-  const projectRoot = await resolveWorkspaceRoot(sessionFolder, gitRootRunner);
+  const projectRoot = await resolveWorkspaceRoot(sessionFolder, gitRootRunner, options);
   return {
     sessionFolder,
     projectRoot: isResolvedPathUnderRoot(sessionFolder, projectRoot) ? projectRoot : sessionFolder,

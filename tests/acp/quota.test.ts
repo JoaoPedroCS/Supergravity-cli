@@ -455,6 +455,25 @@ describe("QuotaManager", () => {
     expect(m.getState().enabled).toBe(true);
   });
 
+  it("retains a disabled probe until termination, including during forced shutdown", async () => {
+    const f = fakeSpawn();
+    const m = new QuotaManager({ configStore: store, probe: () => probeAgyQuota({ spawnImpl: f.spawnImpl }) });
+    m.start();
+    m.setEnabled(false);
+    const child = f.children[0]!;
+    expect(child.killed).toEqual(["SIGTERM"]);
+    const done = vi.fn();
+    m.dispose();
+    const stopping = m.waitForProbes().then(done);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).not.toHaveBeenCalled();
+    m.stopProbesSync();
+    expect(child.killed).toEqual(["SIGTERM", "SIGKILL"]);
+    child.exit(1);
+    await stopping;
+    expect(done).toHaveBeenCalledOnce();
+  });
+
   it("dispose() aborts in-flight probes once, drops listeners and ignores late results", async () => {
     const m = make();
     const kept = vi.fn();
