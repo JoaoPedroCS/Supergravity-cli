@@ -187,5 +187,18 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Multiple keys can arrive before a render. Question submission uses current edits and a 250 ms Enter guard. Back derives its position from answer history. Resume IDs keep graphemes intact.
   - Late native tool updates belong to their original turn. Disposing the store cancels activity timers and listeners.
 
+### 0.8.1 — shared engine startup, teardown and offline CI (internal milestone, [PR #14](https://github.com/JoaoPedroCS/Supergravity-cli/pull/14), `b94671c`, 15 December 2026)
+
+- Internal PDCA milestone; package and CLI versions stay at 0.8.0 with no new public flags or entrypoints.
+- Extracted non-UI startup, session creation and teardown into `src/engine/` (`bootstrapEngine`, `new-session.ts`), keeping Ink mounting, resize, terminal modes and remote-control probes in `src/ui/run-tui.ts`. Startup registers cancellation before preflight, isolates cleanup failures, falls back to authoritative `stopSync()`, and tracks availability, Git, quota and ACP children through bounded termination (including after `/quota off` or a second SIGINT).
+- Enforced a 5-level source dependency boundary (`cli-args.ts`/domain/util at 0 through `cli.ts` at 4) and banned React/Ink runtime packages below level 3 using Babel's TS/JSX AST parser across all JS/TS extensions, counting implicit JSX runtime imports and failing closed on unclassifiable dynamic imports. Enabled Biome `useHookAtTopLevel`, `noSwitchDeclarations`, `noConstAssign` and `noShadowRestrictedNames` as errors (`preset: none`), fixing `ConfigTab`'s hook order and extracting pure `computeLayoutBudget`.
+- Added `npm run verify` (`lint`, `typecheck`, `build`, `test`, `probe:mcp`) while keeping `npm test` independent of `dist/`. Updated CI with `fetch-depth: 0` and single-pass coverage on Ubuntu/Node 24, and added an async Node import probe confirming `src/engine/` loads without React, Ink or UI modules.
+- **Difficulties**
+  - Early signals and timeouts could orphan availability, Git or quota children when handles were dropped before termination settled or cleared once async stop began; handles now stay tracked for synchronous fallback until bounded termination finishes, and `AgyTransport` retains child ownership through escalation on handshake failure.
+  - Synchronous aborts inside startup callbacks could still start a client or activate a session after rollback began, and a held async `stop()` could flush stores after `stopSync()` disposed them; cancellation is now terminal across callbacks and awaits, cleanup steps are isolated, and `stopSync()` is authoritative.
+  - A static `AcpClient` import in `bootstrapEngine` serialized ACP SDK loading ahead of preflight; switching to a type-only import with a parallel dynamic import restored cold-startup overlap.
+  - A handwritten layer scanner missed regexes after `=>`, parenthesized or asserted dynamic specifiers, inherited `Object.prototype` names, and implicit JSX `react/jsx-runtime` imports; parsing with `@babel/parser` and `@babel/types` before type erasure closed those gaps.
+  - Cold isolated runs exposed OSC 11 split-reply ordering races in the alternate-screen test and late exits in preflight signal tests; fixtures now synchronize on OSC 11 fallback or the rendered exit notice and await `main` before restoring spies.
+
 ## Next
 Planned versions live in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
