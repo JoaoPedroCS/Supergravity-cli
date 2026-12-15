@@ -1,12 +1,21 @@
+import type { McpBridgeEvent } from "../../src/acp/mcp-server.js";
 import { baseModelId, isOrchestratorModel } from "../../src/domain/models.js";
 import type { BootstrappedEngine, EngineBootstrapDeps } from "../../src/engine/bootstrap.js";
+import { isAskQuestionToolCall } from "../../src/store/ask-question.js";
 import type { OrchestratorConfigPatch } from "../../src/store/local-config.js";
 import type {
+  AskQuestionItem,
   BackgroundTaskStatus,
+  ContextUsage,
+  OrchestratorLink,
+  PermissionOption,
   PromptAttachments,
   SessionState,
   SessionStatus,
+  SessionUsageTotals,
+  ToolCallKind,
   ToolCallStatus,
+  TurnUsage,
 } from "../../src/types/acp.js";
 import { errorMessage } from "../../src/util/guards.js";
 import type { DriverErrorCode } from "./session-isolation.js";
@@ -52,6 +61,9 @@ export type DriverEvent =
       launchFolder: string;
       workspaceRoot: string;
       stateHome: string;
+      agyVersion?: string;
+      role?: "planner" | "builder";
+      orchestratorLink?: OrchestratorLink;
       warnings: string[];
     })
   | (DriverEventBase & {
@@ -60,6 +72,8 @@ export type DriverEvent =
       modelId: string;
       effort: string;
       modeId: string;
+      role?: "planner" | "builder";
+      orchestratorLink?: OrchestratorLink;
     })
   | (DriverEventBase & {
       type: "settings_rejected";
@@ -93,24 +107,54 @@ export type DriverEvent =
       truncated: boolean;
     })
   | (DriverEventBase & {
+      type: "usage";
+      sessionId: string;
+      turnId?: number;
+      turnUsage?: TurnUsage | null;
+      sessionUsage?: SessionUsageTotals;
+      contextUsage?: ContextUsage | null;
+    })
+  | (DriverEventBase & {
       type: "tool_call";
       sessionId: string;
+      turnId?: number;
       toolCallId: string;
       name: string;
+      title?: string;
+      kind?: ToolCallKind;
+      summary?: string;
+      exitCode?: number;
+      rawInput?: unknown;
       status: ToolCallStatus;
     })
   | (DriverEventBase & {
       type: "permission_requested";
       sessionId: string;
+      turnId?: number;
       requestId?: string;
       toolCallId: string;
       title?: string;
+      name?: string;
+      options?: PermissionOption[];
     })
   | (DriverEventBase & {
       type: "permission_cleared";
       sessionId: string;
+      turnId?: number;
       requestId?: string;
       toolCallId: string;
+    })
+  | (DriverEventBase & {
+      type: "question_requested";
+      sessionId: string;
+      turnId?: number;
+      toolCallId: string;
+      questions: AskQuestionItem[];
+    })
+  | (DriverEventBase & {
+      type: "bridge";
+      sessionId?: string;
+      bridgeEvent: McpBridgeEvent;
     })
   | (DriverEventBase & {
       type: "turn_released";
@@ -147,6 +191,13 @@ export type DriverEvent =
   | (DriverEventBase & {
       type: "children_settled";
       sessionId: string;
+    })
+  | (DriverEventBase & {
+      type: "invariant_failure";
+      sessionId?: string;
+      turnId?: number;
+      code: DriverErrorCode | string;
+      message: string;
     })
   | (DriverEventBase & {
       type: "cancelled";
@@ -196,6 +247,7 @@ export interface SessionDriverOptions {
   outputStream?: DriverOutputTarget;
   bootstrapDeps?: Omit<EngineBootstrapDeps, "env" | "launchDir" | "signal">;
   onEvent?: (event: DriverEvent) => void;
+  onRedact?: (secret: string) => void;
 }
 
 export interface DriverStartResult {
@@ -204,6 +256,9 @@ export interface DriverStartResult {
   workspaceRoot: string;
   stateHome: string;
   stateDir: string;
+  agyVersion?: string;
+  role?: "planner" | "builder";
+  orchestratorLink?: OrchestratorLink;
   warnings: string[];
 }
 
@@ -323,7 +378,7 @@ export async function applyAndVerifySessionSettings(
     return [`Session ${sessionId} not found in store`];
   }
 
-  if (settings.role === "planner" && initial.orchestratorLink === undefined && initial.role !== "planner") {
+  if (settings.role === "planner" && (initial.orchestratorLink === undefined || initial.role !== "planner")) {
     reasons.push("Requested planner role was not attached to session");
   }
 
@@ -435,6 +490,8 @@ export interface SessionCursor {
   permissionKey: string | null;
   permissionRequestId?: string;
   permissionToolCallId?: string;
+  questionKey: string | null;
+  usageKey: string | null;
   errorMessage?: string;
 }
 
@@ -498,6 +555,8 @@ export function syncSessionSnapshot(
       thoughtLen: 0,
       toolStatuses: new Map(),
       permissionKey: null,
+      questionKey: null,
+      usageKey: null,
     };
     cursors.set(session.sessionId, cursor);
   }
@@ -564,10 +623,29 @@ export function syncSessionSnapshot(
         emit({
           type: "tool_call",
           sessionId: session.sessionId,
+          ...(activeTurn ? { turnId: activeTurn.turnId } : {}),
           toolCallId: tc.toolCallId,
           name: tc.name,
+          ...(tc.title ? { title: tc.title } : {}),
+          ...(tc.kind ? { kind: tc.kind } : {}),
+          ...(tc.summary ? { summary: tc.summary } : {}),
+          ...(tc.exitCode !== undefined ? { exitCode: tc.exitCode } : {}),
+          ...(tc.rawInput !== undefined ? { rawInput: tc.rawInput } : {}),
           status: tc.status,
         });
+      }
+      if (isAskQuestionToolCall(tc) && tc.status === "pending" && tc.questions && tc.questions.length > 0) {
+        const nextQuestionKey = `${tc.toolCallId}:${tc.questions.length}`;
+        if (nextQuestionKey !== cursor.questionKey) {
+          cursor.questionKey = nextQuestionKey;
+          emit({
+            type: "question_requested",
+            sessionId: session.sessionId,
+            ...(activeTurn ? { turnId: activeTurn.turnId } : {}),
+            toolCallId: tc.toolCallId,
+            questions: tc.questions,
+          });
+        }
       }
     }
   }
@@ -579,6 +657,7 @@ export function syncSessionSnapshot(
       emit({
         type: "permission_cleared",
         sessionId: session.sessionId,
+        ...(activeTurn ? { turnId: activeTurn.turnId } : {}),
         ...(cursor.permissionRequestId ? { requestId: cursor.permissionRequestId } : {}),
         toolCallId: cursor.permissionToolCallId,
       });
@@ -590,9 +669,31 @@ export function syncSessionSnapshot(
       emit({
         type: "permission_requested",
         sessionId: session.sessionId,
+        ...(activeTurn ? { turnId: activeTurn.turnId } : {}),
         ...(perm.requestId ? { requestId: perm.requestId } : {}),
         toolCallId: perm.toolCallId,
         ...(perm.title ? { title: perm.title } : {}),
+        ...(perm.name ? { name: perm.name } : {}),
+        ...(perm.options.length > 0 ? { options: perm.options } : {}),
+      });
+    }
+  }
+
+  const hasUsage =
+    session.turnUsage !== null ||
+    session.contextUsage !== null ||
+    (session.sessionUsage !== undefined && session.sessionUsage.turns > 0);
+  if (hasUsage) {
+    const nextUsageKey = JSON.stringify([session.turnUsage, session.sessionUsage, session.contextUsage]);
+    if (nextUsageKey !== cursor.usageKey) {
+      cursor.usageKey = nextUsageKey;
+      emit({
+        type: "usage",
+        sessionId: session.sessionId,
+        ...(activeTurn ? { turnId: activeTurn.turnId } : {}),
+        ...(session.turnUsage !== null ? { turnUsage: session.turnUsage } : {}),
+        ...(session.sessionUsage !== undefined ? { sessionUsage: session.sessionUsage } : {}),
+        ...(session.contextUsage !== null ? { contextUsage: session.contextUsage } : {}),
       });
     }
   }

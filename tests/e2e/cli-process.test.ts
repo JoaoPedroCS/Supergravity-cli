@@ -13,6 +13,7 @@ import { AcpClient } from "../../src/acp/client.js";
 import { checkAgyAvailability } from "../../src/acp/agy-command.js";
 import { bootstrapEngine } from "../../src/engine/bootstrap.js";
 import { createSessionDriver, SessionDriverError } from "../../scripts/lib/session-driver.js";
+import { parseNdjsonEvents, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
@@ -3954,4 +3955,296 @@ describe("bounded session driver with fake agy on PATH", () => {
     expect(fs.existsSync(iso2.stateHome)).toBe(false);
     expect(fs.existsSync(iso2.workspaceDir)).toBe(false);
   });
+});
+
+describe("headless runner command (scripts/headless-runner.ts)", () => {
+  const tempDirs: string[] = [];
+  const HEADLESS_ENTRY = path.resolve(__dirname, "../../scripts/headless-runner.ts");
+  const REPO_ROOT = path.resolve(__dirname, "../..");
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  function makeFakeAgyEnv(extra: Record<string, string | undefined> = {}) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-headless-e2e-"));
+    tempDirs.push(tmp);
+    const binDir = path.join(tmp, "bin");
+    const outerStateHome = path.join(tmp, "outer-state");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(outerStateHome, { recursive: true });
+    if (process.platform === "win32") {
+      fs.writeFileSync(path.join(binDir, "agy.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`);
+    } else {
+      fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
+    }
+    const existingPathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+    const recordFile = path.join(tmp, "agy-record.jsonl");
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      [existingPathKey]: `${binDir}${path.delimiter}${process.env[existingPathKey] ?? ""}`,
+      XDG_STATE_HOME: outerStateHome,
+      FAKE_AGY_RECORD_FILE: recordFile,
+      ...extra,
+    };
+    return { tmp, recordFile, env };
+  }
+
+  function runHeadlessProc(args: string[], env: NodeJS.ProcessEnv, viaNpm = false) {
+    if (viaNpm) {
+      const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+      return spawnSync(npmCmd, ["--silent", "run", "headless", "--", ...args], {
+        cwd: REPO_ROOT,
+        env,
+        encoding: "buffer",
+        timeout: 25_000,
+        ...(process.platform === "win32" ? { shell: true } : {}),
+      });
+    }
+    return spawnSync(process.execPath, ["--import", TSX_LOADER, HEADLESS_ENTRY, ...args], {
+      cwd: REPO_ROOT,
+      env,
+      encoding: "buffer",
+      timeout: 25_000,
+    });
+  }
+
+  function readRecords(recordFile: string) {
+    if (!fs.existsSync(recordFile)) return [];
+    return fs
+      .readFileSync(recordFile, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as { event: string; pid?: number; method?: string; params?: Record<string, unknown> },
+      );
+  }
+
+  it("keeps headless runner out of the npm package and leaves both installed binaries TTY-only", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      files?: string[];
+      bin?: Record<string, string>;
+      scripts?: Record<string, string>;
+    };
+    expect(pkg.scripts?.headless).toBe("tsx scripts/headless-runner.ts");
+    expect(pkg.bin).toEqual({
+      sgy: "dist/cli.js",
+      "supergravity-cli": "dist/cli.js",
+    });
+    expect(pkg.files?.some((entry) => entry.includes("scripts") || entry.includes("headless"))).toBe(false);
+
+    // Installed CLI rejects headless flags and stays TTY-only.
+    const { env } = makeFakeAgyEnv();
+    const cliRun = spawnSync(process.execPath, ["--import", TSX_LOADER, CLI_ENTRY, "-p", "ping", "--json"], {
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(cliRun.status).toBe(2);
+    expect(cliRun.stderr).toMatch(/unknown option/i);
+  });
+
+  it("runs `npm --silent run headless -- -p ping --json` with --cwd, --model, --effort, --mode and --orchestrator", {
+    timeout: 30_000,
+  }, async () => {
+    const { tmp, recordFile, env } = makeFakeAgyEnv({
+      FAKE_AGY_PROMPT_REPLY: "pong over npm headless",
+      FAKE_AGY_USAGE: "1",
+      FAKE_AGY_TOOL_CALL: "1",
+      FAKE_AGY_STDERR_WARNING: "agy stderr advisory warning",
+    });
+    const workspace = path.join(tmp, "work");
+    fs.mkdirSync(workspace);
+
+    const res = runHeadlessProc(
+      [
+        "-p",
+        "ping",
+        "--json",
+        "--cwd",
+        workspace,
+        "--model",
+        "claude-opus-5-5",
+        "--effort",
+        "high",
+        "--mode",
+        "plan",
+        "--orchestrator",
+      ],
+      env,
+      true,
+    );
+
+    expect(res.status).toBe(0);
+    const stdoutText = res.stdout.toString("utf8");
+    const stderrText = res.stderr.toString("utf8");
+    expect(stdoutText).not.toContain("sk-fake-secret-value-1234567890");
+    expect(stdoutText).not.toContain("secret-bearer-token-9999999999");
+    expect(stderrText).not.toContain("sk-fake-secret-value-1234567890");
+
+    const events = parseNdjsonEvents(stdoutText);
+    let prevSeq = 0;
+    for (const ev of events) {
+      expect(ev.v).toBe(1);
+      expect(ev.seq).toBe(prevSeq + 1);
+      prevSeq = ev.seq;
+    }
+    const results = events.filter((e): e is HeadlessResultEvent => e.type === "result");
+    expect(results).toHaveLength(1);
+    expect(events.at(-1)).toBe(results[0]);
+    expect(results[0]).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      outcome: "success",
+      output: "pong over npm headless",
+      settings: { modelId: "claude-opus-5-5", effort: "high", modeId: "plan", role: "planner" },
+    });
+    expect(events.some((e) => e.type === "startup")).toBe(true);
+    expect(events.some((e) => e.type === "settings" && e.status === "applied")).toBe(true);
+    expect(events.some((e) => e.type === "tool_call" && e.toolCallId === "tc-fake-1")).toBe(true);
+    expect(events.some((e) => e.type === "usage")).toBe(true);
+
+    const records = readRecords(recordFile);
+    const initRpc = records.find((r) => r.method === "initialize");
+    expect(initRpc?.params?.clientCapabilities).toEqual({});
+    const newRpc = records.find((r) => r.method === "session/new");
+    expect(newRpc?.params?.cwd).toBe(fs.realpathSync(workspace));
+    expect(Array.isArray(newRpc?.params?.mcpServers)).toBe(true);
+    expect((newRpc?.params?.mcpServers as unknown[]).length).toBe(1);
+    // Bridge token from session/new must never appear in stdout or stderr.
+    const mcpEnv =
+      (newRpc?.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>)[0]?.env ?? [];
+    const token = mcpEnv.find((entry) => entry.name === "SUPERGRAVITY_MCP_TOKEN")?.value ?? "";
+    expect(token.length).toBeGreaterThanOrEqual(16);
+    expect(stdoutText).not.toContain(token);
+    expect(stderrText).not.toContain(token);
+
+    expect(records.some((r) => r.method === "session/set_model" && r.params?.modelId === "claude-opus-5-5")).toBe(true);
+    expect(
+      records.some(
+        (r) =>
+          r.method === "session/set_config_option" &&
+          r.params?.configId === "thought_level" &&
+          r.params?.value === "high",
+      ),
+    ).toBe(true);
+    expect(
+      records.some(
+        (r) => r.method === "session/set_config_option" && r.params?.configId === "mode" && r.params?.value === "plan",
+      ),
+    ).toBe(true);
+    const promptRpc = records.find((r) => r.method === "session/prompt");
+    expect(promptRpc?.params?.prompt).toEqual([{ type: "text", text: "ping" }]);
+
+    for (const r of records) {
+      if (r.event === "spawn" && typeof r.pid === "number") {
+        await vi.waitFor(() => expect(isAlive(r.pid!)).toBe(false), { timeout: 5_000 });
+      }
+    }
+  });
+
+  it("parses NDJSON cleanly in order with stderr warnings and split multi-byte UTF-8 output", {
+    timeout: 30_000,
+  }, () => {
+    const { env } = makeFakeAgyEnv({
+      FAKE_AGY_SPLIT_UTF8: "1",
+      FAKE_AGY_PROMPT_REPLY: "héllo 🚀 世界",
+      FAKE_AGY_STDERR_WARNING: "warning: noisy stderr from agy",
+    });
+
+    const res = runHeadlessProc(["-p", "utf8 check", "--json"], env);
+    expect(res.status).toBe(0);
+    const stdoutText = res.stdout.toString("utf8");
+    expect(stdoutText).not.toContain("\uFFFD");
+    expect(stdoutText).not.toContain("noisy stderr from agy");
+
+    const events = parseNdjsonEvents(stdoutText);
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, idx) => idx + 1));
+    const final = events.at(-1) as HeadlessResultEvent;
+    expect(final).toMatchObject({
+      v: 1,
+      type: "result",
+      ok: true,
+      exitCode: 0,
+      output: "héllo 🚀 世界",
+    });
+  });
+
+  it.each<{
+    name: string;
+    args: string[];
+    extraEnv?: Record<string, string>;
+    expectedExit: number;
+    expectPromptText?: string;
+    expectNoPrompt?: boolean;
+  }>([
+    {
+      name: "path exception (/etc/hosts explain) reaches agy unchanged",
+      args: ["-p", "/etc/hosts explain", "--json"],
+      extraEnv: { FAKE_AGY_ECHO_PROMPT: "1" },
+      expectedExit: 0,
+      expectPromptText: "/etc/hosts explain",
+    },
+    {
+      name: "advertised slash command reaches agy unchanged",
+      args: ["-p", "/compact keep details", "--json"],
+      extraEnv: { FAKE_AGY_COMMANDS: "compact", FAKE_AGY_ECHO_PROMPT: "1" },
+      expectedExit: 0,
+      expectPromptText: "/compact keep details",
+    },
+    {
+      name: "unadvertised slash command stays out of ACP",
+      args: ["-p", "/not-advertised", "--json"],
+      extraEnv: { FAKE_AGY_COMMANDS: "compact" },
+      expectedExit: 1,
+      expectNoPrompt: true,
+    },
+    {
+      name: "local ! command stays out of ACP",
+      args: ["-p", "!echo blocked", "--json"],
+      expectedExit: 1,
+      expectNoPrompt: true,
+    },
+    {
+      name: "rejected setting override exits 2 before prompt",
+      args: ["-p", "ping", "--json", "--mode", "plan"],
+      extraEnv: { FAKE_AGY_REJECT_SETTING: "mode" },
+      expectedExit: 2,
+      expectNoPrompt: true,
+    },
+    {
+      name: "invalid invocation exits 2 with result event",
+      args: ["--json", "--unknown-flag"],
+      expectedExit: 2,
+      expectNoPrompt: true,
+    },
+  ])(
+    "subprocess outcome: $name",
+    { timeout: 30_000 },
+    ({ args, extraEnv, expectedExit, expectPromptText, expectNoPrompt }) => {
+      const { recordFile, env } = makeFakeAgyEnv(extraEnv);
+      const res = runHeadlessProc(args, env);
+      expect(res.status).toBe(expectedExit);
+
+      const events = parseNdjsonEvents(res.stdout.toString("utf8"));
+      const final = events.at(-1) as HeadlessResultEvent;
+      expect(final.type).toBe("result");
+      expect(final.exitCode).toBe(expectedExit);
+
+      const records = readRecords(recordFile);
+      const prompts = records.filter((r) => r.method === "session/prompt");
+      if (expectNoPrompt) {
+        expect(prompts).toEqual([]);
+      } else if (expectPromptText !== undefined) {
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]?.params?.prompt).toEqual([{ type: "text", text: expectPromptText }]);
+        expect(final.output).toBe(expectPromptText);
+      }
+    },
+  );
 });

@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { McpBridgeEvent } from "../../src/acp/mcp-server.js";
 import type { BackgroundTaskEvent } from "../../src/acp/orchestrator.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
 import { bootstrapEngine, type BootstrappedEngine, type EngineTeardown } from "../../src/engine/bootstrap.js";
 import { createLocalConfigStore, type OrchestratorConfigPatch } from "../../src/store/local-config.js";
 import { migrateLegacyStateDir } from "../../src/store/state-dir.js";
 import type { BackgroundTaskSummary, SessionState, SessionStatus } from "../../src/types/acp.js";
+import { isAdvertisedCommand, parseSlashCommand } from "../../src/ui/slash-commands.js";
 import { errorMessage } from "../../src/util/guards.js";
 import {
   applyAndVerifySessionSettings,
@@ -221,6 +223,10 @@ export class SessionDriver {
     }
 
     this.syncAllSessions();
+    const invariantCheck = this.assertPromptProtocolInvariants(engine, targetSessionId, text);
+    if (invariantCheck) {
+      await invariantCheck;
+    }
 
     const turnId = ++this.turnSeq;
     const accumulator: TurnAccumulator = {
@@ -231,11 +237,11 @@ export class SessionDriver {
       truncated: false,
     };
     this.activeParentTurns.set(targetSessionId, accumulator);
-    this.emit({ type: "turn_started", sessionId: targetSessionId, turnId });
 
     const timeoutMs = clampPositiveInt(options.timeoutMs, this.bounds.waitTimeoutMs);
     const sendPromise = engine.client.sendPrompt(targetSessionId, text, options.attachments);
     sendPromise.catch(() => {});
+    this.emit({ type: "turn_started", sessionId: targetSessionId, turnId });
 
     try {
       await this.raceWithBound(sendPromise, timeoutMs, `Prompt turn on ${targetSessionId}`);
@@ -448,6 +454,14 @@ export class SessionDriver {
         signal: startupAbort.signal,
         diagnostics: {
           ...externalDiagnostics,
+          onRedact: (secret) => {
+            this.options.onRedact?.(secret);
+            externalDiagnostics?.onRedact?.(secret);
+          },
+          onBridgeEvent: (bridgeEvent) => {
+            this.handleBridgeEvent(bridgeEvent);
+            externalDiagnostics?.onBridgeEvent?.(bridgeEvent);
+          },
           onTeardownReady: (teardown) => {
             this.activeTeardown = teardown;
             externalDiagnostics?.onTeardownReady?.(teardown);
@@ -491,18 +505,22 @@ export class SessionDriver {
     this.syncAllSessions();
 
     if (settings) {
-      await this.verifySettings(engine, engine.sessionId, settings, { teardownOnFailure: true });
+      await this.verifySettings(engine, engine.sessionId, settings, { teardownOnFailure: true, emitApplied: false });
     }
 
     this.started = true;
     this.starting = false;
 
+    const effectiveSession = engine.store.getSession(engine.sessionId);
     const startResult: DriverStartResult = {
       sessionId: engine.sessionId,
       launchFolder: engine.launchFolder,
       workspaceRoot: engine.workspaceRoot,
       stateHome: isolation.stateHome,
       stateDir: isolation.stateDir,
+      ...(engine.agyVersion ? { agyVersion: engine.agyVersion } : {}),
+      ...(effectiveSession?.role ? { role: effectiveSession.role } : {}),
+      ...(effectiveSession?.orchestratorLink ? { orchestratorLink: effectiveSession.orchestratorLink } : {}),
       warnings: engine.warnings,
     };
     this.emit({
@@ -511,8 +529,22 @@ export class SessionDriver {
       launchFolder: startResult.launchFolder,
       workspaceRoot: startResult.workspaceRoot,
       stateHome: startResult.stateHome,
+      ...(startResult.agyVersion ? { agyVersion: startResult.agyVersion } : {}),
+      ...(startResult.role ? { role: startResult.role } : {}),
+      ...(startResult.orchestratorLink ? { orchestratorLink: startResult.orchestratorLink } : {}),
       warnings: startResult.warnings,
     });
+    if (effectiveSession) {
+      this.emit({
+        type: "settings_applied",
+        sessionId: engine.sessionId,
+        modelId: effectiveSession.modelId,
+        effort: effectiveSession.thoughtLevel,
+        modeId: effectiveSession.modeId,
+        ...(effectiveSession.role ? { role: effectiveSession.role } : {}),
+        ...(effectiveSession.orchestratorLink ? { orchestratorLink: effectiveSession.orchestratorLink } : {}),
+      });
+    }
     return startResult;
   }
 
@@ -535,7 +567,7 @@ export class SessionDriver {
     engine: BootstrappedEngine,
     sessionId: string,
     settings: DriverSessionSettings,
-    options: { teardownOnFailure: boolean },
+    options: { teardownOnFailure: boolean; emitApplied?: boolean },
   ): Promise<void> {
     const reasons = await applyAndVerifySessionSettings(engine, sessionId, settings);
     if (reasons.length > 0) {
@@ -546,16 +578,97 @@ export class SessionDriver {
       }
       throw err;
     }
-    const effective = engine.store.getSession(sessionId);
-    if (effective) {
-      this.emit({
-        type: "settings_applied",
-        sessionId,
-        modelId: effective.modelId,
-        effort: effective.thoughtLevel,
-        modeId: effective.modeId,
-      });
+    if (options.emitApplied !== false) {
+      const effective = engine.store.getSession(sessionId);
+      if (effective) {
+        this.emit({
+          type: "settings_applied",
+          sessionId,
+          modelId: effective.modelId,
+          effort: effective.thoughtLevel,
+          modeId: effective.modeId,
+          ...(effective.role ? { role: effective.role } : {}),
+          ...(effective.orchestratorLink ? { orchestratorLink: effective.orchestratorLink } : {}),
+        });
+      }
     }
+  }
+
+  private assertPromptProtocolInvariants(
+    engine: BootstrappedEngine,
+    sessionId: string,
+    text: string,
+  ): Promise<void> | undefined {
+    if (text.trimStart().startsWith("!")) {
+      const message = "Local '!' commands must stay out of ACP and cannot be sent via session/prompt";
+      this.emit({ type: "invariant_failure", sessionId, code: "LOCAL_COMMAND_BLOCKED", message });
+      throw new SessionDriverError("LOCAL_COMMAND_BLOCKED", message);
+    }
+
+    const slash = parseSlashCommand(text);
+    if (!slash) {
+      return undefined;
+    }
+
+    const initial = engine.store.getSession(sessionId)?.availableCommands ?? [];
+    if (isAdvertisedCommand(slash.name, initial)) {
+      return undefined;
+    }
+
+    const rejectUnadvertised = (): never => {
+      const shown = slash.name ? `/${slash.name}` : "/";
+      const message = `Slash command '${shown}' is not advertised by agy and cannot be sent to ACP`;
+      this.emit({ type: "invariant_failure", sessionId, code: "UNADVERTISED_SLASH_COMMAND", message });
+      throw new SessionDriverError("UNADVERTISED_SLASH_COMMAND", message);
+    };
+
+    if (initial.length > 0) {
+      rejectUnadvertised();
+    }
+
+    return this.waitForInitialCommands(engine, sessionId).then((available) => {
+      if (!isAdvertisedCommand(slash.name, available)) {
+        rejectUnadvertised();
+      }
+    });
+  }
+
+  private waitForInitialCommands(engine: BootstrappedEngine, sessionId: string, graceMs = 150) {
+    const current = engine.store.getSession(sessionId)?.availableCommands ?? [];
+    if (current.length > 0) return Promise.resolve(current);
+    return new Promise<typeof current>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        unsub();
+        this.stopAbort.signal.removeEventListener("abort", finish);
+        resolve(engine.store.getSession(sessionId)?.availableCommands ?? []);
+      };
+      const unsub = engine.store.subscribeActive(() => {
+        if ((engine.store.getSession(sessionId)?.availableCommands.length ?? 0) > 0) {
+          finish();
+        }
+      });
+      this.stopAbort.signal.addEventListener("abort", finish, { once: true });
+      const timer = setTimeout(finish, Math.min(graceMs, this.bounds.waitTimeoutMs));
+      timer.unref?.();
+      // Re-check synchronously in case availableCommands arrived before subscribing.
+      if ((engine.store.getSession(sessionId)?.availableCommands.length ?? 0) > 0) {
+        finish();
+      }
+    });
+  }
+
+  private handleBridgeEvent(bridgeEvent: McpBridgeEvent): void {
+    const id = "id" in bridgeEvent && typeof bridgeEvent.id === "string" ? bridgeEvent.id : undefined;
+    const sessionId = id && this._engine?.store.getSession(id) ? id : undefined;
+    this.emit({
+      type: "bridge",
+      ...(sessionId ? { sessionId } : {}),
+      bridgeEvent,
+    });
   }
 
   private attachEngineSubscriptions(engine: BootstrappedEngine): void {

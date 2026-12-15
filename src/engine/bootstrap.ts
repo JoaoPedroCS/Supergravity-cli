@@ -3,6 +3,7 @@ import path from "node:path";
 import { checkAgyAvailability, mergeEnv, type TerminationHandle } from "../acp/agy-command.js";
 import type { AcpClient } from "../acp/client.js";
 import { createDebugLogger, isDebugEnabled, type DebugLogFile, type DebugLogger } from "../acp/debug-log.js";
+import type { McpBridgeEvent } from "../acp/mcp-server.js";
 import { readCheckout } from "../acp/git-checkout.js";
 import { QuotaManager } from "../acp/quota.js";
 import {
@@ -70,6 +71,8 @@ export interface EngineBootstrapDiagnostics {
   onDebugLogger?: (logger: DebugLogFile) => void;
   /** Called whenever a secret is registered on the client debug logger (e.g. bridge token). */
   onRedact?: (secret: string) => void;
+  /** Called whenever the orchestrator MCP bridge emits a lifecycle/tool event. */
+  onBridgeEvent?: (event: McpBridgeEvent) => void;
   /** Called as soon as teardown handles exist, before fallible resource setup begins. */
   onTeardownReady?: (teardown: EngineTeardown) => void;
 }
@@ -649,7 +652,12 @@ export async function bootstrapEngine(
       get filePath() {
         return debugLogger.filePath;
       },
-      log: (direction, payload) => debugLogger.log(direction, payload),
+      log: (direction, payload) => {
+        debugLogger.log(direction, payload);
+        if (direction === "mcp") {
+          deps.diagnostics?.onBridgeEvent?.(payload as McpBridgeEvent);
+        }
+      },
       redact: (secret) => {
         debugLogger.redact(secret);
         deps.diagnostics?.onRedact?.(secret);
