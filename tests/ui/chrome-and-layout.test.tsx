@@ -58,6 +58,7 @@ import {
   MIN_PERMISSION_DETAIL_ROWS,
   permissionModalRows,
   promptRestRows,
+  computeLayoutBudget,
   useLayoutBudget,
 } from "../../src/ui/app/use-layout-budget.js";
 import { QUOTA_STALE_MS, formatQuotaBar, formatQuotaError, formatStatusLineQuota } from "../../src/ui/quota-format.js";
@@ -851,10 +852,11 @@ describe("useLayoutBudget", () => {
   };
 
   it("never overcommits rows, starves the chat, or hides the permission details", () => {
+    expect(useLayoutBudget).toBe(computeLayoutBudget);
     let cases = 0;
     for (const input of grid()) {
       cases += 1;
-      const b = useLayoutBudget(input);
+      const b = computeLayoutBudget(input);
       const restRows = promptRestRows(input.chrome);
       const warningRows = input.promptWarningRows ?? 0;
       const modalShown = input.pendingPermission !== null && input.permissionDetailLineCount !== undefined;
@@ -936,10 +938,10 @@ describe("useLayoutBudget", () => {
 
   it("a prompt and dropdown within promptMaxRows never change the header", () => {
     for (const input of grid()) {
-      const resting = useLayoutBudget(input);
+      const resting = computeLayoutBudget(input);
       if (resting.tooSmall) continue;
       for (const promptRows of new Set([promptRestRows(input.chrome) + 1, resting.promptMaxRows])) {
-        const open = useLayoutBudget({ ...input, promptRows });
+        const open = computeLayoutBudget({ ...input, promptRows });
         expect(open.headerMode).toBe(resting.headerMode);
         expect(open.bannerForm).toBe(resting.bannerForm);
         expect(open.promptMaxRows).toBe(resting.promptMaxRows);
@@ -957,7 +959,7 @@ describe("useLayoutBudget", () => {
               const best = new Map<number, number>();
               for (let rows = 4; rows <= 80; rows += 1)
                 for (const promptRows of [3, 6, 12]) {
-                  const { headerMode } = useLayoutBudget({
+                  const { headerMode } = computeLayoutBudget({
                     chrome,
                     rows,
                     hasMessages,
@@ -1026,7 +1028,7 @@ describe("useLayoutBudget", () => {
       { headerMode: "compact", dockMaxRows: 10 },
     ],
   ])("%s", (_name, input, expected) => {
-    expect(useLayoutBudget(input)).toMatchObject(expected);
+    expect(computeLayoutBudget(input)).toMatchObject(expected);
   });
 
   it.each([
@@ -1038,7 +1040,7 @@ describe("useLayoutBudget", () => {
     [16, 40, "compact", "line", 12],
   ] as const)("%i rows at %i columns, %s chrome", (rows, columns, chrome, headerMode, chat) => {
     expect(
-      useLayoutBudget({
+      computeLayoutBudget({
         ...base,
         rows,
         columns,

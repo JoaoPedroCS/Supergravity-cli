@@ -24,6 +24,8 @@ jobs:
       SGY_REQUIRE_PTY: ${{ matrix.os != 'windows-latest' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
@@ -31,20 +33,34 @@ jobs:
       - if: matrix.floor
         run: test "$(node -v)" = v22.15.0
       - run: npm ci ${{ matrix.floor && '--engine-strict' || '' }}
+      # Reuse `npm run verify` on POSIX cells; Ubuntu/24 substitutes `npm run coverage` for
+      # `npm test` so the suite is not run twice, and Windows skips Biome's LF format check.
+      - name: Verify
+        if: matrix.os != 'windows-latest' && !(matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        run: npm run verify
       - name: Lint and check formatting
         if: matrix.os == 'ubuntu-latest' && matrix.node == 24
         run: npm run lint
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm test
+      - name: Typecheck
+        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        run: npm run typecheck
+      - name: Build
+        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        run: npm run build
+      - name: Test
+        if: matrix.os == 'windows-latest'
+        run: npm test
+      - name: Check coverage
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: npm run coverage
+      - name: Probe built MCP shim
+        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        run: npm run probe:mcp
       - name: Tests under an inherited NO_COLOR
         if: matrix.os == 'ubuntu-latest' && matrix.node == 24
         run: npm test
         env:
           NO_COLOR: "1"
-      - name: Check coverage
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
-        run: npm run coverage
       - name: Smoke the built CLI
         shell: bash
         run: |

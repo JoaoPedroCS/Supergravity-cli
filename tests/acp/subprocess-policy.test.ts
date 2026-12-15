@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
+import { parse } from "@babel/parser";
+import { traverseFast, type Node } from "@babel/types";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   checkAgyAvailability,
@@ -774,6 +776,8 @@ describe("semver & checkAgyAvailability policy", () => {
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(child.killCalls).toEqual(["SIGTERM"]);
+      expect(settled).toBe(false);
+      child.emit("exit", null, "SIGTERM");
     }
     await expect(pending).resolves.toEqual(expected);
   });
@@ -1446,6 +1450,52 @@ describe("workspace root & filtering", () => {
     expect(await resolveWorkspaceRoot(nonGit)).toBe(fs.realpathSync(nonGit));
   });
 
+  it.runIf(isPosix)("aborts a held git lookup and terminates the git child process", async () => {
+    const tmp = fs.realpathSync.native(tmpDir("sgy-git-abort-"));
+    const binDir = path.join(tmp, "bin");
+    const repoDir = path.join(tmp, "linked");
+    const pidFile = path.join(tmp, "git.pid");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, ".git"), "gitdir: /nonexistent\n");
+    const fakeGit = path.join(binDir, "git");
+    fs.writeFileSync(
+      fakeGit,
+      `#!/bin/sh\necho $$ > "${pidFile}"\nexec "${process.execPath}" -e "setInterval(() => {}, 1000)"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${binDir}:${process.env.PATH ?? ""}`);
+    vi.stubEnv("GIT_DIR", undefined);
+    vi.stubEnv("GIT_WORK_TREE", undefined);
+
+    const controller = new AbortController();
+    let handle: { stop(): Promise<void>; stopSync(): void } | undefined;
+    const lookup = resolveLaunchFolders(repoDir, undefined, {
+      signal: controller.signal,
+      killGraceMs: 30,
+      onTermination: (h) => {
+        handle = h;
+      },
+    });
+
+    await vi.waitFor(() => expect(fs.existsSync(pidFile)).toBe(true));
+    const gitPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    expect(Number.isInteger(gitPid) && gitPid > 0).toBe(true);
+
+    controller.abort();
+    await expect(lookup).rejects.toThrow();
+    await handle?.stop();
+    await vi.waitFor(() => {
+      let alive = true;
+      try {
+        process.kill(gitPid, 0);
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(false);
+    });
+  });
+
   describe("resolveLaunchFolders: the session folder and the project root", () => {
     const git = (cwd: string, ...args: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
@@ -1601,12 +1651,203 @@ describe("workspace root & filtering", () => {
 // ---- policy static checks (AGENTS.md "Layering" and "Policy-safe agy access") ----
 describe("policy static checks over src/", () => {
   const SRC = path.join(REPO_ROOT, "src");
-  const files = (fs.readdirSync(SRC, { recursive: true }) as string[])
-    .filter((rel) => /\.(ts|tsx|mts|mjs|js)$/.test(rel))
-    .map((rel) => ({ rel: rel.split(path.sep).join("/"), text: fs.readFileSync(path.join(SRC, rel), "utf8") }));
-  /** `ui → store/acp/git → domain/util`: a file may import its own layer or a lower one, never a higher one. */
-  const LAYER: Record<string, number> = { ui: 2, store: 1, acp: 1, git: 1, domain: 0, util: 0 };
-  const topDir = (rel: string) => rel.split("/")[0]!;
+  const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/;
+  const JSX_FILE_RE = /\.[jt]sx$/;
+
+  function selectSourceFiles(relPaths: readonly string[]): string[] {
+    return relPaths.map((rel) => rel.split(path.sep).join("/")).filter((rel) => SOURCE_FILE_RE.test(rel));
+  }
+
+  const topDirs = fs
+    .readdirSync(SRC, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  const files = selectSourceFiles(
+    fs
+      .readdirSync(SRC, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.relative(SRC, path.join(entry.parentPath, entry.name))),
+  ).map((rel) => ({ rel, text: fs.readFileSync(path.join(SRC, rel), "utf8") }));
+
+  /**
+   * Allowed imports: same-level or downward.
+   * - Level 4: `cli.ts` (top-level CLI composition; nothing in `src/` may import it)
+   * - Level 3: `ui`, `mascot` (model art imports UI helpers), `react-runtime.ts` (out of `engine` and below)
+   * - Level 2: `engine` (composes clients and stores without React, Ink or UI imports)
+   * - Level 1: `acp`, `store`, `git`, `input`, `types` (`types/acp.ts` imports `CheckoutInfo` from `acp`)
+   * - Level 0: `domain`, `util`, `cli-args.ts` (shared rules, utilities and UI-free argument parsing)
+   */
+  const DIR_LAYER: ReadonlyMap<string, number> = new Map([
+    ["ui", 3],
+    ["mascot", 3],
+    ["engine", 2],
+    ["acp", 1],
+    ["store", 1],
+    ["git", 1],
+    ["input", 1],
+    ["types", 1],
+    ["domain", 0],
+    ["util", 0],
+  ]);
+  const ROOT_LAYER: ReadonlyMap<string, number> = new Map([
+    ["cli", 4],
+    ["react-runtime", 3],
+    ["cli-args", 0],
+  ]);
+  const UI_RUNTIME_PACKAGE = /^(?:react|ink|react-reconciler|scheduler)(?:\/|$)/;
+
+  type ExtractedSpecifier = { kind: "static"; specifier: string } | { kind: "dynamic"; callee: string };
+
+  function staticString(node: Node | undefined): string | null {
+    switch (node?.type) {
+      case "StringLiteral":
+        return node.value;
+      case "TemplateLiteral":
+        return node.expressions.length === 0 ? (node.quasis[0]?.value.cooked ?? null) : null;
+      case "TSAsExpression":
+      case "TSSatisfiesExpression":
+      case "TSTypeAssertion":
+      case "TSNonNullExpression":
+        return staticString(node.expression);
+      case "BinaryExpression": {
+        if (node.operator !== "+") return null;
+        const left = staticString(node.left);
+        const right = staticString(node.right);
+        return left !== null && right !== null ? left + right : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  function extractModuleSpecifiers(text: string, rel: string): ExtractedSpecifier[] {
+    // Parse before type erasure so type-only dependencies and uncalled functions count too.
+    const ast = parse(text, {
+      sourceFilename: rel,
+      sourceType: "unambiguous",
+      createImportExpressions: true,
+      plugins: JSX_FILE_RE.test(rel) ? ["typescript", "jsx"] : ["typescript"],
+    });
+    const specs: ExtractedSpecifier[] = [];
+    const record = (specifier: string) => specs.push({ kind: "static", specifier });
+    const recordCall = (callee: string, argument: Node | undefined) => {
+      const specifier = staticString(argument);
+      if (specifier === null) specs.push({ kind: "dynamic", callee });
+      else record(specifier);
+    };
+    let usesJsx = false;
+    traverseFast(ast, (node) => {
+      switch (node.type) {
+        case "ImportDeclaration":
+        case "ExportAllDeclaration":
+        case "ExportNamedDeclaration":
+          if (node.source) record(node.source.value);
+          break;
+        case "TSImportType":
+          record(node.argument.value);
+          break;
+        case "TSExternalModuleReference":
+          record(node.expression.value);
+          break;
+        case "ImportExpression":
+          recordCall("import", node.source);
+          break;
+        case "CallExpression":
+        case "OptionalCallExpression": {
+          const { callee } = node;
+          if (callee.type === "Identifier" && callee.name === "require") {
+            recordCall("require", node.arguments[0]);
+          } else if (
+            callee.type === "MemberExpression" &&
+            callee.object.type === "MetaProperty" &&
+            callee.object.meta.name === "import" &&
+            (callee.computed
+              ? staticString(callee.property) === "resolve"
+              : callee.property.type === "Identifier" && callee.property.name === "resolve")
+          ) {
+            recordCall("import.meta.resolve", node.arguments[0]);
+          }
+          break;
+        }
+        case "JSXElement":
+        case "JSXFragment":
+          usesJsx = true;
+          break;
+      }
+    });
+    // The react-jsx transform adds this dependency even without an explicit import.
+    if (usesJsx) record("react/jsx-runtime");
+    return specs;
+  }
+
+  function classifySourceFile(rel: string): number | undefined {
+    const slash = rel.indexOf("/");
+    if (slash === -1) return rel.endsWith(".ts") ? ROOT_LAYER.get(rel.slice(0, -3)) : undefined;
+    return DIR_LAYER.get(rel.slice(0, slash));
+  }
+
+  function classifyTarget(target: string): number | undefined {
+    const slash = target.indexOf("/");
+    if (slash === -1) return ROOT_LAYER.get(target.replace(SOURCE_FILE_RE, ""));
+    return DIR_LAYER.get(target.slice(0, slash));
+  }
+
+  function findLayerViolations(
+    entries: readonly { rel: string; text: string }[],
+    dirs: readonly string[] = [],
+  ): string[] {
+    const violations: string[] = [];
+    for (const dir of dirs) {
+      if (!DIR_LAYER.has(dir)) violations.push(`unknown source directory: ${dir}`);
+    }
+    for (const { rel, text } of entries) {
+      const from = classifySourceFile(rel);
+      if (from === undefined) {
+        violations.push(rel.includes("/") ? `unknown source directory: ${rel}` : `unknown root file: ${rel}`);
+        continue;
+      }
+      for (const extracted of extractModuleSpecifiers(text, rel)) {
+        if (extracted.kind === "dynamic") {
+          violations.push(`${rel} -> <dynamic ${extracted.callee}> (unclassifiable dynamic import)`);
+          continue;
+        }
+        const spec = extracted.specifier;
+        if (spec.startsWith(".")) {
+          const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+          if (target === "." || target === ".." || target.startsWith("../")) {
+            violations.push(`${rel} -> ${spec} (escapes src/)`);
+            continue;
+          }
+          const to = classifyTarget(target);
+          if (to === undefined) {
+            violations.push(`${rel} -> ${target} (unknown target)`);
+          } else if (to > from) {
+            violations.push(`${rel} -> ${target} (level ${from} -> ${to})`);
+          }
+        } else if (from < 3 && UI_RUNTIME_PACKAGE.test(spec)) {
+          violations.push(`${rel} -> ${spec} (UI/React package below level 3)`);
+        }
+      }
+    }
+    return violations;
+  }
+
+  it("selects all JS/TS source extensions including .cts, .cjs, and .jsx while skipping non-source files", () => {
+    expect(
+      selectSourceFiles([
+        "cli.ts",
+        "ui/App.tsx",
+        "util/a.mts",
+        "stray.cts",
+        "stray.cjs",
+        "stray.jsx",
+        "util/b.mjs",
+        "util/c.js",
+        "README.md",
+        "data.json",
+      ]),
+    ).toEqual(["cli.ts", "ui/App.tsx", "util/a.mts", "stray.cts", "stray.cjs", "stray.jsx", "util/b.mjs", "util/c.js"]);
+  });
 
   it("keeps every src file under 1000 lines, keeps the layering, and never names ~/.gemini or a keyring", () => {
     expect(files.length).toBeGreaterThan(50);
@@ -1615,18 +1856,7 @@ describe("policy static checks over src/", () => {
       .filter(({ lines }) => lines >= 1000);
     expect(tooLong).toEqual([]);
 
-    const upward: string[] = [];
-    for (const { rel, text } of files) {
-      const from = LAYER[topDir(rel)];
-      if (from === undefined) continue;
-      for (const [, spec] of text.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm)) {
-        if (!spec!.startsWith(".")) continue;
-        const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec!));
-        const to = LAYER[topDir(target)];
-        if (to !== undefined && to > from) upward.push(`${rel} -> ${target}`);
-      }
-    }
-    expect(upward).toEqual([]);
+    expect(findLayerViolations(files, topDirs)).toEqual([]);
 
     // Whole-line and block comments may explain the rule; code and strings may not name these.
     const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
@@ -1634,6 +1864,214 @@ describe("policy static checks over src/", () => {
       /\.gemini\b|keytar|keyring|libsecret|secret-tool|find-generic-password/i.test(code(text)),
     );
     expect(forbidden.map(({ rel }) => rel)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    dirs?: string[];
+    expected: string[];
+  }>([
+    {
+      name: "rejects an unknown source directory on disk",
+      entries: [],
+      dirs: ["experimental"],
+      expected: ["unknown source directory: experimental"],
+    },
+    {
+      name: "rejects a file inside an unknown source directory",
+      entries: [{ rel: "experimental/foo.ts", text: "export const x = 1;" }],
+      expected: ["unknown source directory: experimental/foo.ts"],
+    },
+    {
+      name: "rejects an unknown root source file",
+      entries: [{ rel: "helper.ts", text: "export const x = 1;" }],
+      expected: ["unknown root file: helper.ts"],
+    },
+    {
+      name: "rejects upward static, type, re-export and dynamic imports across levels",
+      entries: [
+        { rel: "util/a.ts", text: 'import { x } from "../acp/client.js";' },
+        { rel: "domain/models.ts", text: 'import type { S } from "../store/session-store.js";' },
+        { rel: "acp/client.ts", text: 'export { bootstrapEngine } from "../engine/bootstrap.js";' },
+        { rel: "store/session-store.ts", text: 'export type { AppProps } from "../ui/App.js";' },
+        { rel: "types/acp.ts", text: 'export * from "../mascot/ModelArt.js";' },
+        { rel: "input/clipboard.ts", text: 'type T = import("../ui/theme.js").Theme;' },
+        { rel: "engine/bootstrap.ts", text: 'const m = await import(/* ui */ "../ui/App.js");' },
+        { rel: "engine/runner.ts", text: "const m = await import(`../mascot/ModelArt.js`);" },
+      ],
+      expected: [
+        "util/a.ts -> acp/client.js (level 0 -> 1)",
+        "domain/models.ts -> store/session-store.js (level 0 -> 1)",
+        "acp/client.ts -> engine/bootstrap.js (level 1 -> 2)",
+        "store/session-store.ts -> ui/App.js (level 1 -> 3)",
+        "types/acp.ts -> mascot/ModelArt.js (level 1 -> 3)",
+        "input/clipboard.ts -> ui/theme.js (level 1 -> 3)",
+        "engine/bootstrap.ts -> ui/App.js (level 2 -> 3)",
+        "engine/runner.ts -> mascot/ModelArt.js (level 2 -> 3)",
+      ],
+    },
+    {
+      name: "blocks attempts to reach UI through cli.ts from engine, lower layers, and ui",
+      entries: [
+        { rel: "engine/bootstrap.ts", text: 'import { main } from "../cli.js";' },
+        { rel: "acp/client.ts", text: 'const c = await import("../cli.js");' },
+        { rel: "ui/App.tsx", text: 'export * as cli from "../cli.js";' },
+      ],
+      expected: [
+        "engine/bootstrap.ts -> cli.js (level 2 -> 4)",
+        "acp/client.ts -> cli.js (level 1 -> 4)",
+        "ui/App.tsx -> cli.js (level 3 -> 4)",
+      ],
+    },
+    {
+      name: "keeps cli-args.ts UI-free and light (Level 0)",
+      entries: [
+        {
+          rel: "cli-args.ts",
+          text: 'import "./ui/App.js";\nimport { x } from "./acp/client.js";\nimport React from "react";',
+        },
+      ],
+      expected: [
+        "cli-args.ts -> ui/App.js (level 0 -> 3)",
+        "cli-args.ts -> acp/client.js (level 0 -> 1)",
+        "cli-args.ts -> react (UI/React package below level 3)",
+      ],
+    },
+    {
+      name: "keeps react-runtime.ts and React/Ink packages out of engine and lower layers",
+      entries: [
+        {
+          rel: "engine/bootstrap.ts",
+          text: 'import { preloadProductionReact } from "../react-runtime.js";\nimport { render } from "ink";\nimport "react/jsx-runtime";\nconst r = import.meta.resolve("ink");',
+        },
+        { rel: "acp/client.ts", text: 'const r = require("../react-runtime.js");' },
+      ],
+      expected: [
+        "engine/bootstrap.ts -> react-runtime.js (level 2 -> 3)",
+        "engine/bootstrap.ts -> ink (UI/React package below level 3)",
+        "engine/bootstrap.ts -> react/jsx-runtime (UI/React package below level 3)",
+        "engine/bootstrap.ts -> ink (UI/React package below level 3)",
+        "acp/client.ts -> react-runtime.js (level 1 -> 3)",
+      ],
+    },
+    {
+      name: "catches upward imports after arrow-function regexes, parenthesized/concatenated dynamic imports, and unclassifiable dynamic paths",
+      entries: [
+        {
+          rel: "engine/regex.ts",
+          text: 'const matches = (s: string) => /\'/.test(s);\nexport type { AppProps } from "../ui/App.js";',
+        },
+        {
+          rel: "engine/if-regex.ts",
+          text: 'if (ok) /\'/.test(s);\nimport { App } from "../ui/App.js";',
+        },
+        {
+          rel: "engine/template-regex.ts",
+          text: 'const t = `${/\'/.test(s)}`;\nexport type { AppProps } from "../ui/App.js";',
+        },
+        {
+          rel: "engine/parens.ts",
+          text: 'const m = await import(("../cli.js"));\nconst n = await import("../ui/" + "App.js");',
+        },
+        {
+          rel: "engine/interpolated.ts",
+          text: "const m = await import(`../ui/${name}.js`);\nconst r = require(dynamicPath);",
+        },
+        {
+          rel: "ui/JsxImport.tsx",
+          text: 'export const View = () => {\n  const label = <Text>Don\'t break parsing</Text>;\n  return <Box>{() => import("../cli.js")}</Box>;\n};',
+        },
+      ],
+      expected: [
+        "engine/regex.ts -> ui/App.js (level 2 -> 3)",
+        "engine/if-regex.ts -> ui/App.js (level 2 -> 3)",
+        "engine/template-regex.ts -> ui/App.js (level 2 -> 3)",
+        "engine/parens.ts -> cli.js (level 2 -> 4)",
+        "engine/parens.ts -> ui/App.js (level 2 -> 3)",
+        "engine/interpolated.ts -> <dynamic import> (unclassifiable dynamic import)",
+        "engine/interpolated.ts -> <dynamic require> (unclassifiable dynamic import)",
+        "ui/JsxImport.tsx -> cli.js (level 3 -> 4)",
+      ],
+    },
+    {
+      name: "catches implicit JSX runtime imports even in modules outside the bootstrap import graph",
+      entries: [
+        { rel: "engine/view.tsx", text: "export const Example = () => <></>;" },
+        { rel: "store/view.jsx", text: "export const Example = () => <Box />;" },
+        { rel: "engine/generic.tsx", text: "const id = <T,>(value: T) => value; const label = '<Box />';" },
+      ],
+      expected: [
+        "engine/view.tsx -> react/jsx-runtime (UI/React package below level 3)",
+        "store/view.jsx -> react/jsx-runtime (UI/React package below level 3)",
+      ],
+    },
+    {
+      name: "classifies decoded specifiers in erased types, static imports and lazy calls",
+      entries: [
+        { rel: "engine/types.ts", text: String.raw`export type { AppProps } from "\u002e./ui/App.js";` },
+        { rel: "engine/static.ts", text: String.raw`import "re\x61ct";` },
+        { rel: "engine/lazy.ts", text: "const lazy = () => import(`..\\u002fui/App.js`);" },
+        { rel: "engine/inline.ts", text: String.raw`type T = import("\u{2e}./ui/App.js").AppProps;` },
+        { rel: "engine/assert.ts", text: 'const lazy = () => import("./" as const + "../ui/App.js");' },
+        { rel: "engine/ok.ts", text: String.raw`import type { CliFlags } from "\u002e./cli-args.js";` },
+      ],
+      expected: [
+        "engine/types.ts -> ui/App.js (level 2 -> 3)",
+        "engine/static.ts -> react (UI/React package below level 3)",
+        "engine/lazy.ts -> ui/App.js (level 2 -> 3)",
+        "engine/inline.ts -> ui/App.js (level 2 -> 3)",
+        "engine/assert.ts -> ui/App.js (level 2 -> 3)",
+      ],
+    },
+    {
+      name: "rejects Object.prototype inherited names and unknown root source extensions",
+      entries: [
+        { rel: "constructor.ts", text: 'import React from "react";' },
+        { rel: "toString/new.ts", text: 'import React from "react";' },
+        { rel: "util/target.ts", text: 'import "../constructor.js";\nimport "../toString/a.js";' },
+        { rel: "stray.cts", text: "export const a = 1;" },
+        { rel: "stray.cjs", text: "module.exports = 1;" },
+        { rel: "stray.jsx", text: "export const View = () => <div />;" },
+        { rel: "engine/up.cjs", text: 'const m = require("../ui/App.js");' },
+      ],
+      dirs: ["toString", "constructor"],
+      expected: [
+        "unknown source directory: toString",
+        "unknown source directory: constructor",
+        "unknown root file: constructor.ts",
+        "unknown source directory: toString/new.ts",
+        "util/target.ts -> constructor.js (unknown target)",
+        "util/target.ts -> toString/a.js (unknown target)",
+        "unknown root file: stray.cts",
+        "unknown root file: stray.cjs",
+        "unknown root file: stray.jsx",
+        "engine/up.cjs -> ui/App.js (level 2 -> 3)",
+      ],
+    },
+    {
+      name: "allows valid same-level and downward imports, regexes, JSX text, comments, and strings",
+      entries: [
+        {
+          rel: "cli.ts",
+          text: 'import React from "react";\nimport { render } from "ink";\nimport { App } from "./ui/App.js";\nimport { boot } from "./engine/bootstrap.js";\nimport { parseCliFlags } from "./cli-args.js";\nimport { preloadProductionReact } from "./react-runtime.js";',
+        },
+        {
+          rel: "mascot/ModelArt.tsx",
+          text: 'import { useTheme } from "../ui/theme.js";\nimport React from "react";\nconst id = <T,>(x: T) => x;\nexport const Art = () => <Text>Don\'t import from "../cli.js"</Text>;',
+        },
+        {
+          rel: "engine/bootstrap.ts",
+          text: 'import { AcpClient } from "../acp/client.js";\nimport { SessionStore } from "../store/session-store.js";\nimport type { CliFlags } from "../cli-args.js";\nconst matches = (s: string) => /\'/.test(s);\nconst ratio = 10 / 2;\n// import "../ui/App.js"\n/* export * from "../cli.js" */\nconst note = \'import("../ui/App.js")\';',
+        },
+        { rel: "types/acp.ts", text: 'import type { CheckoutInfo } from "../acp/git-checkout.js";' },
+        { rel: "cli-args.ts", text: 'import { stripTerminalControls } from "./util/terminal-text.js";' },
+        { rel: "react-runtime.ts", text: 'const p = import.meta.resolve("ink");' },
+      ],
+      expected: [],
+    },
+  ])("layer checker: $name", ({ entries, dirs, expected }) => {
+    expect(findLayerViolations(entries, dirs)).toEqual(expected);
   });
 
   it("keeps overlay key hints in KeyHints.tsx and shortcuts.ts", () => {

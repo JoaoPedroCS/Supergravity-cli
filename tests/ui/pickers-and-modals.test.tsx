@@ -57,10 +57,10 @@ import { SuspenseEscFallback } from "../../src/ui/app/OverlayHost.js";
 import { permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
 import { cellWidth } from "../../src/ui/text-layout.js";
 import { groupRuns, useWindowedList } from "../../src/ui/use-windowed-list.js";
-import { buildConfigRows } from "../../src/ui/settings/ConfigTab.js";
+import { buildConfigRows, ConfigTabView, resolveConfigListLayout } from "../../src/ui/settings/ConfigTab.js";
 import { Text } from "ink";
 import { COLOR_SGR } from "../helpers/ui.js";
-import { FOOTER_ROWS, PROMPT_ROWS, useLayoutBudget } from "../../src/ui/app/use-layout-budget.js";
+import { computeLayoutBudget, FOOTER_ROWS, PROMPT_ROWS } from "../../src/ui/app/use-layout-budget.js";
 import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
 import { SHORTCUTS } from "../../src/ui/shortcuts.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
@@ -2340,6 +2340,48 @@ describe("<SettingsModal />", () => {
       }
     },
   );
+
+  it("ConfigTabView keeps hook order across contentBudget <= 0 and > 0 transitions", async () => {
+    const props = makeProps({ initialTab: "config" });
+    const rows = buildConfigRows(props.localConfig, props.launchAutoCompact, {
+      models: props.session!.availableModels,
+      modes: props.session!.availableModes,
+    });
+    const element = (contentBudget: number) =>
+      React.createElement(ConfigTabView, {
+        innerColumns: 76,
+        rows,
+        selectedIndex: 0,
+        windowStart: 0,
+        searchQuery: "",
+        searchFocused: false,
+        editingAutoCompact: false,
+        editBuffer: "",
+        editError: null,
+        contentBudget,
+        listLayout: resolveConfigListLayout({
+          rowCount: rows.length,
+          editingAutoCompact: false,
+          editError: null,
+          searchQueryLength: 0,
+          searchFocused: false,
+          contentBudget,
+        }),
+      });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const view = await mount(element(0));
+      expect(view.frame().trim()).toBe("");
+      await view.rerender(element(6));
+      expect(view.frame()).toContain("Default model:");
+      await view.rerender(element(0));
+      expect(view.frame().trim()).toBe("");
+      await view.unmount();
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
 });
 
 function orchestratorConfig(
@@ -3765,7 +3807,7 @@ describe("permission modal in short terminals", () => {
   };
 
   const budgetFor = (rows: number, permission: PendingPermission, detailLineCount: number) =>
-    useLayoutBudget({
+    computeLayoutBudget({
       rows,
       columns: 80,
       hasMessages: true,

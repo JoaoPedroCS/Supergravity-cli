@@ -14,7 +14,13 @@ import {
   type SessionNotification,
   type Stream,
 } from "@agentclientprotocol/sdk/unstable";
-import { markWrappedChild, mergeEnv, resolveAgySpawn, terminateChildProcess } from "./agy-command.js";
+import {
+  killChildProcessSync,
+  markWrappedChild,
+  mergeEnv,
+  resolveAgySpawn,
+  terminateChildProcess,
+} from "./agy-command.js";
 import { scrubBridgePayload, type DebugLogger } from "./debug-log.js";
 import { formatStartupError } from "./startup-errors.js";
 import { isRecord } from "../util/guards.js";
@@ -167,6 +173,7 @@ export interface AgyTransportOptions {
   spawnFn: typeof spawn;
   debugLogger: DebugLogger;
   appVersion: string;
+  killGraceMs?: number;
   autoCompactOverride?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -181,11 +188,17 @@ export interface AgyTransportOptions {
  * handshake (with `clientCapabilities: {}`).
  */
 const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
+const DEFAULT_TRANSPORT_KILL_GRACE_MS = 2000;
 
 export class AgyTransport {
   private platform: NodeJS.Platform = process.platform;
   private wrapped = false;
   private readonly bridgeSecrets = new Set<string>();
+  private readonly terminatingChildren = new Set<{
+    child: ChildProcess;
+    platform: NodeJS.Platform;
+    promise: Promise<void>;
+  }>();
   child: ChildProcess | null = null;
   connection: ClientConnection | null = null;
 
@@ -214,12 +227,43 @@ export class AgyTransport {
     deadConn.close(new Error("agy acp exited unexpectedly"));
   }
 
+  private terminateOwnedChild(
+    child: ChildProcess,
+    conn: ClientConnection | null,
+    wrapped: boolean,
+    killGraceMs: number,
+    platform: NodeJS.Platform,
+  ): Promise<void> {
+    if (!wrapped) {
+      teardownChildAndConnection(child, conn, { kill: false, wrapped: false });
+    }
+    const entry = {
+      child,
+      platform,
+      promise: Promise.resolve(),
+    };
+    const promise = terminateChildProcess(child, killGraceMs, platform).finally(() => {
+      this.terminatingChildren.delete(entry);
+      if (wrapped) {
+        teardownChildAndConnection(child, conn, { kill: false, wrapped: true });
+      }
+    });
+    entry.promise = promise;
+    this.terminatingChildren.add(entry);
+    return promise;
+  }
+
   teardown(kill: boolean): ChildProcess | null {
     const conn = this.connection;
     const child = this.child;
     this.connection = null;
     this.child = null;
     teardownChildAndConnection(child, conn, { kill, wrapped: this.wrapped });
+    if (kill) {
+      for (const entry of this.terminatingChildren) {
+        killChildProcessSync(entry.child, entry.platform, true);
+      }
+    }
     return child;
   }
 
@@ -241,16 +285,25 @@ export class AgyTransport {
     onBeforeTeardown();
     const platform = this.platform;
     const wrapped = this.wrapped;
+    let terminated: Promise<void> | undefined;
     if (wrapped && this.child) {
       // Preserve the wrapper PID until taskkill has targeted its tree.
-      await terminateChildProcess(this.child, killGraceMs, platform);
+      const child = this.child;
+      const conn = this.connection;
+      this.child = null;
+      this.connection = null;
+      terminated = this.terminateOwnedChild(child, conn, true, killGraceMs, platform);
+    } else {
+      const child = this.teardown(false);
+      terminated = child ? this.terminateOwnedChild(child, null, false, killGraceMs, platform) : undefined;
     }
-    const child = this.teardown(false);
-    const terminated = child && !wrapped ? terminateChildProcess(child, killGraceMs, platform) : undefined;
     if (recoveryPromise) {
       await recoveryPromise.catch(() => {});
     }
     await terminated;
+    if (this.terminatingChildren.size > 0) {
+      await Promise.allSettled([...this.terminatingChildren].map((entry) => entry.promise));
+    }
   }
 
   async spawnAndInitialize(options: AgyTransportOptions): Promise<InitializeResponse> {
@@ -282,8 +335,9 @@ export class AgyTransport {
       markWrappedChild(child);
     }
 
+    const killGraceMs = options.killGraceMs ?? DEFAULT_TRANSPORT_KILL_GRACE_MS;
     if (!child.stdin || !child.stdout) {
-      teardownChildAndConnection(child, null, { wrapped: resolved.wrapped });
+      await this.terminateOwnedChild(child, null, resolved.wrapped, killGraceMs, platform);
       throw new Error("Spawned 'agy acp' process is missing stdio pipes.");
     }
 
@@ -370,13 +424,19 @@ export class AgyTransport {
     } catch (error) {
       const capturedStderr = scrubBridgePayload(stderrText, this.bridgeSecrets);
       detachStderr();
-      if (this.child === child) {
+      const ownsChild = this.child === child;
+      if (ownsChild) {
         this.child = null;
       }
       if (this.connection === conn) {
         this.connection = null;
       }
-      teardownChildAndConnection(child, conn, { wrapped: resolved.wrapped });
+      if (ownsChild) {
+        await this.terminateOwnedChild(child, conn, resolved.wrapped, killGraceMs, platform);
+      } else {
+        // Another stop already took ownership of `child`; close `conn` without duplicating termination.
+        teardownChildAndConnection(null, conn, { kill: false });
+      }
       throw formatStartupError(error, capturedStderr);
     }
   }

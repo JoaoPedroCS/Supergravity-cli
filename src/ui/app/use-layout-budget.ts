@@ -122,12 +122,12 @@ export interface LayoutBudget {
 
 /**
  * Split the terminal rows between header, chat, overlays and the bottom chrome.
- * Pure arithmetic (no React state), so it is safe to call before early returns.
+ * Pure arithmetic (no React state), so it is safe to call from tests or before early returns.
  *
  * A banner always keeps one row, so a taller terminal never gets a smaller
  * header; it is boxed only when that costs the empty-prompt header nothing.
  */
-export function useLayoutBudget({
+export function computeLayoutBudget({
   rows,
   columns,
   hasMessages,
@@ -262,3 +262,6 @@ export function useLayoutBudget({
     permissionForm,
   };
 }
+
+/** Alias kept for component callers; prefer `computeLayoutBudget`. */
+export const useLayoutBudget = computeLayoutBudget;

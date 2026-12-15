@@ -25,7 +25,15 @@ if (path.basename(process.argv[1]) === "git") {
   process.exit(1);
 }
 
+function holdProbe(name) {
+  if (process.env.FAKE_AGY_HOLD_PROBE !== name) return;
+  process.on("SIGTERM", () => record({ event: "sigterm_ignored", probe: name }));
+  record({ event: "spawn", probe: name, pid: process.pid });
+  return new Promise(() => setInterval(() => {}, 1 << 30));
+}
+
 if (args[0] === "acp" && args.includes("--help")) {
+  await holdProbe("help");
   record({ event: "help", env: seenEnv() });
   const helpText = process.env.FAKE_AGY_HELP ?? "agy 1.5.25\nUsage: agy acp\n";
   process.stdout.write(helpText);
@@ -33,6 +41,7 @@ if (args[0] === "acp" && args.includes("--help")) {
 }
 
 if (args[0] === "usage" && args.includes("--json")) {
+  await holdProbe("usage");
   record({ event: "usage", env: seenEnv() });
   // Answer with the recorded shape of real `agy usage --json` output.
   const fixture = path.resolve(
