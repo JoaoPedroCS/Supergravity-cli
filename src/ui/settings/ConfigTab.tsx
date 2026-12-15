@@ -320,6 +320,7 @@ export function ConfigTabView({
   listLayout: ConfigListLayout;
 }): React.JSX.Element {
   const showHints = useShowHints();
+  const { accent, semantic } = useTheme();
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
   }
@@ -353,7 +354,6 @@ export function ConfigTabView({
     aboveCount > 0 ? `↑ ${aboveCount} more` : null,
     belowCount > 0 ? `↓ ${belowCount} more` : null,
   ].filter(Boolean);
-  const { accent, semantic } = useTheme();
   const indicatorLine = indicatorParts.join(" · ");
   const labelWidth = Math.max(0, ...rows.map((row) => row.label.length + 1));
 

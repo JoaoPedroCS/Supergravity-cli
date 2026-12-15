@@ -1601,12 +1601,300 @@ describe("workspace root & filtering", () => {
 // ---- policy static checks (AGENTS.md "Layering" and "Policy-safe agy access") ----
 describe("policy static checks over src/", () => {
   const SRC = path.join(REPO_ROOT, "src");
+  const topDirs = fs
+    .readdirSync(SRC, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
   const files = (fs.readdirSync(SRC, { recursive: true }) as string[])
     .filter((rel) => /\.(ts|tsx|mts|mjs|js)$/.test(rel))
     .map((rel) => ({ rel: rel.split(path.sep).join("/"), text: fs.readFileSync(path.join(SRC, rel), "utf8") }));
-  /** `ui → store/acp/git → domain/util`: a file may import its own layer or a lower one, never a higher one. */
-  const LAYER: Record<string, number> = { ui: 2, store: 1, acp: 1, git: 1, domain: 0, util: 0 };
-  const topDir = (rel: string) => rel.split("/")[0]!;
+
+  /**
+   * Allowed imports: same-level or downward.
+   * - Level 4: `cli.ts` (top-level CLI composition; nothing in `src/` may import it)
+   * - Level 3: `ui`, `mascot` (model art imports UI helpers), `react-runtime.ts` (out of `engine` and below)
+   * - Level 2: `engine` (composes clients and stores without React, Ink or UI imports)
+   * - Level 1: `acp`, `store`, `git`, `input`, `types` (`types/acp.ts` imports `CheckoutInfo` from `acp`)
+   * - Level 0: `domain`, `util`, `cli-args.ts` (shared rules, utilities and UI-free argument parsing)
+   */
+  const DIR_LAYER: Record<string, number> = {
+    ui: 3,
+    mascot: 3,
+    engine: 2,
+    acp: 1,
+    store: 1,
+    git: 1,
+    input: 1,
+    types: 1,
+    domain: 0,
+    util: 0,
+  };
+  const ROOT_LAYER: Record<string, number> = {
+    cli: 4,
+    "react-runtime": 3,
+    "cli-args": 0,
+  };
+  const UI_RUNTIME_PACKAGE = /^(?:react|ink|react-reconciler|scheduler)(?:\/|$)/;
+
+  type Token = { kind: "ident" | "string" | "punct" | "other"; value: string };
+
+  const REGEX_PREV_PUNCT = new Set([
+    "=",
+    "(",
+    "[",
+    "{",
+    ",",
+    ";",
+    ":",
+    "!",
+    "&",
+    "|",
+    "?",
+    "+",
+    "-",
+    "*",
+    "%",
+    "^",
+    "~",
+  ]);
+  const REGEX_PREV_KW = new Set([
+    "return",
+    "case",
+    "in",
+    "of",
+    "typeof",
+    "void",
+    "delete",
+    "throw",
+    "new",
+    "yield",
+    "await",
+    "else",
+    "do",
+  ]);
+
+  function tokenizeTs(text: string): Token[] {
+    const tokens: Token[] = [];
+    const n = text.length;
+    let i = 0;
+
+    const canStartRegex = () => {
+      const prev = tokens[tokens.length - 1];
+      if (!prev) return true;
+      if (prev.kind === "punct") return REGEX_PREV_PUNCT.has(prev.value);
+      if (prev.kind === "ident") return REGEX_PREV_KW.has(prev.value);
+      return false;
+    };
+
+    const skipComment = (): boolean => {
+      if (text[i] === "/" && text[i + 1] === "/") {
+        while (i < n && text[i] !== "\n") i += 1;
+        return true;
+      }
+      if (text[i] === "/" && text[i + 1] === "*") {
+        i += 2;
+        while (i < n && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+        i += 2;
+        return true;
+      }
+      return false;
+    };
+
+    const readQuoted = (quote: string): string => {
+      i += 1;
+      let out = "";
+      while (i < n) {
+        const ch = text[i++]!;
+        if (ch === "\\") {
+          if (i < n) out += text[i++]!;
+          continue;
+        }
+        if (ch === quote) break;
+        out += ch;
+      }
+      return out;
+    };
+
+    const skipTemplateExpr = (): string => {
+      const exprStart = i;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (skipComment()) continue;
+        const c = text[i]!;
+        if (c === '"' || c === "'") {
+          readQuoted(c);
+        } else if (c === "`") {
+          i += 1;
+          while (i < n) {
+            const x = text[i++]!;
+            if (x === "\\") i += 1;
+            else if (x === "`") break;
+            else if (x === "$" && text[i] === "{") {
+              i += 1;
+              skipTemplateExpr();
+            }
+          }
+        } else {
+          if (c === "{") depth += 1;
+          else if (c === "}") depth -= 1;
+          i += 1;
+        }
+      }
+      return text.slice(exprStart, i - 1);
+    };
+
+    const readTemplate = () => {
+      i += 1;
+      let out = "";
+      let hasExpr = false;
+      while (i < n) {
+        const ch = text[i++]!;
+        if (ch === "\\") {
+          if (i < n) out += text[i++]!;
+          continue;
+        }
+        if (ch === "`") break;
+        if (ch === "$" && text[i] === "{") {
+          hasExpr = true;
+          i += 1;
+          tokens.push(...tokenizeTs(skipTemplateExpr()));
+          continue;
+        }
+        out += ch;
+      }
+      tokens.push(hasExpr ? { kind: "other", value: "" } : { kind: "string", value: out });
+    };
+
+    while (i < n) {
+      const ch = text[i]!;
+      if (/\s/.test(ch)) {
+        i += 1;
+        continue;
+      }
+      if (skipComment()) continue;
+      if (ch === '"' || ch === "'") {
+        tokens.push({ kind: "string", value: readQuoted(ch) });
+        continue;
+      }
+      if (ch === "`") {
+        readTemplate();
+        continue;
+      }
+      if (ch === "/" && canStartRegex()) {
+        i += 1;
+        let inClass = false;
+        while (i < n) {
+          const c = text[i++]!;
+          if (c === "\\") {
+            i += 1;
+            continue;
+          }
+          if (c === "[") inClass = true;
+          else if (c === "]") inClass = false;
+          else if (c === "/" && !inClass) break;
+          else if (c === "\n") break;
+        }
+        while (i < n && /[a-z]/i.test(text[i]!)) i += 1;
+        tokens.push({ kind: "other", value: "" });
+        continue;
+      }
+      if (/[A-Za-z_$]/.test(ch)) {
+        const start = i;
+        while (i < n && /[A-Za-z0-9_$]/.test(text[i]!)) i += 1;
+        tokens.push({ kind: "ident", value: text.slice(start, i) });
+        continue;
+      }
+      tokens.push({ kind: "punct", value: ch });
+      i += 1;
+    }
+    return tokens;
+  }
+
+  /** Extracts static imports, type imports, re-exports, dynamic/inline `import()`, `require()`, and `import.meta.resolve()`. */
+  function extractModuleSpecifiers(text: string): string[] {
+    const t = tokenizeTs(text);
+    const specs: string[] = [];
+    for (let i = 0; i < t.length; i += 1) {
+      const prev = t[i - 1];
+      const cur = t[i]!;
+      const next = t[i + 1];
+      if (cur.kind === "ident" && cur.value === "from" && prev?.value !== "." && next?.kind === "string") {
+        specs.push(next.value);
+      } else if (cur.kind === "ident" && cur.value === "import" && prev?.value !== ".") {
+        if (next?.kind === "string") {
+          specs.push(next.value);
+        } else if (next?.kind === "punct" && next.value === "(" && t[i + 2]?.kind === "string") {
+          specs.push(t[i + 2]!.value);
+        } else if (
+          next?.value === "." &&
+          t[i + 2]?.value === "meta" &&
+          t[i + 3]?.value === "." &&
+          t[i + 4]?.value === "resolve" &&
+          t[i + 5]?.value === "(" &&
+          t[i + 6]?.kind === "string"
+        ) {
+          specs.push(t[i + 6]!.value);
+        }
+      } else if (
+        cur.kind === "ident" &&
+        cur.value === "require" &&
+        prev?.value !== "." &&
+        next?.kind === "punct" &&
+        next.value === "(" &&
+        t[i + 2]?.kind === "string"
+      ) {
+        specs.push(t[i + 2]!.value);
+      }
+    }
+    return specs;
+  }
+
+  function classifySourceFile(rel: string): number | undefined {
+    const slash = rel.indexOf("/");
+    if (slash === -1) return rel.endsWith(".ts") ? ROOT_LAYER[rel.slice(0, -3)] : undefined;
+    return DIR_LAYER[rel.slice(0, slash)];
+  }
+
+  function classifyTarget(target: string): number | undefined {
+    const slash = target.indexOf("/");
+    if (slash === -1) return ROOT_LAYER[target.replace(/\.(?:[cm]?[jt]sx?)$/, "")];
+    return DIR_LAYER[target.slice(0, slash)];
+  }
+
+  function findLayerViolations(
+    entries: readonly { rel: string; text: string }[],
+    dirs: readonly string[] = [],
+  ): string[] {
+    const violations: string[] = [];
+    for (const dir of dirs) {
+      if (DIR_LAYER[dir] === undefined) violations.push(`unknown source directory: ${dir}`);
+    }
+    for (const { rel, text } of entries) {
+      const from = classifySourceFile(rel);
+      if (from === undefined) {
+        violations.push(rel.includes("/") ? `unknown source directory: ${rel}` : `unknown root file: ${rel}`);
+        continue;
+      }
+      for (const spec of extractModuleSpecifiers(text)) {
+        if (spec.startsWith(".")) {
+          const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+          if (target === "." || target === ".." || target.startsWith("../")) {
+            violations.push(`${rel} -> ${spec} (escapes src/)`);
+            continue;
+          }
+          const to = classifyTarget(target);
+          if (to === undefined) {
+            violations.push(`${rel} -> ${target} (unknown target)`);
+          } else if (to > from) {
+            violations.push(`${rel} -> ${target} (level ${from} -> ${to})`);
+          }
+        } else if (from < 3 && UI_RUNTIME_PACKAGE.test(spec)) {
+          violations.push(`${rel} -> ${spec} (UI/React package below level 3)`);
+        }
+      }
+    }
+    return violations;
+  }
 
   it("keeps every src file under 1000 lines, keeps the layering, and never names ~/.gemini or a keyring", () => {
     expect(files.length).toBeGreaterThan(50);
@@ -1615,18 +1903,7 @@ describe("policy static checks over src/", () => {
       .filter(({ lines }) => lines >= 1000);
     expect(tooLong).toEqual([]);
 
-    const upward: string[] = [];
-    for (const { rel, text } of files) {
-      const from = LAYER[topDir(rel)];
-      if (from === undefined) continue;
-      for (const [, spec] of text.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm)) {
-        if (!spec!.startsWith(".")) continue;
-        const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec!));
-        const to = LAYER[topDir(target)];
-        if (to !== undefined && to > from) upward.push(`${rel} -> ${target}`);
-      }
-    }
-    expect(upward).toEqual([]);
+    expect(findLayerViolations(files, topDirs)).toEqual([]);
 
     // Whole-line and block comments may explain the rule; code and strings may not name these.
     const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
@@ -1634,6 +1911,117 @@ describe("policy static checks over src/", () => {
       /\.gemini\b|keytar|keyring|libsecret|secret-tool|find-generic-password/i.test(code(text)),
     );
     expect(forbidden.map(({ rel }) => rel)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    dirs?: string[];
+    expected: string[];
+  }>([
+    {
+      name: "rejects an unknown source directory on disk",
+      entries: [],
+      dirs: ["experimental"],
+      expected: ["unknown source directory: experimental"],
+    },
+    {
+      name: "rejects a file inside an unknown source directory",
+      entries: [{ rel: "experimental/foo.ts", text: "export const x = 1;" }],
+      expected: ["unknown source directory: experimental/foo.ts"],
+    },
+    {
+      name: "rejects an unknown root source file",
+      entries: [{ rel: "helper.ts", text: "export const x = 1;" }],
+      expected: ["unknown root file: helper.ts"],
+    },
+    {
+      name: "rejects upward static, type, re-export and dynamic imports across levels",
+      entries: [
+        { rel: "util/a.ts", text: 'import { x } from "../acp/client.js";' },
+        { rel: "domain/models.ts", text: 'import type { S } from "../store/session-store.js";' },
+        { rel: "acp/client.ts", text: 'export { bootstrapEngine } from "../engine/bootstrap.js";' },
+        { rel: "store/session-store.ts", text: 'export type { AppProps } from "../ui/App.js";' },
+        { rel: "types/acp.ts", text: 'export * from "../mascot/ModelArt.js";' },
+        { rel: "input/clipboard.ts", text: 'type T = import("../ui/theme.js").Theme;' },
+        { rel: "engine/bootstrap.ts", text: 'const m = await import(/* ui */ "../ui/App.js");' },
+        { rel: "engine/runner.ts", text: "const m = await import(`../mascot/ModelArt.js`);" },
+      ],
+      expected: [
+        "util/a.ts -> acp/client.js (level 0 -> 1)",
+        "domain/models.ts -> store/session-store.js (level 0 -> 1)",
+        "acp/client.ts -> engine/bootstrap.js (level 1 -> 2)",
+        "store/session-store.ts -> ui/App.js (level 1 -> 3)",
+        "types/acp.ts -> mascot/ModelArt.js (level 1 -> 3)",
+        "input/clipboard.ts -> ui/theme.js (level 1 -> 3)",
+        "engine/bootstrap.ts -> ui/App.js (level 2 -> 3)",
+        "engine/runner.ts -> mascot/ModelArt.js (level 2 -> 3)",
+      ],
+    },
+    {
+      name: "blocks attempts to reach UI through cli.ts from engine, lower layers, and ui",
+      entries: [
+        { rel: "engine/bootstrap.ts", text: 'import { main } from "../cli.js";' },
+        { rel: "acp/client.ts", text: 'const c = await import("../cli.js");' },
+        { rel: "ui/App.tsx", text: 'export * as cli from "../cli.js";' },
+      ],
+      expected: [
+        "engine/bootstrap.ts -> cli.js (level 2 -> 4)",
+        "acp/client.ts -> cli.js (level 1 -> 4)",
+        "ui/App.tsx -> cli.js (level 3 -> 4)",
+      ],
+    },
+    {
+      name: "keeps cli-args.ts UI-free and light (Level 0)",
+      entries: [
+        {
+          rel: "cli-args.ts",
+          text: 'import "./ui/App.js";\nimport { x } from "./acp/client.js";\nimport React from "react";',
+        },
+      ],
+      expected: [
+        "cli-args.ts -> ui/App.js (level 0 -> 3)",
+        "cli-args.ts -> acp/client.js (level 0 -> 1)",
+        "cli-args.ts -> react (UI/React package below level 3)",
+      ],
+    },
+    {
+      name: "keeps react-runtime.ts and React/Ink packages out of engine and lower layers",
+      entries: [
+        {
+          rel: "engine/bootstrap.ts",
+          text: 'import { preloadProductionReact } from "../react-runtime.js";\nimport { render } from "ink";\nimport "react/jsx-runtime";\nconst r = import.meta.resolve("ink");',
+        },
+        { rel: "acp/client.ts", text: 'const r = require("../react-runtime.js");' },
+      ],
+      expected: [
+        "engine/bootstrap.ts -> react-runtime.js (level 2 -> 3)",
+        "engine/bootstrap.ts -> ink (UI/React package below level 3)",
+        "engine/bootstrap.ts -> react/jsx-runtime (UI/React package below level 3)",
+        "engine/bootstrap.ts -> ink (UI/React package below level 3)",
+        "acp/client.ts -> react-runtime.js (level 1 -> 3)",
+      ],
+    },
+    {
+      name: "allows valid same-level and downward imports and ignores comments and strings",
+      entries: [
+        {
+          rel: "cli.ts",
+          text: 'import React from "react";\nimport { render } from "ink";\nimport { App } from "./ui/App.js";\nimport { boot } from "./engine/bootstrap.js";\nimport { parseCliFlags } from "./cli-args.js";\nimport { preloadProductionReact } from "./react-runtime.js";',
+        },
+        { rel: "mascot/ModelArt.tsx", text: 'import { useTheme } from "../ui/theme.js";\nimport React from "react";' },
+        {
+          rel: "engine/bootstrap.ts",
+          text: 'import { AcpClient } from "../acp/client.js";\nimport { SessionStore } from "../store/session-store.js";\nimport type { CliFlags } from "../cli-args.js";\n// import "../ui/App.js"\n/* export * from "../cli.js" */\nconst note = \'import("../ui/App.js")\';',
+        },
+        { rel: "types/acp.ts", text: 'import type { CheckoutInfo } from "../acp/git-checkout.js";' },
+        { rel: "cli-args.ts", text: 'import { stripTerminalControls } from "./util/terminal-text.js";' },
+        { rel: "react-runtime.ts", text: 'const p = import.meta.resolve("ink");' },
+      ],
+      expected: [],
+    },
+  ])("layer checker: $name", ({ entries, dirs, expected }) => {
+    expect(findLayerViolations(entries, dirs)).toEqual(expected);
   });
 
   it("keeps overlay key hints in KeyHints.tsx and shortcuts.ts", () => {
