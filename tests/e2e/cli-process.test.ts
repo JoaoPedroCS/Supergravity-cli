@@ -1585,29 +1585,30 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       }
     });
 
-    it.each([{ probe: "help", forceExit: true }])(
-      "stops a stubborn $probe probe on SIGINT (second signal: $forceExit)",
-      async ({ probe, forceExit }) => {
-        const { recordFile, env } = makeEnv();
-        const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile, FAKE_AGY_HOLD_PROBE: probe });
-        const readProbe = (event: string) => {
-          const records = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
-          return records
-            .split("\n")
-            .filter(Boolean)
-            .map((line) => JSON.parse(line) as { event: string; probe?: string; pid: number })
-            .find((entry) => entry.event === event && entry.probe === probe);
-        };
-        const { pid } = await vi.waitUntil(() => readProbe("spawn"), { timeout: 8000 });
+    it.each([
+      { probe: "help", forceExit: true },
+      { probe: "usage", forceExit: false },
+      { probe: "usage", forceExit: true },
+    ])("stops a stubborn $probe probe on SIGINT (second signal: $forceExit)", async ({ probe, forceExit }) => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile, FAKE_AGY_HOLD_PROBE: probe });
+      const readProbe = (event: string) => {
+        const records = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
+        return records
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { event: string; probe?: string; pid: number })
+          .find((entry) => entry.event === event && entry.probe === probe);
+      };
+      const { pid } = await vi.waitUntil(() => readProbe("spawn"), { timeout: 8000 });
+      proc.child.kill("SIGINT");
+      if (forceExit) {
+        await vi.waitUntil(() => readProbe("sigterm_ignored"), { timeout: 5000 });
         proc.child.kill("SIGINT");
-        if (forceExit) {
-          await vi.waitUntil(() => readProbe("sigterm_ignored"), { timeout: 5000 });
-          proc.child.kill("SIGINT");
-        }
-        expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
-        await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 3000 });
-      },
-    );
+      }
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 3000 });
+    });
 
     it("supports --no-mouse and escalates SIGTERM to SIGKILL on a hung agy child during shutdown", {
       timeout: 10_000,

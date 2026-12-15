@@ -50,14 +50,17 @@ export interface ProbeAgyQuotaOptions {
   now?: () => number;
 }
 
+interface QuotaProbe {
+  promise: Promise<QuotaProbeResult>;
+  abort: () => void;
+  child?: { terminated: Promise<void>; stopSync(): void };
+}
+
 export interface QuotaManagerOptions {
   configStore: LocalConfigStore;
   agyVersion?: string;
   /** Test seam; defaults to `probeAgyQuota`. */
-  probe?: (options: ProbeAgyQuotaOptions) => {
-    promise: Promise<QuotaProbeResult>;
-    abort: () => void;
-  };
+  probe?: (options: ProbeAgyQuotaOptions) => QuotaProbe;
   now?: () => number;
   /** Persistent last-snapshot cache (inside Supergravity's own state dir). */
   cacheFilePath?: string;
@@ -117,10 +120,7 @@ export function parseAgyUsageOutput(rawJson: string, now: number = Date.now()): 
 
 const TOO_OLD_RE = /unexpected argument ["']?usage["']?|unknown (?:sub)?command ["']?usage["']?/i;
 
-export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
-  promise: Promise<QuotaProbeResult>;
-  abort: () => void;
-} {
+export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): QuotaProbe {
   const timeoutMs = options.timeoutMs ?? QUOTA_TIMEOUT_MS;
   const maxBytes = options.maxOutputBytes ?? QUOTA_MAX_OUTPUT_BYTES;
   const now = options.now ?? Date.now;
@@ -155,7 +155,11 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
     return { ok: false, error: "error" };
   });
 
-  return { promise, abort: command.abort };
+  // Abort, overflow and timeout settle the result before the child finishes stopping.
+  const terminated = command.promise.then((result) => {
+    if (result.kind !== "exit") return command.stop();
+  });
+  return { promise, abort: command.abort, child: { terminated, stopSync: command.stopSync } };
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -216,6 +220,7 @@ export class QuotaManager {
   private readonly listeners = new Set<() => void>();
   private state: QuotaViewState;
   private inFlight: Promise<QuotaViewState> | null = null;
+  private readonly children = new Set<NonNullable<QuotaProbe["child"]>>();
   private abortInFlight: (() => void) | null = null;
   private timer: NodeJS.Timeout | undefined;
   private lastAttemptAt: number | null = null;
@@ -270,8 +275,13 @@ export class QuotaManager {
     this.lastAttemptAt = this.now();
     const probeOptions: ProbeAgyQuotaOptions = { now: this.now };
     if (this.agyVersion) probeOptions.agyVersion = this.agyVersion;
-    const { promise, abort } = this.probeFn(probeOptions);
+    const { promise, abort, child } = this.probeFn(probeOptions);
     this.abortInFlight = abort;
+    if (child) {
+      this.children.add(child);
+      const release = () => this.children.delete(child);
+      void child.terminated.then(release, release);
+    }
     this.update({ loading: true });
 
     const run = promise
@@ -327,10 +337,18 @@ export class QuotaManager {
 
   dispose(): void {
     if (this.disposed) return;
+    this.disposed = true;
     this.stopTimer();
     this.cancelInFlight();
-    this.disposed = true;
     this.listeners.clear();
+  }
+
+  async waitForProbes(): Promise<void> {
+    await Promise.allSettled([...this.children].map((child) => child.terminated));
+  }
+
+  stopProbesSync(): void {
+    for (const child of this.children) child.stopSync();
   }
 
   private stopTimer(): void {

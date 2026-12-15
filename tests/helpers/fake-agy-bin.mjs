@@ -41,6 +41,7 @@ if (args[0] === "acp" && args.includes("--help")) {
 }
 
 if (args[0] === "usage" && args.includes("--json")) {
+  await holdProbe("usage");
   record({ event: "usage", env: seenEnv() });
   // Answer with the recorded shape of real `agy usage --json` output.
   const fixture = path.resolve(
