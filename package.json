@@ -58,6 +58,8 @@
     "wrap-ansi": "^10.0.2"
   },
   "devDependencies": {
+    "@babel/parser": "7.29.19",
+    "@babel/types": "7.29.18",
     "@biomejs/biome": "2.6.11",
     "@types/node": "22.15.35",
     "@types/react": "^19.3.3",
