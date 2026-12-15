@@ -560,7 +560,7 @@ export async function checkAgyAvailability(
     stopSync: () => cmd.stopSync(),
   });
   const result = await cmd.promise;
-  if (options.signal?.aborted) {
+  if (options.signal?.aborted || result.kind === "timeout") {
     await cmd.stop();
   }
 

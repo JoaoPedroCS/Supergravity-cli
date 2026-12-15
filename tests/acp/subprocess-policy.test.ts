@@ -774,6 +774,8 @@ describe("semver & checkAgyAvailability policy", () => {
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(child.killCalls).toEqual(["SIGTERM"]);
+      expect(settled).toBe(false);
+      child.emit("exit", null, "SIGTERM");
     }
     await expect(pending).resolves.toEqual(expected);
   });
