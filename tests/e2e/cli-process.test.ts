@@ -2008,10 +2008,9 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
 
     capturedStore.setSessionLocalTitle("s-1", `evil\u001b]0;pwned\u0007\u001b[?1049h${"x".repeat(200)}`);
 
-    // Double Ctrl+C exits Ink with 130
-    await new Promise((r) => setTimeout(r, 40));
+    // Wait for the first press to arm exit before sending the second.
     stdin.write("\u0003");
-    await new Promise((r) => setTimeout(r, 40));
+    await vi.waitFor(() => expect(stripVTControlCharacters(written)).toMatch(/Press Ctrl\+C again/));
     stdin.write("\u0003");
     await done;
 
@@ -2236,7 +2235,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         written += chunk;
         if (chunk.includes("\x1b]11;?")) queried.resolve();
       });
-      void main(
+      const done = main(
         [],
         { XDG_STATE_HOME: stateHome },
         {
@@ -2253,6 +2252,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       expect(stdin.isPaused()).toBe(true);
       expect(stdin.listenerCount("data")).toBe(0);
       expect(written.endsWith("\r\u001b[2K")).toBe(true);
+      await done;
       expect(exit).toHaveBeenCalledWith(EXIT_CODE_SIGINT);
     });
 
