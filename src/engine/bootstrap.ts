@@ -305,6 +305,7 @@ function createEngineTeardown(
     stopPreflightSync();
     stopClientSyncOnce();
     disposeQuota();
+    ignoreSync(() => resources.quotaManager?.stopProbesSync?.());
     flushStateStoresSync();
     disposeStateStores();
     flushStatsSync();
@@ -330,7 +331,7 @@ function createEngineTeardown(
       }
     }
     if (syncStopped) return;
-    await flushStateStoresAsync();
+    await Promise.allSettled([flushStateStoresAsync(), resources.quotaManager?.waitForProbes?.()]);
     if (syncStopped) return;
     disposeStateStores();
     flushStatsSync();
