@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { checkAgyAvailability, type TerminationHandle } from "../acp/agy-command.js";
+import { checkAgyAvailability, mergeEnv, type TerminationHandle } from "../acp/agy-command.js";
 import type { AcpClient } from "../acp/client.js";
 import { createDebugLogger, isDebugEnabled, type DebugLogFile, type DebugLogger } from "../acp/debug-log.js";
 import { readCheckout } from "../acp/git-checkout.js";
@@ -403,6 +403,7 @@ export async function bootstrapEngine(
   deps: EngineBootstrapDeps = {},
 ): Promise<EngineBootstrapResult> {
   const env = deps.env ?? process.env;
+  const childEnv = deps.env ? mergeEnv(process.env, deps.env, process.platform) : undefined;
   const signal = deps.signal;
   if (signal?.aborted) {
     throw abortErrorFor(signal);
@@ -462,6 +463,7 @@ export async function bootstrapEngine(
     let availabilityHandle: TerminationHandle | undefined;
     const availabilityOptions = {
       signal: preflightAbort.signal,
+      ...(childEnv ? { env: childEnv } : {}),
       onTermination: (handle: TerminationHandle) => {
         availabilityHandle = handle;
         preflightHandles.add(handle);
@@ -628,6 +630,7 @@ export async function bootstrapEngine(
         configStore: localConfigStore,
         cacheFilePath: path.join(stateDir, "quota-cache.json"),
         ...(availability.version ? { agyVersion: availability.version } : {}),
+        ...(childEnv ? { env: childEnv } : {}),
       });
     resources.quotaManager = quotaManager;
     throwIfCancelled();
@@ -659,6 +662,7 @@ export async function bootstrapEngine(
       isolated: flags.isolated,
       appVersion,
       orchestratorConfig: resolveOrchestratorConfig(config),
+      ...(childEnv ? { env: childEnv } : {}),
       ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
     });
     resources.client = client;

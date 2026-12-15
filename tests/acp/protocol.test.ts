@@ -3,8 +3,15 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  createSessionDriver,
+  SessionDriverError,
+  type SessionDriverOptions,
+} from "../../scripts/lib/session-driver.js";
+import type { QuotaManager } from "../../src/acp/quota.js";
 import { createLoggedStream, teardownChildAndConnection } from "../../src/acp/transport.js";
 import {
   AcpClient,
@@ -5863,4 +5870,425 @@ describe("Windows branches on Linux", () => {
       fresh.close();
     },
   );
+});
+
+describe("bounded session driver (in-process over createConnectedClient)", () => {
+  const tempDirs: string[] = [];
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  const makeQuotaStub = () =>
+    ({
+      start: vi.fn(),
+      dispose: vi.fn(),
+      getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+      subscribe: () => () => {},
+    }) as unknown as QuotaManager;
+
+  function makeInProcessDeps(
+    handlers: FakeAgyHandlers = {},
+    extraDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {},
+  ) {
+    const servers: FakeAgyServer[] = [];
+    const bootstrapDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+      resolveLaunchFolders: async (dir) => ({ sessionFolder: dir, projectRoot: dir }),
+      quotaManager: makeQuotaStub(),
+      createClient: (options) => {
+        const { server, client } = createConnectedClient(handlers, {
+          store: options.store,
+          debugLogger: options.debugLogger,
+          isolated: options.isolated,
+          orchestratorConfig: options.orchestratorConfig,
+          autoCompactOverride: options.autoCompactOverride,
+          killGraceMs: 30,
+        });
+        servers.push(server);
+        return client;
+      },
+      ...extraDeps,
+    };
+    return { servers, bootstrapDeps };
+  }
+
+  function assertNoInvariantsOrLiveChildren(servers: readonly FakeAgyServer[]) {
+    for (const server of servers) {
+      expect(server.invariantErrors).toEqual([]);
+      for (const child of server.children) {
+        expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+      }
+    }
+  }
+
+  it("subscribes before send, bounds multi-byte UTF-8 output, isolates state, and restores settings on restart/resume", async () => {
+    const outerStateHome = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-driver-outer-"));
+    tempDirs.push(outerStateHome);
+    fs.mkdirSync(path.join(outerStateHome, "anti-friction"), { recursive: true });
+
+    let nextSessionNum = 0;
+    const { servers, bootstrapDeps } = makeInProcessDeps({
+      onSessionNew: (msg, child) => {
+        nextSessionNum += 1;
+        child.respond(msg.id!, defaultSessionNewPayload(`s-persisted-${nextSessionNum}`));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        // Emit multi-byte UTF-8 emoji chunks exceeding maxOutputBytes to verify safe truncation.
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "🚀🚀🚀🚀🚀" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const driver = createSessionDriver({
+      env: { ...process.env, XDG_STATE_HOME: outerStateHome },
+      settings: { modelId: "claude-opus-5-5", effort: "low", modeId: "plan" },
+      bounds: { maxOutputBytes: 10 },
+      signals: false,
+      bootstrapDeps,
+    });
+    cleanups.push(() => driver.stop());
+
+    const started = await driver.start();
+    const iso = driver.isolation!;
+    expect(iso.stateHome).not.toBe(outerStateHome);
+    expect(fs.existsSync(path.join(outerStateHome, "anti-friction"))).toBe(true);
+    expect(fs.existsSync(path.join(outerStateHome, "supergravity"))).toBe(false);
+
+    const turn = await driver.send("hello verbatim");
+    // Prompt bytes must reach agy unchanged (no wrapper text).
+    expect(servers[0]!.prompts).toEqual([
+      { sessionId: started.sessionId, prompt: [{ type: "text", text: "hello verbatim" }] },
+    ]);
+    // 10-byte cap fits two 4-byte 🚀 emojis (8 bytes) without splitting a surrogate pair.
+    expect(turn.output).toBe("🚀🚀");
+    expect(turn.outputTruncated).toBe(true);
+    expect(Buffer.byteLength(turn.output, "utf8")).toBeLessThanOrEqual(10);
+    // Because we subscribed before starting the turn, waitFor resolves immediately for the recorded event.
+    const released = await driver.waitFor("turn_released");
+    expect(released.sessionId).toBe(started.sessionId);
+
+    // Restart reuses ONLY the scenario's own state home; resume restores persisted settings.
+    const restarted = await driver.restart();
+    expect(restarted.stateHome).toBe(iso.stateHome);
+    const resumed = await driver.resume(started.sessionId);
+    expect(resumed.sessionId).toBe(started.sessionId);
+    const resumedSession = driver.getSession(started.sessionId);
+    expect(resumedSession?.modelId).toBe("claude-opus-5-5");
+    expect(resumedSession?.thoughtLevel).toBe("low");
+    expect(resumedSession?.modeId).toBe("plan");
+
+    await driver.stop();
+    expect(fs.existsSync(iso.stateHome)).toBe(false);
+    expect(fs.existsSync(iso.workspaceDir)).toBe(false);
+    assertNoInvariantsOrLiveChildren(servers);
+  });
+
+  it.each<{
+    name: string;
+    cwd?: string;
+    settings?: SessionDriverOptions["settings"];
+    handlers?: FakeAgyHandlers;
+    extraDeps?: NonNullable<SessionDriverOptions["bootstrapDeps"]>;
+    startupTimeoutMs?: number;
+    expectedCode: string;
+  }>([
+    {
+      name: "invalid --cwd path",
+      cwd: path.join(os.tmpdir(), "sgy-missing-folder-definitely-not-there"),
+      expectedCode: "INVALID_CWD",
+    },
+    {
+      name: "checkAgyAvailability failure",
+      extraDeps: { checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) },
+      expectedCode: "STARTUP_FAILED",
+    },
+    {
+      name: "initialize RPC failure",
+      handlers: {
+        onInitialize: (msg, child) => child.respondError(msg.id!, -32000, "Authentication required"),
+      },
+      expectedCode: "STARTUP_FAILED",
+    },
+    {
+      name: "startup timeout on held session/new",
+      handlers: { onSessionNew: () => {} },
+      startupTimeoutMs: 40,
+      expectedCode: "STARTUP_TIMEOUT",
+    },
+    {
+      name: "unavailable model",
+      settings: { modelId: "does-not-exist" },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+    {
+      name: "unavailable effort for selected model",
+      settings: { modelId: "claude-opus-5-5", effort: "xhigh" },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+    {
+      name: "unavailable mode",
+      settings: { modeId: "auto" },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+    {
+      name: "RPC error on set_config_option",
+      settings: { modeId: "plan" },
+      handlers: {
+        onSetConfigOption: (msg, child) => child.respondError(msg.id!, -32602, "mode rejected"),
+      },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+    {
+      name: "silent no-op keeping old mode value",
+      settings: { modeId: "plan" },
+      handlers: {
+        onSetConfigOption: (msg, child) => {
+          child.respond(msg.id!, {
+            configOptions: [
+              {
+                id: "mode",
+                category: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "plan", name: "Plan" },
+                ],
+              },
+            ],
+          });
+        },
+      },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+  ])(
+    "fails cleanly and tears down on $name",
+    async ({ cwd, settings, handlers, extraDeps, startupTimeoutMs, expectedCode }) => {
+      const { servers, bootstrapDeps } = makeInProcessDeps(handlers, extraDeps);
+      const driver = createSessionDriver({
+        ...(cwd ? { cwd } : {}),
+        ...(settings ? { settings } : {}),
+        signals: false,
+        bounds: {
+          ...(startupTimeoutMs !== undefined ? { startupTimeoutMs } : {}),
+          shutdownTimeoutMs: 1_000,
+        },
+        bootstrapDeps,
+      });
+
+      const err = await driver.start().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SessionDriverError);
+      expect((err as SessionDriverError).code).toBe(expectedCode);
+      if (driver.isolation) {
+        expect(fs.existsSync(driver.isolation.stateHome)).toBe(false);
+        if (driver.isolation.ownsWorkspace) {
+          expect(fs.existsSync(driver.isolation.workspaceDir)).toBe(false);
+        }
+      }
+      assertNoInvariantsOrLiveChildren(servers);
+    },
+  );
+
+  it("tracks parent turn release separately from background Builder work and allows a follow-up while Builder runs", async () => {
+    const heldBuilders: Array<{ sid: string; finish: (stopReason?: string) => void }> = [];
+    let parentId = "";
+    let promptCount = 0;
+
+    const { servers, bootstrapDeps } = makeInProcessDeps({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid !== parentId) {
+          heldBuilders.push({
+            sid,
+            finish: (stopReason = "end_turn") => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "builder done" } },
+              });
+              child.respond(msg.id!, { stopReason });
+            },
+          });
+          return;
+        }
+        promptCount += 1;
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `parent reply ${promptCount}` },
+          },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const driver = createSessionDriver({
+      settings: {
+        role: "planner",
+        orchestrator: { enabled: true },
+      },
+      signals: false,
+      bootstrapDeps,
+    });
+    cleanups.push(() => driver.stop());
+
+    const started = await driver.start();
+    parentId = started.sessionId;
+    const newReq = servers[0]!.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(newReq.params);
+    cleanups.push(() => mcp.close());
+
+    // Launch a background Builder task, then finish a parent turn while the Builder is still running.
+    const delegated = await mcp.callDelegateTask({ task: "background build", mode: "background" });
+    const taskId = String(delegated.task_id);
+    await driver.waitFor("child_started", { taskId });
+    await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
+
+    const firstTurn = await driver.send("check status while builder runs");
+    expect(firstTurn.parentReleased).toBe(true);
+    expect(firstTurn.output).toBe("parent reply 1");
+    expect(firstTurn.outstandingChildTaskIds).toContain(taskId);
+    expect(driver.isParentTurnRunning(parentId)).toBe(false);
+    expect(driver.hasOutstandingChildWork(parentId)).toBe(true);
+
+    // Send a follow-up turn on the parent while the background Builder is STILL active.
+    const followUp = await driver.send("follow-up while builder runs");
+    expect(followUp.parentReleased).toBe(true);
+    expect(followUp.output).toBe("parent reply 2");
+    expect(followUp.outstandingChildTaskIds).toContain(taskId);
+
+    // Now finish the background Builder and wait for child completion + settlement.
+    const completedWait = driver.waitFor("child_completed", { taskId });
+    const settledWait = driver.waitFor("children_settled", { sessionId: parentId });
+    heldBuilders.shift()!.finish("end_turn");
+
+    const completed = await completedWait;
+    expect(completed.status).toBe("completed");
+    await settledWait;
+    expect(driver.hasOutstandingChildWork(parentId)).toBe(false);
+    expect(driver.getOutstandingChildTasks(parentId)).toEqual([]);
+
+    await driver.stop();
+    assertNoInvariantsOrLiveChildren(servers);
+  });
+
+  it("handles mid-turn cancellation, wait timeout, shutdown timeout fallback, signal, and broken stdout teardown", async () => {
+    // 1. Mid-turn cancellation
+    const held1 = new Map<string, () => void>();
+    const ctx1 = makeInProcessDeps({
+      onSessionPrompt: (msg, child) => {
+        held1.set(String(msg.params?.sessionId ?? ""), () => child.respond(msg.id!, { stopReason: "cancelled" }));
+      },
+      onSessionCancel: (msg) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        held1.get(sid)?.();
+        held1.delete(sid);
+      },
+    });
+    const d1 = createSessionDriver({ signals: false, bootstrapDeps: ctx1.bootstrapDeps });
+    cleanups.push(() => d1.stop());
+    await d1.start();
+    const pending1 = d1.send("cancel me");
+    await d1.waitFor("turn_started");
+    await d1.cancel();
+    expect((await pending1).status).toBe("interrupted");
+    await d1.stop();
+    assertNoInvariantsOrLiveChildren(ctx1.servers);
+
+    // 2. Wait timeout tears down cleanly
+    const ctx2 = makeInProcessDeps({ onSessionPrompt: () => {} });
+    const d2 = createSessionDriver({
+      signals: false,
+      bounds: { waitTimeoutMs: 40, shutdownTimeoutMs: 500 },
+      bootstrapDeps: ctx2.bootstrapDeps,
+    });
+    await d2.start();
+    const iso2 = d2.isolation!;
+    const timeoutErr = await d2.send("never finishes").catch((e: unknown) => e);
+    expect(timeoutErr).toBeInstanceOf(SessionDriverError);
+    expect((timeoutErr as SessionDriverError).code).toBe("WAIT_TIMEOUT");
+    expect(d2.stopReason).toBe("timeout");
+    expect(fs.existsSync(iso2.stateHome)).toBe(false);
+    assertNoInvariantsOrLiveChildren(ctx2.servers);
+
+    // 3. Shutdown timeout falls back to stopSync()
+    let stopSyncCalled = false;
+    const ctx3 = makeInProcessDeps(
+      {},
+      {
+        createClient: (options) => {
+          const { server, client } = createConnectedClient(
+            {},
+            {
+              store: options.store,
+              debugLogger: options.debugLogger,
+              killGraceMs: 30,
+            },
+          );
+          ctx3.servers.push(server);
+          client.stop = () => new Promise<void>(() => {});
+          const origStopSync = client.stopSync.bind(client);
+          client.stopSync = () => {
+            stopSyncCalled = true;
+            origStopSync();
+          };
+          return client;
+        },
+      },
+    );
+    const d3 = createSessionDriver({
+      signals: false,
+      bounds: { shutdownTimeoutMs: 40 },
+      bootstrapDeps: ctx3.bootstrapDeps,
+    });
+    await d3.start();
+    await d3.stop();
+    expect(stopSyncCalled).toBe(true);
+    assertNoInvariantsOrLiveChildren(ctx3.servers);
+
+    // 4. Signal teardown via injectable processTarget
+    const procTarget = new EventEmitter();
+    const ctx4 = makeInProcessDeps();
+    const d4 = createSessionDriver({
+      processTarget: procTarget,
+      signals: ["SIGTERM"],
+      bootstrapDeps: ctx4.bootstrapDeps,
+    });
+    await d4.start();
+    const iso4 = d4.isolation!;
+    const sigStopped = d4.waitFor("stopped");
+    procTarget.emit("SIGTERM");
+    expect((await sigStopped).reason).toBe("signal");
+    expect(fs.existsSync(iso4.stateHome)).toBe(false);
+    assertNoInvariantsOrLiveChildren(ctx4.servers);
+
+    // 5. Broken stdout teardown
+    const stdoutTarget = new PassThrough();
+    const ctx5 = makeInProcessDeps();
+    const d5 = createSessionDriver({
+      signals: false,
+      outputStream: stdoutTarget,
+      bootstrapDeps: ctx5.bootstrapDeps,
+    });
+    await d5.start();
+    const iso5 = d5.isolation!;
+    const brokenWait = d5.waitFor("stopped");
+    stdoutTarget.emit("error", Object.assign(new Error("EPIPE"), { code: "EPIPE" }));
+    expect((await brokenWait).reason).toBe("broken_stdout");
+    expect(fs.existsSync(iso5.stateHome)).toBe(false);
+    assertNoInvariantsOrLiveChildren(ctx5.servers);
+  });
 });

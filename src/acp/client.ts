@@ -56,6 +56,8 @@ export interface AcpClientOptions {
   orchestratorTaskLimits?: Partial<OrchestratorTaskLimits>;
   /** Optional clock override (primarily for tests). */
   now?: () => number;
+  /** Optional environment passed to spawned `agy acp` processes (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface RestartOptions {
@@ -112,6 +114,7 @@ export class AcpClient {
   private consecutiveCrashCount = 0;
   private lastRecoverySettledAt = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
+  private readonly env: NodeJS.ProcessEnv | undefined;
 
   private readonly activeTurns = new Map<string, ActiveTurnEntry>();
   private readonly rehydratingSessions = new Set<string>();
@@ -134,6 +137,7 @@ export class AcpClient {
     this.autoCompactOverride = options.autoCompactOverride?.normalized;
     this.appVersion = options.appVersion ?? "0.1.0";
     this.now = options.now ?? Date.now;
+    this.env = options.env;
     this.permissions = new PermissionBroker(options.store);
     this.orchestrator = new OrchestratorManager({
       store: this.store,
@@ -726,6 +730,7 @@ export class AcpClient {
       debugLogger: this.debugLogger,
       appVersion: this.appVersion,
       killGraceMs: this.killGraceMs,
+      ...(this.env ? { env: this.env } : {}),
       ...(this.autoCompactOverride ? { autoCompactOverride: this.autoCompactOverride } : {}),
       onSessionUpdate: (params) => this.handleSessionUpdate(params),
       onRequestPermission: (params, signal) => this.permissions.handleRequest(params, signal),
