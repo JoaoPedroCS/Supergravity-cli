@@ -673,6 +673,7 @@ describe("PermissionModal", () => {
   });
 
   it("guards Enter after opening and after advancing to the next queued request; Esc stays instant", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
     const onSelect = vi.fn();
     const onCancel = vi.fn();
     const shown = (requestId: string) => expect.objectContaining({ requestId });
@@ -687,7 +688,7 @@ describe("PermissionModal", () => {
     const view = await mount(modal("req-1"), [onSelect, onCancel]);
     // A stray Enter right after the modal opens does not approve.
     await view.run({ lacks: [/\d+ of \d+/] }, ENTER, { quiet: true });
-    pastEnterGuard();
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
     await view.run(DOWN, ENTER);
     expect(onSelect).toHaveBeenLastCalledWith("allow_always", shown("req-1"));
 
@@ -700,12 +701,13 @@ describe("PermissionModal", () => {
 
     // Advancing to the next request restarts the guard and the selection.
     await view.rerender(modal("req-2", { queuePosition: 1, queueLength: 1 }));
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
     await view.run({ lacks: ["1 of 1"] }, ENTER);
     expect(onSelect).toHaveBeenCalledTimes(2);
     // Esc denies at once, inside the guard window.
     await view.run(ESC);
     expect(onCancel).toHaveBeenCalledTimes(1);
-    pastEnterGuard();
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
     await view.run(ENTER);
     expect(onSelect).toHaveBeenCalledTimes(3);
     expect(onSelect).toHaveBeenLastCalledWith("allow_once", shown("req-2"));

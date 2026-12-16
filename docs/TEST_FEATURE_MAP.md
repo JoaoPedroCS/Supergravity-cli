@@ -15,7 +15,10 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Non-TTY stdin/stdout → exit 2, no escape codes → C "refuses to start without a TTY"
 - Dim `Starting agy acp…` erased before first frame; later setup error on its own `sgy:` line, exit 1 → C "erases the Starting line"; C "stops the client when setup fails"; TE "reports a setup error on its own line"
 - agy gate `agy acp --help`: ≥1.5.0, logged in, `sgy:` errors (not found, not executable, too old, not logged in) → P "accepts agy >= 1.5.0"; P "checkAgyAvailability & startup error mapping"; SP "semver & checkAgyAvailability policy"
-- Parallel startup: agy check, root resolution, lazy imports, quota probe before agy is ready → C "overlaps startup checks"
+- Parallel startup: agy check, root resolution, lazy imports, quota probe before agy is ready → C "overlaps startup checks"; C "loads the ACP SDK dynamically in parallel with preflight rather than before it"
+- Shared non-UI engine lifecycle (`bootstrapEngine`): launch-folder fallback, idempotent async/sync teardown, isolated cleanup failures, terminal abort across callbacks/awaits, and preflight sibling cancellation → C "bootstrapEngine lifecycle"
+- Partial startup disposal and preflight/quota signal termination (including stubborn children ignoring SIGTERM and double SIGINT) → C "disposes partial initialization"; C "during startup ($stage)"; C "stops a stubborn $probe probe on SIGINT"; SP "aborts a held git lookup"
+- Engine modules load without React, Ink or UI (with positive UI control) → C "Node import probe for"
 - OSC 11 startup probe preserves early keystrokes and releases stdin if the agy check fails → C "wires TTY alternate-screen"; C "releases startup stdin when the agy check rejects during OSC 11"
 - Saved default model/effort at startup; refused ones joined into a `Warning:` banner → C "overlaps startup checks"; A "a default model agy no longer offers warns once"
 - Launch folder vs project root; `--cwd`; deleted current folder → exit 1 → C "gives the App the project root and the launch folder separately"; C "a current folder that no longer exists"; SP "resolveLaunchFolders"; A "launch folder vs project root"; `--cwd` on a denied Windows ACL: manual
@@ -153,7 +156,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - ResumePicker filter → PM "resume picker filter"
 - Lazy overlays → PM "lazy overlay loading"
 - ContextPanel occupancy grid and token breakdown → CL "<ContextPanel />"; CL "buildOccupancyGrid"
-- Settings modal: Status/Config/Usage/Stats tabs, `←`/`→`/`Tab`, aligned values, one hint line → PM "<SettingsModal />"; PM "SettingsModal tabs, colors and motion"; PM "aligns config values"; PM "drops whole auto-compact hints as the edited value takes up more cells"; PM "SettingsModal Config tab keys in one chunk"
+- Settings modal: Status/Config/Usage/Stats tabs, `←`/`→`/`Tab`, aligned values, one hint line → PM "<SettingsModal />"; PM "SettingsModal tabs, colors and motion"; PM "aligns config values"; PM "drops whole auto-compact hints as the edited value takes up more cells"; PM "SettingsModal Config tab keys in one chunk"; PM "ConfigTabView keeps hook order"
 - Usage tab budgets all groups on a single narrow line, Stats tab (heatmap, streaks, `t` All/7d/30d) → PM "Usage tab shows quota buckets"; PM "Stats tab: heatmap"
 - Config → Chrome switches between standard and compact → PM "SettingsModal Config tab keys in one chunk"
 - Reduced motion row (`on (<cause>)`) → PM "toggles reduced motion"; PM "reduced motion row"
@@ -240,7 +243,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 ## 15. Quota, stats and context (owners: Q, LS)
 - `agy usage --json`: policy env, 30 s, 1 MiB, one in flight → Q "spawns agy usage --json with the policy env"; Q "deduplicates concurrent refreshes"
 - Poll 5 min, 1 min floor after a turn, `too_old` stops → Q "start() polls every 5 minutes"; Q "tick respects the 1-minute floor"; Q "too_old is sticky"
-- `/quota off` stops polling → Q "setEnabled(false) persists"
+- `/quota off` stops polling and retains cancelled probes until bounded termination → Q "setEnabled(false) persists"; Q "retains a disabled probe until termination"
 - Parsing → Q "parseAgyUsageOutput"
 - `quota-cache.json` instant hydrate, dim after 10 min → Q "quota cache"; Q "hydrates synchronously from cache"; Q "older than 10 minutes dimmed"
 - Display `% used`, gradient, `not started` → CL "quota-format"; CL "usage colors"; PM "Usage tab shows quota buckets"
@@ -281,7 +284,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Attention badge, throttled bell, OSC 9 (`notifications`) → CL "background attention (real <App />)"; CL "background attention bell"; A "flags the active session's approval"; A "background OSC 9 alert"; shown by OS: manual
 
 ## 18. Policies and helpers (owners: SP, WU)
-- Files <1000 lines, layering, never names `~/.gemini` or a keyring → SP "keeps every src file under 1000 lines"; runtime never reads them: manual
+- Files <1000 lines, 5-level AST layering (all JS/TS extensions, implicit JSX runtime, fail-closed dynamic imports), never names `~/.gemini` or a keyring → SP "keeps every src file under 1000 lines"; SP "layer checker:"; SP "selects all JS/TS source extensions"; runtime never reads them: manual
 - Wire invariants (no capabilities, no prompt wrapper) → FA
 - Semver, fuzzy match, workspace-relative paths → WU "semver"; WU "fuzzyScore"; WU "fuzzyFilter"; WU "workspaceRelativePath"
 - `/diff` reader: staged and unstaged sides, renames, deletions, type changes (two patches, each numbered), empty files added or deleted, a change undone after listing, untracked text/binary/over 1 MiB, spaces, newlines and wildcard names (literal pathspecs), names that aren't UTF-8 kept apart and not shown, unborn branch, conflicts as a summary, inherited relative `GIT_DIR`, links never followed (last component or a folder on the way), no clean filter run (a failed filter query stops the read), one time limit per read, failed line counts reported, no index write or lock left, non-Git folder, no git → WU "/diff working-tree reader"

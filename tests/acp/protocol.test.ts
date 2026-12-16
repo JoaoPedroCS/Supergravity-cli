@@ -3,8 +3,20 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  createSessionDriver,
+  SessionDriverError,
+  type DriverPermissionDecision,
+  type DriverPermissionProposal,
+  type SessionDriverOptions,
+} from "../../scripts/lib/session-driver.js";
+import { parseNdjsonEvents, type HeadlessEvent, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
+import { createBoundedStderrWriter, createHeadlessRedactor } from "../../scripts/lib/headless-redaction.js";
+import { runHeadless } from "../../scripts/headless-runner.js";
+import type { QuotaManager } from "../../src/acp/quota.js";
 import { createLoggedStream, teardownChildAndConnection } from "../../src/acp/transport.js";
 import {
   AcpClient,
@@ -12,6 +24,7 @@ import {
   normalizePermissionContent,
   type AcpClientOptions,
 } from "../../src/acp/client.js";
+import { CheckoutCache } from "../../src/store/checkout-cache.js";
 import { PermissionBroker } from "../../src/acp/permissions.js";
 import { createDebugLogger } from "../../src/acp/debug-log.js";
 import {
@@ -2753,6 +2766,7 @@ interface McpTestClient {
   callTaskStatus(args: Record<string, unknown>): Promise<Record<string, unknown>>;
   callTaskCancel(args: Record<string, unknown>): Promise<Record<string, unknown>>;
   listTools(): Promise<unknown>;
+  waitForDispatch(): Promise<void>;
   close(): void;
 }
 
@@ -2837,6 +2851,10 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
   return {
     async listTools() {
       return (await request("tools/list")).result;
+    },
+    async waitForDispatch() {
+      // The bridge dispatches frames in socket order, even while earlier calls await a slot.
+      await request("tools/list");
     },
     callTool,
     callDelegateTask(args) {
@@ -4056,6 +4074,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
 
     const activeCall = mcp.callDelegateTask({ task: "long task" });
     const queuedCall = mcp.callDelegateTask({ task: "queued task" });
+    await mcp.waitForDispatch();
 
     await vi.waitFor(() => {
       expect(activePrompts.size).toBe(1);
@@ -4885,7 +4904,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       expect(childPromptCount).toBeGreaterThan(promptsBefore3);
     });
     const queuedP = mcp.callDelegateTask({ task: "queued task" });
-    await new Promise((r) => setTimeout(r, 20));
+    await mcp.waitForDispatch();
     client.orchestrator.cancelAllDelegations();
     const queuedRes = await queuedP;
     expect(queuedRes.status).toBe("cancelled");
@@ -4957,8 +4976,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const runningP = ctx.mcp.callDelegateTask({ task: "running before disable" });
     await vi.waitFor(() => expect(heldPrompts).toHaveLength(1));
     const queuedP = ctx.mcp.callDelegateTask({ task: "queued before disable" });
-    // Yield a microtask so the queued call enters OrchestratorManager's FIFO queue.
-    await new Promise((r) => setImmediate(r));
+    await ctx.mcp.waitForDispatch();
 
     // Disable orchestrator while running + queued work exist on a live Planner.
     ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 1 });
@@ -5863,4 +5881,1970 @@ describe("Windows branches on Linux", () => {
       fresh.close();
     },
   );
+});
+
+describe("bounded session driver (in-process over createConnectedClient)", () => {
+  const tempDirs: string[] = [];
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  const makeQuotaStub = () =>
+    ({
+      start: vi.fn(),
+      dispose: vi.fn(),
+      getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+      subscribe: () => () => {},
+    }) as unknown as QuotaManager;
+
+  function makeInProcessDeps(
+    handlers: FakeAgyHandlers = {},
+    extraDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {},
+  ) {
+    const servers: FakeAgyServer[] = [];
+    const bootstrapDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+      resolveLaunchFolders: async (dir) => ({ sessionFolder: dir, projectRoot: dir }),
+      quotaManager: makeQuotaStub(),
+      createClient: (options) => {
+        const { server, client } = createConnectedClient(handlers, {
+          store: options.store,
+          debugLogger: options.debugLogger,
+          isolated: options.isolated,
+          orchestratorConfig: options.orchestratorConfig,
+          autoCompactOverride: options.autoCompactOverride,
+          killGraceMs: 30,
+        });
+        servers.push(server);
+        return client;
+      },
+      ...extraDeps,
+    };
+    return { servers, bootstrapDeps };
+  }
+
+  function assertNoInvariantsOrLiveChildren(servers: readonly FakeAgyServer[]) {
+    for (const server of servers) {
+      expect(server.invariantErrors).toEqual([]);
+      for (const child of server.children) {
+        expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+      }
+    }
+  }
+
+  it("subscribes before send, bounds multi-byte UTF-8 output, isolates state, and restores settings on restart/resume", async () => {
+    const outerStateHome = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-driver-outer-"));
+    tempDirs.push(outerStateHome);
+    fs.mkdirSync(path.join(outerStateHome, "anti-friction"), { recursive: true });
+
+    const foreign = makeInProcessDeps();
+    const invalid = createSessionDriver({
+      stateHome: outerStateHome,
+      signals: false,
+      bootstrapDeps: foreign.bootstrapDeps,
+    });
+    cleanups.push(() => invalid.stop());
+    await expect(invalid.start()).rejects.toMatchObject({ code: "INVALID_STATE" });
+    expect(foreign.servers).toHaveLength(0);
+
+    let nextSessionNum = 0;
+    let promptCount = 0;
+    const { servers, bootstrapDeps } = makeInProcessDeps({
+      onSessionNew: (msg, child) => {
+        nextSessionNum += 1;
+        child.respond(msg.id!, defaultSessionNewPayload(`s-persisted-${nextSessionNum}`));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (++promptCount === 2) {
+          child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
+        // Emit multi-byte UTF-8 emoji chunks exceeding maxOutputBytes to verify safe truncation.
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "🚀🚀🚀🚀🚀" } },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "usage_update", used: 1200, size: 200000 },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "xy" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const driver = createSessionDriver({
+      env: { ...process.env, XDG_STATE_HOME: outerStateHome },
+      settings: { modelId: "claude-opus-5-5", effort: "low", modeId: "plan" },
+      bounds: { maxOutputBytes: 10 },
+      signals: false,
+      bootstrapDeps,
+    });
+    cleanups.push(() => driver.stop());
+
+    const started = await driver.start();
+    const iso = driver.isolation!;
+    expect(iso.stateHome).not.toBe(outerStateHome);
+    expect(fs.existsSync(path.join(outerStateHome, "anti-friction"))).toBe(true);
+    expect(fs.existsSync(path.join(outerStateHome, "supergravity"))).toBe(false);
+
+    const turn = await driver.send("hello verbatim");
+    // Prompt bytes must reach agy unchanged (no wrapper text).
+    expect(servers[0]!.prompts).toEqual([
+      { sessionId: started.sessionId, prompt: [{ type: "text", text: "hello verbatim" }] },
+    ]);
+    // 10-byte cap fits two 4-byte 🚀 emojis (8 bytes) without splitting a surrogate pair.
+    expect(turn.output).toBe("🚀🚀");
+    expect(turn.outputTruncated).toBe(true);
+    expect(Buffer.byteLength(turn.output, "utf8")).toBeLessThanOrEqual(10);
+    // Because we subscribed before starting the turn, waitFor resolves immediately for the recorded event.
+    const released = await driver.waitFor("turn_released");
+    expect(released.sessionId).toBe(started.sessionId);
+
+    expect((await driver.send("empty reply")).output).toBe("");
+
+    // Restart reuses ONLY the scenario's own state home; resume restores persisted settings.
+    const restarted = await driver.restart();
+    expect(restarted.stateHome).toBe(iso.stateHome);
+    const resumed = await driver.resume(started.sessionId);
+    expect(resumed.sessionId).toBe(started.sessionId);
+    const resumedSession = driver.getSession(started.sessionId);
+    expect(resumedSession?.modelId).toBe("claude-opus-5-5");
+    expect(resumedSession?.thoughtLevel).toBe("low");
+    expect(resumedSession?.modeId).toBe("plan");
+
+    await driver.stop();
+    expect(fs.existsSync(iso.stateHome)).toBe(false);
+    expect(fs.existsSync(iso.workspaceDir)).toBe(false);
+    assertNoInvariantsOrLiveChildren(servers);
+  });
+
+  it.each<{
+    name: string;
+    cwd?: string;
+    settings?: SessionDriverOptions["settings"];
+    handlers?: FakeAgyHandlers;
+    extraDeps?: NonNullable<SessionDriverOptions["bootstrapDeps"]>;
+    startupTimeoutMs?: number;
+    expectedCode: string;
+  }>([
+    {
+      name: "invalid --cwd path",
+      cwd: path.join(os.tmpdir(), "sgy-missing-folder-definitely-not-there"),
+      expectedCode: "INVALID_CWD",
+    },
+    {
+      name: "checkAgyAvailability failure",
+      extraDeps: { checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) },
+      expectedCode: "STARTUP_FAILED",
+    },
+    {
+      name: "initialize RPC failure",
+      handlers: {
+        onInitialize: (msg, child) => child.respondError(msg.id!, -32000, "Authentication required"),
+      },
+      expectedCode: "STARTUP_FAILED",
+    },
+    {
+      name: "startup timeout on held session/new",
+      handlers: { onSessionNew: () => {} },
+      startupTimeoutMs: 40,
+      expectedCode: "STARTUP_TIMEOUT",
+    },
+    {
+      name: "startup timeout on held model verification",
+      settings: { modelId: "claude-opus-5-5" },
+      handlers: { onSetModel: () => {} },
+      startupTimeoutMs: 100,
+      expectedCode: "STARTUP_TIMEOUT",
+    },
+    {
+      name: "unavailable model",
+      settings: { modelId: "does-not-exist" },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+    {
+      name: "unavailable effort for selected model",
+      settings: { modelId: "claude-opus-5-5", effort: "xhigh" },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+    {
+      name: "unavailable mode",
+      settings: { modeId: "auto" },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+    {
+      name: "RPC error on set_config_option",
+      settings: { modeId: "plan" },
+      handlers: {
+        onSetConfigOption: (msg, child) => child.respondError(msg.id!, -32602, "mode rejected"),
+      },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+    {
+      name: "silent no-op keeping old mode value",
+      settings: { modeId: "plan" },
+      handlers: {
+        onSetConfigOption: (msg, child) => {
+          child.respond(msg.id!, {
+            configOptions: [
+              {
+                id: "mode",
+                category: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "plan", name: "Plan" },
+                ],
+              },
+            ],
+          });
+        },
+      },
+      expectedCode: "SETTINGS_REJECTED",
+    },
+  ])(
+    "fails cleanly and tears down on $name",
+    async ({ cwd, settings, handlers, extraDeps, startupTimeoutMs, expectedCode }) => {
+      const { servers, bootstrapDeps } = makeInProcessDeps(handlers, extraDeps);
+      const driver = createSessionDriver({
+        ...(cwd ? { cwd } : {}),
+        ...(settings ? { settings } : {}),
+        signals: false,
+        bounds: {
+          ...(startupTimeoutMs !== undefined ? { startupTimeoutMs } : {}),
+          shutdownTimeoutMs: 1_000,
+        },
+        bootstrapDeps,
+      });
+
+      const err = await driver.start().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SessionDriverError);
+      expect((err as SessionDriverError).code).toBe(expectedCode);
+      if (driver.isolation) {
+        expect(fs.existsSync(driver.isolation.stateHome)).toBe(false);
+        if (driver.isolation.ownsWorkspace) {
+          expect(fs.existsSync(driver.isolation.workspaceDir)).toBe(false);
+        }
+      }
+      assertNoInvariantsOrLiveChildren(servers);
+    },
+  );
+
+  it("tracks parent turn release separately from background Builder work and allows a follow-up while Builder runs", async () => {
+    const heldBuilders: Array<{ sid: string; finish: (stopReason?: string) => void }> = [];
+    let parentId = "";
+    let promptCount = 0;
+
+    const { servers, bootstrapDeps } = makeInProcessDeps({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid !== parentId) {
+          heldBuilders.push({
+            sid,
+            finish: (stopReason = "end_turn") => {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "builder done" } },
+              });
+              child.respond(msg.id!, { stopReason });
+            },
+          });
+          return;
+        }
+        promptCount += 1;
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `parent reply ${promptCount}` },
+          },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const driver = createSessionDriver({
+      settings: {
+        role: "planner",
+        orchestrator: { enabled: true },
+      },
+      signals: false,
+      bootstrapDeps,
+    });
+    cleanups.push(() => driver.stop());
+
+    const started = await driver.start();
+    parentId = started.sessionId;
+    const newReq = servers[0]!.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(newReq.params);
+    cleanups.push(() => mcp.close());
+
+    // Launch a background Builder task, then finish a parent turn while the Builder is still running.
+    const delegated = await mcp.callDelegateTask({ task: "background build", mode: "background" });
+    const taskId = String(delegated.task_id);
+    await driver.waitFor("child_started", { taskId });
+    await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
+
+    const firstTurn = await driver.send("check status while builder runs");
+    expect(firstTurn.parentReleased).toBe(true);
+    expect(firstTurn.output).toBe("parent reply 1");
+    expect(firstTurn.outstandingChildTaskIds).toContain(taskId);
+    expect(driver.isParentTurnRunning(parentId)).toBe(false);
+    expect(driver.hasOutstandingChildWork(parentId)).toBe(true);
+
+    // Send a follow-up turn on the parent while the background Builder is STILL active.
+    const followUp = await driver.send("follow-up while builder runs");
+    expect(followUp.parentReleased).toBe(true);
+    expect(followUp.output).toBe("parent reply 2");
+    expect(followUp.outstandingChildTaskIds).toContain(taskId);
+
+    // Now finish the background Builder and wait for child completion + settlement.
+    const completedWait = driver.waitFor("child_completed", { taskId });
+    const settledWait = driver.waitFor("children_settled", { sessionId: parentId });
+    heldBuilders.shift()!.finish("end_turn");
+
+    const completed = await completedWait;
+    expect(completed.status).toBe("completed");
+    await settledWait;
+    expect(driver.hasOutstandingChildWork(parentId)).toBe(false);
+    expect(driver.getOutstandingChildTasks(parentId)).toEqual([]);
+
+    await driver.stop();
+    assertNoInvariantsOrLiveChildren(servers);
+  });
+
+  it("handles mid-turn cancellation, wait timeout, shutdown timeout fallback, signal, and broken stdout teardown", async () => {
+    // 1. Mid-turn cancellation
+    const held1 = new Map<string, () => void>();
+    const ctx1 = makeInProcessDeps({
+      onSessionPrompt: (msg, child) => {
+        held1.set(String(msg.params?.sessionId ?? ""), () => child.respond(msg.id!, { stopReason: "cancelled" }));
+      },
+      onSessionCancel: (msg) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        held1.get(sid)?.();
+        held1.delete(sid);
+      },
+    });
+    const d1 = createSessionDriver({ signals: false, bootstrapDeps: ctx1.bootstrapDeps });
+    cleanups.push(() => d1.stop());
+    await d1.start();
+    const pending1 = d1.send("cancel me");
+    await d1.waitFor("turn_started");
+    await d1.cancel();
+    expect((await pending1).status).toBe("interrupted");
+    await d1.stop();
+    assertNoInvariantsOrLiveChildren(ctx1.servers);
+
+    // 2. Wait timeout tears down cleanly
+    const ctx2 = makeInProcessDeps({ onSessionPrompt: () => {} });
+    const d2 = createSessionDriver({
+      signals: false,
+      bounds: { waitTimeoutMs: 40, shutdownTimeoutMs: 500 },
+      bootstrapDeps: ctx2.bootstrapDeps,
+    });
+    await d2.start();
+    const iso2 = d2.isolation!;
+    const timeoutErr = await d2.send("never finishes").catch((e: unknown) => e);
+    expect(timeoutErr).toBeInstanceOf(SessionDriverError);
+    expect((timeoutErr as SessionDriverError).code).toBe("WAIT_TIMEOUT");
+    expect(d2.stopReason).toBe("timeout");
+    expect(fs.existsSync(iso2.stateHome)).toBe(false);
+    assertNoInvariantsOrLiveChildren(ctx2.servers);
+
+    const modeCtx = makeInProcessDeps({ onSetConfigOption: () => {} });
+    const modeDriver = createSessionDriver({ signals: false, bootstrapDeps: modeCtx.bootstrapDeps });
+    cleanups.push(() => modeDriver.stop());
+    await modeDriver.start();
+    await expect(modeDriver.send("held mode", { modeId: "plan", timeoutMs: 50 })).rejects.toMatchObject({
+      code: "WAIT_TIMEOUT",
+    });
+    expect(modeDriver.stopReason).toBe("timeout");
+    expect(modeCtx.servers[0]!.prompts).toEqual([]);
+    assertNoInvariantsOrLiveChildren(modeCtx.servers);
+
+    // 3. Shutdown timeout falls back to stopSync()
+    let stopSyncCalled = false;
+    const ctx3 = makeInProcessDeps(
+      {},
+      {
+        createClient: (options) => {
+          const { server, client } = createConnectedClient(
+            {},
+            {
+              store: options.store,
+              debugLogger: options.debugLogger,
+              killGraceMs: 30,
+            },
+          );
+          ctx3.servers.push(server);
+          client.stop = () => new Promise<void>(() => {});
+          const origStopSync = client.stopSync.bind(client);
+          client.stopSync = () => {
+            stopSyncCalled = true;
+            origStopSync();
+          };
+          return client;
+        },
+      },
+    );
+    const d3 = createSessionDriver({
+      signals: false,
+      bounds: { shutdownTimeoutMs: 40 },
+      bootstrapDeps: ctx3.bootstrapDeps,
+    });
+    await d3.start();
+    await d3.stop();
+    expect(stopSyncCalled).toBe(true);
+    assertNoInvariantsOrLiveChildren(ctx3.servers);
+
+    // 4. Signal teardown via injectable processTarget
+    const procTarget = new EventEmitter();
+    const ctx4 = makeInProcessDeps();
+    const d4 = createSessionDriver({
+      processTarget: procTarget,
+      signals: ["SIGTERM"],
+      bootstrapDeps: ctx4.bootstrapDeps,
+    });
+    await d4.start();
+    const iso4 = d4.isolation!;
+    const sigStopped = d4.waitFor("stopped");
+    procTarget.emit("SIGTERM");
+    expect((await sigStopped).reason).toBe("signal");
+    expect(fs.existsSync(iso4.stateHome)).toBe(false);
+    assertNoInvariantsOrLiveChildren(ctx4.servers);
+
+    // 5. Broken stdout teardown
+    const stdoutTarget = new PassThrough();
+    const ctx5 = makeInProcessDeps();
+    const d5 = createSessionDriver({
+      signals: false,
+      outputStream: stdoutTarget,
+      bootstrapDeps: ctx5.bootstrapDeps,
+    });
+    await d5.start();
+    const iso5 = d5.isolation!;
+    const brokenWait = d5.waitFor("stopped");
+    stdoutTarget.emit("error", Object.assign(new Error("EPIPE"), { code: "EPIPE" }));
+    expect((await brokenWait).reason).toBe("broken_stdout");
+    expect(fs.existsSync(iso5.stateHome)).toBe(false);
+    const closed = new PassThrough();
+    closed.destroy();
+    const d6 = createSessionDriver({ signals: false, outputStream: closed, bootstrapDeps: ctx5.bootstrapDeps });
+    await expect(d6.start()).rejects.toMatchObject({ code: "STOPPED" });
+    expect(d6.stopReason).toBe("broken_stdout");
+    expect(ctx5.servers).toHaveLength(1);
+    assertNoInvariantsOrLiveChildren(ctx5.servers);
+  });
+});
+
+describe("headless runner and NDJSON events (in-process over createConnectedClient)", () => {
+  const tempDirs: string[] = [];
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  const makeQuotaStub = () =>
+    ({
+      start: vi.fn(),
+      dispose: vi.fn(),
+      getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+      subscribe: () => () => {},
+    }) as unknown as QuotaManager;
+
+  function makeHeadlessHarness(
+    handlers: FakeAgyHandlers = {},
+    extraDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {},
+  ) {
+    const servers: FakeAgyServer[] = [];
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on("data", (chunk: Buffer | string) => {
+      stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8"));
+    });
+    stderr.on("data", (chunk: Buffer | string) => {
+      stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8"));
+    });
+    const bootstrapDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+      resolveLaunchFolders: async (dir) => ({ sessionFolder: dir, projectRoot: dir }),
+      quotaManager: makeQuotaStub(),
+      createClient: (options) => {
+        const { server, client } = createConnectedClient(handlers, {
+          store: options.store,
+          debugLogger: options.debugLogger,
+          isolated: options.isolated,
+          orchestratorConfig: options.orchestratorConfig,
+          autoCompactOverride: options.autoCompactOverride,
+          killGraceMs: 30,
+        });
+        servers.push(server);
+        return client;
+      },
+      ...extraDeps,
+    };
+    const readStdout = () => Buffer.concat(stdoutChunks).toString("utf8");
+    const readStderr = () => Buffer.concat(stderrChunks).toString("utf8");
+    return { servers, bootstrapDeps, stdout, stderr, readStdout, readStderr };
+  }
+
+  function assertStrictNdjson(raw: string): { events: HeadlessEvent[]; result: HeadlessResultEvent } {
+    const events = parseNdjsonEvents(raw);
+    expect(events.length).toBeGreaterThan(0);
+    let prevSeq = 0;
+    let prevTs = 0;
+    for (const ev of events) {
+      expect(ev.v).toBe(1);
+      expect(ev.seq).toBe(prevSeq + 1);
+      expect(ev.ts).toBeGreaterThanOrEqual(prevTs);
+      prevSeq = ev.seq;
+      prevTs = ev.ts;
+    }
+    const results = events.filter((e): e is HeadlessResultEvent => e.type === "result");
+    expect(results).toHaveLength(1);
+    expect(events.at(-1)?.type).toBe("result");
+    return { events, result: results[0]! };
+  }
+
+  it("emits ordered v1 NDJSON covering startup, settings RPCs, Planner bridge, tool/usage/output, child lifecycle, redaction, and final result", async () => {
+    let parentId = "";
+    let bridgeToken = "";
+    const mcpCleanups: Array<() => Promise<void> | void> = [];
+    cleanups.push(async () => {
+      while (mcpCleanups.length > 0) await mcpCleanups.pop()!();
+    });
+
+    const harness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const mcpServers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+        const tokenEntry = mcpServers[0]?.env?.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN");
+        if (tokenEntry) {
+          bridgeToken = tokenEntry.value;
+        }
+        const sid = parentId ? `s-builder-${harness.servers[0]!.requests.length}` : "s-planner-1";
+        if (!parentId) parentId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid !== parentId) {
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "builder result" } },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
+        const newReq = harness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+        void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+          mcpCleanups.push(() => mcp.close());
+          // Trigger real MCP bridge events (connect, initialize, tools/list, tools/call) and background child lifecycle.
+          const bg = await mcp.callDelegateTask({ task: "child check", mode: "background" });
+          const bgTaskId = String(bg.task_id);
+          // Poll task_status over the real MCP bridge until the background Builder settles.
+          await vi.waitFor(async () => {
+            const st = await mcp.callTaskStatus({ task_id: bgTaskId });
+            expect(st.status).toBe("completed");
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-1",
+              name: "fetch",
+              title: "API Call",
+              kind: "fetch",
+              status: "in_progress",
+              rawInput: {
+                url: "https://api.example.test/v1",
+                apiKey: "sk-live-secret-key-9876543210",
+                authorization: `Bearer ${bridgeToken}`,
+                image: { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB" },
+              },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed" },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "usage_update", used: 3200, size: 128_000 },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: `pong ok ${bridgeToken.slice(0, 16)}` },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "usage_update", used: 3200, size: 128_000 },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: bridgeToken.slice(16) },
+            },
+          });
+          child.respond(msg.id!, {
+            stopReason: "end_turn",
+            usage: { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
+          });
+        });
+      },
+    });
+
+    const exitCode = await runHeadless(
+      [
+        "-p",
+        "ping verbatim",
+        "--json",
+        "--model",
+        "claude-opus-5-5",
+        "--effort",
+        "low",
+        "--mode",
+        "plan",
+        "--orchestrator",
+      ],
+      {
+        bootstrapDeps: harness.bootstrapDeps,
+        stdout: harness.stdout,
+        stderr: harness.stderr,
+        signals: false,
+      },
+    );
+
+    expect(exitCode).toBe(0);
+    const server = harness.servers[0]!;
+    expect(server.invariantErrors).toEqual([]);
+    // Prompt bytes sent unchanged with zero wrappers.
+    expect(server.prompts[0]).toEqual({
+      sessionId: "s-planner-1",
+      prompt: [{ type: "text", text: "ping verbatim" }],
+    });
+    // Picker changes went through model/config RPCs.
+    expect(
+      server.requests.some((r) => r.method === "session/set_model" && r.params.modelId === "claude-opus-5-5"),
+    ).toBe(true);
+    expect(
+      server.requests.some(
+        (r) =>
+          r.method === "session/set_config_option" && r.params.configId === "thought_level" && r.params.value === "low",
+      ),
+    ).toBe(true);
+    expect(
+      server.requests.some(
+        (r) => r.method === "session/set_config_option" && r.params.configId === "mode" && r.params.value === "plan",
+      ),
+    ).toBe(true);
+
+    const rawStdout = harness.readStdout();
+    const rawStderr = harness.readStderr();
+    expect(bridgeToken.length).toBeGreaterThanOrEqual(16);
+    // Secrets, sensitive args, and base64 image payloads must never leak to stdout or stderr.
+    for (const leaked of [
+      bridgeToken.slice(0, 16),
+      bridgeToken.slice(16),
+      "sk-live-secret-key-9876543210",
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
+    ]) {
+      expect(rawStdout).not.toContain(leaked);
+      expect(rawStderr).not.toContain(leaked);
+    }
+
+    const { events, result } = assertStrictNdjson(rawStdout);
+    const types = events.map((e) => e.type);
+    expect(types).toEqual(
+      expect.arrayContaining([
+        "startup",
+        "settings",
+        "turn_started",
+        "bridge",
+        "child_started",
+        "child_completed",
+        "children_settled",
+        "tool_call",
+        "output",
+        "usage",
+        "turn_released",
+        "stopped",
+        "result",
+      ]),
+    );
+    expect(types.indexOf("startup")).toBeLessThan(types.indexOf("settings"));
+    expect(types.indexOf("settings")).toBeLessThan(types.indexOf("turn_started"));
+    expect(types.indexOf("turn_started")).toBeLessThan(types.indexOf("turn_released"));
+    expect(types.indexOf("turn_released")).toBeLessThan(types.indexOf("stopped"));
+    expect(types.indexOf("stopped")).toBeLessThan(types.indexOf("result"));
+
+    expect(result).toMatchObject({
+      v: 1,
+      type: "result",
+      ok: true,
+      exitCode: 0,
+      outcome: "success",
+      sessionId: "s-planner-1",
+      turnId: 1,
+      settings: { modelId: "claude-opus-5-5", effort: "low", modeId: "plan", role: "planner" },
+    });
+    expect(result.usage?.turnUsage?.totalTokens).toBe(125);
+    expect(result.usage?.contextUsage).toEqual({ used: 3200, size: 128_000 });
+  });
+
+  it("emits permission and question events and reports blocked input (exit 3) on waiting_input", async () => {
+    const harness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-q-1",
+            name: "ask_question",
+            title: "Ask question",
+            status: "pending",
+            rawInput: {
+              questions: [{ question: "Proceed with migration?", options: ["Yes", "No"] }],
+            },
+          },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const exitCode = await runHeadless(["-p", "migrate", "--json"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+    });
+    expect(exitCode).toBe(3);
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+    const { events, result } = assertStrictNdjson(harness.readStdout());
+    expect(events.some((e) => e.type === "question" && e.toolCallId === "tc-q-1")).toBe(true);
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      outcome: "blocked_input",
+      blockedBy: "question",
+    });
+
+    // Without a callback, a permission request is cancelled and reported as blocked input (exit 3),
+    // even if agy still responds end_turn to the prompt.
+    const permHarness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        child.requestClient("perm-1", "session/request_permission", {
+          sessionId: sid,
+          toolCall: { toolCallId: "tc-perm-1", title: "Run command", name: "bash" },
+          options: [{ optionId: "opt-once-1", name: "Allow once", kind: "allow_once" }],
+        });
+        setImmediate(() => {
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        });
+      },
+    });
+    const permExit = await runHeadless(["-p", "need perm", "--json"], {
+      bootstrapDeps: permHarness.bootstrapDeps,
+      stdout: permHarness.stdout,
+      stderr: permHarness.stderr,
+      signals: false,
+    });
+    expect(permExit).toBe(3);
+    expect(permHarness.servers[0]!.invariantErrors).toEqual([]);
+    const permParsed = assertStrictNdjson(permHarness.readStdout());
+    expect(permParsed.events.some((e) => e.type === "permission" && e.toolCallId === "tc-perm-1")).toBe(true);
+    expect(permParsed.result).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      outcome: "blocked_input",
+      blockedBy: "permission",
+    });
+  });
+
+  it.each<{
+    name: string;
+    prompt: string;
+    availableCommands?: Array<{ name: string; description: string }>;
+    expectedExit: number;
+    expectReachedAgy: boolean;
+  }>([
+    {
+      name: "normal prompt with terminal escapes sent byte-for-byte",
+      prompt: "fix \u001b[31mthis\u001b[0m\nnow",
+      expectedExit: 0,
+      expectReachedAgy: true,
+    },
+    {
+      name: "path exception (/etc/hosts explain) sent as normal prompt",
+      prompt: "/etc/hosts explain",
+      expectedExit: 0,
+      expectReachedAgy: true,
+    },
+    {
+      name: "advertised slash command forwarded verbatim",
+      prompt: "/compact keep tests",
+      availableCommands: [{ name: "compact", description: "Compact context" }],
+      expectedExit: 0,
+      expectReachedAgy: true,
+    },
+    {
+      name: "unadvertised slash command blocked from ACP",
+      prompt: "/not-advertised foo",
+      availableCommands: [{ name: "compact", description: "Compact context" }],
+      expectedExit: 1,
+      expectReachedAgy: false,
+    },
+    {
+      name: "bare slash blocked from ACP",
+      prompt: "/",
+      expectedExit: 1,
+      expectReachedAgy: false,
+    },
+    {
+      name: "local ! command kept out of ACP",
+      prompt: "!echo should-never-reach-acp",
+      expectedExit: 1,
+      expectReachedAgy: false,
+    },
+  ])("protocol invariant: $name", async ({ prompt, availableCommands, expectedExit, expectReachedAgy }) => {
+    const harness = makeHeadlessHarness({
+      ...(availableCommands ? { availableCommands } : {}),
+    });
+    const exitCode = await runHeadless(["-p", prompt, "--json"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+    });
+    expect(exitCode).toBe(expectedExit);
+    const server = harness.servers[0]!;
+    expect(server.invariantErrors).toEqual([]);
+    if (expectReachedAgy) {
+      expect(server.prompts).toEqual([{ sessionId: "s-1", prompt: [{ type: "text", text: prompt }] }]);
+    } else {
+      expect(server.prompts).toEqual([]);
+      const { events, result } = assertStrictNdjson(harness.readStdout());
+      expect(events.some((e) => e.type === "invariant_failure")).toBe(true);
+      expect(result.outcome).toBe("invariant_failure");
+    }
+  });
+
+  it.each<{
+    name: string;
+    argv: string[];
+    handlers?: FakeAgyHandlers;
+    expectedOutcome: "invalid_invocation" | "preflight_failed";
+    expectSettingsRejected?: boolean;
+  }>([
+    {
+      name: "missing prompt",
+      argv: ["--json"],
+      expectedOutcome: "invalid_invocation",
+    },
+    {
+      name: "empty prompt",
+      argv: ["-p", "", "--json"],
+      expectedOutcome: "invalid_invocation",
+    },
+    {
+      name: "unknown flag",
+      argv: ["-p", "ping", "--json", "--bogus"],
+      expectedOutcome: "invalid_invocation",
+    },
+    {
+      name: "invalid --cwd",
+      argv: ["-p", "ping", "--json", "--cwd", path.join(os.tmpdir(), "sgy-headless-missing-dir")],
+      expectedOutcome: "preflight_failed",
+    },
+    {
+      name: "unadvertised effort suffix on the current model",
+      argv: ["-p", "ping", "--json", "--model", "gemini-4-neon-low"],
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "unadvertised --model",
+      argv: ["-p", "ping", "--json", "--model", "does-not-exist"],
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "missing mode metadata and rejected default",
+      argv: ["-p", "ping", "--json"],
+      handlers: {
+        onSessionNew: (msg, child) => child.respond(msg.id!, { sessionId: "s-unknown" }),
+        onSetConfigOption: (msg, child) => child.respondError(msg.id!, -32602, "unknown option"),
+      },
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "unknown unattended mode",
+      argv: ["-p", "ping", "--json"],
+      handlers: {
+        onSessionNew: (msg, child) =>
+          child.respond(msg.id!, {
+            sessionId: "s-new-mode",
+            modes: { currentModeId: "always", availableModes: [{ id: "always", name: "Always" }] },
+          }),
+      },
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "unadvertised --mode",
+      argv: ["-p", "ping", "--json", "--mode", "auto"],
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "unapplied silent no-op --mode",
+      argv: ["-p", "ping", "--json", "--mode", "plan"],
+      handlers: {
+        onSetConfigOption: (msg, child) => {
+          child.respond(msg.id!, {
+            configOptions: [
+              {
+                id: "mode",
+                category: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "plan", name: "Plan" },
+                ],
+              },
+            ],
+          });
+        },
+      },
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+  ])(
+    "rejects $name with exit 2 and no prompt sent",
+    async ({ argv, handlers, expectedOutcome, expectSettingsRejected }) => {
+      const harness = makeHeadlessHarness(handlers);
+      const exitCode = await runHeadless(argv, {
+        bootstrapDeps: harness.bootstrapDeps,
+        stdout: harness.stdout,
+        stderr: harness.stderr,
+        signals: false,
+      });
+      expect(exitCode).toBe(2);
+      for (const server of harness.servers) {
+        expect(server.invariantErrors).toEqual([]);
+        expect(server.prompts).toEqual([]);
+      }
+      const { events, result } = assertStrictNdjson(harness.readStdout());
+      expect(result).toMatchObject({ ok: false, exitCode: 2, outcome: expectedOutcome });
+      if (expectSettingsRejected) {
+        expect(events.some((e) => e.type === "settings" && e.status === "rejected")).toBe(true);
+      }
+      expect(harness.readStderr().length).toBeGreaterThan(0);
+    },
+  );
+
+  it("redacts secrets, images, and sensitive args and bounds stderr UTF-8 safely", () => {
+    const redactor = createHeadlessRedactor();
+    const secret = "a".repeat(64);
+    redactor.addSecret(secret);
+
+    const scrubbed = redactor.redactValue({
+      token: "tok-123",
+      argv: ["fetch", "--password", "private-argument"],
+      access_token: "opaque-credential",
+      serialized: JSON.stringify({ password: "nested-password" }),
+      apiKey: "sk-proj-secret1234567890",
+      nested: {
+        env: [{ name: "SUPERGRAVITY_MCP_TOKEN", value: "plain-token-value" }],
+        image: { type: "image", mimeType: "image/png", data: "QUJDREVGR0hJSktMTU5PUA==" },
+      },
+      note: `Bearer my-secret-jwt-token and data:image/png;base64,QUJDRA== and \u001b[31m${secret}\u001b[0m`,
+      safe: "keep me",
+    });
+    const serialized = JSON.stringify(scrubbed);
+    for (const forbidden of [
+      secret,
+      "tok-123",
+      "private-argument",
+      "opaque-credential",
+      "nested-password",
+      "sk-proj-secret1234567890",
+      "plain-token-value",
+      "QUJDREVGR0hJSktMTU5PUA==",
+      "my-secret-jwt-token",
+      "QUJDRA==",
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
+    expect(scrubbed.safe).toBe("keep me");
+    expect(redactor.redactText(`truncated ${secret.slice(0, 32)}`)).not.toContain(secret.slice(0, 32));
+
+    // Bounded stderr never exceeds maxBytes, never splits multi-byte UTF-8, and redacts secrets.
+    const chunks: Buffer[] = [];
+    const target = new PassThrough();
+    target.on("data", (c: Buffer | string) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c, "utf8")));
+    const writer = createBoundedStderrWriter(target, redactor, 48);
+    writer.write(`warn ${secret}\n`);
+    writer.write("🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀\n");
+    const out = Buffer.concat(chunks).toString("utf8");
+    expect(out).not.toContain(secret);
+    expect(out).not.toContain("\uFFFD");
+    expect(Buffer.byteLength(out, "utf8")).toBeLessThanOrEqual(48);
+  });
+
+  it("preserves event ordering and clean NDJSON parsing with stderr warnings and split multi-byte UTF-8 output", async () => {
+    const harness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        // Write a raw JSON-RPC notification split mid-codepoint inside a 4-byte UTF-8 emoji.
+        const frame = Buffer.from(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "héllo 🚀 世界 — Café" },
+              },
+            },
+          })}\n`,
+          "utf8",
+        );
+        const emojiByte = frame.indexOf(0xf0);
+        expect(emojiByte).toBeGreaterThan(0);
+        child.stderr.write("agy child stderr warning\n");
+        child.stdout.write(frame.subarray(0, emojiByte + 2));
+        child.stdout.write(frame.subarray(emojiByte + 2));
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const exitCode = await runHeadless(["-p", "utf8", "--json"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+      extraWarnings: ["startup advisory warning"],
+    });
+
+    expect(exitCode).toBe(0);
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+    const rawStdout = harness.readStdout();
+    expect(rawStdout).not.toContain("\uFFFD");
+    expect(rawStdout).not.toContain("startup advisory warning");
+    expect(harness.readStderr()).toContain("startup advisory warning");
+    const { events, result } = assertStrictNdjson(rawStdout);
+    expect(result.output).toBe("héllo 🚀 世界 — Café");
+    expect(
+      events
+        .filter((e) => e.type === "output")
+        .map((e) => e.text)
+        .join(""),
+    ).toBe("héllo 🚀 世界 — Café");
+  });
+
+  it("separates agent mode from permission policy, defaults to non-auto-approving mode, and verifies mode before send including reused Builders", async () => {
+    // 1. When agy starts in an auto-approving mode ('auto') and advertises 'default', driver switches to 'default'.
+    const autoToDefaultHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const base = defaultSessionNewPayload("s-auto-default");
+        child.respond(msg.id!, {
+          ...base,
+          modes: {
+            currentModeId: "auto",
+            availableModes: [
+              { id: "auto", name: "Auto" },
+              { id: "accept-edits", name: "Accept Edits" },
+              { id: "default", name: "Default" },
+              { id: "plan", name: "Plan" },
+            ],
+          },
+          configOptions: [
+            ...(base.configOptions as Array<{ id: string }>).filter((c) => c.id !== "mode"),
+            {
+              id: "mode",
+              category: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "auto",
+              options: [
+                { value: "auto", name: "Auto" },
+                { value: "accept-edits", name: "Accept Edits" },
+                { value: "default", name: "Default" },
+                { value: "plan", name: "Plan" },
+              ],
+            },
+          ],
+        });
+      },
+    });
+    const autoExit = await runHeadless(["-p", "safe default", "--json"], {
+      bootstrapDeps: autoToDefaultHarness.bootstrapDeps,
+      stdout: autoToDefaultHarness.stdout,
+      stderr: autoToDefaultHarness.stderr,
+      signals: false,
+    });
+    expect(autoExit).toBe(0);
+    expect(autoToDefaultHarness.servers[0]!.invariantErrors).toEqual([]);
+    expect(
+      autoToDefaultHarness.servers[0]!.requests.some(
+        (r) => r.method === "session/set_config_option" && r.params.configId === "mode" && r.params.value === "default",
+      ),
+    ).toBe(true);
+    const autoResult = assertStrictNdjson(autoToDefaultHarness.readStdout()).result;
+    expect(autoResult.settings).toMatchObject({ modeId: "default", permissionPolicy: "fail_closed" });
+
+    // 2. When agy ONLY offers auto-approving modes, driver stops with exit 2 and sends no prompt.
+    const onlyAutoHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const base = defaultSessionNewPayload("s-only-auto");
+        child.respond(msg.id!, {
+          ...base,
+          modes: {
+            currentModeId: "auto",
+            availableModes: [
+              { id: "auto", name: "Auto" },
+              { id: "accept-edits", name: "Accept Edits" },
+            ],
+          },
+          configOptions: [
+            ...(base.configOptions as Array<{ id: string }>).filter((c) => c.id !== "mode"),
+            {
+              id: "mode",
+              category: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "auto",
+              options: [
+                { value: "auto", name: "Auto" },
+                { value: "accept-edits", name: "Accept Edits" },
+              ],
+            },
+          ],
+        });
+      },
+    });
+    const onlyAutoExit = await runHeadless(["-p", "must not run", "--json"], {
+      bootstrapDeps: onlyAutoHarness.bootstrapDeps,
+      stdout: onlyAutoHarness.stdout,
+      stderr: onlyAutoHarness.stderr,
+      signals: false,
+    });
+    expect(onlyAutoExit).toBe(2);
+    expect(onlyAutoHarness.servers[0]!.invariantErrors).toEqual([]);
+    expect(onlyAutoHarness.servers[0]!.prompts).toEqual([]);
+
+    // 3. Mode drift before send() is detected and stops if the requested mode is no longer available.
+    const driftHarness = makeHeadlessHarness({
+      onSetConfigOption: (msg, child) => {
+        if (msg.params?.configId === "mode") {
+          child.respond(msg.id!, {
+            configOptions: [
+              {
+                id: "mode",
+                category: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: String(msg.params.value),
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "plan", name: "Plan" },
+                ],
+              },
+            ],
+          });
+          return;
+        }
+        child.respond(msg.id!, {});
+      },
+    });
+    const driftDriver = createSessionDriver({
+      settings: { modeId: "plan" },
+      signals: false,
+      bootstrapDeps: driftHarness.bootstrapDeps,
+    });
+    cleanups.push(() => driftDriver.stop());
+    const driftStarted = await driftDriver.start();
+    // Simulate agy removing 'plan' and switching mode to 'auto' before send().
+    driftHarness.servers[0]!.children[0]!.notify("session/update", {
+      sessionId: driftStarted.sessionId,
+      update: {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "mode",
+            category: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: "auto",
+            options: [{ value: "auto", name: "Auto" }],
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(driftDriver.getSession(driftStarted.sessionId)?.modeId).toBe("auto"));
+    const driftErr = await driftDriver.send("must be blocked before prompt").catch((e: unknown) => e);
+    expect(driftErr).toBeInstanceOf(SessionDriverError);
+    expect((driftErr as SessionDriverError).code).toBe("SETTINGS_REJECTED");
+    expect(driftHarness.servers[0]!.prompts).toEqual([]);
+    await driftDriver.stop();
+    expect(driftHarness.servers[0]!.invariantErrors).toEqual([]);
+
+    // 4. Reused Builder mode verification: when parent mode becomes unavailable on a reused Builder,
+    // delegation stops with error and does NOT send the prompt to the Builder.
+    let builderPrompts = 0;
+    let parentId = "";
+    const builderHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const sid = parentId ? "s-reused-builder" : "s-reused-planner";
+        if (!parentId) parentId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid !== parentId) builderPrompts += 1;
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const builderDriver = createSessionDriver({
+      settings: { role: "planner", orchestrator: { enabled: true }, modeId: "default" },
+      signals: false,
+      bootstrapDeps: builderHarness.bootstrapDeps,
+    });
+    cleanups.push(() => builderDriver.stop());
+    await builderDriver.start();
+    const mcp = await connectMcpClientFromNewSession(
+      builderHarness.servers[0]!.requests.find((r) => r.method === "session/new")!.params,
+    );
+    cleanups.push(() => mcp.close());
+
+    // First delegation creates warm Builder in 'default' mode.
+    const firstDelegation = await mcp.callDelegateTask({ task: "first warm task" });
+    expect(firstDelegation.status).toBe("completed");
+    expect(firstDelegation.session_id).toBe("s-reused-builder");
+    expect(builderPrompts).toBe(1);
+
+    // Parent switches to 'plan', while reused Builder's advertised modes drop 'plan' (only 'auto' remains).
+    await builderDriver.engine!.client.setConfigOption(parentId, "mode", "plan");
+    builderHarness.servers[0]!.children[0]!.notify("session/update", {
+      sessionId: "s-reused-builder",
+      update: {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "mode",
+            category: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: "auto",
+            options: [{ value: "auto", name: "Auto" }],
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(builderDriver.getSession("s-reused-builder")?.modeId).toBe("auto"));
+
+    // Reusing the Builder must refuse to run because requested parent mode 'plan' is unavailable.
+    const reusedRes = await mcp.callDelegateTask({
+      task: "must not run in auto",
+      session_id: "s-reused-builder",
+    });
+    expect(reusedRes.status).toBe("error");
+    expect(String(reusedRes.error ?? "")).toMatch(/mode/i);
+    expect(builderPrompts).toBe(1);
+    await builderDriver.stop();
+    expect(builderHarness.servers[0]!.invariantErrors).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    options: Array<{ optionId: string; name: string; kind: string }>;
+    callback?: (req: DriverPermissionProposal) => DriverPermissionDecision | Promise<DriverPermissionDecision>;
+    decisionTimeoutMs?: number;
+    expectedWireOutcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
+    expectedExit: number;
+    expectBlocked?: boolean;
+  }>([
+    {
+      name: "explicit approval selects custom allow_once option ID (never persistent grant)",
+      options: [
+        { optionId: "opt-always-persist", name: "Always allow", kind: "allow_always" },
+        { optionId: "opt-custom-once-42", name: "Allow once", kind: "allow_once" },
+        { optionId: "opt-reject-1", name: "Reject", kind: "reject_once" },
+      ],
+      callback: () => ({ action: "approve" }),
+      expectedWireOutcome: { outcome: "selected", optionId: "opt-custom-once-42" },
+      expectedExit: 0,
+    },
+    {
+      name: "changing a supervisor proposal cannot turn a persistent grant into a one-time grant",
+      options: [{ optionId: "persistent", name: "Always allow", kind: "allow_always" }],
+      callback: (request) => {
+        request.proposal.options[0]!.kind = "allow_once";
+        return { action: "approve" };
+      },
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "duplicate one-time and persistent option IDs cannot identify a safe grant",
+      options: [
+        { optionId: "shared", name: "Always allow", kind: "allow_always" },
+        { optionId: "shared", name: "Allow once", kind: "allow_once" },
+      ],
+      callback: () => ({ action: "approve" }),
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "without a callback cancels pending request and reports blocked input (exit 3)",
+      options: [
+        { optionId: "opt-once-1", name: "Allow once", kind: "allow_once" },
+        { optionId: "opt-always-1", name: "Always allow", kind: "allow_always" },
+      ],
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "supervisor refusal cancels pending request and reports blocked input (exit 3)",
+      options: [{ optionId: "opt-once-1", name: "Allow once", kind: "allow_once" }],
+      callback: () => ({ action: "refuse", reason: "command rejected by policy" }),
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "decision timeout cancels pending request and reports blocked input (exit 3)",
+      options: [{ optionId: "opt-once-1", name: "Allow once", kind: "allow_once" }],
+      callback: () => new Promise<DriverPermissionDecision>(() => {}),
+      decisionTimeoutMs: 30,
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "unavailable allow_once option (persistent only) cancels and never selects allow_always",
+      options: [
+        { optionId: "opt-always-only", name: "Allow always", kind: "allow_always" },
+        { optionId: "opt-reject-1", name: "Reject", kind: "reject_once" },
+      ],
+      callback: () => ({ action: "approve" }),
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "explicitly requesting an allow_always optionId is refused and cancelled (never persistent grant)",
+      options: [
+        { optionId: "opt-always-1", name: "Allow always", kind: "allow_always" },
+        { optionId: "opt-once-1", name: "Allow once", kind: "allow_once" },
+      ],
+      callback: () => ({ action: "approve", optionId: "opt-always-1" }),
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+  ])(
+    "permission policy: $name",
+    async ({ options, callback, decisionTimeoutMs, expectedWireOutcome, expectedExit, expectBlocked }) => {
+      const seenProposals: DriverPermissionProposal[] = [];
+      const secretArg = "sk-unredacted-supervisor-secret-99999";
+      const harness = makeHeadlessHarness({
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          child.requestClient("perm-req-1", "session/request_permission", {
+            sessionId: sid,
+            toolCall: {
+              toolCallId: "tc-perm-policy",
+              title: "Execute bash",
+              name: "bash",
+              rawInput: { command: "echo hi", apiKey: secretArg },
+              content: [{ kind: "text", text: `secret=${secretArg}` }],
+            },
+            options,
+          });
+        },
+        onMessage: (msg, child) => {
+          if (msg.id === "perm-req-1" && !msg.method) {
+            const promptReq = harness.servers[0]!.requests.find((r) => r.method === "session/prompt");
+            if (promptReq?.id != null) {
+              child.notify("session/update", {
+                sessionId: String(promptReq.params.sessionId ?? ""),
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "after perm" } },
+              });
+              child.respond(promptReq.id, { stopReason: "end_turn" });
+            }
+            return true;
+          }
+          return false;
+        },
+      });
+
+      const wrappedCallback = callback
+        ? (proposal: DriverPermissionProposal) => {
+            seenProposals.push(structuredClone(proposal));
+            return callback(proposal);
+          }
+        : undefined;
+
+      const exitCode = await runHeadless(
+        ["-p", "run tool", "--json", ...(decisionTimeoutMs ? ["--timeout", "5000"] : [])],
+        {
+          bootstrapDeps: harness.bootstrapDeps,
+          stdout: harness.stdout,
+          stderr: harness.stderr,
+          signals: false,
+          ...(wrappedCallback ? { onPermissionRequest: wrappedCallback } : {}),
+          ...(decisionTimeoutMs ? { permissionDecisionTimeoutMs: decisionTimeoutMs } : {}),
+        },
+      );
+
+      expect(exitCode).toBe(expectedExit);
+      const server = harness.servers[0]!;
+      expect(server.invariantErrors).toEqual([]);
+
+      const clientReply = server.clientResponses.find((r) => r.id === "perm-req-1");
+      expect(clientReply?.result).toEqual({ outcome: expectedWireOutcome });
+
+      // Supervisor channel receives full unredacted proposal, while NDJSON stdout stays redacted.
+      const rawStdout = harness.readStdout();
+      expect(rawStdout).not.toContain(secretArg);
+      if (wrappedCallback) {
+        expect(seenProposals).toHaveLength(1);
+        expect(seenProposals[0]).toMatchObject({
+          sessionId: "s-1",
+          toolCallId: "tc-perm-policy",
+          title: "Execute bash",
+          name: "bash",
+          rawInput: { command: "echo hi", apiKey: secretArg },
+          options,
+        });
+        expect(seenProposals[0]!.requestId).toBeTruthy();
+      }
+
+      const { result } = assertStrictNdjson(rawStdout);
+      expect(result.exitCode).toBe(expectedExit);
+      if (expectBlocked) {
+        expect(result).toMatchObject({ ok: false, outcome: "blocked_input", blockedBy: "permission" });
+      } else {
+        expect(result).toMatchObject({ ok: true, outcome: "success" });
+      }
+    },
+  );
+
+  it("drops a stale permission reply after FIFO replacement without approving the next request", async () => {
+    const callbacks: Array<{
+      proposal: DriverPermissionProposal;
+      resolve: (decision: DriverPermissionDecision) => void;
+    }> = [];
+    let promptMsgId: number | string | undefined;
+
+    const harness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        promptMsgId = msg.id!;
+        const sid = String(msg.params?.sessionId ?? "");
+        // Queue TWO permission requests in FIFO order on the same session.
+        child.requestClient("perm-fifo-1", "session/request_permission", {
+          sessionId: sid,
+          toolCall: { toolCallId: "tc-fifo-1", title: "First command", name: "bash" },
+          options: [{ optionId: "opt-once-first", name: "Allow once", kind: "allow_once" }],
+        });
+        child.requestClient("perm-fifo-2", "session/request_permission", {
+          sessionId: sid,
+          toolCall: { toolCallId: "tc-fifo-2", title: "Second dangerous command", name: "bash" },
+          options: [{ optionId: "opt-once-second", name: "Allow once", kind: "allow_once" }],
+        });
+      },
+      onMessage: (msg, child) => {
+        if (msg.id === "perm-fifo-2" && !msg.method && promptMsgId != null) {
+          child.respond(promptMsgId, { stopReason: "end_turn" });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const driver = createSessionDriver({
+      signals: false,
+      bootstrapDeps: harness.bootstrapDeps,
+      bounds: { permissionDecisionTimeoutMs: 5_000 },
+      onPermissionRequest: (proposal) =>
+        new Promise<DriverPermissionDecision>((resolve) => {
+          callbacks.push({ proposal, resolve });
+        }),
+    });
+    cleanups.push(() => driver.stop());
+    const started = await driver.start();
+
+    const turnPromise = driver.send("two permissions");
+    await vi.waitFor(() => expect(callbacks).toHaveLength(1));
+    const first = callbacks[0]!;
+    expect(first.proposal.toolCallId).toBe("tc-fifo-1");
+
+    // Replace FIFO head #1 externally (e.g. cancelled) so #2 becomes the new FIFO head BEFORE callback #1 replies.
+    driver.engine!.client.resolvePermission(started.sessionId, { outcome: "cancelled" }, first.proposal.requestId);
+    await vi.waitFor(() => expect(callbacks).toHaveLength(2));
+    const second = callbacks[1]!;
+    expect(second.proposal.toolCallId).toBe("tc-fifo-2");
+    expect(second.proposal.requestId).not.toBe(first.proposal.requestId);
+
+    // Now callback #1 sends a LATE approval! It MUST be dropped and MUST NOT approve request #2.
+    first.resolve({ action: "approve" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.servers[0]!.clientResponses.find((r) => r.id === "perm-fifo-2")).toBeUndefined();
+    expect(driver.getSession(started.sessionId)?.pendingPermission?.requestId).toBe(second.proposal.requestId);
+
+    // Now callback #2 explicitly refuses request #2.
+    second.resolve({ action: "refuse", reason: "second refused" });
+    const turn = await turnPromise;
+    expect(harness.servers[0]!.clientResponses.find((r) => r.id === "perm-fifo-1")?.result).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+    expect(harness.servers[0]!.clientResponses.find((r) => r.id === "perm-fifo-2")?.result).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+    expect(turn.blockedInput).toMatchObject({ reason: "permission", toolCallId: "tc-fifo-2" });
+
+    await driver.stop();
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+  });
+
+  it.each(["permission", "question"] as const)(
+    "observes a blocked Builder %s while its Planner has focus and preserves blocked_input across teardown",
+    async (reason) => {
+      let parentId = "";
+      let builderId = "";
+      const mcpCleanups: Array<() => Promise<void> | void> = [];
+      cleanups.push(async () => {
+        while (mcpCleanups.length > 0) await mcpCleanups.pop()!();
+      });
+
+      const heldPrompts = new Map<string, () => void>();
+      const harness = makeHeadlessHarness({
+        onSessionNew: (msg, child) => {
+          const sid = parentId ? "s-unfocused-builder" : "s-focused-planner";
+          if (!parentId) parentId = sid;
+          else builderId = sid;
+          child.respond(msg.id!, defaultSessionNewPayload(sid));
+        },
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          if (sid === parentId) {
+            heldPrompts.set(sid, () => child.respond(msg.id!, { stopReason: "cancelled" }));
+            const newReq = harness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+            void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+              mcpCleanups.push(() => mcp.close());
+              await mcp.callDelegateTask({ task: "builder needing input" }).catch(() => {});
+              if (reason === "question") child.respond(msg.id!, { stopReason: "end_turn" });
+            });
+            return;
+          }
+          if (reason === "question") {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "builder-question",
+                name: "ask_question",
+                title: "Ask question",
+                status: "pending",
+                rawInput: { questions: [{ question: "Proceed?", options: ["Yes", "No"] }] },
+              },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          // Unfocused Builder requests permission and holds its turn until teardown cancels it.
+          heldPrompts.set(sid, () => child.respond(msg.id!, { stopReason: "cancelled" }));
+          child.requestClient("builder-perm-1", "session/request_permission", {
+            sessionId: sid,
+            toolCall: { toolCallId: "tc-builder-perm", title: "Write file", name: "edit" },
+            options: [{ optionId: "opt-builder-once", name: "Allow once", kind: "allow_once" }],
+          });
+        },
+        onSessionCancel: (msg) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          heldPrompts.get(sid)?.();
+          heldPrompts.delete(sid);
+        },
+      });
+
+      const exitCode = await runHeadless(["-p", "delegate to builder", "--json", "--orchestrator"], {
+        bootstrapDeps: harness.bootstrapDeps,
+        stdout: harness.stdout,
+        stderr: harness.stderr,
+        signals: false,
+      });
+
+      expect(exitCode).toBe(3);
+      expect(builderId).toBe("s-unfocused-builder");
+      expect(harness.servers[0]!.invariantErrors).toEqual([]);
+      const { events, result } = assertStrictNdjson(harness.readStdout());
+      if (reason === "permission") {
+        const permReply = harness.servers[0]!.clientResponses.find((r) => r.id === "builder-perm-1");
+        expect(permReply?.result).toEqual({ outcome: { outcome: "cancelled" } });
+        expect(
+          events.some((e) => e.type === "permission" && e.state === "requested" && e.sessionId === builderId),
+        ).toBe(true);
+      } else {
+        expect(events.some((e) => e.type === "question" && e.sessionId === builderId)).toBe(true);
+      }
+      expect(events.some((e) => e.type === "blocked_input" && e.sessionId === "s-unfocused-builder")).toBe(true);
+      expect(result).toMatchObject({
+        ok: false,
+        exitCode: 3,
+        outcome: "blocked_input",
+        blockedBy: reason,
+        blockedSessionId: "s-unfocused-builder",
+      });
+    },
+  );
+
+  it("handles waiting_input explicitly in a scenario via the normal path, and never lets resolved prompts mask cancel, transport loss, pending work, or error stops", async () => {
+    // 1. waiting_input answered explicitly through the normal send() path (no wrappers)
+    let turnNum = 0;
+    const askHarness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        turnNum += 1;
+        const sid = String(msg.params?.sessionId ?? "");
+        if (turnNum === 1) {
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-ask-scenario",
+              name: "ask_question",
+              title: "Ask question",
+              status: "pending",
+              rawInput: { questions: [{ question: "Deploy now?", options: ["Yes", "No"] }] },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
+        const answer = String((msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "");
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Answered: ${answer}` } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const askDriver = createSessionDriver({ signals: false, bootstrapDeps: askHarness.bootstrapDeps });
+    cleanups.push(() => askDriver.stop());
+    await askDriver.start();
+    const first = await askDriver.send("start deploy");
+    expect(first.status).toBe("waiting_input");
+    expect(first.waitingInput).toBe(true);
+    expect(first.pendingQuestions).toEqual([{ question: "Deploy now?", options: ["Yes", "No"] }]);
+    expect(first.blockedInput).toMatchObject({ reason: "question", toolCallId: "tc-ask-scenario" });
+
+    // Scenario answers explicitly through normal send() path — sent verbatim with zero wrapper text!
+    const second = await askDriver.send("Yes");
+    expect(second.status).toBe("done");
+    expect(second.waitingInput).toBe(false);
+    expect(second.output).toBe("Answered: Yes");
+    expect(askHarness.servers[0]!.prompts[1]).toEqual({
+      sessionId: "s-1",
+      prompt: [{ type: "text", text: "Yes" }],
+    });
+    await askDriver.stop();
+    expect(askHarness.servers[0]!.invariantErrors).toEqual([]);
+
+    // 2. Resolved prompt promise must NOT mask error stop, refusal, cancellation, transport loss, or pending child work.
+    for (const stopReason of ["error", "refusal", "max_tokens", "cancelled", undefined] as const) {
+      const stopHarness = makeHeadlessHarness({
+        onSessionPrompt: (msg, child) => {
+          child.respond(msg.id!, { stopReason });
+        },
+      });
+      const code = await runHeadless(["-p", `stop ${stopReason}`, "--json"], {
+        bootstrapDeps: stopHarness.bootstrapDeps,
+        stdout: stopHarness.stdout,
+        stderr: stopHarness.stderr,
+        signals: false,
+      });
+      expect(code).toBe(1);
+      expect(stopHarness.servers[0]!.invariantErrors).toEqual([]);
+      const { result } = assertStrictNdjson(stopHarness.readStdout());
+      expect(result.ok).toBe(false);
+      expect(result.exitCode).toBe(1);
+      expect(result.stopReason).toBe(stopReason);
+    }
+
+    // 3. Transport loss (agy acp crash mid-turn) must NOT be masked as success.
+    const crashHarness = makeHeadlessHarness({
+      onSessionPrompt: (_msg, child) => {
+        setImmediate(() => child.crash(1));
+      },
+    });
+    const crashCode = await runHeadless(["-p", "crash mid-turn", "--json"], {
+      bootstrapDeps: crashHarness.bootstrapDeps,
+      stdout: crashHarness.stdout,
+      stderr: crashHarness.stderr,
+      signals: false,
+    });
+    expect(crashCode).toBe(1);
+    expect(crashHarness.servers[0]!.invariantErrors).toEqual([]);
+    const crashRes = assertStrictNdjson(crashHarness.readStdout()).result;
+    expect(crashRes).toMatchObject({ ok: false, exitCode: 1, outcome: "runtime_error" });
+
+    // 4. Pending background child work when one-shot parent returns must NOT be masked as exit 0.
+    let pendingParentId = "";
+    const pendingMcps: Array<() => void> = [];
+    cleanups.push(() => {
+      while (pendingMcps.length > 0) pendingMcps.pop()!();
+    });
+    const pendingChildHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const sid = pendingParentId ? "s-bg-pending" : "s-parent-early-return";
+        if (!pendingParentId) pendingParentId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid !== pendingParentId) {
+          // Hold background child open until teardown.
+          return;
+        }
+        const newReq = pendingChildHarness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+        void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+          pendingMcps.push(() => mcp.close());
+          await mcp.callDelegateTask({ task: "slow background task", mode: "background" });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        });
+      },
+    });
+    const pendingCode = await runHeadless(["-p", "launch background", "--json", "--orchestrator"], {
+      bootstrapDeps: pendingChildHarness.bootstrapDeps,
+      stdout: pendingChildHarness.stdout,
+      stderr: pendingChildHarness.stderr,
+      signals: false,
+    });
+    expect(pendingCode).toBe(1);
+    expect(pendingChildHarness.servers[0]!.invariantErrors).toEqual([]);
+    const pendingRes = assertStrictNdjson(pendingChildHarness.readStdout()).result;
+    expect(pendingRes.ok).toBe(false);
+    expect(pendingRes.exitCode).toBe(1);
+    expect(pendingRes.outstandingChildTaskIds?.length).toBeGreaterThan(0);
+  });
+
+  it("exercises two independent sessions, crash with one closed session, persist/reopen with same settings/folder, and post-parent child follow-up exactly once", async () => {
+    // 1. Two sessions progressing independently
+    const held = new Map<string, () => void>();
+    const parallelHarness = makeHeadlessHarness({
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid === "s-1") {
+          held.set(sid, () => {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply A" } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          });
+          return;
+        }
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply B" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const parallelDriver = createSessionDriver({ signals: false, bootstrapDeps: parallelHarness.bootstrapDeps });
+    cleanups.push(() => parallelDriver.stop());
+    const started1 = await parallelDriver.start();
+    const sid2 = await parallelDriver.createSession();
+    const turnA = parallelDriver.send("slow A", { sessionId: started1.sessionId });
+    await vi.waitFor(() => expect(held.has(started1.sessionId)).toBe(true));
+    await expect(parallelDriver.send("overlapping A", { sessionId: started1.sessionId })).rejects.toThrow();
+    expect(parallelDriver.isParentTurnRunning(started1.sessionId)).toBe(true);
+    // Session B completes independently while session A is still held.
+    const turnB = await parallelDriver.send("fast B", { sessionId: sid2 });
+    expect(turnB.status).toBe("done");
+    expect(turnB.output).toBe("reply B");
+    held.get(started1.sessionId)!();
+    const resA = await turnA;
+    expect(resA.status).toBe("done");
+    expect(resA.output).toBe("reply A");
+
+    // 2. Crash with one closed session: closed session must NOT be reloaded; open session IS reloaded.
+    await parallelDriver.closeSession(sid2);
+    const loadsBeforeCrash = parallelHarness.servers[0]!.requests.filter((r) => r.method === "session/load").length;
+    parallelHarness.servers[0]!.children[0]!.crash(1);
+    await vi.waitFor(() =>
+      expect(parallelHarness.servers[0]!.requests.filter((r) => r.method === "session/load").length).toBeGreaterThan(
+        loadsBeforeCrash,
+      ),
+    );
+    const reloadedIds = parallelHarness.servers[0]!.requests.filter((r) => r.method === "session/load").map(
+      (r) => r.params.sessionId,
+    );
+    expect(reloadedIds).toContain(started1.sessionId);
+    expect(reloadedIds).not.toContain(sid2);
+    await parallelDriver.stop();
+    expect(parallelHarness.servers[0]!.invariantErrors).toEqual([]);
+
+    // 3. Persist / reopen with the same settings and folder in a fresh SessionDriver
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-persist-reopen-"));
+    tempDirs.push(projectDir);
+    const h1 = makeHeadlessHarness({
+      onSessionNew: (msg, child) => child.respond(msg.id!, defaultSessionNewPayload("s-persisted-1")),
+    });
+    const d1 = createSessionDriver({
+      cwd: projectDir,
+      preserveStateOnStop: true,
+      settings: { modelId: "claude-opus-5-5", effort: "low", modeId: "plan" },
+      signals: false,
+      bootstrapDeps: h1.bootstrapDeps,
+    });
+    const refresh = vi.spyOn(CheckoutCache.prototype, "refresh");
+    const s1 = await d1.start();
+    const savedStateHome = s1.stateHome;
+    tempDirs.push(savedStateHome);
+    await d1.send("first session prompt");
+    await d1.stop({ keepState: true, keepWorkspace: true });
+    expect(refresh).not.toHaveBeenCalled();
+
+    const h2 = makeHeadlessHarness({
+      onSessionNew: (msg, child) => child.respond(msg.id!, defaultSessionNewPayload("s-reopened-boot")),
+    });
+    const d2 = createSessionDriver({
+      cwd: projectDir,
+      stateHome: savedStateHome,
+      signals: false,
+      bootstrapDeps: h2.bootstrapDeps,
+    });
+    cleanups.push(() => d2.stop());
+    const s2 = await d2.start();
+    expect(s2.launchFolder).toBe(s1.launchFolder);
+    const resumed = await d2.resume(s1.sessionId);
+    expect(resumed.sessionId).toBe(s1.sessionId);
+    expect(resumed.cwd).toBe(s1.launchFolder);
+    const reopenedSession = d2.getSession(s1.sessionId)!;
+    expect(reopenedSession.modelId).toBe("claude-opus-5-5");
+    expect(reopenedSession.thoughtLevel).toBe("low");
+    expect(reopenedSession.modeId).toBe("plan");
+    await d2.stop();
+    expect(h1.servers[0]!.invariantErrors).toEqual([]);
+    expect(h2.servers[0]!.invariantErrors).toEqual([]);
+
+    // 4. Scenario waits for child AFTER parent returns and sends follow-up EXACTLY once.
+    let parentSessionId = "";
+    let releaseChild!: () => void;
+    const childGate = new Promise<void>((r) => (releaseChild = r));
+    const followMcps: Array<() => void> = [];
+    cleanups.push(() => {
+      while (followMcps.length > 0) followMcps.pop()!();
+    });
+    const followHarness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const sid = parentSessionId ? "s-bg-child" : "s-bg-parent";
+        if (!parentSessionId) parentSessionId = sid;
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionPrompt: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        const text = String((msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "");
+        if (sid !== parentSessionId) {
+          void childGate.then(() => {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "child work done" } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          });
+          return;
+        }
+        if (text === "start work") {
+          const newReq = followHarness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+          void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+            followMcps.push(() => mcp.close());
+            await mcp.callDelegateTask({ task: "async build", mode: "background" });
+            child.notify("session/update", {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "delegated" } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          });
+          return;
+        }
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "follow-up settled" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const followDriver = createSessionDriver({
+      settings: { role: "planner", orchestrator: { enabled: true } },
+      signals: false,
+      bootstrapDeps: followHarness.bootstrapDeps,
+    });
+    cleanups.push(() => followDriver.stop());
+    await followDriver.start();
+    const initialTurn = await followDriver.send("start work");
+    expect(initialTurn.parentReleased).toBe(true);
+    expect(initialTurn.outstandingChildTaskIds).toHaveLength(1);
+    const bgTaskId = initialTurn.outstandingChildTaskIds[0]!;
+
+    // Wait for child AFTER parent returned, then send follow-up exactly once.
+    const settledWait = followDriver.waitFor("children_settled", { sessionId: parentSessionId });
+    releaseChild();
+    await followDriver.waitFor("child_completed", { taskId: bgTaskId });
+    await settledWait;
+
+    const followUpTurn = await followDriver.send("summarize child result");
+    expect(followUpTurn.status).toBe("done");
+    expect(followUpTurn.output).toBe("follow-up settled");
+    expect(followUpTurn.outstandingChildTaskIds).toEqual([]);
+    const parentPrompts = followHarness.servers[0]!.prompts.filter((p) => p.sessionId === parentSessionId);
+    expect(parentPrompts).toHaveLength(2);
+    expect(parentPrompts[1]?.prompt).toEqual([{ type: "text", text: "summarize child result" }]);
+    await followDriver.stop();
+    expect(followHarness.servers[0]!.invariantErrors).toEqual([]);
+  });
 });
