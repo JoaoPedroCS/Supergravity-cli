@@ -1,29 +1,14 @@
 import type { SuspendTerminal } from "ink";
 
-/** The terminal modes sgy sets itself (mouse reporting, auto-wrap off), outside Ink's own. */
 export interface TerminalModes {
-  /** Switch them back to the terminal's defaults. */
   leave(): void;
-  /** Switch them on again, unless the app has already restored the terminal for exit. */
   enter(): void;
 }
 
-export type SuspendOutcome =
-  /** The job was stopped and continued (`fg`). */
-  | "resumed"
-  /** Nothing stopped the job (no job control, e.g. an orphaned process group). */
-  | "no-job-control"
-  /** Windows has no SIGTSTP. */
-  | "unsupported";
+export type SuspendOutcome = "resumed" | "no-job-control" | "unsupported";
 
-/** How long to wait for a SIGCONT event once the stop request returns, when nothing stopped the job. */
 const CONTINUE_WAIT_MS = 100;
 
-/**
- * Stop the whole foreground job; true once a SIGCONT continued it. Group 0 is this process's
- * group: under `npm run dev` or `npx` that also stops the wrappers, so the shell gets its
- * prompt back. A stop signal to an orphaned group is discarded and the request returns at once.
- */
 async function stopJob(): Promise<boolean> {
   let onContinue!: () => void;
   const continued = new Promise<boolean>((resolve) => {
@@ -47,12 +32,6 @@ async function stopJob(): Promise<boolean> {
   }
 }
 
-/**
- * Ctrl+Z: hand the terminal back to the shell and stop the whole foreground job, like a
- * terminal's own Ctrl+Z (which raw mode turns off). The job includes agy, so its running turns
- * pause too. Ink's `suspendTerminal` leaves its modes (alternate screen, kitty flags, raw mode,
- * bracketed paste, cursor) and redraws on return; `modes` covers sgy's own.
- */
 export async function suspendToShell(
   suspendTerminal: SuspendTerminal,
   modes: TerminalModes | undefined,

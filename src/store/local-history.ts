@@ -13,35 +13,18 @@ export interface PromptHistoryEntry {
 }
 
 export interface LocalHistoryStore {
-  /**
-   * Entries of one workspace or of several (see `historyReadKeys`), or all of them, in file
-   * order, which is oldest → newest across workspaces.
-   */
   list(cwd?: string | readonly string[]): readonly PromptHistoryEntry[];
-  /**
-   * Append a trimmed non-empty prompt; skips consecutive duplicates and prompts longer
-   * than MAX_HISTORY_ENTRY_LENGTH; caps the file per workspace and overall.
-   */
   record(text: string, cwd: string): void;
-  /** Wait (bounded) for any contended pending writes to finish. */
   flush?(timeoutMs?: number): Promise<boolean>;
-  /** Attempt one nonblocking flush of pending writes. */
   flushSync?(): boolean;
-  /** Cancel any scheduled retry timers without discarding pending operations. */
   dispose?(): void;
 }
 
 export const MAX_HISTORY_ENTRIES_PER_CWD = 500;
 export const MAX_HISTORY_ENTRIES = 5_000;
-/** Longest recorded prompt, in UTF-16 code units. */
 export const MAX_HISTORY_ENTRY_LENGTH = 16 * 1024;
-/** Most prompt text bytes kept in all, since every submit rewrites the file. */
 export const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
 
-/**
- * Keep the newest entries: MAX_HISTORY_ENTRIES_PER_CWD per workspace, and MAX_HISTORY_ENTRIES
- * and MAX_HISTORY_BYTES of text in all.
- */
 function capHistory(entries: readonly PromptHistoryEntry[]): PromptHistoryEntry[] {
   const perCwd = new Map<string, number>();
   const kept: PromptHistoryEntry[] = [];
@@ -148,14 +131,6 @@ function trimmedNonRepeating(texts: Iterable<string>): string[] {
   return result;
 }
 
-/**
- * Combine persisted workspace history (oldest → newest) with current session user
- * prompts (oldest → newest, as the transcript shows them). Their `[Image #N]` chips are
- * dropped: history recalls text only, and like `record` it skips prompts over
- * MAX_HISTORY_ENTRY_LENGTH. `record` persists every sent prompt, so a session prompt
- * already in the persisted list (possibly interleaved with another session's prompts in
- * the same workspace) is not repeated; only never-recorded ones are appended.
- */
 export function mergePromptHistory(
   persisted: readonly PromptHistoryEntry[],
   sessionPrompts: readonly string[],
@@ -168,11 +143,6 @@ export function mergePromptHistory(
   return session.length === 0 ? history : trimmedNonRepeating([...history, ...session]);
 }
 
-/**
- * The history keys a session reads: its own folder, plus the project root when the session
- * sits in a subfolder of it. Prompts are always recorded under the session's own folder, so
- * history from before a launch in a subfolder (recorded at the root) is still recalled.
- */
 export function historyReadKeys(sessionCwd: string, projectRoot: string): string[] {
   const win = process.platform === "win32";
   const same = win ? sessionCwd.toLowerCase() === projectRoot.toLowerCase() : sessionCwd === projectRoot;

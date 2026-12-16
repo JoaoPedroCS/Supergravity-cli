@@ -53,10 +53,6 @@ const MCP_SERVER_VERSION = "0.1.0";
 const MAX_UNAUTH_BUFFER_BYTES = 64 * 1024;
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 
-/**
- * What the bridge saw, for the `--debug` log and the attachment facts. `connection` numbers
- * each socket; `id` is the slot or session id the shim authenticated with. Never the token.
- */
 export type McpBridgeEvent =
   | { event: "connect"; connection: number; status: "ok"; id: string }
   | { event: "connect"; connection: number; status: "rejected" }
@@ -85,9 +81,7 @@ export interface OrchestratorMcpServerOptions {
   onDelegateTask: (parentSessionId: string, args: DelegateTaskArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
   onTaskStatus?: (parentSessionId: string, args: TaskStatusArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
   onTaskCancel?: (parentSessionId: string, args: TaskCancelArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
-  /** Optional sink for bridge events; a throwing sink never affects the bridge. */
   onEvent?: (event: McpBridgeEvent) => void;
-  /** Called with each newly issued per-session token before it is handed out, for redaction. */
   onTokenIssued?: (token: string) => void;
 }
 
@@ -158,7 +152,6 @@ export class OrchestratorMcpServer {
     return crypto.createHmac("sha256", this.signingKey).update(sessionId).digest("hex");
   }
 
-  /** Issue (and register for redaction) the per-session token for `sessionId`. */
   issueToken(sessionId: string): string {
     const token = this.deriveToken(sessionId);
     this.issuedSessions.add(sessionId);
@@ -166,9 +159,7 @@ export class OrchestratorMcpServer {
     if (this.onTokenIssued) {
       try {
         this.onTokenIssued(token);
-      } catch {
-        // Diagnostics never interrupt token issuance.
-      }
+      } catch {}
     }
     return token;
   }
@@ -177,9 +168,7 @@ export class OrchestratorMcpServer {
     if (!this.onEvent) return;
     try {
       this.onEvent(event);
-    } catch {
-      // Diagnostics never interrupt the bridge.
-    }
+    } catch {}
   }
 
   async start(): Promise<number> {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { BadgeSummary, SessionStatus } from "../../types/acp.js";
-import type { BackgroundAttention } from "../Footer.js";
 import { stripTerminalControls } from "../../util/terminal-text.js";
+import type { BackgroundAttention } from "../Footer.js";
 
 const BELL_COOLDOWN_MS = 5_000;
 
@@ -9,11 +9,6 @@ function needsUser(status: SessionStatus): boolean {
   return status === "waiting_approval" || status === "waiting_input";
 }
 
-/**
- * Footer attention counts for sessions the user cannot see, plus a rate-limited
- * terminal bell when one of them starts waiting on the user. The active session
- * counts too while an overlay covers it.
- */
 export function useAttention(
   badges: readonly BadgeSummary[],
   notifications: boolean | undefined,

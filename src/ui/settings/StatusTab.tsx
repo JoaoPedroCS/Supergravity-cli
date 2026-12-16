@@ -1,7 +1,7 @@
-import React from "react";
 import { Box, Text } from "ink";
+import React from "react";
+import { type AccountTier, type AgentInfo, accountLabel } from "../../acp/agent-info.js";
 import type { RemoteControlStatus } from "../../acp/remote-control.js";
-import { accountLabel, type AccountTier, type AgentInfo } from "../../acp/agent-info.js";
 import { CATALOG_VERIFIED_AGY, compareCatalog } from "../../domain/models.js";
 import { getFirstUserPrompt, resolveSessionDisplayTitle } from "../../store/session-title.js";
 import type { SessionState, SessionStatus } from "../../types/acp.js";
@@ -38,7 +38,6 @@ export function StatusTabView({
   agentInfo?: AgentInfo | null;
   accountTier?: AccountTier | null;
   remoteStatus?: RemoteControlStatus | null;
-  /** The active session's orchestrator attachment, when it is a Planner. */
   orchestratorText?: string | null;
   contentBudget: number | null;
 }): React.JSX.Element {
@@ -100,7 +99,6 @@ export function StatusTabView({
       ...(contentBudget <= 5 ? [`${model} · Mode: ${modeName}`] : [model, `Mode: ${modeName}`]),
     ].slice(0, contentBudget);
   } else {
-    // Optional rows in priority order; each shows only when a row is free.
     const spare = contentBudget === null ? Infinity : contentBudget - 7;
     type OptionalKey = "catalog" | "orch" | "extra" | "login" | "remote";
     const optional: Array<{ key: OptionalKey; text: string }> = [];

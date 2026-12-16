@@ -6,10 +6,8 @@ import { fileURLToPath } from "node:url";
 import type { PromptImage } from "../types/acp.js";
 import { ClipboardError, IMAGES_UNSUPPORTED_MESSAGE, MAX_IMAGE_BYTES } from "./clipboard.js";
 
-/** Extensions we treat as candidate image paths; the real type comes from the magic bytes. */
 const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
-/** Identify PNG, JPEG or WebP from the leading magic bytes; null for anything else. */
 export function detectImageMimeType(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/webp" | null {
   const startsWith = (offset: number, signature: readonly number[]): boolean =>
     bytes.length >= offset + signature.length && signature.every((byte, i) => bytes[offset + i] === byte);
@@ -25,11 +23,6 @@ export function detectImageMimeType(bytes: Uint8Array): "image/png" | "image/jpe
   return null;
 }
 
-/**
- * Turn pasted or dragged text into an absolute path, if it looks like a single path:
- * absolute, `~/`, `./`/`../` or `file://`, optionally quoted or shell-escaped
- * (`/my\ shot.png`), as terminals deliver dropped files. Returns null for other text.
- */
 export function parsePastedPath(
   text: string,
   options: { cwd?: string; home?: string; platform?: NodeJS.Platform } = {},
@@ -109,7 +102,6 @@ export function isCandidateImagePath(text: string): boolean {
   return resolveCandidateImagePath(text) !== null;
 }
 
-/** Asynchronous counterpart used by prompt pastes so disk reads never block keystrokes. */
 export async function imageFromPastedTextAsync(
   text: string,
   options: { cwd?: string; home?: string; imagesSupported?: boolean } = {},
@@ -139,11 +131,6 @@ export async function imageFromPastedTextAsync(
   return decodeImageBuffer(filePath, buf);
 }
 
-/**
- * Load an image attachment from pasted text that is a path to a `.png`, `.jpg`/`.jpeg`
- * or `.webp` file. Returns null when the text is not such a path; throws a
- * `ClipboardError` for an image file that cannot be attached.
- */
 export function imageFromPastedText(
   text: string,
   options: { cwd?: string; home?: string; imagesSupported?: boolean } = {},

@@ -38,7 +38,6 @@ export interface LocalStatsStore {
   flushSync?(): void;
 }
 
-/** One-pass validation of a persisted record; `null` when it is unusable. */
 export function sanitizeTurnRecord(raw: unknown): TurnStatRecord | null {
   if (!isRecord(raw)) {
     return null;
@@ -99,7 +98,6 @@ export function sanitizeTurnRecord(raw: unknown): TurnStatRecord | null {
   };
 }
 
-/** Convert a raw completed-turn event into a persisted stats record. */
 export function toTurnStatRecord(event: TurnCompletedEvent): TurnStatRecord {
   const { usage } = event;
   const count = (n: number | undefined): number => (isFiniteNonNegative(n) ? n : 0);
@@ -145,7 +143,6 @@ function parseJsonLines(raw: string): TurnStatRecord[] {
   return turns;
 }
 
-/** Records from the pre-jsonl `stats.json` (a JSON array, or `{ turns: [] }`). */
 function readLegacyStats(legacyPath: string): TurnStatRecord[] {
   let parsed: unknown;
   try {
@@ -178,18 +175,10 @@ function importLegacyStats(filePath: string, legacyPath: string): TurnStatRecord
   }
   try {
     writeFileAtomic(filePath, turns.map((t) => `${JSON.stringify(t)}\n`).join(""));
-  } catch {
-    // The import is best-effort; the records are still returned for this run.
-  }
+  } catch {}
   return turns;
 }
 
-/**
- * Load Supergravity's own locally recorded turn stats from `stats.jsonl` (one JSON
- * record per line; malformed lines are skipped). When the file is missing and a
- * legacy `stats.json` sits beside it, that file is imported once and left untouched.
- * Unreadable files return `[]` without throwing.
- */
 export function loadLocalStats(
   filePath: string = resolveStatsPath(),
   legacyPath: string = path.join(path.dirname(filePath), "stats.json"),
@@ -198,8 +187,6 @@ export function loadLocalStats(
   try {
     raw = fs.readFileSync(filePath, "utf8");
   } catch (error) {
-    // Only a missing file triggers the one-time legacy import; other failures
-    // (EISDIR, EACCES, ...) must not overwrite whatever sits at `filePath`.
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? importLegacyStats(filePath, legacyPath) : [];
   }
   return parseJsonLines(raw);
@@ -226,17 +213,12 @@ function appendLinesSync(lines: string, filePath: string): void {
   }
 }
 
-/**
- * Append one record as a single line (`0o700` dir, `0o600` file). Appending a
- * short line is atomic enough that concurrent processes keep each other's turns.
- */
 export function appendLocalStat(record: TurnStatRecord, filePath: string = resolveStatsPath()): void {
   appendLinesSync(`${JSON.stringify(record)}\n`, filePath);
 }
 
 export const MAX_PENDING_STATS = 500;
 
-/** Create a lazy, buffered file-backed stats store for `stats.jsonl`. */
 export function createLocalStatsStore(filePath: string = resolveStatsPath()): LocalStatsStore & { flushSync(): void } {
   let mutableTurns: TurnStatRecord[] | null = null;
   let snapshot: readonly TurnStatRecord[] | null = null;
@@ -284,9 +266,7 @@ export function createLocalStatsStore(filePath: string = resolveStatsPath()): Lo
       flushTimer = null;
       try {
         flushSync();
-      } catch {
-        // Best-effort background flush; errors must not crash the event loop.
-      }
+      } catch {}
     }, 0);
     flushTimer.unref?.();
   };

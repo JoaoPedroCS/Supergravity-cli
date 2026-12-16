@@ -33,10 +33,6 @@ export type MarkdownTableLayout =
 const SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const MIN_COL_WIDTH = 4;
 
-/**
- * Split a GFM table row into trimmed cells, ignoring escaped `\|` and pipes inside
- * inline backtick spans (e.g. `` `a | b` ``). Returns `null` if the line has no unescaped pipe.
- */
 export function parseTableRowCells(line: string): string[] | null {
   const trimmed = line.trim();
   if (!trimmed.includes("|")) {
@@ -82,9 +78,6 @@ export function parseTableRowCells(line: string): string[] | null {
   return cells.length >= 2 ? cells : null;
 }
 
-/**
- * Parse a GFM separator line (`| :--- | :---: | ---: |`) matching `expectedCols >= 2`.
- */
 export function parseTableSeparator(line: string, expectedCols: number): TableAlign[] | null {
   if (expectedCols < 2) {
     return null;
@@ -139,7 +132,6 @@ function solveColumnWidths(naturalWidths: readonly number[], availableWidth: num
     return widths;
   }
 
-  // Proportionally shrink only the widest columns so narrow columns keep their natural width.
   while (total > availableWidth) {
     let maxW = MIN_COL_WIDTH;
     for (const w of widths) {
@@ -218,11 +210,6 @@ function longestWordWidth(text: string): number {
   return longest;
 }
 
-/**
- * Compute responsive layout for a GFM table at `maxWidth` columns.
- * Falls back to stacked key-value cards (`▎ Header: Value`) when the terminal is too
- * narrow to give every column at least 4 cells or its longest word.
- */
 export function layoutMarkdownTable(
   headers: readonly string[],
   alignments: readonly TableAlign[],

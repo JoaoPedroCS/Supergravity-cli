@@ -3,13 +3,10 @@ import { IMAGES_UNSUPPORTED_MESSAGE } from "../acp/agent-info.js";
 import type { PromptImage } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 
-/** Runs a command and resolves with its stdout bytes; rejects on spawn failure or non-zero exit. */
 export type CommandRunner = (cmd: string, args: readonly string[]) => Promise<Buffer>;
 
-/** Runs a command with stdin text; rejects on spawn failure or non-zero exit. */
 export type WriteCommandRunner = (cmd: string, args: readonly string[], input: string) => Promise<void>;
 
-/** A clipboard read failed in a way the user should see. */
 export type ClipboardErrorCode = "too_large" | "no_tool" | "no_content" | "failed";
 
 export class ClipboardError extends Error {
@@ -23,22 +20,18 @@ export class ClipboardError extends Error {
   }
 }
 
-/** Backwards-compatible alias for `ClipboardError`. */
 export const ClipboardImageError = ClipboardError;
 export type ClipboardImageError = ClipboardError;
 
-/** A clipboard write failed in a way the user should see. */
 export class ClipboardWriteError extends Error {
   override name = "ClipboardWriteError";
 }
 
-/** Result of reading the system clipboard: either a PNG image or UTF-8 text. */
 export type ClipboardContent = { kind: "image"; image: PromptImage } | { kind: "text"; text: string };
 
 export { IMAGES_UNSUPPORTED_MESSAGE };
 
 const CLIPBOARD_TIMEOUT_MS = 5000;
-/** Largest image we attach; bigger ones are refused instead of sent. */
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_READ_BUFFER_BYTES = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -97,7 +90,6 @@ export type ClipboardWriteOptions = {
   env?: NodeJS.ProcessEnv;
   run?: WriteCommandRunner;
   platform?: NodeJS.Platform;
-  /** Optional stdout writer for OSC 52 fallback (defaults to `process.stdout` when TTY). */
   writeStdout?: (data: string) => void;
 };
 
@@ -136,9 +128,7 @@ export const defaultWriteRunner: WriteCommandRunner = (cmd, args, input) =>
     const timer = setTimeout(() => {
       try {
         child.kill();
-      } catch {
-        // Ignore kill error on timeout cleanup.
-      }
+      } catch {}
       finish(new Error(`Command '${cmd}' timed out after ${CLIPBOARD_TIMEOUT_MS}ms`));
     }, CLIPBOARD_TIMEOUT_MS);
     timer.unref?.();
@@ -280,10 +270,6 @@ async function readClipboardBytes(
   throw lastError ?? new ClipboardError(messages.noTool, "no_tool");
 }
 
-/**
- * Read a PNG image from the system clipboard.
- * Throws a `ClipboardError` with a user-facing message when there is no image or no tool.
- */
 export async function readClipboardImage({
   env = process.env,
   run = defaultRunner,
@@ -317,10 +303,6 @@ export async function readClipboardImage({
   return { data: bytes.toString("base64"), mimeType: "image/png" };
 }
 
-/**
- * Read UTF-8 text from the system clipboard.
- * Throws a `ClipboardError` when the clipboard is empty or no tool is available.
- */
 export async function readClipboardText({
   env = process.env,
   run = defaultRunner,
@@ -338,10 +320,6 @@ export async function readClipboardText({
   return text;
 }
 
-/**
- * Read clipboard content, preferring a PNG image and falling back to UTF-8 text.
- * Throws a `ClipboardError` only when neither image nor text can be read.
- */
 export async function readClipboardContent(options: ClipboardOptions = {}): Promise<ClipboardContent> {
   try {
     const image = await readClipboardImage(options);
@@ -373,12 +351,6 @@ function writeOsc52Fallback(text: string, env: NodeJS.ProcessEnv, writeStdout?: 
   return true;
 }
 
-/**
- * Write UTF-8 text to the system clipboard, falling back to `tmux load-buffer -w` inside
- * tmux and then to OSC 52 on TTYs (SSH) when native clipboard tools are unavailable or fail.
- * Resolves `true` when only OSC 52 was emitted, so delivery could not be confirmed.
- * Throws a `ClipboardWriteError` when no tool is available and OSC 52 cannot be emitted.
- */
 export async function writeClipboardText(
   text: string,
   { env = process.env, run = defaultWriteRunner, platform = process.platform, writeStdout }: ClipboardWriteOptions = {},

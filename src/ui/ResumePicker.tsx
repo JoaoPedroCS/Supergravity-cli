@@ -39,9 +39,7 @@ export type ResumeListState =
 
 export interface ResumePickerProps {
   listState: ResumeListState;
-  /** Optional local per-session metadata overrides (`sessions.json`). */
   localMeta?: SessionLocalMetaMap;
-  /** Initial title filter (`/resume <text>`); typing refines it. */
   filter?: string;
   rows?: number;
   columns?: number;
@@ -50,7 +48,6 @@ export interface ResumePickerProps {
   onClose(): void;
 }
 
-// Border (2) + title (1) + spacers (2) + note/footer (2) + indicators (1).
 const CHROME_ROWS = 8;
 const PURE_ENTER_RE = /^[\r\n]+$/;
 
@@ -66,10 +63,8 @@ export function ResumePicker({
 }: ResumePickerProps): React.JSX.Element {
   const { accent, semantic } = useTheme();
   const { rows: effectiveRows, columns: effectiveColumns } = useTerminalSize(columns, rows);
-  // Border (2) + padding (2) + cursor and gap (2) leave the width for one line.
   const rowWidth = Math.max(10, effectiveColumns - 6);
   const [query, readQuery, setQuery] = useChunkSafeState(filter?.trim() ?? "");
-  // Prevent duplicate retry activations within the same stdin chunk before React re-renders.
   const retryPendingRef = useRef(false);
   useEffect(() => {
     retryPendingRef.current = false;

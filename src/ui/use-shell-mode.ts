@@ -6,12 +6,10 @@ import { isCtrlEnterSequence, splitTrailingEnter } from "./prompt-keys.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
-/** Per-session command state that outlives a session switch. Memory only, never `history.json`. */
 export interface SessionShellState {
   kill: { current: string };
   stash: string | null;
   recall: string[];
-  /** A command left in the prompt when the session was switched away. */
   draft: string | null;
 }
 
@@ -19,21 +17,12 @@ export interface ShellMode {
   active: boolean;
   memory: SessionShellState;
   isActive(): boolean;
-  /** Runs before every other prompt key; true when the key was handled here. */
   handleKey(input: string, key: Key, current: InputState): boolean;
-  /** A paste in command mode: plain text, never chips, images or an Enter. */
   handlePaste(text: string): boolean;
-  /** Ctrl+C on a command: drop it and leave command mode, without touching the prompt stash. */
   clear(): boolean;
-  /** Before a prompt draft is restored into the input: leave an empty command mode. */
   yieldToPrompt(): boolean;
 }
 
-/**
- * `!` command mode for the active-session prompt. A `!` typed alone on an empty draft enters
- * it; only a separate Enter runs the command (through `onRun`), and nothing typed here can
- * reach the prompt's submit, slash menu, history, queue or force-send paths.
- */
 export function useShellMode(args: {
   enabled: boolean;
   sessions?: Map<string, SessionShellState>;
@@ -59,7 +48,6 @@ export function useShellMode(args: {
     return state;
   };
 
-  // A command stays with the session it was typed in: park it on a switch, bring it back on return.
   useEffect(() => {
     const previous = keyRef.current;
     keyRef.current = sessionKey;
@@ -112,7 +100,6 @@ export function useShellMode(args: {
           setActive(true);
           return true;
         }
-        // `!cmd⏎` in one event (a paste without bracketed paste, a script): keep it as text, drop the Enter.
         const line = input.length > 1 && input.startsWith("!") ? splitTrailingEnter(input) : null;
         if (line === null) return false;
         commitState(insertAt(current, sanitizeInput(extractPrintableInput(line))));
@@ -123,7 +110,6 @@ export function useShellMode(args: {
         setActive(false);
         return true;
       }
-      // No force-send or completion for a command.
       if ((key.return && key.ctrl) || isCtrlEnterSequence(input) || key.tab) return true;
       if ((key.return && !key.shift && !key.meta) || /^\r+$/.test(input)) {
         run(current);
@@ -132,7 +118,6 @@ export function useShellMode(args: {
       if (input.length > 1 && !key.ctrl && !key.meta) {
         const line = splitTrailingEnter(input);
         if (line !== null) {
-          // A batched `cmd⏎` is text: only a separate Enter runs a command.
           commitState(insertAt(current, sanitizeInput(extractPrintableInput(line))));
           return true;
         }

@@ -32,7 +32,6 @@ export interface AgentsHeaderProps {
   columns: number;
   agyVersion?: string;
   accountTier?: AccountTier | null;
-  /** The selected row's shared-checkout line; adds one row to the header. */
   sharedLine?: string | null;
 }
 

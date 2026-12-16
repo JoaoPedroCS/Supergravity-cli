@@ -10,7 +10,6 @@ export interface SessionLabelProps {
   selected?: boolean;
 }
 
-/** Session title, rendered as a background color pill when a valid color is set. */
 export function SessionLabel({
   text,
   color,

@@ -20,17 +20,14 @@ import { freezeTaskSteps } from "./task-steps.js";
 import { isUnfinishedToolCall } from "./tool-call-model.js";
 import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 
-/** Return true when a turn is actively running (thinking, working, or awaiting approval). */
 export function isSessionTurnRunning(status: SessionStatus): boolean {
   return status === "thinking" || status === "working" || status === "waiting_approval";
 }
 
-/** Return true when a session is busy with a running turn or pending `ask_question`. */
 export function isSessionBusy(status: SessionStatus): boolean {
   return isSessionTurnRunning(status) || status === "waiting_input";
 }
 
-/** Map a live ACP session status to its compact switcher badge label. */
 export function mapStatusToBadge(status: SessionStatus): SessionBadge {
   switch (status) {
     case "thinking":
@@ -103,7 +100,6 @@ function errorEntry(id: string, text: string): TranscriptEntry {
   return { ...makeEntry(id, "system", text), tone: "error" };
 }
 
-/** Close a thought still streaming at the turn's end so it keeps its duration. */
 function endOpenThought(turn: TranscriptEntry, now: number): TranscriptEntry {
   const lastBlock = turn.blocks.at(-1);
   if (lastBlock?.kind !== "thought" || lastBlock.startedAt === undefined) return turn;
@@ -119,10 +115,6 @@ function interruptToolCalls(turn: TranscriptEntry): TranscriptEntry {
   };
 }
 
-/**
- * Stop reasons besides cancel and error after which no call of the turn can still finish,
- * with the notice shown under the turn so it does not read as a normal finish.
- */
 const CUT_SHORT_NOTICES: ReadonlyMap<string, string> = new Map([
   ["max_tokens", "Reply cut off: output token limit reached"],
   ["max_turn_requests", "Stopped: turn request limit reached"],
@@ -136,7 +128,6 @@ export function applyFinishLoad(
 ): SessionState {
   const next: SessionState = { ...freezeTaskSteps(releaseHeldEscape(session)), ...metadata };
   if (!options.replayed) {
-    // A finished replay leaves nothing running: any call it left open was cut off earlier.
     next.entries = flushActiveTurn(next.entries, next.activeTurn).map(interruptToolCalls);
     next.activeTurn = null;
     next.status = "idle";
@@ -214,7 +205,6 @@ export function applyCompleteTurn(
     }
   }
 
-  // A hidden keepalive that was cancelled or failed ends quietly, so a queued prompt can follow.
   const quiet = activeTurn?.hidden === true;
   const nextStatus: SessionStatus = hasPendingAsk
     ? "waiting_input"

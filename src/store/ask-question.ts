@@ -49,7 +49,6 @@ export function findLastPendingAskQuestion(toolCalls: ToolCallRecord[]): ToolCal
   return asPendingWithQuestions(findLastAskQuestion(toolCalls));
 }
 
-/** Questions of the latest pending `ask_question` in a session waiting for input. */
 export function findPendingAskQuestions(session: SessionState | null): AskQuestionItem[] | null {
   if (!session || session.status !== "waiting_input") {
     return null;

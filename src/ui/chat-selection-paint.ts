@@ -32,7 +32,6 @@ function squashPlainText(node: DOMElement): string {
   return stripSelectionAnsi(text.replaceAll("\r\n", "\n"));
 }
 
-/** Wrap text using the exact same wrap-ansi options as Ink's renderer. */
 export function wrapTextInkCompat(text: string, maxWidth: number): string[] {
   return formatTextLines(text, maxWidth);
 }
@@ -60,11 +59,6 @@ function formatTextLines(source: string, maxWidth: number, textWrap?: string): s
   return wrapAnsi(text, maxWidth, { trim: false, hard: true }).split("\n");
 }
 
-/**
- * For each wrapped row of `source` that Ink soft-wrapped into the next row, the whitespace
- * that rejoins them ("" inside a long word). Rows that end a source line, and rows that
- * cannot be traced back to `source`, get undefined.
- */
 function softWrapJoins(source: string, rows: readonly string[]): ViewportLine["joinNext"][] {
   const joins: ViewportLine["joinNext"][] = [];
   let pos = 0;
@@ -227,10 +221,6 @@ function paintViewportSlice(
   });
 }
 
-/**
- * Extract the visible viewport rows with per-row `minCol` bounds for
- * right-aligned subtrees.
- */
 export function extractVisibleRowsFromViewport(viewportNode: DOMElement | null): ViewportLine[] {
   const yoga = viewportNode?.yogaNode;
   if (!viewportNode || !yoga) {
@@ -241,18 +231,10 @@ export function extractVisibleRowsFromViewport(viewportNode: DOMElement | null):
   return paintViewportSlice(viewportNode, startContentRow, height);
 }
 
-/**
- * Extract the visible plain-text rows currently clipped inside `viewportNode`
- * using Ink's laid-out Yoga boxes and `contentOffsetY`.
- */
 export function extractVisibleLinesFromViewport(viewportNode: DOMElement | null): string[] {
   return extractVisibleRowsFromViewport(viewportNode).map((row) => row.text);
 }
 
-/**
- * Extract mounted rows with `minCol` metadata for an arbitrary inclusive
- * content-row range `[startRow, endRow]` inside `viewportNode`.
- */
 export function extractContentRowsFromViewport(
   viewportNode: DOMElement | null,
   startRow: number,
@@ -268,10 +250,6 @@ export function extractContentRowsFromViewport(
   return out;
 }
 
-/**
- * Extract mounted plain-text rows for an arbitrary inclusive content-row range
- * `[startRow, endRow]` inside `viewportNode`.
- */
 export function extractContentLinesFromViewport(
   viewportNode: DOMElement | null,
   startRow: number,

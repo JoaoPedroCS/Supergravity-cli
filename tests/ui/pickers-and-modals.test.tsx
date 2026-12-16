@@ -79,10 +79,6 @@ const END = "\u001b[F";
 /** Kitty-encoded Esc: no escape-timeout wait, so several can arrive in one tick. */
 const KITTY_ESC = "\u001b[27u";
 
-/**
- * A step is a key to press, or a check on the current frame: `sees`/`lacks` (substring
- * or RegExp) and `quiet` (none of the mounted callbacks has fired yet).
- */
 type Step = string | { sees?: (string | RegExp)[]; lacks?: (string | RegExp)[]; quiet?: boolean };
 
 async function mount(node: React.ReactElement, callbacks: Mock[] = []) {
@@ -458,7 +454,6 @@ const realPerformanceNow = performance.now.bind(performance);
 
 let enterGuardOffset = 0;
 
-/** Moves the modal's clock past its Enter guard instead of sleeping through it. */
 function pastEnterGuard(): void {
   enterGuardOffset += PERMISSION_ENTER_GUARD_MS;
   vi.spyOn(performance, "now").mockImplementation(() => realPerformanceNow() + enterGuardOffset);
@@ -469,8 +464,6 @@ describe("PermissionModal", () => {
   const longOld = `const message = "${"alpha ".repeat(12)}end";`;
   const longNew = `const message = "${"alpha ".repeat(6)}BETA ${"alpha ".repeat(5)}end";`;
 
-  // Every detail row fits the width, nothing is dropped: the rows of each logical
-  // line concatenate back to its source text, and colored spans stay aligned with them.
   it.each([
     ["long command", makePermission({ rawInput: { command: longCommand } }), 40, [longCommand]],
     [
@@ -499,7 +492,6 @@ describe("PermissionModal", () => {
     if (width === 3) expect(rows.map((row) => row.text)).toEqual(["界", "界 "]);
     if (width === 30) {
       const spanned = rows.filter((row) => row.spans && row.spans.length > 0);
-      // Both changed lines wrap onto several rows, each still carrying spans.
       expect(spanned.length).toBeGreaterThan(4);
     }
   });
@@ -525,7 +517,6 @@ describe("PermissionModal", () => {
 
   const lines = (count: number, name = "line") => Array.from({ length: count }, (_, i) => `${name} ${i}`);
   const scattered = (old: string[]) => old.map((line, i) => (i % 10 === 0 ? `${line} changed` : line));
-  /** Small gaps around unique anchors, each holding a line repeated everywhere. */
   const dupGaps = (side: "old" | "new") =>
     Array.from({ length: 3000 }, (_, i) => [
       `anchor ${i}`,
@@ -580,7 +571,6 @@ describe("PermissionModal", () => {
       name: "small gaps after the budget runs out still keep every anchor",
       old: dupGaps("old"),
       next: dupGaps("new"),
-      // Enough for the first Myers attempt and the anchor pass, none left for the gaps.
       workBudget: 40_000,
       stats: { added: 9000, removed: 9000 },
       kept: lines(3000, "anchor"),
@@ -592,7 +582,6 @@ describe("PermissionModal", () => {
     expect(ops.filter((o) => o.op !== "-").map((o) => o.line)).toEqual(next);
     if (stats) expect(computeDiffStats(ops)).toEqual(stats);
     if (kept) expect(ops.filter((o) => o.op === " ").map((o) => o.line)).toEqual(kept);
-    // Within each hunk, removals come before additions.
     for (let i = 1; i < ops.length; i += 1) {
       if (ops[i]!.op === "-") expect(ops[i - 1]!.op).not.toBe("+");
     }
@@ -604,7 +593,6 @@ describe("PermissionModal", () => {
     const modal = (permission: PendingPermission, extra: Record<string, unknown> = {}) =>
       React.createElement(PermissionModal, { permission, onSelect, onCancel, ...extra });
 
-    // The app's precomputed detail lines win over building them again.
     const prepared = await mount(
       modal(makePermission({ rawInput: { command: "unprepared command" } }), {
         detailLines: [{ text: "Prepared permission detail" }],
@@ -613,7 +601,6 @@ describe("PermissionModal", () => {
     await prepared.run({ sees: ["Prepared permission detail"], lacks: ["unprepared command"] });
     await prepared.unmount();
 
-    // A long command is shown in full, dangerous tail included.
     const long = await mount(
       modal(makePermission({ toolCallId: "tc-long", rawInput: { command: longCommand } }), {
         maxDetailRows: 200,
@@ -658,12 +645,10 @@ describe("PermissionModal", () => {
       END,
       atEnd,
       { quiet: true },
-      // ↑ wraps from the first option to the last.
       UP,
       ENTER,
     );
     expect(onSelect).toHaveBeenLastCalledWith("reject_always", expect.objectContaining({ toolCallId: "tc-diff" }));
-    // ↓ wraps back to the first, then moves on to the second option.
     await diff.run(DOWN, DOWN, ENTER);
     expect(onSelect).toHaveBeenLastCalledWith("allow_always", expect.objectContaining({ toolCallId: "tc-diff" }));
     expect(onCancel).not.toHaveBeenCalled();
@@ -677,7 +662,6 @@ describe("PermissionModal", () => {
     const onSelect = vi.fn();
     const onCancel = vi.fn();
     const shown = (requestId: string) => expect.objectContaining({ requestId });
-    // Queued requests for the same tool call differ only by requestId.
     const modal = (requestId: string, extra: Partial<PendingPermission> = {}) =>
       React.createElement(PermissionModal, {
         permission: makePermission({ requestId, ...extra }),
@@ -686,25 +670,20 @@ describe("PermissionModal", () => {
       });
 
     const view = await mount(modal("req-1"), [onSelect, onCancel]);
-    // A stray Enter right after the modal opens does not approve.
     await view.run({ lacks: [/\d+ of \d+/] }, ENTER, { quiet: true });
     vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
     await view.run(DOWN, ENTER);
     expect(onSelect).toHaveBeenLastCalledWith("allow_always", shown("req-1"));
 
-    // Another request queued behind the current one shows the position, keeps the
-    // selection and does not restart the guard.
     await view.rerender(modal("req-1", { queuePosition: 1, queueLength: 2 }));
     await view.run({ sees: ["Run shell command (1 of 2)"] }, ENTER);
     expect(onSelect).toHaveBeenCalledTimes(2);
     expect(onSelect).toHaveBeenLastCalledWith("allow_always", shown("req-1"));
 
-    // Advancing to the next request restarts the guard and the selection.
     await view.rerender(modal("req-2", { queuePosition: 1, queueLength: 1 }));
     vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
     await view.run({ lacks: ["1 of 1"] }, ENTER);
     expect(onSelect).toHaveBeenCalledTimes(2);
-    // Esc denies at once, inside the guard window.
     await view.run(ESC);
     expect(onCancel).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
@@ -713,8 +692,6 @@ describe("PermissionModal", () => {
     expect(onSelect).toHaveBeenLastCalledWith("allow_once", shown("req-2"));
   });
 
-  // With a prompt draft, nothing is selected, so a stray Enter (typed for the prompt)
-  // approves nothing until an arrow key picks an option.
   it.each([
     ["↓ picks the first option", DOWN, "Allow once", "allow_once"],
     ["↑ picks the last option", UP, "Reject always", "reject_always"],
@@ -742,7 +719,6 @@ describe("PermissionModal", () => {
     expect(onSelect).toHaveBeenCalledWith(optionId, expect.objectContaining({ toolCallId: "tc-1" }));
   });
 
-  // Title near the 46-column wrap width at 50 columns, with and without a queue label.
   it.each([
     ["44-char title, no queue", "t".repeat(44), undefined],
     ["45-char title, no queue", "t".repeat(45), undefined],
@@ -857,7 +833,6 @@ describe("AskQuestionPicker", () => {
   const color: AskQuestionItem = { question: "Pick a color", options: ["Red", "Blue", "Green"] };
   const multi: AskQuestionItem = { question: "Pick tags", options: ["A", "B"], is_multi_select: true };
 
-  // questions + keys -> the one answer submitted (null: nothing), or a dismissal.
   it.each([
     [
       "single-select submits the plain option text",
@@ -1026,16 +1001,12 @@ describe("AskQuestionPicker", () => {
         [onSubmit, onDismiss],
       );
 
-      // Early Enter right after open is consumed without advancing or submitting.
       await picker.run({ sees: ["First?"] }, ENTER, { sees: ["First?"], quiet: true });
-      // Repeated Enter in one chunk during the guard is consumed and refreshes the guard.
       now += 100;
       await picker.run(`${ENTER}${ENTER}`, { sees: ["First?"], quiet: true });
-      // 200ms after the refreshed guard is still blocked; navigation still works.
       now += 200;
       await picker.run(DOWN, ENTER, { sees: ["First?"], quiet: true });
 
-      // Past 250ms: an unrelated rerender with the same questions reference does not reset the guard.
       now += ASK_QUESTION_ENTER_GUARD_MS;
       await picker.rerender(
         React.createElement(AskQuestionPicker, {
@@ -1045,22 +1016,18 @@ describe("AskQuestionPicker", () => {
           onDismiss,
         }),
       );
-      // Repeated Enter in one chunk advances once to Q2 and consumes the trailing Enter.
       await picker.run(`${ENTER}${ENTER}`, { sees: ["Second?"], quiet: true });
 
-      // Q2 is guarded for 250ms; Esc (Back) works immediately inside the guard window.
       now += 200;
       await picker.run(ENTER, { sees: ["Second?"], quiet: true });
       await picker.run(ESC, { sees: ["First?"], quiet: true });
 
-      // Returning via Back restarts the 250ms Enter guard on Q1.
       await picker.run(ENTER, { sees: ["First?"], quiet: true });
       now += 200;
       await picker.run(ENTER, { sees: ["First?"], quiet: true });
       now += ASK_QUESTION_ENTER_GUARD_MS;
       await picker.run(ENTER, { sees: ["Second?"], quiet: true });
 
-      // Replacement questions restart the 250ms guard even after Q2's guard has elapsed.
       now += ASK_QUESTION_ENTER_GUARD_MS;
       const replacement: AskQuestionItem[] = [{ question: "Replaced?", options: ["X", "Y"] }];
       await picker.rerender(
@@ -1075,7 +1042,6 @@ describe("AskQuestionPicker", () => {
       now += ASK_QUESTION_ENTER_GUARD_MS - 1;
       await picker.run(ENTER, { quiet: true });
       now += ASK_QUESTION_ENTER_GUARD_MS;
-      // Repeated Enter in one chunk after guard submits exactly one unmodified answer.
       await picker.run(`${ENTER}${ENTER}`);
       expect(onSubmit.mock.calls).toEqual([["X"]]);
       expect(onDismiss).not.toHaveBeenCalled();
@@ -1099,19 +1065,16 @@ describe("AskQuestionPicker", () => {
         [onSubmit, onDismiss],
       );
 
-      // Inside the guard window, Space toggle, arrow navigation, Other editing and Esc-stop-editing all work.
       await picker.run(" ", DOWN, " ", DOWN, "Z", "\x7f", "C", ESC, {
         sees: ["[x] A", "[x] B", "Other: C"],
         quiet: true,
       });
-      // Enter is still guarded until 250ms elapses.
       await picker.run(ENTER, { quiet: true });
       now += ASK_QUESTION_ENTER_GUARD_MS;
       await picker.run(ENTER);
       expect(onSubmit.mock.calls).toEqual([["A, B, C"]]);
       expect(onDismiss).not.toHaveBeenCalled();
 
-      // Esc dismisses immediately inside the guard window.
       const onDismiss2 = vi.fn();
       const picker2 = await mount(
         React.createElement(AskQuestionPicker, {
@@ -1142,7 +1105,6 @@ describe("shared picker primitives", () => {
     expect(targets[0]!.text).toHaveLength(50_000);
   });
 
-  // key -> confirm or cancel, with and without focusConfirm.
   it.each([
     ["y", false, "confirm"],
     ["Y", false, "confirm"],
@@ -1255,7 +1217,6 @@ describe("new-session settings", () => {
       await vi.waitFor(() => expect(modelRequested).toBe(true));
       expect(configIds).toEqual([]);
       releaseModel();
-      // thought_level is still held, so mode can only arrive if both run concurrently.
       await vi.waitFor(() => {
         expect(configIds).toEqual(expect.arrayContaining(["thought_level", "mode"]));
       });
@@ -1300,7 +1261,6 @@ describe("new-session settings", () => {
       const plainSession = store.getSession(plainId)!;
       expect(plainSession.role).toBeUndefined();
 
-      // /clear on a plain session while orchestrator is enabled must keep it plain (not planner).
       const replacement = await resetCurrentSessionInPlace(client, store, plainSession);
       expect(store.getSession(replacement.sessionId)?.role).toBeUndefined();
       expect(store.getSessionLocalMeta(replacement.sessionId)?.role).toBeUndefined();
@@ -1342,7 +1302,6 @@ describe("ModelPicker", () => {
     };
   }
 
-  // hasHistory + keys -> onSelect(model, effort) at once, after the uncached warning, or not at all.
   it.each([
     [
       "empty session: a new model is selected at once",
@@ -1397,8 +1356,6 @@ describe("ModelPicker", () => {
   });
 
   it("Orchestrator presets: Enter/→ opens the read-only breakdown, ←/Esc go back, mid-session switches confirm, planner-only active marker, scroll kept", async () => {
-    // 1. Enter or → opens the preset sub-view; ↑/↓ update the read-only Planner/Executor breakdown.
-    // Without onSelectCustomOrchestrator there is no Custom row: presets only.
     const browse = picker(modelSession({ modelId: "gemini-4-neon", availableModels: orchestratorModels }), {
       onSelectCustomOrchestrator: undefined,
     });
@@ -1425,7 +1382,6 @@ describe("ModelPicker", () => {
       { sees: ["❯ Carbon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "● high", "(read-only)"], lacks: ["Gemini 4 Neon"] },
       DOWN,
       { sees: ["❯ Argon", "Gemini 4 Argon", "○ preset"] },
-      // ← and Esc return to the model list with Orchestrator still focused; nothing is chosen.
       LEFT,
       { sees: ["Select model", "▎ [OR] Orchestrator"], quiet: true },
       ENTER,
@@ -1435,7 +1391,6 @@ describe("ModelPicker", () => {
     );
     await view.unmount();
 
-    // 2. With history a preset switch asks first; n/Esc return to the sub-view, y selects.
     const confirm = picker(modelSession({ modelId: "gemini-4-neon", availableModels: orchestratorModels }), {
       hasHistory: true,
       onSelectCustomOrchestrator: undefined,
@@ -1460,7 +1415,6 @@ describe("ModelPicker", () => {
     expect(confirm.onSelect.mock.calls).toEqual([["gemini-pro-orchestrator", undefined]]);
     await confirmView.unmount();
 
-    // 3. The active marker and initial focus follow role === "planner", not the config alone.
     const orchestratorConfig = {
       ...DEFAULT_ORCHESTRATOR_CONFIG,
       enabled: true,
@@ -1496,7 +1450,6 @@ describe("ModelPicker", () => {
       await roleView.unmount();
     }
 
-    // 4. Moving up inside a scrolled preset window keeps the window (no reset to the top).
     const scroll = picker(
       modelSession({
         modelId: "gemini-4-neon",
@@ -1510,7 +1463,6 @@ describe("ModelPicker", () => {
       { columns: 100, maxVisibleModels: 2 },
     );
     const scrollView = await mount(scroll.element);
-    // Custom, Neon, Argon, Carbon with a window of 2: after ↓↓↑ the window stays on Neon + Argon.
     await scrollView.run(DOWN, ENTER, DOWN, DOWN, UP, { sees: ["❯ Neon", "Argon"], lacks: ["Custom Orchestrator"] });
   });
 
@@ -1551,7 +1503,6 @@ describe("ModelPicker", () => {
       );
       const view = await mount(p.element);
       await view.run(
-        // Neon, Carbon, Hydrogen, then Orchestrator: Enter opens presets, Enter again opens Custom.
         DOWN,
         DOWN,
         DOWN,
@@ -1575,7 +1526,6 @@ describe("ModelPicker", () => {
         TAB,
         RIGHT,
         { sees: ["[high]"] },
-        // Executor row starts on Hydrogen (medium); → cycles its effort, [ and ] step it.
         DOWN,
         RIGHT,
         { sees: [/xhigh/i] },
@@ -1646,7 +1596,6 @@ describe("ModelPicker", () => {
     });
   });
 
-  // Every view fits its height budget.
   it.each([
     [
       "CustomOrchestratorView at 60 columns, with the xhigh executor warning",
@@ -1789,7 +1738,6 @@ describe("ModelPicker", () => {
 describe("EffortPicker", () => {
   const orchestrator = { modelId: "gemini-pro-orchestrator-neon", thoughtLevel: "", availableThoughtLevels: [] };
 
-  // keys -> onSelect calls and onClose calls. Orchestrator has a fixed effort: only a notice, closed by Enter/Esc.
   it.each([
     ["Enter applies for this session", {}, [RIGHT, ENTER], [["high", { saveAsDefault: false }]], 0],
     ["← then Enter", {}, [LEFT, ENTER], [["low", { saveAsDefault: false }]], 0],
@@ -1834,7 +1782,6 @@ describe("EffortPicker", () => {
     }));
   }
 
-  // Measured "≈N× vs medium" needs >= 5 turns on both the shown level and the default (medium).
   it.each([
     ["5 turns on high and medium", 5, 5, [], true],
     ["on the default level itself", 5, 5, [LEFT], false],
@@ -1874,7 +1821,6 @@ describe("ConfigPicker", () => {
     expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
   });
 
-  // A legacy alias marks its canonical accent as current; Enter selects from there.
   it.each([
     ["cyan", "teal", [DOWN, DOWN, ENTER], "indigo"],
     ["green", "mint", [ENTER], "mint"],
@@ -1924,7 +1870,6 @@ describe("<SettingsModal />", () => {
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
-    // Stats come from the store only once the Stats tab is first shown.
     const turns = makeStatsTurns();
     const getTurns = vi.fn(() => turns);
     const statsStore: LocalStatsStore = { getTurns, recordTurn: vi.fn(), subscribe: vi.fn(() => () => {}) };
@@ -1953,7 +1898,6 @@ describe("<SettingsModal />", () => {
     expect(props.onClose).toHaveBeenCalledTimes(1);
     await view.unmount();
 
-    // No session: global status rows, "no session" for session rows; every tab still renders.
     const noSession = await mount(
       React.createElement(
         SettingsModal,
@@ -1971,7 +1915,6 @@ describe("<SettingsModal />", () => {
     );
     await noSession.unmount();
 
-    // Each Esc in one tick unwinds one level: editor, then search query/focus, then the modal.
     const onClose = vi.fn();
     const esc = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose })), [
       onClose,
@@ -1987,7 +1930,6 @@ describe("<SettingsModal />", () => {
     const editing = await mount(
       React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose: onCloseEditing })),
     );
-    // Auto-compact threshold is the 10th row.
     await editing.run(
       ...Array<string>(9).fill(DOWN),
       ENTER,
@@ -1996,7 +1938,6 @@ describe("<SettingsModal />", () => {
     );
     expect(onCloseEditing).toHaveBeenCalledTimes(1);
     onCloseEditing.mockClear();
-    // "compact" also matches Header size and Chrome: move to the Auto-compact row before editing.
     await editing.run(
       "compact",
       DOWN,
@@ -2049,7 +1990,6 @@ describe("<SettingsModal />", () => {
       });
       return raw;
     };
-    // Foreground/background color parameters: 30-37, 38;…, 39-47, 48;…, 90-97, 100-107.
     const COLOR_SGR = /\u001b\[(?:[0-9]+;)*(?:3[0-9]|4[0-9]|9[0-7]|10[0-7])(?:;[0-9]+)*m/;
     try {
       expect(await renderPanel("truecolor")).toMatch(COLOR_SGR);
@@ -2059,7 +1999,6 @@ describe("<SettingsModal />", () => {
     }
   });
 
-  // Config tab: keys (often a search, then Enter/Space) -> onUpdateConfig patches and onClose calls.
   it.each<[string, Partial<LocalConfig>, Step[], object[], number?]>([
     [
       "Default model cycles from the session catalog; the mode row shows its description",
@@ -2158,7 +2097,6 @@ describe("<SettingsModal />", () => {
       [],
       1,
     ],
-    // Auto-compact threshold: inline editor, validated on Enter; empty or "default" clears it.
     [
       "auto-compact rejects 'off'",
       {},
@@ -2285,7 +2223,6 @@ describe("<SettingsModal />", () => {
     for (const pct of ["4%", "35%", "8%"]) expect(line).toContain(pct);
     await narrow.unmount();
 
-    // Height budgets that select the compact and ultra-compact bucket summaries (no quota ring).
     for (const [maxHeightRows, summary] of [
       [8, "5h: 12% used"],
       [5, /5h 12%.*Weekly 4%.*5h 35%.*Weekly 8%/],
@@ -2297,13 +2234,11 @@ describe("<SettingsModal />", () => {
   });
 
   it("Stats tab: heatmap, models, totals, streak and breakdown; t cycles All time / 7d / 30d", async () => {
-    // Fixed clock just after a DST change: turns sit at local noon, so days never shift.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 2, 10, 12));
     const view = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "stats" })));
     await view.run(
       {
-        // 12k total = 5500 + 1800 + 3100 + 1600; four active days, a 3-day streak.
         sees: [
           "All time",
           /[·░▒▓█]/,
@@ -2321,7 +2256,6 @@ describe("<SettingsModal />", () => {
         ],
       },
       "t",
-      // The 20-day-old claude turn is outside 7d but inside 30d.
       { sees: ["7d", "6.5k"], lacks: ["claude-opus-5-5"] },
       "t",
       { sees: ["30d", "claude-opus-5-5"] },
@@ -2433,7 +2367,6 @@ describe("<ResumePicker />", () => {
     }
   });
 
-  // Builder sessions are never listed; a filter matches titles case-insensitively.
   it.each([
     [undefined, ["Planner session", "Normal session"], ["Ephemeral builder"]],
     ["  NORMAL ", ["Normal session"], ["Planner session", "Ephemeral builder"]],
@@ -2541,7 +2474,6 @@ describe("<ResumePicker />", () => {
       expect(frame).toContain("Deploy checklist");
       expect(frame).not.toContain("Unrelated task");
       expect(frame).not.toContain("\u001b[31m");
-      // The filtered-out session still shares the second ID’s prefix.
       expect(frame).toContain("session-2026-12-14-a");
       expect(frame).toContain("session-2026-12-14-b🐞");
 
@@ -2587,7 +2519,6 @@ describe("<ResumePicker />", () => {
         .split("\n")
         .filter((line) => line.includes("Same"));
       expect(lines).toHaveLength(2);
-      // Both rows have identical titles and timestamps yet stay visibly distinct at 40 columns.
       expect(lines[0]!.replace("›", " ")).not.toBe(lines[1]!.replace("›", " "));
       expect(lines[0]!).toContain("10m ago");
       expect(lines[1]!).toContain("10m ago");
@@ -2616,7 +2547,6 @@ describe("<ResumePicker />", () => {
     const ids = computeDistinguishingIds([loneHighZ, rawColored, astralMid, unique, rawPlain, loneHighA]);
     expect(ids.get(rawPlain)).toEqual({ label: "session-2026-12-14-same", widened: true });
     expect(ids.get(rawColored)).toEqual({ label: "session-2026-12-14-same", widened: true });
-    // Lone high surrogates still match each other across an intervening astral code point.
     expect(ids.get(loneHighA)).toEqual({ label: "prefix-1234-\uD83Da", widened: true });
     expect(ids.get(loneHighZ)).toEqual({ label: "prefix-1234-\uD83D\uFFFF", widened: true });
     expect(ids.get(astralMid)).toEqual({ label: "prefix-1234-🐞", widened: true });
@@ -2806,7 +2736,6 @@ describe("SettingsModal tabs, colors and motion", () => {
     });
     expect(instance.lastFrame() ?? "").toContain("compact");
     expect(instance.lastFrame() ?? "").toContain("Auto-compact threshold");
-    // "Header size" and "Chrome" also match "compact"; move to the Auto-compact row and edit it.
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
@@ -2869,10 +2798,8 @@ describe("SettingsModal tabs, colors and motion", () => {
       );
 
       await waitForFrame(view.getLastFrame, (frame) => frame.includes("? for shortcuts"));
-      // Dark statusWarning (#FBBF24 -> 251;191;36) is used for "▸▸ auto" in the footer.
       await waitForFrame(view.getLastRawFrame, (raw) => raw.includes("38;2;251;191;36"));
 
-      // Open Settings › Config via /config, filter to "theme", cycle auto -> dark -> light.
       await act(async () => {
         view!.stdin.write("/config");
       });
@@ -2893,15 +2820,12 @@ describe("SettingsModal tabs, colors and motion", () => {
         view!.stdin.write("\r");
       });
       await waitForFrame(view.getLastFrame, () => loadLocalConfig(configPath).theme === "light");
-      // Close Settings (clear search, then close modal).
       await pressEsc(view.stdin);
       await pressEsc(view.stdin);
       await waitForFrame(view.getLastFrame, (frame) => !frame.includes("Quota polling"));
 
-      // Light statusWarning (#9A5B00 -> 154;91;0) is now rendered live without restart.
       await waitForFrame(view.getLastRawFrame, (raw) => raw.includes("38;2;154;91;0"));
 
-      // Toggle colorblind via /config set and verify live re-theming and /config get.
       await act(async () => {
         view!.stdin.write("/config set colorblind true");
       });
@@ -2911,7 +2835,6 @@ describe("SettingsModal tabs, colors and motion", () => {
       });
       await waitForFrame(view.getLastFrame, (frame) => frame.includes("Set colorblind = true"));
       expect(loadLocalConfig(configPath).colorblind).toBe(true);
-      // Light colorblind statusWarning (#946200 -> 148;98;0) is rendered live.
       await waitForFrame(view.getLastRawFrame, (raw) => raw.includes("38;2;148;98;0"));
 
       await act(async () => {
@@ -2923,7 +2846,6 @@ describe("SettingsModal tabs, colors and motion", () => {
       });
       await waitForFrame(view.getLastFrame, (frame) => frame.includes("Set theme = dark"));
       expect(loadLocalConfig(configPath).theme).toBe("dark");
-      // Dark colorblind statusWarning (#F0E442 -> 240;228;66) is rendered live.
       await waitForFrame(view.getLastRawFrame, (raw) => raw.includes("38;2;240;228;66"));
 
       await act(async () => {
@@ -3937,7 +3859,6 @@ describe("/diff overlay", () => {
     await waitForFrame(frame, (f) => f.includes("+ staged-one"));
     expect(frame()).toMatch(/Not attributed to sessions/);
     for (const group of ["Staged (1)", "Unstaged (1)", "Untracked (1)"]) expect(frame()).toContain(group);
-    // Side by side: the first file row and the first diff row share a terminal row.
     expect(
       frame()
         .split("\n")

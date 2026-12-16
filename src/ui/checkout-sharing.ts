@@ -6,7 +6,6 @@ import type { BadgeSummary } from "../types/acp.js";
 import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 import { resolveBadgeParentId, resolveBadgeRole } from "./AgentsSessionList.js";
 
-/** Combine live session badges with unloaded persisted open sessions for Agents and chat sharing. */
 export function mergeOpenSessionBadges(
   liveBadges: readonly BadgeSummary[],
   persistedSessions: readonly PersistedOpenSession[],
@@ -39,7 +38,6 @@ export function mergeOpenSessionBadges(
   return restored.length === 0 ? (liveBadges as BadgeSummary[]) : [...liveBadges, ...restored];
 }
 
-/** What the Agents list shows beside a row: its branch (or commit) and whether it is shared. */
 export interface CheckoutMark {
   shared: boolean;
   ref?: string;
@@ -47,20 +45,17 @@ export interface CheckoutMark {
 
 export interface CheckoutSharing {
   marks: ReadonlyMap<string, CheckoutMark>;
-  /** "Shares <folder> with N other sessions" for a shared row, else null. */
   describe(sessionId: string): string | null;
 }
 
 const samePath = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
 
-/** Rows with the same key edit the same files; unknown and unavailable checkouts have none. */
 export function checkoutKey(checkout: CheckoutInfo | undefined): string | null {
   if (checkout?.kind === "git") return `git:${samePath(checkout.toplevel)}`;
   if (checkout?.kind === "folder") return `dir:${samePath(checkout.cwd)}`;
   return null;
 }
 
-/** A checkout's branch, or its short commit when HEAD is detached; hidden marks spelled out. */
 export function refLabel(checkout: CheckoutInfo | undefined): string | undefined {
   if (checkout?.kind !== "git") return undefined;
   const label = cleanTranscriptText(checkout.branch ?? checkout.head ?? "").trim();
@@ -72,11 +67,6 @@ function folderLabel(checkout: CheckoutInfo): string {
   return stripTerminalControls(path.basename(folder) || folder);
 }
 
-/**
- * Which rows share a checkout with another team. A Builder with a known parent belongs to
- * its Planner's team; every other session is a team of its own. A team sharing a checkout
- * with itself is not marked.
- */
 export function computeCheckoutSharing(
   badges: readonly BadgeSummary[],
   localMeta?: SessionLocalMetaMap,

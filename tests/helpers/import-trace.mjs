@@ -1,9 +1,3 @@
-// Loaded with `node --import <this file>`: prints one `IMPORT_TRACE <specifier>`
-// line to stderr for each resolve of the UI or ACP SDK packages, and one
-// `UI_MODULE_TRACE <url>` line for resolved UI, mascot, react-runtime or cli
-// modules, so tests can check that a code path never loads them, without timing
-// anything. On exit it also prints one `REACT_BUILD {...}` line naming the build
-// (production, development or mixed) of each React package that actually ran.
 import { createRequire, registerHooks } from "node:module";
 
 const TRACED_PACKAGES = /^(ink|react|react-reconciler|scheduler|@agentclientprotocol\/sdk)(\/|$)/;

@@ -111,11 +111,6 @@ function createRows(length: number): ScoreRows {
   };
 }
 
-/**
- * Score a case-insensitive subsequence match of `query` against `candidate`.
- * Returns `null` when `query` is not a subsequence, `0` when `query` is empty,
- * and higher scores for exact > prefix > word/slash/hyphen boundary > contiguous > sparse.
- */
 export function fuzzyScore(query: string, candidate: string): number | null {
   const candidateLower = candidate.toLowerCase();
   return scoreLowered(query.toLowerCase(), candidate, candidateLower, createRows(candidateLower.length));
@@ -127,7 +122,6 @@ interface ScoredEntry<T> {
   index: number;
 }
 
-/** True when `a` ranks worse than `b` (min-heap puts the worst top-K item at index 0). */
 function isWorse<T>(a: ScoredEntry<T>, b: ScoredEntry<T>): boolean {
   return a.score !== b.score ? a.score < b.score : a.index > b.index;
 }
@@ -169,12 +163,6 @@ function siftDown<T>(heap: ScoredEntry<T>[], idx: number): void {
   }
 }
 
-/**
- * Filter and rank `items` by `fuzzyScore(query, getText(item))` descending,
- * preserving original order on ties and when `query` is empty.
- * `getLowerText` may supply a pre-lowercased key for repeated searches.
- * When `limit` is provided, only the top `limit` ranked items are returned.
- */
 export function fuzzyFilter<T>(
   items: readonly T[],
   query: string,

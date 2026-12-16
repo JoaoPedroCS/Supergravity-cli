@@ -23,9 +23,7 @@ export { INK_RENDER_OPTIONS };
 export type TuiStdout = Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "isTTY" | "prependListener" | "off">;
 
 export interface TuiController {
-  /** Restores mouse reporting, auto-wrap, smooth resize wrapper, and unmounts Ink. */
   restoreTerminal(): void;
-  /** Disposes UI-owned background probes (remote control). */
   dispose(): void;
 }
 
@@ -36,13 +34,9 @@ export interface RunTuiOptions {
   mouseEnabled: boolean;
   detectedBackground: ThemeBackground;
   internalErrors: InternalErrorChannel;
-  /** Runs immediately before Ink mounts to hand off buffered OSC 11 input. */
   handoffInput?: () => void;
-  /** Runs immediately before Ink mounts (e.g. erases the boot status line). */
   beforeMount?: () => void;
-  /** Test seam for Ink's `render`. */
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
-  /** Exposes terminal restoration and probe disposal handles to signal/fatal handlers. */
   onControllerReady?: (controller: TuiController) => void;
 }
 
@@ -54,7 +48,6 @@ export interface RunTuiResult {
 const RESUME_HINT_TITLE_MAX_CHARS = 60;
 const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
 
-/** Dim line printed on the primary screen after exit when the session has a transcript. */
 export function formatResumeHint(store: SessionStore): string | null {
   const session = store.getActiveSession();
   if (!session || session.entries.length === 0) {
@@ -66,7 +59,6 @@ export function formatResumeHint(store: SessionStore): string | null {
     firstPrompt: session.firstPrompt,
     overrideTitle: store.getSessionLocalMeta(session.sessionId)?.title,
   });
-  // agy titles are model-generated and unbounded, and this line reaches the shell's own screen.
   const chars = Array.from(stripTerminalControls(text));
   const title =
     chars.length > RESUME_HINT_TITLE_MAX_CHARS
@@ -75,11 +67,6 @@ export function formatResumeHint(store: SessionStore): string | null {
   return `${dim(`Session "${title}" saved · resume with: sgy, then /resume`)}\n`;
 }
 
-/**
- * Mount the interactive `<App />` over a bootstrapped engine, manage terminal modes
- * (alternate screen, mouse reporting, auto-wrap, smooth resize, Ctrl+Z suspend/resume),
- * and return the exit code and optional resume hint once Ink exits.
- */
 export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
   const { engine, stdout, alternateScreen, mouseEnabled, detectedBackground, internalErrors } = options;
   const renderApp = options.render ?? render;
@@ -92,24 +79,18 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
   let autowrapDisabled = false;
   let terminalReleased = false;
 
-  // Unmounting Ink leaves the alternate screen and shows the cursor again; it is
-  // safe to call more than once. Also restore mouse reporting and auto-wrap.
   const restoreModes = (): void => {
     if (mouseReportingActive) {
       mouseReportingActive = false;
       try {
         stdout.write(DISABLE_SGR_MOUSE);
-      } catch {
-        // Ignore teardown write errors; best-effort restore.
-      }
+      } catch {}
     }
     if (autowrapDisabled) {
       autowrapDisabled = false;
       try {
         stdout.write(ENABLE_AUTOWRAP);
-      } catch {
-        // Ignore teardown write errors; best-effort restore.
-      }
+      } catch {}
     }
   };
 
@@ -122,9 +103,7 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
     restoreModes();
     try {
       inkInstance?.unmount();
-    } catch {
-      // Ignore teardown errors; the terminal state is restored best-effort.
-    }
+    } catch {}
   };
 
   const dispose = (): void => {
@@ -133,7 +112,6 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
     remoteControl?.dispose();
   };
 
-  // Ctrl+Z leaves and re-enters sgy's own modes around a suspend; never after exit began.
   let suspendedModes: { mouse: boolean; autowrap: boolean } | null = null;
   const terminalModes = {
     leave: (): void => {

@@ -2,24 +2,25 @@ import path from "node:path";
 import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
 import { isValidInstanceName, type RemoteControl, type RemoteControlStatus } from "../../acp/remote-control.js";
-import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
 import { baseModelId, isOrchestratorModel, isValidEffortLevel, VALID_EFFORT_LEVELS } from "../../domain/models.js";
+import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
 import {
-  resolveOrchestratorConfig,
   type ChatDetail,
   type LocalConfig,
   type LocalConfigPatch,
   type OrchestratorConfigPatch,
+  resolveOrchestratorConfig,
   type ThemePreference,
 } from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { SessionState } from "../../types/acp.js";
+import { fileExistsSync, isDirectorySync } from "../../util/file-system.js";
 import { errorMessage } from "../../util/guards.js";
 import { resolveUserPath } from "../../util/workspace-path.js";
-import { fileExistsSync, isDirectorySync } from "../../util/file-system.js";
 import type { AcpClientLike } from "../App.js";
-import { copyNotice, extractCopyTargets, type ClipboardTextWriter } from "../copy-targets.js";
+import { type ClipboardTextWriter, copyNotice, extractCopyTargets } from "../copy-targets.js";
+import { createSessionWithDefaults, type NewSessionDefaults, resetCurrentSessionInPlace } from "../new-session.js";
 import { normalizeSessionColor, SESSION_ACCENT_COLORS } from "../session-colors.js";
 import {
   AGY_BUILTIN_COMMANDS,
@@ -28,9 +29,8 @@ import {
   type ParsedSlashCommand,
   type PickerKind,
 } from "../slash-commands.js";
-import { createSessionWithDefaults, resetCurrentSessionInPlace, type NewSessionDefaults } from "../new-session.js";
-import type { Overlay } from "./overlay.js";
 import { pickViewTarget, transcriptToolRowWidth } from "../tool-call-view.js";
+import type { Overlay } from "./overlay.js";
 
 export interface SlashContext {
   session: SessionState;
@@ -38,35 +38,21 @@ export interface SlashContext {
   client: AcpClientLike;
   quotaManager?: QuotaManager;
   remoteControl?: RemoteControl;
-  /** The project root. */
   workspaceRoot: string;
-  /** Where new sessions open; the base of `/new`, `/add-dir` and the like when no session has a cwd. */
   launchFolder?: string;
   openOverlay(o: Overlay): void;
   setBannerError(msg: string | null): void;
-  /** Persists the quota toggle (`/quota on|off`) through the App's config handling. */
   setQuotaEnabled(enabled: boolean): void;
-  /** Cycles or sets `chatDetail` (`/focus [minimal|balanced|detailed]`). */
   toggleChatDetail(explicit?: ChatDetail): ChatDetail;
-  /** Show a transient 2 s notice on the status line (never overrides `exitNotice`). */
   showStatusNotice(message: string): void;
-  /** Clipboard text writer (injectable for tests). */
   writeClipboardText?: ClipboardTextWriter;
-  /** In-memory model/effort defaults for new sessions (`/new`, `/clear`). */
   newSessionDefaults?: NewSessionDefaults | null;
-  /** Sends `INIT_PROMPT` for `/init`. */
   sendInitPrompt(): void;
-  /** Restarts the `agy acp` backend process in-place (`/restart`). */
   restartBackend(): void;
-  /** Checks whether `AGENTS.md` exists in the session folder or the project root (injectable for tests). */
   agentsFileExists?: () => boolean;
-  /** Removes a closed/cleared session from persisted workspace open sessions. */
   onRemovePersistedSession?: (sessionId: string) => void;
-  /** Current local config snapshot for `/config get`. */
   localConfig?: LocalConfig;
-  /** Persists a partial local config update for `/config set`. */
   updateConfig?: (patch: LocalConfigPatch) => void;
-  /** The transcript's width and Ctrl+O state, for `/view`. */
   transcriptView?: {
     columns: number;
     expanded: boolean;
@@ -85,7 +71,6 @@ export type SessionlessSlashHandler = (ctx: SessionlessSlashContext, args: strin
 
 type ResumeContext = Pick<SlashContext, "openOverlay" | "setBannerError">;
 
-/** `/resume [filter]` needs no active session, so it only depends on these two callbacks. */
 export function openResumeOverlay(ctx: ResumeContext, args: string): void {
   const filter = args.trim() || undefined;
   ctx.setBannerError(null);
@@ -359,8 +344,6 @@ const initHandler: SlashHandler = (ctx) => {
     ctx.setBannerError("Wait for the turn to finish before /init");
     return;
   }
-  // The init prompt asks agy to write AGENTS.md "in the workspace root"; whether agy reads that
-  // as the session folder or the git root is unverified, so ask when either one has the file.
   const hasAgentsFile = ctx.agentsFileExists
     ? ctx.agentsFileExists()
     : [ctx.session.cwd, ctx.workspaceRoot].some((dir) => dir && fileExistsSync(path.join(dir, "AGENTS.md")));
@@ -627,7 +610,6 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
 export const DIFF_USAGE = "Usage: /diff (takes no arguments)";
 export const VIEW_USAGE = "Usage: /view (the newest tool call with hidden content; [ and ] move between calls)";
 
-/** `/view`: open the full content of a tool call the transcript shortens. */
 const viewHandler: SlashHandler = (ctx, args) => {
   if (args.trim().length > 0) {
     ctx.setBannerError(VIEW_USAGE);
@@ -669,7 +651,6 @@ export function isSessionlessSlashCommand(name: string): boolean {
   return SESSIONLESS_LOCAL_COMMANDS.has(name);
 }
 
-/** One entry per local command; `/compact` is not local and is forwarded to agy. */
 export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   ...pickerHandlers,
   ...SESSIONLESS_HANDLERS,
@@ -696,10 +677,6 @@ const COMMANDS_WITH_ARGS_FORWARDED = new Set([
   "plan",
 ]);
 
-/**
- * Run a parsed slash command. Local commands are `"handled"`; anything else reaches agy
- * (`"forward"`) only when agy advertised it, otherwise it is `"unknown"`.
- */
 export function dispatchSlash(
   ctx: SessionlessSlashContext,
   slash: ParsedSlashCommand,
@@ -712,8 +689,6 @@ export function dispatchSlash(
   if (handler && ctx.session === null) {
     return "needs_session";
   }
-  // A picker command with arguments (`/model x`) or `/plan <task>` is forwarded when agy
-  // advertises it, rather than running the local no-arg shortcut.
   const forwardWithArgs = slash.args.trim() !== "" && COMMANDS_WITH_ARGS_FORWARDED.has(slash.name);
   if (handler && !forwardWithArgs) {
     handler({ ...ctx, session: ctx.session! }, slash.args);

@@ -15,14 +15,11 @@ export interface PasteAttachment {
 export interface InputState {
   value: string;
   cursor: number;
-  /** Selection anchor index in `value`, or `null` when no selection is active. */
   selectionAnchor: number | null;
   suggestionIndex: number;
   dropdownDismissed: boolean;
   suggestionNavigated: boolean;
-  /** Images whose `[Image #N]` chips live in `value`. */
   images: readonly ImageAttachment[];
-  /** Long pastes whose `[Pasted N lines]` chips live in `value`. */
   pastes: readonly PasteAttachment[];
 }
 
@@ -44,7 +41,6 @@ export const EMPTY_STATE: InputState = {
   pastes: [],
 };
 
-/** Normalize pasted or raw multi-char input so line breaks are always `\n`. */
 export function normalizeNewlines(text: string): string {
   return text.replace(/\r\n?/g, "\n");
 }
@@ -86,18 +82,12 @@ export function pasteChipId(char: string | undefined): number | null {
   return code > PASTE_CHIP_BASE && code <= PASTE_CHIP_MAX ? code - PASTE_CHIP_BASE : null;
 }
 
-/** Drop private-use characters from typed or pasted text so they can't pose as chips. */
 export function sanitizeInput(text: string): string {
   return text.replace(PRIVATE_USE_REGEX, "");
 }
 
-/** Width a tab takes in the prompt, which draws it as this many spaces. */
 const PROMPT_TAB_WIDTH = 4;
 
-/**
- * Terminal cells one code point of the draft takes: chips as their label, tabs fixed.
- * `pastes` are the draft's folded pastes, whose labels carry their line count.
- */
 export function promptCharWidth(pastes: readonly PasteAttachment[]): (ch: string) => number {
   return (ch) => {
     if (ch === "\t") {
@@ -107,12 +97,10 @@ export function promptCharWidth(pastes: readonly PasteAttachment[]): (ch: string
   };
 }
 
-/** The draft as drawn: chips expanded to their labels, tabs as spaces. */
 export function displayDraft(text: string, pastes: readonly PasteAttachment[]): string {
   return expandChips(text, pastes).replace(/\t/g, " ".repeat(PROMPT_TAB_WIDTH));
 }
 
-/** Expand chip characters to the `[Image #N]` / `[Pasted N lines]` labels the user sees. */
 export function expandChips(text: string, pastes: readonly PasteAttachment[] = []): string {
   return text.replace(PRIVATE_USE_REGEX, (char) => {
     const pId = pasteChipId(char);
@@ -124,7 +112,6 @@ export function expandChips(text: string, pastes: readonly PasteAttachment[] = [
   });
 }
 
-/** Replace paste chips with their verbatim text, leaving image chips in place. */
 function unfoldPastes(text: string, pastes: readonly PasteAttachment[]): string {
   return text.replace(PRIVATE_USE_REGEX, (char) => {
     const pId = pasteChipId(char);
@@ -132,12 +119,10 @@ function unfoldPastes(text: string, pastes: readonly PasteAttachment[]): string 
   });
 }
 
-/** Expand paste chips to their verbatim text and image chips to their label. */
 export function expandPastes(text: string, pastes: readonly PasteAttachment[]): string {
   return expandChips(unfoldPastes(text, pastes));
 }
 
-/** Count logical lines in a normalized paste (ignoring a single trailing newline). */
 export function countPasteLines(text: string): number {
   if (text.length === 0) {
     return 0;
@@ -150,17 +135,14 @@ export function countPasteLines(text: string): number {
 }
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-/** Code units segmented around the cursor; longer clusters are split at this window. */
 const GRAPHEME_WINDOW = 64;
 
-/** Index where the grapheme cluster ending at `index` starts. */
 export function prevGraphemeBoundary(value: string, index: number): number {
   const from = Math.max(0, index - GRAPHEME_WINDOW);
   const last = graphemes.segment(value.slice(from, index)).containing(index - from - 1);
   return last ? from + last.index : index;
 }
 
-/** Index just past the grapheme cluster starting at `index`. */
 export function nextGraphemeBoundary(value: string, index: number): number {
   const first = graphemes.segment(value.slice(index, index + GRAPHEME_WINDOW)).containing(0);
   return first ? index + first.segment.length : index;
@@ -170,7 +152,6 @@ function clampCursor(value: string, cursor: number): number {
   return Math.max(0, Math.min(cursor, value.length));
 }
 
-/** Return the normalized `[start, end)` range when a non-empty selection is active. */
 export function getSelectionRange(state: Pick<InputState, "cursor" | "selectionAnchor">): SelectionRange | null {
   if (state.selectionAnchor === null || state.selectionAnchor === state.cursor) {
     return null;
@@ -181,7 +162,6 @@ export function getSelectionRange(state: Pick<InputState, "cursor" | "selectionA
   };
 }
 
-/** Replace `[start, end)` in `value`, dropping any image or paste chips removed in that slice. */
 function replaceRange(
   state: InputState,
   start: number,
@@ -233,7 +213,6 @@ function replaceRange(
   };
 }
 
-/** Insert `text` at the cursor, replacing any active selection first. */
 export function insertAt(state: InputState, text: string): InputState {
   const sel = getSelectionRange(state);
   if (sel) {
@@ -242,10 +221,6 @@ export function insertAt(state: InputState, text: string): InputState {
   return replaceRange(state, state.cursor, state.cursor, text);
 }
 
-/**
- * Insert pasted text at the cursor, folding pastes with `>= PASTE_FOLD_MIN_LINES` lines
- * into an atomic `[Pasted N lines]` chip while keeping the exact verbatim text in `pastes`.
- */
 export function insertPasted(state: InputState, text: string): InputState {
   const lineCount = countPasteLines(text);
   if (lineCount < PASTE_FOLD_MIN_LINES) {
@@ -257,7 +232,6 @@ export function insertPasted(state: InputState, text: string): InputState {
   return replaceRange(baseState, baseState.cursor, baseState.cursor, pasteChipChar(id), [], [{ id, text, lineCount }]);
 }
 
-/** Insert an `[Image #N] ` chip at the cursor (replacing any active selection). */
 export function attachImage(state: InputState, image: PromptImage): InputState {
   const sel = getSelectionRange(state);
   const start = sel ? sel.start : state.cursor;
@@ -267,7 +241,6 @@ export function attachImage(state: InputState, image: PromptImage): InputState {
   return replaceRange(baseState, baseState.cursor, baseState.cursor, `${chipChar(id)} `, [{ id, image }]);
 }
 
-/** Rebuild an input state from displayed text, turning `[Image #N]` placeholders back into chips. */
 export function draftToState(text: string, images: readonly PromptImage[]): InputState {
   const attached: ImageAttachment[] = [];
   let value = sanitizeInput(normalizeNewlines(text)).replace(/\[Image #\d+\]/g, (match) => {
@@ -290,16 +263,10 @@ export function draftToState(text: string, images: readonly PromptImage[]): Inpu
   return { ...EMPTY_STATE, value, cursor: value.length, images: attached };
 }
 
-/**
- * Split the input into the verbatim text sent to agy (paste chips expanded, image chips
- * stripped) and the attached images.
- */
 export function collectAttachments(state: InputState): {
   text: string;
   images: PromptImage[];
-  /** The input with `[Image #N]` labels and verbatim pastes, so it can be restored as a draft. */
   displayText: string;
-  /** True when a chip leads the input and text follows, so the image should lead the prompt. */
   imagesFirst: boolean;
 } {
   const imageById = new Map(state.images.map((item) => [item.id, item.image]));
@@ -327,7 +294,6 @@ export function collectAttachments(state: InputState): {
   };
 }
 
-/** Return the index of the start of the line containing `cursor`. */
 function lineStart(value: string, cursor: number): number {
   const pos = clampCursor(value, cursor);
   if (pos === 0) {
@@ -337,7 +303,6 @@ function lineStart(value: string, cursor: number): number {
   return prevNewline === -1 ? 0 : prevNewline + 1;
 }
 
-/** Return the index of the end of the line containing `cursor` (before any `\n`). */
 function lineEnd(value: string, cursor: number): number {
   const pos = clampCursor(value, cursor);
   const nextNewline = value.indexOf("\n", pos);
@@ -369,7 +334,6 @@ function isChip(ch: string): boolean {
   return chipId(ch) !== null || pasteChipId(ch) !== null;
 }
 
-/** Return the previous word-start boundary before `cursor` (treating image chips as single units). */
 function prevWordBoundary(value: string, cursor: number): number {
   let i = clampCursor(value, cursor);
   while (i > 0) {
@@ -395,7 +359,6 @@ function prevWordBoundary(value: string, cursor: number): number {
   return i;
 }
 
-/** Return the next word-end boundary after `cursor` (treating image chips as single units). */
 function nextWordBoundary(value: string, cursor: number): number {
   const len = value.length;
   let i = clampCursor(value, cursor);
@@ -422,7 +385,6 @@ function nextWordBoundary(value: string, cursor: number): number {
   return i;
 }
 
-/** Delete the active selection, or the grapheme/chip before `cursor` on Backspace. */
 function deleteSelectionOrBackward(state: InputState): InputState {
   const sel = getSelectionRange(state);
   if (sel) {
@@ -434,7 +396,6 @@ function deleteSelectionOrBackward(state: InputState): InputState {
   return replaceRange(state, prevGraphemeBoundary(state.value, state.cursor), state.cursor);
 }
 
-/** Delete the active selection, or the grapheme/chip at `cursor` on Forward Delete. */
 function deleteSelectionOrForward(state: InputState): InputState {
   const sel = getSelectionRange(state);
   if (sel) {
@@ -446,41 +407,33 @@ function deleteSelectionOrForward(state: InputState): InputState {
   return replaceRange(state, state.cursor, nextGraphemeBoundary(state.value, state.cursor));
 }
 
-/** An edit's result; `killed` is the text a kill removed, for `Ctrl+Y` to yank. */
 export type EditResult = InputState & { killed?: string };
 
-/** Remove `[from, to)` and report it as killed. */
 function kill(state: InputState, from: number, to: number): EditResult {
   return { ...replaceRange(state, from, to), killed: unfoldPastes(state.value.slice(from, to), state.pastes) };
 }
 
-/** Kill the active selection, or `[from, to)` without one. */
 function killSelectionOr(state: InputState, from: number, to: number): EditResult {
   const sel = getSelectionRange(state);
   return sel ? kill(state, sel.start, sel.end) : kill(state, from, to);
 }
 
-/** Kill from the start of the current line up to `cursor` (`Ctrl+U`). */
 function killToLineStart(state: InputState): EditResult {
   return kill(state, lineStart(state.value, state.cursor), state.cursor);
 }
 
-/** Kill from `cursor` to the end of the current line (`Ctrl+K`). */
 function killToLineEnd(state: InputState): EditResult {
   return kill(state, state.cursor, lineEnd(state.value, state.cursor));
 }
 
-/** Kill the active selection or the previous word (`Ctrl+W` / `Alt+Backspace`). */
 function deleteWordBackward(state: InputState): EditResult {
   return killSelectionOr(state, prevWordBoundary(state.value, state.cursor), state.cursor);
 }
 
-/** Kill the active selection or the next word (`Alt+D`). */
 function deleteWordForward(state: InputState): EditResult {
   return killSelectionOr(state, state.cursor, nextWordBoundary(state.value, state.cursor));
 }
 
-/** Move `cursor` to `nextCursor`, extending or clearing the selection anchor. */
 export function moveCursor(state: InputState, nextCursor: number, extendSelection: boolean): InputState {
   const clamped = clampCursor(state.value, nextCursor);
   if (extendSelection) {
@@ -510,16 +463,10 @@ interface EditingKey {
 
 const CTRL_SHIFT_C_SEQ_RE = /^(?:\u001b)?(?:\[(?:67|99);6u|\[27;6;(?:67|99)~)$/;
 
-/** Match Ctrl+Shift+C across Ink Kitty CSI-u and xterm modifyOtherKeys sequences. */
 export function isCtrlShiftC(input: string, key: EditingKey): boolean {
   return Boolean(key.ctrl && key.shift && !key.meta && input.toLowerCase() === "c") || CTRL_SHIFT_C_SEQ_RE.test(input);
 }
 
-/**
- * Apply single-line / word-jump / readline / horizontal selection shortcuts.
- * Returns `null` when the key is not an editing navigation shortcut (including plain Left
- * on an empty input with no selection, which opens the Agents switcher).
- */
 export function handleEditingKey(state: InputState, input: string, key: EditingKey): EditResult | null {
   if (key.leftArrow) {
     if (key.ctrl || key.meta) {

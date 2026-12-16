@@ -920,9 +920,7 @@ export class SessionDriver {
     const onExit = () => {
       try {
         (this.activeTeardown ?? this._engine)?.stopSync();
-      } catch {
-        // Best-effort sync teardown on process exit.
-      }
+      } catch {}
       this._isolation?.cleanup({ keepState: this.options.preserveStateOnStop ?? false });
     };
     procTarget.on("exit", onExit);
@@ -967,9 +965,7 @@ export class SessionDriver {
     for (const listener of [...this.listeners]) {
       try {
         listener(event);
-      } catch {
-        // Never allow an observer failure to break driver lifecycle or teardown.
-      }
+      } catch {}
     }
 
     for (const waiter of [...this.waiters]) {

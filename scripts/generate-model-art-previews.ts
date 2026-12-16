@@ -206,7 +206,6 @@ class PixelCanvas {
   }
 }
 
-// 4x7 crisp pixel glyphs
 const FONT_4X7: Record<string, string[]> = {
   A: ["0110", "1001", "1001", "1111", "1001", "1001", "1001"],
   B: ["1110", "1001", "1001", "1110", "1001", "1001", "1110"],
@@ -229,7 +228,6 @@ const FONT_4X7: Record<string, string[]> = {
   Y: ["1001", "1001", "0110", "0100", "0100", "0100", "0100"],
 };
 
-// 5x9 chiseled/bold glyphs for main wordmarks
 const FONT_5X9: Record<string, string[]> = {
   A: ["01110", "11011", "11011", "11011", "11111", "11011", "11011", "11011", "11011"],
   B: ["11110", "11011", "11011", "11011", "11110", "11011", "11011", "11011", "11110"],
@@ -250,7 +248,6 @@ const FONT_5X9: Record<string, string[]> = {
   r: ["00000", "00000", "00000", "10110", "11011", "11000", "11000", "11000", "11000"],
 };
 
-// Compact 3x5 glyphs for small badges (like 5.5)
 const FONT_3X5: Record<string, string[]> = {
   "5": ["111", "100", "111", "001", "111"],
   ".": ["0", "0", "0", "0", "1"],
@@ -283,7 +280,6 @@ function drawWord(
   return cursorX - gap;
 }
 
-// Large 12x14 double-tube NEON glyphs (for gemini-4-neon)
 const NEON_GLYPHS: Record<string, string[]> = {
   N: [
     "111000000111",
@@ -345,7 +341,6 @@ function drawNeonWordmark(canvas: PixelCanvas): void {
   const tubeDark = hexToRgb("#4A0712");
   const glow = hexToRgb("#C81432");
 
-  // First pass: paint letter masks onto a temporary boolean buffer for edge/interior tube shading
   const mask: boolean[][] = Array.from({ length: BIG_HEIGHT }, () => Array<boolean>(BIG_WIDTH).fill(false));
 
   letters.forEach((ch, idx) => {
@@ -370,10 +365,8 @@ function drawNeonWordmark(canvas: PixelCanvas): void {
       const isEdge = !nUp || !nDown || !nLeft || !nRight;
 
       if (isEdge) {
-        // Top/left edge slightly hotter to give 3D neon glass tube feel
         canvas.set(x, y, !nUp || !nLeft ? mixRgb(tubeOuter, tubeInner, 0.35) : tubeOuter);
       } else {
-        // Interior of 3px+ stroke: hot filament core or dark hollow channel
         const allDiag =
           (mask[y - 1]?.[x - 1] ?? false) &&
           (mask[y - 1]?.[x + 1] ?? false) &&
@@ -393,7 +386,6 @@ function drawCarbonLogo(canvas: PixelCanvas): void {
   const dark = hexToRgb("#3A414C");
   const shadow = hexToRgb("#222730");
 
-  // Left faceted hexagon emblem (centered around x=8.5, y=8.5)
   const hexPts: Array<[number, number]> = [
     [8, 2],
     [14, 5],
@@ -408,21 +400,18 @@ function drawCarbonLogo(canvas: PixelCanvas): void {
     const edgeColor = i === 0 || i === 4 || i === 5 ? light : i === 1 ? mid : dark;
     canvas.drawLine(x0, y0, x1, y1, edgeColor);
   }
-  // Inner graphene facets
   canvas.drawLine(8, 2, 8, 8, mid);
   canvas.drawLine(8, 8, 14, 12, dark);
   canvas.drawLine(8, 8, 2, 12, mid);
   canvas.fillRect(7, 7, 3, 3, light);
   canvas.set(8, 8, mid);
 
-  // Wordmark CARBON (6 letters * 5px + 5 gaps * 1px = 35px -> x=20..54, y=4..12)
   drawWord(canvas, "CARBON", FONT_5X9, 20, 4, 1, (_gx, gy, h) => {
     if (gy <= 1) return light;
     if (gy >= h - 2) return dark;
     return mid;
   });
 
-  // Subtle metallic underline
   for (let x = 20; x <= 54; x++) {
     canvas.set(x, 14, x % 2 === 0 ? dark : shadow);
   }
@@ -435,33 +424,27 @@ function drawHydrogenLogo(canvas: PixelCanvas): void {
   const corona = hexToRgb("#7FA6FF");
   const deepBlue = hexToRgb("#283C68");
 
-  // Left Bohr Hydrogen atom centered at (8, 8)
   const cx = 8;
   const cy = 8;
   for (let deg = 0; deg < 360; deg += 4) {
     const rad = (deg * Math.PI) / 180;
     const ex = 6.2 * Math.cos(rad);
     const ey = 2.6 * Math.sin(rad);
-    // Tilt -32 degrees
     const cosT = Math.cos(-0.56);
     const sinT = Math.sin(-0.56);
     const rx = cx + ex * cosT - ey * sinT;
     const ry = cy + ex * sinT + ey * cosT;
     canvas.set(rx, ry, deg % 16 === 0 ? ice : corona);
 
-    // Second symmetric orbit (+32 degrees)
     const rx2 = cx + ex * cosT + ey * sinT;
     const ry2 = cy - ex * sinT + ey * cosT;
     canvas.set(rx2, ry2, mixRgb(corona, deepBlue, 0.35));
   }
 
-  // Bright star nucleus
   canvas.fillRect(cx - 1, cy - 1, 3, 3, ice);
   canvas.set(cx, cy, pureWhite);
-  // Electron dot
   canvas.fillRect(12, 3, 2, 2, pureWhite);
 
-  // Wordmark HYDROGEN (8 * 4 + 7 * 1 = 39px -> x=20..58, y=5..11)
   drawWord(canvas, "HYDROGEN", FONT_4X7, 20, 5, 1, (_gx, gy, h) => {
     if (gy === 0) return pureWhite;
     if (gy === h - 1) return mixRgb(ice, corona, 0.45);
@@ -482,22 +465,18 @@ function drawOrchestratorLogo(canvas: PixelCanvas, execSymbol: string, execHex: 
   const execDim = mixRgb(exec, { r: 11, g: 13, b: 18 }, 0.65);
   const execFill = mixRgb({ r: 11, g: 13, b: 18 }, exec, 0.14);
 
-  // Left Planner panel: x=1..27, y=1..16 (27x16)
   canvas.fillRect(2, 2, 25, 14, goldFill);
   canvas.strokeRect(1, 1, 27, 16, gold);
   canvas.set(1, 1, goldBright);
   canvas.set(27, 1, goldBright);
 
-  // Small planner node dots at top of left panel
   canvas.fillRect(4, 3, 2, 2, goldBright);
   canvas.drawLine(7, 3, 12, 3, goldDim);
   canvas.fillRect(14, 3, 2, 2, gold);
   canvas.drawLine(17, 3, 22, 3, goldDim);
 
-  // PLAN wordmark inside left panel (4*4 + 3*1 = 19px -> x=5..23, y=7..13)
   drawWord(canvas, "PLAN", FONT_4X7, 5, 7, 1, (_gx, gy) => (gy <= 1 ? goldBright : gold));
 
-  // Center flow arrow (x=28..35, y=8..9)
   canvas.drawLine(28, 8, 33, 8, gold);
   canvas.drawLine(28, 9, 33, 9, gold);
   canvas.drawLine(32, 6, 35, 8, goldBright);
@@ -505,18 +484,15 @@ function drawOrchestratorLogo(canvas: PixelCanvas, execSymbol: string, execHex: 
   canvas.set(34, 8, goldBright);
   canvas.set(34, 9, goldBright);
 
-  // Right Executor panel: x=36..62, y=1..16 (27x16)
   canvas.fillRect(37, 2, 25, 14, execFill);
   canvas.strokeRect(36, 1, 27, 16, exec);
   canvas.set(36, 1, execBright);
   canvas.set(62, 1, execBright);
 
-  // Executor symbol centered in right panel
   const symWidth = execSymbol.length === 1 ? 5 : execSymbol.length * 5 + (execSymbol.length - 1);
   const symX = 36 + Math.floor((27 - symWidth) / 2);
   drawWord(canvas, execSymbol, FONT_5X9, symX, 5, 1, (_gx, gy) => (gy <= 2 ? execBright : exec));
 
-  // Subtle corner spark inside right panel
   canvas.set(59, 3, execBright);
   canvas.set(58, 4, exec);
   canvas.set(60, 4, exec);
@@ -528,7 +504,6 @@ function drawOpusLogo(canvas: PixelCanvas): void {
   const peach = hexToRgb("#FFB088");
   const ember = hexToRgb("#6B2409");
 
-  // Geometric lantern / prism spark on left (x=2..16, y=2..15)
   const cx = 9;
   const cy = 8;
   for (let dy = -6; dy <= 6; dy++) {
@@ -547,14 +522,12 @@ function drawOpusLogo(canvas: PixelCanvas): void {
     }
   }
 
-  // OPUS wordmark (4*5 + 3*1 = 23px -> x=20..42, y=4..12)
   drawWord(canvas, "OPUS", FONT_5X9, 20, 4, 1, (_gx, gy, h) => {
     if (gy <= 1) return peach;
     if (gy >= h - 2) return mixRgb(terra, ember, 0.5);
     return terra;
   });
 
-  // 5.5 badge on right (x=47..58, y=6..10)
   drawWord(canvas, "5.5", FONT_3X5, 47, 6, 1, () => mixRgb(terra, peach, 0.35));
 
   canvas.addOuterGlow(ember, 2, 0.45);
@@ -565,25 +538,21 @@ function drawSonnetLogo(canvas: PixelCanvas): void {
   const sunlit = hexToRgb("#FDE68A");
   const bronze = hexToRgb("#784504");
 
-  // Lyrical tuning-fork / sound-wave emblem on left (x=2..15, y=2..15)
   canvas.drawLine(5, 3, 5, 10, sunlit);
   canvas.drawLine(11, 3, 11, 10, sunlit);
   canvas.drawLine(5, 10, 8, 12, amber);
   canvas.drawLine(11, 10, 8, 12, amber);
   canvas.drawLine(8, 12, 8, 15, bronze);
-  // Resonant wave bars between prongs
   canvas.drawLine(7, 5, 9, 5, sunlit);
   canvas.drawLine(7, 7, 9, 7, amber);
   canvas.drawLine(8, 3, 8, 9, amber);
 
-  // SONNET wordmark (6*5 + 5*1 = 35px -> x=17..51, y=4..12)
   drawWord(canvas, "SONNET", FONT_5X9, 17, 4, 1, (_gx, gy, h) => {
     if (gy <= 1) return sunlit;
     if (gy >= h - 2) return mixRgb(amber, bronze, 0.45);
     return amber;
   });
 
-  // 5.5 badge on right (x=54..62, y=6..10)
   drawWord(canvas, "5.5", FONT_3X5, 54, 6, 1, () => mixRgb(amber, sunlit, 0.3));
 
   canvas.addOuterGlow(bronze, 2, 0.4);
@@ -880,7 +849,6 @@ async function generateAllPreviews(): Promise<void> {
   fs.writeFileSync(GALLERY_ANSI_PATH, gallerySections.join("\n"), "utf8");
 
   if (PNG) {
-    // Build stacked contact sheet PNG (8 logos with 4px padding between them)
     const padPx = 4;
     const sheetGridHeight = bigGrids.length * BIG_HEIGHT + (bigGrids.length + 1) * padPx;
     const sheetGrid: PixelGrid = Array.from({ length: sheetGridHeight }, () =>

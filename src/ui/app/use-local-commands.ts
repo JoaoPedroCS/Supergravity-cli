@@ -1,26 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { gitEnvForFolder } from "../../acp/workspace.js";
 import {
-  OutputWindow,
-  startLocalCommand,
   type LocalCommandHandle,
   type LocalCommandResult,
+  OutputWindow,
+  startLocalCommand,
 } from "../../input/local-shell.js";
-import type { SessionShellState } from "../use-shell-mode.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { ToolCallRecord } from "../../types/acp.js";
 import { cleanTranscriptText } from "../../util/terminal-text.js";
+import type { SessionShellState } from "../use-shell-mode.js";
 
-/** Output updates for a running command are coalesced to at most one per this many ms. */
 const LOCAL_OUTPUT_FLUSH_MS = 100;
 
 export interface LocalCommands {
   sessions: Map<string, SessionShellState>;
-  /** Start `command` in the session's folder. False (with a notice) if one is already running there. */
   run(sessionId: string, command: string): boolean;
-  /** Esc on the session's prompt: stops its command, then swallows Esc until it settles. */
   handleEscape(sessionId: string): boolean;
-  /** The footer line for a session with a running command. */
   footer(sessionId: string | null): string | null;
 }
 
@@ -45,10 +41,6 @@ function settledPatch(result: LocalCommandResult): Partial<ToolCallRecord> {
   return { status: "failed", ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}) };
 }
 
-/**
- * `!` commands, one per session, owned here rather than by the prompt so a view switch never
- * stops one. A reset or removed transcript stops its command; a late result is then ignored.
- */
 export function useLocalCommands(
   store: SessionStore,
   launchFolder: string,

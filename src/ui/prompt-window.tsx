@@ -3,20 +3,16 @@ import { Box, Text } from "ink";
 import { displayDraft, type PasteAttachment, type SelectionRange } from "./prompt-editing.js";
 import type { VisualRow } from "./prompt-wrap.js";
 
-/** Horizontal space for padding, prompt prefix and optional side borders. */
 export function promptInsets(compact: boolean) {
   return compact ? { left: 3, total: 4 } : { left: 4, total: 6 };
 }
 
-/** Most visual rows the prompt body shows before it scrolls. */
 const MAX_PROMPT_BODY_ROWS = 10;
 
-/** Prompt body rows for a terminal `rows` tall: at most 40% of it, capped at the maximum. */
 export function promptBodyRows(terminalRows: number): number {
   return Math.max(2, Math.min(MAX_PROMPT_BODY_ROWS, Math.floor(terminalRows * 0.4)));
 }
 
-/** Empty-prompt hints, longest first: the prompt shows the longest that fits. */
 const PROMPT_PLACEHOLDERS: readonly string[] = [
   "/commands to see available commands",
   "/ commands · ? help",
@@ -41,7 +37,6 @@ interface PromptWindowProps {
   inverse: boolean;
 }
 
-/** The draft's visual rows from `start`, with a dim count of any rows hidden above and below. */
 export function PromptWindow({
   value,
   pastes,

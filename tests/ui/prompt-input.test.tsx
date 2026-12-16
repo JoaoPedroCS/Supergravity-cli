@@ -9,7 +9,6 @@ import type { EditorResult } from "../../src/input/external-editor.js";
 import { ClipboardImageError, IMAGES_UNSUPPORTED_MESSAGE } from "../../src/input/clipboard.js";
 import type { WorkspaceEntry, WorkspaceListing } from "../../src/input/workspace-files.js";
 
-/** A complete listing of `entries` (what every lister fixture returned as a bare array). */
 const listingOf = (entries: WorkspaceEntry[], extra: Partial<WorkspaceListing> = {}): WorkspaceListing => ({
   entries,
   complete: true,
@@ -31,7 +30,6 @@ import {
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { formatHistorySearchLine } from "../../src/ui/use-history-search.js";
 
-// ---- keys ----
 const ESC = "\u001b";
 const UP = "\u001b[A";
 const DOWN = "\u001b[B";
@@ -62,7 +60,6 @@ const COPY_KITTY = "\u001b[99;6u";
 const COPY_XTERM = "\u001b[27;6;67~";
 const CTRL_ENTER = "\u001b[13;5u";
 const paste = (text: string) => `\u001b[200~${text}\u001b[201~`;
-/** SGR mouse report at 1-based terminal cell (x, y): press, drag (motion) or release. */
 const mouse = (kind: "press" | "drag" | "release", x: number, y: number) =>
   `\u001b[<${kind === "drag" ? 32 : 0};${x};${y}${kind === "release" ? "m" : "M"}`;
 const drag = (from: [number, number], to: [number, number]) => [
@@ -71,7 +68,6 @@ const drag = (from: [number, number], to: [number, number]) => [
   mouse("release", ...to),
 ];
 
-/** Twelve lines: long enough to fold into a [Pasted 12 lines] chip. */
 const PASTE_12 = Array.from({ length: 12 }, (_, i) => `p${i + 1}`).join("\n");
 
 const PNG_A: PromptImage = { data: "QUFB", mimeType: "image/png" };
@@ -82,7 +78,6 @@ const chipOf = (displayText: string, images: PromptImage[] = [PNG_A], imagesFirs
   ...(imagesFirst ? { imagesFirst: true } : {}),
 });
 
-/** One step of a key script: raw keys (an array is written in one chunk), a frame wait, or an action. */
 type Step = string | string[] | { wait: RegExp } | { run: (h: Rendered) => void };
 
 const SAMPLE_COMMANDS: AvailableCommand[] = [
@@ -90,12 +85,10 @@ const SAMPLE_COMMANDS: AvailableCommand[] = [
   { name: "compact", description: "Compact conversation history" },
 ];
 
-/** Shot files for pasted-path rows (a space in the name, as dragged from a file manager). */
 const SHOT_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 const SHOT_IMAGE: PromptImage = { data: SHOT_BYTES.toString("base64"), mimeType: "image/png" };
 let SHOT_DIR = "";
 let SHOT = "";
-/** A launch folder and a session folder, each holding a different `shot.png` (plus `session/sub`). */
 const FOLDER_BYTES = {
   launch: Buffer.concat([SHOT_BYTES, Buffer.from([0x0a])]),
   session: Buffer.concat([SHOT_BYTES, Buffer.from([0x0b])]),
@@ -170,7 +163,6 @@ async function renderInput(overrides: Partial<PromptInputProps> = {}, element?: 
       }
     },
     type: (text: string) => h.press(text),
-    /** Presses Enter and returns the submitted text. */
     submit: async (): Promise<unknown> => {
       await h.press("\r");
       return h.submits().at(-1)?.[0];
@@ -351,7 +343,6 @@ describe("PromptDropdown", () => {
 });
 
 describe("PromptInput editing keys", () => {
-  // [name, keys, submitted text]; a marker X typed after the keys shows where the cursor ended.
   const EDITING: Array<[string, Step[], string]> = [
     ["Ctrl+A to line start", ["ab", ALT_ENTER, "cd", CTRL_A], "ab\nXcd"],
     ["Ctrl+E to line end", ["ab", ALT_ENTER, "cd", UP, CTRL_A, CTRL_E], "abX\ncd"],
@@ -418,7 +409,6 @@ describe("PromptInput editing keys", () => {
 });
 
 describe("PromptInput image chips", () => {
-  // [name, keys, onSubmit args, frame after the keys]
   const ROWS: Array<[string, Step[], unknown[], RegExp?]> = [
     [
       "two chips are numbered, stripped from the text and listed in displayText",
@@ -489,7 +479,6 @@ describe("PromptInput paste sources", () => {
     submit?: unknown[];
     frame?: RegExp;
     imageReads?: number;
-    /** The process cwd for this row (a launch folder that differs from the session's). */
     processCwd?: () => string;
   };
   const ROWS: Record<string, Row> = {
@@ -561,7 +550,6 @@ describe("PromptInput paste sources", () => {
     "a pasted path without image support stays text and is explained": {
       props: () => ({ imagesSupported: false }),
       keys: () => [paste(SHOT), { wait: /my shot\.png/ }],
-      // The path stays as text in the prompt: no image chip.
       frame: /^(?![\s\S]*\[Image #1\])[\s\S]*my shot\.png/,
       attachError: IMAGES_UNSUPPORTED_MESSAGE,
     } as unknown as Row,
@@ -599,7 +587,6 @@ describe("PromptInput paste sources", () => {
 });
 
 describe("PromptInput late clipboard results", () => {
-  /** PromptInput wired to the App's Ctrl+C handling, with clipboard and pasted-path reads held open. */
   async function renderHeld(commands: AvailableCommand[]) {
     let resolve!: (image: PromptImage) => void;
     const held = new Promise<PromptImage>((r) => {
@@ -648,7 +635,7 @@ describe("PromptInput late clipboard results", () => {
         await new Promise((r) => setTimeout(r, 50));
       });
       expect(h.submits()).toHaveLength(submits);
-      for (const call of h.submits()) expect(call).toHaveLength(1); // sent without the late image
+      for (const call of h.submits()) expect(call).toHaveLength(1);
       expect(h.frame()).not.toContain("[Image #1]");
     },
   );
@@ -820,9 +807,7 @@ describe("PromptInput turn and submit keys", () => {
 describe("PromptInput Ctrl+G external editor", () => {
   type Row = {
     keys: Step[];
-    /** What the editor returns for the text it was given. */
     edit: (text: string) => EditorResult;
-    /** Keys typed while the editor is still open. */
     during?: Step[];
     sees?: string;
     submits?: { text: string; images?: PromptImage[] };
@@ -1103,10 +1088,8 @@ describe("Ctrl+Enter and Shift+Enter sequence classifiers", () => {
 });
 
 describe("PromptInput vertical navigation", () => {
-  const WRAPPED = "abcdefghij0123456789abcdefghij0123456789abcde"; // 45 chars, no newline
-  // [name, columns, keys, onSubmit args]
+  const WRAPPED = "abcdefghij0123456789abcdefghij0123456789abcde";
   const ROWS: Array<[string, number, Step[], unknown[]]> = [
-    // 20 columns leave 14 per visual row after border, padding and the "> " gutter.
     [
       "↑/↓ move one soft-wrapped row at a time",
       20,
@@ -1155,13 +1138,12 @@ describe("PromptInput vertical navigation", () => {
 });
 
 describe("prompt-wrap geometry", () => {
-  const CHIP = String.fromCharCode(0xe001); // renders as [Image #1], 10 cells wide
+  const CHIP = String.fromCharCode(0xe001);
   const chipWidth = (ch: string): number => (ch === CHIP ? 10 : 1);
   const hit = (value: string, row: number, col: number, width: number, chips = false) =>
     visualPointToHit(value, row, col, width, chips ? { charWidth: chipWidth } : undefined);
 
   it.each([
-    // innerWidth 20 with a 2-column first-line prefix: chip (10) + 8 chars fill row 0.
     [
       "chip-aware visual rows",
       () => computeVisualRows(`${CHIP}abcdefghijklmnop`, 20, 2, chipWidth),
@@ -1243,7 +1225,6 @@ describe("prompt-wrap geometry", () => {
 });
 
 describe("PromptInput copy selection", () => {
-  // [name, keys, copied texts, submitted text]
   const ROWS: Array<[string, Step[], string[], string?]> = [
     [
       "Shift+Left selection, kitty Ctrl+Shift+C",
@@ -1316,7 +1297,6 @@ describe("PromptInput copy selection", () => {
 });
 
 describe("PromptInput mouse selection", () => {
-  // [name, props, keys, auto-copied texts, submitted text]
   const ROWS: Array<[string, Partial<PromptInputProps>, Step[], string[], string?]> = [
     [
       "a forward drag selects and auto-copies; the selection stays active",
@@ -1370,7 +1350,6 @@ describe("PromptInput mouse selection", () => {
 
 describe("PromptInput history", () => {
   const draft: Step[] = ["my draft ", CTRL_V];
-  // [name, props, keys, onSubmit args (undefined: nothing sent)]
   const ROWS: Array<[string, Partial<PromptInputProps>, Step[], unknown[] | undefined]> = [
     [
       "the first ↑ only jumps to the start",
@@ -1409,7 +1388,6 @@ describe("PromptInput history", () => {
 
 describe("PromptInput Ctrl+R reverse search", () => {
   const HISTORY = ["fix login bug", "add dark theme", "fix footer alignment", "fix login bug"];
-  // [name, keys, frame while searching, onSubmit args]
   const ROWS: Array<[string, Step[], RegExp | null, string[] | null]> = [
     ["typing filters newest first, deduped", [CTRL_R, "fix"], /fix login bug.*\(1\/2\)/, null],
     ["matching ignores case", [CTRL_R, "FIX"], /fix login bug.*\(1\/2\)/, null],
@@ -1449,7 +1427,6 @@ describe("PromptInput Ctrl+R reverse search", () => {
 });
 
 describe("PromptInput @ mentions across a root change", () => {
-  /** One lister per root, each held until the test releases it. */
   function heldListers() {
     const calls: string[] = [];
     const pending = new Map<string, { resolve: (e: WorkspaceListing) => void; reject: (e: Error) => void }>();
@@ -1496,7 +1473,6 @@ describe("PromptInput @ mentions across a root change", () => {
       expect(h.frame()).toContain("> @only-in-b.txt ");
       expect(sinceSwitch(h, from)).not.toContain("only-in-a");
       expect(lister.calls.filter((r) => r === "/b")).toHaveLength(1);
-      // While indexing, typing more does not list the folder again.
       expect(lister.calls.filter((r) => r === "/a")).toHaveLength(1);
     },
   );
@@ -1549,7 +1525,6 @@ describe("PromptInput @ mentions", () => {
     const listWorkspaceEntries = vi.fn(async () => listingOf(ENTRIES));
     const mount = () => renderInput({ workspaceRoot: "/workspace", fileIcons: "off", listWorkspaceEntries });
 
-    // @ opens the menu; ↓ moves; Tab and Enter insert "@path " without submitting.
     const files = await mount();
     await files.press("check @", { wait: /src\/cli\.ts/ });
     expect(files.frame()).toContain("README.md");
@@ -1561,7 +1536,6 @@ describe("PromptInput @ mentions", () => {
     expect(files.frame()).not.toContain("src/ui/App.tsx");
     expect(files.submits()).toEqual([]);
 
-    // A folder inserts "@dir/" and keeps the menu open on its children.
     const folder = await mount();
     await folder.press("@ui", { wait: /src\/ui\// }, "\r");
     expect(folder.frame()).toContain("> @src/ui/");
@@ -1569,7 +1543,6 @@ describe("PromptInput @ mentions", () => {
     expect(folder.frame()).not.toContain("README.md");
     expect(folder.submits()).toEqual([]);
 
-    // Esc closes the menu without touching the text, which then submits verbatim.
     const esc = await mount();
     await esc.press("inspect @src/cli.ts", { wait: /▎ src\/cli\.ts/ }, ESC);
     expect(esc.frame()).toContain("> inspect @src/cli.ts");
@@ -1577,7 +1550,6 @@ describe("PromptInput @ mentions", () => {
     await esc.press("\r");
     expect(esc.submits()).toEqual([["inspect @src/cli.ts"]]);
 
-    // An email address never opens the menu or lists the workspace.
     listWorkspaceEntries.mockClear();
     const email = await mount();
     await email.press("email user@domain.com");
@@ -1633,7 +1605,6 @@ describe("PromptInput @ mentions", () => {
       await h.press("\t");
       expect(h.frame()).toContain("> @src/a.ts#L2-4 ");
 
-      // Typing #L right before the trailing space reopens the dropdown; overflow warns and Tab doesn't duplicate space.
       const reopen = await renderInput({
         workspaceRoot: dir,
         fileIcons: "off",
@@ -1645,7 +1616,6 @@ describe("PromptInput @ mentions", () => {
       await reopen.press("\t", "next");
       expect(reopen.frame()).toContain("> @src/a.ts#L2-9 next");
 
-      // Folders never get a range on completion.
       const folder = await renderInput({
         workspaceRoot: dir,
         fileIcons: "off",
@@ -1680,18 +1650,14 @@ describe("PromptInput @ mentions", () => {
 
     await h.press("@.ts#L1-3", { wait: /a\.ts/ });
     await vi.waitFor(() => expect(pending.has("a.ts")).toBe(true));
-    // Only the highlighted row is read.
     expect(pending.has("b.ts")).toBe(false);
 
-    // Move selection to b.ts before a.ts resolves.
     await h.press(DOWN);
     await vi.waitFor(() => expect(pending.has("b.ts")).toBe(true));
 
-    // Resolve the stale a.ts read first; its count (99) must not appear.
     await act(async () => pending.get("a.ts")!(99));
     expect(h.frame()).not.toContain("of 99");
 
-    // Resolve b.ts; its count (42) appears.
     await act(async () => pending.get("b.ts")!(42));
     await h.press({ wait: /lines 1-3 of 42/ });
   });
@@ -1822,7 +1788,6 @@ describe("PromptInput @ mentions over a partial index", () => {
     await h.press("@d", { wait: /Indexing files/ });
     await h.press("e");
     await h.press("p/Makefile");
-    // One lookup in flight: the later queries wait.
     expect(calls).toEqual(["d"]);
     await act(async () => held.get("d")!.reject(new Error("io")));
     await vi.waitFor(() => expect(calls).toEqual(["d", "dep/Makefile"]));
@@ -1831,7 +1796,6 @@ describe("PromptInput @ mentions over a partial index", () => {
     expect(h.frame()).toContain("> @dep/Makefile ");
     expect(calls).toEqual(["d", "dep/Makefile"]);
 
-    // A superseded range must not queue its base path ahead of the latest literal.
     await h.press("@other#L1", { wait: /Indexing files/ });
     await vi.waitFor(() => expect(held.has("other#L1")).toBe(true));
     await h.press("2");
@@ -1924,7 +1888,6 @@ describe("PromptInput long pastes and height cap", () => {
     maxRows?: number;
     submit: string;
   };
-  // Every row renders at 80x24; the frame is checked before Enter and onSubmit after it.
   const ROWS: Record<string, Row> = {
     "a 120-line bracketed paste folds into one chip and sends verbatim": {
       keys: [paste(LONG)],
@@ -1975,7 +1938,6 @@ describe("PromptInput long pastes and height cap", () => {
     const pasted = lines(15, "blk");
     const ref = React.createRef<PromptInputHandle>();
     const h = await renderInput({ ref, columns: 80, rows: 24 });
-    // ← skips the whole chip, so "b" lands before it; → skips it again and Backspace drops it whole.
     await h.press("a", paste(pasted), L, "b");
     expect(h.frame()).toContain("ab[Pasted 15 lines]");
     await h.press(R, BS);
@@ -1996,7 +1958,6 @@ describe("PromptInput long pastes and height cap", () => {
     await h.press("see ", paste(PASTE_12), " ", CTRL_V, "\r");
     expect(h.submits()).toEqual([sent]);
 
-    // Queue recall and a failed send bring back `displayText`.
     await h.press({ run: () => ref.current!.restore({ text: displayText, images: [PNG_A] }) }, "\r");
     expect(h.submits()).toEqual([sent, sent]);
   });
@@ -2005,7 +1966,6 @@ describe("PromptInput long pastes and height cap", () => {
     const typed = lines(15, "manual");
     const h = await renderInput({ columns: 80, rows: 24 });
     await h.press(...typed.split("\n").flatMap((line, i) => (i === 0 ? [line] : ["\n", line])));
-    // At 24 rows the box is capped at 40% of the terminal, plus its borders.
     expect(frameRows(h)).toBeLessThanOrEqual(11);
     expect(h.frame()).toContain("manual-15");
     expect(h.frame()).not.toMatch(/manual-1\b/);
@@ -2022,7 +1982,6 @@ describe("PromptInput long pastes and height cap", () => {
   });
 });
 
-// ---- prompt-dropdown ----
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
 
 async function renderDropdown(props: React.ComponentProps<typeof PromptDropdown>) {

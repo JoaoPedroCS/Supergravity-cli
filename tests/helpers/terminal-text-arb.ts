@@ -61,12 +61,10 @@ const tokenArb: fc.Arbitrary<string> = fc.oneof(
   { weight: 1, arbitrary: fc.constantFrom("\u001b", "\u001b[", "\u009b", "\u001b]", "\u001bP") },
 );
 
-/** Arbitrary string mixing printable text, C0/C1 controls, 7/8-bit CSI/OSC/DCS/SOS/PM/APC, bidi/ZW, and astral chars. */
 export const terminalTextArb: fc.Arbitrary<string> = fc
   .array(tokenArb, { minLength: 0, maxLength: 10 })
   .map((parts) => parts.join(""));
 
-/** Split a generated string into 1..maxChunks pieces at arbitrary codepoint boundaries. */
 export function splitIntoChunksArb(
   sourceArb: fc.Arbitrary<string> = terminalTextArb,
   maxChunks = 8,
@@ -92,10 +90,8 @@ export function splitIntoChunksArb(
   });
 }
 
-/** Control character check: allows only `\n` and `\t` among C0/C1/DEL. */
 export const FORBIDDEN_CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
 
-/** Markdown document generator that returns both the Markdown source and visible marker words to verify. */
 export const markdownDocArb: fc.Arbitrary<{ markdown: string; words: string[]; width: number }> = fc
   .tuple(
     fc.integer({ min: 20, max: 160 }),

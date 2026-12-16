@@ -41,14 +41,11 @@ export interface QuotaViewState {
 export type QuotaProbeResult = { ok: true; snapshot: QuotaSnapshot } | { ok: false; error: QuotaErrorKind };
 
 export interface ProbeAgyQuotaOptions {
-  /** Detected agy version; below 1.5.22 short-circuits to `too_old`. */
   agyVersion?: string;
   timeoutMs?: number;
   maxOutputBytes?: number;
-  /** Test seam; defaults to `child_process.spawn`. */
   spawnImpl?: typeof spawn;
   now?: () => number;
-  /** Environment for spawning `agy usage --json` (defaults to `process.env`). */
   env?: NodeJS.ProcessEnv;
 }
 
@@ -61,12 +58,9 @@ interface QuotaProbe {
 export interface QuotaManagerOptions {
   configStore: LocalConfigStore;
   agyVersion?: string;
-  /** Test seam; defaults to `probeAgyQuota`. */
   probe?: (options: ProbeAgyQuotaOptions) => QuotaProbe;
   now?: () => number;
-  /** Persistent last-snapshot cache (inside Supergravity's own state dir). */
   cacheFilePath?: string;
-  /** Environment for spawning `agy usage --json` (defaults to `process.env`). */
   env?: NodeJS.ProcessEnv;
 }
 
@@ -163,7 +157,6 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): QuotaProbe {
     return { ok: false, error: "error" };
   });
 
-  // Abort, overflow and timeout settle the result before the child finishes stopping.
   const terminated = command.promise.then((result) => {
     if (result.kind !== "exit") return command.stop();
   });
@@ -193,7 +186,6 @@ function isValidCachedBucket(value: unknown): value is QuotaBucket {
   );
 }
 
-/** Read the cached snapshot; missing, malformed or invalid content yields `null`. */
 export function loadCachedQuotaSnapshot(filePath: string): QuotaSnapshot | null {
   let parsed: unknown;
   try {
@@ -214,7 +206,6 @@ export function loadCachedQuotaSnapshot(filePath: string): QuotaSnapshot | null 
   return { fetchedAt, groups: groups as QuotaGroup[] };
 }
 
-/** Persist atomically (temp file + rename) with `0o700` dir and `0o600` file. */
 export function saveCachedQuotaSnapshot(snapshot: QuotaSnapshot, filePath: string): void {
   writeFileAtomic(filePath, `${JSON.stringify(snapshot)}\n`);
 }
@@ -305,9 +296,7 @@ export class QuotaManager {
             if (this.cacheFilePath) {
               try {
                 saveCachedQuotaSnapshot(result.snapshot, this.cacheFilePath);
-              } catch {
-                // Disk failures must never break quota state.
-              }
+              } catch {}
             }
             this.update({ loading: false, snapshot: result.snapshot, error: null });
           } else {
@@ -374,8 +363,6 @@ export class QuotaManager {
     this.inFlight = null;
     try {
       abort?.();
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
 }

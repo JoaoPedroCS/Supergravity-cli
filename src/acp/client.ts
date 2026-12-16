@@ -44,24 +44,16 @@ export interface AcpClientOptions {
   debugLogger: DebugLogger;
   isolated?: boolean;
   spawnFn?: typeof spawn;
-  /** How long `stop()` waits after SIGTERM before sending SIGKILL (default 2000ms). */
   killGraceMs?: number;
-  /** Parsed `AGY_CLI_AUTO_COMPACT_OVERRIDE` forwarded to the `agy acp` env. */
   autoCompactOverride?: ParsedAutoCompactOverride;
-  /** Client version advertised in `initialize.clientInfo.version`. */
   appVersion?: string;
-  /** Initial orchestrator configuration. */
   orchestratorConfig?: OrchestratorConfig;
-  /** Optional overrides for background task queue and retention limits. */
   orchestratorTaskLimits?: Partial<OrchestratorTaskLimits>;
-  /** Optional clock override (primarily for tests). */
   now?: () => number;
-  /** Optional environment passed to spawned `agy acp` processes (defaults to `process.env`). */
   env?: NodeJS.ProcessEnv;
 }
 
 export interface RestartOptions {
-  /** Updated `AGY_CLI_AUTO_COMPACT_OVERRIDE` to apply to the respawned `agy acp` process. */
   autoCompactOverride?: ParsedAutoCompactOverride | null;
 }
 
@@ -71,10 +63,6 @@ interface RestartState {
 }
 
 const MAX_CONSECUTIVE_CRASHES = 3;
-/**
- * A crash belongs to the current recovery episode while a recovery runs or
- * within this long after one settled; past it, agy counts as stable again.
- */
 const STABLE_AFTER_RECOVERY_MS = 60_000;
 const DEFAULT_KILL_GRACE_MS = 2000;
 const KEEPALIVE_YIELDED = "The keepalive yielded to a prompt.";
@@ -87,10 +75,6 @@ const REPLAY_CONTENT_UPDATES: ReadonlySet<string> = new Set([
   "tool_call_update",
 ]);
 
-/**
- * ACP client managing the `agy acp` child process, JSON-RPC multiplexing across
- * concurrent sessions, permission resolution, and shared-process crash recovery.
- */
 export class AcpClient {
   private readonly store: SessionStore;
   private readonly debugLogger: DebugLogger;
@@ -118,9 +102,7 @@ export class AcpClient {
 
   private readonly activeTurns = new Map<string, ActiveTurnEntry>();
   private readonly rehydratingSessions = new Set<string>();
-  /** Sessions closed via `session/close`; crash recovery must never reload them. */
   private readonly closedSessions = new Set<string>();
-  /** Real prompts per session still waiting for recovery, a load or a keepalive to yield. */
   private readonly realPromptsWaiting = new Map<string, number>();
   private imagePromptsSupported = false;
   private readonly sessionLoads = new Map<string, Promise<void>>();
@@ -185,7 +167,6 @@ export class AcpClient {
     }
   }
 
-  /** Cancel in-flight turns, close the connection, SIGTERM `agy acp`, and SIGKILL after grace. */
   stop(): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.stopGeneration += 1;
@@ -195,9 +176,7 @@ export class AcpClient {
     const stopping = (async () => {
       try {
         await this.orchestrator.stop();
-      } catch {
-        // Still shut down the ACP transport even if the orchestrator bridge failed to stop.
-      }
+      } catch {}
       const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
       await this.transport.cancelInFlightAndStop(
         inFlight,
@@ -213,19 +192,13 @@ export class AcpClient {
     return stopping;
   }
 
-  /** Synchronous last-resort teardown for the process `exit` handler. */
   stopSync(): void {
     this.stopGeneration += 1;
     this.intentionallyStopped = true;
-    // Fire and forget: synchronous teardown awaits nothing, and a failure is not a rejection.
     this.orchestrator.stop().catch(() => {});
     this.transport.teardown(true);
   }
 
-  /**
-   * `/restart`: cleanly stop `agy acp`, spawn and initialize a fresh process
-   * (picking up any updated `autoCompactOverride`), and reload open sessions with replay.
-   */
   restart(options?: RestartOptions): Promise<void> {
     if (this.stopPromise) return Promise.reject(new Error("agy acp is stopping"));
     if (options?.autoCompactOverride !== undefined) {
@@ -397,7 +370,6 @@ export class AcpClient {
     );
   }
 
-  /** `/reload`: clear transcript and replay stored history. Rejects while a turn is in flight. */
   async reloadSession(sessionId: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
     if (this.sessionLoads.has(sessionId)) throw new Error("A reload is already running");
@@ -431,7 +403,6 @@ export class AcpClient {
     }
   }
 
-  /** `/fork`: copy a session into a new one; returns the new session id. Sends no prompt. */
   async forkSession(sessionId: string): Promise<string> {
     await this.waitForSessionRecovery(sessionId);
     const isBuilder = this.orchestrator.isBuilderSession(sessionId);
@@ -482,7 +453,6 @@ export class AcpClient {
     return this.loggedOutMessage !== null;
   }
 
-  /** `/logout`: ACP `logout`, then block further prompts. Resolves with the banner text. */
   async logout(): Promise<string> {
     if (this.loggedOutMessage !== null) return this.loggedOutMessage;
     await this.waitForTransportReady();
@@ -499,7 +469,6 @@ export class AcpClient {
     return this.store.getAccountTier();
   }
 
-  /** `/add-dir`: attach another folder to an open session via `session/resume`. */
   async addDirectory(sessionId: string, absPath: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
     return addDirectoryLifecycle({
@@ -528,7 +497,6 @@ export class AcpClient {
     if (internal && (waiting.get(sessionId) ?? 0) > 0) throw new Error(KEEPALIVE_YIELDED);
     if (!internal) waiting.set(sessionId, (waiting.get(sessionId) ?? 0) + 1);
     try {
-      // Waiting only when a keepalive must yield keeps the recovery check synchronous otherwise.
       if (this.activeTurns.has(sessionId)) await this.claimTurnSlot(sessionId, internal);
       await this.waitForSessionRecovery(sessionId);
       if (this.sessionLoads.has(sessionId)) {
@@ -537,7 +505,6 @@ export class AcpClient {
       }
       if (this.closedSessions.has(sessionId)) throw new Error("The session was closed.");
       if (this.loggedOutMessage) throw new Error(this.loggedOutMessage);
-      // A keepalive that waited behind recovery or a load yields to a real prompt waiting too.
       if (internal && (waiting.get(sessionId) ?? 0) > 0) throw new Error(KEEPALIVE_YIELDED);
       if (this.activeTurns.has(sessionId)) await this.claimTurnSlot(sessionId, internal);
     } finally {
@@ -565,7 +532,6 @@ export class AcpClient {
     });
   }
 
-  /** Throws when a turn holds the session, except a keepalive, which a real prompt pre-empts. */
   private async claimTurnSlot(sessionId: string, internal: boolean): Promise<void> {
     const token = this.activeTurns.get(sessionId);
     if (!token) return;
@@ -664,14 +630,12 @@ export class AcpClient {
     },
     connOverride?: ClientConnection,
   ): Promise<void> {
-    // A fork owns its slot across both requests and binds it after the load.
     if (options.mcpServers) return this.sendLoad(sessionId, cwd, options, options.mcpServers, connOverride);
     return this.withPlannerAttachment(sessionId, (servers) =>
       this.sendLoad(sessionId, cwd, options, servers, connOverride),
     );
   }
 
-  /** A load or resume can start its shim before answering, or even after failing. */
   private async withPlannerAttachment(
     sessionId: string,
     request: (servers: McpServer[]) => Promise<void>,

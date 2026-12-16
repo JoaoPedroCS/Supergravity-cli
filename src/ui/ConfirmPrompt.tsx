@@ -10,7 +10,6 @@ export interface ConfirmPromptProps {
   title: string;
   detail?: string;
   confirmLabel: string;
-  /** Focus the confirm button first; destructive prompts leave it off so Enter cancels. */
   focusConfirm?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -22,7 +21,6 @@ const CONFIRM_HINTS: readonly KeyHint[] = [
   { keys: KEYS.yn, action: "" },
 ];
 
-/** A Cancel / confirm button row: ←/→ or Tab move, Enter runs the focused button, y/n and Esc are shortcuts. */
 export function ConfirmPrompt({
   title,
   detail,
@@ -72,7 +70,6 @@ export function ConfirmPrompt({
     </Text>
   );
 
-  // Border (2) + paddingX (2) + buttons ("❯ Cancel" + gap 1 + "  <label>") + gap (3).
   const buttonsWidth = 2 + cellWidth("Cancel") + 1 + 2 + cellWidth(confirmLabel);
   const hintMaxWidth = Math.max(0, columns - 4 - buttonsWidth - 3);
 

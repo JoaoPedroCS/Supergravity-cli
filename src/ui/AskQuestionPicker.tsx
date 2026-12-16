@@ -11,10 +11,6 @@ import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-l
 import { splitTrailingEnter } from "./prompt-keys.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
-/**
- * Enter confirms only after this long with no Enter since a question appeared, so
- * type-ahead or a held key never answers it by accident.
- */
 export const ASK_QUESTION_ENTER_GUARD_MS = 250;
 
 function printableOtherInput(input: string): string {
@@ -25,7 +21,6 @@ function printableOtherInput(input: string): string {
 }
 
 export interface AskQuestionPickerHandle {
-  /** Clear the typed "Other" text; returns true when there was text to clear. */
   clearOther(): boolean;
 }
 
@@ -34,9 +29,7 @@ export interface AskQuestionPickerProps {
   questions: AskQuestionItem[];
   onSubmit: (answerText: string) => void;
   onDismiss: () => void;
-  /** Rows the picker may use; defaults to the terminal height. */
   maxHeightRows?: number;
-  /** Width of the picker's container; defaults to the terminal width. */
   columns?: number;
 }
 
@@ -60,7 +53,6 @@ interface AskQuestionStepProps {
   setIsEditingOther: (editing: boolean) => void;
   selectedIndices: Set<number>;
   setSelectedIndices: (update: (prev: Set<number>) => Set<number>) => void;
-  /** Row focused when the step opens (the earlier answer's row after Back). */
   initialFocus: number;
   shownAtRef: React.RefObject<number>;
   onAnswer: (answer: string, focus: number) => void;
@@ -93,13 +85,11 @@ function AskQuestionStep({
   const itemCount = otherIndex + 1;
   const isMultiSelect = Boolean(question.is_multi_select);
   const condensed = rows <= 16;
-  // Condensed: title + indicators. Framed: border, title, spacer, indicators.
   const questionWidth = columns - (condensed ? 2 : 4);
   const wrappedQuestion = wrapCells(
     cleanTranscriptText(question.question, { keepLayout: true, scope: "prose" }),
     questionWidth,
   );
-  // A question taller than the rows allow is cut short so one option still shows.
   const maxQuestionLines = Math.max(1, rows - (condensed ? 2 : 5) - 1);
   const questionLines =
     wrappedQuestion.length <= maxQuestionLines
@@ -275,7 +265,6 @@ function AskQuestionPickerBody({
   maxHeightRows,
   columns,
 }: AskQuestionPickerProps): React.JSX.Element {
-  // One entry per answered question, so Back can restore what was chosen there.
   const [answered, readAnswered, setAnswered] = useChunkSafeState<AnsweredStep[]>([]);
   const questionIndex = answered.length;
   const [initialFocus, setInitialFocus] = useState(0);
@@ -372,8 +361,6 @@ function AskQuestionPickerBody({
 }
 
 export function AskQuestionPicker(props: AskQuestionPickerProps): React.JSX.Element {
-  // Only a replacement questions array resets picker state and the Enter guard;
-  // unrelated re-renders keep both intact.
   const [prevQuestions, setPrevQuestions] = useState(props.questions);
   const [generation, setGeneration] = useState(0);
   if (!Object.is(prevQuestions, props.questions)) {

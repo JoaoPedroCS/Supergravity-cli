@@ -11,7 +11,6 @@ const record = (entry) => {
     fs.appendFileSync(recordFile, `${JSON.stringify(entry)}\n`);
   }
 };
-// The env a child sees from sgy: the React build switch, the agy policy variables and a test sentinel.
 const seenEnv = () => ({
   NODE_ENV: process.env.NODE_ENV ?? null,
   AGY_CLI_DISABLE_AUTO_UPDATE: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null,
@@ -19,7 +18,6 @@ const seenEnv = () => ({
   SGY_TEST_SENTINEL: process.env.SGY_TEST_SENTINEL ?? null,
 });
 
-// Linked as `git` on PATH: record the call and fail, so `git ls-files` falls back to readdir.
 if (path.basename(process.argv[1]) === "git") {
   record({ event: "git", args, env: seenEnv() });
   process.exit(1);
@@ -43,7 +41,6 @@ if (args[0] === "acp" && args.includes("--help")) {
 if (args[0] === "usage" && args.includes("--json")) {
   await holdProbe("usage");
   record({ event: "usage", env: seenEnv() });
-  // Answer with the recorded shape of real `agy usage --json` output.
   const fixture = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     "../fixtures/agy-usage-sample.json",
@@ -107,7 +104,6 @@ const send = (obj) => {
 
 const sendSplitUtf8 = (obj) => {
   const buf = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`, "utf8");
-  // Split right inside a 4-byte UTF-8 sequence (0xF0 leading byte) when present.
   const emojiIdx = buf.indexOf(0xf0);
   const splitAt = emojiIdx !== -1 ? emojiIdx + 2 : Math.max(1, Math.floor(buf.length / 2));
   process.stdout.write(buf.subarray(0, splitAt));

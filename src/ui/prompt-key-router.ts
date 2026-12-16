@@ -54,10 +54,6 @@ export function isEmptyPromptInput(state: InputState): boolean {
   return state.value.length === 0 && state.images.length === 0;
 }
 
-/**
- * Pure key router for the main prompt once history search, shell mode, and any
- * armed key chord have been handled.
- */
 export function routePromptKey(
   current: InputState,
   input: string,
@@ -158,7 +154,6 @@ export function routePromptKey(
     return null;
   }
 
-  // Enter presses batched into one chunk (key repeat, `send-keys Enter Enter`).
   if (/^\r+$/.test(input)) {
     return { kind: "return" };
   }
@@ -171,7 +166,6 @@ export function routePromptKey(
   if (input.length > 1) {
     const typedLine = splitTrailingEnter(input);
     if (typedLine === null) {
-      // Terminals without bracketed paste deliver a paste as one raw chunk.
       return { kind: "paste_text", text: extractPastedText(input) };
     }
     return { kind: "insert_and_return", text: sanitizeInput(extractPrintableInput(typedLine)) };
@@ -222,7 +216,6 @@ export interface PromptKeyDispatchDeps {
   chordHintRunning: string;
 }
 
-/** Execute a routed key action against the prompt's live refs and callbacks. */
 export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKeyDispatchDeps): void {
   const { current } = deps;
   switch (action.kind) {
@@ -314,7 +307,6 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       deps.copySelection();
       return;
     case "paste_clipboard":
-      // A command takes typed or pasted text only, never a clipboard image.
       deps.pasteClipboard(deps.shellActive);
       return;
     case "open_switcher":

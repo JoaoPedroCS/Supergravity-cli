@@ -12,7 +12,6 @@ export interface WindowedListOptions {
   maxVisible: number;
   initialIndex: number;
   enabled?: boolean;
-  /** When false, no input listener is registered; route keys via `handleKey`. */
   listen?: boolean;
   resetKey?: unknown;
   onSelect: (index: number) => void;
@@ -21,9 +20,7 @@ export interface WindowedListOptions {
 
 export interface WindowedListState {
   selectedIndex: number;
-  /** Selection as of the last handled key, current even before the next render. */
   currentIndex: () => number;
-  /** Move the selection to `index`. */
   select: (index: number) => void;
   windowStart: number;
   above: number;
@@ -31,7 +28,6 @@ export interface WindowedListState {
   handleKey: (input: string, key: Key) => void;
 }
 
-/** Where a navigation key moves the selection, or null for any other key. */
 function targetIndex(current: number, count: number, pageSize: number, input: string, key: Key): number | null {
   if (key.upArrow || (key.ctrl && input === "p")) {
     return (current - 1 + count) % count;
@@ -130,7 +126,6 @@ export interface PickerFrameProps {
   title: string;
   subtitle?: string;
   hint?: readonly KeyHint[];
-  /** Required choices and recovery actions remain available with routine hints hidden. */
   essentialHints?: readonly KeyHint[];
   columns?: number;
   condensed?: boolean;
@@ -192,7 +187,6 @@ export function PickerFrame({
   );
 }
 
-/** `↑ N more · ↓ M more`, leaving out a zero side; empty when nothing is hidden. */
 export function formatScrollIndicators(above: number, below: number): string {
   return [above > 0 ? `↑ ${above} more` : null, below > 0 ? `↓ ${below} more` : null].filter(Boolean).join(" · ");
 }
@@ -223,10 +217,6 @@ export function groupRuns<T, K>(items: readonly T[], keyOf: (item: T) => K): Arr
   return groups;
 }
 
-/**
- * Scroll offset for a fixed-height text viewport: PgUp/PgDn move a page less
- * one row of overlap, Home/End jump, and ↑/↓ move one row when `arrows` is set.
- */
 export function useScrollOffset(
   lineCount: number,
   visibleRows: number,

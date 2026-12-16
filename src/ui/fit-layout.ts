@@ -1,9 +1,3 @@
-/**
- * Pick the first layout candidate whose measured height fits `budget` rows.
- *
- * - `budget` undefined or non-finite: the first (full) candidate.
- * - Nothing fits: the last (tightest) candidate.
- */
 export function fitLayout<L>(
   candidates: readonly L[],
   measureRows: (layout: L) => number,

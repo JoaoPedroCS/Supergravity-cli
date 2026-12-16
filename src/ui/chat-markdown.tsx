@@ -31,14 +31,12 @@ const BULLETS = ["•", "◦", "▪"] as const;
 const ORDERED_LIST_RE = /^(\s*)(\d+[.)])\s+(.*)$/;
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
 
-/** A run of inline text with the styles of every markdown span that encloses it. */
 export interface TextSegment {
   text: string;
   bold?: true;
   italic?: true;
   strike?: true;
   code?: true;
-  /** Link target; `text` is the link label. */
   url?: string;
 }
 
@@ -56,10 +54,6 @@ export type MarkdownBlock =
   | { kind: "code"; lang: string; lines: string[] }
   | { kind: "table"; headers: string[]; alignments: TableAlign[]; rows: string[][] };
 
-/**
- * Strip trailing plain-text numbered choices (e.g. `- [1] Red`, `1. Alpha`) emitted
- * by `agy acp` during `ask_question` turns while preserving the preceding question.
- */
 export function stripTrailingNumberedChoices(text: string): string {
   const lines = text.split(/\r?\n/);
   let end = lines.length - 1;
@@ -78,7 +72,6 @@ export function stripTrailingNumberedChoices(text: string): string {
   while (idx >= 0) {
     const line = lines[idx] ?? "";
     if (line.trim() === "") {
-      // Allow blank separator lines only if another choice line precedes them.
       let lookback = idx - 1;
       while (lookback >= 0 && lines[lookback]?.trim() === "") {
         lookback -= 1;
@@ -124,7 +117,6 @@ function formatFileLinkDisplay(url: string, workspaceRoot?: string): string | nu
     const fsPath = fileURLToPath(parsed);
     const fragment = parsed.hash || "";
     const rel = workspaceRelativePath(fsPath, workspaceRoot);
-    // Decoding can turn `%E2%80%AE` or `%1B` into a real character, so clean what is shown.
     return cleanTranscriptText(rel === fsPath ? `${fsPath}${fragment}` : `${rel.split(path.sep).join("/")}${fragment}`);
   } catch {
     return null;
@@ -142,8 +134,6 @@ function formatInlineSegmentsText(
   return out;
 }
 
-// A label that names a host: `host.tld`, an IPv4 or bracketed IPv6 address, or localhost,
-// with an optional port and path. Plain words ("the docs") never match.
 const HOSTISH_LABEL_RE =
   /^(?:(?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]*|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|localhost)(?::\d+)?(?:[/?#]\S*)?$/iu;
 
@@ -155,7 +145,6 @@ function parseUrl(text: string): URL | null {
   }
 }
 
-/** The host a URL-looking label names, `""` when it looks like a URL but doesn't parse, else null. */
 function labelHost(label: string): string | null {
   const trimmed = label.trim();
   if (trimmed.includes("://")) return parseUrl(trimmed)?.host ?? "";
@@ -164,11 +153,8 @@ function labelHost(label: string): string | null {
 }
 
 interface LinkParts {
-  /** The text inside the hyperlink. */
   text: string;
-  /** The target's real host, shown after the link when the label names another host. */
   host?: string;
-  /** Show the link as text only: the label looks like a URL but the target has no host. */
   plain?: boolean;
 }
 
@@ -186,7 +172,6 @@ function formatLinkParts(
   if (!target || target.host.length === 0) {
     return { text: `${label} (${cleanTranscriptText(url)})`, plain: true };
   }
-  // `URL.host` is lowercased, punycoded and keeps a non-default port.
   return named === target.host ? { text: label } : { text: label, host: cleanTranscriptText(target.host) };
 }
 
@@ -199,10 +184,6 @@ function formatLinkText(
   return parts.host === undefined ? parts.text : `${parts.text} (${parts.host})`;
 }
 
-/**
- * Return the visible terminal text of one inline markdown line (stripping delimiters
- * and OSC 8 escapes so terminal cell width matches Ink's layout).
- */
 export function formatInlineLineText(
   line: string,
   options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
@@ -226,7 +207,6 @@ export function formatInlineLineText(
 }
 
 interface ListItem {
-  /** Indent plus bullet, number or checkbox, without the trailing space. */
   marker: string;
   text: string;
   done: boolean;
@@ -251,11 +231,6 @@ function parseListItem(line: string): ListItem | null {
   return null;
 }
 
-/**
- * Parse one markdown line into styled runs. Spans nest (`**use `x`**`), backslash escapes
- * punctuation, code spans close on a backtick run of the same length, and `_`/`__` only
- * open and close at word boundaries so snake_case stays plain.
- */
 export function parseInlineSegments(line: string): TextSegment[] {
   if (line.length === 0) return [];
   if (!INLINE_SYNTAX_RE.test(line) && !INNER_SPACE_RUN_RE.test(line)) return [{ text: line }];
@@ -265,8 +240,6 @@ export function parseInlineSegments(line: string): TextSegment[] {
 }
 
 function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): void {
-  // A failed search stays failed for every later opener up to where it stopped, so caching
-  // the last scan per delimiter keeps lines full of unmatched openers linear.
   const scans = new Map<string, CloserScan>();
   const findCloser = (from: number, delimiter: string): number => {
     let scan = scans.get(delimiter);
@@ -352,7 +325,6 @@ function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): 
   }
 }
 
-/** Drop sentence punctuation after a bare URL, and a `)` that closes text around it. */
 function trimUrlPunctuation(url: string): string {
   let end = url.length;
   while (end > 0) {
@@ -390,7 +362,6 @@ function trimCodeSpan(value: string): string {
     : value;
 }
 
-/** The emphasis delimiter that can open at `i`: `***`, `**`, `__`, `~~`, `*` or `_`. */
 function emphasisDelimiter(text: string, i: number): string | null {
   const ch = text[i]!;
   if (ch !== "*" && ch !== "_" && ch !== "~") return null;
@@ -405,17 +376,10 @@ function emphasisDelimiter(text: string, i: number): string | null {
 
 interface CloserScan {
   from: number;
-  /** Where the scan stopped: a closer, an opener that blocks the span, or the end of text. */
   at: number;
   closes: boolean;
 }
 
-/**
- * Scan for the delimiter that closes a span opened before `from`, skipping escapes and
- * code spans. Emphasis closers need a non-space before them; `_` closers also need a word
- * boundary after. A single `*`/`_` stops at a new opener of the same kind, so `5*3 and *em*`
- * leaves the first `*` literal.
- */
 function scanForCloser(text: string, from: number, delimiter: string): CloserScan {
   const ch = delimiter[0]!;
   for (let i = from; i < text.length; ) {
@@ -473,7 +437,6 @@ function renderSegments(
     );
     const host = parts?.host;
     if (host === undefined) return styled;
-    // Outside the hyperlink, so the revealed host is not itself clickable.
     return (
       <React.Fragment key={i}>
         {styled}
@@ -483,9 +446,6 @@ function renderSegments(
   });
 }
 
-/**
- * Render one inline markdown line as one Ink row.
- */
 export function renderInlineLine(
   line: string,
   keyPrefix: string,
@@ -512,13 +472,7 @@ export function renderInlineLine(
     const level = headingMatch[1]!.length;
     const segments = parseInlineSegments(headingMatch[2]!);
     return (
-      <Text
-        key={keyPrefix}
-        bold
-        underline={level === 1}
-        // h1/h2 stay in the default foreground, never the model accent.
-        color={level <= 2 ? undefined : semantic.textMuted}
-      >
+      <Text key={keyPrefix} bold underline={level === 1} color={level <= 2 ? undefined : semantic.textMuted}>
         {segments.length === 0 ? " " : renderSegments(segments, linkOptions, semantic)}
       </Text>
     );
@@ -603,11 +557,6 @@ function splitTextAndTableBlocks(lines: readonly string[]): MarkdownBlock[] {
 
 export type FenceSegment = Exclude<MarkdownBlock, { kind: "table" }>;
 
-/**
- * Split markdown into prose and fenced code. Follows CommonMark fences: ``` or ~~~ runs
- * of three or more, closed only by the same character with a run at least as long. An
- * unclosed fence (still streaming) runs to the end of the text.
- */
 export function scanFences(text: string): FenceSegment[] {
   const segments: FenceSegment[] = [];
   let prose: string[] = [];
@@ -650,21 +599,13 @@ export function scanFences(text: string): FenceSegment[] {
   return segments;
 }
 
-/**
- * The one-row header above a fenced code block that names its language, cut to `width`
- * cells so it never wraps. Empty when the fence has no language.
- */
 export function formatCodeLangHeader(lang: string, width: number): string {
   const label = stripTerminalControls(lang).replace(/\s+/g, " ").trim();
   if (label.length === 0) return "";
   const header = `── ${label} ──`;
-  // The rules are non-ASCII, so measure only the label to stay on the ASCII fast path.
   return cellWidth(label) + 6 <= width ? header : truncateCells(header, width);
 }
 
-/**
- * Split markdown text into alternating prose text, GFM tables, and fenced code blocks.
- */
 export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
   const blocks = scanFences(text).flatMap((segment) =>
     segment.kind === "code" ? [segment] : splitTextAndTableBlocks(segment.lines),
@@ -682,11 +623,6 @@ function isParagraphLine(line: string): boolean {
   );
 }
 
-/**
- * Collapse every run of blank lines into one empty spacer line, keep exactly one spacer
- * around code blocks and tables and before headings, turn the setext underline of a
- * one-line paragraph into a heading, and drop blank lines at the start and end of the text.
- */
 function normalizeTextLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
   const out: MarkdownBlock[] = [];
   let lines: string[] = [];
@@ -700,7 +636,6 @@ function normalizeTextLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
           continue;
         }
         let line = rawLine;
-        // The last line may still be streaming (`-` before ` item`), so it never underlines.
         const isLastLine = block === blocks.at(-1) && index === block.lines.length - 1;
         const setext = isLastLine ? null : SETEXT_UNDERLINE_RE.exec(line);
         const previous = lines.at(-1);

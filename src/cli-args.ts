@@ -2,20 +2,14 @@ import fs from "node:fs";
 import { stripTerminalControls } from "./util/terminal-text.js";
 import { resolveUserPath } from "./util/workspace-path.js";
 
-// Kept light on purpose (no UI, ACP or React imports): `--help` and `--version` parse the
-// arguments before anything else loads.
-
 export interface CliFlags {
   isolated: boolean;
   debug: boolean;
   noMouse: boolean;
   help: boolean;
   version: boolean;
-  /** The raw `--cwd` value; see `resolveCwdArg`. */
   cwd?: string | undefined;
-  /** Arguments that are not a supported flag (typos, positionals). */
   unknown: string[];
-  /** Supported flags used wrongly, as messages (a missing or repeated `--cwd` value). */
   problems: string[];
 }
 
@@ -30,11 +24,6 @@ const BOOLEAN_FLAGS = new Set([
   "-v",
 ]);
 
-/**
- * Parse the command line, whole token by token. A hand-written loop rather than `parseArgs`:
- * strict mode stops at the first error (every unknown option is listed together here), and
- * non-strict mode would swallow `--cwd --debug`.
- */
 export function parseCliFlags(argv: string[]): CliFlags {
   const flags: CliFlags = {
     isolated: false,
@@ -59,8 +48,6 @@ export function parseCliFlags(argv: string[]): CliFlags {
     const arg = argv[i]!;
     if (arg === "--cwd") {
       const next = argv[i + 1];
-      // A following option is not the folder (`--cwd=-x` or `--cwd ./-x` reach a folder
-      // named `-x`); an empty next token is consumed and rejected.
       if (next === undefined || next.startsWith("-")) {
         cwdCount += 1;
         flags.problems.push("option '--cwd' needs a folder");
@@ -84,7 +71,6 @@ export function parseCliFlags(argv: string[]): CliFlags {
   return flags;
 }
 
-/** The error text for unknown options and misused flags, or null when there are none. */
 export function formatArgumentErrors(flags: Pick<CliFlags, "unknown" | "problems">): string | null {
   if (flags.unknown.length === 0 && flags.problems.length === 0) return null;
   const lines: string[] = [];
@@ -99,19 +85,12 @@ export function formatArgumentErrors(flags: Pick<CliFlags, "unknown" | "problems
 
 export type CwdResult = { folder: string } | { error: string };
 
-/**
- * Turn a `--cwd` value into a real folder path: expand `~`, resolve against `base`, follow
- * links, and check it is a folder this process can list. The listing probe reads at most one
- * entry: on Windows `fs.access` can pass a folder whose ACL denies listing it, so the probe
- * is the real check there.
- */
 export function resolveCwdArg(raw: string, base: string | (() => string) = () => process.cwd()): CwdResult {
   const shown = stripTerminalControls(raw);
   let target: string;
   try {
     target = resolveUserPath(raw, base);
   } catch {
-    // Only a relative value reads the current folder, and it is gone.
     return { error: "--cwd: the current folder no longer exists; use an absolute path" };
   }
   let real: string;
@@ -127,6 +106,7 @@ export function resolveCwdArg(raw: string, base: string | (() => string) = () =>
   }
   try {
     fs.accessSync(real, fs.constants.R_OK | fs.constants.X_OK);
+    // On Windows fs.access can pass a folder whose ACL denies listing; opendir + read is the real check.
     const dir = fs.opendirSync(real);
     try {
       dir.readSync();

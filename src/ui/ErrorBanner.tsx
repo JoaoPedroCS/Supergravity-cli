@@ -10,7 +10,6 @@ export interface BannerMessage {
 }
 
 const MAX_BANNER_TEXT_ROWS = 3;
-/** Round border (2 columns) plus one column of padding on each side. */
 const BANNER_CHROME_COLUMNS = 4;
 
 function bannerLines({ text, tone }: BannerMessage, columns: number): string[] {
@@ -22,7 +21,6 @@ function bannerLines({ text, tone }: BannerMessage, columns: number): string[] {
   return kept;
 }
 
-/** Rows the banner renders, borders included. */
 export function bannerRows(banner: BannerMessage | null, columns: number): number {
   return banner === null ? 0 : 2 + bannerLines(banner, columns).length;
 }
@@ -35,9 +33,7 @@ export function ErrorBanner({
 }: {
   banner: BannerMessage;
   columns: number;
-  /** Keep the banner from shrinking when the terminal is short. */
   fixedHeight?: boolean;
-  /** Squeeze the banner onto one unboxed row when the boxed form does not fit. */
   oneLine?: boolean;
 }): React.JSX.Element {
   const { semantic } = useTheme();
@@ -70,7 +66,6 @@ export function ErrorBanner({
 
 const NO_SESSION_TEXT = "No active session. Press ← to open Sessions or create a new one.";
 
-/** Rows the no-session banner renders, borders and wordmark included. */
 export function noSessionBannerRows(columns: number): number {
   return 3 + wrapText(NO_SESSION_TEXT, Math.max(1, columns - BANNER_CHROME_COLUMNS)).length;
 }

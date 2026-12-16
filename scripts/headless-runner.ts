@@ -56,12 +56,9 @@ export interface HeadlessRunDeps {
   signals?: readonly NodeJS.Signals[] | false;
   processTarget?: DriverProcessTarget;
   bootstrapDeps?: SessionDriverOptions["bootstrapDeps"];
-  /** Optional direct supervisor permission callback (internal programmatic API, not a CLI flag). */
   onPermissionRequest?: DriverPermissionDecisionCallback;
-  /** Optional decision timeout override when `onPermissionRequest` is provided. */
   permissionDecisionTimeoutMs?: number;
   now?: () => number;
-  /** Optional extra diagnostic warnings (primarily for tests). */
   extraWarnings?: readonly string[];
 }
 

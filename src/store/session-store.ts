@@ -48,19 +48,12 @@ export interface TurnCompletedEvent {
 }
 
 export interface SessionStoreOptions {
-  /** Trailing-edge throttle interval (ms) for background badge notifications. */
   badgeThrottleMs?: number;
-  /** Coalesce interval (ms) for active-session streaming chunk notifications (default 16). */
   activeEmitIntervalMs?: number;
-  /** Optional persistent local metadata store (`sessions.json`). Defaults to in-memory only. */
   localMetaStore?: LocalSessionMetaStore;
-  /** Optional initial local metadata overrides (used when no `localMetaStore` is provided). */
   initialLocalMeta?: SessionLocalMetaMap;
-  /** Optional callback invoked when a turn completes with ACP-reported token usage. */
   onTurnCompleted?: (event: TurnCompletedEvent) => void;
-  /** Optional clock for turn timestamps (defaults to `Date.now`). */
   now?: () => number;
-  /** Reads a folder's Git checkout for the Agents view; without it no lookups run. */
   readCheckout?: CheckoutReader;
 }
 
@@ -74,10 +67,6 @@ const COALESCED_UPDATE_KINDS: ReadonlySet<string> = new Set([
   "user_message_chunk",
 ]);
 
-/**
- * External session state store kept outside React so background session streams
- * update throttled switcher badges without re-rendering the active chat stream.
- */
 export class SessionStore {
   private readonly sessions = new Map<string, SessionState>();
   private readonly activeListeners = new Set<() => void>();
@@ -102,14 +91,12 @@ export class SessionStore {
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
   private localMeta: SessionLocalMetaMap;
   private agyNewSessionBaseline: SessionSettings | null = null;
-  /** Sessions between their empty load/fork upsert and `finishLoad`: replays never persist. */
   private readonly loadingSessions = new Set<string>();
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private activeTimer: ReturnType<typeof setTimeout> | null = null;
   private activePending = false;
   private nextEntrySeq = 1;
   private readonly checkouts: CheckoutCache | null;
-  /** Folders looked up besides the open sessions' (the launch folder, restored rows). */
   private checkoutExtras: readonly string[] = [];
 
   constructor(options: SessionStoreOptions = {}) {
@@ -127,15 +114,10 @@ export class SessionStore {
       : null;
   }
 
-  /** The last checkout lookup for `cwd`, if one finished. */
   getCheckout(cwd: string): CheckoutInfo | undefined {
     return this.checkouts?.get(cwd);
   }
 
-  /**
-   * Look up the checkout of every open session and of `extraCwds` (kept for later refreshes),
-   * forgetting any other folder. Results arrive as a badge notification.
-   */
   refreshCheckouts(extraCwds: readonly string[] = this.checkoutExtras): void {
     if (!this.checkouts) return;
     this.checkoutExtras = [...extraCwds];
@@ -144,10 +126,6 @@ export class SessionStore {
     this.checkouts.refresh(wanted);
   }
 
-  /**
-   * Ensure the checkout of every open session and of `extraCwds` is cached or in flight,
-   * forgetting any other folder without re-reading folders that already have a result or active lookup.
-   */
   ensureCheckouts(extraCwds: readonly string[] = this.checkoutExtras): void {
     if (!this.checkouts) return;
     this.checkoutExtras = [...extraCwds];
@@ -156,7 +134,6 @@ export class SessionStore {
     this.checkouts.ensure(wanted);
   }
 
-  /** Look up one folder again (the active session's), leaving the other folders as they are. */
   refreshCheckout(cwd: string): void {
     this.checkouts?.refresh([cwd]);
   }
@@ -181,7 +158,6 @@ export class SessionStore {
     this.updateLocalMeta(this.localMetaStore.setSessionTitleOverride(sessionId, trimmed), sessionId);
   }
 
-  /** Persist a session's extra folders in `sessions.json` and mirror them on its state. */
   setSessionAdditionalDirectories(sessionId: string, dirs: string[]): void {
     this.updateLocalMeta(this.localMetaStore.setSessionAdditionalDirectories(sessionId, dirs));
     const session = this.sessions.get(sessionId);
@@ -218,7 +194,6 @@ export class SessionStore {
     }
   }
 
-  /** Runtime-only orchestrator attachment state; see `OrchestratorLink`. */
   setOrchestratorLink(sessionId: string, link: OrchestratorLink | undefined): void {
     const session = this.sessions.get(sessionId);
     if (!session || session.orchestratorLink === link) {
@@ -228,7 +203,6 @@ export class SessionStore {
     this.commitSession(session, link !== undefined ? { ...rest, orchestratorLink: link } : rest);
   }
 
-  /** Runtime-only background Builder task summaries for a Planner session. */
   setBackgroundTasks(sessionId: string, tasks: readonly BackgroundTaskSummary[] | undefined): void {
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -250,7 +224,6 @@ export class SessionStore {
     this.commitSession(session, { ...session, lastActivityAt: timestamp });
   }
 
-  /** Batch-update local metadata fields for a session in a single store write. */
   setSessionMetaBatch(sessionId: string, patch: SessionMetaPatch): void {
     const badgeSessionId =
       "title" in patch || "color" in patch || "role" in patch || "parentSessionId" in patch ? sessionId : undefined;
@@ -297,7 +270,6 @@ export class SessionStore {
     }
   }
 
-  /** Facts from agy's last `initialize` response, or `null` before the first one. */
   getAgentInfo(): AgentInfo | null {
     return this.agentInfo;
   }
@@ -311,7 +283,6 @@ export class SessionStore {
     return this.accountTier;
   }
 
-  /** Keeps the last known tier when a response carries none (`null`). */
   setAccountTier(tier: AccountTier | null): void {
     if (tier === null || (this.accountTier?.name === tier.name && this.accountTier.id === tier.id)) {
       return;
@@ -320,7 +291,6 @@ export class SessionStore {
     this.emitActiveNow();
   }
 
-  /** After `logout`: every session becomes `error` with `message`. */
   markAllLoggedOut(message: string): void {
     this.commitBatch((session) => applySessionError(session, message, () => this.nextEntryId(), this.now()));
   }
@@ -367,16 +337,12 @@ export class SessionStore {
     return this.cachedBadgeSummaries;
   }
 
-  /** What agy gave the first brand-new session: its own new-session defaults. */
   getAgyNewSessionBaseline(): SessionSettings | null {
     return this.agyNewSessionBaseline;
   }
 
   upsertSession(session: SessionState): void {
     const prev = this.sessions.get(session.sessionId);
-    // Only `session/new` upserts a new session with metadata (a non-empty modelId);
-    // load and fork upsert an empty state first. Such a session shows agy's own
-    // defaults, so the first one is the baseline for the Agents draft preview.
     if (!prev && session.modelId && !this.agyNewSessionBaseline) {
       this.agyNewSessionBaseline = {
         modelId: session.modelId,
@@ -389,7 +355,6 @@ export class SessionStore {
     } else {
       this.loadingSessions.add(session.sessionId);
     }
-    // A load or fork upserts a fresh state; orchestrator runtime fields are owned by the orchestrator.
     const keepLink =
       prev?.orchestratorLink !== undefined && session.orchestratorLink === undefined
         ? { orchestratorLink: prev.orchestratorLink }
@@ -414,12 +379,10 @@ export class SessionStore {
     this.persistSettingsChange(session, next);
   }
 
-  /** Mark a session as loading so replayed config updates never overwrite `sessions.json`. */
   beginLoad(sessionId: string): void {
     this.loadingSessions.add(sessionId);
   }
 
-  /** A load failed on a session that stays open: it no longer blocks settings persistence. */
   abortLoad(sessionId: string): void {
     this.loadingSessions.delete(sessionId);
   }
@@ -429,7 +392,6 @@ export class SessionStore {
     this.transitionSession(sessionId, (session) => applyFinishLoad(session, metadata, options));
   }
 
-  /** Clear the transcript (entries and active turn); keeps metadata, title, color and usage. */
   resetTranscript(sessionId: string): void {
     this.emitTranscriptDropped(sessionId);
     this.transitionSession(sessionId, (session) => ({
@@ -440,10 +402,8 @@ export class SessionStore {
     }));
   }
 
-  /** Put back a transcript captured before `resetTranscript` (failed `/reload`). */
   restoreTranscript(sessionId: string, snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">): void {
-    // A tail held by the failed replay belongs to none of the restored turns. `!` rows are
-    // left out: their commands were stopped with the reset, so they must not come back running.
+    // `!` rows are dropped because their commands were stopped during reset.
     this.transitionSession(sessionId, (session) => ({
       ...withHeldEscape(session, undefined),
       ...snapshot,
@@ -519,7 +479,6 @@ export class SessionStore {
       session,
       applyCompleteTurn(session, stopReason, usage, ts, () => this.nextEntryId()),
     );
-    // A turn may have switched branches or made the first commit.
     this.checkouts?.refresh([session.cwd]);
     if (usage && this.onTurnCompleted && !session.activeTurn?.hidden) {
       try {
@@ -530,9 +489,7 @@ export class SessionStore {
           effort: session.thoughtLevel,
           usage,
         });
-      } catch {
-        // Stats persistence errors must never break turn completion.
-      }
+      } catch {}
     }
   }
 
@@ -548,7 +505,6 @@ export class SessionStore {
     this.transitionSession(sessionId, applyRestoreAskQuestionChoices);
   }
 
-  /** Interrupt every running turn with a `reason` notice; `tone: "error"` marks a failure. */
   markAllInFlightInterrupted(reason: string, { tone }: { tone?: "error" } = {}): string[] {
     return this.commitBatch((session) =>
       isSessionTurnRunning(session.status)
@@ -557,7 +513,6 @@ export class SessionStore {
     );
   }
 
-  /** Add a running `!` command row; returns its entry id, or null if the session is gone. */
   appendLocalCommand(sessionId: string, command: string): string | null {
     if (!this.sessions.has(sessionId)) return null;
     const id = this.nextEntryId();
@@ -586,7 +541,6 @@ export class SessionStore {
     return id;
   }
 
-  /** Whether a `!` command row is still in the transcript (not reset, reloaded or closed). */
   hasLocalCommand(sessionId: string, entryId: string): boolean {
     const entries = this.sessions.get(sessionId)?.entries ?? [];
     for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -595,7 +549,6 @@ export class SessionStore {
     return false;
   }
 
-  /** Update a `!` command row's call; a row that is gone stays gone. */
   updateLocalCommand(sessionId: string, entryId: string, patch: Partial<ToolCallRecord>): void {
     if (!this.hasLocalCommand(sessionId, entryId)) return;
     this.transitionSession(sessionId, (session) => ({
@@ -618,7 +571,6 @@ export class SessionStore {
     );
   }
 
-  /** Synchronously deliver any pending coalesced active-session notification. */
   flushActive(): void {
     this.clearActiveTimer();
     if (this.activePending) {
@@ -627,7 +579,6 @@ export class SessionStore {
     }
   }
 
-  /** Called with a session id when its transcript is reset or the session is removed. */
   subscribeTranscriptDrops(listener: (sessionId: string) => void): () => void {
     this.transcriptDropListeners.add(listener);
     return () => {
@@ -650,7 +601,6 @@ export class SessionStore {
     return this.activityRevision;
   }
 
-  /** Only wide Agents rows need background chunks that leave the badge unchanged. */
   subscribeActivity(listener: () => void): () => void {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {

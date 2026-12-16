@@ -90,7 +90,6 @@ export function buildOrchestratorFooterStatus(options: {
   };
 }
 
-/** The Status tab's `Orchestrator:` value for a session, or null when it is not a Planner. */
 export function describeOrchestratorLink(session: SessionState | null, enabled: boolean): string | null {
   if (!session || (session.role !== "planner" && session.orchestratorLink === undefined)) {
     return null;

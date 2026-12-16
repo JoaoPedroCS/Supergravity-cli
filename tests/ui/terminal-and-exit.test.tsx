@@ -72,7 +72,6 @@ class FakeStdout extends EventEmitter {
   }
 }
 
-/** Fake TTY streams for a real Ink render; `written()` is every byte Ink wrote. */
 function fakeTty() {
   const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
   const chunks: string[] = [];
@@ -113,19 +112,14 @@ describe("createSmoothResizeStdout", () => {
 
       const instance = {
         clear: vi.fn(() => {
-          // Simulates Ink's log.clear() writing unsynchronized eraseLines to stdout.
           controller.stdout.write("\u001b[2K\u001b[1A");
         }),
       };
       controller.attach(instance);
 
-      // Rapid drag events within one throttle window coalesce into one update,
-      // and committed dimensions stay frozen until the flush so renders never mismatch.
       realStdout.columns = 100;
       realStdout.emit("resize");
       expect(controller.stdout.columns).toBe(80);
-      // Stale-dimension frames (e.g. an animation tick) emitted while a resize is
-      // pending are dropped instead of writing misaligned diffs to the resized viewport.
       controller.stdout.write(BEGIN_SYNC_OUTPUT);
       controller.stdout.write("stale-80-col-frame");
       controller.stdout.write(END_SYNC_OUTPUT);
@@ -142,16 +136,13 @@ describe("createSmoothResizeStdout", () => {
       expect(reactResizeListener).not.toHaveBeenCalled();
       expect(realStdout.writes).toEqual([]);
 
-      // Fixed cadence fires at 34ms (not reset by intermediate events during drag).
       vi.advanceTimersByTime(4);
       expect(controller.stdout.columns).toBe(84);
       expect(inkResizeListener).not.toHaveBeenCalled();
       expect(instance.clear).toHaveBeenCalledTimes(1);
       expect(reactResizeListener).toHaveBeenCalledTimes(1);
-      // Unsynchronized clear writes from instance.clear() must never reach realStdout.
       expect(realStdout.writes).toEqual([]);
 
-      // The next synchronized frame repaints atomically from cursor home in a single write.
       const lines = Array.from({ length: 24 }, (_, i) => `row-${i}`);
       controller.stdout.write(BEGIN_SYNC_OUTPUT);
       controller.stdout.write(lines.join("\n"));
@@ -165,19 +156,16 @@ describe("createSmoothResizeStdout", () => {
       expect(frame).toContain("row-0");
       expect(frame).toContain("row-23");
 
-      // A normal non-resize synchronized frame is also coalesced into one atomic write without home-clear.
       controller.stdout.write(BEGIN_SYNC_OUTPUT);
       controller.stdout.write("\u001b[1Aupdated");
       controller.stdout.write(END_SYNC_OUTPUT);
       expect(realStdout.writes).toHaveLength(2);
       expect(realStdout.writes[1]).toBe(`${BEGIN_SYNC_OUTPUT}\u001b[1Aupdated${END_SYNC_OUTPUT}`);
 
-      // A spurious resize with identical size does nothing.
       realStdout.emit("resize");
       vi.advanceTimersByTime(100);
       expect(reactResizeListener).toHaveBeenCalledTimes(1);
 
-      // A round-trip shrink-then-restore within one window still triggers a clean repaint.
       realStdout.columns = 70;
       realStdout.emit("resize");
       realStdout.columns = 84;
@@ -185,7 +173,6 @@ describe("createSmoothResizeStdout", () => {
       vi.advanceTimersByTime(34);
       expect(reactResizeListener).toHaveBeenCalledTimes(2);
 
-      // Disposing cancels pending timers and detaches listeners.
       realStdout.rows = 40;
       realStdout.emit("resize");
       unsubscribeReact();
@@ -245,10 +232,8 @@ describe("createSmoothResizeStdout", () => {
         expect(joined).toContain("FOOTER 100x30");
       });
 
-      // Capture only writes emitted during and after resize drags.
       rawChunks.length = 0;
 
-      // Rapid shrink drag (both width and height shrinking).
       for (const [cols, rows] of [
         [95, 28],
         [88, 26],
@@ -266,7 +251,6 @@ describe("createSmoothResizeStdout", () => {
         expect(joined).toContain("FOOTER 80x24");
       });
 
-      // Rapid grow drag (both width and height growing).
       for (const [cols, rows] of [
         [92, 27],
         [104, 31],
@@ -284,8 +268,6 @@ describe("createSmoothResizeStdout", () => {
         expect(joined).toContain("FOOTER 110x32");
       });
 
-      // One more resize is a sync point: any clear or flash still pending from the
-      // drags would be written before this frame.
       realStdout.rows = 33;
       realStdout.emit("resize");
       await vi.waitFor(() => {
@@ -296,7 +278,6 @@ describe("createSmoothResizeStdout", () => {
       expect(frameWrites.length).toBeGreaterThan(0);
 
       for (const chunk of frameWrites) {
-        // Never emit an unsynchronized screen clear or line erase.
         if (
           chunk.includes("\u001b[2J") ||
           chunk.includes("\u001b[2K") ||
@@ -306,9 +287,7 @@ describe("createSmoothResizeStdout", () => {
           expect(chunk.startsWith(BEGIN_SYNC_OUTPUT)).toBe(true);
           expect(chunk.endsWith(END_SYNC_OUTPUT)).toBe(true);
         }
-        // Never emit CSI 2J at all (avoids scrollback push / blanking).
         expect(chunk).not.toContain("\u001b[2J");
-        // Never emit a stale 100x30 frame after resize began.
         expect(stripVTControlCharacters(chunk)).not.toContain("100x30");
       }
     } finally {
@@ -320,7 +299,6 @@ describe("createSmoothResizeStdout", () => {
 });
 
 describe("terminal capabilities", () => {
-  // env (+ whether stdout is a TTY) -> color mode, OSC 8 hyperlinks, animations.
   it.each([
     [{ COLORTERM: "truecolor" }, true, "truecolor", false, true],
     [{ COLORTERM: "24bit" }, true, "truecolor", false, true],
@@ -709,7 +687,6 @@ describe("SGR mouse decoding", () => {
   const drag = (button: number, x: number, y: number) => ({ kind: "drag", button, x, y });
   const release = (button: number, x: number, y: number) => ({ kind: "release", button, x, y });
 
-  // chunk -> left clicks, pointer press/drag/release events, wheel directions.
   it.each([
     ["\x1b[<0;12;5M", [{ x: 12, y: 5 }], [press(0, 12, 5)], []],
     ["\x1b[<0;12;5m", [], [release(0, 12, 5)], []],
@@ -717,7 +694,6 @@ describe("SGR mouse decoding", () => {
     ["\x1b[<2;12;5M", [], [press(2, 12, 5)], []],
     ["\x1b[<64;10;10M", [], [], ["up"]],
     ["\x1b[<65;10;10M", [], [], ["down"]],
-    // Shift (+4) turns the wheel into a different gesture: ignored.
     ["\x1b[<68;10;10M", [], [], []],
     ["\x1b[<69;10;10M", [], [], []],
     ["\x1b[<68;10;10M\x1b[<64;10;10M", [], [], ["up"]],
@@ -795,9 +771,7 @@ describe("extractPrintableInput", () => {
       "left\u001b7middle\u001bc\u001b[31mgreen\u001b]8;;url\u0007link\u001b]8;;\u001b\\\u0000right",
       "leftmiddlegreenlinkright",
     ],
-    // C1 controls and 8-bit CSI / OSC (with ST) are stripped like their 7-bit forms.
     ["ok\u0080\u0085\u009b31mred\u009d52;c;aGVsbG8=\u009c\u009fend", "okredend"],
-    // DCS payloads (7-bit and 8-bit) are dropped up to their string terminator.
     ["a\u001bPq#0;payload\u001b\\b\u0090payload\u009cc", "abc"],
   ])("%j -> %j", (input, expected) => {
     expect(extractPrintableInput(input)).toBe(expected);
@@ -832,7 +806,6 @@ describe("AnimationClock", () => {
     expect(listenerB).toHaveBeenCalledTimes(3);
 
     unsubA();
-    // Unsubscribing twice is a safe no-op.
     unsubA();
     expect(clock.getSubscriberCount()).toBe(1);
     expect(clock.isRunning()).toBe(true);
@@ -997,7 +970,6 @@ describe("Ctrl+C: copy, clear, then double press to exit", () => {
       clearOther?: boolean;
       draft?: boolean;
       steps: Step[];
-      /** Times the hook asked the prompt to clear (the stub says whether it had a draft). */
       cleared: number;
       clearedOther?: number;
       notice: boolean;
@@ -1089,7 +1061,6 @@ describe("Ctrl+C: copy, clear, then double press to exit", () => {
         promptRef,
         askRef,
       });
-      // exit(130) unmounts the tree: that is the observable exit.
       React.useEffect(
         () => () => {
           app.exited = true;
@@ -1162,7 +1133,6 @@ describe("Ctrl+C: copy, clear, then double press to exit", () => {
       });
     };
 
-    // Legacy terminals send \x03 for Ctrl+Shift+C: with a selection it copies and keeps the draft.
     await type("hello world");
     for (let i = 0; i < 5; i += 1) await type(SHIFT_LEFT);
     await type(CTRL_C);
@@ -1170,14 +1140,12 @@ describe("Ctrl+C: copy, clear, then double press to exit", () => {
     expect(instance.lastFrame()).toContain("hello world");
     expect(instance.lastFrame()).not.toContain(NOTICE);
 
-    // Kitty Ctrl+Shift+C with no selection does nothing at all.
     await type(RIGHT);
     await type(KITTY_CTRL_SHIFT_C);
     expect(copied).toEqual(["world"]);
     expect(instance.lastFrame()).toContain("hello world");
     expect(instance.lastFrame()).not.toContain(NOTICE);
 
-    // Nothing selected: the first Ctrl+C (kitty-encoded) clears, the next one arms exit.
     await type(KITTY_CTRL_C);
     expect(instance.lastFrame()).not.toContain("hello world");
     expect(instance.lastFrame()).not.toContain(NOTICE);
@@ -1220,7 +1188,6 @@ describe("kitty keyboard negotiation", () => {
     await vi.waitFor(() => expect(tty.written()).toContain("\u001b[?u"));
     expect(tty.written()).not.toContain("\u001b[>1u");
 
-    // The terminal answers "kitty supported, flags 0": Ink pushes disambiguate mode.
     await act(async () => {
       tty.stdin.write("\u001b[?0u");
     });
@@ -1254,7 +1221,6 @@ describe("kitty keyboard negotiation", () => {
         instance = inkRender(<Text>x</Text>, renderOptions(tty));
       });
       expect(tty.written()).toContain("\u001b[?u");
-      // Past Ink's wait for an answer: the query is abandoned.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1000);
       });

@@ -8,25 +8,15 @@ const ESCAPE_SEQUENCE_RE =
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 const CONTROL_EXCEPT_LAYOUT_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
-/**
- * Make untrusted text (agy output, titles, tool results) safe to print: drop
- * escape sequences and C0/C1 controls. With `keepLayout`, `\n` and `\t` stay.
- */
 export function stripTerminalControls(text: string, { keepLayout = false } = {}): string {
   const withoutEscapes = text.replace(ESCAPE_SEQUENCE_RE, "");
   return withoutEscapes.replace(keepLayout ? CONTROL_EXCEPT_LAYOUT_RE : CONTROL_RE, "");
 }
 
-// Invisible bidi and zero-width characters that terminals drop or use to reorder text.
 const HIDDEN_FORMAT = "\\u061c\\u200b\\u200c\\u200e\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff";
 const NEEDS_SPELLING_RE = new RegExp(`[\\u0000-\\u001f\\u007f-\\u009f${HIDDEN_FORMAT}]`, "u");
-// JSON escapes C0 controls, but leaves DEL, C1 controls and the hidden characters as they are.
 const LEFT_BY_JSON_RE = new RegExp(`[\\u007f-\\u009f${HIDDEN_FORMAT}]`, "gu");
 
-/**
- * Spell out control, bidi and zero-width characters (as JSON escapes) so text a person must
- * judge (an approval, a diff) hides nothing; they are never removed or executed.
- */
 export function showControls(text: string): string {
   if (!NEEDS_SPELLING_RE.test(text)) return text;
   return JSON.stringify(text)
@@ -42,7 +32,6 @@ const HIDDEN_PROSE_RE = new RegExp(`(?![${PROSE_SAFE_FORMAT}])[${HIDDEN_FORMAT}]
 
 export type HiddenFormatScope = "prose" | "all";
 
-/** Spell hidden format characters as `\uXXXX`, the spelling `showControls` uses. Idempotent. */
 export function revealHiddenFormat(text: string, scope: HiddenFormatScope): string {
   return text.replace(
     scope === "prose" ? HIDDEN_PROSE_RE : HIDDEN_ALL_RE,
@@ -50,7 +39,6 @@ export function revealHiddenFormat(text: string, scope: HiddenFormatScope): stri
   );
 }
 
-/** `stripTerminalControls`, then `revealHiddenFormat`: the one cleaner for transcript-bound text. */
 export function cleanTranscriptText(
   text: string,
   { keepLayout = false, scope = "all" }: { keepLayout?: boolean; scope?: HiddenFormatScope } = {},

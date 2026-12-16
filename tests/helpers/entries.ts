@@ -1,9 +1,5 @@
 import type { TranscriptEntry, TurnBlock } from "../../src/types/acp.js";
 
-/**
- * Build an assistant `TranscriptEntry` from the legacy fixture shape. `blocks` are derived
- * from `thought`, `text` and `toolCalls` in that order unless `blocks` is given.
- */
 export function assistantEntry(
   partial: Partial<TranscriptEntry> & { text?: string; thought?: string } = {},
 ): TranscriptEntry {

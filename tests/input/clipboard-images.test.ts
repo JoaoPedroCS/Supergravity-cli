@@ -28,7 +28,6 @@ import { type PromptImage, type TranscriptEntry } from "../../src/types/acp.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { isPosix } from "../helpers/env.js";
 
-// ---- clipboard ----
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const PNG_B64 = PNG_BYTES.toString("base64");
 const PNG_IMAGE: PromptImage = { data: PNG_B64, mimeType: "image/png" };
@@ -39,8 +38,6 @@ const X11 = { DISPLAY: ":0" };
 const BOTH = { ...WL, ...X11 };
 const NONE = {};
 
-// Command lines as the fake runner records them. Script arguments (osascript JXA,
-// PowerShell -Command) are not part of the contract, so only the command name is kept.
 const WLI = "wl-paste --no-newline --type image/png";
 const XI = "xclip -selection clipboard -t image/png -o";
 const WLT = "wl-paste --no-newline";
@@ -58,7 +55,6 @@ const MAXBUF = fail({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
 const EXIT3 = new Error("Command 'xclip' exited with code 3");
 const OK = Buffer.alloc(0);
 
-/** A command outcome: bytes (a string is UTF-8) or a thrown error. A command missing from the map is ENOENT. */
 type Outcome = Buffer | string | Error;
 
 function outcomeFor(outcomes: Record<string, Outcome>, cmd: string): Buffer {
@@ -99,7 +95,6 @@ const TOOL_NAMES: Partial<Record<NodeJS.Platform, RegExp>> = {
   win32: /powershell|pwsh/i,
 };
 
-/** Make `process.stdout.isTTY` report `value`; returns the restore function. */
 function setStdoutTty(value: boolean): () => void {
   const original = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
   Object.defineProperty(process.stdout, "isTTY", { value, configurable: true, writable: true });
@@ -111,7 +106,6 @@ function setStdoutTty(value: boolean): () => void {
 
 let restoreTty: () => void = () => {};
 beforeEach(() => {
-  // Without a TTY there is no default OSC 52 writer, so write failures surface as errors.
   restoreTty = setStdoutTty(false);
 });
 afterEach(() => {
@@ -128,14 +122,12 @@ type MatrixRow = {
   kind: "image" | "text" | "write";
   run: Record<string, Outcome>;
   calls: string[];
-  /** The image or text read, or the stdin the writing command received. */
   value?: unknown;
   code?: ClipboardErrorCode;
 };
 
 describe("per-platform clipboard matrix", () => {
   const rows: MatrixRow[] = [
-    // Image, Linux: Wayland, X11, both, neither; fallbacks and error classes.
     {
       name: "wl-paste on Wayland",
       platform: "linux",
@@ -280,7 +272,6 @@ describe("per-platform clipboard matrix", () => {
       calls: [WLI, XI],
       code: "too_large",
     },
-    // Image, macOS: pngpaste, then osascript (base64).
     {
       name: "pngpaste",
       platform: "darwin",
@@ -326,7 +317,6 @@ describe("per-platform clipboard matrix", () => {
       calls: [PNGP, OSA],
       code: "no_tool",
     },
-    // Image, Windows: powershell.exe, then pwsh (base64).
     {
       name: "powershell.exe",
       platform: "win32",
@@ -355,7 +345,6 @@ describe("per-platform clipboard matrix", () => {
       code: "no_content",
     },
     { name: "no PowerShell", platform: "win32", env: NONE, kind: "image", run: {}, calls: [PS, PWSH], code: "no_tool" },
-    // Text.
     {
       name: "wl-paste --no-newline keeps UTF-8",
       platform: "linux",
@@ -430,7 +419,6 @@ describe("per-platform clipboard matrix", () => {
       calls: [PS, PWSH],
       value: "pwsh text",
     },
-    // Write.
     {
       name: "wl-copy on Wayland",
       platform: "linux",
@@ -515,7 +503,6 @@ describe("per-platform clipboard matrix", () => {
       expect(error).toMatchObject({ code });
     }
     if (code === "no_tool") {
-      // The hint names a tool for this platform and none of another platform's.
       for (const [toolPlatform, names] of Object.entries(TOOL_NAMES)) {
         if (toolPlatform === platform) expect(error.message).toMatch(names!);
         else expect(error.message).not.toMatch(names!);
@@ -532,7 +519,6 @@ describe("clipboard reads", () => {
     await readClipboardText({ env, run: second.run, platform: "linux" });
     expect(second.calls).toEqual([WLT]);
 
-    // xclip won the discovery here (wl-paste missing), so the next read starts with xclip.
     const x11Env = { WAYLAND_DISPLAY: "broken-wayland", DISPLAY: ":9" };
     await readClipboardImage({ env: x11Env, run: fakeRunners({ xclip: PNG_BYTES }).run, platform: "linux" });
     const third = fakeRunners({ "wl-paste": "text", xclip: "text" });
@@ -618,15 +604,12 @@ describe("clipboard writes", () => {
       writeStdout: (seq) => tmuxWritten.push(seq),
     });
     const tmuxB64 = Buffer.from("hello tmux").toString("base64");
-    // Raw for tmux's own set-clipboard, wrapped for allow-passthrough.
     expect(tmuxWritten).toEqual([`\x1b]52;c;${tmuxB64}\x07\x1bPtmux;\x1b\x1b]52;c;${tmuxB64}\x07\x1b\\`]);
 
-    // Over the 100 KB OSC 52 cap the write is refused.
     await expect(
       writeClipboardText("x".repeat(101 * 1024), { env: {}, run: write, platform: "linux", writeStdout: () => {} }),
     ).rejects.toThrow(ClipboardWriteError);
 
-    // With no writer given, a TTY stdout is the default OSC 52 target.
     restoreTty();
     restoreTty = setStdoutTty(true);
     const stdoutWrite = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -639,7 +622,6 @@ describe("defaultWriteRunner (real child process)", () => {
   it("resolves when the command exits even if a background child keeps stdio open (xclip)", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-write-runner-"));
     const pidFile = path.join(dir, "grandchild.pid");
-    // Like xclip: exit at once while a detached grandchild keeps running with our stdin.
     const script = [
       "const cp = require('node:child_process');",
       "const child = cp.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit', detached: true });",
@@ -650,15 +632,12 @@ describe("defaultWriteRunner (real child process)", () => {
     try {
       await defaultWriteRunner(process.execPath, ["-e", script], "copied");
       pid = Number(fs.readFileSync(pidFile, "utf8"));
-      // The runner resolved while the grandchild is still alive: it waits for exit, not for stdio to close.
       expect(() => process.kill(pid, 0)).not.toThrow();
     } finally {
       if (pid > 0) {
         try {
           process.kill(pid);
-        } catch {
-          // Already gone.
-        }
+        } catch {}
       }
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -676,7 +655,6 @@ describe.runIf(isPosix)("real runners with fake clipboard binaries on PATH", () 
   let bin: string;
   beforeEach(() => {
     bin = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-fakebin-"));
-    // Only the fakes are on PATH, so a real clipboard tool on this machine can't answer.
     vi.stubEnv("PATH", bin);
   });
   afterEach(() => {
@@ -700,7 +678,6 @@ describe.runIf(isPosix)("real runners with fake clipboard binaries on PATH", () 
     );
     await expect(readClipboardImage({ env: X11, platform: "linux" })).resolves.toEqual(PNG_IMAGE);
     expect(read("xclip.args").trim()).toBe("-selection clipboard -t image/png -o");
-    // wl-paste is not on PATH: ENOENT falls through to xclip, and UTF-8 survives.
     await expect(readClipboardText({ env: BOTH, platform: "linux" })).resolves.toBe("héllo");
 
     fake("wl-copy", `/bin/cat > "${bin}/copied"`);
@@ -725,7 +702,6 @@ describe.runIf(isPosix)("real runners with fake clipboard binaries on PATH", () 
   });
 });
 
-// ---- image-path ----
 const PNG_FILE_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
 const WEBP_BYTES = Buffer.concat([
@@ -903,7 +879,6 @@ describe("pasted image files", () => {
   });
 });
 
-// ---- copy-targets ----
 function entry(id: string, role: TranscriptEntry["role"], text: string): TranscriptEntry {
   return { id, role, text, toolCalls: [], blocks: [] };
 }
@@ -1007,7 +982,6 @@ describe("writeClipboardText under tmux", () => {
     });
     expect(calls.at(-1)).toEqual(["tmux", ["load-buffer", "-w", "-"], "over ssh"]);
     expect(unconfirmed).toBe(false);
-    // Also sent through tmux passthrough, for setups where set-clipboard is off.
     expect(written.join("")).toContain(Buffer.from("over ssh").toString("base64"));
   });
 

@@ -4,19 +4,13 @@ import path from "node:path";
 import { isRecord } from "../util/guards.js";
 import { withEnsuredDir } from "./atomic-file.js";
 
-/** Default grace window before treating a 0-byte or truncated lock file as abandoned. */
 export const DEFAULT_LOCK_CREATING_GRACE_MS = 500;
 
 export interface FileLockOptions {
-  /** Override current PID (primarily for tests). */
   pid?: number;
-  /** Override clock (primarily for tests). */
   now?: () => number;
-  /** Override PID liveness check (primarily for tests). `undefined` means indeterminate (never break). */
   isPidAlive?: (pid: number) => boolean | undefined;
-  /** Grace window (ms) before reclaiming a corrupt/empty lock file. */
   creatingGraceMs?: number;
-  /** Optional test seam invoked right after deciding a lock is stale, before entering the reclaim gate. */
   beforeReclaim?: (targetPath?: string) => void;
 }
 
@@ -24,10 +18,6 @@ export interface FileLockHandle {
   readonly lockPath: string;
   readonly pid: number;
   readonly token: string;
-  /**
-   * Release the lock only if the file still belongs to this `(pid, token)`.
-   * Returns `true` if this handle removed its own lock file, `false` otherwise.
-   */
   release(): boolean;
 }
 
@@ -55,7 +45,6 @@ export function defaultIsPidAlive(pid: number): boolean | undefined {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    // EPERM: process exists, owned by another user.
     return code === "ESRCH" ? false : code === "EPERM" ? true : undefined;
   }
 }
@@ -67,25 +56,19 @@ export function lockPathFor(filePath: string): string {
 function unlinkQuiet(filePath: string): void {
   try {
     fs.unlinkSync(filePath);
-  } catch {
-    // Ignore ENOENT or cleanup races.
-  }
+  } catch {}
 }
 
 function closeQuiet(fd: number): void {
   try {
     fs.closeSync(fd);
-  } catch {
-    // Ignore close errors during cleanup.
-  }
+  } catch {}
 }
 
 function rmDirQuiet(dirPath: string): void {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch {
-    // Ignore cleanup races.
-  }
+  } catch {}
 }
 
 function pathExists(targetPath: string): boolean {
@@ -113,13 +96,6 @@ function formatLockPayload(pid: number, token: string, createdAt: number): strin
   return `${JSON.stringify({ pid, token, createdAt })}\n`;
 }
 
-/**
- * Fallback for filesystems without hardlinks: prepare a `0o700` temp directory
- * containing the complete `0o600` owner file, then publish it atomically with
- * `renameSync`. Renaming a nonempty directory onto an existing nonempty directory
- * or regular file fails atomically (`ENOTEMPTY`/`EEXIST`/`ENOTDIR`) without ever
- * publishing a blank lock or overwriting a live owner.
- */
 function createExclusiveDirAtomic(targetPath: string, payload: string, pid: number, token: string): boolean {
   const dir = path.dirname(targetPath);
   const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
@@ -161,13 +137,7 @@ function createExclusiveDirAtomic(targetPath: string, payload: string, pid: numb
   }
 }
 
-/**
- * Create `targetPath` exclusively with `payload` already written.
- * Prefers a `0o600` temp file + atomic `linkSync`; when hardlinks are unsupported
- * by the filesystem, falls back to an atomic nonempty directory rename so there
- * is never a 0-byte publication window. Fails closed by throwing if neither
- * atomic primitive is supported.
- */
+/** Nonempty directory rename fallback avoids a 0-byte publication window when hardlinks fail. */
 function createExclusiveAtomic(targetPath: string, payload: string, pid: number, token: string): boolean {
   const dir = path.dirname(targetPath);
   const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
@@ -270,9 +240,7 @@ function inspectLock(lockPath: string): LockInspection {
           : {}),
       };
     }
-  } catch {
-    // Fall through to corrupt inspection.
-  }
+  } catch {}
   return {
     kind: "corrupt",
     isDir,
@@ -431,10 +399,6 @@ function reclaimStaleTarget(
   }
 }
 
-/**
- * Nonblocking exclusive per-file lock acquisition.
- * Never breaks a lock whose owner PID is alive or indeterminate, regardless of age.
- */
 export function tryAcquireFileLock(filePath: string, options: FileLockOptions = {}): AcquireLockResult {
   const lockPath = lockPathFor(filePath);
   const pid = options.pid ?? process.pid;
@@ -490,7 +454,6 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
       return { status: "busy", ownerPid: inspected.pid };
     }
 
-    // Corrupt or 0-byte lock file (e.g., left by a crashed external writer).
     if (now() - inspected.mtimeMs < creatingGraceMs) {
       return { status: "busy" };
     }

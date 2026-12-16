@@ -73,11 +73,6 @@ export function formatBackgroundTaskNotice(task: BackgroundTaskSummary): { text:
   }
 }
 
-/**
- * Subscribe to orchestrator background-task lifecycle events and append exactly one
- * local, sanitized, bounded completion notice to the owning parent session's transcript
- * for each terminal task — even while another session is focused.
- */
 export function useBackgroundTaskNotices(store: SessionStore, orchestrator: OrchestratorManager | undefined): void {
   const notifiedIdsRef = useRef<Set<string>>(new Set());
 

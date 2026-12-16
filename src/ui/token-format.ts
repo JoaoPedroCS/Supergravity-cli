@@ -1,8 +1,5 @@
 import type { SessionUsageTotals, TurnUsage } from "../types/acp.js";
 
-/**
- * Format a token count compactly (e.g., `340` -> `"340"`, `1200` -> `"1.2k"`, `1048576` -> `"1.0M"`).
- */
 export function formatTokenCount(count: number): string {
   if (!Number.isFinite(count)) {
     return "—";
@@ -20,12 +17,10 @@ export function formatTokenCount(count: number): string {
   return `${(n / 1_000_000).toFixed(1)}M`;
 }
 
-/** Format a non-negative token count with locale thousands separators. */
 export function formatExactTokens(count: number): string {
   return Math.max(0, Math.round(count)).toLocaleString("en-US");
 }
 
-/** Format a percentage to one decimal place without a trailing `.0`. */
 export function formatContextPercent(numerator: number, denominator: number): string {
   if (denominator <= 0) {
     return "0";
@@ -33,7 +28,6 @@ export function formatContextPercent(numerator: number, denominator: number): st
   return ((numerator / denominator) * 100).toFixed(1).replace(/\.0$/, "");
 }
 
-/** Format cached token count with `(read, write)` detail when writes are present. */
 export function formatCachedTokens(cachedRead: number, cachedWrite: number): string {
   const cachedTotal = cachedRead + cachedWrite;
   return cachedWrite > 0
@@ -59,12 +53,10 @@ export function formatSessionTotalsLine(totals: SessionUsageTotals): string {
   return `Session totals (${turnLabel}): ${formatExactTokens(totals.inputTokens)} in · ${formatExactTokens(totals.outputTokens)} out · ${formatExactTokens(totals.thoughtTokens)} thought · ${formatExactTokens(cachedTotal)} cached`;
 }
 
-/** Model window size for labels, rounded to the nearest thousand: `1048576` -> `"1.0M"`, `200000` -> `"200k"`. */
 export function formatModelWindow(size: number): string {
   return formatTokenCount(Math.round(Math.max(0, size) / 1000) * 1000);
 }
 
-/** `75% of auto-compact (400k) · model window 1.0M`, with `(custom)` for an override. */
 export function formatAutoCompactLine(
   percent: number,
   autoCompact: { windowTokens: number; label: string; isOverride: boolean },

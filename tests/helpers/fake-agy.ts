@@ -256,7 +256,6 @@ export class FakeAgyServer {
           if (trimmed.startsWith("/")) {
             const cmd = trimmed.slice(1).split(/\s/)[0]?.toLowerCase() ?? "";
             const allowed = this.getAllowedCommands(sessionId);
-            // A leading path (`/etc/hosts …`) is plain text, not a command.
             if (!cmd.includes("/") && (!cmd || !allowed.has(cmd))) {
               return `Unadvertised slash command reached session/prompt: ${trimmed}`;
             }

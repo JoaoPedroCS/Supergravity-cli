@@ -31,9 +31,7 @@ export { INK_RENDER_OPTIONS, parseCliFlags, type CliFlags };
 
 export interface MainDeps {
   checkAgyAvailability?: typeof checkAgyAvailability;
-  /** Test seam: both folders are this root (the launch folder is not told apart from it). */
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
-  /** Test seam: the session folder and the project root of a launch in `dir`. */
   resolveLaunchFolders?: (dir: string, options?: WorkspaceLookupOptions) => Promise<LaunchFolders>;
   createClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => EngineClient;
   stderr?: (message: string) => void;
@@ -49,7 +47,6 @@ export interface MainDeps {
   statsStore?: LocalStatsStore;
 }
 
-/** Conventional exit codes (128 + signal number) for SIGHUP, SIGINT (Ctrl+C) and SIGTERM. */
 export const EXIT_CODE_SIGHUP = 129;
 export const EXIT_CODE_SIGINT = 130;
 export const EXIT_CODE_SIGTERM = 143;
@@ -61,15 +58,10 @@ const EXIT_CODE_FOR_SIGNAL: Record<ShutdownSignal, number> = {
   SIGTERM: EXIT_CODE_SIGTERM,
 };
 /**
- * Hard cap on graceful teardown after a signal before forcing exit. Keep it under 10 s:
- * Windows ends the process about 10 s after its console window closes (SIGHUP).
+ * Keep below 10 s: Windows kills the process ~10 s after its console window closes (SIGHUP).
  */
 const SIGNAL_TEARDOWN_DEADLINE_MS = 5000;
 
-/**
- * Format startup errors for stderr, ensuring auth failures (including `-32000`
- * from `session/new`) always include actionable `agy acp --login` instructions.
- */
 export function formatCliStartupError(error: unknown): string {
   const detail = errorMessage(error);
   if (/agy\s+acp\s+--login/i.test(detail)) {
@@ -87,7 +79,6 @@ const NOT_A_TTY_ERROR = [
   ...(process.platform === "win32" ? ["In Git Bash or mintty, run it as `winpty sgy`."] : []),
 ].join("\n");
 
-/** Usage text printed for `-h` / `--help`. */
 export function formatCliHelp(stateDir: string): string {
   return [
     "Supergravity - a terminal UI for Antigravity CLI (agy acp)",
@@ -125,7 +116,6 @@ export function formatCliHelp(stateDir: string): string {
   ].join("\n");
 }
 
-/** Version from `package.json`, resolved relative to this module (src/ or dist/). */
 export function getCliVersion(): string {
   if (!cliVersion) {
     const raw = fs.readFileSync(new URL("../package.json", import.meta.url), "utf8");
@@ -136,10 +126,6 @@ export function getCliVersion(): string {
 
 let cliVersion: string | undefined;
 
-/**
- * Launch the Supergravity TUI, verifying `agy acp` availability, starting the
- * ACP client, registering signal cleanup, and rendering `<App />`.
- */
 export async function main(
   argv: string[] = process.argv.slice(2),
   env: NodeJS.ProcessEnv = process.env,
@@ -159,23 +145,17 @@ export async function main(
     clearStartingLine();
     writeError(message);
   };
-  /** Print `sgy: <message>` and set the exit code; the caller returns. */
   const fail = (message: string, code: 1 | 2): void => {
     logError(`sgy: ${message}`);
     process.exitCode = code;
   };
   const alternateScreen = env.TERM !== "dumb";
   const mouseEnabled = alternateScreen && !flags.noMouse;
-  /**
-   * After a hangup the terminal is gone, and a write to it can fail with EIO. Without an
-   * `error` listener that failure would be an uncaught exception and exit 1.
-   */
+  /** After SIGHUP the terminal is gone and writes fail with EIO; without a listener that throws uncaught. */
   const ignoreOutputErrors = (): void => {
     outStream.prependListener("error", () => {});
   };
 
-  // Argument errors win over --help and --version, and happen before anything is written.
-  // The current folder is read only when needed: --help and --version work in a removed one.
   let cwdFolder: string | undefined;
   const problems = [...flags.problems];
   if (flags.cwd !== undefined) {
@@ -209,8 +189,6 @@ export async function main(
     return;
   }
 
-  // NO_COLOR is honoured by the theme (colour mode "none"); chalk keeps its level so
-  // bold, dim and inverse (the prompt caret, selection) still render.
   outStream.write(dim("Starting agy acp…"));
   startingLineShown = true;
 
@@ -239,21 +217,16 @@ export async function main(
     if (!newest) return;
     try {
       fs.writeSync(2, `Supergravity debug log: ${newest}${older ? ` (older part: ${older})` : ""}\n`);
-    } catch {
-      // A closed stderr must not change the exit code.
-    }
+    } catch {}
   };
 
   const ignoreSync = (fn: () => void): void => {
     try {
       fn();
-    } catch {
-      // Isolate cleanup failures so later resources still dispose.
-    }
+    } catch {}
   };
 
   const cleanupSync = (): void => {
-    // Still runs when async teardown started but has not finished (e.g. it hung).
     if (syncCleanedUp || asyncCleanupDone) return;
     syncCleanedUp = true;
     ignoreSync(releaseActiveEditor);
@@ -282,8 +255,6 @@ export async function main(
     return cleanupPromise;
   };
 
-  // An unhandled rejection is reported (banner, debug log) and the app keeps running.
-  // Registered before any asynchronous startup, so an early one is not lost either.
   const internalErrors = createInternalErrorChannel();
   const earlyRejections: Array<{ message: string; stack?: string }> = [];
   const handleRejection = (reason: unknown): void => {
@@ -296,9 +267,7 @@ export async function main(
         if (earlyRejections.length > 5) earlyRejections.shift();
       }
       internalErrors.report(described.message);
-    } catch {
-      // Reporting is best-effort: it must never throw from the process handler.
-    }
+    } catch {}
   };
   let rejectionHandlerInstalled = true;
   process.on("unhandledRejection", handleRejection);
@@ -331,11 +300,9 @@ export async function main(
     const code = EXIT_CODE_FOR_SIGNAL[signal];
     backgroundAbort.abort();
     if (signal === "SIGHUP") ignoreOutputErrors();
-    // A signal before Ink mounts still has the Starting line on screen.
     clearStartingLine();
     restoreTerminal();
     if (signalCode !== null) {
-      // Second signal: force exit; the `exit` handler still runs the synchronous cleanup.
       process.exit(signalCode);
     }
     signalCode = code;
@@ -390,8 +357,7 @@ export async function main(
   earlySignalHandlersInstalled = true;
   for (const signal of SHUTDOWN_SIGNALS) process.on(signal, handleEarlySignal);
 
-  // Before the first import of React or Ink: it picks their production builds, and unsets
-  // NODE_ENV again before anything spawns (see react-runtime.ts).
+  // Must run before any React or Ink import so they latch production builds without leaking NODE_ENV to children.
   preloadProductionReact();
 
   let handoffInput: (() => void) | undefined;
@@ -458,7 +424,6 @@ export async function main(
       return;
     }
 
-    // A signal during startup owns shutdown: never mount Ink after it.
     if (signalCode !== null) return;
 
     const tuiResult = await tuiModule.runTui({
@@ -484,15 +449,13 @@ export async function main(
     backgroundAbort.abort();
     bootstrapAbort.abort();
     await bootPromise.catch(() => {});
-    // Stopping the client after a signal rejects the pending startup; that is not a failure.
     if (signalCode === null) fail(formatCliStartupError(error), 1);
   } finally {
     restoreTerminal();
-    // Ink's exit can resolve while a hangup's teardown still runs; nobody can read the hint then.
     if (resumeHint && signalCode !== EXIT_CODE_SIGHUP) {
       outStream.write(resumeHint);
     }
-    // While a signal's teardown runs, a second signal must still force the exit.
+    // Keep signal handlers installed during signal teardown so a second signal still forces exit.
     if (signalCode !== null) await cleanupAsync();
     removeEarlySignalHandlers();
     removeFullHandlers();
@@ -517,7 +480,6 @@ function isMainModule(): boolean {
 function isDirectMainModule(): boolean {
   const entry = process.argv[1];
   try {
-    // path.resolve reads the current folder for a relative entry, and it may be gone.
     return entry !== undefined && path.resolve(entry) === fileURLToPath(import.meta.url);
   } catch {
     return false;

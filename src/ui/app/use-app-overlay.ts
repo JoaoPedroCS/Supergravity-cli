@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState } from "react";
 import type { PromptImage } from "../../types/acp.js";
 import type { CopyTarget } from "../copy-targets.js";
-import type { Overlay } from "./overlay.js";
 import type { OverlayHandlers } from "./OverlayHost.js";
+import type { Overlay } from "./overlay.js";
 import type { LocalConfigActions } from "./use-local-config.js";
 import type { PromptSubmissionActions } from "./use-prompt-submission.js";
 import type { useSessionActions } from "./use-session-actions.js";
@@ -32,7 +32,6 @@ export function useAppOverlayState({
 }: UseAppOverlayStateOptions): AppOverlayState {
   const [overlay, setOverlay] = useState<Overlay | null>(firstLaunch ? { kind: "setup", firstLaunch } : null);
 
-  // The tool viewer yields to a permission or a question (they stay pending) and to another session.
   const viewedSessionId = overlay?.kind === "tool_view" ? overlay.target.sessionId : null;
   useEffect(() => {
     if (viewedSessionId !== null && (askingUser || viewedSessionId !== activeSessionId)) {
@@ -42,7 +41,6 @@ export function useAppOverlayState({
 
   useEffect(() => {
     if (!activeSessionId) {
-      // The Sessions overlay is the way back to a session, so it stays open.
       setOverlay((current) => (current?.kind === "sessions" || current?.kind === "setup" ? current : null));
     }
   }, [activeSessionId]);

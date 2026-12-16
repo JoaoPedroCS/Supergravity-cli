@@ -41,15 +41,12 @@ export const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionSta
 export interface ActiveTurnEntry {
   closed: boolean;
   finishOnClose: () => void;
-  /** An internal Planner keepalive: it never owns Builders, and a real prompt pre-empts it. */
   hidden?: boolean;
   cancelSent?: boolean;
   preempted?: boolean;
-  /** Settles once the token leaves `activeTurns`, before store listeners hear the turn's end. */
   released?: Promise<void>;
 }
 
-/** Cancel a hidden keepalive turn at most once and wait until its slot is free. */
 export async function preemptHiddenTurn(token: ActiveTurnEntry, cancel: () => Promise<void>): Promise<void> {
   token.preempted = true;
   if (!token.cancelSent) await cancel().catch(() => {});
@@ -63,7 +60,6 @@ function isRequestCancelledError(error: unknown): boolean {
   return isRecord(error) && error.code === -32800;
 }
 
-/** Folders for a session: its live state first, then `sessions.json`, else none. */
 export function storedDirectories(store: SessionStore, sessionId: string): string[] {
   return (
     store.getSession(sessionId)?.additionalDirectories ??
@@ -72,10 +68,6 @@ export function storedDirectories(store: SessionStore, sessionId: string): strin
   );
 }
 
-/**
- * Execute `session/load` for a new or existing session, applying or suppressing
- * replayed content updates and committing metadata atomically.
- */
 export async function loadSessionLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
@@ -143,10 +135,6 @@ export async function loadSessionLifecycle(args: {
   }
 }
 
-/**
- * `/reload`: clear the open session's transcript and replay agy's stored history.
- * Rejects while a turn is in flight. Sends no prompt text.
- */
 export async function reloadSessionLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
@@ -186,11 +174,6 @@ export async function reloadSessionLifecycle(args: {
   }
 }
 
-/**
- * `session/fork`: copy `sourceId` into a new agy session, title it `<source> (fork)` and
- * fill its transcript through `loadApply` (a `session/load` that applies the replay).
- * The source session is never touched.
- */
 export async function forkSessionLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
@@ -227,9 +210,7 @@ export async function forkSessionLifecycle(args: {
   } catch (error) {
     try {
       await conn.agent.request(methods.agent.session.close, { sessionId: newId });
-    } catch {
-      // Best-effort cleanup of the failed fork; never touch agy disk history.
-    }
+    } catch {}
     throw new Error(`Forked, but loading the copy failed: ${errorMessage(error)}`);
   }
   if (!conn.signal.aborted) {
@@ -248,10 +229,6 @@ export async function forkSessionLifecycle(args: {
   return newId;
 }
 
-/**
- * `session/resume` with the full folder list on the same session (replays no history).
- * State and `sessions.json` change only after agy accepts it.
- */
 export async function addDirectoryLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
@@ -289,10 +266,6 @@ export async function addDirectoryLifecycle(args: {
   store.setSessionAdditionalDirectories(sessionId, next);
 }
 
-/**
- * ACP `logout` (only when agy advertised `auth.logout`), then every session is marked
- * `error` with the re-login instructions. Sends no prompt and touches no agy state files.
- */
 export async function logoutLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
@@ -326,10 +299,6 @@ export async function setConfigOptionLifecycle(args: {
   store.applyConfig(sessionId, parseSingleConfigValue(configId, value));
 }
 
-/**
- * Send one `session/prompt` turn and race it against `closeSession`, keeping
- * `activeTurns` consistent before synchronous store notifications fire.
- */
 export async function sendPromptLifecycle(args: {
   conn: ClientConnection;
   isConnectionCurrent: () => boolean;
@@ -378,7 +347,6 @@ export async function sendPromptLifecycle(args: {
     attachments.internalKeepalive ? { hidden: true } : undefined,
   );
 
-  // A transport or session failure can end the ping before its RPC settles.
   const pingEnded = () => turnToken.hidden && !store.getSession(sessionId)?.activeTurn?.hidden;
   const textBlocks: ContentBlock[] = text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];
   const imageBlocks: ContentBlock[] = images.map((image) => ({
@@ -432,13 +400,11 @@ export async function sendPromptLifecycle(args: {
       return;
     }
     if (turnToken.hidden && !isAuthError(error)) {
-      // A failed keepalive ends quietly so the queue can drain; sign-in problems stay visible.
       cancelPermissions(sessionId);
       releaseActiveTurn();
       store.completeTurn(sessionId, "error");
       throw error;
     }
-    // Never drop a pending permission from the store without settling it.
     cancelPermissions(sessionId);
     releaseActiveTurn();
     store.setSessionError(sessionId, errorMessage(error));
@@ -475,11 +441,6 @@ export function createDirectSettingsClient(args: {
   };
 }
 
-/**
- * Concurrently reload all non-closed sessions after crash recovery or `/restart`,
- * isolating per-session load errors so one broken session never blocks or fails others,
- * and restoring each session's model, effort, and mode after load.
- */
 export async function rehydrateSessionsLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
@@ -606,7 +567,6 @@ export interface ListedSession {
   updatedAt?: string;
 }
 
-/** Page through `session/list` (cursor loop guarded against repeats). */
 export async function listAllSessions(conn: ClientConnection): Promise<ListedSession[]> {
   const collected: ListedSession[] = [];
   const seenCursors = new Set<string>();

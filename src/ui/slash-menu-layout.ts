@@ -1,20 +1,13 @@
 import { fitLayout } from "./fit-layout.js";
 import { cellWidth, truncateCells } from "./text-layout.js";
 
-/** Maximum number of command rows shown at once in the slash menu. */
 export const MAX_VISIBLE_SUGGESTIONS = 8;
 
-/** Outer suggestion box horizontal chrome: round border (2) + paddingX={1} (2). */
 const MENU_HORIZONTAL_CHROME = 4;
-/** Row selection prefix width: "❯ " or "  ". */
 const ROW_PREFIX_WIDTH = 2;
-/** Fixed two-space gap between the name and description columns. */
 export const COLUMN_GAP = "  ";
-/** Minimum width reserved for the description column. */
 const MIN_DESC_COL_WIDTH = 10;
-/** Minimum cap on the name column width on very narrow terminals. */
 const MIN_NAME_CAP_WIDTH = 8;
-/** Minimum assumed inner row width on extremely narrow terminals. */
 const MIN_AVAILABLE_ROW_WIDTH = 20;
 
 export interface SlashMenuCommandLike {
@@ -28,31 +21,19 @@ export interface SlashMenuWidths {
   descColWidth: number;
 }
 
-/**
- * Format the command label shown in the slash menu name column.
- */
 export function formatSlashCommandLabel(cmd: SlashMenuCommandLike): string {
   return cmd.hint ? `/${cmd.name} <${cmd.hint}>` : `/${cmd.name}`;
 }
 
-/**
- * Truncate text to at most `maxWidth` terminal cells, appending `"…"` if cut.
- */
 export function truncateText(text: string, maxWidth: number): string {
   return truncateCells(text, maxWidth);
 }
 
-/**
- * Pad `text` on the right with spaces to reach `width` terminal cells.
- */
 export function padRight(text: string, width: number): string {
   const len = cellWidth(text);
   return len >= width ? text : `${text}${" ".repeat(width - len)}`;
 }
 
-/**
- * Compute shared column widths for all rows of a dropdown menu from raw labels.
- */
 export function computeDropdownWidths(labels: readonly string[], terminalColumns: number): SlashMenuWidths {
   const safeCols = Number.isFinite(terminalColumns) && terminalColumns > 0 ? terminalColumns : 80;
   const availableRowWidth = Math.max(MIN_AVAILABLE_ROW_WIDTH, safeCols - MENU_HORIZONTAL_CHROME);
@@ -71,24 +52,14 @@ export function computeDropdownWidths(labels: readonly string[], terminalColumns
   };
 }
 
-/**
- * Collapse newlines and repeated whitespace into single spaces and trim ends.
- */
 export function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-/**
- * Collapse an unselected item's description into a single truncated line.
- */
 export function formatSingleLineDescription(description: string, width: number): string {
   return truncateText(collapseWhitespace(description), width);
 }
 
-/**
- * Keep `windowStart` steady while `activeIndex` remains inside the visible slice,
- * scrolling only when the selection moves above or below the window.
- */
 export function adjustScrollWindow(
   prevWindowStart: number,
   activeIndex: number,
@@ -132,10 +103,6 @@ function pickWindowCapacity(
   return { ...flags, maxVisibleItems: Math.max(1, budget - baseChrome - 2) };
 }
 
-/**
- * Condense vertical picker chrome progressively when `maxHeightRows` is tight
- * so the picker plus surrounding app chrome stays inside short terminals (12–24 rows).
- */
 export function resolvePickerChromeLayout(options: {
   itemCount: number;
   fallbackMaxVisible: number;
@@ -166,14 +133,11 @@ export function resolvePickerChromeLayout(options: {
   interface ChromeCandidate {
     flags: ChromeFlags;
     chromeRows: number;
-    /** Fewest list rows (items + indicators) this tier is allowed to show. */
     minListRows: number;
-    /** Tier 4 folds the up/down indicators into one row when windowing. */
     combinedIndicators: boolean;
   }
 
   const full: ChromeCandidate = {
-    // Border + title + list spacer + optional footer spacer + footer.
     flags: {
       showBorder: true,
       showTitle: true,
@@ -187,7 +151,6 @@ export function resolvePickerChromeLayout(options: {
     minListRows: 3,
     combinedIndicators: false,
   };
-  // Drop marginTop spacers while keeping outer border, title, and footer.
   const noSpacers: ChromeCandidate = {
     ...full,
     flags: {
@@ -197,13 +160,11 @@ export function resolvePickerChromeLayout(options: {
     },
     chromeRows: 3 + footerRows,
   };
-  // Borderless and spacerless, keeping title, footer, and separate up/down lines.
   const borderless: ChromeCandidate = {
     ...noSpacers,
     flags: { ...noSpacers.flags, showBorder: false },
     chromeRows: 1 + footerRows,
   };
-  // Item + indicator + title/footer, with up/down combined into one row.
   const combined: ChromeCandidate = {
     ...borderless,
     minListRows: 2,
@@ -229,7 +190,6 @@ export function resolvePickerChromeLayout(options: {
     };
   }
 
-  // Tier 5: ultra-tight (< 4 rows with footer, < 3 rows without footer).
   if (budget === 3 && hasFooter) {
     const needsWindow = itemCount > 2;
     return {

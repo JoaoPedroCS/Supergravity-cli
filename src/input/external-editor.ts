@@ -14,10 +14,6 @@ export type EditorResult =
 
 const SET_EDITOR_HINT = "Set VISUAL or EDITOR (for example `export EDITOR=nano`, or `code --wait` for a GUI editor)";
 
-/**
- * Split an editor setting into words the way a shell would for plain quoting:
- * `"C:\Program Files\ed.exe" --wait` or `code --wait`. No expansion is done.
- */
 export function splitCommandLine(line: string): string[] {
   const words: string[] = [];
   let word = "";
@@ -46,7 +42,6 @@ export function splitCommandLine(line: string): string[] {
   return words;
 }
 
-/** `VISUAL`, then `EDITOR` (each only when not blank), else `vi` or, on Windows, `notepad.exe`. */
 export function resolveEditor(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): EditorCommand {
   for (const name of ["VISUAL", "EDITOR"]) {
     const value = env[name]?.trim();
@@ -57,10 +52,6 @@ export function resolveEditor(env: NodeJS.ProcessEnv, platform: NodeJS.Platform)
   return platform === "win32" ? { cmd: "notepad.exe", args: [] } : { cmd: "vi", args: [] };
 }
 
-/**
- * The text an editor saved, as a draft: line endings normalized and at most one final newline
- * the editor added dropped. A file left as it was is `unchanged`, compared before any trimming.
- */
 export function editedDraftText(original: string, saved: string): EditorResult {
   if (saved === original) return { kind: "unchanged" };
   let text = saved.replace(/\r\n?/g, "\n");
@@ -71,11 +62,7 @@ export function editedDraftText(original: string, saved: string): EditorResult {
 let activeEditor: { child: ChildProcess; dir: string } | null = null;
 let restoreSignalKeys: (() => void) | null = null;
 
-/**
- * Switch off the terminal's signal keys (Ctrl+C, Ctrl+Z, Ctrl+\) on fd 0 while a child owns
- * it: agy shares sgy's process group, so a terminal interrupt would reach agy too. The editor
- * still gets the keys as input. Returns the undo, or null when `stty` can't do it.
- */
+/** Disable terminal signal keys while the editor owns fd 0: agy shares sgy's process group. */
 export function withoutSignalKeys(): (() => void) | null {
   const saved = spawnSync("stty", ["-g"], { stdio: ["inherit", "pipe", "ignore"], encoding: "utf8" });
   const settings = saved.status === 0 ? saved.stdout.trim() : "";
@@ -91,17 +78,13 @@ export function withoutSignalKeys(): (() => void) | null {
   return restore;
 }
 
-/** sgy is exiting with the editor open: stop the editor and give the terminal its signal keys back. */
 export function releaseActiveEditor(): void {
   const editor = activeEditor;
   if (editor) {
-    // A fatal exit cannot wait for the child's exit event or the async finally block.
     editor.child.kill("SIGKILL");
     try {
       fs.rmSync(editor.dir, { recursive: true, force: true });
-    } catch {
-      // Continue restoring the terminal even if the filesystem is unavailable.
-    }
+    } catch {}
   }
   restoreSignalKeys?.();
 }
@@ -109,15 +92,9 @@ export function releaseActiveEditor(): void {
 export interface EditTextOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
-  /** Test seam; defaults to `child_process.spawn`. */
   spawnImpl?: typeof spawn;
 }
 
-/**
- * Write `text` to a private temporary file, run the editor on it with the terminal inherited,
- * and read it back. The draft goes only into the file, never into arguments or the
- * environment. The folder is always removed.
- */
 export async function editTextInEditor(text: string, options: EditTextOptions = {}): Promise<EditorResult> {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;

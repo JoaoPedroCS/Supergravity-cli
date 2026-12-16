@@ -9,7 +9,6 @@ import { shortcutHints } from "./shortcuts.js";
 
 const MAX_VISIBLE_QUEUED = 3;
 
-/** Rows the queued-prompt list wants: one title row plus up to three prompts and an overflow row. */
 export function queuedPromptRows(count: number): number {
   if (count <= 0) return 0;
   return 1 + Math.min(count, MAX_VISIBLE_QUEUED) + (count > MAX_VISIBLE_QUEUED ? 1 : 0);
@@ -22,7 +21,6 @@ function firstLine(prompt: QueuedPrompt): string {
   return lines.length > 1 ? `${head} …` : head;
 }
 
-/** Prompts waiting for the active session's turn to end, pinned above the prompt. */
 export const QueuedPrompts = React.memo(function QueuedPrompts({
   prompts,
   paused,

@@ -44,7 +44,6 @@ vi.mock(import("node:child_process"), { spy: true });
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
-// ---- agy-command ----
 class FakeChild extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -57,7 +56,6 @@ class FakeChild extends EventEmitter {
 
 type SpawnCall = { cmd: string; args: readonly string[]; opts: { env?: NodeJS.ProcessEnv; windowsHide?: boolean } };
 
-/** A spawn seam that records every call and hands out `child`, or throws `error`. */
 function recordingSpawn(child: FakeChild, error?: Error) {
   const calls: SpawnCall[] = [];
   const spawnImpl = ((cmd: string, args: readonly string[], opts: SpawnCall["opts"]) => {
@@ -204,7 +202,7 @@ describe("runAgyCommand", () => {
         opts: expect.objectContaining({ stdio: ["ignore", "pipe", "pipe"] }),
       },
     ]);
-    run.abort(); // settles once: a late abort neither re-settles nor signals again
+    run.abort();
     expect(child.killCalls).toEqual(kills);
     if (kills.length > 0) {
       child.emit("exit", null, "SIGTERM");
@@ -243,7 +241,7 @@ describe("runAgyCommand", () => {
       output: { maxBytes: 1024, onOverflow: "fail" },
       spawnImpl: recordingSpawn(child).spawnImpl,
     });
-    const emoji = Buffer.from("🚀ok", "utf8"); // 4-byte emoji + ASCII
+    const emoji = Buffer.from("🚀ok", "utf8");
     child.stdout.write(emoji.subarray(0, 2));
     child.stdout.write(emoji.subarray(2));
     child.emit("close", 0, null);
@@ -354,7 +352,6 @@ describe("Windows termination", () => {
     const child = fake as unknown as ChildProcess;
     if (wrapped) markWrappedChild(child);
     const done = vi.fn();
-    // The platform default is read synchronously, so it can be restored before awaiting.
     const { pending } = withPlatform("win32", () => ({ pending: terminateChildProcess(child, 50) }));
     void pending.then(done);
     const answerTaskkill = async () => {
@@ -427,7 +424,6 @@ describe("Windows termination", () => {
 });
 
 describe("resolveAgySpawn (Windows absolute PATH lookup)", () => {
-  /** Makes `fs.statSync` report `files` (Windows paths) as regular files and records every probe. */
   function fakeWindowsFiles(files: readonly string[]): string[] {
     const probes: string[] = [];
     const realStat = fs.statSync;
@@ -631,7 +627,6 @@ describe("resolveAgySpawn (Windows absolute PATH lookup)", () => {
     }).promise;
     expect(unsafe).toMatchObject({ kind: "spawn_error" });
     expect(calls).toHaveLength(1);
-    // mergeEnv overrides keys case-insensitively on win32.
     expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
     expect(calls[0]?.opts.env?.BROWSER).toBe("false");
     expect(calls[0]?.opts.env).not.toHaveProperty("browser");
@@ -762,7 +757,6 @@ describe("semver & checkAgyAvailability policy", () => {
     const pending = checkAgyAvailability(spawnImpl).finally(() => (settled = true));
     expect(calls).toEqual([
       {
-        // On a Windows runner, the placeholder agy.exe from tests/helpers/setup.ts.
         cmd: expect.stringMatching(/(^|[\\/])agy(\.exe)?$/),
         args: ["acp", "--help"],
         opts: expect.objectContaining({
@@ -783,8 +777,6 @@ describe("semver & checkAgyAvailability policy", () => {
   });
 });
 
-// ---- remote-control ----
-// agy 1.5.25 `agy remote-control start --help` flags: --name, --session (also -h/--help).
 const INACTIVE = `Daemon status: inactive
 Check logs with: journalctl --user -u antigravity-cli-daemon.service -n 50
 Instance name: not assigned yet; the daemon generates one on its first start.
@@ -979,7 +971,6 @@ describe("createRemoteControl", () => {
   });
 });
 
-// ---- debug-log ----
 describe("debug-log", () => {
   it("flushes every buffered frame, in order, before synchronous shutdown returns", async () => {
     const target = path.join(tmpDir("sgy-debug-close-"), "debug.jsonl");
@@ -1111,7 +1102,6 @@ describe("debug-log", () => {
       const dir = tmpDir("sgy-debug-bytes-");
       const target = path.join(dir, "debug.jsonl");
       const logger = createDebugLogger({ enabled: true, filePath: target, maxPartBytes: 1024 });
-      // 300 two-byte characters: about 700 bytes a frame, so each part holds one.
       for (let id = 0; id < 3; id += 1) logger.log("in", { id, text: "é".repeat(300) });
       logger.log("in", { id: "huge", text: "é".repeat(2000) });
       logger.log("in", { id: "after" });
@@ -1160,17 +1150,14 @@ describe("debug-log", () => {
       fs.utimesSync(file, when, when);
       return name;
     };
-    // Seven old runs (ages 2–8 days), the oldest three with an older part too.
     const old = Array.from({ length: 7 }, (_, i) => `debug-${stampAt((i + 2) * 1440)}-${100 + i}`);
     for (const [i, run] of old.entries()) {
       seed(`${run}.jsonl`, (i + 2) * 1440);
       if (i >= 4) seed(`${run}.1.jsonl`, (i + 2) * 1440);
     }
-    // Older still, but one part was written ten minutes ago: another sgy may own it.
     const recent = `debug-${stampAt(20_000)}-300`;
     seed(`${recent}.1.jsonl`, 20_000);
     seed(`${recent}.jsonl`, 10);
-    // Idle for days, but its PID is alive.
     const live = `debug-${stampAt(30_000)}-400`;
     seed(`${live}.jsonl`, 30_000);
     const untouched = [seed("debug-notes.jsonl", 50_000), seed(`debug-${stampAt(40_000)}-1.json`, 40_000)];
@@ -1190,7 +1177,6 @@ describe("debug-log", () => {
     });
     logger.close();
     const left = new Set(fs.readdirSync(dir));
-    // Kept: the current run and the four newest old runs.
     for (const run of old.slice(0, 4)) expect(left.has(`${run}.jsonl`)).toBe(true);
     for (const run of old.slice(4)) {
       expect(left.has(`${run}.jsonl`)).toBe(false);
@@ -1309,12 +1295,10 @@ describe("debug-log", () => {
   });
 });
 
-// ---- mcp probe (scripts/mcp-probe.mjs) ----
 describe("mcp probe", () => {
   const TSX_LOADER = pathToFileURL(path.join(REPO_ROOT, "node_modules/tsx/dist/loader.mjs")).href;
   const HEX_TOKEN = /[0-9a-f]{64}/;
 
-  /** A preload that, only inside the shim (it alone has the token), writes the token and fails. */
   const leakyShimPreload = (colored = false): string => {
     const file = path.join(tmpDir("sgy-probe-leak-"), "leak.mjs");
     fs.writeFileSync(
@@ -1364,13 +1348,11 @@ describe("mcp probe", () => {
   });
 
   it("discovers delegate_task, task_status, and task_cancel via the real shim in --src mode and from an installed --root", () => {
-    // 1. Source mode via real tsx shim
     const srcResult = runProbe({});
     expect(srcResult.status).toBe(0);
     expect(srcResult.stdout).toContain("ok   tools/list (delegate_task, task_status, task_cancel)");
     expect(srcResult.stdout).toContain("PASS");
 
-    // 2. Installed package root mode (compiled JS shim under <root>/dist/acp/mcp-shim.js, no tsx loader)
     const installedRoot = tmpDir("sgy-probe-installed-root-");
     fs.writeFileSync(path.join(installedRoot, "package.json"), JSON.stringify({ type: "module" }));
     const tscBin = path.join(REPO_ROOT, "node_modules/typescript/bin/tsc");
@@ -1396,7 +1378,6 @@ describe("mcp probe", () => {
     expect(installedResult.stdout).toContain("ok   tools/list (delegate_task, task_status, task_cancel)");
     expect(installedResult.stdout).toContain("PASS");
 
-    // 3. Invalid --root argument exits 2 cleanly
     const badArg = spawnSync(process.execPath, [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root"], {
       cwd: REPO_ROOT,
       env: { ...process.env, NODE_DEBUG: undefined, NODE_OPTIONS: undefined },
@@ -1408,8 +1389,6 @@ describe("mcp probe", () => {
   });
 });
 
-// ---- workspace ----
-/** True when `dir` or an ancestor holds `.git`, so "outside any repository" can't be staged under it. */
 function insideGitCheckout(dir: string): boolean {
   if (process.env.GIT_DIR) return true;
   for (let current = fs.realpathSync(dir); ; current = path.dirname(current)) {
@@ -1422,9 +1401,7 @@ describe("workspace root & filtering", () => {
   it.runIf(hasCommand("git"))(
     "resolves the toplevel with real git for a .git file and falls back to cwd when git fails",
     async () => {
-      // .native expands Windows 8.3 short names (RUNNER~1), as git does.
       const tmp = fs.realpathSync.native(tmpDir("af-repo-"));
-      // Keep git inside the temp dir even when TMPDIR lives in a repository; src inherits process.env.
       vi.stubEnv("GIT_CEILING_DIRECTORIES", gitEnvFor(tmp).GIT_CEILING_DIRECTORIES);
       vi.stubEnv("GIT_DIR", undefined);
       vi.stubEnv("GIT_WORK_TREE", undefined);
@@ -1503,7 +1480,6 @@ describe("workspace root & filtering", () => {
         env: gitEnvFor(cwd),
         stdio: "ignore",
       });
-    /** A temp area whose git never walks above it, with the real (symlink-free) path. */
     const area = () => {
       const tmp = fs.realpathSync.native(tmpDir("sgy-launch-"));
       vi.stubEnv("GIT_CEILING_DIRECTORIES", gitEnvFor(path.join(tmp, "x")).GIT_CEILING_DIRECTORIES);
@@ -1573,7 +1549,6 @@ describe("workspace root & filtering", () => {
       expectContained(folders);
     });
 
-    // The rows are shared with IN-023 (the mention listing) in tests/input/workspace-and-util.test.ts.
     it.runIf(hasCommand("git")).each(GIT_OVERRIDE_ROWS)(
       "groups the folder under the work tree only when it contains the folder: $row",
       async ({ setup }) => {
@@ -1592,7 +1567,6 @@ describe("workspace root & filtering", () => {
       vi.stubEnv("GIT_DIR", path.join(repo, ".git"));
       vi.stubEnv("GIT_WORK_TREE", path.join(repo, workTree));
       const folders = await resolveLaunchFolders(path.join(repo, session));
-      // A folder outside the work tree is grouped under itself, so /resume does not hide it.
       expect(folders).toEqual({
         sessionFolder: path.join(repo, session),
         projectRoot: path.join(repo, root),
@@ -1648,7 +1622,6 @@ describe("workspace root & filtering", () => {
   });
 });
 
-// ---- policy static checks (AGENTS.md "Layering" and "Policy-safe agy access") ----
 describe("policy static checks over src/", () => {
   const SRC = path.join(REPO_ROOT, "src");
   const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/;
@@ -1669,14 +1642,6 @@ describe("policy static checks over src/", () => {
       .map((entry) => path.relative(SRC, path.join(entry.parentPath, entry.name))),
   ).map((rel) => ({ rel, text: fs.readFileSync(path.join(SRC, rel), "utf8") }));
 
-  /**
-   * Allowed imports: same-level or downward.
-   * - Level 4: `cli.ts` (top-level CLI composition; nothing in `src/` may import it)
-   * - Level 3: `ui`, `mascot` (model art imports UI helpers), `react-runtime.ts` (out of `engine` and below)
-   * - Level 2: `engine` (composes clients and stores without React, Ink or UI imports)
-   * - Level 1: `acp`, `store`, `git`, `input`, `types` (`types/acp.ts` imports `CheckoutInfo` from `acp`)
-   * - Level 0: `domain`, `util`, `cli-args.ts` (shared rules, utilities and UI-free argument parsing)
-   */
   const DIR_LAYER: ReadonlyMap<string, number> = new Map([
     ["ui", 3],
     ["mascot", 3],
@@ -1721,7 +1686,6 @@ describe("policy static checks over src/", () => {
   }
 
   function extractModuleSpecifiers(text: string, rel: string): ExtractedSpecifier[] {
-    // Parse before type erasure so type-only dependencies and uncalled functions count too.
     const ast = parse(text, {
       sourceFilename: rel,
       sourceType: "unambiguous",
@@ -1775,7 +1739,6 @@ describe("policy static checks over src/", () => {
           break;
       }
     });
-    // The react-jsx transform adds this dependency even without an explicit import.
     if (usesJsx) record("react/jsx-runtime");
     return specs;
   }
@@ -1858,7 +1821,6 @@ describe("policy static checks over src/", () => {
 
     expect(findLayerViolations(files, topDirs)).toEqual([]);
 
-    // Whole-line and block comments may explain the rule; code and strings may not name these.
     const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     const forbidden = files.filter(({ text }) =>
       /\.gemini\b|keytar|keyring|libsecret|secret-tool|find-generic-password/i.test(code(text)),
@@ -2118,7 +2080,7 @@ describe("local ! commands (local-shell)", () => {
 
   it("keeps the first 64 KiB and the last 192 KiB without splitting a character", () => {
     const window = new OutputWindow();
-    const unit = Buffer.from("é", "utf8"); // two bytes, so odd cuts would split it
+    const unit = Buffer.from("é", "utf8");
     const total = OUTPUT_HEAD_BYTES + OUTPUT_TAIL_BYTES + 10_001;
     const all = Buffer.concat(Array.from({ length: Math.ceil(total / 2) }, () => unit));
     for (let i = 0; i < all.length; i += 4093) window.push(all.subarray(i, i + 4093));
@@ -2138,7 +2100,6 @@ describe("local ! commands (local-shell)", () => {
   it.runIf(isPosix)("merges stdout and stderr in order and reports a nonzero exit", async () => {
     const { output, result } = await run("echo one; echo two >&2; echo three; exit 3");
     await expect(result).resolves.toMatchObject({ exitCode: 3, stopped: false });
-    // The two pipes may become readable in either order. Each pipe preserves its own order.
     const lines = output.read().head.trim().split("\n");
     expect(lines.filter((line) => line !== "two")).toEqual(["one", "three"]);
     expect(lines.filter((line) => line === "two")).toHaveLength(1);

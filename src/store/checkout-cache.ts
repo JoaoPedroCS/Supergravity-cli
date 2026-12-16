@@ -4,12 +4,6 @@ export type CheckoutReader = (cwd: string) => Promise<CheckoutInfo>;
 
 const DEFAULT_MAX_CONCURRENT = 2;
 
-/**
- * Checkout lookups for session folders, kept beside `SessionStore` and never persisted.
- * One read per folder at a time: a refresh during a read runs once more after it. Reads are
- * limited to `maxConcurrent`; a result for a folder dropped (or a cache disposed) meanwhile
- * is discarded.
- */
 export class CheckoutCache {
   private readonly results = new Map<string, CheckoutInfo>();
   private readonly discarded = new Set<string>();
@@ -38,7 +32,6 @@ export class CheckoutCache {
     this.pump();
   }
 
-  /** Look up any folder in `cwds` that is not already cached, in flight, or queued. */
   ensure(cwds: Iterable<string>): void {
     if (this.disposed) return;
     for (const cwd of cwds) {
@@ -52,7 +45,6 @@ export class CheckoutCache {
     this.pump();
   }
 
-  /** Forget every folder not in `keep`; their reads in flight are discarded when they land. */
   retain(keep: ReadonlySet<string>): void {
     const known = new Set([...this.results.keys(), ...this.inFlight, ...this.queue]);
     for (const cwd of known) {
@@ -89,7 +81,6 @@ export class CheckoutCache {
         this.results.set(cwd, info);
         if (JSON.stringify(previous) !== JSON.stringify(info)) this.onChange();
       }
-      // A folder can be requested again while its discarded read is still in flight.
       if (this.rerun.delete(cwd)) this.queue.push(cwd);
       this.pump();
     };

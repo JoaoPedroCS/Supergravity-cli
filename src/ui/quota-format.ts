@@ -11,7 +11,6 @@ const ERROR_MESSAGES: Record<Exclude<QuotaErrorKind, "too_old">, string> = {
   error: "Couldn't read quota from agy",
 };
 
-/** Countdown to a bucket reset; `null` or the epoch means the window has not started. */
 export function formatResetTime(resetTime: string | null, now: number = Date.now()): string {
   if (resetTime === null) return "not started";
   const target = Date.parse(resetTime);
@@ -49,7 +48,6 @@ function pickBucket(group: QuotaGroup): QuotaBucket | null {
   return fiveHour && weekly && weekly.usedPercent > fiveHour.usedPercent ? weekly : base;
 }
 
-/** Usage bar cells for `% used`: any use shows one cell, anything under 100 leaves one empty. */
 export function formatQuotaBar(usedPercent: number, width: number): { filled: string; empty: string } {
   const cells = Math.max(1, Math.floor(width));
   const pct = Number.isFinite(usedPercent) ? Math.min(100, Math.max(0, usedPercent)) : 0;
@@ -104,7 +102,6 @@ export interface AgentsGeminiQuotaLine {
   dim: boolean;
 }
 
-/** Compact Gemini-only quota indicator rendered above the Agents view draft bar. */
 export function formatAgentsGeminiQuotaLine(
   state: QuotaViewState | null | undefined,
   now: number = Date.now(),

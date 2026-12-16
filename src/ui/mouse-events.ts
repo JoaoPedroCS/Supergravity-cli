@@ -7,11 +7,6 @@ interface StdinSubscription {
 
 const subscriptions = new WeakMap<NodeJS.EventEmitter, StdinSubscription>();
 
-/**
- * Subscribe to `stdin` data chunks containing ESC (`0x1b`), sharing a single
- * underlying `data` listener per `stdin` stream and skipping non-ESC buffers
- * before UTF-8 decoding.
- */
 export function subscribeSgrMouse(stdin: NodeJS.EventEmitter | undefined, listener: SgrMouseDataListener): () => void {
   if (!stdin) {
     return () => {};

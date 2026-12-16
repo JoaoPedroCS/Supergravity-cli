@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import {
   createInMemoryConfigStore,
-  resolveOrchestratorConfig,
   type LocalConfig,
   type LocalConfigPatch,
   type LocalConfigStore,
   type OrchestratorConfig,
+  resolveOrchestratorConfig,
 } from "../../store/local-config.js";
 import { errorMessage } from "../../util/guards.js";
 import { setReducedMotion } from "../animation-clock.js";
@@ -18,10 +18,6 @@ export interface LocalConfigActions {
   refreshQuota(): void;
 }
 
-/**
- * Local persistent preferences (`config.json`) mirrored into React state, with every
- * write failure surfaced through `setBannerError`.
- */
 export function useLocalConfig({
   localConfigStore,
   quotaManager,

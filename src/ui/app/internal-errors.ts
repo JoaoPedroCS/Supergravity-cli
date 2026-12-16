@@ -1,19 +1,8 @@
-/**
- * Internal errors that must not end the app (an unhandled promise rejection): the CLI
- * reports them here, the App shows them as a banner. No React or Ink imports, so the
- * CLI can create the channel before it loads either.
- */
 import { stripTerminalControls } from "../../util/terminal-text.js";
 
 export interface InternalErrorChannel {
-  /** Queue a message for the UI. A repeat within five seconds is dropped. */
   report(message: string): void;
-  /**
-   * Receive messages. Reports made before the first subscriber arrive in one call; later
-   * ones arrive one at a time. Returns an unsubscribe function.
-   */
   subscribe(listener: (messages: readonly string[]) => void): () => void;
-  /** A secret that never reaches the UI (the bridge token). */
   redact(secret: string): void;
 }
 
@@ -27,7 +16,6 @@ const MAX_RECENT = 32;
 const MAX_MESSAGE_CHARS = 200;
 const REDACTED = "[redacted]";
 
-/** A rejection reason as text: the message for the banner and log, the stack for the log only. */
 export function describeRejection(reason: unknown): { message: string; stack?: string } {
   try {
     if (reason instanceof Error) {
@@ -43,9 +31,7 @@ export function describeRejection(reason: unknown): { message: string; stack?: s
     }
     const json = JSON.stringify(reason, (key, value) => (key === "stack" ? undefined : value));
     if (typeof json === "string") return { message: json };
-  } catch {
-    // Fall through to String().
-  }
+  } catch {}
   try {
     return { message: String(reason) };
   } catch {
@@ -83,15 +69,12 @@ export function createInternalErrorChannel(options: InternalErrorChannelOptions 
     for (const listener of [...listeners]) {
       try {
         listener(messages);
-      } catch {
-        // A failing listener must not turn a report into another rejection.
-      }
+      } catch {}
     }
   };
 
   return {
     report(message) {
-      // Only the first line: a stack never reaches the banner.
       const text = sanitize(String(message).split(/[\r\n]/, 1)[0] ?? "");
       if (text.length === 0 || isRepeat(text)) return;
       if (listeners.size === 0) {
@@ -107,9 +90,7 @@ export function createInternalErrorChannel(options: InternalErrorChannelOptions 
         const queued = pending.splice(0);
         try {
           listener(queued);
-        } catch {
-          // See deliver().
-        }
+        } catch {}
       }
       return () => {
         listeners.delete(listener);

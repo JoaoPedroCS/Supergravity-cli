@@ -34,7 +34,6 @@ function startsGroup(items: readonly DropdownItem[], index: number, start: numbe
   return group !== undefined && (index === start || group !== items[index - 1]!.group);
 }
 
-/** End of the items from `start` that fit in `rows` rows; a group heading takes a row. */
 function fitEnd(items: readonly DropdownItem[], start: number, rows: number): number {
   let used = 0;
   let end = start;
@@ -49,10 +48,6 @@ function fitEnd(items: readonly DropdownItem[], start: number, rows: number): nu
   return end;
 }
 
-/**
- * First item of a `rows`-row window that shows `selected`, starting from `previous` and
- * pulled back so the window ends on the last item rather than leaving rows unused.
- */
 function windowStartFor(items: readonly DropdownItem[], previous: number, selected: number, rows: number): number {
   let start = Math.max(0, Math.min(previous, selected));
   while (fitEnd(items, start, rows) <= selected) {
@@ -72,10 +67,6 @@ interface DropdownWindow {
   showFooter: boolean;
 }
 
-/**
- * The item window to draw within `budget` rows (borders, footer and the "more" row included),
- * or `null` when not even one item fits.
- */
 function fitWindow(
   items: readonly DropdownItem[],
   selected: number,
@@ -85,7 +76,6 @@ function fitWindow(
   hasFooter: boolean,
 ): DropdownWindow | null {
   const allRows = items.length + items.filter((_, index) => startsGroup(items, index, 0)).length;
-  // A window must fit one item, and its group heading when items are grouped.
   const minRows = items.some((item) => item.group !== undefined) ? 2 : 1;
   const fits = (fixedRows: number): boolean =>
     allRows <= Math.min(cap, budget - fixedRows) || budget - fixedRows - 1 >= minRows;
@@ -100,11 +90,6 @@ function fitWindow(
   return { start, end: fitEnd(items, start, rows), rows, scrolls, showFooter };
 }
 
-/**
- * Shared above-prompt dropdown with fuzzy-matched rows, optional group headings,
- * windowing (`↑ N more` / `↓ N more`) and two-column or single-column layout. It never
- * draws more than `maxHeightRows` rows: below a one-item window it draws one summary line.
- */
 export const PromptDropdown = React.memo(function PromptDropdown({
   items,
   selectedIndex,

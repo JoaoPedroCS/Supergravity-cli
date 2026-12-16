@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInput } from "ink";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
-import type { BadgeSummary } from "../../types/acp.js";
 import { isSessionBusy } from "../../store/session-transitions.js";
-import { groupAgentBadges, type AgentGroupKey } from "../AgentsSessionList.js";
+import type { BadgeSummary } from "../../types/acp.js";
 import type { SessionPreviewInfo } from "../AgentsHeader.js";
+import { type AgentGroupKey, groupAgentBadges } from "../AgentsSessionList.js";
 
 const NEW_KEY = "new";
 const REMOVE_CONFIRM_MS = 2000;
@@ -35,13 +35,11 @@ export function useAgentsSelection({
   groups: Array<{ key: AgentGroupKey; badges: BadgeSummary[] }>;
   resolvedKey: string;
   pendingRemoveSessionId: string | null;
-  /** Whether the pending session had a running turn when the first Ctrl+X cancelled it. */
   pendingRemoveWasBusy: boolean;
   hoveredPreview: SessionPreviewInfo;
   getSelectedKey: () => string;
   clearConfirm: () => void;
   handleDraftEscape: () => boolean;
-  /** ↑/↓ from the draft: only an empty draft moves the selection, so the draft decides. */
   moveSelection: (delta: -1 | 1) => void;
 } {
   const groups = useMemo(() => groupAgentBadges(badges, localMeta), [badges, localMeta]);

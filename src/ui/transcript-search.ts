@@ -24,7 +24,6 @@ export interface Match extends Pick<SearchLine, "part" | "block" | "toolCallId" 
   key: string;
   needle: string;
   offset: number;
-  /** Ordinal within the rendered block, used to distinguish identical rows. */
   occurrence: number;
 }
 
@@ -103,8 +102,6 @@ function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[
   return lines;
 }
 
-// Entries remain reachable for the whole session. Bound both the count and the
-// size of the additional lower-case documents retained across query edits.
 export class SearchCache {
   private readonly docs = new Map<TranscriptEntry, { format: string; lines: SearchLine[]; size: number }>();
   private size = 0;
@@ -134,7 +131,6 @@ export class SearchCache {
   }
 }
 
-/** Matches in display order. Empty failure/edit searches stop once per call. */
 export function findTranscriptMatches(
   entries: readonly TranscriptEntry[],
   query: string,

@@ -53,10 +53,6 @@ function resolveUnknownOrchestratorShortName(modelId: string, fallbackName?: str
   return modelId.trim() || modelId;
 }
 
-/**
- * Return verified Planner/Executor preset details for an Orchestrator model ID,
- * falling back cleanly without inventing unpublished models or effort levels.
- */
 export function getOrchestratorPresetInfo(modelId: string, fallbackName?: string): OrchestratorPresetInfo {
   const trimmedId = modelId.trim();
   const known = resolveModelSpec(modelId).orchestratorPreset;
@@ -84,15 +80,10 @@ export function getOrchestratorPresetInfo(modelId: string, fallbackName?: string
   };
 }
 
-/**
- * Return the documented default effort level for a model, or `null` when
- * effort is fixed by the model (e.g. Orchestrator) or unverified.
- */
 export function getDefaultEffortForModel(modelId: string): EffortLevel | null {
   return resolveModelSpec(modelId).defaultEffort;
 }
 
-/** Return the display label, official sourced description, and default marker for a level. */
 export function getEffortDescription(
   level: string,
   modelId: string,
@@ -114,20 +105,14 @@ export function getEffortDescription(
   };
 }
 
-/** Return the themed accent color for a model and effort level. */
 export function getEffortLevelColor(level: string, modelId: string, theme: ModelTheme): string | undefined {
   return resolveModelTheme(modelId, level, theme).accent;
 }
 
-/** Return the concise official use-case for a known model, or `null` when unpublished. */
 export function getModelUseCase(modelId: string): string | null {
   return resolveModelSpec(modelId).useCase;
 }
 
-/**
- * Resolve the effort levels supported by `modelId` in `session`.
- * Active model uses `session.availableThoughtLevels`; other models use `session.modelThoughtLevels`.
- */
 export function getEffortLevelsForModel(session: SessionState, modelId: string): AvailableThoughtLevel[] {
   if (isOrchestratorModel(modelId)) {
     return [];

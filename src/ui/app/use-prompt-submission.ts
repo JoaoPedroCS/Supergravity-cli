@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl } from "../../acp/remote-control.js";
-import { parseAutoCompactOverride, type ParsedAutoCompactOverride } from "../../store/auto-compact.js";
+import { type ParsedAutoCompactOverride, parseAutoCompactOverride } from "../../store/auto-compact.js";
 import {
   CHAT_DETAIL_CYCLE,
   type ChatDetail,
@@ -14,25 +14,21 @@ import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { ContextUsage, PromptAttachments, SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
+import type { ClipboardTextWriter } from "../copy-targets.js";
 import type { NewSessionDefaults } from "../new-session.js";
 import type { PendingDraft, PromptInputHandle } from "../PromptInput.js";
 import {
   formatCompactFeedback,
   INIT_PROMPT,
   isAdvertisedCommand,
-  parseSlashCommand,
   type ParsedSlashCommand,
+  parseSlashCommand,
 } from "../slash-commands.js";
 import type { Overlay } from "./overlay.js";
-import type { ClipboardTextWriter } from "../copy-targets.js";
 import { dispatchSlash, type SessionlessSlashContext } from "./slash-dispatch.js";
 import { hasActiveBackgroundTasks } from "./use-background-task-notices.js";
-import { usePromptQueue, type QueuedPrompt, type PromptQueues } from "./use-prompt-queue.js";
+import { type PromptQueues, type QueuedPrompt, usePromptQueue } from "./use-prompt-queue.js";
 
-/**
- * Record a submitted prompt in the local history (trimmed copy; the sent text is unchanged).
- * Both composers use it: the main prompt and the Agents draft.
- */
 export function recordPromptHistory(
   store: LocalHistoryStore | undefined,
   text: string,
@@ -52,9 +48,7 @@ export interface PromptSubmissionDeps {
   localConfigRef: React.RefObject<LocalConfig>;
   newSessionDefaultsRef: React.RefObject<NewSessionDefaults>;
   workspaceRoot: string;
-  /** The folder new sessions open in; also the fallback cwd of a session without one. */
   launchFolder: string;
-  /** How the transcript shows tool rows now (`/view` picks a call it hides content of). */
   transcriptViewRef?: React.RefObject<{ columns: number; expanded: boolean }>;
   quotaManager?: QuotaManager | undefined;
   remoteControl?: RemoteControl | undefined;
@@ -84,17 +78,11 @@ export interface PromptSubmissionActions {
   handleSubmitEmpty: () => void;
   handleRecallQueued: () => boolean;
   handleCancelTurn: () => void;
-  /** Cancel active background Builders while the Planner is idle; returns true when handled. */
   handleCancelBackgroundTasks: () => boolean;
   handleOpenHelp: () => void;
   runSessionlessSlash: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
 
-/**
- * Prompt dispatch, slash command routing, `/compact` delta feedback, and per-session
- * queue wiring for `<App />`. Reads `activeSessionRef` so callbacks stay stable
- * across streaming updates.
- */
 export function usePromptSubmission({
   store,
   client,
@@ -184,7 +172,6 @@ export function usePromptSubmission({
     store,
   ]);
 
-  /** Sends one prompt verbatim; resolves false when it never reached agy. */
   const sendPromptNow = useCallback(
     (
       sessionId: string,
@@ -309,7 +296,6 @@ export function usePromptSubmission({
     ],
   );
 
-  /** The last interrupt: the turn it cancelled and the queue head at the time. */
   const interruptRef = useRef<{ sessionId: string; turnId: string | null; head: QueuedPrompt | undefined } | null>(
     null,
   );
@@ -318,7 +304,6 @@ export function usePromptSubmission({
     (text: string, attachments: PromptAttachments | undefined, force: boolean) => {
       const session = activeSessionRef.current;
       const sessionId = session?.sessionId ?? null;
-      // A force-send right after an interrupt of this turn reuses that cancel instead of another.
       const interrupt = force ? interruptRef.current : null;
       if (force) interruptRef.current = null;
       const interrupted =
@@ -330,7 +315,6 @@ export function usePromptSubmission({
         if (sessionId) {
           setBannerError(null);
           if (!interrupted) promptQueue.forceSend(sessionId);
-          // Only the head queued at the interrupt, never one that moved up after a natural end.
           else if (interrupt.head && promptQueue.peekHead(sessionId) === interrupt.head) {
             promptQueue.forceSend(sessionId, undefined, true);
           }
@@ -339,7 +323,6 @@ export function usePromptSubmission({
       }
 
       const hasImages = (attachments?.images?.length ?? 0) > 0;
-      // With images, classify by what the user saw (`[Image #1] /etc/hosts` is not a command).
       const slash = parseSlashCommand(hasImages ? (attachments?.displayText ?? text) : text);
       // agy 1.5.25 still runs an advertised command from a text block that follows an image
       // (`[Image #1] /compact`), so that is a slash command with an image too.
@@ -370,7 +353,6 @@ export function usePromptSubmission({
         }
         if (outcome === "unknown") {
           store.appendSystemMessage(sessionId, `Unknown command: /${slash.name}`);
-          // Keep the text reachable with ↑ so a typo does not lose the prompt.
           if (text.trim().length > 1) {
             recordPromptHistory(localHistoryStore, text, session.cwd || launchFolder, onHistoryRecorded);
           }
@@ -388,7 +370,6 @@ export function usePromptSubmission({
         return;
       }
       if (isSessionTurnRunning(session.status)) {
-        // The first real prompt goes ahead of a hidden Planner keepalive instead of behind it.
         if (!session.activeTurn?.hidden || !promptQueue.sendFirst(sessionId, prompt)) {
           promptQueue.enqueue(sessionId, prompt);
         }

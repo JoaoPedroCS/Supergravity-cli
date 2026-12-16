@@ -9,7 +9,6 @@ export interface SemanticPaletteOptions {
 }
 
 export interface SemanticPalette {
-  /** Reference background hex used for contrast checks (`undefined` in ansi16/none). */
   readonly background: string | undefined;
   readonly codeInline: string | undefined;
   readonly link: string | undefined;
@@ -48,7 +47,6 @@ export interface SemanticPalette {
 
 const HEX_RE = /^#([0-9a-f]{6})$/i;
 
-/** Parse a `#RRGGBB` string into `[r, g, b]` bytes (0–255), or `null` if malformed. */
 export function parseHexRgb(hex: string): readonly [number, number, number] | null {
   const match = HEX_RE.exec(hex);
   if (!match) return null;
@@ -56,7 +54,6 @@ export function parseHexRgb(hex: string): readonly [number, number, number] | nu
   return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
 }
 
-/** WCAG 2.1 relative luminance for a `#RRGGBB` color (0 = black, 1 = white). */
 export function relativeLuminance(hex: string): number {
   const rgb = parseHexRgb(hex);
   if (!rgb) return 0;
@@ -67,7 +64,6 @@ export function relativeLuminance(hex: string): number {
   return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
 }
 
-/** WCAG 2.1 contrast ratio between two `#RRGGBB` colors (1–21). */
 export function contrastRatio(hexA: string, hexB: string): number {
   const la = relativeLuminance(hexA);
   const lb = relativeLuminance(hexB);
@@ -85,7 +81,6 @@ const ANSI16_LIGHT_MAP: Readonly<Record<string, string>> = {
   cyanBright: "cyan",
 };
 
-/** Map an ANSI16 color name to its darker counterpart for light terminal backgrounds. */
 export function ansi16ForLight(color: string): string {
   return ANSI16_LIGHT_MAP[color] ?? color;
 }
@@ -164,7 +159,6 @@ const TRUECOLOR_LIGHT_PALETTE: SemanticPalette = {
   usageHigh: "#B91C1C",
 };
 
-// Okabe-Ito dichromat-safe overrides: additions/success blue, removals/errors vermillion, warnings yellow/amber.
 const TRUECOLOR_DARK_COLORBLIND_PALETTE: SemanticPalette = {
   ...TRUECOLOR_DARK_PALETTE,
   diffAdd: "#56B4E9",
@@ -316,7 +310,6 @@ const NONE_PALETTE: SemanticPalette = {
   usageHigh: undefined,
 };
 
-/** Resolve the semantic color palette for the active color mode, background and colorblind flag. */
 export function resolveSemanticPalette(input: ColorMode | SemanticPaletteOptions): SemanticPalette {
   const colorMode = typeof input === "string" ? input : input.colorMode;
   const background = typeof input === "string" ? "dark" : (input.background ?? "dark");

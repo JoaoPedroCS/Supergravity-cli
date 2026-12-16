@@ -12,10 +12,6 @@ export interface ThinkingIndicatorProps {
   clock?: AnimationClock;
 }
 
-/**
- * Render an animated, model-themed thinking indicator while `active` and animations are enabled,
- * or a static dimmed `· Thinking…` with zero clock subscriptions otherwise.
- */
 export function ThinkingIndicator({
   active,
   label = "Thinking…",

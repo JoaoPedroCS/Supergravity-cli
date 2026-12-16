@@ -3,27 +3,17 @@ import path from "node:path";
 import { gitEnvForFolder } from "../acp/workspace.js";
 import { runGit, type GitResult } from "./git-command.js";
 
-/** Which comparison a change belongs to: index vs HEAD, work tree vs index, or not tracked. */
 export type DiffSide = "staged" | "unstaged" | "untracked";
 
 export interface ChangedFile {
-  /** Repository-relative path, exactly as Git reported it (for lookups; escape it to display). */
   path: string;
-  /** The source path of a rename or copy. */
   origPath?: string;
   side: DiffSide;
-  /** `M`, `A`, `D`, `R`, `C`, `T` (type change), `U` (unmerged) or `?` (untracked). */
   kind: string;
   added: number | null;
   removed: number | null;
-  /** A conflict: `XY` of the unmerged entry, e.g. `UU` or `AA`. */
   conflict?: string;
-  /** The work tree side of this path goes through a configured Git filter, so it isn't read. */
   filtered?: boolean;
-  /**
-   * Its name (or its rename source) isn't valid UTF-8: `path` shows the bad bytes as U+FFFD,
-   * so Git can't be asked about it by name.
-   */
   notUtf8?: boolean;
 }
 
@@ -33,9 +23,7 @@ export type WorkingTreeStatus =
       root: string;
       branch: string | null;
       files: ChangedFile[];
-      /** Changed files past the list cap, not listed. */
       omitted: number;
-      /** Why the line counts are missing, when Git couldn't give them. */
       countsError?: string;
     }
   | { kind: "not-a-repo"; folder: string }
@@ -55,33 +43,27 @@ export interface DiffHunk {
 
 export type FileDiff = { kind: "patch"; hunks: DiffHunk[] } | { kind: "notice"; message: string };
 
-/** Each read (the list, or one file's diff) gets this long for all of its Git commands together. */
 const STATUS_TIMEOUT_MS = 5_000;
 const STATUS_MAX_BYTES = 8 * 1024 * 1024;
 const DIFF_TIMEOUT_MS = 5_000;
 const DIFF_MAX_BYTES = 4 * 1024 * 1024;
 const UNTRACKED_MAX_BYTES = 1024 * 1024;
 const MAX_LISTED_FILES = 5_000;
-/** Git's empty tree: the base of a staged diff on an unborn branch. */
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /**
- * Diffs use the plumbing commands `diff-index` and `diff-files`: unlike `git diff`, they never
- * refresh and rewrite the index (`--no-optional-locks` doesn't stop that in git 2.25), and they
- * read no porcelain diff config. No user-configured program, color or prefix either.
+ * Use plumbing `diff-index`/`diff-files`: unlike `git diff`, they never refresh/rewrite the index
+ * (`--no-optional-locks` doesn't stop that in git 2.25).
  */
 const DIFF_ARGS = ["--no-ext-diff", "--no-textconv", "--no-color", "-M"];
 const PATCH_ARGS = [...DIFF_ARGS, "-p", "--src-prefix=a/", "--dst-prefix=b/"];
 const GIT_PATH_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"];
 
-/** A failed run, with why in words. */
 type GitFailure = Extract<GitResult, { ok: false }> & { message: string };
 type GitRun = { ok: true; stdout: Buffer } | GitFailure;
 
 interface Repository {
   root: string;
-  /** Configured filter drivers, all switched off for these reads. */
   filters: readonly string[];
-  /** git from the root, with every filter switched off, in what is left of this read's time. */
   git(args: readonly string[], maxBytes: number, input?: string): Promise<GitRun>;
 }
 
@@ -98,10 +80,6 @@ function describeFailure(result: Extract<GitResult, { ok: false }>, what: string
   }
 }
 
-/**
- * Inherited Git location variables may be relative to the session folder; the reads run from
- * the repository root, so anchor them first.
- */
 function anchoredEnv(env: NodeJS.ProcessEnv, folder: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env, LC_ALL: "C" };
   for (const name of GIT_PATH_VARIABLES) {
@@ -111,11 +89,7 @@ function anchoredEnv(env: NodeJS.ProcessEnv, folder: string): NodeJS.ProcessEnv 
   return out;
 }
 
-/**
- * `--no-ext-diff` and `--no-textconv` don't stop a `filter.<name>.clean` program, which Git runs
- * when it compares a work tree file. Every configured driver is switched off for these reads;
- * the work tree side of a path that uses one is then not shown (`filtered`).
- */
+/** `--no-ext-diff` and `--no-textconv` don't stop `filter.<name>.clean` programs, so disable every configured driver. */
 function filterOverrides(configOutput: string): { names: string[]; args: string[] } | null {
   const names = new Set<string>();
   for (const entry of configOutput.split("\0")) {
@@ -165,8 +139,6 @@ async function openRepository(
   const root = top.stdout.toString("utf8").replace(/\r?\n$/, "");
   if (!root) return { kind: "not-a-repo", folder };
   const config = await run(root, ["config", "-z", "--get-regexp", "^filter\\."], 1024 * 1024);
-  // Exit 1 means no filter is configured. Any other failure leaves the filters unknown, and a
-  // comparison could then run one.
   if (!config.ok && config.exitCode !== 1) {
     return { kind: "error", message: `${config.message}, so /diff can't switch Git filters off` };
   }
@@ -183,18 +155,12 @@ async function openRepository(
   };
 }
 
-/** What staged changes compare against: `HEAD`, or the empty tree on an unborn branch. */
 async function stagedBase(repo: Repository): Promise<string | GitFailure> {
   const head = await repo.git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 1024);
   if (head.ok) return "HEAD";
-  // Exit 1: no commit yet.
   return head.exitCode === 1 ? EMPTY_TREE : head;
 }
 
-/**
- * A NUL-separated field of `-z` output, decoded. One whose bytes aren't valid UTF-8 is not
- * `exact`: its text has U+FFFD for them, like any other such name and a real U+FFFD.
- */
 interface Field {
   text: string;
   exact: boolean;
@@ -220,12 +186,10 @@ function parseNumstat(output: Buffer): Map<string, { added: number | null; remov
     const match = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(fields[i]!.text);
     if (!match) continue;
     let file: Field = { text: match[3]!, exact: fields[i]!.exact };
-    // A rename prints an empty path, then the source and destination as their own fields.
     if (file.text === "") {
       file = fields[i + 2] ?? { text: "", exact: false };
       i += 2;
     }
-    // Such a name would stand for every name that decodes the same way.
     if (!file.exact) continue;
     counts.set(file.text, {
       added: match[1] === "-" ? null : Number(match[1]),
@@ -237,7 +201,6 @@ function parseNumstat(output: Buffer): Map<string, { added: number | null; remov
 
 const named = (valid: boolean): Pick<ChangedFile, "notUtf8"> => (valid ? {} : { notUtf8: true });
 
-/** Records of `git status --porcelain=v2 -z --branch`, without the counts. */
 function parseStatus(output: Buffer): { branch: string | null; files: ChangedFile[] } {
   const fields = splitFields(output);
   const files: ChangedFile[] = [];
@@ -251,7 +214,6 @@ function parseStatus(output: Buffer): { branch: string | null; files: ChangedFil
       const renamed = record.startsWith("2 ");
       const parts = record.split(" ");
       const xy = parts[1]!;
-      // The path follows 8 fields, or 9 with a rename score.
       const file = parts.slice(renamed ? 9 : 8).join(" ");
       const orig = renamed ? fields[(i += 1)] : undefined;
       const name = named(exact && (orig?.exact ?? true));
@@ -286,7 +248,6 @@ function parseStatus(output: Buffer): { branch: string | null; files: ChangedFil
   return { branch, files };
 }
 
-/** Paths whose `filter` attribute names one of the configured (now switched off) drivers. */
 async function filteredPaths(repo: Repository, paths: readonly string[]): Promise<Set<string>> {
   const filtered = new Set<string>();
   if (paths.length === 0 || repo.filters.length === 0) return filtered;
@@ -295,7 +256,6 @@ async function filteredPaths(repo: Repository, paths: readonly string[]): Promis
     STATUS_MAX_BYTES,
     paths.map((p) => `${p}\0`).join(""),
   );
-  // Unknown: treat every path as filtered rather than read one through a filter.
   if (!result.ok) return new Set(paths);
   const fields = result.stdout.toString("utf8").split("\0");
   for (let i = 0; i + 2 < fields.length; i += 3) {
@@ -304,10 +264,6 @@ async function filteredPaths(repo: Repository, paths: readonly string[]): Promis
   return filtered;
 }
 
-/**
- * The changes of the repository that contains `folder`: staged, unstaged and untracked, with
- * line counts. Read-only: no index refresh, no lock, no configured program. Never throws.
- */
 export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TIMEOUT_MS): Promise<WorkingTreeStatus> {
   try {
     const repo = await openRepository(folder, budgetMs);
@@ -355,20 +311,14 @@ export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TI
 }
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-/** What Git says about a file outside any hunk: binary, mode, type, rename and submodule changes. */
 const FILE_NOTE =
   /^(Binary files|old mode|new mode|new file mode|deleted file mode|Subproject commit|similarity index|rename from|rename to)/;
 
-/**
- * Hunks of one file's unified diff; file header lines are dropped, except the notes above, kept
- * in a hunk with no header. A type change is two patches, a deletion and then an addition.
- */
 export function parsePatch(patch: string): DiffHunk[] {
   const hunks: DiffHunk[] = [];
   let current: DiffHunk | null = null;
   let oldNo = 0;
   let newNo = 0;
-  // The lines the current hunk's header still promises: whatever they start with, they are its own.
   let oldLeft = 0;
   let newLeft = 0;
   const lines = patch.split("\n");
@@ -415,7 +365,6 @@ export function parsePatch(patch: string): DiffHunk[] {
   return hunks;
 }
 
-/** Opened without following a last link, and without blocking on a FIFO put in its place. */
 const UNTRACKED_OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 
 async function readAtMost(handle: fs.promises.FileHandle, limit: number): Promise<Buffer> {
@@ -435,13 +384,10 @@ function tooLarge(size: number): FileDiff {
 
 async function readUntracked(root: string, file: string): Promise<FileDiff> {
   const full = path.join(root, file);
-  // A folder on the way may have become a link since the list was read: read only through
-  // the checkout's own folders.
   const ownFolder = path.join(await fs.promises.realpath(root), path.dirname(file));
   const throughOwnFolders = async () => (await fs.promises.realpath(path.dirname(full))) === ownFolder;
   const outside: FileDiff = { kind: "notice", message: "Not shown: a folder in its path is now a link" };
   if (!(await throughOwnFolders())) return outside;
-  // Never follow a link: show where it points instead.
   const stat = await fs.promises.lstat(full);
   if (stat.isSymbolicLink()) {
     const target = await fs.promises.readlink(full);
@@ -450,7 +396,6 @@ async function readUntracked(root: string, file: string): Promise<FileDiff> {
   if (!stat.isFile()) return { kind: "notice", message: "Not a regular file" };
   const handle = await fs.promises.open(full, UNTRACKED_OPEN_FLAGS);
   try {
-    // Read only the file checked above, still reached through the checkout's own folders.
     const opened = await handle.stat();
     if (opened.ino !== stat.ino || opened.dev !== stat.dev)
       return { kind: "notice", message: "Not shown: the file was replaced while it was opened" };
@@ -476,7 +421,6 @@ async function readUntracked(root: string, file: string): Promise<FileDiff> {
   }
 }
 
-/** One file's diff, read only when it is opened. Never throws. */
 export async function readFileDiff(folder: string, file: ChangedFile, budgetMs = DIFF_TIMEOUT_MS): Promise<FileDiff> {
   try {
     if (file.conflict) {

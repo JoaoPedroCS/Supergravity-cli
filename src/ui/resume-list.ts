@@ -16,7 +16,6 @@ const DAY_MS = 24 * HOUR_MS;
 const MONTH_MS = 30 * DAY_MS;
 const YEAR_MS = 365 * DAY_MS;
 
-/** Parse an ISO/date `updatedAt` timestamp to epoch ms, or `null` when missing or invalid. */
 export function parseUpdatedAtMs(updatedAt: string | undefined): number | null {
   if (!updatedAt) return null;
   const trimmed = updatedAt.trim();
@@ -25,15 +24,10 @@ export function parseUpdatedAtMs(updatedAt: string | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** Deterministic code-unit comparison (locale-independent) for stable ID tie-breaking. */
 function compareIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/**
- * Order past sessions by descending valid `updatedAt`, placing missing/invalid dates last,
- * and breaking all ties by stable ascending `sessionId`.
- */
 export function sortPastSessions<T extends SortablePastSession>(sessions: readonly T[]): T[] {
   return sessions
     .map((session) => ({ session, updatedAtMs: parseUpdatedAtMs(session.updatedAt) }))
@@ -52,7 +46,6 @@ export function sortPastSessions<T extends SortablePastSession>(sessions: readon
     .map((entry) => entry.session);
 }
 
-/** Format a compact relative time for a valid timestamp, or `null` when unknown. */
 export function formatRelativeTime(updatedAtMs: number | null, nowMs: number): string | null {
   if (updatedAtMs === null) return null;
   const diffMs = Math.max(0, nowMs - updatedAtMs);
@@ -65,9 +58,7 @@ export function formatRelativeTime(updatedAtMs: number | null, nowMs: number): s
 }
 
 export interface DistinguishingIdInfo {
-  /** Sanitized short ID widened past any prefix collision in the candidate set. */
   label: string;
-  /** True when the ID was widened beyond the default short prefix due to a collision. */
   widened: boolean;
 }
 
@@ -90,10 +81,6 @@ function compareCharArrays(a: readonly string[], b: readonly string[]): number {
   return a.length - b.length;
 }
 
-/**
- * Compute sanitized, short distinguishing display IDs for every session in `sessionIds`.
- * Raw IDs are never mutated; colliding prefixes widen past the longest shared prefix.
- */
 export function computeDistinguishingIds(
   sessionIds: readonly string[],
   minLen: number = BASE_SHORT_ID_LEN,
@@ -152,10 +139,6 @@ function takeSuffixCells(text: string, maxCols: number): string {
   return kept.join("");
 }
 
-/**
- * Fit a distinguishing ID into `maxCols`. When widened due to a prefix collision and
- * narrower than `maxCols`, keep the distinguishing tail visible via middle ellipsis.
- */
 export function fitDistinguishingId(info: DistinguishingIdInfo, maxCols: number): string {
   if (maxCols <= 0 || info.label.length === 0) return "";
   if (cellWidth(info.label) <= maxCols) return info.label;
@@ -172,14 +155,9 @@ export function fitDistinguishingId(info: DistinguishingIdInfo, maxCols: number)
 
 export interface ResumeRowLayout {
   titleText: string;
-  /** Dim metadata string (without leading `"· "`), or empty when omitted. */
   metaText: string;
 }
 
-/**
- * Budget one `/resume` row across title, relative time, distinguishing ID, and cwd
- * so no row overflows `rowWidth` and narrow terminals keep title + distinguishing IDs.
- */
 export function formatResumeRow(args: {
   title: string;
   pillPadding: number;
@@ -194,9 +172,7 @@ export function formatResumeRow(args: {
   const timeCols = timeText ? cellWidth(timeText) : 0;
   const fullIdCols = cellWidth(idInfo.label);
 
-  // Reserve a minimum title width so metadata cannot starve the title on narrow panes.
   const minTitleCols = Math.min(fullTitleCols, Math.max(6 + pillPadding, Math.floor(rowWidth * 0.35)));
-  // Gap (1) + "· " prefix (2) precede the dim metadata column when present.
   const metaAvail = rowWidth - minTitleCols - 3;
 
   const parts: string[] = [];
@@ -223,7 +199,6 @@ export function formatResumeRow(args: {
   const titleText = truncateCells(title, Math.max(1, titleBudget - pillPadding));
   const actualTitleCols = cellWidth(titleText) + pillPadding;
 
-  // Use any remaining space after the full title + time + ID for the folder path.
   const cwdBudget = rowWidth - actualTitleCols - metaTotalCols - 3;
   if (cwd && cwdBudget >= 4) {
     const cwdText = truncateCells(cwd, cwdBudget);

@@ -9,11 +9,6 @@ export type EditDraft = (text: string) => Promise<EditorResult>;
 
 const IMAGE_LABEL_RE = /\[Image #\d+\]/g;
 
-/**
- * The draft an editor returned, rebuilt around the original images. Images are matched to
- * `[Image #N]` labels by position, so any change to the labels (or labels that were already
- * ambiguous, such as a pasted literal one) is refused rather than attaching the wrong image.
- */
 export function draftFromEditor(snapshot: InputState, edited: string): { state: InputState } | { error: string } {
   const { displayText, images } = collectAttachments(snapshot);
   if (images.length > 0) {
@@ -32,13 +27,6 @@ interface ReadHandle {
   readStop?: () => number;
 }
 
-/**
- * Detach every raw `data` listener on `stdin` (sgy's Ctrl+Enter and mouse observers), pause it
- * and stop its handle reading, so a child reading the terminal gets every key. `pause()` alone
- * leaves libuv reading into the stream's buffer, and Ink's read loop (still running the key
- * that opened the editor) would start it again, so the handle stays marked as reading:
- * `net.Socket` only starts a handle that isn't. Returns the undo.
- */
 function handOffStdin(stdin: NodeJS.ReadableStream): () => void {
   const listeners = stdin.listeners("data") as Array<(...args: unknown[]) => void>;
   for (const listener of listeners) stdin.off("data", listener);
@@ -46,6 +34,7 @@ function handOffStdin(stdin: NodeJS.ReadableStream): () => void {
   const handle = (stdin as { _handle?: ReadHandle })._handle;
   if (handle?.readStop && handle.readStart) {
     if (handle.reading) handle.readStop();
+    // Keep handle.reading = true so Ink's active read loop does not restart libuv reading before the editor exits (`net.Socket` only starts when false).
     handle.reading = true;
   }
   return () => {
@@ -56,11 +45,6 @@ function handOffStdin(stdin: NodeJS.ReadableStream): () => void {
   };
 }
 
-/**
- * `Ctrl+G`: hand the terminal to `$VISUAL`/`$EDITOR` for the draft and take it back. Ink's
- * `suspendTerminal` leaves and restores its own modes; `modes` covers sgy's. agy and other
- * sessions keep running meanwhile. Never sends, queues or cancels anything.
- */
 export function useExternalEditor(modes: TerminalModes | undefined, edit: EditDraft = editTextInEditor): EditDraft {
   const { suspendTerminal } = useApp();
   const { stdin } = useStdin();
@@ -68,7 +52,6 @@ export function useExternalEditor(modes: TerminalModes | undefined, edit: EditDr
   return useCallback(
     async (text: string): Promise<EditorResult> => {
       if (busyRef.current) return { kind: "failed", message: "The editor is already open" };
-      // Windows console signal and input ownership still need verification.
       if (process.platform === "win32") {
         return { kind: "failed", message: "The external editor isn't available on Windows yet" };
       }
@@ -79,7 +62,6 @@ export function useExternalEditor(modes: TerminalModes | undefined, edit: EditDr
           modes?.leave();
           const reclaim = handOffStdin(stdin);
           try {
-            // `stty` works on fd 0, so only a terminal there has signal keys to switch off.
             const restoreSignals = stdin === process.stdin && process.stdin.isTTY ? withoutSignalKeys() : () => {};
             if (!restoreSignals) {
               result = {
@@ -112,10 +94,6 @@ export function useExternalEditor(modes: TerminalModes | undefined, edit: EditDr
   );
 }
 
-/**
- * The prompt side of `Ctrl+G`: send the draft as shown (pastes expanded, `[Image #N]` labels)
- * and put the edit back with the cursor at the end, unless the draft or session changed meanwhile.
- */
 export function useDraftEditor(args: {
   editDraft: EditDraft | undefined;
   stateRef: React.RefObject<InputState>;
@@ -130,7 +108,6 @@ export function useDraftEditor(args: {
     const { editDraft, stateRef, sessionKey, invalidatePastes } = latest.current;
     if (!editDraft) return;
     const snapshot = stateRef.current;
-    // A clipboard read that lands after the editor opened must not change the draft under it.
     invalidatePastes();
     void editDraft(collectAttachments(snapshot).displayText).then((result) => {
       const { onError, replaceDraft } = latest.current;

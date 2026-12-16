@@ -8,11 +8,6 @@ interface ConnectionFacts {
   listed: boolean;
 }
 
-/**
- * Each attachment attempt has its own slot, even when retrying the same session.
- * A shim can list before the request succeeds. Keep that evidence private until
- * binding, and ignore late connections to slots discarded on failure or restart.
- */
 export class OrchestratorLinkTracker {
   private readonly connections = new Map<number, ConnectionFacts>();
   private readonly slots = new Map<string, string | undefined>();
@@ -32,11 +27,6 @@ export class OrchestratorLinkTracker {
     this.slots.set(slot, undefined);
   }
 
-  /**
-   * Bind a newly accepted slot to `sessionId`, replacing any obsolete slots
-   * previously bound to that session and returning the replaced slot IDs so
-   * the bridge can revoke their tokens and sockets.
-   */
   bind(slot: string, sessionId: string): string[] | null {
     if (!this.slots.has(slot)) return null;
     const replaced: string[] = [];
@@ -82,7 +72,6 @@ export class OrchestratorLinkTracker {
     }
   }
 
-  /** Drop a failed slot or every slot of a closed session. */
   drop(id: string): void {
     for (const [slot, sessionId] of this.slots) {
       if (slot === id || sessionId === id) this.slots.delete(slot);

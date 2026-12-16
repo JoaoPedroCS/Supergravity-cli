@@ -64,10 +64,6 @@ const GRID_GLYPHS: Record<GridCell, string> = {
   free: "░",
 };
 
-/**
- * Build an occupancy grid of `rows` lines of `cols` cells: `used`, `threshold`
- * (auto-compact marker, only when distinct from 100%) or `free`.
- */
 export function buildOccupancyGrid(
   used: number,
   size: number,
@@ -228,10 +224,6 @@ function OccupancyGridRow({
 
 const CONTEXT_PANEL_HINTS: readonly KeyHint[] = [{ keys: KEYS.esc, action: "close" }];
 
-/**
- * Height-aware, Esc-closable `/context` pop-up panel displaying real ACP context
- * window occupancy, auto-compact threshold, and token usage totals.
- */
 export function ContextPanel({
   session,
   launchAutoCompact,

@@ -410,13 +410,11 @@ function cacheSet(key: string, value: CachedLineResult): void {
   lineCache.set(key, value);
 }
 
-/** Normalize a markdown fence tag or file extension to a supported highlighter group. */
 export function normalizeHighlightLang(tag: string): HighlightLang {
   const clean = tag.trim().toLowerCase().replace(/^\./, "").split(/\s+/)[0] ?? "";
   return LANG_ALIASES[clean] ?? "plain";
 }
 
-/** Infer a normalized language tag from a file path extension. */
 export function langFromFilePath(filePath: string): string {
   const base = path.basename(filePath).toLowerCase();
   if (base === "dockerfile" || base === "makefile") {
@@ -426,7 +424,6 @@ export function langFromFilePath(filePath: string): string {
   return ext in LANG_ALIASES ? ext : "";
 }
 
-/** Map a syntax token kind to its semantic palette color. */
 export function syntaxTokenColor(kind: SyntaxTokenKind, semantic: SemanticPalette): string | undefined {
   switch (kind) {
     case "keyword":
@@ -540,7 +537,6 @@ function tokenizeLineUncached(
     const ch = line[i]!;
     const next = line[i + 1];
 
-    // Block comments /* ... */
     if (hasCBlockComments && ch === "/" && next === "*") {
       const end = line.indexOf("*/", i + 2);
       if (end === -1) {
@@ -552,7 +548,6 @@ function tokenizeLineUncached(
       continue;
     }
 
-    // Line comments
     if (
       (hasSlashLineComment && ch === "/" && next === "/") ||
       (hasHashComment && ch === "#") ||
@@ -562,11 +557,9 @@ function tokenizeLineUncached(
       return { tokens, inBlockComment: false };
     }
 
-    // Strings
     if (ch === '"' || ch === "'" || (lang === "js" && ch === "`")) {
       const end = readQuoted(line, i, ch);
       const text = line.slice(i, end);
-      // In JSON, keys before `:` are highlighted as types/properties for contrast.
       if (lang === "json" && ch === '"') {
         let j = end;
         while (j < len && (line[j] === " " || line[j] === "\t")) j += 1;
@@ -578,7 +571,6 @@ function tokenizeLineUncached(
       continue;
     }
 
-    // Numbers (hex, float, scientific)
     if (isDigit(ch) || (ch === "." && next !== undefined && isDigit(next))) {
       let end = i + 1;
       while (end < len && /[0-9a-fA-FxXoObB._eE+-]/.test(line[end]!)) {
@@ -592,7 +584,6 @@ function tokenizeLineUncached(
       continue;
     }
 
-    // HTML/XML tags in web mode
     if (lang === "web" && ch === "<" && next && (isIdentStart(next) || next === "/")) {
       let end = i + (next === "/" ? 2 : 1);
       while (end < len && (isIdentPart(line[end]!) || line[end] === "-")) {
@@ -603,7 +594,6 @@ function tokenizeLineUncached(
       continue;
     }
 
-    // Identifiers, keywords, types, function calls
     if (isIdentStart(ch)) {
       let end = i + 1;
       while (end < len && isIdentPart(line[end]!)) {
@@ -648,9 +638,6 @@ function tokenizeLineUncached(
   return { tokens, inBlockComment: blockComment };
 }
 
-/**
- * Tokenize a single line of code with FIFO caching, threading block-comment state.
- */
 export function tokenizeCodeLine(line: string, lang: HighlightLang, inBlockComment = false): CachedLineResult {
   if (line.length === 0) {
     return { tokens: [], inBlockComment };
@@ -671,9 +658,6 @@ export function tokenizeCodeLine(line: string, lang: HighlightLang, inBlockComme
   return computed;
 }
 
-/**
- * Tokenize all lines of a code block. Short-circuits immediately when `colorMode === "none"`.
- */
 export function tokenizeCodeLines(
   lines: readonly string[],
   langTag: string,

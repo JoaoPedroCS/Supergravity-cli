@@ -6,9 +6,7 @@ import { compareSemver, extractVersion } from "../util/semver.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
 const EXIT_DRAIN_IDLE_MS = 250;
-/** Upper bound on waiting for `taskkill` before resolving a termination. */
 const TASKKILL_TIMEOUT_MS = 3000;
-/** Characters `cmd.exe` interprets even inside quotes; they can never reach a batch shim. */
 const CMD_UNSAFE_ARG_RE = /[&|<>^%!"\r\n\0]/;
 export const MINIMUM_AGY_VERSION = "1.5.0";
 const AVAILABILITY_TIMEOUT_MS = 10_000;
@@ -20,7 +18,6 @@ export interface ResolvedAgySpawn {
   args: string[];
   wrapped: boolean;
   windowsHide: boolean;
-  /** Set when `args` is a single pre-quoted command line for `cmd.exe /s /c`. */
   windowsVerbatimArguments?: true;
 }
 
@@ -67,11 +64,6 @@ export function markWrappedChild(child: ChildProcess): void {
   wrappedChildren.add(child);
 }
 
-/**
- * Whether a Windows PATH entry names one folder whatever the current drive and folder:
- * a drive letter plus separator (`C:\tools`) or a complete UNC share (`\\server\share`).
- * `C:tools`, `\tools`, `.` and `..` all depend on where sgy was started, so they never supply agy.
- */
 export function isWindowsAbsoluteDir(dir: string): boolean {
   if (/^[A-Za-z]:[\\/]/.test(dir)) return true;
   const unc = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)/.exec(dir);
@@ -87,11 +79,6 @@ function agyNotFound(): Error {
   );
 }
 
-/**
- * Resolve how to spawn `agy` with `args` across platforms.
- * On Windows, looks for `.exe`/`.com`/`.cmd`/`.bat` in absolute `PATH` folders only, wraps batch
- * shims via `cmd.exe`, and throws an `ENOENT` error on a miss rather than spawning a bare name.
- */
 export function resolveAgySpawn(
   args: readonly string[],
   { platform = process.platform, env = process.env }: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
@@ -139,27 +126,17 @@ export function resolveAgySpawn(
 }
 
 export interface AgyCommandOptions {
-  /** Hard deadline; omitted means no timeout. */
   timeoutMs?: number;
-  /**
-   * `tail` keeps the last `maxBytes` bytes of each stream; `fail` settles
-   * with `overflow` (and terminates the child) once a stream exceeds `maxBytes`.
-   */
   output: { maxBytes: number; onOverflow: "tail" | "fail" };
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
-  /** Test seam; defaults to `child_process.spawn`. */
   spawnImpl?: typeof spawn;
-  /** Delay between SIGTERM and SIGKILL (default 2000ms). */
   killGraceMs?: number;
-  /** Optional abort signal to cancel the command and terminate the child. */
   signal?: AbortSignal;
 }
 
 export interface TerminationHandle {
-  /** Abort and wait for bounded termination (SIGTERM -> SIGKILL / taskkill) of the subprocess. */
   stop(): Promise<void>;
-  /** Synchronous last-resort termination for the process `exit` handler. */
   stopSync(): void;
 }
 
@@ -188,10 +165,6 @@ function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
 
-/**
- * Synchronous last-resort termination for a child process (e.g. from a process `exit` handler).
- * On Windows, terminates wrapped `.cmd`/`.bat` trees via `taskkill /T /F` before falling back to `kill()`.
- */
 export function killChildProcessSync(
   child: ChildProcess,
   platform: NodeJS.Platform = process.platform,
@@ -206,15 +179,11 @@ export function killChildProcessSync(
         stdio: "ignore",
       });
       return;
-    } catch {
-      // Fall back to signaling the wrapper.
-    }
+    } catch {}
   }
   try {
     child.kill(force || child.killed ? "SIGKILL" : "SIGTERM");
-  } catch {
-    // Already gone.
-  }
+  } catch {}
 }
 
 function taskkillTree(pid: number): Promise<boolean> {
@@ -232,10 +201,6 @@ function taskkillTree(pid: number): Promise<boolean> {
   });
 }
 
-/**
- * Send SIGTERM, then SIGKILL if the process is still alive after `graceMs`.
- * On Windows, uses `taskkill /T /F` for wrapped `.cmd`/`.bat` trees or stubborn processes.
- */
 export async function terminateChildProcess(
   child: ChildProcess,
   graceMs: number,
@@ -270,17 +235,13 @@ export async function terminateChildProcess(
       if (hasChildExited(child)) return;
       try {
         child.kill("SIGKILL");
-      } catch {
-        // Already gone.
-      }
+      } catch {}
     };
     child.once("exit", onDone);
     child.once("close", onDone);
     try {
       child.kill("SIGTERM");
-    } catch {
-      // Already gone.
-    }
+    } catch {}
     if (done || hasChildExited(child)) {
       onDone();
       return;
@@ -332,11 +293,6 @@ function pushTailChunk(chunks: Buffer[], totalBytes: number, buf: Buffer, maxByt
   return nextTotal;
 }
 
-/**
- * Run a bounded `agy <args>` subcommand with `stdio: ["ignore","pipe","pipe"]`.
- * Settles exactly once; on timeout, overflow or abort it sends SIGTERM and then
- * SIGKILL after the grace period.
- */
 export function runAgyCommand(
   args: readonly string[],
   options: AgyCommandOptions,
@@ -542,9 +498,6 @@ function describeSpawnError(error: unknown): string {
   return `Antigravity CLI (agy) ${problem}, check it with \`agy --version\` (v${MINIMUM_AGY_VERSION} or newer), and start sgy again.`;
 }
 
-/**
- * Verify that `agy` is installed and supports `agy acp` (Antigravity CLI v1.5.0+).
- */
 export async function checkAgyAvailability(
   spawnFn: typeof spawn = spawn,
   options: CheckAgyAvailabilityOptions = {},

@@ -23,15 +23,10 @@ import type {
 } from "./session-driver-types.js";
 import { SessionDriverError, type SessionIsolation } from "./session-isolation.js";
 
-/** Runner permission policy, kept strictly separate from the advertised ACP agent mode. */
 export type DriverPermissionPolicy = "fail_closed" | "supervisor";
 
 export type DriverPermissionDecision = { action: "approve"; optionId?: string } | { action: "refuse"; reason?: string };
 
-/**
- * Full unredacted permission proposal delivered directly to the supervisor callback.
- * Kept on a separate channel from redacted NDJSON output.
- */
 export interface DriverPermissionProposal {
   sessionId: string;
   requestId: string;
@@ -133,11 +128,6 @@ function supportedThoughtLevelsFor(session: SessionState, modelId: string): stri
   return map[modelId] ?? map[baseModelId(modelId)] ?? null;
 }
 
-/**
- * Apply requested model, effort and mode overrides via ACP RPCs and verify that every
- * requested value is advertised and took effect in the session store. Always enforces a
- * non-auto-approving default mode when `settings.modeId` is omitted.
- */
 export async function applyAndVerifySessionSettings(
   engine: BootstrappedEngine,
   sessionId: string,
@@ -227,11 +217,6 @@ export async function applyAndVerifySessionSettings(
   return reasons;
 }
 
-/**
- * Seed isolated `config.json` before `bootstrapEngine` runs so fresh scenarios always
- * default to a non-auto-approving agent mode (`"default"` instead of `local-config.ts`'s
- * interactive `"auto"` default) while preserving non-auto persisted modes on reopen.
- */
 export function seedScenarioConfig(isolation: SessionIsolation, settings?: DriverSessionSettings): void {
   migrateLegacyStateDir(isolation.env);
   fs.mkdirSync(isolation.stateDir, { recursive: true, mode: 0o700 });
@@ -269,11 +254,6 @@ export interface PermissionDispatchContext {
   onBlocked: (blocked: DriverBlockedInput, parentSessionId?: string) => void;
 }
 
-/**
- * Resolve one session's FIFO head permission request via either the direct unredacted
- * supervisor callback or fail-closed cancellation. Always passes `requestId` to
- * `client.resolvePermission` so a stale reply after FIFO replacement cannot approve the next request.
- */
 export function dispatchPermissionHead(ctx: PermissionDispatchContext): void {
   const { engine, session, permission: perm, turnId, callback, timeoutMs, stopSignal, timers, isEngineCurrent } = ctx;
   const isStillHead = () =>

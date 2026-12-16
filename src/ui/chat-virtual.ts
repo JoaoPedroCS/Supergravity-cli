@@ -24,9 +24,7 @@ import { TOOL_STATUS_ICONS, toolCallPlainLines } from "./ToolCallRow.js";
 import { formatChecklistSummary } from "./TaskChecklist.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
-/** Entries at or below this count mount directly without spacer virtualization. */
 export const VIRTUALIZATION_MIN_ENTRIES = 13;
-/** Extra entries mounted above and below the visible viewport window. */
 export const VIRTUAL_OVERSCAN_ENTRIES = 2;
 
 export type EntryHeightCache = WeakMap<TranscriptEntry, Map<string, number>>;
@@ -79,7 +77,6 @@ function estimateMarkdownRows(
 
   for (const block of mdBlocks) {
     if (block.kind === "code") {
-      // CODE_RAIL_BORDER: left rail (1) + paddingLeft(1) = 2 cols, 0 top/bottom borders.
       const codeWidth = Math.max(1, innerWidth - 2);
       if (formatCodeLangHeader(block.lang, codeWidth).length > 0) rows += 1;
       for (const line of block.lines) {
@@ -127,10 +124,6 @@ function toolRowLines(
   });
 }
 
-/**
- * Estimate the rendered terminal row height (including `marginBottom={1}`) of a completed
- * `TranscriptEntry` at `width` columns.
- */
 export function estimateEntryRows(entry: TranscriptEntry, width: number, options: EstimateEntryOptions): number {
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
 
@@ -140,7 +133,6 @@ export function estimateEntryRows(entry: TranscriptEntry, width: number, options
     const innerWidth = Math.max(1, maxUserWidth - 4);
     const textRows = displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
     const timestampRows = entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
-    // Top/bottom round borders (2) + optional timestamp (1) + marginBottom(1).
     return textRows + timestampRows + 3;
   }
 
@@ -151,7 +143,6 @@ export function estimateEntryRows(entry: TranscriptEntry, width: number, options
     return Math.max(1, textRows) + 1;
   }
 
-  // Assistant entry: "◆" (1) + gap(1) leaves width - 2 for blocks, plus marginBottom(1).
   const innerWidth = Math.max(1, safeWidth - 2);
   const thoughtWidth = Math.max(1, innerWidth - 2);
   const toolMap = new Map(entry.toolCalls.map((tc) => [tc.toolCallId, tc]));
@@ -283,10 +274,6 @@ function buildEntryCacheKey(width: number, options: EstimateEntryOptions): strin
   return `${width}:${options.chatDetail}:${options.transcriptExpanded ? 1 : 0}:${options.fileIcons}:${options.stripChoices}:${options.hyperlinksEnabled ? 1 : 0}:${options.workspaceRoot ?? ""}`;
 }
 
-/**
- * Store an actual Yoga-measured row height (including marginBottom) for a mounted entry
- * so future spacer calculations match its rendered height without drift.
- */
 export function recordMeasuredEntryHeight(
   cache: EntryHeightCache,
   entry: TranscriptEntry,
@@ -342,7 +329,6 @@ function entryOptions(entry: TranscriptEntry, last: boolean, params: RowParams):
   };
 }
 
-/** Prefix height shared by virtual spacers, jumps and restoring a saved entry. */
 export function entryRowOffset(
   entries: readonly TranscriptEntry[],
   index: number,
@@ -359,10 +345,6 @@ export function entryRowOffset(
   return top;
 }
 
-/**
- * Compute the sliced visible entry window `[startIndex, endIndex)` and top/bottom spacer
- * heights for `ChatStream`. Bypasses virtualization when `entries.length <= 12`.
- */
 export function computeVirtualWindow(entries: readonly TranscriptEntry[], params: VirtualWindowParams): VirtualWindow {
   const n = entries.length;
   const safeViewportHeight =
@@ -400,7 +382,6 @@ export function computeVirtualWindow(entries: readonly TranscriptEntry[], params
     entryViewBottom = Math.max(0, viewBottom - safeHeaderRows);
   }
 
-  // First entry whose bottom edge extends past entryViewTop.
   let lo = 0;
   let hi = n - 1;
   let firstVisible = n;
@@ -414,7 +395,6 @@ export function computeVirtualWindow(entries: readonly TranscriptEntry[], params
     }
   }
 
-  // First entry whose top edge starts at or below entryViewBottom.
   lo = firstVisible;
   hi = n;
   let endVisible = n;
@@ -627,10 +607,6 @@ function renderEntryPlainLines(entry: TranscriptEntry, width: number, options: E
   return prefixed;
 }
 
-/**
- * Fallback plain-text row extraction for unmounted virtualized entries
- * (`i < window.startIndex || i >= window.endIndex`) intersecting `[startRow, endRow]`.
- */
 export function extractUnmountedVirtualRows(
   entries: readonly TranscriptEntry[],
   params: Omit<VirtualWindowParams, "scrollTop" | "overscanEntries">,
@@ -658,7 +634,6 @@ export function extractUnmountedVirtualRows(
 
     if (entryBottom < startRow) continue;
     if (entryTop > endRow) break;
-    // Mounted entries are extracted from Yoga directly.
     if (i >= window.startIndex && i < window.endIndex) continue;
 
     const plainLines = renderEntryPlainLines(entry, safeWidth, entryOpts);

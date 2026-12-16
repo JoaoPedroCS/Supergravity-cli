@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LocalHistoryStore } from "../../store/local-history.js";
-import type { PromptAttachments, PromptImage } from "../../types/acp.js";
 import type { SessionStore } from "../../store/session-store.js";
+import type { PromptAttachments, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { createAndActivateSession, type NewSessionDefaults } from "../new-session.js";
-import { parseSlashCommand, type ParsedSlashCommand } from "../slash-commands.js";
+import { type ParsedSlashCommand, parseSlashCommand } from "../slash-commands.js";
 import { recordPromptHistory } from "./use-prompt-submission.js";
 
 export const SLASH_DRAFT_HINT = "Slash commands run inside a session";
@@ -13,24 +13,16 @@ export const SLASH_DRAFT_HINT = "Slash commands run inside a session";
 export interface AgentsDraftDeps {
   client: AcpClientLike;
   store: SessionStore;
-  /** Where the draft's new session opens. */
   launchFolder: string;
   defaults: NewSessionDefaults | null;
   closeOverlay: () => void;
   onError: (message: string) => void;
-  /** Put the draft back into the main prompt (used when `sendPrompt` rejects). */
   restorePrompt: (text: string, images?: PromptImage[]) => void;
-  /** Route slash commands typed in the Agents draft; `"handled"` clears the draft. */
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
-  /** Where a sent draft is recorded, like a main-prompt submission. */
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: (() => void) | undefined;
 }
 
-/**
- * Draft typed in the Agents view. Submitting starts a new session with the
- * in-memory defaults and sends the text unchanged as its first prompt.
- */
 export function useAgentsDraft(deps: AgentsDraftDeps): {
   draft: string;
   hint: string | null;
@@ -53,7 +45,6 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     };
   }, []);
 
-  // The draft bar hides the hint once the user types; a draft put back keeps it.
   const setDraft = useCallback((next: string) => {
     setDraftState(next);
   }, []);

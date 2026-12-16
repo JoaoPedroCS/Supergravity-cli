@@ -17,7 +17,6 @@ export interface UsePromptMouseSelectionOptions {
   viewportOffsetRef?: RefObject<{ startRow: number; topIndicatorRows: number }>;
   commitState: (next: InputState) => void;
   onCopySelection: () => boolean;
-  /** Visual row of the draft drawn on the first text row (non-zero once the body scrolls). */
   firstVisibleRow: number;
 }
 
@@ -39,10 +38,6 @@ function isRawEscape(chunk: string): boolean {
   return chunk === "\u001b" || /^\u001b\[27(?:;1(?::1)?)?u$/.test(chunk);
 }
 
-/**
- * Enable left-button mouse click-to-position and drag-to-select + auto-copy
- * inside the `PromptInput` box.
- */
 export function usePromptMouseSelection({
   enabled,
   stdin,

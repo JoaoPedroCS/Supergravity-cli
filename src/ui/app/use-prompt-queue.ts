@@ -3,7 +3,6 @@ import type { SessionStore } from "../../store/session-store.js";
 import { isSessionBusy } from "../../store/session-transitions.js";
 import type { PromptAttachments, SessionStatus } from "../../types/acp.js";
 
-/** A prompt typed while its session was busy, sent verbatim once the turn ends. */
 export interface QueuedPrompt {
   text: string;
   attachments?: PromptAttachments;
@@ -11,42 +10,22 @@ export interface QueuedPrompt {
 
 export type PromptQueues = ReadonlyMap<string, readonly QueuedPrompt[]>;
 
-/** A turn that ended normally sends the next queued prompt; any other end pauses the queue. */
 const FLUSH_STATUSES: ReadonlySet<SessionStatus> = new Set(["idle", "done"]);
 
 export { isSessionBusy };
 
 export interface PromptQueue {
   queues: PromptQueues;
-  /** Sessions whose queue waits for the user (interrupted, errored or a failed send). */
   isPaused(sessionId: string): boolean;
   enqueue(sessionId: string, prompt: QueuedPrompt): void;
-  /** Removes and returns the newest queued prompt, for editing. */
   popLast(sessionId: string): QueuedPrompt | null;
-  /** Sends the next queued prompt now if the session is not busy; false when nothing was sent. */
   resume(sessionId: string): boolean;
-  /**
-   * Sends `prompt` ahead of the queue without changing its pause state (the client pre-empts a
-   * hidden keepalive for it); false when this session already has a send in flight.
-   */
   sendFirst(sessionId: string, prompt: QueuedPrompt): boolean;
-  /** The prompt the queue would send next, if any. */
   peekHead(sessionId: string): QueuedPrompt | undefined;
-  /**
-   * Cancels any running turn and dispatches `prompt` (or the queued head) immediately.
-   * `alreadyCancelled`: the turn's cancel was requested already (`Ctrl+X Ctrl+S`), so not again.
-   */
   forceSend(sessionId: string, prompt?: QueuedPrompt, alreadyCancelled?: boolean): boolean;
-  /** Aborts any pending force-send for `sessionId`. */
   clearPendingForceSend(sessionId: string): void;
 }
 
-/**
- * Per-session prompt queue. Each session drains on its own (parallel sessions are
- * never serialized behind each other), one prompt per turn, with no added text.
- * `send` resolves `false` when the prompt never reached agy; the prompt then goes
- * back to the front of the queue and the queue pauses.
- */
 export function usePromptQueue({
   store,
   send,
@@ -170,7 +149,6 @@ export function usePromptQueue({
   const enqueue = useCallback(
     (sessionId: string, prompt: QueuedPrompt) => {
       commit(sessionId, [...(queuesRef.current.get(sessionId) ?? []), prompt]);
-      // The turn may already have ended between the keypress and this call.
       flush();
     },
     [commit, flush],

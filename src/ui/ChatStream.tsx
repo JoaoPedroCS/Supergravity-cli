@@ -32,9 +32,7 @@ export {
   type ToolCallPillStyle,
 } from "./ToolCallRow.js";
 
-/** Lines scrolled per mouse wheel notch. */
 const MOUSE_WHEEL_STEP = 3;
-/** Below this many rows the transcript is hidden rather than shown as a sliver. */
 const MIN_VISIBLE_CHAT_ROWS = 3;
 
 export interface ChatStreamHandle {
@@ -53,7 +51,6 @@ function elementChildren(node: DOMElement): DOMElement[] {
   return node.childNodes.filter((child): child is DOMElement => child.nodeName !== "#text");
 }
 
-/** The mounted entry that holds content row `row`, and how far into it that row is. */
 function findScrollAnchor(
   contentNode: DOMElement,
   entries: readonly TranscriptEntry[],
@@ -72,7 +69,6 @@ function findScrollAnchor(
   return anchor;
 }
 
-/** The content row of `anchor` in the current layout, or null when its entry is unmounted. */
 function locateScrollAnchor(
   contentNode: DOMElement,
   entries: readonly TranscriptEntry[],
@@ -87,11 +83,6 @@ function locateScrollAnchor(
   return Math.round(yoga.getComputedTop()) + Math.min(anchor.rowOffset, Math.max(0, height - 1));
 }
 
-/**
- * Rows at the top of the viewport that show only the bottom border (and timestamp) of a
- * prompt bubble whose text is scrolled out. The bubble is the first child of a user entry
- * (ChatEntryView's layout).
- */
 function countOrphanBubbleRows(
   contentNode: DOMElement,
   entries: readonly TranscriptEntry[],
@@ -113,7 +104,6 @@ function countOrphanBubbleRows(
   return 0;
 }
 
-/** Retain the mapping from joined text to rendered cells, including soft wraps. */
 function joinedRows(rows: Map<number, ViewportLine>) {
   const starts: Array<{ row: number; start: number; col: number; text: string }> = [];
   let joined = "";
@@ -130,7 +120,6 @@ function joinedRows(rows: Map<number, ViewportLine>) {
   return { joined, starts };
 }
 
-/** Search the laid-out block only, so another call with the same output cannot claim a hit. */
 function locateMatch(
   viewport: DOMElement | null,
   content: DOMElement,
@@ -152,7 +141,6 @@ function locateMatch(
   const line = starts.findLast((item) => item.start <= found)!;
   const offset = found - line.start;
   const col = line.col + cellWidth(line.text.slice(0, offset));
-  // A hit split across rows gets only the marker.
   const text =
     offset + match.needle.length <= line.text.length ? line.text.slice(offset, offset + match.needle.length) : "";
   return { row: line.row, col, text };
@@ -165,36 +153,19 @@ export interface ChatStreamProps {
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;
   hideTrailingChoices: boolean;
-  /** Optional node rendered at the very top of the scrollable transcript (e.g. non-sticky header). */
   headerNode?: React.ReactNode;
-  /** Whether PageUp/PageDown (and mouse wheel when enabled) scroll the transcript. */
   scrollKeysActive?: boolean;
-  /** Whether SGR mouse-wheel scrolling is active (disabled with `--no-mouse`). */
   mouseScrollActive?: boolean;
-  /** Workspace root used to display `file://` links as relative paths. */
   workspaceRoot?: string;
-  /** Override OSC 8 hyperlink support detection (defaults to terminal env check). */
   hyperlinksEnabled?: boolean;
-  /** File-type icon style for tool-call paths (default `unicode`). */
   fileIcons?: FileIconMode;
-  /** `minimal` / `balanced` / `detailed` transcript detail level (default `detailed`). */
   chatDetail?: ChatDetail;
-  /** Per-session `Ctrl+O` in-place expansion of collapsed thoughts, actions, and diffs. */
   transcriptExpanded?: boolean;
-  /** Optional animation clock override (primarily for tests). */
   clock?: AnimationClock;
-  /** Optional terminal column override from `<App />` so resize reflows on the first frame. */
   columns?: number;
-  /** Called with extracted plain text when the user completes a mouse drag selection. */
   onCopySelection?: (text: string) => void;
 }
 
-/**
- * Render the whole transcript in a scrollable viewport that follows the tail while
- * streaming. PageUp/PageDown scroll; scrolling back to the bottom resumes following.
- * A pending `ask_question` turn has its trailing numbered choices hidden until the
- * picker is answered or dismissed (Esc restores them).
- */
 export const ChatStream = memo(function ChatStream({
   ref,
   match,
@@ -233,9 +204,7 @@ export const ChatStream = memo(function ChatStream({
   const headerMetrics = useBoxMetrics(headerRef);
   const entryHeightCacheRef = useRef<EntryHeightCache>(new WeakMap());
 
-  // null = follow the tail; otherwise the pinned top row of the viewport.
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
-  // A newly submitted prompt always brings the view back to the tail.
   const lastUserEntryId = visibleTranscriptEntries.findLast((entry) => entry.role === "user")?.id;
   const [followedUserEntryId, setFollowedUserEntryId] = useState(lastUserEntryId);
   if (lastUserEntryId !== followedUserEntryId) {
@@ -263,7 +232,6 @@ export const ChatStream = memo(function ChatStream({
   const liveOffsetRef = useRef(offsetTop);
   liveOffsetRef.current = offsetTop;
   const rowsBelow = maxScroll - offsetTop;
-  // The transcript when the view was pinned, to tell the reader that output arrived since.
   const [pinnedTranscript, setPinnedTranscript] = useState<{
     entryCount: number;
     activeTurn: TranscriptEntry | null;
@@ -356,8 +324,6 @@ export const ChatStream = memo(function ChatStream({
       : 0;
     if (rows !== orphanBubbleRows) setOrphanBubbleRows(rows);
   });
-  // Keep the entry at the top of a scrolled-up view in place when a width, detail or
-  // Ctrl+O change reflows every row above it.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
   const layoutKey = `${contentWidth}|${chatDetail}|${transcriptExpanded}`;
   const anchoredLayoutKeyRef = useRef(layoutKey);
@@ -405,7 +371,7 @@ export const ChatStream = memo(function ChatStream({
     },
     viewEnd() {
       if (pinnedTop === null) return { index: visibleTranscriptEntries.length };
-      const end = offsetTop + viewportHeight - 2; // the last row holds the scroll hint
+      const end = offsetTop + viewportHeight - 2;
       const last = anchorAt(end);
       if (!last) return { index: -1 };
       const index = virtualWindow.startIndex + mounted.findIndex((entry) => entry.id === last.entryId);
@@ -414,8 +380,6 @@ export const ChatStream = memo(function ChatStream({
     },
   }));
 
-  // A new hit or a change in wrapping requests a jump. Ordinary scrolling and
-  // streaming updates leave the reader where they are.
   useLayoutEffect(() => {
     setMark(null);
     if (match) setJump({ entryId: match.entryId, rowOffset: 0 });
@@ -454,8 +418,6 @@ export const ChatStream = memo(function ChatStream({
   const tooShort = viewport.hasMeasured && viewport.height < MIN_VISIBLE_CHAT_ROWS && maxScroll > 0;
   const maskedRows = tooShort ? viewport.height : orphanBubbleRows;
 
-  // Record actual Yoga-measured heights of mounted entries so unmounting them into
-  // topSpacerRows/bottomSpacerRows preserves row alignment without estimation drift.
   useEffect(() => {
     const contentNode = contentRef.current;
     if (!contentNode || !content.hasMeasured || visibleEntries.length === 0) {

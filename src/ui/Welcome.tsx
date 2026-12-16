@@ -17,23 +17,15 @@ export interface WelcomeProps {
   workspaceName?: string;
   columns?: number;
   mascotState: MascotState;
-  /** Whether the terminal is wide enough for the mascot at all. */
   showMascot: boolean;
-  /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
-  /** Repeat the model and folder; off while the header above already names them. */
   showModelLine?: boolean;
 }
 
-// Title + subtitle rows shown under the sprite.
 const WELCOME_TEXT_ROWS = 3;
 const WELCOME_SHORTCUT_GRID_ROWS = 3;
 const WELCOME_SHORTCUT_MIN_COLS = 58;
 
-/**
- * Welcome screen for a session without messages: the Big 64×9 model wordmark
- * (when it fits) above a contextual subtitle and compact shortcut grid.
- */
 export function Welcome({
   modelId,
   modelName,
@@ -52,7 +44,6 @@ export function Welcome({
   const { height, hasMeasured } = useBoxMetrics(ref);
   const effectiveCols = columns ?? MODEL_BIG_COLS;
   const artRows = orchestratorPair ? MODEL_NORMAL_ROWS : MODEL_BIG_ROWS;
-  // Block art needs color to read and the full wordmark width; otherwise the text wordmark stands alone.
   const spriteFits =
     colorMode !== "none" && effectiveCols >= MASCOT_MIN_COLUMNS && hasMeasured && height >= artRows + WELCOME_TEXT_ROWS;
   const showHints = useShowHints();

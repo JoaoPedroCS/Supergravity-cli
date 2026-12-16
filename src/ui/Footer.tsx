@@ -77,10 +77,6 @@ export interface StatusLineContextDisplay {
   level: ContextLevel;
 }
 
-/**
- * Format context usage in compact token units (`Ctx: 42k / 1M` or `Ctx: 42k`)
- * and the context level (0-3) of its auto-compact percentage, used for coloring.
- */
 export function formatStatusLineContext(
   contextUsage: ContextUsage | null,
   launchAutoCompact: ParsedAutoCompactOverride | null,
@@ -122,11 +118,6 @@ export interface OrchestratorFooterStatus {
   activeBuilders: number;
   maxParallel: number;
   cacheStatus: "warm" | "expiring" | "cold";
-  /**
-   * `ready`: agy listed `delegate_task` for this session, so the builder count means
-   * something. `waiting`: the shim was attached but agy has not listed the tool.
-   * `not-attached`: the session is labeled a Planner but has no shim. Default `ready`.
-   */
   readiness?: "ready" | "waiting" | "not-attached";
 }
 
@@ -154,7 +145,6 @@ export interface FooterPlanInput {
   modeText: string;
   canCycle: boolean;
   hintText: string;
-  /** True when `hintText` is a transient notice, which is never dropped. */
   hintIsNotice: boolean;
   orchestratorFullText?: string | null;
   orchestratorCompactText?: string | null;
@@ -166,9 +156,7 @@ export interface FooterPlanInput {
 
 export interface FooterPlan {
   modeText: string;
-  /** False when the mode is hidden so a notice can show. */
   showMode: boolean;
-  /** The hint, truncated when a notice is cut. */
   hintText: string;
   showCycle: boolean;
   showHint: boolean;
@@ -178,12 +166,6 @@ export interface FooterPlan {
   showUsage: boolean;
 }
 
-/**
- * Decide which footer segments fit on one row. Drop order: cycle hint,
- * compact orchestrator, remote, usage, default hint, orchestrator, then
- * background attention (only if even mode + attention + ctx cannot fit).
- * A notice is never dropped and instead replaces the mode. Ctx always stays.
- */
 export function planFooter(input: FooterPlanInput): FooterPlan {
   const {
     columns,
@@ -260,24 +242,18 @@ export interface FooterProps {
   modeId: string;
   availableModes: readonly AvailableMode[];
   contextUsage: ContextUsage | null;
-  /** Active model id, used to pick the quota pool to show. */
   modelId?: string;
-  /** Transient notice (e.g. "Press Ctrl+C again to exit"); replaces the hint. */
   notice?: string | null;
   isTurnRunning?: boolean;
-  /** True when the active Planner has queued or running background Builders while idle. */
   hasActiveBackgroundTasks?: boolean;
   quotaState?: QuotaViewState | null;
   remoteActive?: boolean;
-  /** Background sessions waiting for approval or user input/error. */
   backgroundAttention?: BackgroundAttention | null;
-  /** Orchestrator status summary; omitted when orchestrator is disabled. */
   orchestratorStatus?: OrchestratorFooterStatus;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   columns?: number;
 }
 
-/** The single bottom row: mode and hint on the left, orchestrator, remote, quota and Ctx on the right. */
 export const Footer = React.memo(function Footer({
   modeId,
   availableModes,
@@ -323,7 +299,6 @@ export const Footer = React.memo(function Footer({
   };
   let plan = planFooter(input);
   let usageText = input.usageText;
-  // In a narrow pane, both windows outrank the idle shortcut.
   if (columns < 60 && quota?.compactText && notice === null && !interrupt) {
     const compact = planFooter({ ...input, usageText: quota.compactText, hintText: "", canCycle: false });
     if (compact.showUsage) {
@@ -412,7 +387,6 @@ export const Footer = React.memo(function Footer({
             </Text>
           </>
         ) : null}
-        {/* Bold carries the warning where color cannot (NO_COLOR, ansi16 lookalikes). */}
         <Text
           color={contextLevelColor(ctxLevel, theme.colorMode, theme.semantic)}
           bold={ctxLevel >= 2}

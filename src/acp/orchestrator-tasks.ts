@@ -56,10 +56,6 @@ export function resolveTaskLimits(overrides?: Partial<OrchestratorTaskLimits>): 
   };
 }
 
-/**
- * Bounded per-parent + global queue with round-robin fairness between parents
- * and FIFO order within each parent.
- */
 export class FairBoundedQueue<T> {
   private readonly queuesByParent = new Map<string, QueuedItem<T>[]>();
   private readonly parentOrder: string[] = [];
@@ -265,11 +261,6 @@ function toSummary(record: BackgroundTaskRecord): BackgroundTaskSummary {
   };
 }
 
-/**
- * Tracks background Builder tasks independently of reusable Builder session IDs.
- * Enforces parent scoping, monotonic parent generations, idempotent terminal settlement,
- * oldest-first bounded terminal eviction, and observable lifecycle publishing.
- */
 export class BackgroundTaskRegistry {
   private taskSeq = 0;
   private globalEpoch = 1;
@@ -518,9 +509,7 @@ export class BackgroundTaskRegistry {
     for (const listener of this.listeners) {
       try {
         listener(event);
-      } catch {
-        // Observers never disrupt task lifecycle.
-      }
+      } catch {}
     }
   }
 }

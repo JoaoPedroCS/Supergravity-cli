@@ -5,7 +5,6 @@ import { extractSteps, stepProgress, stepsFromPlanEntries } from "../../src/stor
 import { extractSubagent, parseToolCall } from "../../src/store/tool-call-model.js";
 import type { SessionState, ToolCallRecord } from "../../src/types/acp.js";
 
-// Recorded agy wire payloads drive these tests; re-record them on agy updates.
 type Updates = Array<Record<string, unknown>>;
 function loadFixture<T = { updates: Updates }>(name: string): T {
   return JSON.parse(readFileSync(new URL(`../fixtures/acp/${name}`, import.meta.url), "utf8")) as T;
@@ -13,7 +12,6 @@ function loadFixture<T = { updates: Updates }>(name: string): T {
 const toolCalls = loadFixture("tool-calls-1.5.25.json");
 const liveSteps = loadFixture<{ updates: Updates; replayUpdates: Updates }>("task-steps-live.json");
 
-/** Feeds a fixture through parseToolCall the way the store does: each update merges over its record. */
 function replay(updates: Updates): ToolCallRecord[] {
   const m = new Map<string, ToolCallRecord>();
   for (const u of updates) {

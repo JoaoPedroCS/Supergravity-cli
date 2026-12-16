@@ -1,18 +1,18 @@
-import React from "react";
 import { Box, Text } from "ink";
-import { useShowHints } from "../hint-preference.js";
+import React from "react";
+import { type EffortLevel, VALID_EFFORT_LEVELS } from "../../domain/models.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
-import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../domain/models.js";
-import type { AvailableMode, AvailableModel } from "../../types/acp.js";
 import {
-  resolveOrchestratorConfig,
   type ChatDetail,
   type FileIconMode,
   type LocalConfig,
+  resolveOrchestratorConfig,
 } from "../../store/local-config.js";
-import { adjustScrollWindow } from "../slash-menu-layout.js";
-import { fitKeyHints, KeyHints, type KeyHint } from "../KeyHints.js";
+import type { AvailableMode, AvailableModel } from "../../types/acp.js";
+import { useShowHints } from "../hint-preference.js";
+import { fitKeyHints, type KeyHint, KeyHints } from "../KeyHints.js";
 import { KEYS } from "../shortcuts.js";
+import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { cellWidth } from "../text-layout.js";
 import { useTheme } from "../theme.js";
 
@@ -93,7 +93,6 @@ export interface ConfigCatalog {
   modes: readonly AvailableMode[];
 }
 
-/** The environment setting that already stops animations, whatever the toggle says. */
 export function motionForcedBy(env: NodeJS.ProcessEnv): string | null {
   const reduced = env.SUPERGRAVITY_REDUCED_MOTION;
   if (reduced === "1" || reduced === "true") return "SUPERGRAVITY_REDUCED_MOTION";

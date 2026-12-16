@@ -23,51 +23,34 @@ export type AgentsDraftSubmit = (
 export interface AgentsDraftBarProps {
   chrome?: Chrome;
   defaultPreview: SessionPreviewInfo;
-  /** Columns the draft box may use. */
   columns?: number;
-  /** Rows the draft box (and its completion list) may take together. */
   maxRows?: number;
-  /** Terminal rows, for the box's own height cap. */
   terminalRows?: number;
   hint?: string | null;
-  /** Shown in place of the hint until cleared; typing does not dismiss it. */
   notice?: string | null;
-  /** The hint typing dismissed, when the parent tracks it to give its row back. */
   dismissedHint?: string | null;
   onDismissedHintChange?: (hint: string | null) => void;
-  /** The 1-line default mode and effort strip; dropped on short terminals. */
   showDefaults?: boolean;
-  /** Draft text set from outside (a parent that keeps the draft); typing reports through `onDraftChange`. */
   draft?: string;
   onDraftChange?: (draft: string) => void;
-  /** Returning false leaves the draft editable. */
   onSubmitPrompt: AgentsDraftSubmit;
   onActivateSelectedRow: () => void;
-  /** ↑/↓ on an empty draft. */
   onMoveSelection: (delta: -1 | 1) => void;
   onClose: () => void;
   onEscape: () => boolean;
   onActivity: () => void;
-  /** Folder `@` completes in and pasted image paths resolve against. */
   workspaceRoot?: string;
   historyEntries?: readonly string[];
   imagesSupported?: boolean;
-  /** `Ctrl+G` opens the draft in the external editor. */
   editDraft?: EditDraft;
   onAttachError?: (message: string) => void;
   mouseEnabled?: boolean;
-  /** The slash commands that work without a session. */
   slashFilter?: (name: string) => boolean;
-  /** The draft box's measured height (it grows with a multi-line draft). */
   onBoxRowsChange?: (rows: number) => void;
 }
 
 const NO_COMMANDS: [] = [];
 
-/**
- * The Agents view's draft: the main prompt editor (cursor, word keys, Ctrl+R, `@`, images)
- * with the view's own chrome. An empty draft hands ↑/↓/→/Enter to the session list.
- */
 export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   chrome = "standard",
   defaultPreview,
@@ -107,7 +90,6 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const [escArmed, readEscArmed, setEscArmed] = useChunkSafeState(false);
   const inputRef = useRef<PromptInputHandle>(null);
   const valueRef = useRef("");
-  // External resets do not dismiss the hint.
   const syncingRef = useRef(false);
   const submittingRef = useRef(false);
   const theme = useTheme();
@@ -130,7 +112,6 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   );
   const effortLabel = defaultPreview.effort?.trim().toLowerCase() || "default";
 
-  // A draft set from outside replaces the editor's text; the editor's own changes come back equal.
   useEffect(() => {
     if (draft === undefined || draft === valueRef.current) return;
     syncingRef.current = true;
@@ -139,7 +120,6 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     syncingRef.current = false;
   }, [draft]);
 
-  // Any key but Esc disarms the "Esc again" clear.
   useInput((_input, key) => {
     if (!key.escape) setEscArmed(false);
   });
@@ -182,7 +162,6 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           {...(slashFilter ? { slashFilter } : {})}
           {...(escArmed ? { borderLabel: { text: ESC_ARMED_NOTICE, color: theme.semantic.statusWarning } } : {})}
           onSubmit={(text, attachments) => void submit(text, attachments)}
-          // A new session has no running turn: force-send is a plain send.
           onForceSend={(text, attachments) => {
             if (text.trim().length > 0 || attachments) void submit(text, attachments);
           }}

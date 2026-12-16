@@ -1,46 +1,44 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { EditDraft } from "../use-external-editor.js";
 import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
-import type { SessionStore } from "../../store/session-store.js";
+import { resolveModelDisplayName } from "../../domain/models.js";
 import type { Chrome, OrchestratorConfig } from "../../store/local-config.js";
-import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
+import { historyReadKeys, type LocalHistoryStore, mergePromptHistory } from "../../store/local-history.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
-import type { BadgeSummary, SessionState, MascotState, PromptImage } from "../../types/acp.js";
+import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
+import type { SessionStore } from "../../store/session-store.js";
+import { resolveSessionDisplayTitle } from "../../store/session-title.js";
+import { stepProgress } from "../../store/task-steps.js";
+import type { BadgeSummary, MascotState, PromptImage, SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { latestActivity, rowText, WIDE_AGENTS_COLUMNS } from "../agent-activity.js";
 import { mergeOpenSessionBadges } from "../checkout-sharing.js";
-import { ResumePicker, type ResumeListState } from "../ResumePicker.js";
-import { stepProgress } from "../../store/task-steps.js";
-import { resolveSessionDisplayTitle } from "../../store/session-title.js";
-import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
-import { resolveValidSessionColor } from "../session-colors.js";
-import { SessionSwitcher, type SessionPreviewInfo } from "../SessionSwitcher.js";
-import { useAgentsDraft } from "./use-agents-draft.js";
-import { historyReadKeys, mergePromptHistory, type LocalHistoryStore } from "../../store/local-history.js";
-import { isSessionlessSlashCommand } from "./slash-dispatch.js";
-import { ModelPicker, type CustomOrchestratorSelection } from "../ModelPicker.js";
-import type { ParsedSlashCommand } from "../slash-commands.js";
-import { resolveModelDisplayName } from "../../domain/models.js";
-import { ThemeProvider } from "../theme.js";
+import { type CustomOrchestratorSelection, ModelPicker } from "../ModelPicker.js";
 import {
   buildDefaultsTemplateSession,
-  pickCatalogSession,
   createAndActivateSession,
   type NewSessionDefaults,
+  pickCatalogSession,
   resolveNewSessionPreview,
   restoreSessionSettings,
 } from "../new-session.js";
+import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
+import { type ResumeListState, ResumePicker } from "../ResumePicker.js";
+import { type SessionPreviewInfo, SessionSwitcher } from "../SessionSwitcher.js";
+import { resolveValidSessionColor } from "../session-colors.js";
+import type { ParsedSlashCommand } from "../slash-commands.js";
+import { ThemeProvider } from "../theme.js";
+import type { EditDraft } from "../use-external-editor.js";
+import { isSessionlessSlashCommand } from "./slash-dispatch.js";
+import { useAgentsDraft } from "./use-agents-draft.js";
 
 export interface SessionsOverlayProps {
   chrome?: Chrome;
   store: SessionStore;
   client: AcpClientLike;
-  /** The project root: groups `/resume` and the open-session rows. */
   workspaceRoot: string;
-  /** Where new sessions open: the launch folder, or `--cwd`. */
   launchFolder: string;
   activeSessionId: string | null;
   mascotState: MascotState;
@@ -55,15 +53,12 @@ export interface SessionsOverlayProps {
   localMeta: SessionLocalMetaMap;
   persistedSessions?: readonly PersistedOpenSession[];
   onRemovePersistedSession?: (sessionId: string) => void;
-  /** Saved model/effort/mode applied to new sessions. */
   newSessionDefaults?: NewSessionDefaults | null;
   orchestratorConfig?: OrchestratorConfig;
   onSelectCustomOrchestrator?: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
   onClose: () => void;
   onError: (message: string) => void;
-  /** Put text back into the main prompt (Agents-view prompt whose send failed). */
   onRestorePrompt?: (text: string, images?: PromptImage[]) => void;
-  /** Whether the Agents draft may attach images (`promptCapabilities.image`). */
   imagesSupported?: boolean;
   editDraft?: EditDraft;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
@@ -71,10 +66,6 @@ export interface SessionsOverlayProps {
   onHistoryRecorded?: (() => void) | undefined;
 }
 
-/**
- * Isolated subscriber for throttled switcher badges so background session updates
- * never re-render the active chat stream while the Home Screen is closed.
- */
 export function SessionsOverlay({
   chrome = "standard",
   store,
@@ -177,7 +168,6 @@ export function SessionsOverlay({
     [badges, unloadedSessions, localMeta, store],
   );
 
-  // Look up checkouts when Agents opens and whenever a row brings a new folder.
   const checkoutExtras = useMemo(
     () => [launchFolder, ...unloadedSessions.map((u) => u.cwd)],
     [launchFolder, unloadedSessions],
@@ -188,7 +178,6 @@ export function SessionsOverlay({
   );
   useEffect(() => {
     store.refreshCheckouts(checkoutExtras);
-    // checkoutFolderKey changes only when the set of folders does.
   }, [store, checkoutFolderKey]);
 
   const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
@@ -300,7 +289,6 @@ export function SessionsOverlay({
     onHistoryRecorded,
   });
 
-  // The launch folder's prompt history, for the draft's Ctrl+R; read when the view opens.
   const draftHistory = useMemo(
     () => mergePromptHistory(localHistoryStore?.list(historyReadKeys(launchFolder, workspaceRoot)) ?? [], []),
     [localHistoryStore, launchFolder, workspaceRoot],

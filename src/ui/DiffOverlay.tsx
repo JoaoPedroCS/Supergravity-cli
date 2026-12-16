@@ -25,7 +25,6 @@ import { PickerFrame } from "./use-windowed-list.js";
 import { useShowHints } from "./hint-preference.js";
 import { shortcutHints } from "./shortcuts.js";
 
-/** Where `/diff` reads from; injectable so tests can hand it fixed results. */
 export interface DiffReader {
   readStatus: (folder: string) => Promise<WorkingTreeStatus>;
   readDiff: (folder: string, file: ChangedFile) => Promise<FileDiff>;
@@ -34,7 +33,6 @@ export interface DiffReader {
 const GIT_READER: DiffReader = { readStatus: readWorkingTreeStatus, readDiff: readFileDiff };
 
 export interface DiffOverlayProps {
-  /** The active session's folder; Git finds the repository from here. */
   folder: string;
   columns: number;
   maxHeightRows: number;
@@ -42,14 +40,11 @@ export interface DiffOverlayProps {
   reader?: DiffReader;
 }
 
-/** Border, title, location, attribution warning, spacer and the position line. */
 const CHROME_ROWS = 7;
 const CHROME_COLUMNS = 4;
-/** Below this many columns the file list sits above the diff instead of beside it. */
 const SIDE_BY_SIDE_MIN_COLUMNS = 100;
 const NOT_ATTRIBUTED = "Not attributed to sessions: includes edits by any session, a shell or you";
 
-/** Read-only browser of the working tree's staged, unstaged and untracked changes. */
 export function DiffOverlay({
   folder,
   columns,
@@ -64,7 +59,6 @@ export function DiffOverlay({
   const [focus, setFocus] = useState<"list" | "diff">("list");
   const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff } | null>(null);
   const [top, setTop] = useState<PagerPosition | null>(null);
-  /** The hunk `n`/`p` last moved to; it stays current when the whole diff fits on the page. */
   const [hunkLine, setHunkLine] = useState<number | null>(null);
   const [reloads, setReloads] = useState(0);
 
@@ -100,7 +94,6 @@ export function DiffOverlay({
     };
   }, [reader, folder, file]);
 
-  // A stacked preview needs a group, a file, a divider and four patch rows.
   const singlePane = columns < SIDE_BY_SIDE_MIN_COLUMNS && maxHeightRows < CHROME_ROWS + 7;
   const focusedFile = singlePane && focus === "diff" ? file : null;
   const width = Math.max(1, columns - (singlePane ? 2 : CHROME_COLUMNS));
@@ -121,7 +114,6 @@ export function DiffOverlay({
     [shown],
   );
   const doc = useMemo(() => new WrappedDocument(lines, diffWidth), [lines, diffWidth]);
-  // Leave room for the replacement when a hunk starts with several context rows.
   const hunkTop = (start: number): PagerPosition => {
     let line = start;
     if (focusedFile) {
@@ -135,7 +127,6 @@ export function DiffOverlay({
     return { line: start, offset: 0 };
   };
   const pageTop = clampTop(doc, top ?? hunkTop(0), diffHeight);
-  // Keys in one input chunk see the position the previous key set.
   const topRef = useRef(pageTop);
   topRef.current = pageTop;
   const hunkRef = useRef(hunkLine);
@@ -190,7 +181,6 @@ export function DiffOverlay({
     status?.kind === "repo"
       ? `${displayPath(status.root)}${status.branch ? ` · ${displayPath(status.branch)}` : ""}`
       : null;
-  // The warning has a row of its own, so a long root can't push it out of view.
   const frame = (body: React.ReactNode, position = "") => (
     <PickerFrame
       condensed={singlePane}

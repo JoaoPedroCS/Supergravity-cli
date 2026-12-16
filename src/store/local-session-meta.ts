@@ -10,9 +10,7 @@ export type SessionRole = "planner" | "builder";
 export interface SessionLocalMeta {
   title?: string;
   color?: string;
-  /** Extra folders the session may work in (`/add-dir`). */
   additionalDirectories?: string[];
-  /** Model, effort and mode the session last ran with (restored on resume). */
   modelId?: string;
   thoughtLevel?: string;
   modeId?: string;
@@ -26,7 +24,6 @@ export type SessionMetaPatch = {
   [K in keyof SessionLocalMeta]?: SessionLocalMeta[K] | undefined;
 };
 
-/** Model, effort and mode a session runs with. */
 export interface SessionSettings {
   modelId?: string;
   thoughtLevel?: string;
@@ -42,13 +39,9 @@ export interface LocalSessionMetaStore {
   setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap;
   setSessionColorOverride(sessionId: string, color: string | undefined): SessionLocalMetaMap;
   setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap;
-  /** Merge the non-empty values into the session's saved settings. */
   setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap;
-  /** Wait (bounded) for any contended pending writes to finish. */
   flush?(timeoutMs?: number): Promise<boolean>;
-  /** Attempt one nonblocking flush of pending writes. */
   flushSync?(): boolean;
-  /** Cancel any scheduled retry timers without discarding pending operations. */
   dispose?(): void;
 }
 
@@ -60,11 +53,6 @@ function isValidSessionRole(value: unknown): value is SessionRole {
   return value === "planner" || value === "builder";
 }
 
-/**
- * Resolve the path to the local session metadata store:
- * `<stateDir>/sessions.json` where `stateDir` is `$XDG_STATE_HOME/supergravity`
- * (absolute `XDG_STATE_HOME` only) or `~/.local/state/supergravity`.
- */
 export function resolveSessionsMetaPath(env: NodeJS.ProcessEnv = process.env, homeDir?: string): string {
   return path.join(resolveStateDir(env, homeDir), "sessions.json");
 }
@@ -116,10 +104,6 @@ function parseSessionMetaRecord(parsed: Record<string, unknown>): SessionLocalMe
   return result;
 }
 
-/**
- * Safely load and validate `sessions.json`. Returns `{}` if the file is missing,
- * empty, or malformed so startup never crashes on corrupt local metadata.
- */
 export function loadSessionMeta(filePath: string = resolveSessionsMetaPath()): SessionLocalMetaMap {
   return parseSessionMetaRecord(readJsonRecord(filePath));
 }
@@ -128,10 +112,6 @@ function loadSessionMetaStrict(filePath: string): SessionLocalMetaMap {
   return parseSessionMetaRecord(readJsonRecordStrict(filePath));
 }
 
-/**
- * Persist `sessions.json` atomically with `0o700` parent directory and `0o600`
- * file permissions via temp-file + `renameSync`.
- */
 export function saveSessionMeta(map: SessionLocalMetaMap, filePath: string = resolveSessionsMetaPath()): void {
   writeJsonAtomic(filePath, map);
 }
@@ -343,10 +323,6 @@ function buildSessionMetaStore(
   };
 }
 
-/**
- * Create an in-memory store for local per-session metadata (`title`, `color`,
- * `additionalDirectories`, and saved settings).
- */
 export function createInMemorySessionMetaStore(initial: SessionLocalMetaMap = {}): LocalSessionMetaStore {
   let map: SessionLocalMetaMap = { ...initial };
   return buildSessionMetaStore(
@@ -358,9 +334,6 @@ export function createInMemorySessionMetaStore(initial: SessionLocalMetaMap = {}
   );
 }
 
-/**
- * Create a file-backed store for local per-session overrides (`title`, `color`).
- */
 export function createLocalSessionMetaStore(
   filePath: string = resolveSessionsMetaPath(),
   stateFileOptions?: StateFileOptions<SessionLocalMetaMap>,

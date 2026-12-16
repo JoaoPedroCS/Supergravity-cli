@@ -14,14 +14,12 @@ export interface SessionActionsDeps {
   store: SessionStore;
   activeSession: SessionState | null;
   setBannerError: (message: string | null) => void;
-  /** Closes the open overlay (pickers close themselves after a selection). */
   closeOverlay: () => void;
   updateConfig: (patch: LocalConfigPatch) => void;
   showStatusNotice?: (message: string) => void;
   reopenConfigSettings?: () => void;
 }
 
-/** Picker selections, permission and ask-question answers, and mode cycling for the active session. */
 export function useSessionActions({
   client,
   store,
@@ -45,8 +43,6 @@ export function useSessionActions({
       }
       const sessionId = session.sessionId;
       const modelChanged = modelId !== session.modelId;
-      // A failed switch is reported in the banner only: the session keeps its
-      // state, so a pending permission stays on screen and can still be answered.
       if (modelChanged) {
         try {
           await client.setModel(sessionId, modelId);
@@ -55,7 +51,6 @@ export function useSessionActions({
           return;
         }
       }
-      // A plain model pick drops a Planner label.
       if ((session.role ?? store.getSessionLocalMeta(sessionId)?.role) !== undefined) {
         try {
           store.setSessionRole(sessionId, undefined);
@@ -225,7 +220,6 @@ export function useSessionActions({
 
   const selectCustomOrchestrator = useCallback(
     (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => {
-      // The open session keeps its role and model: only a new session gets delegate_task.
       setBannerError(null);
       closeOverlay();
       applyCustomOrchestratorConfig(selection, options.saveAsDefault);

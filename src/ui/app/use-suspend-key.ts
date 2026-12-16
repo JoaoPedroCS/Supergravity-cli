@@ -1,11 +1,10 @@
-import { useRef } from "react";
 import { useApp, useInput, useStdout } from "ink";
+import { useRef } from "react";
 import { suspendToShell, type TerminalModes } from "../terminal-suspend.js";
 
 const SUSPENDED_LINE = "Supergravity suspended. Type fg to resume.\r\n";
 const SUSPENDED_TURN_LINE = "Supergravity suspended. agy is paused too, so running turns wait. Type fg to resume.\r\n";
 
-/** Ctrl+Z, wherever focus is: suspend to the shell, or say why it can't. */
 export function useSuspendKey(
   modes: TerminalModes | undefined,
   hasRunningTurn: () => boolean,

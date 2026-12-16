@@ -12,7 +12,6 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 const CACHE_TTL_MS = 5_000;
 const GIT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const SKIPPED_SEGMENTS = new Set([".git", "node_modules"]);
-/** Worktrees Supergravity creates; each is indexed from inside, never from its parent. */
 const MANAGED_WORKTREES = ".sgy/worktrees";
 const MAX_CACHED_ROOTS = 16;
 export const LINE_COUNT_MAX_BYTES = 1024 * 1024;
@@ -20,28 +19,24 @@ const LINE_COUNT_CHUNK_BYTES = 64 * 1024;
 const COMPLETE_RANGE_RE = /^#L([1-9]\d*)(?:-([1-9]\d*))?$/;
 const PARTIAL_RANGE_RE = /^#(?:L(?:([1-9]\d*)-)?)?$/;
 
-/** Workspace-relative POSIX entry (`path` has no leading `./` or trailing `/`). */
 export interface WorkspaceEntry {
   path: string;
   isDir: boolean;
   lowerPath?: string;
 }
 
-/** Byte/code-unit range of an active `@token` mention including `@`. */
 export interface ActiveMention {
   start: number;
   end: number;
   query: string;
 }
 
-/** 1-based inclusive line range parsed from a `#L<start>` or `#L<start>-<end>` mention suffix. */
 export interface MentionRange {
   start: number;
   end?: number;
   raw: string;
 }
 
-/** Result of splitting an `@` mention query into its path part and optional `#L…` range suffix. */
 export interface ParsedMentionQuery {
   pathQuery: string;
   range?: MentionRange;
@@ -49,10 +44,6 @@ export interface ParsedMentionQuery {
   literalQuery: string;
 }
 
-/**
- * A folder's `@` index. `complete` is false when the listing skipped anything (cap, deadline,
- * unreadable folders). For a capped git listing, `rest` holds the eligible files past the cap.
- */
 export interface WorkspaceListing {
   entries: WorkspaceEntry[];
   complete: boolean;
@@ -67,16 +58,10 @@ interface CacheEntry {
 
 const workspaceCache = new Map<string, CacheEntry>();
 
-/** Clear the per-workspace file listing cache (intended for tests). */
 export function clearWorkspaceFileCache(): void {
   workspaceCache.clear();
 }
 
-/**
- * Find the full active `@mention` token containing `cursor`, or `null` when `@` is mid-word
- * (such as `user@example.com`), preceded by non-whitespace, or outside the token.
- * Includes text after the cursor so completion replaces the full token without duplicating suffixes.
- */
 export function findActiveMention(value: string, cursor: number): ActiveMention | null {
   const clampedCursor = Math.max(0, Math.min(cursor, value.length));
   const lineStart = value.lastIndexOf("\n", clampedCursor - 1) + 1;
@@ -95,7 +80,6 @@ export function findActiveMention(value: string, cursor: number): ActiveMention 
     if (line[i] === "@" && line[i + 1] === '"') {
       const closeQuote = line.indexOf('"', i + 2);
       if (closeQuote === -1) {
-        // Keep spaces already typed in the path, but don't swallow prose past the cursor.
         i = Math.max(i + 2, col);
       } else {
         i = closeQuote + 1;
@@ -147,12 +131,6 @@ function parseRangeSuffix(suffix: string): { range?: MentionRange; partialRange?
   return null;
 }
 
-/**
- * Split a mention query into its path portion and an optional trailing `#L<start>` /
- * `#L<start>-<end>` range (also on closed quoted paths like `"a b.ts"#L1-2`).
- * Partial suffixes (`#`, `#L`, `#L10-`) keep matching on the path; invalid or reversed
- * ranges (`#Lx`, `#L0`, `#L9-3`) are rejected and left in `pathQuery`.
- */
 export function parseMentionRange(query: string): ParsedMentionQuery {
   if (query.startsWith('"')) {
     const closeQuote = query.indexOf('"', 1);
@@ -184,7 +162,6 @@ export function parseMentionRange(query: string): ParsedMentionQuery {
   return { pathQuery: query, literalQuery: query };
 }
 
-/** Format a workspace entry as a plain `@path` mention token, with an optional `#L…` range for files. */
 export function formatMentionInsertion(entry: WorkspaceEntry, range?: MentionRange): string {
   const hasSpace = /\s/.test(entry.path);
   if (entry.isDir) {
@@ -194,10 +171,6 @@ export function formatMentionInsertion(entry: WorkspaceEntry, range?: MentionRan
   return hasSpace ? `@"${entry.path}"${suffix} ` : `@${entry.path}${suffix} `;
 }
 
-/**
- * Fuzzy-filter workspace entries by `query`, stripping surrounding quotes if present
- * and prioritizing direct children when `query` ends with `/`.
- */
 export function filterWorkspaceEntries(
   entries: readonly WorkspaceEntry[],
   query: string,
@@ -273,11 +246,6 @@ function makeEntry(entryPath: string, isDir: boolean): WorkspaceEntry {
   return { path: entryPath, isDir, lowerPath: entryPath.toLowerCase() };
 }
 
-/**
- * Files and their parent folders, capped at `maxEntries` (files plus folders). Eligible files
- * past the cap go to `rest`; a file that fits without all its parents also marks the listing
- * incomplete.
- */
 export function buildEntriesFromFiles(
   filePaths: readonly string[],
   maxEntries: number,
@@ -334,8 +302,6 @@ async function listViaGit(
     return null;
   }
   try {
-    // Inherited Git variables count only when their work tree contains the folder (the
-    // project root uses the same rule); otherwise git -C discovers the folder's own repository.
     const started = Date.now();
     const { env } = await gitEnvForFolder(workspaceRoot, process.env, timeoutMs);
     const remainingMs = timeoutMs - (Date.now() - started);
@@ -365,7 +331,6 @@ async function listViaReaddir(workspaceRoot: string, maxEntries: number, timeout
   const queue: string[] = [""];
   const deadline = Date.now() + Math.max(0, timeoutMs);
   let head = 0;
-  // Reaching the cap alone proves nothing: only skipped work makes a listing incomplete.
   let skipped = false;
 
   while (head < queue.length && entries.length < maxEntries && Date.now() < deadline) {
@@ -430,16 +395,9 @@ async function listViaReaddir(workspaceRoot: string, maxEntries: number, timeout
 }
 
 function copyListing(listing: WorkspaceListing): WorkspaceListing {
-  // `rest` is never changed after it is built, so it is shared.
   return { ...listing, entries: listing.entries.slice() };
 }
 
-/**
- * List workspace files and parent directories for `@` mention autocomplete.
- * Uses `git ls-files` in git repos and falls back to bounded `fs.readdir`,
- * skipping `.git`, `node_modules` and Supergravity's worktrees. Never throws; caches each
- * root and limit for 5 s (a timed-out listing is not cached).
- */
 export async function listWorkspaceEntries(
   workspaceRoot: string,
   options?: { maxEntries?: number; timeoutMs?: number },
@@ -475,13 +433,11 @@ export async function listWorkspaceEntries(
   }
 }
 
-/** Strip the surrounding quotes of a quoted `@"…"` mention (or leading quote while unclosed). */
 export function normalizeMentionQuery(query: string): string {
   if (!query.startsWith('"')) return query;
   return query.endsWith('"') && query.length > 1 ? query.slice(1, -1) : query.slice(1);
 }
 
-/** Whether `listing` (including capped git `rest`) holds an exact path match for `target`. */
 export function hasExactListingPath(listing: WorkspaceListing, target: string): boolean {
   if (!target) return false;
   const lower = target.toLowerCase();
@@ -499,7 +455,6 @@ function baseName(relPath: string): string {
   return slash === -1 ? relPath : relPath.slice(slash + 1);
 }
 
-/** Insert a distinct path in length then lexical order, keeping at most the dropdown limit. */
 function keepShortest(paths: string[], file: string, limit: number): void {
   let i = paths.length;
   while (i > 0) {
@@ -513,12 +468,6 @@ function keepShortest(paths: string[], file: string, limit: number): void {
   if (paths.length > limit) paths.pop();
 }
 
-/**
- * Matches for an `@` query, in the order the dropdown shows them. A complete listing is
- * filtered as before. A capped git listing also searches the files past the cap: exact
- * paths first, then exact file names, then the fuzzy matches, then the shortest paths that
- * contain the query.
- */
 export function matchWorkspaceListing(listing: WorkspaceListing, query: string, limit: number): WorkspaceEntry[] {
   const parsed = parseMentionRange(query);
   const effectiveQuery =
@@ -549,7 +498,6 @@ export function matchWorkspaceListing(listing: WorkspaceListing, query: string, 
     if (exact(key)) consider(entry, key);
   }
 
-  // Keep only the best remaining candidates. Broad queries can match every file.
   const children: string[] = [];
   const substring: string[] = [];
   for (const file of rest) {
@@ -610,7 +558,6 @@ async function resolveWorkspaceTarget(
     ) {
       return null;
     }
-    // A link inside the workspace may point into an excluded directory.
     const canonical = relative.split(path.sep).join("/");
     if (shouldSkipRelPath(process.platform === "win32" ? canonical.toLowerCase() : canonical)) return null;
     const stat = await fs.stat(target);
@@ -620,23 +567,12 @@ async function resolveWorkspaceTarget(
   }
 }
 
-/**
- * Look up one exact workspace-relative path on disk (for a readdir listing that stopped
- * early). Never follows a path out of the workspace: absolute, drive and `..` paths,
- * skipped folders and symlinks that resolve outside are a miss, like any error.
- */
 export async function probeWorkspacePath(workspaceRoot: string, query: string): Promise<WorkspaceEntry | null> {
   const resolved = await resolveWorkspaceTarget(workspaceRoot, query);
   if (!resolved || (!resolved.stat.isFile() && !resolved.stat.isDirectory())) return null;
   return makeEntry(resolved.rel, resolved.stat.isDirectory());
 }
 
-/**
- * Count lines in a workspace-contained regular file, reading at most `maxBytes` (default 1 MiB).
- * Returns `0` for an empty file, treats a trailing `\n` as terminating the last line (`"a\nb\n"`
- * is 2 lines, `"a"` is 1 line), and returns `null` when the file is larger than `maxBytes`,
- * not a regular file, outside/excluded from the workspace, or unreadable.
- */
 export async function readWorkspaceFileLineCount(
   workspaceRoot: string,
   relPath: string,

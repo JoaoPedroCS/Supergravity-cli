@@ -40,69 +40,41 @@ export interface SessionSwitcherProps {
   chrome?: Chrome;
   badges: BadgeSummary[];
   activeSessionId: string | null;
-  /** Optional local per-session metadata overrides (`sessions.json`). */
   localMeta?: SessionLocalMetaMap;
-  /** Mascot mood/animation state (defaults to `"idle"`). */
   mascotState?: MascotState;
-  /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
-  /** Optional terminal columns override (defaults to `useWindowSize().columns`). */
   columns?: number;
-  /** Optional terminal rows override (defaults to `useWindowSize().rows`). */
   rows?: number;
-  /** The folder a new session opens in (the default preview's cwd). */
   workspaceRoot?: string;
-  /** Connected agy CLI version displayed in the Agents header bar. */
   agyVersion?: string;
-  /** Connected account plan tier displayed in the Agents header bar. */
   accountTier?: AccountTier | null;
-  /** Active or default model ID used for the Normal model tile. */
   modelId?: string;
-  /** Active or default effort level used for the Normal model tile. */
   effort?: string;
-  /** Existing quota state only; the Agents view never starts a probe. */
   quotaState?: QuotaViewState | null;
-  /** Per-session checklist progress (`done/total`), rendered after the badge. */
   stepProgress?: Record<string, { done: number; total: number }>;
-  /** Remaining warm TTL label per Builder session (e.g. "4m left" or "cold"). */
   builderTtl?: Readonly<Record<string, string>>;
-  /** Optional controlled draft, used by focused component tests. */
   draft?: string;
   onDraftChange?: (draft: string) => void;
-  /** Enter with a non-blank draft; `false` puts the draft back. */
   onSubmitPrompt: AgentsDraftSubmit;
-  /** Prompt history for the draft's Ctrl+R (the launch folder's). */
   historyEntries?: readonly string[];
-  /** Whether the draft may attach images (`promptCapabilities.image`). */
   imagesSupported?: boolean;
   editDraft?: EditDraft;
   onAttachError?: (message: string) => void;
-  /** The slash commands the draft offers (the ones that work without a session). */
   slashFilter?: (name: string) => boolean;
-  /** Yellow hint shown below the prompt row. */
   draftHint?: string | null;
-  /** Non-dismissible notice shown in the hint row, e.g. while a session loads. */
   draftNotice?: string | null;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
-  /** First Ctrl+X: cancel the running turn (`session/cancel`); the session stays open. */
   onCancelSession: (sessionId: string) => void;
-  /** Second Ctrl+X within 2s: `session/close` and remove the session from the menu. */
   onCloseSession: (sessionId: string) => void;
-  /** Optional initial selected item key (used to restore selection across sub-pickers). */
   initialSelectedKey?: string;
-  /** Called whenever the resolved selected key changes. */
   onSelectedKeyChange?: (key: string) => void;
-  /** Per-session metadata for dynamic hover preview in the Agents header. */
   sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
-  /** Fallback metadata previewed when `+ New session` is highlighted or no sessions are open. */
   defaultSessionPreview?: SessionPreviewInfo;
-  /** Called whenever the hovered session preview changes. */
   onHoveredPreviewChange?: (preview: SessionPreviewInfo) => void;
   onClose: () => void;
 }
 
-/** Agents header bar height (3 content rows + top/bottom border). */
 export const AGENTS_HEADER_ROWS = 5;
 const HOME_BORDER_ROWS = 2;
 
@@ -111,19 +83,8 @@ const NEW_KEY = "new";
 const PINNED_NEW_SESSION_ROWS = 1;
 const FOOTER_MIN_ROWS = 1;
 const DEFAULTS_STRIP_ROWS = 1;
-/**
- * List rows given before the divider and footer spacer take any: a group
- * heading, two sessions and the "n more" row of an overflowing list.
- */
 const MIN_COMFORT_LIST_ROWS = 4;
 
-/**
- * Render the full-screen Agents view: open sessions grouped by state with live
- * badges, a quota summary line, a windowed list that always keeps the selected
- * row and the pinned `+ New session` / key hints footer on screen, and
- * Ctrl+X two-step teardown (1st press cancels the turn, 2nd press within 2s
- * closes and removes the session).
- */
 export function SessionSwitcher({
   chrome = "standard",
   badges,
@@ -245,12 +206,6 @@ export function SessionSwitcher({
   const sharing = useMemo(() => computeCheckoutSharing(badges, localMeta), [badges, localMeta]);
   const sharedLine = sharing.describe(resolvedKey);
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
-  // Rows that always stay: the selected list row (and its Ctrl+X confirmation
-  // while one is pending), + New session, the draft box, its notice and any
-  // enabled key hints. The optional rows are added in a fixed order and stop at the first
-  // that does not fit, so growing the terminal never removes a row: the header
-  // comes first (and is dropped last), then quota, the mode/effort strip, a few
-  // list rows, the divider and the footer spacer. The list gets the rest.
   const pendingLine = lines.findIndex((line) => line.kind === "pending");
   const sessionLines = lines.length - (pendingLine >= 0 ? 1 : 0);
   const minListRows = sessionLines > 0 ? 1 : 0;
@@ -259,7 +214,6 @@ export function SessionSwitcher({
     PINNED_NEW_SESSION_ROWS +
     (hintShown ? 1 : 0) +
     (showHints ? FOOTER_MIN_ROWS : 0);
-  // The draft (and its completion list) may grow into everything but the selected row.
   const draftMaxRows = Math.max(promptRestRows(chrome), effectiveRows - rowsBesideDraft - minListRows);
   const coreRows = rowsBesideDraft + Math.min(draftBoxRows, draftMaxRows);
   let spareRows = effectiveRows - coreRows - minListRows;
@@ -276,7 +230,6 @@ export function SessionSwitcher({
     return true;
   };
   const showHeader = fits(true, compact ? 1 : AGENTS_HEADER_ROWS);
-  // The selected row's shared-checkout line sits inside the header, one row taller.
   const showSharedLine = fits(showHeader && sharedLine !== null, 1);
   const showQuota = fits(quotaLine !== null, 1);
   const showDefaults = fits(true, DEFAULTS_STRIP_ROWS);

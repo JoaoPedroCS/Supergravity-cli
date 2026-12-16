@@ -45,19 +45,14 @@ export interface ModelTileSpec {
   bgHex: string;
 }
 
-/** Width (in columns) of the `normal` periodic tile (`11×3`). */
 export const MODEL_TILE_NORMAL_COLS = MODEL_NORMAL_COLS;
 
-/** Width (in columns) of the `small` compact tile (`5×2`). */
 export const MODEL_TILE_SMALL_COLS = MODEL_SMALL_COLS;
 
-/** Duration (in animation clock ticks) of the click-triggered flicker burst. */
 export const MODEL_ART_CLICK_BURST_TICKS = 16;
 
-/** Minimum terminal columns required to render the 64×9 Big logo. */
 export const MODEL_ART_BIG_MIN_COLS = MODEL_BIG_COLS;
 
-/** Below this column width, `size="big"` falls back to the plain element symbol. */
 export const MODEL_ART_NORMAL_MIN_COLS = 40;
 
 function tileSpecFromModelSpec(spec: ReturnType<typeof resolveModelSpec>): ModelTileSpec {
@@ -77,9 +72,6 @@ function tileSpecFromModelSpec(spec: ReturnType<typeof resolveModelSpec>): Model
   };
 }
 
-/**
- * Resolve the periodic-element tile metadata and palette for any model ID.
- */
 export function resolveModelTileSpec(modelId: string): ModelTileSpec {
   return tileSpecFromModelSpec(resolveModelSpec(modelId));
 }
@@ -125,9 +117,6 @@ function resolveEffectiveSize(size: ModelArtSize, columns?: number): ModelArtSiz
 const CUSTOM_ORCH_NORMAL_MIN_COLS = MODEL_NORMAL_COLS * 2 + 7;
 const CUSTOM_ORCH_SMALL_MIN_COLS = MODEL_SMALL_COLS * 2 + 3;
 
-/**
- * Render the Planner ━━▶ Executor side-by-side periodic tiles for Custom Orchestrator mode.
- */
 export function CustomOrchestratorBigArt({
   pair,
   state,
@@ -206,11 +195,6 @@ export function CustomOrchestratorBigArt({
   );
 }
 
-/**
- * Render model-specific art (Small 4×2 tile, Normal 8×3 periodic tile, Big 64×9 wordmark,
- * or Planner ━━▶ Executor pair for Custom Orchestrator) with effort-aware pulse animation,
- * click-triggered flicker, and narrow-terminal fallbacks.
- */
 export function ModelArt(props: ModelArtProps): React.JSX.Element {
   if (props.orchestratorPair && props.size === "big") {
     return (

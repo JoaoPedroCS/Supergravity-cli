@@ -76,7 +76,6 @@ function formatThoughtDuration(ms: number | null, isLive: boolean): string {
   return rem > 0 ? `◦ Thought for ${mins}m ${rem}s` : `◦ Thought for ${mins}m`;
 }
 
-/** The settled label of one thought block, e.g. `◦ Thought for 12s`. */
 export function finishedThoughtLabel(block: Extract<TurnBlock, { kind: "thought" }>): string {
   return formatThoughtDuration(thoughtMs(block), false);
 }
@@ -203,11 +202,6 @@ function collapseLongMiddleRuns(items: BalancedRenderItem[]): BalancedRenderItem
   return out;
 }
 
-/**
- * Transform an assistant `TranscriptEntry` into deterministic grouped items for
- * `balanced` chat detail mode. Active and failed tool calls, edits, prose, and
- * checklists always remain visible.
- */
 export function buildBalancedRenderItems(
   entry: TranscriptEntry,
   options: { isStreaming: boolean; stripChoices: boolean },
@@ -353,7 +347,6 @@ export function buildBalancedRenderItems(
       continue;
     }
 
-    // Other completed non-edit tool calls
     const run: ToolCallRecord[] = [];
     const startIdx = i;
     while (

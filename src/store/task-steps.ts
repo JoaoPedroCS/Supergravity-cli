@@ -28,7 +28,6 @@ function parseStepList(raw: unknown, titleKey: string): TaskStep[] | null {
   return steps;
 }
 
-/** Steps of an agy `update_steps` call (`args.steps`, falling back to `rawInput.steps`). */
 export function extractSteps(toolCall: ToolCallRecord, raw: Record<string, unknown>): TaskStep[] | null {
   if (toolCall.name !== "update_steps") return null;
   for (const src of toolInputRecords(toolCall, raw)) {
@@ -39,7 +38,6 @@ export function extractSteps(toolCall: ToolCallRecord, raw: Record<string, unkno
   return null;
 }
 
-/** Steps of a standard ACP `plan` update (`entries[{content, status}]`). */
 export function stepsFromPlanEntries(entries: unknown): TaskStep[] | null {
   return parseStepList(entries, "content");
 }
@@ -52,10 +50,6 @@ export function stepProgress(steps: TaskStep[]): { done: number; total: number }
   return { done, total: steps.length };
 }
 
-/**
- * Freeze the live checklist into the active assistant turn as a `steps` block and
- * clear `taskSteps`. Returns the same session when there is nothing to settle.
- */
 export function freezeTaskSteps(session: SessionState): SessionState {
   if (!session.taskSteps) return session;
   const steps = session.taskSteps;

@@ -5,10 +5,6 @@ export type ParsedAutoCompactOverride =
 
 const OVERRIDE_RE = /^(\d+(?:\.\d+)?)\s*([kKmM%]?)$/;
 
-/**
- * Parse an auto-compact override string (`"300000"`, `"300K"`, `"0.5M"`, `"80%"`)
- * into normalized token count or percentage, returning `null` if invalid.
- */
 export function parseAutoCompactOverride(raw: unknown): ParsedAutoCompactOverride | null {
   if (typeof raw !== "string") {
     return null;
@@ -56,10 +52,6 @@ export function parseAutoCompactOverride(raw: unknown): ParsedAutoCompactOverrid
   return { kind: "tokens", tokens, normalized: String(tokens) };
 }
 
-/**
- * Resolve the effective auto-compact window tokens and display label for a model
- * context window, applying `override` when set and clamping to `modelWindowSize`.
- */
 export function resolveAutoCompactWindow(
   modelWindowSize: number,
   override: ParsedAutoCompactOverride | null,
@@ -79,7 +71,6 @@ export function resolveAutoCompactWindow(
   };
 }
 
-/** Used tokens as a percent of the auto-compact window; `0` for an empty window. */
 export function computeAutoCompactPercent(used: number, windowTokens: number): number {
   if (windowTokens <= 0) {
     return 0;

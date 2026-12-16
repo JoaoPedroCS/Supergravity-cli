@@ -1,47 +1,26 @@
 import { stripTerminalControls } from "../util/terminal-text.js";
 
-/** Begin Synchronized Output (DEC mode 2026). */
 export const BEGIN_SYNC_OUTPUT = "\u001b[?2026h";
-/** End Synchronized Output (DEC mode 2026). */
 export const END_SYNC_OUTPUT = "\u001b[?2026l";
-/** Move cursor to top-left (1,1). */
 export const CURSOR_HOME = "\u001b[1;1H";
-/** Move cursor to top-left (1,1) and erase down to the bottom of the screen. */
 const HOME_AND_ERASE_DOWN = "\u001b[1;1H\u001b[J";
-/** Move cursor to column 1, reset SGR attributes, and erase to end of line. */
 const LINE_RESET_AND_ERASE = "\u001b[1G\u001b[0m\u001b[K";
-/** Reset SGR attributes and erase from cursor to end of screen. */
 const RESET_AND_ERASE_DOWN = "\u001b[0m\u001b[J";
-/** Hide cursor sequence that Ink may emit ahead of its first frame. */
 const HIDE_CURSOR = "\u001b[?25l";
-/** Disable terminal line auto-wrap so resize clips instead of reflowing old rows. */
 export const DISABLE_AUTOWRAP = "\u001b[?7l";
-/** Restore terminal line auto-wrap on exit. */
 export const ENABLE_AUTOWRAP = "\u001b[?7h";
-/** Default throttle interval (ms) coalescing resize events (~30 fps, matching Ink's maxFps). */
 export const DEFAULT_RESIZE_THROTTLE_MS = 34;
-/** Symbol allowing `useTerminalSize` to subscribe to coalesced resize ticks without waking Ink's own handler. */
 export const RESIZE_SUBSCRIBE_SYMBOL = Symbol("supergravity.resizeSubscribe");
-/** Enable X10/SGR mouse reporting (wheel + button-event drag + clicks in SGR coordinate format). */
 export const ENABLE_SGR_MOUSE = "\u001b[?1000h\u001b[?1002h\u001b[?1006h";
-/** Disable SGR mouse reporting (every enabled mode paired on exit). */
 export const DISABLE_SGR_MOUSE = "\u001b[?1002l\u001b[?1000l\u001b[?1006l";
 
 const SGR_MOUSE_MULTI_RE = /^(?:(?:\u001b)?\[<\d+;\d+;\d+[Mm])+$/;
 const SGR_MOUSE_GLOBAL_RE = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
 
-/**
- * Return true if `input` consists solely of one or more SGR mouse event
- * sequences (with or without the leading ESC, which Ink's `useInput` strips).
- */
 export function isSgrMouseSequence(input: string): boolean {
   return SGR_MOUSE_MULTI_RE.test(input);
 }
 
-/**
- * Extract printable characters from an Ink `useInput` string, dropping escape
- * sequences, Ink-stripped SGR mouse reports, and C0/C1 control characters.
- */
 export function extractPrintableInput(input: string): string {
   if (!input || isSgrMouseSequence(input)) {
     return "";
@@ -55,11 +34,6 @@ export interface SgrMouseWheelEvent {
   y: number;
 }
 
-/**
- * Extract all SGR mouse wheel events with `1`-based `(x, y)` coordinates from a raw stdin chunk.
- * Ignores Shift-modified wheel events (used for native terminal selection), non-wheel mouse events,
- * and regular keyboard bytes.
- */
 export function extractSgrMouseWheelEventsWithCoords(chunk: string): SgrMouseWheelEvent[] {
   if (!chunk.includes("\u001b[<")) {
     return [];
@@ -83,10 +57,6 @@ export function extractSgrMouseWheelEventsWithCoords(chunk: string): SgrMouseWhe
   return events;
 }
 
-/**
- * Extract all SGR mouse wheel directions (`"up"` / `"down"`) from a raw stdin chunk.
- * Ignores Shift-modified wheel events, non-wheel mouse events, and regular keyboard bytes.
- */
 export function extractSgrMouseWheelEvents(chunk: string): Array<"up" | "down"> {
   return extractSgrMouseWheelEventsWithCoords(chunk).map((ev) => ev.dir);
 }
@@ -96,11 +66,6 @@ export interface MouseClick {
   y: number;
 }
 
-/**
- * Extract all SGR left-button mouse press coordinates (`1`-based `x`, `y`)
- * from a raw stdin chunk, ignoring wheel, drag, right/middle-click, release,
- * and non-mouse bytes.
- */
 export function extractSgrMouseClicks(chunk: string): MouseClick[] {
   if (!chunk.includes("\u001b[<")) {
     return [];
@@ -126,10 +91,6 @@ export interface SgrMousePointerEvent {
   y: number;
 }
 
-/**
- * Extract all non-wheel SGR mouse pointer events (press, drag, release) with
- * `1`-based `x`, `y` coordinates from a raw stdin chunk.
- */
 export function extractSgrMousePointerEvents(chunk: string): SgrMousePointerEvent[] {
   if (!chunk.includes("\u001b[<")) {
     return [];
@@ -137,7 +98,6 @@ export function extractSgrMousePointerEvents(chunk: string): SgrMousePointerEven
   const events: SgrMousePointerEvent[] = [];
   for (const match of chunk.matchAll(SGR_MOUSE_GLOBAL_RE)) {
     const button = Number(match[1]);
-    // Bit 6 (64) encodes wheel events; ignore them here.
     if ((button & 64) !== 0) {
       continue;
     }
@@ -151,9 +111,6 @@ export function extractSgrMousePointerEvents(chunk: string): SgrMousePointerEven
 
 const OSC8_TERM_PROGRAMS = /^(iTerm\.app|WezTerm|vscode|Hyper|ghostty|Alacritty|Tabby|WarpTerminal|rio)$/i;
 
-/**
- * Determine whether the current terminal environment advertises 24-bit truecolor support.
- */
 export function supportsTruecolor(env: NodeJS.ProcessEnv = process.env): boolean {
   const colorterm = env.COLORTERM?.trim().toLowerCase();
   if (colorterm === "truecolor" || colorterm === "24bit") {
@@ -165,9 +122,6 @@ export function supportsTruecolor(env: NodeJS.ProcessEnv = process.env): boolean
   return env.TERM_PROGRAM?.trim() === "iTerm.app";
 }
 
-/**
- * Best-effort check for whether the current terminal supports OSC 8 clickable hyperlinks.
- */
 export function supportsHyperlinks(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.NO_HYPERLINKS && env.NO_HYPERLINKS !== "0") {
     return false;
@@ -200,16 +154,12 @@ export interface ResizableStdout {
 }
 
 export interface SmoothResizeStdoutOptions {
-  /** Fixed-cadence coalescing window (ms) for rapid resize events (default 34ms ≈ 30 fps). */
   throttleMs?: number;
 }
 
 export interface SmoothResizeController {
-  /** Proxy stdout stream to pass to Ink's `render(..., { stdout })`. */
   stdout: NodeJS.WriteStream;
-  /** Bind the Ink instance once `render()` returns so resizes reset incremental state cleanly. */
   attach(instance: { clear(): void }): void;
-  /** Stop listening to resizes and cancel any pending resize timer. */
   dispose(): void;
 }
 
@@ -240,15 +190,6 @@ function formatFullRepaint(body: string, rows: number | undefined): string {
   return `${prefix}${CURSOR_HOME}${RESET_AND_ERASE_DOWN}${frame}`;
 }
 
-/**
- * Wrap `realStdout` for Ink so terminal resizes repaint smoothly without flicker:
- * - Suppresses Ink's raw `"resize"` listener (which emits unsynchronized `log.clear()`
- *   and renders a stale React tree before `useTerminalSize()` updates).
- * - Coalesces rapid drag resizes on a fixed cadence (~30 fps) and keeps reported
- *   dimensions aligned until each flush.
- * - Coalesces every DEC 2026 synchronized update (`BSU..ESU`) into a single `write()`
- *   syscall, and turns resize frames into atomic home-anchored repaints inside `BSU..ESU`.
- */
 export function createSmoothResizeStdout(
   realStdout: ResizableStdout,
   options: SmoothResizeStdoutOptions = {},

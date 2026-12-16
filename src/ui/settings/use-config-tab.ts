@@ -1,27 +1,27 @@
-import { useMemo, useState } from "react";
 import type { Key } from "ink";
+import { useMemo, useState } from "react";
 import { VALID_EFFORT_LEVELS } from "../../domain/models.js";
-import { parseAutoCompactOverride } from "../../store/auto-compact.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
+import { parseAutoCompactOverride } from "../../store/auto-compact.js";
 import {
   CHAT_DETAIL_CYCLE,
-  resolveOrchestratorConfig,
-  THEME_CYCLE,
   type LocalConfig,
   type LocalConfigPatch,
+  resolveOrchestratorConfig,
+  THEME_CYCLE,
 } from "../../store/local-config.js";
-import { isSgrMouseSequence } from "../terminal.js";
 import { stripTerminalControls } from "../../util/terminal-text.js";
+import { isSgrMouseSequence } from "../terminal.js";
 import { useChunkSafeState } from "../use-chunk-safe-state.js";
 import { useWindowedList } from "../use-windowed-list.js";
 import {
   buildConfigRows,
   type ConfigCatalog,
+  type ConfigListLayout,
+  type ConfigSettingRow,
   EFFORT_CYCLE,
   FILE_ICON_CYCLE,
   resolveConfigListLayout,
-  type ConfigListLayout,
-  type ConfigSettingRow,
 } from "./ConfigTab.js";
 
 export interface ConfigTabCallbacks {
@@ -46,15 +46,10 @@ export interface ConfigTabState {
   editBuffer: string;
   editError: string | null;
   listLayout: ConfigListLayout;
-  /** Clear search and inline-edit state (used when switching tabs). */
   reset: () => void;
-  /** Handle one keypress while the Config tab is active. */
   handleInput: (input: string, key: Key, ctx: ConfigTabInputContext) => void;
 }
 
-/**
- * Search, navigation and inline auto-compact editor state for the Config tab.
- */
 export function useConfigTab({
   localConfig,
   launchAutoCompact,
@@ -72,8 +67,6 @@ export function useConfigTab({
   catalog: ConfigCatalog;
   isActive?: boolean;
 }): ConfigTabState {
-  // Chunk-safe so several keys delivered in the same tick (e.g. a double Esc)
-  // each see the transition made by the previous key.
   const [searchQuery, readSearchQuery, setSearchQuery] = useChunkSafeState("");
   const [searchFocused, readSearchFocused, setSearchFocused] = useChunkSafeState(false);
   const [editingAutoCompact, readEditingAutoCompact, setEditingAutoCompact] = useChunkSafeState(false);
@@ -253,7 +246,6 @@ export function useConfigTab({
   };
 
   const handleInput = (input: string, key: Key, { switchTab }: ConfigTabInputContext): void => {
-    // 1. Inline Auto-compact threshold editor precedence
     if (readEditingAutoCompact()) {
       if (key.escape) {
         closeEditor();
@@ -301,8 +293,6 @@ export function useConfigTab({
       return;
     }
 
-    // 2. Config tab interaction & search precedence. Tab leaves the tab only when no
-    // search text would be lost.
     if (key.tab) {
       if (readSearchQuery().length === 0 && !readSearchFocused()) {
         switchTab(key.shift ? -1 : 1);

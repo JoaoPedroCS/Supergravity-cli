@@ -1,4 +1,4 @@
-import { formatLocalDateKey, type DailyActivityPoint } from "../../store/local-stats.js";
+import { type DailyActivityPoint, formatLocalDateKey } from "../../store/local-stats.js";
 
 export function intensityGlyph(tokens: number, maxTokens: number): string {
   if (tokens <= 0 || maxTokens <= 0) {

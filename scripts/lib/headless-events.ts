@@ -483,9 +483,7 @@ export function createNdjsonEmitter(
     const safe = redactor.redactValue(envelope);
     try {
       stream.write(`${JSON.stringify(safe)}\n`);
-    } catch {
-      // Ignore broken-pipe write errors; teardown handles broken stdout.
-    }
+    } catch {}
   };
 
   type TextEvent = Extract<HeadlessEventPayload, { type: "output" | "thought" }>;
@@ -525,10 +523,6 @@ export function createNdjsonEmitter(
   };
 }
 
-/**
- * Parse an NDJSON stdout capture into typed v1 headless events, validating
- * per-line JSON syntax and the required envelope (`v: 1`, `seq`, `ts`, `type`).
- */
 export function parseNdjsonEvents(raw: string | Buffer): HeadlessEvent[] {
   const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : raw;
   const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);

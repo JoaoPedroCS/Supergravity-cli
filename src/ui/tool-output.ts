@@ -1,29 +1,20 @@
-/**
- * What a tool call printed and ran, shared by the transcript row and `/view`: one place
- * decides the output source, the preview kept under a row, and the full command.
- */
 import { toolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
 
 const OUTPUT_PREVIEW_LINES = 3;
-/** Lines of output or diff shown when the transcript is expanded with Ctrl+O. */
 export const EXPANDED_MAX_LINES = 200;
 const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.(?:\s*Command output:)?(?:[ \t]*\r?\n|[ \t]?)/;
 
-/** Where the stored result text dropped its middle (see `ToolCallRecord.resultTextCut`). */
 export const OUTPUT_LOSS_TEXT = "… (output too long: middle not kept)";
 
-/** A row of output, or the place where stored text was dropped. */
 export type OutputItem = { kind: "line"; text: string } | { kind: "loss" };
 
 export interface OutputSource {
   text: string;
-  /** Offset in `text` of a dropped middle. */
   cut?: number;
 }
 
-/** `rawOutput.output` without agy's preamble, when it says anything. */
 function rawOutputText(toolCall: ToolCallRecord): string | null {
   const raw = toolCall.rawOutput;
   if (typeof raw !== "object" || raw === null) return null;
@@ -33,7 +24,6 @@ function rawOutputText(toolCall: ToolCallRecord): string | null {
   return text.trim().length > 0 ? text : null;
 }
 
-/** Everything the call printed: its whole raw output, else its (bounded) result text. */
 export function toolCallOutputSource(toolCall: ToolCallRecord, allowFallback = true): OutputSource | null {
   const raw = rawOutputText(toolCall);
   if (raw !== null) return { text: raw };
@@ -47,7 +37,6 @@ function cleanLines(text: string): string[] {
   return cleanTranscriptText(text, { keepLayout: true }).replace(/\t/g, "  ").split("\n");
 }
 
-/** The source as rows; `keepBlank` keeps empty lines (the viewer), the preview drops them. */
 export function outputItems(source: OutputSource, keepBlank: boolean): OutputItem[] {
   const keep = (text: string) => keepBlank || text.trim().length > 0;
   const toItems = (text: string): OutputItem[] =>
@@ -65,16 +54,9 @@ function hint(total: number, expanded: boolean): string {
 
 export interface OutputPreview {
   rows: string[];
-  /** Retained lines not shown (the viewer shows them). */
   hidden: number;
 }
 
-/**
- * Rows under a tool row: output in detailed views, and at every level why a failed call
- * failed. Over the limit a success keeps its first lines; a failure keeps its first line and
- * its last ones, where test runners and compilers print the summary. The count of the lines
- * left out sits where they are; text dropped on arrival is marked but never counted.
- */
 export function toolOutputPreview(toolCall: ToolCallRecord, detailed: boolean, expanded: boolean): OutputPreview {
   const failed = toolCallOutcome(toolCall) === "failed";
   if (!toolCall.local && !detailed && !failed) return { rows: [], hidden: 0 };
@@ -89,7 +71,6 @@ export function toolOutputPreview(toolCall: ToolCallRecord, detailed: boolean, e
 
   const hidden = lines - max;
   const headCount = failed ? 1 : max;
-  // Split the items after `headCount` lines and before the last `max - headCount` lines.
   let seen = 0;
   let headEnd = 0;
   while (headEnd < items.length && seen < headCount) {
@@ -109,7 +90,6 @@ export function toolOutputPreview(toolCall: ToolCallRecord, detailed: boolean, e
   };
 }
 
-/** The call's shell command: what agy ran, else an execute call's title; else null. */
 export function toolCallCommand(toolCall: ToolCallRecord): string | null {
   if (toolCall.command !== undefined && toolCall.command.trim().length > 0) return toolCall.command;
   const input = toolCall.rawInput;
@@ -120,7 +100,6 @@ export function toolCallCommand(toolCall: ToolCallRecord): string | null {
   return toolCall.kind === "execute" ? toolCall.title || toolCall.name || null : null;
 }
 
-/** The command as printable lines (escapes stripped, tabs expanded, blank edges dropped). */
 export function commandLines(command: string): string[] {
   const lines = cleanLines(command.replace(/\r\n?/g, "\n"));
   while (lines.length > 0 && lines[0]!.trim().length === 0) lines.shift();

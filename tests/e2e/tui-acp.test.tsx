@@ -297,12 +297,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     it("copies selected draft text with Ctrl+Shift+C or Ctrl+C before clearing without a selection", async () => {
       const { instance, frame, writeClipboardText } = await mountEditingSession();
-      // Shift+Left selects; kitty Ctrl+Shift+C copies the selection and keeps the draft.
       await writeKeys(instance, ["copy me", "\u001b[1;2D", "\u001b[1;2D", "\u001b[1;2D", "\u001b[99;6u"]);
       await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith(" me"));
       expect(frame()).toContain("copy me");
 
-      // Legacy Ctrl+C copies while a selection exists; with none (→) it clears the draft without arming exit.
       await writeKeys(instance, ["\u0003"]);
       await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledTimes(2));
       expect(frame()).toContain("> copy me");
@@ -408,7 +406,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           server.prompts.map((p) => p.prompt.map((b) => (b.text as string) ?? `[${String(b.type)}]`).join("")),
         calls: (method: string) => server.requests.filter((r) => r.method === method),
         session: () => store.getSession(mounted.sessionId!)!,
-        /** Starts a turn agy holds open until `finish()`. */
         startTurn: async () => {
           holdPrompts = true;
           await typeAndSubmit(instance, "work");
@@ -620,7 +617,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await vi.waitFor(() => expect(c.frame()).toContain("rpc failed"));
           expect(c.texts()).toEqual(["/compact", "/compact"]);
           expect(c.session().entries.some((e) => /compacted/i.test(e.text))).toBe(false);
-          // The failed send restored "/compact" into the prompt.
           expect(c.frame()).toContain("> /compact");
         },
       },
@@ -696,7 +692,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       {
         name: "/help, /usage and /context open and close without sending",
         run: async (c) => {
-          // Wait for each lazy overlay to render before closing it.
           for (const [overlay, marker] of [
             ["/help", "Esc clear/close"],
             ["/usage", "r refresh quota"],
@@ -733,7 +728,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(c.frame, (f) => f.includes("Code block #1 (ts)"));
           await c.keys("\u001b[B", "\r");
           await vi.waitFor(() => expect(c.props.writeClipboardText).toHaveBeenCalledWith("const a = 1;"));
-          // Turn completion is reported to quota polling.
           expect(c.props.quotaManager!.notifyTurnCompleted).toHaveBeenCalledTimes(1);
         },
       },
@@ -753,7 +747,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(c.frame, (f) => f.includes("Quota polling"));
           await c.keys("header", "\r");
           expect(cfg.get().stickyHeader).toBe(false);
-          // Esc clears the search first, the second Esc closes Settings.
           await pressEsc(c.instance.stdin);
           expect(c.frame()).toContain("Quota polling");
           await pressEsc(c.instance.stdin);
@@ -836,7 +829,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await c.submit("/logout");
           expect(c.calls("logout")).toHaveLength(1);
           expect(c.frame()).toMatch(/Logged out of agy/);
-          // The logged-out background session counts as needing input.
           expect(c.frame()).toMatch(/1 needs input/);
         },
       },
@@ -1092,7 +1084,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const before = localConfigStore.get();
     const { instance, server } = await mountRealApp({}, { localConfigStore });
     const frame = () => instance.lastFrame() ?? "";
-    // A new draft can arrive in the same tick as the command opens Settings.
     await act(async () => {
       instance.stdin.write("/config");
       instance.stdin.write("\r");
@@ -1410,10 +1401,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).not.toContain("Already open");
       expect(frame).not.toContain("past-builder");
-      // Newer page-2 session is ordered before older page-1 session.
       expect(frame.indexOf("shared-prefix-n")).toBeLessThan(frame.indexOf("shared-prefix-o"));
 
-      // Select the second (older) session and verify exact raw sessionId in session/load.
       await writeKeys(instance, ["\u001b[B", "\r"]);
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("shared-prefix-old"));
       const loadReq = server.requests.find((r) => r.method === "session/load");
@@ -1436,7 +1425,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         { localConfigStore: createInMemoryConfigStore({ showHints: false }) },
       );
 
-      // Open /resume with an initial filter; hold page 1 to verify distinct loading state.
       await typeAndSubmit(instance, "/resume au");
       await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
       await waitForFrame(
@@ -1446,7 +1434,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").toContain("filter: au");
       expect(instance.lastFrame() ?? "").not.toContain("No past sessions");
 
-      // Page 1 returns a cursor; page 2 fails.
       const page1 = pendingLists.shift()!;
       page1.child.respond(page1.msg.id!, {
         sessions: [{ sessionId: "past-p1", cwd: "/workspace/app", title: "Auth page 1" }],
@@ -1457,7 +1444,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(page2.msg.params?.cursor).toBe("cursor-2");
       page2.child.respondError(page2.msg.id!, -32000, "page 2 failed");
 
-      // Failed state shows error + retry hint, keeps the filter (and accepts typing), and never claims empty history.
       await waitForFrame(
         () => instance.lastFrame() ?? "",
         (frame) => frame.includes("page 2 failed"),
@@ -1474,7 +1460,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(failedFrame).not.toContain("No past sessions");
       expect(failedFrame).not.toContain("Auth page 1");
 
-      // Double Enter in one chunk retries only once (one request per activation).
       await act(async () => {
         instance.stdin.write("\r\r");
       });
@@ -1483,14 +1468,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         () => instance.lastFrame() ?? "",
         (frame) => frame.includes("Loading past sessions"),
       );
-      // Pressing Ctrl+R while loading does not start a second request.
       await act(async () => {
         instance.stdin.write("\u0012");
       });
       await flushMicrotasks();
       expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(3);
 
-      // Fail this retry too, then retry with Ctrl+R.
       const retry1 = pendingLists.shift()!;
       expect(retry1.msg.params?.cursor).toBeUndefined();
       retry1.child.respondError(retry1.msg.id!, -32000, "retry failed");
@@ -1504,7 +1487,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
       expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(4);
 
-      // Resolve retry: populated state keeps the filter and resumes the matching session.
       const retry2 = pendingLists.shift()!;
       retry2.child.respond(retry2.msg.id!, {
         sessions: [
@@ -1523,7 +1505,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await writeKeys(instance, ["\r"]);
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-auth"));
 
-      // Only a successful empty result shows empty history.
       await typeAndSubmit(instance, "/resume");
       await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
       const emptyReq = pendingLists.shift()!;
@@ -1543,7 +1524,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         },
       });
 
-      // Open /resume -> hold request #1, then close with Esc.
       await typeAndSubmit(instance, "/resume");
       await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
       await waitForFrame(
@@ -1556,13 +1536,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (frame) => !frame.includes("Loading past sessions") && frame.includes("Type a message to start"),
       );
 
-      // Late error from the closed request must not show an error banner on chat.
       const closedReq = pendingLists.shift()!;
       closedReq.child.respondError(closedReq.msg.id!, -32000, "closed request failed");
       await flushMicrotasks();
       expect(instance.lastFrame() ?? "").not.toContain("closed request failed");
 
-      // Reopen /resume -> hold request #2, close and reopen again -> hold request #3.
       await typeAndSubmit(instance, "/resume");
       await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
       const staleReq = pendingLists.shift()!;
@@ -1580,7 +1558,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (frame) => frame.includes("Loading past sessions"),
       );
 
-      // Resolve stale request #2 first: must be ignored.
       staleReq.child.respond(staleReq.msg.id!, {
         sessions: [{ sessionId: "past-stale", cwd: "/workspace/app", title: "Stale session" }],
       });
@@ -1588,7 +1565,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").toContain("Loading past sessions");
       expect(instance.lastFrame() ?? "").not.toContain("Stale session");
 
-      // Resolve fresh request #3: appears cleanly.
       freshReq.child.respond(freshReq.msg.id!, {
         sessions: [{ sessionId: "past-fresh", cwd: "/workspace/app", title: "Fresh session" }],
       });
@@ -1872,7 +1848,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const status = () => mounted.store.getSession(mounted.sessionId!)?.status;
       const promptTexts = () => mounted.server.prompts.map((p) => (p.prompt[0] as { text?: string }).text);
       const answer = (id: string) => mounted.server.clientResponses.find((r) => r.id === id)?.result;
-      // The approval modal ignores Enter right after a request opens; the clock jumps past that.
       const realNow = performance.now.bind(performance);
       let skew = 0;
       vi.spyOn(performance, "now").mockImplementation(() => realNow() + skew);
@@ -1902,7 +1877,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
       await writeKeys(instance, ["\u001b[B", "\r"]);
       await vi.waitFor(() => expect(frame()).toContain("model down"));
-      // Shift+Tab never changes the permission mode while an approval is pending.
       await writeKeys(instance, ["\u001b[Z"]);
       expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
       expect(status()).toBe("waiting_approval");
@@ -2033,7 +2007,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       let now = 50_000;
       const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
       try {
-        // Trigger a 2-question ask_question and leave a prompt draft while the turn finishes.
         await typeAndSubmit(instance, "pick two");
         await vi.waitFor(() => expect(status()).toBe("working"));
         await writeKeys(instance, ["unsent draft"]);
@@ -2044,14 +2017,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         await vi.waitFor(() => expect(status()).toBe("waiting_input"));
         await waitForFrame(frame, (f) => f.includes("First?") && f.includes("Red"));
 
-        // Early Enter (and repeated Enter in one chunk) during the 250ms guard sends nothing and leaks nothing.
         await writeKeys(instance, ["\r\r"]);
         now += 150;
         await writeKeys(instance, ["\r"]);
         expect(server.prompts).toHaveLength(sentBefore);
         expect(frame()).toContain("First?");
 
-        // Advance past the guard, then deliver an unrelated session/update (must not reset the guard).
         now += ASK_QUESTION_ENTER_GUARD_MS;
         server.children[0]!.notify("session/update", {
           sessionId: sessionId!,
@@ -2062,19 +2033,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         });
         await waitForFrame(frame, (f) => f.includes("First?"));
 
-        // Down + repeated Enter in one chunk advances to Q2 without answering Q2.
         await writeKeys(instance, ["\u001b[B\r\r"]);
         await waitForFrame(frame, (f) => f.includes("Second?"));
         expect(server.prompts).toHaveLength(sentBefore);
 
-        // Esc (Back) inside Q2's guard returns to Q1 and restarts Q1's 250ms guard.
         await pressEsc(instance.stdin);
         await waitForFrame(frame, (f) => f.includes("First?"));
         await writeKeys(instance, ["\r"]);
         expect(frame()).toContain("First?");
         expect(server.prompts).toHaveLength(sentBefore);
 
-        // After Q1's guard expires, advance to Q2; Q2's early Enter is guarded, then repeated Enter submits once.
         now += ASK_QUESTION_ENTER_GUARD_MS;
         await writeKeys(instance, ["\r"]);
         await waitForFrame(frame, (f) => f.includes("Second?"));
@@ -2087,7 +2055,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         expect(promptTexts().at(-1)).toBe("Blue\nFast");
         expect(frame()).toContain("unsent draft");
 
-        // Clear the draft, then test replacement ask_question while the picker is already open.
         await writeKeys(instance, ["\u0003"]);
         await waitForFrame(frame, (f) => !f.includes("unsent draft"));
         await typeAndSubmit(instance, "pick replace");
@@ -2124,7 +2091,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
   it("applies every picker through the App: /model, /effort, /thought s, /permissions, /color, Config default model, Custom Orchestrator d, preset confirm", async () => {
     const cfgStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-pickers-"), "config.json"));
-    // agy answers set_config_option without configOptions, so the client applies the value itself.
     const { server, store, sessionId, instance } = await mountRealApp(
       { onSetConfigOption: (msg, child) => child.respond(msg.id!, {}) },
       { localConfigStore: cfgStore },
@@ -2135,7 +2101,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await typeAndSubmit(instance, command);
       await waitForFrame(frame, (f) => f.includes(marker));
     };
-    /** Presses ↓ until the highlighted row (marked ❯ or ▎) of the open picker starts with `label`. */
     const highlight = async (label: string) => {
       const row = new RegExp(`[❯▎] (\\[\\w+\\] )?${label.replace(/[()]/g, "\\$&")}\\b`);
       for (let i = 0; i < 12; i++) {
@@ -2152,7 +2117,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const configCalls = (configId: string) =>
       server.requests.filter((r) => r.method === "session/set_config_option" && r.params?.configId === configId);
 
-    // /effort: Enter applies for this session only; /thought with s also saves the default.
     await open("/effort", "Effort — Gemini 4 Neon");
     await writeKeys(instance, ["\u001b[C", "\r"]);
     await vi.waitFor(() => expect(session().thoughtLevel).toBe("high"));
@@ -2162,20 +2126,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(cfgStore.get().defaultEffort).toBe("xhigh"));
     await vi.waitFor(() => expect(session().thoughtLevel).toBe("xhigh"));
 
-    // /permissions: ↓ Enter sets the mode through set_config_option.
     await open("/permissions", "Select mode");
     await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => expect(session().modeId).toBe("plan"));
     expect(configCalls("mode").map((r) => r.params.value)).toEqual(["plan"]);
 
-    // /color: ↓ Enter sets a local accent color and sends nothing to agy.
     const requestsBefore = server.requests.length;
     await open("/color", "Select session color");
     await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("coral"));
     expect(server.requests).toHaveLength(requestsBefore);
 
-    // /model: ↓ Enter sends set_model, then the effort for the new model.
     server.requests.length = 0;
     await open("/model", "Select model");
     await writeKeys(instance, ["\u001b[B", "\r"]);
@@ -2187,7 +2148,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       ]),
     );
 
-    // Config tab, Default model row: the picker saves the default and reopens the Config tab.
     await open("/config", "Quota polling");
     await writeKeys(instance, ["\r"]);
     await waitForFrame(frame, (f) => !f.includes("Quota polling"));
@@ -2198,9 +2158,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
     await waitForFrame(frame, (f) => !f.includes("Quota polling"));
 
-    // /model → Orchestrator → Custom Orchestrator: Enter saves the orchestrator config only (no
-    // default); d also saves orchestrator + planner defaults. Either way this session keeps its role
-    // and model (it has no delegate_task), and /new opens an attached Planner.
     const before = { role: session().role, modelId: session().modelId };
     const setModels = () => server.requests.filter((r) => r.method === "session/set_model").length;
     const setModelsBefore = setModels();
@@ -2242,7 +2199,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     ]);
     store.setActiveSession(sessionId!);
 
-    // A preset mid-session asks for confirmation first; y switches; /effort then shows the fixed notice.
     store.beginTurn(sessionId!, "hi");
     store.completeTurn(sessionId!, "end_turn");
     await open("/model", "Select model");
@@ -2476,7 +2432,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(store.getActiveSession()?.sessionId).toBe(sessionId);
 
-    // Open Agents View (s-1 is highlighted first)
     await writeKeys(instance, ["\u001b[D"]);
     await vi.waitFor(() => {
       const frame = instance.lastFrame() ?? "";
@@ -2484,7 +2439,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(frame).toContain("Gemini 4 Neon · medium · Default");
     });
 
-    // Arrow down to s-2 -> header updates to Claude Opus 5.5 / Plan / high while draft bar keeps default Gemini 4 Neon
     await writeKeys(instance, ["\u001b[B"]);
     await vi.waitFor(() => {
       const frame = instance.lastFrame() ?? "";
@@ -2501,7 +2455,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   it("opens ModelPicker with inline effort selection from + New session in Agents View and creates session with selected model and effort", async () => {
     const { server, store, instance } = await mountRealApp();
 
-    // Open Agents View and move to + New session
     await writeKeys(instance, ["\u001b[D"]);
     await vi.waitFor(() => {
       const frame = instance.lastFrame() ?? "";
@@ -2512,7 +2465,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\u001b[B"]);
     expect(instance.lastFrame() ?? "").toContain("› + New session");
 
-    // Enter opens ModelPicker with model and inline effort selection
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() => {
       const frame = instance.lastFrame() ?? "";
@@ -2520,7 +2472,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(frame).toContain("Effort:");
     });
 
-    // Select Claude Opus 5.5 and lower effort from medium to low, then confirm
     server.requests.length = 0;
     await writeKeys(instance, ["\u001b[B", "\u001b[D", "\r"]);
 
@@ -2606,7 +2557,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(openSessionsStore.getForWorkspace(workspaceRoot).map((s) => s.sessionId)).not.toContain(sessionId);
     expect(server.requests.some((r) => r.method === "session/close" && r.params.sessionId === sessionId)).toBe(true);
 
-    // Open Agents view (←): the renamed session must appear only once (no stale duplicate).
     await writeKeys(instance, ["\u001b[D"]);
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Auth work"));
     const agentsFrame = instance.lastFrame() ?? "";
@@ -2654,7 +2604,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const openSessionsStore = createInMemoryOpenSessionsStore();
     const workspaceRoot = "/workspace/app";
 
-    // Run 1: open 2 sessions with real prompts, change settings on s-1, close s-2 via Ctrl+X x2.
     const run1 = await mountRealApp({}, { workspaceRoot, openSessionsStore });
     const s1 = run1.sessionId!;
     await typeAndSubmit(run1.instance, "/rename Keep Me");
@@ -2670,20 +2619,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(run1.instance, "Hello from session 2");
     await vi.waitFor(() => expect(run1.store.getSession("s-2")?.status).toBe("done"));
 
-    // Open Agents view (←), move to s-2 ("Close Me"), and close it with Ctrl+X x2.
     await writeKeys(run1.instance, ["\u001b[D"]);
     await vi.waitFor(() => expect(run1.instance.lastFrame() ?? "").toContain("Close Me"));
-    await writeKeys(run1.instance, ["\u001b[B"]); // move from s-1 to s-2
+    await writeKeys(run1.instance, ["\u001b[B"]);
     await writeKeys(run1.instance, ["\u0018", "\u0018"]);
     await vi.waitFor(() => expect(run1.store.getSession("s-2")).toBeUndefined());
 
-    // Unmount Run 1 (simulating restart)
     await act(async () => {
       run1.instance.unmount();
     });
     expect(openSessionsStore.getForWorkspace(workspaceRoot).map((s) => s.sessionId)).toEqual([s1]);
 
-    // Run 2: fresh SessionStore + same openSessionsStore, start with a new empty session (distinct UUID).
     const run2 = await mountRealApp(
       {
         onSessionNew: (msg, child) => {
@@ -2696,14 +2642,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       { workspaceRoot, openSessionsStore },
     );
 
-    // Open Agents view (←): s-1 appears immediately, s-2 does not, zero session/list or session/load calls.
     await writeKeys(run2.instance, ["\u001b[D"]);
     await vi.waitFor(() => expect(run2.instance.lastFrame() ?? "").toContain("Hello from session 1"));
     expect(run2.instance.lastFrame() ?? "").not.toContain("Close Me");
     expect(run2.server.requests.some((r) => r.method === "session/list")).toBe(false);
     expect(run2.server.requests.some((r) => r.method === "session/load")).toBe(false);
 
-    // Select the restored s-1 row (move down from fresh active session to restored s-1, press Enter).
     await writeKeys(run2.instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => {
       expect(run2.server.requests.some((r) => r.method === "session/load" && r.params?.sessionId === s1)).toBe(true);
@@ -2752,12 +2696,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       },
     });
 
-    // Change model, effort, and mode before /restart; agy's session/load returns defaults.
     await client.setModel(sessionId!, "claude-opus-5-5");
     await client.setConfigOption(sessionId!, "thought_level", "low");
     await client.setConfigOption(sessionId!, "mode", "plan");
 
-    // 1. Idle /restart respawns immediately without confirmation and restores model/effort/mode.
     await typeAndSubmit(instance, "/restart");
     await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(2));
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("reloaded-1"));
@@ -2769,7 +2711,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(recovered?.modeId).toBe("plan");
     });
 
-    // 2. Running turn asks y/n: 'n' cancels without respawning; 'y' interrupts and restarts.
     holdPrompt = true;
     await typeAndSubmit(instance, "in-flight question");
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("thinking"));
@@ -2786,7 +2727,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(3));
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("reloaded-2"));
 
-    // 3. Sessionless /restart (no active session) still works.
     await act(async () => {
       store.removeSession(sessionId!);
     });
@@ -2797,7 +2737,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  /** Authenticates a raw socket as the shim of the last `session/new` or `session/load`, as agy's shim would. */
   const connectAsShim = (
     server: FakeAgyServer,
     sockets: net.Socket[],
@@ -2993,13 +2932,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
 
-    // Planner 1: connected and listed tools.
     const listedId = await client.createSession("/workspace/app", { role: "planner" });
     const listedSocket = connectAsShim(server, sockets);
     listTools(listedSocket);
     await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
 
-    // Planner 2: connected, never listed tools.
     const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
     const neverListedSocket = connectAsShim(server, sockets);
     await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("connected"));
@@ -3009,7 +2946,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     await waitForFrame(frame, (f) => f.includes("0/3 builders"));
 
-    // Toggle off via /config set: Footer hides Orch:, Status shows off, sockets remain alive.
     await typeAndSubmit(instance, "/config set orchestrator.enabled false");
     await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
     await openStatusTab(instance);
@@ -3019,7 +2955,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(listedSocket.destroyed).toBe(false);
     expect(neverListedSocket.destroyed).toBe(false);
 
-    // Toggle back on: listed Planner returns to ready, never-listed Planner stays waiting (never inferred ready).
     await typeAndSubmit(instance, "/config set orchestrator.enabled true");
     await waitForFrame(frame, (f) => f.includes("0/3 builders"));
     await openStatusTab(instance);
@@ -3055,7 +2990,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
     await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
 
-    // 1. /reload on a listed Planner revokes the old slot and drops Footer/Status back to waiting until the new slot lists.
     await act(async () => {
       store.setActiveSession(listedId);
     });
@@ -3075,7 +3009,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
     await waitForFrame(frame, (f) => f.includes("0/3 builders"));
 
-    // 2. /reload on a never-listed Planner keeps it waiting (never inferred ready).
     await act(async () => {
       store.setActiveSession(neverListedId);
     });
@@ -3089,7 +3022,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
     await waitForFrame(frame, (f) => !f.includes("Orchestrator: attached"));
 
-    // 3. /reload while disabled sends mcpServers: [] and revokes the live slot; re-enabling shows not attached.
     await act(async () => {
       store.setActiveSession(listedId);
     });
@@ -3127,7 +3059,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
     await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
 
-    // 1. /clear on a listed Planner creates a fresh session with a new slot and revokes the closed session's slot.
     await act(async () => {
       store.setActiveSession(listedId);
     });
@@ -3150,7 +3081,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
     await waitForFrame(frame, (f) => f.includes("0/3 builders"));
 
-    // 2. /clear on a never-listed Planner keeps the replacement session unready until its own slot lists.
     const clearedListedId = store.getActiveSessionId()!;
     await act(async () => {
       store.setActiveSession(neverListedId);
@@ -3168,7 +3098,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
     await waitForFrame(frame, (f) => !f.includes("Orchestrator: attached"));
 
-    // 3. /clear while disabled sends mcpServers: [] and revokes the old slot; re-enabling shows not attached.
     await act(async () => {
       store.setActiveSession(clearedListedId);
     });
@@ -3267,7 +3196,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     listTools(socket);
     await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
 
-    // Delegate 2 background tasks with maxParallel=1: task1 runs, task2 is queued.
     const started1 = await callTool("delegate_task", {
       task: "Audit\x1b[31m auth module\nnow",
       mode: "background",
@@ -3282,7 +3210,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const taskId2 = String(started2.task_id);
     await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
 
-    // Parent UI shows both running Builder and queued Builder + discoverable idle cancel cue.
     await waitForFrame(
       frame,
       (f) =>
@@ -3293,7 +3220,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
     expect(frame().replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(24);
 
-    // Send an ordinary follow-up prompt while Planner is idle: wire prompt is verbatim, Builders stay active.
     const plannerPromptsBefore = server.prompts.filter((p) => p.sessionId === plannerId).length;
     await typeAndSubmit(instance, "What else should we check?");
     await vi.waitFor(() =>
@@ -3305,13 +3231,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
     expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("queued");
 
-    // Switch focus to another session before both Builders finish simultaneously (one succeeds, one errors).
     await act(async () => {
       store.setActiveSession(otherSessionId);
     });
     await waitForFrame(frame, (f) => !f.includes("Audit auth module"));
 
-    // Finish task 1, which starts task 2 immediately; fail task 2 with control characters in error.
     heldBuilders.shift()!.finish("auth audit ok");
     await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
     heldBuilders.shift()!.fail("boom\x1b[31m\nfatal error");
@@ -3321,12 +3245,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("error");
     });
 
-    // Focused unrelated session never receives Planner's completion notices, and no unsolicited turns were sent.
     expect(frame()).not.toContain(taskId1);
     expect(frame()).not.toContain(taskId2);
     expect(server.prompts.filter((p) => p.sessionId === plannerId)).toHaveLength(plannerPromptsBefore + 1);
 
-    // Switch back to Planner: exactly one local sanitized notice per task is visible in parent UI.
     await act(async () => {
       store.setActiveSession(plannerId);
     });
@@ -3415,7 +3337,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     listTools(socket);
     await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
 
-    // Start 2 running background Builders + 1 queued background Builder.
     const t1 = await callTool("delegate_task", { task: "Builder one", mode: "background" });
     const t2 = await callTool("delegate_task", { task: "Builder two", mode: "background" });
     const t3 = await callTool("delegate_task", { task: "Builder three", mode: "background" });
@@ -3425,21 +3346,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(heldBuilders).toHaveLength(2));
     await waitForFrame(frame, (f) => f.includes("Esc to cancel builders") && f.includes("Builder three"));
 
-    // 1. Ctrl+Enter force-send while Planner is idle does NOT cancel Builders.
     await writeKeys(instance, ["idle force", "\u001b[13;5u"]);
     await waitForFrame(frame, (f) => f.includes("ok:idle force"));
     expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
     expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
     expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
 
-    // 2. Ctrl+X Ctrl+S chord while Planner is idle does NOT cancel Builders.
     await writeKeys(instance, ["chord force", "\u0018", "\u0013"]);
     await waitForFrame(frame, (f) => f.includes("ok:chord force"));
     expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
     expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
     expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
 
-    // 3. Hidden keepalive preemption by a real user prompt does NOT cancel Builders.
     const keepalivePromise = client
       .sendPrompt(plannerId, "keepalive ping", { internalKeepalive: true })
       .catch(() => {});
@@ -3451,14 +3369,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
     expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
 
-    // 4. First Ctrl+C on empty prompt arms exit notice mentioning active background builders without cancelling them.
     await writeKeys(instance, ["\u0003"]);
     await waitForFrame(frame, (f) => f.includes("Press Ctrl+C again to exit") && f.includes("background builder"));
     expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("running");
     expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
 
-    // 5. A Builder waiting for approval surfaces in Planner's ActivityDock and Footer attention badge;
-    //    switching to that Builder and pressing Esc cancels ONLY that Builder's permission/turn while Builder 2 keeps running.
     const builder1Id = heldBuilders[0]!.sid;
     await act(async () => {
       store.setPendingPermission(builder1Id, {
@@ -3483,7 +3398,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
     await vi.waitFor(async () => expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("running"));
 
-    // Return to idle Planner: Esc cancels remaining Builders without sending a spurious session/cancel to Planner.
     await act(async () => {
       store.setActiveSession(plannerId);
     });
@@ -3501,7 +3415,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     ).length;
     expect(plannerCancelsAfter).toBe(plannerCancelsBefore);
 
-    // Every cancelled task produced exactly one local cancellation notice in parent's transcript.
     const notices = store.getSession(plannerId)!.entries.filter((e) => e.role === "system");
     for (const id of [taskId1, taskId2, taskId3]) {
       expect(notices.filter((e) => e.text.includes(id))).toHaveLength(1);
@@ -3548,7 +3461,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
 
-    // 1. /reload disposes tasks and clears background UI with no stale notices.
     plannerId = await client.createSession("/workspace/app", { role: "planner" });
     await act(async () => {
       store.setActiveSession(plannerId);
@@ -3574,7 +3486,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         ),
     ).toHaveLength(0);
 
-    // 2. Parent close disposes tasks with no stale notices.
     const planner2 = await client.createSession("/workspace/app", { role: "planner" });
     await act(async () => {
       store.setActiveSession(planner2);
@@ -3591,7 +3502,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(store.getSession(planner2)).toBeUndefined();
 
-    // 3. Backend crash disposes tasks with no stale notices.
     const planner3 = await client.createSession("/workspace/app", { role: "planner" });
     await act(async () => {
       store.setActiveSession(planner3);
@@ -3624,12 +3534,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore: configStore });
 
-    // Plain session (role undefined) must NOT show Orch: even when orchestrator.enabled is true
     await vi.waitFor(() => {
       expect(instance.lastFrame() ?? "").not.toContain("Orch:");
     });
 
-    // Labeling the session a planner shows Orch: in the Footer, without a builder count: it has no shim
     await act(async () => {
       store.setSessionRole(sessionId!, "planner");
     });
@@ -3637,12 +3545,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").toContain("Orch: not attached");
     });
 
-    // Switching back to a regular model via /model clears role and removes Orch: from Footer
     await typeAndSubmit(instance, "/model");
     await vi.waitFor(() => {
       expect(instance.lastFrame() ?? "").toContain("Select model");
     });
-    // Orchestrator is focused initially; press Up to highlight Gemini 4 Neon and Enter to select
     await writeKeys(instance, ["\u001b[A", "\r"]);
     await vi.waitFor(() => {
       expect(store.getSession(sessionId!)?.role).toBeUndefined();
@@ -3666,7 +3572,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const { server, store, client } = await mountRealApp();
     const bgId = await client.createSession("/workspace/app");
     const child = server.children[0]!;
-    // BEL, an OSC 52 clipboard write and an 8-bit OSC around the real title.
     child.notify("session/update", {
       sessionId: bgId,
       update: { sessionUpdate: "session_info_update", title: "Server\u0007\u001b]52;c;cHdu\u0007\u009d0;bad\u009c" },
@@ -3883,7 +3788,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (f) => f.includes("new boom"),
       );
       expect(loadPromptHistory(file)).toEqual([]);
-      // The draft survives the failure; the retry records it once.
       failNew = false;
       await writeKeys(instance, ["\r"]);
       await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
@@ -3989,7 +3893,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   });
 
   it.each([
-    // Roomy enough for the full modal, with its "Command:" label.
     [80, 24, "Command:", "standard"],
     [80, 24, "Command:", "compact"],
     [80, 15, "echo 0", "standard"],
@@ -4069,7 +3972,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   it("still sends a prompt when the state dir cannot be written, with a banner", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-ro-"));
     try {
-      // A regular file where the state dir should be.
       const stateDir = path.join(dir, "state");
       fs.writeFileSync(stateDir, "");
       const { server, instance } = await mountRealApp(
@@ -4082,7 +3984,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         () => instance.lastFrame() ?? "",
         (f) => f.includes("Couldn't save history.json"),
       );
-      // The prompt is still recalled in this run.
       await writeKeys(instance, ["\u001b[A"]);
       await waitForFrame(
         () => instance.lastFrame() ?? "",
@@ -4369,7 +4270,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   });
 
   describe("launch folder vs project root", () => {
-    /** The prompt line of the last frame, without the `> ` marker. */
     const promptLine = (instance: ReturnType<typeof render>) =>
       (instance.lastFrame() ?? "")
         .split("\n")
@@ -4442,14 +4342,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
       const newCwds = () => server.requests.filter((r) => r.method === "session/new").map((r) => r.params.cwd);
 
-      // The Agents view shows the row saved under the project root, and `+ New session` uses the launch folder.
       await writeKeys(instance, ["\u001b[D"]);
       await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Saved at the root"));
       await writeKeys(instance, ["\u001b[B", "\r"]);
       await vi.waitFor(() => expect(newCwds()).toEqual(["/repo/pkg"]));
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-1"));
 
-      // `/new` starts beside the active session, in its folder.
       await typeAndSubmit(instance, "/new");
       await vi.waitFor(() => expect(newCwds()).toEqual(["/repo/pkg", "/repo/pkg"]));
 
@@ -4499,7 +4397,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
       expect(instance.lastFrame() ?? "").not.toContain("a/x.txt");
 
-      // Switch to a session in b: its files are listed, and a's are not, in any frame after the switch.
       await writeKeys(instance, ["\u007f", "\u007f"]);
       const second = await client.createSession(path.join(repo, "b"));
       const framesBefore = (instance as { frames: string[] }).frames.length;
@@ -4587,27 +4484,21 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         { workspaceRoot, openSessionsStore, localHistoryStore },
       );
 
-      // First prompt persists sessionId in open-sessions.json.
       await typeAndSubmit(instance, "First prompt");
       await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
       await vi.waitFor(() =>
         expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).toContain(sessionId),
       );
 
-      // Another process closes sessionId in open-sessions.json.
       const otherProcessStore = createLocalOpenSessionsStore(openFile);
       otherProcessStore.remove(workspaceRoot, sessionId!);
       expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).not.toContain(sessionId);
 
-      // UI synchronization triggers an update for the same sessionId (/rename, /color):
-      // stale same-ID upsert must NOT resurrect the closed session on disk.
       await typeAndSubmit(instance, "/rename Still open locally");
       await typeAndSubmit(instance, "/color teal");
       await vi.waitFor(() => expect(store.getSessionLocalMeta(sessionId!)?.title).toBe("Still open locally"));
       expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).not.toContain(sessionId);
 
-      // Hold an exclusive lock on history.json: sending a prompt still completes immediately
-      // without blocking input, and commits once the lock is released.
       const heldLock = tryAcquireFileLock(histFile);
       expect(heldLock.status).toBe("acquired");
       if (heldLock.status !== "acquired") return;
@@ -4711,7 +4602,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           if (expected) {
             await waitForFrame(tty.getLastFrame, (f) => f.includes(expected));
             const frame = tty.getLastFrame();
-            // Warning appears above the prompt box, before any message is sent.
             expect(frame.indexOf(expected)).toBeLessThan(frame.lastIndexOf("╭"));
           } else {
             await flushMicrotasks();
@@ -4761,11 +4651,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             expect(resolvers.get("/workspace/repo/a")?.length).toBe(1);
             expect(resolvers.get("/workspace/repo/b")?.length).toBe(1);
           });
-          // CheckoutCache limits concurrency to 2, so the 3rd folder stays queued until one finishes.
           expect(readCheckout).toHaveBeenCalledTimes(2);
           expect(tty.getLastFrame()).not.toContain("Shares ");
 
-          // Send a prompt while Git lookups are still pending: must not wait and must be unchanged.
           await act(async () => {
             tty.stdin.write("hello without git wait\r");
           });
@@ -4773,7 +4661,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "hello without git wait" }]);
           await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
 
-          // Resolve late lookups: s1 and s2 share /workspace/repo; s3 is a distinct worktree.
           await act(async () => {
             resolveAll("/workspace/repo/a", gitCheckout("/workspace/repo/a", "/workspace/repo"));
             resolveAll("/workspace/repo/b", gitCheckout("/workspace/repo/b", "/workspace/repo"));
@@ -4787,19 +4674,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           });
           await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1 other session"));
 
-          // Switch to s3 (distinct worktree): warning disappears.
           await act(async () => {
             store.setActiveSession(s3);
           });
           await waitForFrame(tty.getLastFrame, (f) => !f.includes("Shares repo"));
 
-          // Switch back to s1: warning reappears immediately from cache.
           await act(async () => {
             store.setActiveSession(s1);
           });
           await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1 other session"));
 
-          // Close s2: no other team shares /workspace/repo anymore; warning disappears without extra lookups.
           const callsBeforeClose = readCheckout.mock.calls.length;
           await act(async () => {
             store.removeSession(s2);
@@ -4831,7 +4715,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         const s1 = await client.createSession("/workspace/repo");
         store.setActiveSession(s1);
 
-        // Narrow & short terminal (30x12): Footer drops routine hints, warning stays visible and within 12 rows.
         const tty = await renderTty(
           React.createElement(App, {
             store,
@@ -4845,10 +4728,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1"));
           const chatFrame = tty.getLastFrame();
           expect(chatFrame.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(12);
-          // Routine footer hints are dropped at 30 columns, yet the shared-files warning remains visible.
           expect(chatFrame).not.toContain("? for shortcuts");
 
-          // Submitting a prompt while warned sends the exact text unchanged to agy.
           await act(async () => {
             tty.stdin.write("ship it\r");
           });
@@ -4856,7 +4737,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "ship it" }]);
           await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
 
-          // Open Agents (← on empty prompt) and verify Agents agrees with chat on the shared warning.
           await act(async () => {
             tty.stdin.write("\u001b[D");
           });

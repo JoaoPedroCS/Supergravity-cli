@@ -13,10 +13,8 @@ export interface CopyTarget {
 
 const DEFAULT_MAX_RECENT_REPLIES = 5;
 
-/** Clipboard writer: resolves `true` when only OSC 52 was sent, so delivery is unconfirmed. */
 export type ClipboardTextWriter = (text: string) => Promise<boolean | void>;
 
-/** The notice after a copy: OSC 52 alone cannot confirm the terminal took the text. */
 export function copyNotice(osc52Only: boolean | void, copied: string): string {
   return osc52Only === true ? "Sent to terminal clipboard (OSC 52)" : copied;
 }
@@ -25,10 +23,6 @@ function formatPreview(text: string): string {
   return collapseWhitespace(stripTerminalControls(text.slice(0, 4096), { keepLayout: true })).slice(0, 256);
 }
 
-/**
- * Extract copyable targets from the transcript in reverse chronological order:
- * the newest assistant response, its fenced code blocks, then older recent replies.
- */
 export function extractCopyTargets(
   entries: readonly TranscriptEntry[],
   maxRecentReplies = DEFAULT_MAX_RECENT_REPLIES,

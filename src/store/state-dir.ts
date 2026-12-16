@@ -35,7 +35,6 @@ function resolveStateHome(
   return p.join(effectiveHome, ".local", "state");
 }
 
-/** `$XDG_STATE_HOME/supergravity` (fallback `~/.local/state/supergravity` or `%LOCALAPPDATA%\supergravity`). */
 export function resolveStateDir(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
@@ -44,7 +43,6 @@ export function resolveStateDir(
   return pathApi(platform).join(resolveStateHome(env, homeDir, platform), "supergravity");
 }
 
-/** `<stateDir>/quota-cache.json`: last successful quota snapshot. */
 export function resolveQuotaCachePath(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
@@ -53,7 +51,6 @@ export function resolveQuotaCachePath(
   return pathApi(platform).join(resolveStateDir(env, homeDir, platform), "quota-cache.json");
 }
 
-/** `<stateDir>/stats.jsonl`: policy-safe local turn & token usage stats (append-only). */
 export function resolveStatsPath(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
@@ -62,7 +59,6 @@ export function resolveStatsPath(
   return pathApi(platform).join(resolveStateDir(env, homeDir, platform), "stats.jsonl");
 }
 
-/** Pre-rename state directory: `<stateHome>/anti-friction`. */
 export function resolveLegacyStateDir(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
@@ -71,10 +67,6 @@ export function resolveLegacyStateDir(
   return pathApi(platform).join(resolveStateHome(env, homeDir, platform), "anti-friction");
 }
 
-/**
- * Rename the legacy `anti-friction` state directory to `supergravity` when only
- * the legacy one exists. When both exist, neither is touched.
- */
 export function migrateLegacyStateDir(env: NodeJS.ProcessEnv = process.env, homeDir?: string): StateMigrationResult {
   const stateDir = resolveStateDir(env, homeDir);
   const legacyDir = resolveLegacyStateDir(env, homeDir);

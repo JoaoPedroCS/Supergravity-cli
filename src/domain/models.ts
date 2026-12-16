@@ -10,10 +10,8 @@ export const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")}
 
 export const AGY_DEFAULT_BLUE = "#4285F4";
 
-/** The agy version whose model catalog, default efforts, and Orchestrator presets were last verified. */
 export const CATALOG_VERIFIED_AGY = "1.5.25";
 
-/** Catalog IDs kept for older or account-specific sessions rather than the 1.5.25 8-model baseline. */
 export const LEGACY_MODEL_IDS: readonly string[] = ["gemini-4-argon", "claude-fable-5-2", "claude-haiku-5-5"];
 
 export type ModelFamily =
@@ -112,10 +110,6 @@ function claudeEntry(opts: {
   };
 }
 
-/**
- * Single authoritative catalog for model families, palettes, tiles, art keys,
- * default efforts, official use-cases, and Orchestrator presets.
- */
 export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   {
     officialModelId: "gemini-pro-orchestrator-neon",
@@ -381,7 +375,6 @@ for (const { officialModelId, aliases, spec } of MODEL_CATALOG) {
     officialIds.push(id);
     catalogById.set(id, spec);
   }
-  // Aliases retain the model's presentation but have no published use-case of their own.
   for (const alias of aliases ?? []) {
     catalogById.set(baseModelId(alias), { ...spec, useCase: null });
   }
@@ -391,22 +384,15 @@ export function resolveModelSpec(modelId: string): ModelSpec {
   return catalogById.get(baseModelId(modelId)) ?? UNKNOWN_MODEL_SPEC;
 }
 
-/** Return true when `value` is one of the supported discrete effort levels. */
 export function isValidEffortLevel(value: unknown): value is EffortLevel {
   return typeof value === "string" && VALID_EFFORT_SET.has(value);
 }
 
 export interface CatalogComparison {
-  /** Normalized advertised base IDs not present as an exact official ID or explicit alias in `MODEL_CATALOG`. */
   unknown: string[];
-  /** Catalog `officialModelId`s absent from this advertised list (may reflect account tier, not retirement). */
   neverAdvertised: string[];
 }
 
-/**
- * Compare advertised model IDs against exact normalized catalog IDs and explicit aliases
- * (never broad substring matchers, so a new model ID cannot silently inherit known artwork).
- */
 export function compareCatalog(advertisedIds: readonly string[]): CatalogComparison {
   const advertisedSet = new Set<string>();
   const unknown: string[] = [];
@@ -423,7 +409,6 @@ export function compareCatalog(advertisedIds: readonly string[]): CatalogCompari
   return { unknown, neverAdvertised };
 }
 
-/** Return true when `agyVersion` has the same `major.minor` as `CATALOG_VERIFIED_AGY`. */
 export function isCatalogVersionMatch(agyVersion: string | undefined): boolean {
   if (!agyVersion) return false;
   const parseMajorMinor = (v: string): [number, number] | null => {
@@ -435,27 +420,20 @@ export function isCatalogVersionMatch(agyVersion: string | undefined): boolean {
   return actual !== null && verified !== null && actual[0] === verified[0] && actual[1] === verified[1];
 }
 
-/** Trim, lowercase and strip one trailing `-<effort>` suffix from a model ID. */
 export function baseModelId(modelId: string): string {
   return modelId.trim().toLowerCase().replace(EFFORT_SUFFIX_RE, "");
 }
 
-/** Return true when `modelId` identifies a Claude model family. */
 export function isClaudeModel(modelId: string): boolean {
   return /claude|opus|sonnet|haiku|fable/i.test(modelId);
 }
 
-/** Return true when `modelId` identifies a fixed-effort Orchestrator preset. */
 export function isOrchestratorModel(modelId: string): boolean {
   return /orchestrator/i.test(modelId);
 }
 
 export type QuotaPool = "gemini" | "third_party";
 
-/**
- * Quota-specific pool for a model. Intentionally broader than `isClaudeModel`:
- * GPT models share the third-party pool.
- */
 export function quotaPoolForModel(modelId: string): QuotaPool | null {
   if (isClaudeModel(modelId) || /gpt/i.test(modelId)) {
     return "third_party";
@@ -466,10 +444,6 @@ export function quotaPoolForModel(modelId: string): QuotaPool | null {
   return null;
 }
 
-/**
- * Map ACP's expanded `models.availableModels` entries onto the base IDs from
- * `configOptions[id="model"]`, returning levels ordered by `VALID_EFFORT_LEVELS`.
- */
 export function extractModelThoughtLevels(
   rawModels: readonly { modelId: string }[],
   baseModelIds: readonly string[],
@@ -482,7 +456,6 @@ export function extractModelThoughtLevels(
   }
 
   const baseSet = new Set(baseModelIds);
-  // Check longer base IDs before shorter prefixes so overlapping prefixes cannot misbind.
   const sortedBases = [...baseSet].sort((a, b) => b.length - a.length);
 
   for (const entry of rawModels) {
@@ -512,7 +485,6 @@ export function extractModelThoughtLevels(
   return result;
 }
 
-/** Resolve the user-facing display name for `modelId`, falling back to the raw ID. */
 export function resolveModelDisplayName(
   modelId: string,
   availableModels: readonly { modelId: string; name: string }[],

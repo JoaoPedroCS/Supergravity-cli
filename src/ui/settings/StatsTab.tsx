@@ -1,10 +1,10 @@
-import React, { useMemo } from "react";
 import { Box, Text } from "ink";
-import { useShowHints } from "../hint-preference.js";
+import React, { useMemo } from "react";
 import type { StatsRange, StatsSummary, TurnStatRecord } from "../../store/local-stats.js";
+import { useShowHints } from "../hint-preference.js";
 import { padRight, truncateText } from "../slash-menu-layout.js";
-import { formatTokenCount } from "../token-format.js";
 import { useTheme } from "../theme.js";
+import { formatTokenCount } from "../token-format.js";
 import { groupRuns } from "../use-windowed-list.js";
 import { buildHeatmapGrid } from "./heatmap.js";
 
@@ -159,7 +159,6 @@ export function StatsTabView({
     );
   }
 
-  // Condensed Stats view for tight budgets (contentBudget < 17)
   if (contentBudget <= 3) {
     const topModel = summary.perModel[0];
     const compactRows: React.JSX.Element[] = [
@@ -205,7 +204,6 @@ export function StatsTabView({
     );
   }
 
-  // contentBudget 6..16: range + 1-row heatmap + 3 summary lines + model bars
   const modelBudget = Math.max(0, contentBudget - 5);
   const mediumRichRows: React.JSX.Element[] = [
     <Text key="range" wrap="truncate">
