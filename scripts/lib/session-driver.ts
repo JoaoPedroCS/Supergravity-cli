@@ -96,6 +96,7 @@ export class SessionDriver {
   private readonly waiters = new Set<EventWaiter>();
   private readonly events: DriverEvent[] = [];
   private readonly cursors = new Map<string, SessionCursor>();
+  private readonly preparing = new Set<string>();
   private readonly activeParentTurns = new Map<string, TurnAccumulator>();
   private readonly outstandingChildTasks = new Map<string, Set<string>>();
   private readonly expectedModes = new Map<string, string | undefined>();
@@ -248,7 +249,7 @@ export class SessionDriver {
       const role = options.settings?.role;
       const sid = await engine.client.createSession(targetCwd, role !== undefined ? { role } : undefined);
       this.syncAllSessions();
-      await this.verifySettings(engine, sid, options.settings, { teardownOnFailure: false });
+      await this.verifySettings(engine, sid, options.settings);
       this.expectedModes.set(sid, options.settings?.modeId);
       if (options.activate) {
         engine.store.setActiveSession(sid);
@@ -283,26 +284,38 @@ export class SessionDriver {
       throw new SessionDriverError("NOT_STARTED", "No active session to send prompt to");
     }
 
-    this.syncAllSessions();
-    const invariantCheck = assertPromptProtocolInvariants({
-      engine,
-      sessionId: targetSessionId,
-      text,
-      stopSignal: this.stopAbort.signal,
-      waitTimeoutMs: this.bounds.waitTimeoutMs,
-      emit: (payload) => this.emit(payload),
-    });
-    if (invariantCheck) {
-      await invariantCheck;
+    if (this.preparing.has(targetSessionId) || this.activeParentTurns.has(targetSessionId)) {
+      throw new SessionDriverError("INVALID_STATE", "A turn is already active for this session");
     }
+    const timeoutMs = clampPositiveInt(options.timeoutMs, this.bounds.waitTimeoutMs);
+    this.preparing.add(targetSessionId);
+    try {
+      this.syncAllSessions();
+      const invariantCheck = assertPromptProtocolInvariants({
+        engine,
+        sessionId: targetSessionId,
+        text,
+        stopSignal: this.stopAbort.signal,
+        waitTimeoutMs: timeoutMs,
+        emit: (payload) => this.emit(payload),
+      });
+      if (invariantCheck) {
+        await invariantCheck;
+      }
 
-    const requestedMode = options.modeId ?? this.expectedModes.get(targetSessionId);
-    const modeReasons = await verifyEffectiveMode(engine, targetSessionId, requestedMode);
-    if (modeReasons.length > 0) {
-      this.emit({ type: "settings_rejected", sessionId: targetSessionId, reasons: modeReasons });
-      throw new SessionDriverError("SETTINGS_REJECTED", modeReasons.join("; "), { reasons: modeReasons });
+      const requestedMode = options.modeId ?? this.expectedModes.get(targetSessionId);
+      const modeReasons = await this.raceWithBound(
+        verifyEffectiveMode(engine, targetSessionId, requestedMode),
+        timeoutMs,
+        "Checking session mode",
+      );
+      if (modeReasons.length > 0) {
+        this.emit({ type: "settings_rejected", sessionId: targetSessionId, reasons: modeReasons });
+        throw new SessionDriverError("SETTINGS_REJECTED", modeReasons.join("; "), { reasons: modeReasons });
+      }
+    } finally {
+      this.preparing.delete(targetSessionId);
     }
-
     const sessionBeforeSend = engine.store.getSession(targetSessionId);
     const preSendEntryCount = sessionBeforeSend?.entries.length ?? 0;
     if (sessionBeforeSend?.status === "waiting_input") {
@@ -319,7 +332,6 @@ export class SessionDriver {
     };
     this.activeParentTurns.set(targetSessionId, accumulator);
 
-    const timeoutMs = clampPositiveInt(options.timeoutMs, this.bounds.waitTimeoutMs);
     const sendPromise = engine.client.sendPrompt(targetSessionId, text, options.attachments);
     sendPromise.catch(() => {});
     this.emit({ type: "turn_started", sessionId: targetSessionId, turnId });
@@ -445,7 +457,7 @@ export class SessionDriver {
       engine.store.setActiveSession(sessionId);
       this._sessionId = sessionId;
       this.syncAllSessions();
-      await this.verifySettings(engine, sessionId, options.settings, { teardownOnFailure: false });
+      await this.verifySettings(engine, sessionId, options.settings);
       const effectiveMode = options.settings?.modeId ?? (engine.store.getSession(sessionId)?.modeId || undefined);
       this.expectedModes.set(sessionId, effectiveMode);
       return warnings;
@@ -514,84 +526,83 @@ export class SessionDriver {
 
   private async bootEngine(settings?: DriverSessionSettings): Promise<DriverStartResult> {
     const isolation = this._isolation!;
-    seedScenarioConfig(isolation, settings);
+    this.stopAbort.signal.throwIfAborted();
 
     const startupAbort = new AbortController();
     this.startupAbort = startupAbort;
-    let startupTimedOut = false;
     const startupTimer = setTimeout(() => {
-      startupTimedOut = true;
       startupAbort.abort(
         new SessionDriverError("STARTUP_TIMEOUT", `Engine startup timed out after ${this.bounds.startupTimeoutMs}ms`),
       );
     }, this.bounds.startupTimeoutMs);
     startupTimer.unref?.();
 
-    const externalDiagnostics = this.options.bootstrapDeps?.diagnostics;
-    const bootPromise = bootstrapEngine(
-      {
-        isolated: this.options.isolated ?? false,
-        debug: this.options.debug ?? false,
-        cwd: undefined,
-      },
-      {
-        ...this.options.bootstrapDeps,
-        env: isolation.env,
-        launchDir: isolation.workspaceDir,
-        signal: startupAbort.signal,
-        diagnostics: {
-          ...externalDiagnostics,
-          onRedact: (secret) => {
-            this.options.onRedact?.(secret);
-            externalDiagnostics?.onRedact?.(secret);
-          },
-          onBridgeEvent: (bridgeEvent) => {
-            this.handleBridgeEvent(bridgeEvent);
-            externalDiagnostics?.onBridgeEvent?.(bridgeEvent);
-          },
-          onTeardownReady: (teardown) => {
-            this.activeTeardown = teardown;
-            externalDiagnostics?.onTeardownReady?.(teardown);
+    let engine: BootstrappedEngine;
+    try {
+      seedScenarioConfig(isolation, settings);
+      const externalDiagnostics = this.options.bootstrapDeps?.diagnostics;
+      const result = await bootstrapEngine(
+        {
+          isolated: this.options.isolated ?? false,
+          debug: this.options.debug ?? false,
+          cwd: undefined,
+        },
+        {
+          ...this.options.bootstrapDeps,
+          env: isolation.env,
+          launchDir: isolation.workspaceDir,
+          signal: startupAbort.signal,
+          diagnostics: {
+            ...externalDiagnostics,
+            onRedact: (secret) => {
+              this.options.onRedact?.(secret);
+              externalDiagnostics?.onRedact?.(secret);
+            },
+            onBridgeEvent: (bridgeEvent) => {
+              this.handleBridgeEvent(bridgeEvent);
+              externalDiagnostics?.onBridgeEvent?.(bridgeEvent);
+            },
+            onTeardownReady: (teardown) => {
+              this.activeTeardown = teardown;
+              externalDiagnostics?.onTeardownReady?.(teardown);
+            },
           },
         },
-      },
-    );
+      );
 
-    let result: Awaited<typeof bootPromise>;
-    try {
-      result = await bootPromise;
+      if (!result.ok) throw new SessionDriverError("STARTUP_FAILED", result.error);
+      engine = result.engine;
+      this._engine = engine;
+      this.activeTeardown = engine;
+      this._sessionId = engine.sessionId;
+      this.attachEngineSubscriptions(engine);
+      this.syncAllSessions();
+      const { signal } = startupAbort;
+      signal.throwIfAborted();
+      await Promise.race([
+        this.verifySettings(engine, engine.sessionId, settings, false),
+        new Promise<never>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      ]);
+      signal.throwIfAborted();
     } catch (error) {
-      const driverError = startupTimedOut
-        ? new SessionDriverError("STARTUP_TIMEOUT", `Engine startup timed out after ${this.bounds.startupTimeoutMs}ms`)
-        : error instanceof SessionDriverError
-          ? error
-          : new SessionDriverError("STARTUP_FAILED", errorMessage(error));
-      const stopReason: DriverStopReason = startupTimedOut ? "timeout" : "startup_failed";
-      this.emit({ type: "error", code: driverError.code, message: driverError.message });
-      await this.stop({ reason: stopReason, error: driverError.message });
-      throw driverError;
+      const cause = startupAbort.signal.reason ?? error;
+      const failure =
+        cause instanceof SessionDriverError ? cause : new SessionDriverError("STARTUP_FAILED", errorMessage(cause));
+      const reason =
+        failure.code === "STARTUP_TIMEOUT"
+          ? "timeout"
+          : failure.code === "SETTINGS_REJECTED"
+            ? "settings_rejected"
+            : "startup_failed";
+      this.emit({ type: "error", code: failure.code, message: failure.message });
+      await this.stop({ reason, error: failure.message });
+      throw failure;
     } finally {
       clearTimeout(startupTimer);
       this.startupAbort = null;
     }
-
-    if (!result.ok) {
-      const driverError = new SessionDriverError("STARTUP_FAILED", result.error);
-      this.emit({ type: "error", code: driverError.code, message: driverError.message });
-      await this.stop({ reason: "startup_failed", error: driverError.message });
-      throw driverError;
-    }
-
-    const engine = result.engine;
-    this._engine = engine;
-    this.activeTeardown = engine;
-    this._sessionId = engine.sessionId;
-
-    // Subscribe BEFORE applying settings or starting any turn so no event is ever missed.
-    this.attachEngineSubscriptions(engine);
-    this.syncAllSessions();
-
-    await this.verifySettings(engine, engine.sessionId, settings, { teardownOnFailure: true, emitApplied: false });
     this.expectedModes.set(engine.sessionId, settings?.modeId);
 
     this.started = true;
@@ -620,18 +631,7 @@ export class SessionDriver {
       ...(startResult.orchestratorLink ? { orchestratorLink: startResult.orchestratorLink } : {}),
       warnings: startResult.warnings,
     });
-    if (effectiveSession) {
-      this.emit({
-        type: "settings_applied",
-        sessionId: engine.sessionId,
-        modelId: effectiveSession.modelId,
-        effort: effectiveSession.thoughtLevel,
-        modeId: effectiveSession.modeId,
-        permissionPolicy: this.permissionPolicy,
-        ...(effectiveSession.role ? { role: effectiveSession.role } : {}),
-        ...(effectiveSession.orchestratorLink ? { orchestratorLink: effectiveSession.orchestratorLink } : {}),
-      });
-    }
+    if (effectiveSession) this.emitSettings(effectiveSession);
     return startResult;
   }
 
@@ -639,32 +639,28 @@ export class SessionDriver {
     engine: BootstrappedEngine,
     sessionId: string,
     settings: DriverSessionSettings | undefined,
-    options: { teardownOnFailure: boolean; emitApplied?: boolean },
+    emitApplied = true,
   ): Promise<void> {
     const reasons = await applyAndVerifySessionSettings(engine, sessionId, settings);
     if (reasons.length > 0) {
       this.emit({ type: "settings_rejected", sessionId, reasons });
-      const err = new SessionDriverError("SETTINGS_REJECTED", reasons.join("; "), { reasons });
-      if (options.teardownOnFailure) {
-        await this.stop({ reason: "settings_rejected", error: err.message });
-      }
-      throw err;
+      throw new SessionDriverError("SETTINGS_REJECTED", reasons.join("; "), { reasons });
     }
-    if (options.emitApplied !== false) {
-      const effective = engine.store.getSession(sessionId);
-      if (effective) {
-        this.emit({
-          type: "settings_applied",
-          sessionId,
-          modelId: effective.modelId,
-          effort: effective.thoughtLevel,
-          modeId: effective.modeId,
-          permissionPolicy: this.permissionPolicy,
-          ...(effective.role ? { role: effective.role } : {}),
-          ...(effective.orchestratorLink ? { orchestratorLink: effective.orchestratorLink } : {}),
-        });
-      }
-    }
+    const effective = engine.store.getSession(sessionId);
+    if (emitApplied && effective) this.emitSettings(effective);
+  }
+
+  private emitSettings(session: SessionState): void {
+    this.emit({
+      type: "settings_applied",
+      sessionId: session.sessionId,
+      modelId: session.modelId,
+      effort: session.thoughtLevel,
+      modeId: session.modeId,
+      permissionPolicy: this.permissionPolicy,
+      ...(session.role ? { role: session.role } : {}),
+      ...(session.orchestratorLink ? { orchestratorLink: session.orchestratorLink } : {}),
+    });
   }
 
   private handleBridgeEvent(bridgeEvent: McpBridgeEvent): void {

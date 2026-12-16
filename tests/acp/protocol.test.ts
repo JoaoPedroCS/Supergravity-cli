@@ -6033,6 +6033,13 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
       expectedCode: "STARTUP_TIMEOUT",
     },
     {
+      name: "startup timeout on held model verification",
+      settings: { modelId: "claude-opus-5-5" },
+      handlers: { onSetModel: () => {} },
+      startupTimeoutMs: 100,
+      expectedCode: "STARTUP_TIMEOUT",
+    },
+    {
       name: "unavailable model",
       settings: { modelId: "does-not-exist" },
       expectedCode: "SETTINGS_REJECTED",
@@ -6229,6 +6236,17 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     expect(fs.existsSync(iso2.stateHome)).toBe(false);
     assertNoInvariantsOrLiveChildren(ctx2.servers);
 
+    const modeCtx = makeInProcessDeps({ onSetConfigOption: () => {} });
+    const modeDriver = createSessionDriver({ signals: false, bootstrapDeps: modeCtx.bootstrapDeps });
+    cleanups.push(() => modeDriver.stop());
+    await modeDriver.start();
+    await expect(modeDriver.send("held mode", { modeId: "plan", timeoutMs: 50 })).rejects.toMatchObject({
+      code: "WAIT_TIMEOUT",
+    });
+    expect(modeDriver.stopReason).toBe("timeout");
+    expect(modeCtx.servers[0]!.prompts).toEqual([]);
+    assertNoInvariantsOrLiveChildren(modeCtx.servers);
+
     // 3. Shutdown timeout falls back to stopSync()
     let stopSyncCalled = false;
     const ctx3 = makeInProcessDeps(
@@ -6294,6 +6312,12 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     stdoutTarget.emit("error", Object.assign(new Error("EPIPE"), { code: "EPIPE" }));
     expect((await brokenWait).reason).toBe("broken_stdout");
     expect(fs.existsSync(iso5.stateHome)).toBe(false);
+    const closed = new PassThrough();
+    closed.destroy();
+    const d6 = createSessionDriver({ signals: false, outputStream: closed, bootstrapDeps: ctx5.bootstrapDeps });
+    await expect(d6.start()).rejects.toMatchObject({ code: "STOPPED" });
+    expect(d6.stopReason).toBe("broken_stdout");
+    expect(ctx5.servers).toHaveLength(1);
     assertNoInvariantsOrLiveChildren(ctx5.servers);
   });
 });
@@ -7551,6 +7575,8 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     const sid2 = await parallelDriver.createSession();
     const turnA = parallelDriver.send("slow A", { sessionId: started1.sessionId });
     await vi.waitFor(() => expect(held.has(started1.sessionId)).toBe(true));
+    await expect(parallelDriver.send("overlapping A", { sessionId: started1.sessionId })).rejects.toThrow();
+    expect(parallelDriver.isParentTurnRunning(started1.sessionId)).toBe(true);
     // Session B completes independently while session A is still held.
     const turnB = await parallelDriver.send("fast B", { sessionId: sid2 });
     expect(turnB.status).toBe("done");
