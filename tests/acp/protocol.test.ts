@@ -5940,6 +5940,7 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     fs.mkdirSync(path.join(outerStateHome, "anti-friction"), { recursive: true });
 
     let nextSessionNum = 0;
+    let promptCount = 0;
     const { servers, bootstrapDeps } = makeInProcessDeps({
       onSessionNew: (msg, child) => {
         nextSessionNum += 1;
@@ -5947,10 +5948,22 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
       },
       onSessionPrompt: (msg, child) => {
         const sid = String(msg.params?.sessionId ?? "");
+        if (++promptCount === 2) {
+          child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
         // Emit multi-byte UTF-8 emoji chunks exceeding maxOutputBytes to verify safe truncation.
         child.notify("session/update", {
           sessionId: sid,
           update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "🚀🚀🚀🚀🚀" } },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "usage_update", used: 1200, size: 200000 },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "xy" } },
         });
         child.respond(msg.id!, { stopReason: "end_turn" });
       },
@@ -5983,6 +5996,8 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     // Because we subscribed before starting the turn, waitFor resolves immediately for the recorded event.
     const released = await driver.waitFor("turn_released");
     expect(released.sessionId).toBe(started.sessionId);
+
+    expect((await driver.send("empty reply")).output).toBe("");
 
     // Restart reuses ONLY the scenario's own state home; resume restores persisted settings.
     const restarted = await driver.restart();
