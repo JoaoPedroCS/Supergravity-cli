@@ -433,10 +433,14 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
         invariantFailures.push(event.message);
       } else if (event.type === "blocked_input") {
         const { type: _type, seq: _seq, ts: _ts, ...blocked } = event;
-        firstBlockedInput ??= blocked;
-        if (sendInFlight && (event.reason === "permission" || event.sessionId !== sessionId)) {
-          void driver.stop({ reason: "blocked_input", error: event.cause });
+        if (!firstBlockedInput && sendInFlight && (event.reason === "permission" || event.sessionId !== sessionId)) {
+          // The SDK queues the permission response after the request handler returns.
+          setImmediate(() => {
+            if (!sendInFlight) return;
+            void driver.cancel().catch(() => driver.stop({ reason: "blocked_input", error: event.cause }));
+          });
         }
+        firstBlockedInput ??= blocked;
       }
       emitter?.emit(mapDriverEventToHeadless(event));
     },
