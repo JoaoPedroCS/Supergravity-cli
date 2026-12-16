@@ -8,8 +8,10 @@ import { errorMessage } from "../../src/util/guards.js";
 import {
   applyAndVerifySessionSettings,
   clampPositiveInt,
+  installDriverProcessGuards,
   isOutstandingChildStatus,
   matchesDriverEvent,
+  raceWithDriverBound,
   resolveBounds,
   syncSessionSnapshot,
   verifyEffectiveMode,
@@ -19,7 +21,6 @@ import {
   type DriverEventName,
   type DriverEventPayload,
   type DriverPermissionPolicy,
-  type DriverProcessTarget,
   type DriverResumeOptions,
   type DriverResumeResult,
   type DriverSendOptions,
@@ -75,10 +76,6 @@ export type {
   DriverWaitOptions,
   SessionDriverOptions,
 } from "./session-driver-types.js";
-
-function defaultSignals(): readonly NodeJS.Signals[] {
-  return process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
-}
 
 export class SessionDriver {
   private readonly options: SessionDriverOptions;
@@ -811,62 +808,14 @@ export class SessionDriver {
     }
   }
 
-  private async raceWithBound<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let onStopAbort: (() => void) | undefined;
-    let timedOutError: SessionDriverError | null = null;
-    let teardownPromise: Promise<void> | null = null;
-    const stopSignal = this.stopAbort.signal;
-    const stopError = (): Error =>
-      stopSignal.reason instanceof Error
-        ? stopSignal.reason
-        : new SessionDriverError("STOPPED", "SessionDriver stopped");
-
-    const boundPromise = new Promise<never>((_resolve, reject) => {
-      let settled = false;
-      const fail = (error: Error): void => {
-        if (settled) return;
-        settled = true;
-        if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
-        reject(error);
-      };
-
-      if (stopSignal.aborted) {
-        fail(stopError());
-        return;
-      }
-      onStopAbort = () => fail(stopError());
-      stopSignal.addEventListener("abort", onStopAbort, { once: true });
-
-      timer = setTimeout(() => {
-        if (settled) return;
-        if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
-        const err = new SessionDriverError("WAIT_TIMEOUT", `${label} timed out after ${timeoutMs}ms`);
-        timedOutError = err;
-        if (this.bounds.teardownOnTimeout) {
-          teardownPromise = this.stop({ reason: "timeout", error: err.message });
-          void teardownPromise.finally(() => fail(err));
-        } else {
-          fail(err);
-        }
-      }, timeoutMs);
-      timer.unref?.();
+  private raceWithBound<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+    return raceWithDriverBound(promise, {
+      timeoutMs,
+      label,
+      stopSignal: this.stopAbort.signal,
+      teardownOnTimeout: this.bounds.teardownOnTimeout,
+      onTimeoutStop: (message) => this.stop({ reason: "timeout", error: message }),
     });
-
-    try {
-      const value = await Promise.race([promise, boundPromise]);
-      if (timedOutError) {
-        if (teardownPromise) await teardownPromise;
-        throw timedOutError;
-      }
-      if (stopSignal.aborted) {
-        throw stopError();
-      }
-      return value;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
-    }
   }
 
   private async stopEngineOnly(): Promise<void> {
@@ -912,42 +861,20 @@ export class SessionDriver {
 
   private installProcessGuards(): void {
     this.removeProcessGuards();
-    const procTarget: DriverProcessTarget = this.options.processTarget ?? process;
-    const signals = this.options.signals === false ? [] : (this.options.signals ?? defaultSignals());
-
-    for (const sig of signals) {
-      const handler = () => {
-        void this.stop({ reason: "signal", error: `Received signal ${sig}` });
-      };
-      procTarget.on(sig, handler);
-      this.guardUnsubs.push(() => procTarget.removeListener(sig, handler));
-    }
-
-    const onExit = () => {
-      try {
-        (this.activeTeardown ?? this._engine)?.stopSync();
-      } catch {}
-      this._isolation?.cleanup({ keepState: this.options.preserveStateOnStop ?? false });
-    };
-    procTarget.on("exit", onExit);
-    this.guardUnsubs.push(() => procTarget.removeListener("exit", onExit));
-
-    const out = this.options.outputStream;
-    if (out) {
-      const onBrokenStdout = (err?: unknown) => {
-        const message = err ? `Output stream failed: ${errorMessage(err)}` : "Output stream closed";
-        void this.stop({ reason: "broken_stdout", error: message });
-      };
-      out.on("error", onBrokenStdout);
-      out.on("close", onBrokenStdout);
-      this.guardUnsubs.push(() => {
-        out.removeListener("error", onBrokenStdout);
-        out.removeListener("close", onBrokenStdout);
-      });
-      if (out.destroyed || out.writableEnded) {
-        onBrokenStdout();
-      }
-    }
+    this.guardUnsubs = installDriverProcessGuards({
+      ...(this.options.processTarget !== undefined ? { processTarget: this.options.processTarget } : {}),
+      ...(this.options.signals !== undefined ? { signals: this.options.signals } : {}),
+      ...(this.options.outputStream !== undefined ? { outputStream: this.options.outputStream } : {}),
+      onStop: (reason, error) => {
+        void this.stop({ reason, error });
+      },
+      onExit: () => {
+        try {
+          (this.activeTeardown ?? this._engine)?.stopSync();
+        } catch {}
+        this._isolation?.cleanup({ keepState: this.options.preserveStateOnStop ?? false });
+      },
+    });
   }
 
   private removeProcessGuards(): void {
