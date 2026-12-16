@@ -85,6 +85,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `update_steps` checklists parsed, frozen at turn end → FX "task steps parsing"; FX "task steps in the store"; FX "replays task-steps-live.json live"
 - Subagents extracted → FX "extractSubagent"
 - Live turns stamped with time and thought duration, replay not → SS "stamps live turns with timestamps"
+- Post-transition store invariants (`SessionStore.assertInvariants`, Vitest soft assertions, headless `invariant_violation` exit 1, interactive debug channel) and 50-run seeded session/turn/recovery command model → SS "checks the active ID after removal"; SS "reports an invalid snapshot once"; SS "checks a completed batch once"; SS "attributes a violation in a completed async callback"; SS "matches an independent model of open sessions and turns through crash recovery"; P "stops a held prompt on an asynchronous store violation"
 
 ## 5. Approvals and questions (owner: PM)
 - Question guard and batched edits, toggles, navigation and Back → A "guards early Enter"; PM "AskQuestionPicker"
@@ -263,7 +264,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Auto-compact window (`AGY_CLI_AUTO_COMPACT_OVERRIDE`, refreshed on restart) → PS "auto-compact"; P "applies a changed restart override"; PM "notes that a changed auto-compact threshold"
 
 ## 16. State dir and persistence (owner: PS)
-- Concurrent operation replay, private parse errors, dangling links and Windows release retries → PS "concurrent state-file transactions"; PS "per-file state lock"
+- Concurrent operation replay, private parse errors, dangling links, Windows release retries and 50-run seeded state-lock ownership/reclaim command model → PS "concurrent state-file transactions"; PS "per-file state lock"; PS "matches an independent model of file lock ownership, reclaim and cleanup"
 - State dir `$XDG_STATE_HOME/supergravity` / `%LOCALAPPDATA%\supergravity`, one-time `anti-friction/` migration → PS "state-dir"; PS "migrates the legacy dir"
 - Atomic 0600 writes, Windows `EPERM`/`EBUSY` retry → PS "writeFileAtomic"; PS "every state file is 0600"; real Windows locks: manual
 - Write failure keeps memory, shows a banner → PS "state files that cannot be written"; A "still sends a prompt when the state dir cannot be written"
@@ -294,7 +295,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Attention badge, throttled bell, OSC 9 (`notifications`) → CL "background attention (real <App />)"; CL "background attention bell"; A "flags the active session's approval"; A "background OSC 9 alert"; shown by OS: manual
 
 ## 18. Policies and helpers (owners: SP, WU)
-- Files <1000 lines, 5-level AST layering (all JS/TS extensions, implicit JSX runtime, fail-closed dynamic imports), never names `~/.gemini` or a keyring → SP "keeps every src file under 1000 lines"; SP "layer checker:"; SP "selects all JS/TS source extensions"; runtime never reads them: manual
+- Files <1000 lines, 5-level AST layering (all JS/TS extensions, implicit JSX runtime, fail-closed dynamic imports), opaque ID/path boundaries and no unchecked brand casts outside `src/domain/ids.ts`, never names `~/.gemini` or a keyring → SP "keeps every src file under 1000 lines"; SP "layer checker:"; SP "selects all JS/TS source extensions"; SP "rejects unchecked brand casts outside src/domain/ids.ts"; W "domain/ids opaque types and constructors"; W "enforces opaque brand separation at compile time"; runtime never reads them: manual
 - Wire invariants (no capabilities, no prompt wrapper) → FA
 - Semver, fuzzy match, workspace-relative paths → WU "semver"; WU "fuzzyScore"; WU "fuzzyFilter"; WU "workspaceRelativePath"
 - `/diff` reader: staged and unstaged sides, renames, deletions, type changes (two patches, each numbered), empty files added or deleted, a change undone after listing, untracked text/binary/over 1 MiB, spaces, newlines and wildcard names (literal pathspecs), names that aren't UTF-8 kept apart and not shown, unborn branch, conflicts as a summary, inherited relative `GIT_DIR`, links never followed (last component or a folder on the way), no clean filter run (a failed filter query stops the read), one time limit per read, failed line counts reported, no index write or lock left, non-Git folder, no git → WU "/diff working-tree reader"

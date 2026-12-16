@@ -213,5 +213,16 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - A Git process refreshing the Agents view could hold a temporary folder open on Windows. Headless sessions skip those lookups.
   - A single event-loop yield cannot establish that a delegation reached the queue. Cancellation tests wait for a subsequent response on the same MCP socket.
 
+### 0.8.3 — typed boundaries, store invariant checks and ownership models ([PR #16](https://github.com/JoaoPedroCS/Supergravity-cli/pull/16), `e1d1080`, 16 December 2026)
+
+- Internal PDCA milestone; package and CLI versions stay at 0.8.0 with no wire or disk format changes.
+- Added opaque branded types (`SessionId`, `PlannerSessionId`, `BuilderSessionId`, `TaskId`, `SlotId`, `AbsolutePath`, `WorkspaceRoot`) in `src/domain/ids.ts` with `parse*`/`require*` boundary constructors and `asPlannerSessionId`/`asBuilderSessionId` role narrowers, applied across CLI/workspace resolution, ACP decoding, saved-state stores, and orchestrator delegation/reuse. An AST-based static policy and `tsc --noEmit` negative fixture reject unchecked brand casts outside `src/domain/ids.ts`.
+- Added `SessionStore.assertInvariants()` and a UI-free diagnostic interface (`src/store/session-invariants.ts`) checking committed state, active-ID validity on removal, permission ownership, and effective `toolCallOutcome` on interrupted, cut-short, and applied-replay turns while keeping local commands independent and normal interactive runs overhead-free. Vitest wires soft assertions across all tests, headless runs emit a sanitized `invariant_violation` and exit 1, and interactive debug runs log and notify the internal error channel.
+- Added 50-run seeded `fast-check` command models with deterministic replay helpers (`tests/helpers/model-runs.ts`) for `SessionStore` (open, switch, send, permission, answer, cancel, replay, crash, and close) and `state-lock.ts` (busy/dead/unknown PIDs, grace expiry, replacement during reclaim, wrong-token release, and concurrent atomic writes).
+- **Difficulties**
+  - Opaque IDs must be preserved byte-for-byte (including adversarial escape sequences tested by `ResumePicker`) while rejecting empty/whitespace, NUL/CR/LF, and prototype-polluting keys; `SlotId` and `SessionId` unbinding were split so failed slot cleanups never mix types, and `createSession` now validates `sessionId` inside the `try` block so invalid `session/new` responses still unbind the allocated slot.
+  - A normal `end_turn` can leave an outstanding call for a late update or a pending `ask_question` for `waiting_input`, so full-history tool checks run only on applied replay (`replayed: false`) and streaming updates skip historical scans.
+  - Reading generated `fast-check` command lists through a cloning accessor during length checks dropped execution flags; length checks now inspect the original iterable and each command clones its own label to preserve shrink traces.
+
 ## Next
 Planned versions live in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
