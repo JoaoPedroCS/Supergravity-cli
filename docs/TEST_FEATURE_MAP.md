@@ -29,6 +29,16 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Debug log redacts base64 images and the orchestrator bridge token → SP "elides base64 image data"; SP "never writes the orchestrator bridge token"; SP "scrubs a registered secret"; P "debug log scrubs both closed Planners' tokens"; P "with debug off an echoed token cannot reach the transcript"
 - Windows spawn: only drive-absolute or UNC `PATH` folders (relative, empty, `C:rel` and rooted `\x` entries skipped), `.exe`/`.com` > `.cmd`/`.bat` via `ComSpec`, `windowsHide`; a miss is `ENOENT` with a PATH diagnostic before any spawn, in `runAgyCommand` and transport startup → SP "resolveAgySpawn (Windows absolute PATH lookup)"; real Windows: manual
 
+### Internal headless runner (owners P, C)
+
+- Source-only command, TTY-only installed binaries, settings RPCs and Planner attachment → C "keeps headless runner out of the npm package", C "with --cwd, --model, --effort, --mode and --orchestrator"
+- Private state, disposable workspace, explicit folder, bounded startup and shutdown, restart and resume → P "subscribes before send", P "fails cleanly and tears down", P "handles mid-turn cancellation", C "starts in an isolated temp state home", C "accepts explicit --cwd"
+- Verbatim prompts, advertised commands, path exception, local commands and rejected overrides → P "protocol invariant", P "with exit 2 and no prompt sent"
+- Ordered v1 events, bridge and child activity, split credentials, UTF-8 output and bounded diagnostics → P "emits ordered v1 NDJSON", P "redacts secrets, images", P "preserves event ordering and clean NDJSON"
+- Mode verification on reused Builders, one-time approvals, stale FIFO replies and blocked input outside the focused session → P "separates agent mode", P "permission policy", P "drops a stale permission reply", P "observes a blocked Builder"
+- Independent sessions, crash recovery, parent release and follow-up while child work continues → P "exercises two independent sessions", P "tracks parent turn release"
+- Explicit question answers, unsuccessful stops, outstanding work, exit codes 0–3 and process parity → P "handles waiting_input explicitly", C "exit criteria at command boundary", C "captures the same clean-turn scenario result"
+
 ## 2. agy process and ACP (owners: P, SP, W)
 - One shared `agy acp` multiplexed by `sessionId`; parallel turns, no global lock → P "multiplexes concurrent sendPrompt turns"
 - `--isolated` per-session workers → C "applies --process-per-session"
