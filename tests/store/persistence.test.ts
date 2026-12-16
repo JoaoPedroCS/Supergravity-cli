@@ -1,7 +1,9 @@
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VALID_EFFORT_LEVELS } from "../../src/domain/models.js";
 import { writeFileAtomic } from "../../src/store/atomic-file.js";
@@ -14,26 +16,21 @@ import {
   createInMemoryConfigStore,
   createLocalConfigStore,
   DEFAULT_ORCHESTRATOR_CONFIG,
+  type LocalConfig,
+  type LocalConfigStore,
   loadLocalConfig,
   normalizeOrchestratorConfig,
   resolveConfigPath,
   saveLocalConfig,
-  type LocalConfig,
-  type LocalConfigStore,
 } from "../../src/store/local-config.js";
-import {
-  createLocalSessionMetaStore,
-  loadSessionMeta,
-  resolveSessionsMetaPath,
-} from "../../src/store/local-session-meta.js";
 import {
   createLocalHistoryStore,
   historyReadKeys,
   loadPromptHistory,
   MAX_HISTORY_BYTES,
+  MAX_HISTORY_ENTRIES,
   MAX_HISTORY_ENTRIES_PER_CWD,
   MAX_HISTORY_ENTRY_LENGTH,
-  MAX_HISTORY_ENTRIES,
   mergePromptHistory,
   resolveHistoryPath,
 } from "../../src/store/local-history.js";
@@ -44,6 +41,11 @@ import {
   resolveOpenSessionsPath,
   saveOpenSessions,
 } from "../../src/store/local-open-sessions.js";
+import {
+  createLocalSessionMetaStore,
+  loadSessionMeta,
+  resolveSessionsMetaPath,
+} from "../../src/store/local-session-meta.js";
 import { createLocalStatsStore, loadLocalStats } from "../../src/store/local-stats.js";
 import {
   migrateLegacyStateDir,
@@ -53,9 +55,10 @@ import {
   resolveStatsPath,
 } from "../../src/store/state-dir.js";
 import { onStateWriteError } from "../../src/store/state-file.js";
-import { lockPathFor, tryAcquireFileLock } from "../../src/store/state-lock.js";
+import { type FileLockHandle, lockPathFor, tryAcquireFileLock } from "../../src/store/state-lock.js";
 import { isPosix, withPlatform } from "../helpers/env.js";
 import { absPath, sid, wsRoot } from "../helpers/ids.js";
+import { longCommands, modelClock, modelRunOptions } from "../helpers/model-runs.js";
 
 const roots: string[] = [];
 const mk = (): string => {
@@ -1696,6 +1699,7 @@ describe("concurrent state-file transactions (§1.1)", () => {
 
     expect(await ctx.flushB()).toBe(true);
     expect(ctx.readDisk()).toEqual(ctx.expectedDisk);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([name]);
   });
 
   it("exhausted lock retries retain pending ops, report once, and commit on the next mutation", async () => {
@@ -1821,102 +1825,285 @@ describe("concurrent state-file transactions (§1.1)", () => {
 });
 
 describe("per-file state lock (state-lock.ts)", () => {
-  it("enforces ownership-safe release so a handle never removes another owner's lock", () => {
+  const LOCK_PIDS = [101, 102, 103] as const;
+  const LOCK_GRACE_MS = 500;
+  const CLOCK_STEPS = [1, 249, 250, 499, 500] as const;
+  const LIVENESS_STATES = [true, false, undefined] as const;
+
+  type LockOwnerModel =
+    | { kind: "valid"; pid: number; token: string; handle: FileLockHandle; createdAt: number }
+    | { kind: "incomplete"; createdAt: number }
+    | null;
+
+  interface LockModel {
+    pids: Map<number, boolean | undefined>;
+    owner: LockOwnerModel;
+    staleHandles: FileLockHandle[];
+    writes: string[];
+    executed: number;
+    trace: string[];
+    clock: ReturnType<typeof modelClock>;
+  }
+
+  function lockOptions(model: LockModel, pid: number) {
+    return {
+      pid,
+      now: model.clock.now,
+      creatingGraceMs: LOCK_GRACE_MS,
+      isPidAlive: (candidate: number) => model.pids.get(candidate),
+    };
+  }
+
+  function lockCommand(
+    pidIndex: number,
+    choice: number,
+  ): fc.Command<LockModel, string> & { [fc.cloneMethod](): fc.Command<LockModel, string> } {
+    let label = "";
+    return {
+      [fc.cloneMethod]: () => lockCommand(pidIndex, choice),
+      check: () => true,
+      toString: () => label,
+      run(model, file) {
+        const pid = LOCK_PIDS[pidIndex % LOCK_PIDS.length]!;
+        const options: string[] = ["acquire", "setLiveness", "advanceClock"];
+        if (model.owner === null) {
+          options.push("acquire", "writeIncomplete");
+        } else if (model.owner.kind === "valid") {
+          options.push("release", "acquire");
+          if (model.pids.get(model.owner.pid) === true) options.push("writeData");
+          if (model.pids.get(model.owner.pid) === false) options.push("reclaimReplace", "reclaimReplace");
+        } else if (model.clock.now() - model.owner.createdAt >= LOCK_GRACE_MS) {
+          options.push("acquire", "reclaimReplace", "reclaimReplace");
+        }
+        if (model.staleHandles.length > 0) options.push("releaseStale");
+
+        const action = options[choice % options.length]!;
+        label = `${action}(${pid},${choice})`;
+        model.executed++;
+        model.trace.push(label);
+
+        switch (action) {
+          case "acquire": {
+            const res = tryAcquireFileLock(file, lockOptions(model, pid));
+            const canReclaim =
+              model.owner === null ||
+              (model.owner.kind === "valid" && model.pids.get(model.owner.pid) === false) ||
+              (model.owner.kind === "incomplete" && model.clock.now() - model.owner.createdAt >= LOCK_GRACE_MS);
+            if (canReclaim) {
+              assert.equal(res.status, "acquired");
+              if (model.owner?.kind === "valid") model.staleHandles.push(model.owner.handle);
+              model.owner = {
+                kind: "valid",
+                pid,
+                token: res.handle.token,
+                handle: res.handle,
+                createdAt: model.clock.now(),
+              };
+            } else {
+              assert.equal(res.status, "busy");
+              if (model.owner?.kind === "valid") assert.equal(res.ownerPid, model.owner.pid);
+            }
+            break;
+          }
+          case "release": {
+            assert.equal(model.owner?.kind, "valid");
+            assert.equal(model.owner.handle.release(), true);
+            model.staleHandles.push(model.owner.handle);
+            model.owner = null;
+            break;
+          }
+          case "releaseStale": {
+            const stale = model.staleHandles[choice % model.staleHandles.length]!;
+            assert.equal(stale.release(), false);
+            break;
+          }
+          case "setLiveness": {
+            const state = LIVENESS_STATES[choice % LIVENESS_STATES.length];
+            model.pids.set(pid, state);
+            break;
+          }
+          case "advanceClock": {
+            model.clock.advance(CLOCK_STEPS[choice % CLOCK_STEPS.length]!);
+            break;
+          }
+          case "writeIncomplete": {
+            const lock = lockPathFor(file);
+            fs.writeFileSync(lock, "");
+            const created = new Date(model.clock.now());
+            fs.utimesSync(lock, created, created);
+            model.owner = { kind: "incomplete", createdAt: model.clock.now() };
+            break;
+          }
+          case "reclaimReplace": {
+            const excludePid = model.owner?.kind === "valid" ? model.owner.pid : -1;
+            const contenders = LOCK_PIDS.filter((candidate) => candidate !== excludePid);
+            const loserPid = contenders[0]!;
+            const winnerPid = contenders[1]!;
+            const replace = vi.fn(() => {
+              model.pids.set(winnerPid, true);
+              return tryAcquireFileLock(file, lockOptions(model, winnerPid));
+            });
+            const loser = tryAcquireFileLock(file, {
+              ...lockOptions(model, loserPid),
+              beforeReclaim: replace,
+            });
+            assert.equal(loser.status, "busy");
+            assert.equal(replace.mock.results.length, 1);
+            const winner = replace.mock.results[0]!.value;
+            assert.equal(winner.status, "acquired");
+            if (model.owner?.kind === "valid") model.staleHandles.push(model.owner.handle);
+            model.owner = {
+              kind: "valid",
+              pid: winnerPid,
+              token: winner.handle.token,
+              handle: winner.handle,
+              createdAt: model.clock.now(),
+            };
+            break;
+          }
+          case "writeData": {
+            assert.equal(model.owner?.kind, "valid");
+            const entry = `${model.owner.pid}:${model.executed}`;
+            const current: string[] = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+            current.push(entry);
+            writeFileAtomic(file, JSON.stringify(current));
+            model.writes.push(entry);
+            assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), model.writes);
+            break;
+          }
+        }
+
+        if (model.owner === null) {
+          assert.equal(fs.existsSync(lockPathFor(file)), false);
+        } else if (model.owner.kind === "valid") {
+          assert.deepEqual(readOwner(file), {
+            pid: model.owner.pid,
+            token: model.owner.token,
+            createdAt: model.owner.createdAt,
+          });
+        } else {
+          assert.equal(fs.existsSync(lockPathFor(file)), true);
+        }
+      },
+    };
+  }
+
+  it("matches an independent model of file lock ownership, reclaim and cleanup", () => {
+    const command = fc
+      .tuple(fc.nat(LOCK_PIDS.length - 1), fc.nat(41))
+      .map(([pidIndex, choice]) => lockCommand(pidIndex, choice));
+    const counts: number[] = [];
+    const traces: string[][] = [];
+    const runModel = (options: ReturnType<typeof modelRunOptions>) =>
+      fc.assert(
+        fc.property(longCommands(command), (commands) => {
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sg-lock-model-"));
+          const file = path.join(dir, "state.json");
+          const clock = modelClock();
+          const model: LockModel = {
+            pids: new Map(LOCK_PIDS.map((pid) => [pid, true])),
+            owner: null,
+            staleHandles: [],
+            writes: [],
+            executed: 0,
+            trace: [],
+            clock,
+          };
+          try {
+            fc.modelRun(() => ({ model, real: file }), commands);
+            if (model.owner?.kind === "valid") {
+              assert.equal(model.owner.handle.release(), true);
+            } else if (model.owner?.kind === "incomplete") {
+              model.clock.advance(LOCK_GRACE_MS);
+              const cleanup = tryAcquireFileLock(file, lockOptions(model, LOCK_PIDS[0]));
+              assert.equal(cleanup.status, "acquired");
+              assert.equal(cleanup.handle.release(), true);
+            }
+            assert.deepEqual(fs.readdirSync(dir), model.writes.length > 0 ? ["state.json"] : []);
+            counts.push(model.executed);
+            traces.push(model.trace);
+          } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
+        }),
+        options,
+      );
+    runModel(modelRunOptions());
+    if (!process.env.FC_PATH) {
+      expect(Math.min(...counts)).toBeGreaterThanOrEqual(50);
+      expect(Math.max(...counts)).toBeLessThanOrEqual(100);
+      const firstTrace = traces[0];
+      traces.length = 0;
+      runModel(modelRunOptions({ numRuns: 1 }));
+      expect(traces[0]).toEqual(firstTrace);
+    }
+  });
+
+  it("rejects an old handle after the same PID acquires a new token", () => {
     const file = path.join(mk(), "sessions.json");
-    const first = tryAcquireFileLock(file);
-    expect(first.status).toBe("acquired");
-    if (first.status !== "acquired") return;
-
-    const otherPayload = JSON.stringify({ pid: process.pid, token: "other-owner-token", createdAt: Date.now() });
-    fs.writeFileSync(lockPathFor(file), `${otherPayload}\n`, "utf8");
-
+    const clock = modelClock();
+    const first = tryAcquireFileLock(file, { now: clock.now });
+    assert.equal(first.status, "acquired");
+    fs.rmSync(first.handle.lockPath, { recursive: true });
+    const replacement = tryAcquireFileLock(file, { now: clock.now });
+    assert.equal(replacement.status, "acquired");
     expect(first.handle.release()).toBe(false);
-    expect(fs.existsSync(lockPathFor(file))).toBe(true);
-    expect(JSON.parse(fs.readFileSync(lockPathFor(file), "utf8")).token).toBe("other-owner-token");
+    expect(readOwner(file)).toMatchObject({ pid: process.pid, token: replacement.handle.token });
+    expect(replacement.handle.release()).toBe(true);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([]);
   });
 
-  it("never breaks a live or indeterminate owner lock on age alone", () => {
-    const file = path.join(mk(), "sessions.json");
-    const lockPath = lockPathFor(file);
-    const ancientMs = Date.now() - 365 * 24 * 60 * 60 * 1000;
-    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 4242, token: "ancient-live", createdAt: ancientMs })}\n`);
-    fs.utimesSync(lockPath, new Date(ancientMs), new Date(ancientMs));
+  function readOwner(file: string) {
+    const lock = lockPathFor(file);
+    return JSON.parse(fs.readFileSync(fs.statSync(lock).isDirectory() ? path.join(lock, "owner") : lock, "utf8"));
+  }
 
-    const liveResult = tryAcquireFileLock(file, { isPidAlive: () => true });
-    expect(liveResult).toEqual({ status: "busy", ownerPid: 4242 });
-
-    const indeterminateResult = tryAcquireFileLock(file, { isPidAlive: () => undefined });
-    expect(indeterminateResult).toEqual({ status: "busy", ownerPid: 4242 });
-    expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe("ancient-live");
-  });
-
-  it("reclaims a dead owner's lock and handles death during creation with a grace period", () => {
+  function lockFixture(incomplete: boolean) {
     const file = path.join(mk(), "history.json");
-    const lockPath = lockPathFor(file);
+    const lock = lockPathFor(file);
+    const clock = modelClock();
+    const owner = { pid: 4242, token: "original", createdAt: clock.now() };
+    fs.writeFileSync(lock, incomplete ? "" : JSON.stringify(owner));
+    const created = new Date(clock.now());
+    fs.utimesSync(lock, created, created);
+    const options = { now: clock.now, creatingGraceMs: 500, isPidAlive: (pid: number) => pid !== owner.pid };
+    return { file, clock, options, owner };
+  }
 
-    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 999999, token: "dead-owner", createdAt: Date.now() })}\n`);
-    const acquired = tryAcquireFileLock(file, { isPidAlive: (pid) => pid !== 999999 });
-    expect(acquired.status).toBe("acquired");
-    if (acquired.status === "acquired") {
-      expect(acquired.handle.release()).toBe(true);
-    }
-
-    fs.writeFileSync(lockPath, "");
-    const mtime = fs.statSync(lockPath).mtimeMs;
-    const withinGrace = tryAcquireFileLock(file, { now: () => mtime + 100, creatingGraceMs: 500 });
-    expect(withinGrace.status).toBe("busy");
-
-    const afterGrace = tryAcquireFileLock(file, { now: () => mtime + 1000, creatingGraceMs: 500 });
-    expect(afterGrace.status).toBe("acquired");
-    if (afterGrace.status === "acquired") {
-      expect(afterGrace.handle.release()).toBe(true);
-    }
+  it.each([true, undefined])("keeps an old lock when PID liveness is %s", (alive) => {
+    const { file, clock, options, owner } = lockFixture(false);
+    clock.advance(365 * 24 * 60 * 60 * 1000);
+    const result = tryAcquireFileLock(file, { ...options, isPidAlive: () => alive });
+    expect(result).toEqual({ status: "busy", ownerPid: owner.pid });
+    expect(readOwner(file)).toEqual(owner);
   });
 
-  it("prevents competing stale-lock reclaimers from unlinking a winner's freshly acquired live lock", () => {
-    const file = path.join(mk(), "open-sessions.json");
-    const lockPath = lockPathFor(file);
+  it.each(["dead", "incomplete"])("reclaims a %s lock at the first eligible instant", (kind) => {
+    const { file, clock, options } = lockFixture(kind === "incomplete");
+    if (kind === "incomplete") {
+      clock.advance(options.creatingGraceMs - 1);
+      expect(tryAcquireFileLock(file, options)).toEqual({ status: "busy" });
+      clock.advance(1);
+    }
+    const result = tryAcquireFileLock(file, options);
+    assert.equal(result.status, "acquired");
+    expect(readOwner(file)).toMatchObject({ token: result.handle.token, createdAt: clock.now() });
+    expect(result.handle.release()).toBe(true);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([]);
+  });
 
-    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 888888, token: "stale-dead", createdAt: 1 })}\n`);
-    const winnerBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
-    const loser = tryAcquireFileLock(file, {
-      pid: 2222,
-      isPidAlive: (pid) => pid !== 888888,
-      beforeReclaim: () => {
-        winnerBox.result = tryAcquireFileLock(file, {
-          pid: 1111,
-          isPidAlive: (pid) => pid !== 888888,
-        });
-      },
-    });
-    expect(winnerBox.result?.status).toBe("acquired");
+  it.each(["dead", "incomplete"])("preserves a replacement published during reclaim of a %s lock", (kind) => {
+    const { file, clock, options } = lockFixture(kind === "incomplete");
+    clock.advance(options.creatingGraceMs);
+    const replace = vi.fn(() => tryAcquireFileLock(file, { ...options, pid: 1111 }));
+    const loser = tryAcquireFileLock(file, { ...options, pid: 2222, beforeReclaim: replace });
     expect(loser.status).toBe("busy");
-    if (winnerBox.result?.status === "acquired") {
-      expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe(winnerBox.result.handle.token);
-      expect(winnerBox.result.handle.release()).toBe(true);
-    }
-
-    fs.writeFileSync(lockPath, "");
-    const mtime = fs.statSync(lockPath).mtimeMs;
-    const corruptBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
-    const corruptLoser = tryAcquireFileLock(file, {
-      pid: 2222,
-      now: () => mtime + 1000,
-      creatingGraceMs: 500,
-      beforeReclaim: () => {
-        corruptBox.result = tryAcquireFileLock(file, {
-          pid: 1111,
-          now: () => mtime + 1000,
-          creatingGraceMs: 500,
-        });
-      },
-    });
-    expect(corruptBox.result?.status).toBe("acquired");
-    expect(corruptLoser.status).toBe("busy");
-    if (corruptBox.result?.status === "acquired") {
-      expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe(corruptBox.result.handle.token);
-      expect(corruptBox.result.handle.release()).toBe(true);
-    }
+    expect(replace).toHaveBeenCalledOnce();
+    const winner = replace.mock.results[0]!.value;
+    assert.equal(winner.status, "acquired");
+    expect(readOwner(file)).toEqual({ pid: 1111, token: winner.handle.token, createdAt: clock.now() });
+    expect(winner.handle.release()).toBe(true);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([]);
   });
 
   it("publishes complete owner metadata atomically when hardlinks are unsupported and fails closed if rename is also unsupported", () => {

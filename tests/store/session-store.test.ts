@@ -1,25 +1,19 @@
-import { absPath, sid } from "../helpers/ids.js";
-import { parseSessionId } from "../../src/domain/ids.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import fc from "fast-check";
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createInMemorySessionMetaStore, createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
-import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/ask-question.js";
+import fc from "fast-check";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
-import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
+import type { SessionId } from "../../src/domain/ids.js";
+import { parseSessionId } from "../../src/domain/ids.js";
+import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/ask-question.js";
+import { createInMemorySessionMetaStore, createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { sessionViolation } from "../../src/store/session-invariants.js";
-import { SESSION_UPDATE_HANDLERS } from "../../src/store/session-updates.js";
-import {
-  FORBIDDEN_CONTROL_RE,
-  PROPERTY_RUNS,
-  PROPERTY_SEED,
-  splitIntoChunksArb,
-  terminalTextArb,
-} from "../helpers/terminal-text-arb.js";
-import { mapStatusToBadge } from "../../src/store/session-transitions.js";
+import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
 import { FIRST_PROMPT_TITLE_MAX_CHARS, resolveSessionDisplayTitle } from "../../src/store/session-title.js";
+import { mapStatusToBadge } from "../../src/store/session-transitions.js";
+import { SESSION_UPDATE_HANDLERS } from "../../src/store/session-updates.js";
 import type {
   PendingPermission,
   SessionState,
@@ -28,7 +22,15 @@ import type {
   TurnUsage,
 } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
-import { test } from "vitest";
+import { absPath, sid } from "../helpers/ids.js";
+import { longCommands, modelClock, modelRunOptions } from "../helpers/model-runs.js";
+import {
+  FORBIDDEN_CONTROL_RE,
+  PROPERTY_RUNS,
+  PROPERTY_SEED,
+  splitIntoChunksArb,
+  terminalTextArb,
+} from "../helpers/terminal-text-arb.js";
 
 function makeSession(sessionId: string, overrides: Partial<SessionState> = {}): SessionState {
   return {
@@ -88,7 +90,159 @@ const text = (t: string) => ({ type: "text", text: t });
 const userChunk = (content: unknown) => ({ sessionUpdate: "user_message_chunk", content });
 const agentChunk = (t: string) => ({ sessionUpdate: "agent_message_chunk", content: text(t) });
 
+type TurnPhase = "idle" | "thinking" | "waiting_approval" | "interrupted" | "done";
+interface SessionModel {
+  open: Map<SessionId, TurnPhase>;
+  closed: Set<SessionId>;
+  active: SessionId | null;
+  executed: number;
+  trace: string[];
+  clock: ReturnType<typeof modelClock>;
+}
+
+const actions = {
+  closed: ["open"],
+  idle: ["send", "send", "switch", "replay", "close", "crash"],
+  thinking: ["permission", "permission", "switch", "cancel", "finish", "crash", "close"],
+  waiting_approval: ["answer", "answer", "switch", "cancel", "crash", "close"],
+} as const;
+
+function sessionCommand(
+  id: SessionId,
+  choice: number,
+): fc.Command<SessionModel, SessionStore> & { [fc.cloneMethod](): fc.Command<SessionModel, SessionStore> } {
+  let label = "";
+  return {
+    [fc.cloneMethod]: () => sessionCommand(id, choice),
+    check: () => true,
+    toString: () => label,
+    run(model, store) {
+      const phase = model.open.get(id);
+      const options = actions[phase === "interrupted" || phase === "done" ? "idle" : (phase ?? "closed")];
+      const action = options[choice % options.length]!;
+      label = `${action}(${id},${choice})`;
+      model.executed++;
+      model.trace.push(label);
+      model.clock.advance(1);
+      switch (action) {
+        case "open":
+          model.closed.delete(id);
+          model.open.set(id, "idle");
+          store.upsertSession(makeSession(id));
+          break;
+        case "switch":
+          model.active = id;
+          store.setActiveSession(id);
+          break;
+        case "send":
+          model.open.set(id, "thinking");
+          store.beginTurn(id, `prompt ${model.executed}`);
+          break;
+        case "permission":
+          model.open.set(id, "waiting_approval");
+          store.setPendingPermission(id, { sessionId: id, toolCallId: "tool", title: "Run", options: [] });
+          break;
+        case "answer":
+          model.open.set(id, "thinking");
+          store.setPendingPermission(id, null);
+          break;
+        case "finish":
+        case "cancel":
+          model.open.set(id, action === "finish" ? "done" : "interrupted");
+          store.completeTurn(id, action === "finish" ? "end_turn" : "cancelled");
+          break;
+        case "replay":
+          model.open.set(id, "idle");
+          store.resetTranscript(id);
+          store.beginLoad(id);
+          store.applySessionUpdate(id, userChunk(text("history")));
+          store.applySessionUpdate(id, agentChunk("reply"));
+          store.finishLoad(id, META, { replayed: false });
+          expect(store.getSession(id)?.entries.map((entry) => entry.text)).toEqual(["history", "reply"]);
+          break;
+        case "crash":
+          store.markAllInFlightInterrupted("crash");
+          for (const [key, state] of model.open) {
+            if (state === "thinking" || state === "waiting_approval") model.open.set(key, "interrupted");
+          }
+          for (const closed of model.closed) {
+            store.applySessionUpdate(closed, agentChunk("late reply"));
+            store.finishLoad(closed, META, { replayed: true });
+            assert.equal(store.getSession(closed), undefined);
+          }
+          for (const session of store.listSessions()) {
+            store.beginLoad(session.sessionId);
+            store.finishLoad(session.sessionId, META, { replayed: true });
+          }
+          break;
+        case "close":
+          model.open.delete(id);
+          model.closed.add(id);
+          if (model.active === id) model.active = model.open.keys().next().value ?? null;
+          store.removeSession(id);
+          break;
+      }
+      store.assertInvariants();
+      assert.equal(store.getActiveSessionId(), model.active);
+      assert.deepEqual(
+        store.listSessions().map((s) => [s.sessionId, s.status, s.activeTurn !== null, s.pendingPermission?.sessionId]),
+        Array.from(model.open, ([key, state]) => [
+          key,
+          state,
+          state === "thinking" || state === "waiting_approval",
+          state === "waiting_approval" ? key : undefined,
+        ]),
+      );
+    },
+  };
+}
+
 describe("SessionStore", () => {
+  it("matches an independent model of open sessions and turns through crash recovery", () => {
+    const command = fc
+      .tuple(fc.constantFrom("a", "b", "c"), fc.nat(41))
+      .map(([id, choice]) => sessionCommand(sid(id), choice));
+    const counts: number[] = [];
+    const traces: string[][] = [];
+    const runModel = (options: ReturnType<typeof modelRunOptions>) =>
+      fc.assert(
+        fc.property(longCommands(command), (commands) => {
+          const clock = modelClock();
+          const model: SessionModel = {
+            open: new Map(),
+            closed: new Set(),
+            active: null,
+            executed: 0,
+            trace: [],
+            clock,
+          };
+          const real = new SessionStore({
+            now: clock.now,
+            onInvariantViolation(message) {
+              throw new Error(message);
+            },
+          });
+          try {
+            fc.modelRun(() => ({ model, real }), commands);
+            counts.push(model.executed);
+            traces.push(model.trace);
+          } finally {
+            real.dispose();
+          }
+        }),
+        options,
+      );
+    runModel(modelRunOptions());
+    if (!process.env.FC_PATH) {
+      expect(Math.min(...counts)).toBeGreaterThanOrEqual(50);
+      expect(Math.max(...counts)).toBeLessThanOrEqual(100);
+      const firstTrace = traces[0];
+      traces.length = 0;
+      runModel(modelRunOptions({ numRuns: 1 }));
+      expect(traces[0]).toEqual(firstTrace);
+    }
+  });
+
   it.fails("attributes a violation in a completed async callback to the owning test", async () => {
     const store = new SessionStore();
     await Promise.resolve()
