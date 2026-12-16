@@ -84,6 +84,8 @@ function removeDirQuiet(dirPath: string): void {
   }
 }
 
+const SCENARIO_MARKER = ".sgy-driver-state";
+
 function validateExistingStateHome(raw: string): string {
   if (!path.isAbsolute(raw)) {
     throw new SessionDriverError("INVALID_STATE", `Scenario stateHome must be an absolute path: ${raw}`);
@@ -97,6 +99,15 @@ function validateExistingStateHome(raw: string): string {
   } catch (error) {
     if (error instanceof SessionDriverError) throw error;
     throw new SessionDriverError("INVALID_STATE", `Scenario stateHome does not exist: ${raw}`);
+  }
+  const marker = fs.lstatSync(path.join(real, SCENARIO_MARKER), { throwIfNoEntry: false });
+  if (!marker?.isFile()) {
+    throw new SessionDriverError("INVALID_STATE", "Only a saved driver state home can be reopened");
+  }
+  for (const name of ["supergravity", "anti-friction"]) {
+    if (fs.lstatSync(path.join(real, name), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new SessionDriverError("INVALID_STATE", "Scenario state directories cannot be symbolic links");
+    }
   }
   return real;
 }
@@ -132,6 +143,12 @@ export function allocateSessionIsolation(options: SessionIsolationOptions = {}):
       stateHome = validateExistingStateHome(options.stateHome);
     } else {
       stateHome = realPathOrSelf(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-driver-state-")));
+      try {
+        fs.writeFileSync(path.join(stateHome, SCENARIO_MARKER), "", { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        removeDirQuiet(stateHome);
+        throw error;
+      }
       ownsStateHome = true;
       if (platform !== "win32") {
         try {
