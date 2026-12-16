@@ -287,14 +287,14 @@ function classifyTurnResult(
       error: turn.error ?? "Turn was cancelled",
     };
   }
-  if (turn.status === "error" || (turn.stopReason !== undefined && turn.stopReason !== "end_turn")) {
+  if (turn.status === "error" || turn.stopReason !== "end_turn") {
     return {
       ok: false,
       exitCode: 1,
       outcome: "runtime_error",
       error:
         turn.error ??
-        (turn.stopReason ? `Turn ended with stopReason '${turn.stopReason}'` : "Turn ended with error status"),
+        (turn.stopReason ? `Turn ended with stopReason '${turn.stopReason}'` : "Turn ended without a stop reason"),
     };
   }
   if (turn.outstandingChildTaskIds.length > 0) {
@@ -434,7 +434,7 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
       } else if (event.type === "blocked_input") {
         const { type: _type, seq: _seq, ts: _ts, ...blocked } = event;
         firstBlockedInput ??= blocked;
-        if (event.reason === "permission" && sendInFlight) {
+        if (sendInFlight && (event.reason === "permission" || event.sessionId !== sessionId)) {
           void driver.stop({ reason: "blocked_input", error: event.cause });
         }
       }
