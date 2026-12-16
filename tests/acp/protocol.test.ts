@@ -6740,8 +6740,37 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
       expectedOutcome: "preflight_failed",
     },
     {
+      name: "unadvertised effort suffix on the current model",
+      argv: ["-p", "ping", "--json", "--model", "gemini-4-neon-low"],
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
       name: "unadvertised --model",
       argv: ["-p", "ping", "--json", "--model", "does-not-exist"],
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "missing mode metadata and rejected default",
+      argv: ["-p", "ping", "--json"],
+      handlers: {
+        onSessionNew: (msg, child) => child.respond(msg.id!, { sessionId: "s-unknown" }),
+        onSetConfigOption: (msg, child) => child.respondError(msg.id!, -32602, "unknown option"),
+      },
+      expectedOutcome: "preflight_failed",
+      expectSettingsRejected: true,
+    },
+    {
+      name: "unknown unattended mode",
+      argv: ["-p", "ping", "--json"],
+      handlers: {
+        onSessionNew: (msg, child) =>
+          child.respond(msg.id!, {
+            sessionId: "s-new-mode",
+            modes: { currentModeId: "always", availableModes: [{ id: "always", name: "Always" }] },
+          }),
+      },
       expectedOutcome: "preflight_failed",
       expectSettingsRejected: true,
     },
@@ -7132,6 +7161,28 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
       expectedExit: 0,
     },
     {
+      name: "changing a supervisor proposal cannot turn a persistent grant into a one-time grant",
+      options: [{ optionId: "persistent", name: "Always allow", kind: "allow_always" }],
+      callback: (request) => {
+        request.proposal.options[0]!.kind = "allow_once";
+        return { action: "approve" };
+      },
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
+      name: "duplicate one-time and persistent option IDs cannot identify a safe grant",
+      options: [
+        { optionId: "shared", name: "Always allow", kind: "allow_always" },
+        { optionId: "shared", name: "Allow once", kind: "allow_once" },
+      ],
+      callback: () => ({ action: "approve" }),
+      expectedWireOutcome: { outcome: "cancelled" },
+      expectedExit: 3,
+      expectBlocked: true,
+    },
+    {
       name: "without a callback cancels pending request and reports blocked input (exit 3)",
       options: [
         { optionId: "opt-once-1", name: "Allow once", kind: "allow_once" },
@@ -7218,7 +7269,7 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
 
       const wrappedCallback = callback
         ? (proposal: DriverPermissionProposal) => {
-            seenProposals.push(proposal);
+            seenProposals.push(structuredClone(proposal));
             return callback(proposal);
           }
         : undefined;

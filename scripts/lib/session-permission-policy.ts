@@ -59,53 +59,28 @@ export interface DriverBlockedInput {
   cause: string;
 }
 
-const AUTO_APPROVING_MODES: ReadonlySet<string> = new Set([
-  "auto",
-  "accept-edits",
-  "yolo",
-  "bypass",
-  "bypasspermissions",
-  "dontask",
-  "auto-approve",
-]);
+const UNATTENDED_MODES = ["default", "plan"];
 
-export function isAutoApprovingMode(modeId: string): boolean {
-  return AUTO_APPROVING_MODES.has(modeId.trim().toLowerCase());
+function offersMode(session: SessionState, mode: string): boolean {
+  return session.availableModes.length === 0
+    ? session.modeId === mode
+    : session.availableModes.some((m) => m.id === mode);
 }
 
-/**
- * Pick a non-auto-approving default mode from a session's advertised modes.
- * Prefers `"default"` when advertised, otherwise the first advertised non-auto-approving mode.
- * Returns `null` when only auto-approving modes are available, or `""` when no mode catalog exists
- * and the session is not in an auto-approving mode.
- */
 export function pickDefaultNonAutoMode(session: SessionState): string | null {
-  if (session.availableModes.length > 0) {
-    if (session.availableModes.some((m) => m.id === "default")) {
-      return "default";
-    }
-    const nonAuto = session.availableModes.find((m) => !isAutoApprovingMode(m.id));
-    return nonAuto ? nonAuto.id : null;
-  }
-  if (session.modeId && isAutoApprovingMode(session.modeId)) {
-    return null;
-  }
-  return session.modeId;
+  if (UNATTENDED_MODES.includes(session.modeId) && offersMode(session, session.modeId)) return session.modeId;
+  return UNATTENDED_MODES.find((mode) => offersMode(session, mode)) ?? null;
 }
 
-/**
- * Select a suitable one-time (`allow_once`) permission option by its actual `optionId`.
- * Never selects a persistent grant (`allow_always`) or any non-`allow_once` option.
- */
 export function selectAllowOnceOption(
   options: readonly PermissionOption[],
   requestedOptionId?: string,
 ): PermissionOption | null {
-  if (requestedOptionId !== undefined) {
-    const match = options.find((opt) => opt.optionId === requestedOptionId);
-    return match && match.kind === "allow_once" ? match : null;
-  }
-  return options.find((opt) => opt.kind === "allow_once") ?? null;
+  const candidate = options.find(
+    (opt) => opt.kind === "allow_once" && (requestedOptionId === undefined || opt.optionId === requestedOptionId),
+  );
+  if (!candidate?.optionId.trim()) return null;
+  return options.some((opt) => opt !== candidate && opt.optionId === candidate.optionId) ? null : candidate;
 }
 
 export function buildPermissionProposal(perm: PendingPermission): DriverPermissionProposal {
@@ -124,13 +99,6 @@ export function buildPermissionProposal(perm: PendingPermission): DriverPermissi
   };
 }
 
-/**
- * Verify (and, if needed, apply) the effective agent mode on a session before sending.
- * - When `requestedModeId` is defined: requires it to be advertised (if a mode catalog exists)
- *   and active in the store.
- * - When `requestedModeId` is undefined: enforces a non-auto-approving default mode (`"default"`
- *   or another advertised non-auto-approving mode), stopping if none is available.
- */
 export async function verifyEffectiveMode(
   engine: BootstrappedEngine,
   sessionId: string,
@@ -142,51 +110,19 @@ export async function verifyEffectiveMode(
     return [`Session ${sessionId} not found in store`];
   }
 
-  if (requestedModeId !== undefined) {
-    const hasCatalog = session.availableModes.length > 0;
-    const listed = !hasCatalog || session.availableModes.some((m) => m.id === requestedModeId);
-    if (!listed) {
-      return [`Mode '${requestedModeId}' is not advertised by agy`];
-    }
-    if (session.modeId !== requestedModeId) {
-      try {
-        await engine.client.setConfigOption(sessionId, "mode", requestedModeId);
-      } catch (error) {
-        return [`Failed to apply mode '${requestedModeId}': ${errorMessage(error)}`];
-      }
-      const afterMode = current();
-      if (afterMode?.modeId !== requestedModeId) {
-        return [`Requested mode '${requestedModeId}' did not take effect (effective: '${afterMode?.modeId ?? ""}')`];
-      }
-    }
-    return [];
-  }
+  const target = requestedModeId ?? pickDefaultNonAutoMode(session);
+  if (!target) return ["No verified non-auto-approving agent mode is available"];
+  if (!offersMode(session, target)) return [`Mode '${target}' is not advertised by agy`];
+  if (session.modeId === target) return [];
 
-  // Default to a non-auto-approving mode when no explicit mode was requested.
-  const currentIsSafe = session.modeId.length > 0 && !isAutoApprovingMode(session.modeId);
-  const currentIsListed =
-    session.availableModes.length === 0 || session.availableModes.some((m) => m.id === session.modeId);
-  if (currentIsSafe && currentIsListed) {
-    return [];
+  try {
+    await engine.client.setConfigOption(sessionId, "mode", target);
+  } catch (error) {
+    return [`Failed to apply mode '${target}': ${errorMessage(error)}`];
   }
-
-  const targetMode = pickDefaultNonAutoMode(session);
-  if (targetMode === null) {
-    return [`No non-auto-approving agent mode is available (effective: '${session.modeId || "unknown"}')`];
-  }
-  if (targetMode.length === 0) {
-    return [];
-  }
-  if (session.modeId !== targetMode) {
-    try {
-      await engine.client.setConfigOption(sessionId, "mode", targetMode);
-    } catch (error) {
-      return [`Failed to apply non-auto-approving mode '${targetMode}': ${errorMessage(error)}`];
-    }
-    const afterMode = current();
-    if (!afterMode || afterMode.modeId !== targetMode || isAutoApprovingMode(afterMode.modeId)) {
-      return [`Non-auto-approving mode '${targetMode}' did not take effect (effective: '${afterMode?.modeId ?? ""}')`];
-    }
+  const after = current();
+  if (after?.modeId !== target || !offersMode(after, target)) {
+    return [`Requested mode '${target}' did not take effect (effective: '${after?.modeId ?? ""}')`];
   }
   return [];
 }
@@ -222,15 +158,17 @@ export async function applyAndVerifySessionSettings(
   let modelChanged = false;
   if (settings?.modelId !== undefined) {
     const targetBase = baseModelId(settings.modelId);
-    const hasCatalog = initial.availableModels.length > 0;
     const listed =
-      !hasCatalog ||
-      initial.availableModels.some((m) => m.modelId === settings.modelId || baseModelId(m.modelId) === targetBase);
+      initial.availableModels.length === 0
+        ? initial.modelId === settings.modelId
+        : initial.availableModels.some(
+            (m) => m.modelId === settings.modelId || baseModelId(m.modelId) === settings.modelId,
+          );
     if (!listed) {
       reasons.push(`Model '${settings.modelId}' is not advertised by agy`);
       return reasons;
     }
-    if (baseModelId(initial.modelId) !== targetBase) {
+    if (initial.modelId !== settings.modelId && baseModelId(initial.modelId) !== settings.modelId) {
       try {
         await engine.client.setModel(sessionId, settings.modelId);
         modelChanged = true;
@@ -258,7 +196,7 @@ export async function applyAndVerifySessionSettings(
     const levels = supportedThoughtLevelsFor(latest, targetModel);
     const hasCatalog = levels !== null || latest.availableThoughtLevels.length > 0;
     const listed = !hasCatalog
-      ? true
+      ? latest.thoughtLevel === settings.effort
       : levels !== null
         ? levels.includes(settings.effort)
         : latest.availableThoughtLevels.some((l) => l.value === settings.effort);
@@ -310,7 +248,7 @@ export function seedScenarioConfig(isolation: SessionIsolation, settings?: Drive
   };
   if (settings?.modeId !== undefined) {
     patch.defaultMode = settings.modeId;
-  } else if (!existed || isAutoApprovingMode(configStore.get().defaultMode)) {
+  } else if (!existed || !UNATTENDED_MODES.includes(configStore.get().defaultMode)) {
     patch.defaultMode = "default";
   }
   if (Object.keys(patch).length > 0) {
@@ -361,7 +299,7 @@ export function dispatchPermissionHead(ctx: PermissionDispatchContext): void {
     return;
   }
 
-  const proposal = buildPermissionProposal(perm);
+  const proposal = buildPermissionProposal(structuredClone(perm));
   let settled = false;
 
   const cleanupTimer = () => {

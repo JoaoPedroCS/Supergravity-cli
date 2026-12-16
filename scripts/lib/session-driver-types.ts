@@ -26,7 +26,6 @@ import type {
 export {
   applyAndVerifySessionSettings,
   buildPermissionProposal,
-  isAutoApprovingMode,
   pickDefaultNonAutoMode,
   selectAllowOnceOption,
   verifyEffectiveMode,
