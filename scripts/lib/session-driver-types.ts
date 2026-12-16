@@ -424,6 +424,7 @@ export interface SessionCursor {
   permissionRequestId?: string;
   permissionToolCallId?: string;
   questionKey: string | null;
+  blockedQuestionEntry?: string;
   usageKey: string | null;
   errorMessage?: string;
 }
@@ -580,6 +581,24 @@ export function syncSessionSnapshot(
         }
       }
     }
+  }
+
+  if (
+    entry &&
+    session.parentSessionId &&
+    !activeTurn &&
+    session.status === "waiting_input" &&
+    cursor.blockedQuestionEntry !== entry.id
+  ) {
+    cursor.blockedQuestionEntry = entry.id;
+    const ask = entry.toolCalls.find((tc) => isAskQuestionToolCall(tc) && tc.status === "pending");
+    emit({
+      type: "blocked_input",
+      reason: "question",
+      sessionId: session.sessionId,
+      ...(ask ? { toolCallId: ask.toolCallId } : {}),
+      cause: "Builder is waiting for user question input",
+    });
   }
 
   const perm = session.pendingPermission;

@@ -757,7 +757,10 @@ export class SessionDriver {
         this.cursors,
         this.activeParentTurns.get(session.sessionId),
         this.bounds.maxOutputBytes,
-        (payload) => this.emit(payload),
+        (payload) => {
+          if (payload.type === "blocked_input") this.recordBlockedInput(payload, session.parentSessionId);
+          this.emit(payload);
+        },
       );
       const perm = session.pendingPermission;
       if (perm) {

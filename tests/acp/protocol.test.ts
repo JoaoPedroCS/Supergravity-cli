@@ -7445,76 +7445,96 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     expect(harness.servers[0]!.invariantErrors).toEqual([]);
   });
 
-  it("observes a blocked Builder permission request even while its Planner has focus and preserves blocked_input across teardown cancellation", async () => {
-    let parentId = "";
-    let builderId = "";
-    const mcpCleanups: Array<() => Promise<void> | void> = [];
-    cleanups.push(async () => {
-      while (mcpCleanups.length > 0) await mcpCleanups.pop()!();
-    });
+  it.each(["permission", "question"] as const)(
+    "observes a blocked Builder %s while its Planner has focus and preserves blocked_input across teardown",
+    async (reason) => {
+      let parentId = "";
+      let builderId = "";
+      const mcpCleanups: Array<() => Promise<void> | void> = [];
+      cleanups.push(async () => {
+        while (mcpCleanups.length > 0) await mcpCleanups.pop()!();
+      });
 
-    const heldPrompts = new Map<string, () => void>();
-    const harness = makeHeadlessHarness({
-      onSessionNew: (msg, child) => {
-        const sid = parentId ? "s-unfocused-builder" : "s-focused-planner";
-        if (!parentId) parentId = sid;
-        else builderId = sid;
-        child.respond(msg.id!, defaultSessionNewPayload(sid));
-      },
-      onSessionPrompt: (msg, child) => {
-        const sid = String(msg.params?.sessionId ?? "");
-        if (sid === parentId) {
+      const heldPrompts = new Map<string, () => void>();
+      const harness = makeHeadlessHarness({
+        onSessionNew: (msg, child) => {
+          const sid = parentId ? "s-unfocused-builder" : "s-focused-planner";
+          if (!parentId) parentId = sid;
+          else builderId = sid;
+          child.respond(msg.id!, defaultSessionNewPayload(sid));
+        },
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          if (sid === parentId) {
+            heldPrompts.set(sid, () => child.respond(msg.id!, { stopReason: "cancelled" }));
+            const newReq = harness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+            void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+              mcpCleanups.push(() => mcp.close());
+              await mcp.callDelegateTask({ task: "builder needing input" }).catch(() => {});
+              if (reason === "question") child.respond(msg.id!, { stopReason: "end_turn" });
+            });
+            return;
+          }
+          if (reason === "question") {
+            child.notify("session/update", {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "builder-question",
+                name: "ask_question",
+                title: "Ask question",
+                status: "pending",
+                rawInput: { questions: [{ question: "Proceed?", options: ["Yes", "No"] }] },
+              },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          // Unfocused Builder requests permission and holds its turn until teardown cancels it.
           heldPrompts.set(sid, () => child.respond(msg.id!, { stopReason: "cancelled" }));
-          const newReq = harness.servers[0]!.requests.find((r) => r.method === "session/new")!;
-          void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
-            mcpCleanups.push(() => mcp.close());
-            await mcp.callDelegateTask({ task: "builder needing approval" }).catch(() => {});
+          child.requestClient("builder-perm-1", "session/request_permission", {
+            sessionId: sid,
+            toolCall: { toolCallId: "tc-builder-perm", title: "Write file", name: "edit" },
+            options: [{ optionId: "opt-builder-once", name: "Allow once", kind: "allow_once" }],
           });
-          return;
-        }
-        // Unfocused Builder requests permission and holds its turn until teardown cancels it.
-        heldPrompts.set(sid, () => child.respond(msg.id!, { stopReason: "cancelled" }));
-        child.requestClient("builder-perm-1", "session/request_permission", {
-          sessionId: sid,
-          toolCall: { toolCallId: "tc-builder-perm", title: "Write file", name: "edit" },
-          options: [{ optionId: "opt-builder-once", name: "Allow once", kind: "allow_once" }],
-        });
-      },
-      onSessionCancel: (msg) => {
-        const sid = String(msg.params?.sessionId ?? "");
-        heldPrompts.get(sid)?.();
-        heldPrompts.delete(sid);
-      },
-    });
+        },
+        onSessionCancel: (msg) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          heldPrompts.get(sid)?.();
+          heldPrompts.delete(sid);
+        },
+      });
 
-    // Unattended runHeadless (no callback): Planner keeps focus, Builder triggers permission,
-    // runner cancels permission + triggers teardown cancellation, and STILL reports exit 3 with original cause!
-    const exitCode = await runHeadless(["-p", "delegate to builder", "--json", "--orchestrator"], {
-      bootstrapDeps: harness.bootstrapDeps,
-      stdout: harness.stdout,
-      stderr: harness.stderr,
-      signals: false,
-    });
+      const exitCode = await runHeadless(["-p", "delegate to builder", "--json", "--orchestrator"], {
+        bootstrapDeps: harness.bootstrapDeps,
+        stdout: harness.stdout,
+        stderr: harness.stderr,
+        signals: false,
+      });
 
-    expect(exitCode).toBe(3);
-    expect(builderId).toBe("s-unfocused-builder");
-    expect(harness.servers[0]!.invariantErrors).toEqual([]);
-    const permReply = harness.servers[0]!.clientResponses.find((r) => r.id === "builder-perm-1");
-    expect(permReply?.result).toEqual({ outcome: { outcome: "cancelled" } });
-
-    const { events, result } = assertStrictNdjson(harness.readStdout());
-    expect(
-      events.some((e) => e.type === "permission" && e.state === "requested" && e.sessionId === "s-unfocused-builder"),
-    ).toBe(true);
-    expect(events.some((e) => e.type === "blocked_input" && e.sessionId === "s-unfocused-builder")).toBe(true);
-    expect(result).toMatchObject({
-      ok: false,
-      exitCode: 3,
-      outcome: "blocked_input",
-      blockedBy: "permission",
-      blockedSessionId: "s-unfocused-builder",
-    });
-  });
+      expect(exitCode).toBe(3);
+      expect(builderId).toBe("s-unfocused-builder");
+      expect(harness.servers[0]!.invariantErrors).toEqual([]);
+      const { events, result } = assertStrictNdjson(harness.readStdout());
+      if (reason === "permission") {
+        const permReply = harness.servers[0]!.clientResponses.find((r) => r.id === "builder-perm-1");
+        expect(permReply?.result).toEqual({ outcome: { outcome: "cancelled" } });
+        expect(
+          events.some((e) => e.type === "permission" && e.state === "requested" && e.sessionId === builderId),
+        ).toBe(true);
+      } else {
+        expect(events.some((e) => e.type === "question" && e.sessionId === builderId)).toBe(true);
+      }
+      expect(events.some((e) => e.type === "blocked_input" && e.sessionId === "s-unfocused-builder")).toBe(true);
+      expect(result).toMatchObject({
+        ok: false,
+        exitCode: 3,
+        outcome: "blocked_input",
+        blockedBy: reason,
+        blockedSessionId: "s-unfocused-builder",
+      });
+    },
+  );
 
   it("handles waiting_input explicitly in a scenario via the normal path, and never lets resolved prompts mask cancel, transport loss, pending work, or error stops", async () => {
     // 1. waiting_input answered explicitly through the normal send() path (no wrappers)
@@ -7568,7 +7588,7 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     expect(askHarness.servers[0]!.invariantErrors).toEqual([]);
 
     // 2. Resolved prompt promise must NOT mask error stop, refusal, cancellation, transport loss, or pending child work.
-    for (const stopReason of ["error", "refusal", "max_tokens", "cancelled"] as const) {
+    for (const stopReason of ["error", "refusal", "max_tokens", "cancelled", undefined] as const) {
       const stopHarness = makeHeadlessHarness({
         onSessionPrompt: (msg, child) => {
           child.respond(msg.id!, { stopReason });
