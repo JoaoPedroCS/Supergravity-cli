@@ -1,3 +1,5 @@
+import { absPath, sid } from "../helpers/ids.js";
+import { parseSessionId } from "../../src/domain/ids.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
 import fs from "node:fs";
@@ -29,8 +31,8 @@ import { test } from "vitest";
 
 function makeSession(sessionId: string, overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId,
-    cwd: `/workspace/${sessionId}`,
+    sessionId: sid(sessionId),
+    cwd: absPath(`/workspace/${sessionId}`),
     status: "idle",
     modelId: "gemini-2.5-pro",
     availableModels: [
@@ -95,23 +97,23 @@ describe("SessionStore", () => {
 
     store.upsertSession(active);
     store.upsertSession(background);
-    store.setActiveSession("s-active");
+    store.setActiveSession(sid("s-active"));
 
     const activeListener = vi.fn();
     const badgeListener = vi.fn();
     const unsubActive = store.subscribeActive(activeListener);
     const unsubBadges = store.subscribeBadges(badgeListener);
 
-    store.beginTurn("s-bg", "run tests");
-    store.applySessionUpdate("s-bg", {
+    store.beginTurn(sid("s-bg"), "run tests");
+    store.applySessionUpdate(sid("s-bg"), {
       sessionUpdate: "agent_thought_chunk",
       content: { type: "text", text: "Thinking... " },
     });
-    store.applySessionUpdate("s-bg", {
+    store.applySessionUpdate(sid("s-bg"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "Chunk 1 " },
     });
-    store.applySessionUpdate("s-bg", {
+    store.applySessionUpdate(sid("s-bg"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "Chunk 2" },
     });
@@ -125,7 +127,7 @@ describe("SessionStore", () => {
     vi.advanceTimersByTime(1);
     expect(badgeListener).toHaveBeenCalledTimes(1);
 
-    const bgState = store.getSession("s-bg");
+    const bgState = store.getSession(sid("s-bg"));
     expect(bgState?.status).toBe("thinking");
     expect(bgState?.activeTurn?.text).toBe("Chunk 1 Chunk 2");
     expect(bgState?.activeTurn?.blocks.find((b) => b.kind === "thought")).toMatchObject({
@@ -133,11 +135,11 @@ describe("SessionStore", () => {
       text: "Thinking... ",
     });
 
-    for (let i = 0; i < 5; i++) store.applySessionUpdate("s-bg", agentChunk("x"));
+    for (let i = 0; i < 5; i++) store.applySessionUpdate(sid("s-bg"), agentChunk("x"));
     vi.advanceTimersByTime(1000);
     expect(badgeListener).toHaveBeenCalledTimes(1);
 
-    store.completeTurn("s-bg", "end_turn", {
+    store.completeTurn(sid("s-bg"), "end_turn", {
       inputTokens: 100,
       outputTokens: 50,
     });
@@ -168,9 +170,9 @@ describe("SessionStore", () => {
       },
     ]);
 
-    store.beginTurn("s-active", "hello");
+    store.beginTurn(sid("s-active"), "hello");
     expect(activeListener).toHaveBeenCalledTimes(1);
-    store.applySessionUpdate("s-active", {
+    store.applySessionUpdate(sid("s-active"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "hi" },
     });
@@ -207,10 +209,10 @@ describe("SessionStore", () => {
 
     const store1 = new SessionStore();
     store1.upsertSession(makeSession("s1"));
-    store1.setActiveSession("s1");
-    store1.beginTurn("s1", "help me choose");
+    store1.setActiveSession(sid("s1"));
+    store1.beginTurn(sid("s1"), "help me choose");
 
-    store1.applySessionUpdate("s1", {
+    store1.applySessionUpdate(sid("s1"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-ask-1",
       name: "ask_question",
@@ -219,16 +221,16 @@ describe("SessionStore", () => {
     });
     expect(store1.getActiveSession()?.status).toBe("working");
 
-    store1.applySessionUpdate("s1", {
+    store1.applySessionUpdate(sid("s1"), {
       sessionUpdate: "tool_call_update",
       toolCallId: "tc-ask-1",
       status: "pending",
     });
-    store1.applySessionUpdate("s1", {
+    store1.applySessionUpdate(sid("s1"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "Pick a color:\n- [1] Red\n- [2] Blue" },
     });
-    store1.completeTurn("s1", "end_turn");
+    store1.completeTurn(sid("s1"), "end_turn");
 
     const waitingSession = store1.getActiveSession()!;
     expect(waitingSession.status).toBe("waiting_input");
@@ -242,7 +244,7 @@ describe("SessionStore", () => {
       questions,
     });
 
-    store1.restoreAskQuestionChoices("s1");
+    store1.restoreAskQuestionChoices(sid("s1"));
     const restored = store1.getActiveSession()!;
     expect(restored.status).toBe("idle");
     expect(restored.entries[1]?.hideNumberedChoices).toBe(false);
@@ -250,9 +252,9 @@ describe("SessionStore", () => {
 
     const store2 = new SessionStore();
     store2.upsertSession(makeSession("s2"));
-    store2.setActiveSession("s2");
-    store2.beginTurn("s2", "choose");
-    store2.applySessionUpdate("s2", {
+    store2.setActiveSession(sid("s2"));
+    store2.beginTurn(sid("s2"), "choose");
+    store2.applySessionUpdate(sid("s2"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-ask-2",
       name: "ask_question",
@@ -260,10 +262,10 @@ describe("SessionStore", () => {
       status: "pending",
       rawInput: { questions },
     });
-    store2.completeTurn("s2", "end_turn");
+    store2.completeTurn(sid("s2"), "end_turn");
     expect(store2.getActiveSession()?.status).toBe("waiting_input");
 
-    store2.markAskQuestionAnswered("s2");
+    store2.markAskQuestionAnswered(sid("s2"));
     const answered = store2.getActiveSession()!;
     expect(answered.status).not.toBe("waiting_input");
     expect(answered.status).toBe("idle");
@@ -272,8 +274,8 @@ describe("SessionStore", () => {
 
     const store3 = new SessionStore();
     store3.upsertSession(makeSession("s3"));
-    store3.beginTurn("s3", "hi");
-    store3.applySessionUpdate("s3", {
+    store3.beginTurn(sid("s3"), "hi");
+    store3.applySessionUpdate(sid("s3"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-bad",
       name: "ask_question",
@@ -281,15 +283,15 @@ describe("SessionStore", () => {
       status: "pending",
       args: { questions: [] },
     });
-    store3.completeTurn("s3", "end_turn");
-    expect(store3.getSession("s3")?.status).toBe("done");
-    expect(store3.getSession("s3")?.entries[1]?.hideNumberedChoices).toBeUndefined();
+    store3.completeTurn(sid("s3"), "end_turn");
+    expect(store3.getSession(sid("s3"))?.status).toBe("done");
+    expect(store3.getSession(sid("s3"))?.entries[1]?.hideNumberedChoices).toBeUndefined();
   });
 
   it("transitions in-flight sessions to interrupted on markAllInFlightInterrupted while leaving idle untouched", () => {
     const store = new SessionStore();
     const perm: PendingPermission = {
-      sessionId: "s-approval",
+      sessionId: sid("s-approval"),
       toolCallId: "tc-perm",
       title: "Run rm",
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
@@ -308,45 +310,45 @@ describe("SessionStore", () => {
       }),
     );
     store.upsertSession(makeSession("s-approval", { status: "idle" }));
-    store.setPendingPermission("s-approval", perm);
+    store.setPendingPermission(sid("s-approval"), perm);
     store.upsertSession(makeSession("s-idle", { status: "idle" }));
     store.upsertSession(makeSession("s-waiting-input", { status: "waiting_input" }));
-    store.setActiveSession("s-idle");
+    store.setActiveSession(sid("s-idle"));
 
     const activeListener = vi.fn();
     store.subscribeActive(activeListener);
 
-    const idleBefore = store.getSession("s-idle");
+    const idleBefore = store.getSession(sid("s-idle"));
     const interrupted = store.markAllInFlightInterrupted("agy acp exited unexpectedly");
 
     expect(interrupted).toEqual(["s-thinking", "s-working", "s-approval"]);
     expect(activeListener).not.toHaveBeenCalled();
 
-    expect(store.getSession("s-thinking")?.status).toBe("interrupted");
-    expect(store.getSession("s-thinking")?.entries.at(-1)).toMatchObject({
+    expect(store.getSession(sid("s-thinking"))?.status).toBe("interrupted");
+    expect(store.getSession(sid("s-thinking"))?.entries.at(-1)).toMatchObject({
       role: "system",
       text: "agy acp exited unexpectedly",
     });
 
-    const workingAfter = store.getSession("s-working")!;
+    const workingAfter = store.getSession(sid("s-working"))!;
     expect(workingAfter.status).toBe("interrupted");
     expect(workingAfter.activeTurn).toBeNull();
     expect(workingAfter.entries.map((e) => e.text)).toEqual(["partial output", "agy acp exited unexpectedly"]);
 
-    const approvalAfter = store.getSession("s-approval")!;
+    const approvalAfter = store.getSession(sid("s-approval"))!;
     expect(approvalAfter.status).toBe("interrupted");
     expect(approvalAfter.pendingPermission).toBeNull();
 
-    expect(store.getSession("s-idle")).toBe(idleBefore);
-    expect(store.getSession("s-waiting-input")?.status).toBe("waiting_input");
+    expect(store.getSession(sid("s-idle"))).toBe(idleBefore);
+    expect(store.getSession(sid("s-waiting-input"))?.status).toBe("waiting_input");
   });
 
   it("applies commands, usage, mode, config options, permissions, and errors accurately", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s1"));
-    store.setActiveSession("s1");
+    store.setActiveSession(sid("s1"));
 
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "available_commands_update",
       availableCommands: [
         { name: "goal", description: "Run goal", input: { hint: "task" } },
@@ -357,16 +359,16 @@ describe("SessionStore", () => {
         "not-a-command",
       ],
     });
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "usage_update",
       used: 14200,
       size: 1048576,
     });
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "current_mode_update",
       currentModeId: "plan",
     });
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "config_option_update",
       configOptions: [
         {
@@ -399,7 +401,7 @@ describe("SessionStore", () => {
         },
       ],
     });
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "session_info_update",
       title: "Refactor store",
     });
@@ -421,8 +423,8 @@ describe("SessionStore", () => {
     ]);
     expect(s1.title).toBe("Refactor store");
 
-    store.beginTurn("s1", "edit file");
-    store.applySessionUpdate("s1", {
+    store.beginTurn(sid("s1"), "edit file");
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-1",
       name: "write_file",
@@ -433,18 +435,18 @@ describe("SessionStore", () => {
     expect(store.getActiveSession()?.status).toBe("working");
 
     const req: PendingPermission = {
-      sessionId: "s1",
+      sessionId: sid("s1"),
       toolCallId: "tc-1",
       title: "Write foo.ts",
       options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
     };
-    store.setPendingPermission("s1", req);
+    store.setPendingPermission(sid("s1"), req);
     expect(store.getActiveSession()?.status).toBe("waiting_approval");
 
-    store.setPendingPermission("s1", null);
+    store.setPendingPermission(sid("s1"), null);
     expect(store.getActiveSession()?.status).toBe("working");
 
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "tool_call_update",
       toolCallId: "tc-1",
       status: "completed",
@@ -457,11 +459,11 @@ describe("SessionStore", () => {
       outputTokens: 340,
       totalTokens: 1540,
     };
-    store.completeTurn("s1", "end_turn", usage);
+    store.completeTurn(sid("s1"), "end_turn", usage);
     expect(store.getActiveSession()?.status).toBe("done");
     expect(store.getActiveSession()?.turnUsage).toEqual(usage);
 
-    store.setSessionError("s1", "session/load failed");
+    store.setSessionError(sid("s1"), "session/load failed");
     expect(store.getActiveSession()?.status).toBe("error");
     expect(store.getActiveSession()?.errorMessage).toBe("session/load failed");
   });
@@ -474,19 +476,19 @@ describe("SessionStore", () => {
 
     store.upsertSession(makeSession("s1"));
     store.upsertSession(makeSession("s2"));
-    store.setActiveSession("s1");
+    store.setActiveSession(sid("s1"));
     const badges = store.getBadgeSummaries();
     expect(store.getBadgeSummaries()).toBe(badges);
 
-    store.removeSession("missing");
+    store.removeSession(sid("missing"));
     expect(store.listSessions()).toHaveLength(2);
     expect(store.getBadgeSummaries()).toBe(badges);
 
-    store.removeSession("s1");
+    store.removeSession(sid("s1"));
     expect(store.getActiveSession()?.sessionId).toBe("s2");
     expect(store.listSessions()).toHaveLength(1);
 
-    store.removeSession("s2");
+    store.removeSession(sid("s2"));
     expect(store.getActiveSession()).toBeNull();
     expect(store.listSessions()).toEqual([]);
   });
@@ -497,28 +499,28 @@ describe("SessionStore", () => {
     ) as { updates: Array<{ params: { update: unknown } }> };
     const store = new SessionStore();
     store.upsertSession(makeSession("s-resume", { modelId: "" }));
-    store.setActiveSession("s-resume");
-    for (const frame of fixture.updates) store.applySessionUpdate("s-resume", frame.params.update);
+    store.setActiveSession(sid("s-resume"));
+    for (const frame of fixture.updates) store.applySessionUpdate(sid("s-resume"), frame.params.update);
 
-    store.applySessionUpdate("s-resume", userChunk(text("Check ")));
-    store.applySessionUpdate("s-resume", userChunk(text("status")));
-    store.applySessionUpdate("s-resume", {
+    store.applySessionUpdate(sid("s-resume"), userChunk(text("Check ")));
+    store.applySessionUpdate(sid("s-resume"), userChunk(text("status")));
+    store.applySessionUpdate(sid("s-resume"), {
       sessionUpdate: "tool_call_update",
       toolCallId: "tc-replay-1",
       name: "read_file",
       title: "Read file",
       status: "completed",
     });
-    store.applySessionUpdate("s-resume", agentChunk("All "));
-    store.applySessionUpdate("s-resume", agentChunk("green."));
-    expect(store.getSession("s-resume")!.activeTurn).toMatchObject({
+    store.applySessionUpdate(sid("s-resume"), agentChunk("All "));
+    store.applySessionUpdate(sid("s-resume"), agentChunk("green."));
+    expect(store.getSession(sid("s-resume"))!.activeTurn).toMatchObject({
       role: "assistant",
       text: "All green.",
       toolCalls: [expect.objectContaining({ toolCallId: "tc-replay-1", name: "read_file", status: "completed" })],
     });
 
-    store.finishLoad("s-resume", { ...META, modelId: "m" }, { replayed: false });
-    const replayed = store.getSession("s-resume")!;
+    store.finishLoad(sid("s-resume"), { ...META, modelId: "m" }, { replayed: false });
+    const replayed = store.getSession(sid("s-resume"))!;
     expect(replayed.entries.map((e) => [e.role, e.text])).toEqual([
       ["user", "Reply with exactly: ALPHA"],
       ["assistant", "ALPHA"],
@@ -530,16 +532,16 @@ describe("SessionStore", () => {
     expect(replayed.activeTurn).toBeNull();
     expect(replayed.status).toBe("idle");
     store.upsertSession(makeSession("s-replay-tc", { modelId: "" }));
-    store.applySessionUpdate("s-replay-tc", {
+    store.applySessionUpdate(sid("s-replay-tc"), {
       sessionUpdate: "tool_call_update",
       toolCallId: "tc-rep",
       name: "read_file",
       title: "Read",
       status: "completed",
     });
-    expect(store.getSession("s-replay-tc")?.activeTurn?.toolCalls).toHaveLength(1);
-    store.finishLoad("s-replay-tc", META, { replayed: false });
-    expect(store.getSession("s-replay-tc")?.entries[0]?.toolCalls[0]?.toolCallId).toBe("tc-rep");
+    expect(store.getSession(sid("s-replay-tc"))?.activeTurn?.toolCalls).toHaveLength(1);
+    store.finishLoad(sid("s-replay-tc"), META, { replayed: false });
+    expect(store.getSession(sid("s-replay-tc"))?.entries[0]?.toolCalls[0]?.toolCallId).toBe("tc-rep");
   });
 
   it.each([
@@ -572,8 +574,8 @@ describe("SessionStore", () => {
     ({ endState, update, recorded }) => {
       const store = new SessionStore();
       store.upsertSession(makeSession("s"));
-      store.beginTurn("s", "run");
-      store.applySessionUpdate("s", {
+      store.beginTurn(sid("s"), "run");
+      store.applySessionUpdate(sid("s"), {
         sessionUpdate: "tool_call",
         toolCallId: "tc-1",
         ...(endState === "idle"
@@ -585,12 +587,12 @@ describe("SessionStore", () => {
             }
           : { name: "bash", title: "Run check", status: "in_progress" }),
       });
-      store.completeTurn("s", "end_turn");
-      if (endState === "idle") store.markAskQuestionAnswered("s");
-      expect(store.getSession("s")?.status).toBe(endState);
+      store.completeTurn(sid("s"), "end_turn");
+      if (endState === "idle") store.markAskQuestionAnswered(sid("s"));
+      expect(store.getSession(sid("s"))?.status).toBe(endState);
 
-      store.applySessionUpdate("s", { sessionUpdate: "tool_call_update", ...update });
-      const after = store.getSession("s")!;
+      store.applySessionUpdate(sid("s"), { sessionUpdate: "tool_call_update", ...update });
+      const after = store.getSession(sid("s"))!;
       expect(after.status).toBe(endState);
       expect(after.activeTurn).toBeNull();
       const calls = after.entries.flatMap((e) => e.toolCalls);
@@ -633,16 +635,16 @@ describe("SessionStore", () => {
     ({ toolCall, stopReason, lateUpdates, expectedStatus, expectedRawOutput }) => {
       const store = new SessionStore({ badgeThrottleMs: 0 });
       store.upsertSession(makeSession("s"));
-      store.beginTurn("s", "first");
-      store.applySessionUpdate("s", { sessionUpdate: "tool_call", ...toolCall });
-      store.completeTurn("s", stopReason);
+      store.beginTurn(sid("s"), "first");
+      store.applySessionUpdate(sid("s"), { sessionUpdate: "tool_call", ...toolCall });
+      store.completeTurn(sid("s"), stopReason);
 
-      store.beginTurn("s", "follow-up");
+      store.beginTurn(sid("s"), "follow-up");
       for (const update of lateUpdates) {
-        store.applySessionUpdate("s", { sessionUpdate: "tool_call_update", ...update });
+        store.applySessionUpdate(sid("s"), { sessionUpdate: "tool_call_update", ...update });
       }
 
-      const session = store.getSession("s")!;
+      const session = store.getSession(sid("s"))!;
       expect(session.activeTurn?.toolCalls ?? []).toEqual([]);
       const turn1Call = session.entries.flatMap((e) => e.toolCalls).find((c) => c.toolCallId === toolCall.toolCallId);
       expect(turn1Call).toMatchObject({ status: expectedStatus, rawOutput: expectedRawOutput });
@@ -657,12 +659,12 @@ describe("SessionStore", () => {
       const onActivity = vi.fn();
       store.subscribeActivity(onActivity);
 
-      store.applySessionUpdate("s1", agentChunk("hello"));
+      store.applySessionUpdate(sid("s1"), agentChunk("hello"));
       store.dispose();
       vi.advanceTimersByTime(200);
       expect(onActivity).not.toHaveBeenCalled();
 
-      store.applySessionUpdate("s1", agentChunk("after"));
+      store.applySessionUpdate(sid("s1"), agentChunk("after"));
       vi.advanceTimersByTime(200);
       expect(onActivity).not.toHaveBeenCalled();
     } finally {
@@ -685,7 +687,7 @@ describe("SessionStore", () => {
       },
     ]);
 
-    store.beginTurn("0b720136-543b-4c7d-9b3e-1234567890ab", "Fix header title");
+    store.beginTurn(sid("0b720136-543b-4c7d-9b3e-1234567890ab"), "Fix header title");
     expect(store.getBadgeSummaries()[0]).toMatchObject({
       sessionId: "0b720136-543b-4c7d-9b3e-1234567890ab",
       firstPrompt: "Fix header title",
@@ -700,7 +702,7 @@ describe("SessionStore", () => {
       const store = new SessionStore({ localMetaStore: metaStore });
       store.upsertSession(makeSession("s-1", { title: "Original" }));
       store.upsertSession(makeSession("s-2", { title: "Background" }));
-      store.setActiveSession("s-1");
+      store.setActiveSession(sid("s-1"));
 
       const activeListener = vi.fn();
       const localMetaListener = vi.fn();
@@ -710,10 +712,10 @@ describe("SessionStore", () => {
       const metaBefore = store.getAllLocalMeta();
       expect(store.getAllLocalMeta()).toBe(metaBefore);
 
-      store.setSessionLocalTitle("s-1", "  My Custom Title  ");
+      store.setSessionLocalTitle(sid("s-1"), "  My Custom Title  ");
       expect(localMetaListener).toHaveBeenCalledTimes(1);
       expect(activeListener).toHaveBeenCalledTimes(1);
-      expect(store.getSessionLocalMeta("s-1")).toMatchObject({
+      expect(store.getSessionLocalMeta(sid("s-1"))).toMatchObject({
         title: "My Custom Title",
       });
       expect(store.getAllLocalMeta()).not.toBe(metaBefore);
@@ -722,23 +724,23 @@ describe("SessionStore", () => {
         overrideTitle: "My Custom Title",
       });
 
-      store.setSessionLocalTitle("s-1", "   ");
-      store.setSessionLocalColor("s-1", "  ");
+      store.setSessionLocalTitle(sid("s-1"), "   ");
+      store.setSessionLocalColor(sid("s-1"), "  ");
       expect(localMetaListener).toHaveBeenCalledTimes(1);
-      expect(store.getSessionLocalMeta("s-1")?.title).toBe("My Custom Title");
-      expect(store.getSessionLocalMeta("s-1")?.color).toBeUndefined();
+      expect(store.getSessionLocalMeta(sid("s-1"))?.title).toBe("My Custom Title");
+      expect(store.getSessionLocalMeta(sid("s-1"))?.color).toBeUndefined();
 
-      store.setSessionLocalTitle("s-2", "BG Renamed");
+      store.setSessionLocalTitle(sid("s-2"), "BG Renamed");
       expect(localMetaListener).toHaveBeenCalledTimes(2);
       expect(activeListener).toHaveBeenCalledTimes(1);
 
       const reloadedStore = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),
       });
-      expect(reloadedStore.getSessionLocalMeta("s-1")).toMatchObject({
+      expect(reloadedStore.getSessionLocalMeta(sid("s-1"))).toMatchObject({
         title: "My Custom Title",
       });
-      expect(reloadedStore.getSessionLocalMeta("s-2")).toMatchObject({
+      expect(reloadedStore.getSessionLocalMeta(sid("s-2"))).toMatchObject({
         title: "BG Renamed",
       });
     } finally {
@@ -759,9 +761,12 @@ describe("SessionStore", () => {
     store.upsertSession(makeSession("s-img"));
     const image = { type: "image", data: "AAAA", mimeType: "image/png" };
     for (const chunk of [...chunks, "|"]) {
-      store.applySessionUpdate("s-img", chunk === "|" ? agentChunk("ok") : userChunk(chunk === "img" ? image : chunk));
+      store.applySessionUpdate(
+        sid("s-img"),
+        chunk === "|" ? agentChunk("ok") : userChunk(chunk === "img" ? image : chunk),
+      );
     }
-    const entries = store.getSession("s-img")!.entries.filter((e) => e.role === "user");
+    const entries = store.getSession(sid("s-img"))!.entries.filter((e) => e.role === "user");
     expect(entries.map((e) => e.text)).toEqual(users);
   });
 
@@ -773,13 +778,13 @@ describe("SessionStore", () => {
   it.each([
     {
       row: "applyConfig({ modelId }) keeps it",
-      apply: (store: SessionStore) => store.applyConfig("s", { modelId: "x" }),
+      apply: (store: SessionStore) => store.applyConfig(sid("s"), { modelId: "x" }),
       expected: { modelId: "x", thoughtLevel: "medium", availableThoughtLevels: levels },
     },
     {
       row: "a single-option configId/value model patch keeps it",
       apply: (store: SessionStore) =>
-        store.applySessionUpdate("s", {
+        store.applySessionUpdate(sid("s"), {
           sessionUpdate: "config_option_update",
           configId: "model",
           value: "gemini-4-carbon",
@@ -789,7 +794,7 @@ describe("SessionStore", () => {
     {
       row: "a model option list with no thought_level clears it",
       apply: (store: SessionStore) =>
-        store.applySessionUpdate("s", {
+        store.applySessionUpdate(sid("s"), {
           sessionUpdate: "config_option_update",
           configOptions: [
             {
@@ -808,7 +813,7 @@ describe("SessionStore", () => {
       makeSession("s", { modelId: "gemini-4-neon", thoughtLevel: "medium", availableThoughtLevels: levels }),
     );
     apply(store);
-    expect(store.getSession("s")).toMatchObject(expected);
+    expect(store.getSession(sid("s"))).toMatchObject(expected);
   });
 
   it("emits raw turn facts when usage is provided, skips when null/undefined, and catches callback errors", () => {
@@ -825,10 +830,10 @@ describe("SessionStore", () => {
       }),
     );
 
-    store.beginTurn("s-stats", "p1");
-    store.completeTurn("s-stats", "end_turn", undefined);
-    store.beginTurn("s-stats", "p2");
-    store.completeTurn("s-stats", "end_turn", null);
+    store.beginTurn(sid("s-stats"), "p1");
+    store.completeTurn(sid("s-stats"), "end_turn", undefined);
+    store.beginTurn(sid("s-stats"), "p2");
+    store.completeTurn(sid("s-stats"), "end_turn", null);
     expect(recorded).toHaveLength(0);
 
     const usage = {
@@ -837,8 +842,8 @@ describe("SessionStore", () => {
       thoughtTokens: 40,
       cachedReadTokens: -10,
     };
-    store.beginTurn("s-stats", "p3");
-    store.completeTurn("s-stats", "end_turn", usage);
+    store.beginTurn(sid("s-stats"), "p3");
+    store.completeTurn(sid("s-stats"), "end_turn", usage);
     expect(recorded).toHaveLength(1);
     expect(recorded[0]).toMatchObject({
       sessionId: "s-stats",
@@ -848,8 +853,8 @@ describe("SessionStore", () => {
     });
     expect(typeof recorded[0]?.ts).toBe("number");
 
-    store.beginTurn("s-stats", "keepalive", { hidden: true });
-    store.completeTurn("s-stats", "end_turn", { inputTokens: 100, outputTokens: 10, totalTokens: 110 });
+    store.beginTurn(sid("s-stats"), "keepalive", { hidden: true });
+    store.completeTurn(sid("s-stats"), "end_turn", { inputTokens: 100, outputTokens: 10, totalTokens: 110 });
     expect(recorded).toHaveLength(1);
 
     const throwingStore = new SessionStore({
@@ -858,14 +863,14 @@ describe("SessionStore", () => {
       },
     });
     throwingStore.upsertSession(makeSession("s-err"));
-    throwingStore.beginTurn("s-err", "hi");
+    throwingStore.beginTurn(sid("s-err"), "hi");
     expect(() =>
-      throwingStore.completeTurn("s-err", "end_turn", {
+      throwingStore.completeTurn(sid("s-err"), "end_turn", {
         inputTokens: 10,
         outputTokens: 5,
       }),
     ).not.toThrow();
-    expect(throwingStore.getSession("s-err")?.status).toBe("done");
+    expect(throwingStore.getSession(sid("s-err"))?.status).toBe("done");
   });
 
   it.each([
@@ -896,8 +901,8 @@ describe("SessionStore", () => {
   ])("finishLoad $row", ({ start, replayed, expected, entries }) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s1", start));
-    store.finishLoad("s1", { ...META, modelId: "m" }, { replayed });
-    const s = store.getSession("s1")!;
+    store.finishLoad(sid("s1"), { ...META, modelId: "m" }, { replayed });
+    const s = store.getSession(sid("s1"))!;
     expect(s).toMatchObject(expected);
     expect(s.entries.map((e) => e.text)).toEqual(entries);
   });
@@ -908,33 +913,33 @@ describe("SessionStore", () => {
       const metaStore = createLocalSessionMetaStore(file);
       const store = new SessionStore({ localMetaStore: metaStore });
       store.upsertSession(makeSession("s1", { modelId: "a", modeId: "default" }));
-      expect(metaStore.getSessionMeta("s1")).toMatchObject({ modelId: "a", modeId: "default" });
-      store.applyConfig("s1", { modelId: "claude-opus-5-5" });
-      expect(metaStore.getSessionMeta("s1")?.modelId).toBe("claude-opus-5-5");
-      store.applySessionUpdate("s1", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
-      expect(metaStore.getSessionMeta("s1")?.modeId).toBe("plan");
+      expect(metaStore.getSessionMeta(sid("s1"))).toMatchObject({ modelId: "a", modeId: "default" });
+      store.applyConfig(sid("s1"), { modelId: "claude-opus-5-5" });
+      expect(metaStore.getSessionMeta(sid("s1"))?.modelId).toBe("claude-opus-5-5");
+      store.applySessionUpdate(sid("s1"), { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+      expect(metaStore.getSessionMeta(sid("s1"))?.modeId).toBe("plan");
 
       store.upsertSession(makeSession("s2", { modelId: "" }));
-      store.applySessionUpdate("s2", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
-      store.finishLoad("s2", { ...META, modelId: "other" }, { replayed: false });
-      expect(metaStore.getSessionMeta("s2")).toBeUndefined();
+      store.applySessionUpdate(sid("s2"), { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+      store.finishLoad(sid("s2"), { ...META, modelId: "other" }, { replayed: false });
+      expect(metaStore.getSessionMeta(sid("s2"))).toBeUndefined();
 
-      metaStore.setSessionSettings("s3", { modelId: "saved", thoughtLevel: "low", modeId: "plan" });
+      metaStore.setSessionSettings(sid("s3"), { modelId: "saved", thoughtLevel: "low", modeId: "plan" });
       store.upsertSession(makeSession("s3", { modelId: "" }));
-      store.applySessionUpdate("s3", { sessionUpdate: "config_option_update", modelId: "agy-model" });
-      store.applySessionUpdate("s3", { sessionUpdate: "current_mode_update", currentModeId: "default" });
-      store.finishLoad("s3", { ...META, modelId: "agy-model" }, { replayed: false });
-      expect(metaStore.getSessionMeta("s3")).toEqual({ modelId: "saved", thoughtLevel: "low", modeId: "plan" });
-      store.applyConfig("s3", { modelId: "later" });
-      expect(metaStore.getSessionMeta("s3")?.modelId).toBe("later");
+      store.applySessionUpdate(sid("s3"), { sessionUpdate: "config_option_update", modelId: "agy-model" });
+      store.applySessionUpdate(sid("s3"), { sessionUpdate: "current_mode_update", currentModeId: "default" });
+      store.finishLoad(sid("s3"), { ...META, modelId: "agy-model" }, { replayed: false });
+      expect(metaStore.getSessionMeta(sid("s3"))).toEqual({ modelId: "saved", thoughtLevel: "low", modeId: "plan" });
+      store.applyConfig(sid("s3"), { modelId: "later" });
+      expect(metaStore.getSessionMeta(sid("s3"))?.modelId).toBe("later");
     }
   });
 
   it.each<[string, (store: SessionStore) => void]>([
-    ["applyConfig", (store) => store.applyConfig("s1", { modeId: "plan" })],
+    ["applyConfig", (store) => store.applyConfig(sid("s1"), { modeId: "plan" })],
     [
       "a mode update",
-      (store) => store.applySessionUpdate("s1", { sessionUpdate: "current_mode_update", currentModeId: "plan" }),
+      (store) => store.applySessionUpdate(sid("s1"), { sessionUpdate: "current_mode_update", currentModeId: "plan" }),
     ],
   ])("%s changes the session before saving it, so a failing save loses nothing", (_name, change) => {
     const meta = createInMemorySessionMetaStore();
@@ -942,7 +947,7 @@ describe("SessionStore", () => {
     store.upsertSession(makeSession("s1", { modelId: "a", modeId: "default" }));
     let modeAtSave: string | undefined;
     vi.spyOn(meta, "setSessionSettings").mockImplementation(() => {
-      modeAtSave = store.getSession("s1")?.modeId;
+      modeAtSave = store.getSession(sid("s1"))?.modeId;
       return meta.getAll();
     });
     change(store);
@@ -956,10 +961,10 @@ describe("SessionStore", () => {
       const store = new SessionStore({ localMetaStore: metaStore });
       store.upsertSession(makeSession("s1", { modelId: "a" }));
       store.upsertSession(makeSession("s1", { modelId: "" }));
-      store.abortLoad("s1");
-      store.applyConfig("s1", { modelId: "b" });
-      store.applyConfig("s1", { modelId: "c" });
-      expect(metaStore.getSessionMeta("s1")?.modelId).toBe("c");
+      store.abortLoad(sid("s1"));
+      store.applyConfig(sid("s1"), { modelId: "b" });
+      store.applyConfig(sid("s1"), { modelId: "c" });
+      expect(metaStore.getSessionMeta(sid("s1"))?.modelId).toBe("c");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -970,10 +975,15 @@ describe("SessionStore", () => {
     (key) => {
       const store = new SessionStore();
       store.upsertSession(makeSession("s"));
-      const before = store.getSession("s");
-      store.applySessionUpdate("s", { sessionUpdate: key });
-      expect(store.getSession("s")).toBe(before);
-      expect(store.getSessionLocalMeta(key)).toBeUndefined();
+      const before = store.getSession(sid("s"));
+      store.applySessionUpdate(sid("s"), { sessionUpdate: key });
+      expect(store.getSession(sid("s"))).toBe(before);
+      const parsed = parseSessionId(key);
+      if (parsed !== null) {
+        expect(store.getSessionLocalMeta(parsed)).toBeUndefined();
+      } else {
+        expect(parsed).toBeNull();
+      }
     },
   );
 
@@ -982,28 +992,28 @@ describe("SessionStore", () => {
     store.upsertSession(makeSession("toString"));
     expect(store.getBadgeSummaries()[0]?.overrideTitle).toBeUndefined();
     const before = store.listSessions();
-    store.applySessionUpdate("missing", agentChunk("x"));
-    store.beginTurn("missing", "x");
-    store.completeTurn("missing", "end_turn", { inputTokens: 1 });
-    store.resetTranscript("missing");
-    store.applySessionUpdate("toString", null);
+    store.applySessionUpdate(sid("missing"), agentChunk("x"));
+    store.beginTurn(sid("missing"), "x");
+    store.completeTurn(sid("missing"), "end_turn", { inputTokens: 1 });
+    store.resetTranscript(sid("missing"));
+    store.applySessionUpdate(sid("toString"), null);
     expect(store.listSessions()).toEqual(before);
-    expect(store.getSession("missing")).toBeUndefined();
+    expect(store.getSession(sid("missing"))).toBeUndefined();
   });
 
   it("resetTranscript clears entries, the active turn and steps but keeps metadata; restoreTranscript puts them back", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-r", { title: "Keep me" }));
-    store.beginTurn("s-r", "hello");
-    const { entries, activeTurn, taskSteps } = store.getSession("s-r")!;
-    store.resetTranscript("s-r");
-    const s = store.getSession("s-r");
+    store.beginTurn(sid("s-r"), "hello");
+    const { entries, activeTurn, taskSteps } = store.getSession(sid("s-r"))!;
+    store.resetTranscript(sid("s-r"));
+    const s = store.getSession(sid("s-r"));
     expect(s?.entries).toEqual([]);
     expect(s?.activeTurn).toBeNull();
     expect(s?.title).toBe("Keep me");
 
-    store.restoreTranscript("s-r", { entries, activeTurn, taskSteps });
-    expect(store.getSession("s-r")).toMatchObject({ entries, activeTurn, title: "Keep me" });
+    store.restoreTranscript(sid("s-r"), { entries, activeTurn, taskSteps });
+    expect(store.getSession(sid("s-r"))).toMatchObject({ entries, activeTurn, title: "Keep me" });
   });
 });
 
@@ -1047,25 +1057,25 @@ describe("session updates through the store", () => {
   it("a thought chunk during an approval keeps the session waiting_approval", () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession("s1"));
-    store.beginTurn("s1", "go");
-    store.setPendingPermission("s1", {
+    store.beginTurn(sid("s1"), "go");
+    store.setPendingPermission(sid("s1"), {
       requestId: "p1",
       toolCall: { toolCallId: "t1", title: "Run" },
       options: [],
     } as unknown as PendingPermission);
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "agent_thought_chunk",
       content: { text: "hmm" },
     });
-    expect(store.getSession("s1")?.status).toBe("waiting_approval");
-    store.applySessionUpdate("s1", {
+    expect(store.getSession(sid("s1"))?.status).toBe("waiting_approval");
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "tool_call",
       toolCallId: "t2",
       name: "read_file",
       title: "Read",
       status: "in_progress",
     });
-    expect(store.getSession("s1")?.status).toBe("waiting_approval");
+    expect(store.getSession(sid("s1"))?.status).toBe("waiting_approval");
   });
 
   it.each([
@@ -1080,30 +1090,30 @@ describe("session updates through the store", () => {
   ])("session_info_update over an existing title: $row", ({ title, expected }) => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession("s1"));
-    store.applySessionUpdate("s1", { sessionUpdate: "session_info_update", title: "Old" });
-    expect(store.getSession("s1")?.title).toBe("Old");
-    store.applySessionUpdate("s1", { sessionUpdate: "session_info_update", title });
-    expect(store.getSession("s1")?.title).toBe(expected);
+    store.applySessionUpdate(sid("s1"), { sessionUpdate: "session_info_update", title: "Old" });
+    expect(store.getSession(sid("s1"))?.title).toBe("Old");
+    store.applySessionUpdate(sid("s1"), { sessionUpdate: "session_info_update", title });
+    expect(store.getSession(sid("s1"))?.title).toBe(expected);
   });
 
   it("sums token usage across turns into sessionUsage", () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession("s1"));
-    store.beginTurn("s1", "a");
-    store.completeTurn("s1", "end_turn", {
+    store.beginTurn(sid("s1"), "a");
+    store.completeTurn(sid("s1"), "end_turn", {
       inputTokens: 2,
       totalTokens: 3,
     } as TurnUsage);
-    store.beginTurn("s1", "b");
-    store.completeTurn("s1", "end_turn", { inputTokens: 1 } as TurnUsage);
-    store.beginTurn("s1", "c");
-    store.completeTurn("s1", "end_turn", {
+    store.beginTurn(sid("s1"), "b");
+    store.completeTurn(sid("s1"), "end_turn", { inputTokens: 1 } as TurnUsage);
+    store.beginTurn(sid("s1"), "c");
+    store.completeTurn(sid("s1"), "end_turn", {
       inputTokens: 10,
       outputTokens: 5,
       thoughtTokens: 2,
       totalTokens: 0,
     } as TurnUsage);
-    expect(store.getSession("s1")?.sessionUsage).toMatchObject({
+    expect(store.getSession(sid("s1"))?.sessionUsage).toMatchObject({
       turns: 3,
       inputTokens: 13,
       outputTokens: 5,
@@ -1120,17 +1130,17 @@ describe("session updates through the store", () => {
   ])("completeTurn($stopReason) ends in $status", ({ stopReason, status, permissionKept, notice }) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s1"));
-    store.beginTurn("s1", "go");
-    store.applySessionUpdate("s1", agentChunk("partial"));
+    store.beginTurn(sid("s1"), "go");
+    store.applySessionUpdate(sid("s1"), agentChunk("partial"));
     const permission = {
       sessionId: "s1",
       toolCallId: "t1",
       title: "Run",
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
     } as PendingPermission;
-    store.setPendingPermission("s1", permission);
-    store.completeTurn("s1", stopReason);
-    const s = store.getSession("s1")!;
+    store.setPendingPermission(sid("s1"), permission);
+    store.completeTurn(sid("s1"), stopReason);
+    const s = store.getSession(sid("s1"))!;
     expect(s.status).toBe(status);
     expect(s.activeTurn).toBeNull();
     expect(s.entries.map((e) => e.text)).toEqual(["go", "partial", ...notice]);
@@ -1140,12 +1150,12 @@ describe("session updates through the store", () => {
   it("rejects invalid usage_update payloads (NaN, Infinity, negative, or zero size)", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-usage"));
-    store.applySessionUpdate("s-usage", {
+    store.applySessionUpdate(sid("s-usage"), {
       sessionUpdate: "usage_update",
       used: 500,
       size: 1000,
     });
-    const validSnap = store.getSession("s-usage");
+    const validSnap = store.getSession(sid("s-usage"));
     expect(validSnap?.contextUsage).toEqual({ used: 500, size: 1000 });
 
     for (const bad of [
@@ -1155,16 +1165,16 @@ describe("session updates through the store", () => {
       { used: 100, size: -5 },
       { used: 100, size: 0 },
     ]) {
-      store.applySessionUpdate("s-usage", { sessionUpdate: "usage_update", ...bad });
-      expect(store.getSession("s-usage")).toBe(validSnap);
+      store.applySessionUpdate(sid("s-usage"), { sessionUpdate: "usage_update", ...bad });
+      expect(store.getSession(sid("s-usage"))).toBe(validSnap);
     }
 
-    store.applySessionUpdate("s-usage", {
+    store.applySessionUpdate(sid("s-usage"), {
       sessionUpdate: "usage_update",
       used: 0,
       size: 2000,
     });
-    expect(store.getSession("s-usage")?.contextUsage).toEqual({ used: 0, size: 2000 });
+    expect(store.getSession(sid("s-usage"))?.contextUsage).toEqual({ used: 0, size: 2000 });
   });
 });
 
@@ -1235,16 +1245,16 @@ describe("session display title", () => {
 describe("SessionStore task 4 optimizations and atomicity", () => {
   it("Review Focus #2: coalesces burst streaming emits while flushing permission/turn boundaries synchronously", () => {
     const store = new SessionStore();
-    store.upsertSession(makeSession("s1", { cwd: "/repo" }));
-    store.setActiveSession("s1");
-    store.beginTurn("s1", "hello");
+    store.upsertSession(makeSession("s1", { cwd: absPath("/repo") }));
+    store.setActiveSession(sid("s1"));
+    store.beginTurn(sid("s1"), "hello");
 
     let activeCalls = 0;
     const unsub = store.subscribeActive(() => {
       activeCalls += 1;
     });
     for (let i = 0; i < 50; i += 1) {
-      store.applySessionUpdate("s1", {
+      store.applySessionUpdate(sid("s1"), {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: `tok${i} ` },
       });
@@ -1252,8 +1262,8 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     expect(activeCalls).toBeLessThanOrEqual(2);
     expect(store.getActiveSession()?.activeTurn?.text).toContain("tok49");
 
-    store.setPendingPermission("s1", {
-      sessionId: "s1",
+    store.setPendingPermission(sid("s1"), {
+      sessionId: sid("s1"),
       toolCallId: "t1",
       title: "Run cmd",
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
@@ -1270,106 +1280,106 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     const unsub = store.subscribeLocalMeta(() => {
       metaEmits += 1;
     });
-    store.upsertSession(makeSession("s1", { cwd: "/repo", modelId: "gemini-4-neon", modeId: "auto" }));
+    store.upsertSession(makeSession("s1", { cwd: absPath("/repo"), modelId: "gemini-4-neon", modeId: "auto" }));
     expect(metaEmits).toBeGreaterThan(0);
 
-    store.setSessionAdditionalDirectories("s1", ["/extra"]);
-    store.setSessionLocalColor("s1", "cyan");
-    store.setSessionLocalColor("s1", undefined);
-    expect(store.getSessionLocalMeta("s1")?.additionalDirectories).toEqual(["/extra"]);
-    expect(store.getSessionLocalMeta("s1")?.modelId).toBe("gemini-4-neon");
+    store.setSessionAdditionalDirectories(sid("s1"), [absPath("/extra")]);
+    store.setSessionLocalColor(sid("s1"), "cyan");
+    store.setSessionLocalColor(sid("s1"), undefined);
+    expect(store.getSessionLocalMeta(sid("s1"))?.additionalDirectories).toEqual(["/extra"]);
+    expect(store.getSessionLocalMeta(sid("s1"))?.modelId).toBe("gemini-4-neon");
     unsub();
   });
 
   it("empty chunks, unchanged usage_update, and status-only update_steps preserve identities", () => {
     const store = new SessionStore();
-    store.upsertSession(makeSession("s1", { cwd: "/repo" }));
-    store.setActiveSession("s1");
-    store.beginTurn("s1", "hi");
-    store.applySessionUpdate("s1", { sessionUpdate: "usage_update", used: 100, size: 1000 });
+    store.upsertSession(makeSession("s1", { cwd: absPath("/repo") }));
+    store.setActiveSession(sid("s1"));
+    store.beginTurn(sid("s1"), "hi");
+    store.applySessionUpdate(sid("s1"), { sessionUpdate: "usage_update", used: 100, size: 1000 });
     const snap = store.getActiveSession();
 
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "" },
     });
-    store.applySessionUpdate("s1", { sessionUpdate: "usage_update", used: 100, size: 1000 });
+    store.applySessionUpdate(sid("s1"), { sessionUpdate: "usage_update", used: 100, size: 1000 });
     expect(store.getActiveSession()).toBe(snap);
 
-    store.applySessionUpdate("s1", {
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-steps",
       name: "update_steps",
       title: "update_steps",
       rawInput: { steps: [{ title: "Step A", status: "in_progress" }] },
     });
-    const firstSteps = store.getSession("s1")?.taskSteps;
-    store.applySessionUpdate("s1", {
+    const firstSteps = store.getSession(sid("s1"))?.taskSteps;
+    store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "tool_call_update",
       toolCallId: "tc-steps",
       status: "completed",
     });
-    expect(store.getSession("s1")?.taskSteps).toBe(firstSteps);
-    expect(store.getSession("s1")?.activeTurn?.toolCalls[0]?.hasValidSteps).toBe(true);
+    expect(store.getSession(sid("s1"))?.taskSteps).toBe(firstSteps);
+    expect(store.getSession(sid("s1"))?.activeTurn?.toolCalls[0]?.hasValidSteps).toBe(true);
   });
 
   it("stamps live turns with timestamps and thought durations but never replayed history", () => {
     let now = 1_700_000_000_000;
     const store = new SessionStore({ now: () => now });
     store.upsertSession(makeSession("s-ts"));
-    store.beginTurn("s-ts", "hello");
+    store.beginTurn(sid("s-ts"), "hello");
 
-    const during = store.getSession("s-ts")!;
+    const during = store.getSession(sid("s-ts"))!;
     expect(during.entries[0]?.timestamp).toBe(1_700_000_000_000);
     expect(during.activeTurn?.timestamp).toBeUndefined();
 
     now = 1_700_000_060_000;
-    store.applySessionUpdate("s-ts", {
+    store.applySessionUpdate(sid("s-ts"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "world" },
     });
-    store.completeTurn("s-ts", "end_turn");
+    store.completeTurn(sid("s-ts"), "end_turn");
 
-    const after = store.getSession("s-ts")!;
+    const after = store.getSession(sid("s-ts"))!;
     expect(after.entries[1]?.timestamp).toBe(1_700_000_060_000);
 
     store.upsertSession(makeSession("s-replay"));
-    store.applySessionUpdate("s-replay", {
+    store.applySessionUpdate(sid("s-replay"), {
       sessionUpdate: "user_message_chunk",
       content: { type: "text", text: "old user" },
     });
-    store.applySessionUpdate("s-replay", {
+    store.applySessionUpdate(sid("s-replay"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "old assistant" },
     });
-    store.finishLoad("s-replay", META, { replayed: true });
-    const replayed = store.getSession("s-replay")!;
+    store.finishLoad(sid("s-replay"), META, { replayed: true });
+    const replayed = store.getSession(sid("s-replay"))!;
     for (const entry of replayed.entries) {
       expect(entry.timestamp).toBeUndefined();
     }
 
     now = 10_000;
     store.upsertSession(makeSession("s-thought"));
-    store.beginTurn("s-thought", "think about this");
+    store.beginTurn(sid("s-thought"), "think about this");
 
     now = 12_000;
-    store.applySessionUpdate("s-thought", {
+    store.applySessionUpdate(sid("s-thought"), {
       sessionUpdate: "agent_thought_chunk",
       content: { type: "text", text: "step 1 " },
     });
     now = 15_000;
-    store.applySessionUpdate("s-thought", {
+    store.applySessionUpdate(sid("s-thought"), {
       sessionUpdate: "agent_thought_chunk",
       content: { type: "text", text: "step 2" },
     });
     now = 20_000;
-    store.applySessionUpdate("s-thought", {
+    store.applySessionUpdate(sid("s-thought"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "Done." },
     });
-    store.completeTurn("s-thought", "end_turn");
+    store.completeTurn(sid("s-thought"), "end_turn");
 
-    const assistant = store.getSession("s-thought")!.entries[1]!;
+    const assistant = store.getSession(sid("s-thought"))!.entries[1]!;
     const thought = assistant.blocks[0]!;
     expect(thought.kind).toBe("thought");
     if (thought.kind === "thought") {
@@ -1378,17 +1388,17 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     }
 
     store.upsertSession(makeSession("s-replay-thought"));
-    store.beginLoad("s-replay-thought");
-    store.applySessionUpdate("s-replay-thought", {
+    store.beginLoad(sid("s-replay-thought"));
+    store.applySessionUpdate(sid("s-replay-thought"), {
       sessionUpdate: "agent_thought_chunk",
       content: { type: "text", text: "old thought" },
     });
-    store.applySessionUpdate("s-replay-thought", {
+    store.applySessionUpdate(sid("s-replay-thought"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "old answer" },
     });
-    store.finishLoad("s-replay-thought", META, { replayed: false });
-    const replayedThought = store.getSession("s-replay-thought")!.entries[0]?.blocks[0];
+    store.finishLoad(sid("s-replay-thought"), META, { replayed: false });
+    const replayedThought = store.getSession(sid("s-replay-thought"))!.entries[0]?.blocks[0];
     expect(replayedThought?.kind).toBe("thought");
     if (replayedThought?.kind === "thought") {
       expect(replayedThought.startedAt).toBeUndefined();
@@ -1399,9 +1409,9 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
   it("captures bounded tool call diffs and precomputes oversized diffs above 64KB", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-diff"));
-    store.beginTurn("s-diff", "edit");
+    store.beginTurn(sid("s-diff"), "edit");
 
-    store.applySessionUpdate("s-diff", {
+    store.applySessionUpdate(sid("s-diff"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-small",
       name: "edit_file",
@@ -1422,7 +1432,7 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     const bigNew = `${bigOld}\nconst addedLine = 9999;\n`;
     expect(bigOld.length + bigNew.length).toBeGreaterThan(64_000);
 
-    store.applySessionUpdate("s-diff", {
+    store.applySessionUpdate(sid("s-diff"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-big",
       name: "edit_file",
@@ -1439,7 +1449,7 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
       ],
     });
 
-    const active = store.getSession("s-diff")!.activeTurn!;
+    const active = store.getSession(sid("s-diff"))!.activeTurn!;
     const smallTc = active.toolCalls.find((tc) => tc.toolCallId === "tc-small")!;
     expect(smallTc.diffPaths).toEqual(["/repo/src/ui/theme.ts"]);
     expect(smallTc.diffs).toHaveLength(1);
@@ -1460,9 +1470,9 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
   ])("a diff over the memory cap: %s", (_row, edit, omitted) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-big"));
-    store.beginTurn("s-big", "go");
+    store.beginTurn(sid("s-big"), "go");
     const old = Array.from({ length: 2_000 }, (_, i) => `const line_${i} = ${i};`).join("\n");
-    store.applySessionUpdate("s-big", {
+    store.applySessionUpdate(sid("s-big"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc",
       title: "Edit huge.ts",
@@ -1470,7 +1480,7 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
       status: "completed",
       content: [{ type: "diff", path: "/repo/huge.ts", oldText: old, newText: edit(old) }],
     });
-    const pre = store.getSession("s-big")!.activeTurn!.toolCalls[0]!.diffs![0]!.precomputed!;
+    const pre = store.getSession(sid("s-big"))!.activeTurn!.toolCalls[0]!.diffs![0]!.precomputed!;
     expect(pre.omittedOps ?? 0).toBe(omitted);
     expect(pre.ops.length).toBeLessThanOrEqual(250);
     expect(pre.ops.some((op) => /more diff lines/.test(op.line))).toBe(false);
@@ -1479,27 +1489,27 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
   it("setSessionRole clears parentSessionId for non-builder roles and setSessionMetaBatch mirrors role/parentSessionId", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-role"));
-    store.setSessionRole("s-role", "builder", "parent-1");
-    expect(store.getSession("s-role")?.role).toBe("builder");
-    expect(store.getSession("s-role")?.parentSessionId).toBe("parent-1");
-    expect(store.getSessionLocalMeta("s-role")?.parentSessionId).toBe("parent-1");
+    store.setSessionRole(sid("s-role"), "builder", sid("parent-1"));
+    expect(store.getSession(sid("s-role"))?.role).toBe("builder");
+    expect(store.getSession(sid("s-role"))?.parentSessionId).toBe("parent-1");
+    expect(store.getSessionLocalMeta(sid("s-role"))?.parentSessionId).toBe("parent-1");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-1");
 
-    store.setSessionRole("s-role", "planner");
-    expect(store.getSession("s-role")?.role).toBe("planner");
-    expect(store.getSession("s-role")?.parentSessionId).toBeUndefined();
-    expect(store.getSessionLocalMeta("s-role")?.parentSessionId).toBeUndefined();
+    store.setSessionRole(sid("s-role"), "planner");
+    expect(store.getSession(sid("s-role"))?.role).toBe("planner");
+    expect(store.getSession(sid("s-role"))?.parentSessionId).toBeUndefined();
+    expect(store.getSessionLocalMeta(sid("s-role"))?.parentSessionId).toBeUndefined();
     expect(store.getBadgeSummaries()[0]?.role).toBe("planner");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBeUndefined();
 
-    store.setSessionMetaBatch("s-role", { role: "builder", parentSessionId: "parent-2" });
-    expect(store.getSession("s-role")?.role).toBe("builder");
-    expect(store.getSession("s-role")?.parentSessionId).toBe("parent-2");
+    store.setSessionMetaBatch(sid("s-role"), { role: "builder", parentSessionId: sid("parent-2") });
+    expect(store.getSession(sid("s-role"))?.role).toBe("builder");
+    expect(store.getSession(sid("s-role"))?.parentSessionId).toBe("parent-2");
     expect(store.getBadgeSummaries()[0]?.role).toBe("builder");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-2");
 
-    store.setSessionMetaBatch("s-role", { parentSessionId: "parent-3" });
-    expect(store.getSession("s-role")?.parentSessionId).toBe("parent-3");
+    store.setSessionMetaBatch(sid("s-role"), { parentSessionId: sid("parent-3") });
+    expect(store.getSession(sid("s-role"))?.parentSessionId).toBe("parent-3");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-3");
   });
 
@@ -1522,9 +1532,9 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     const store = new SessionStore();
     try {
       store.upsertSession(makeSession("s-cfg"));
-      store.setActiveSession("s-cfg");
-      store.beginTurn("s-cfg", "hi");
-      store.applySessionUpdate("s-cfg", {
+      store.setActiveSession(sid("s-cfg"));
+      store.beginTurn(sid("s-cfg"), "hi");
+      store.applySessionUpdate(sid("s-cfg"), {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "a" },
       });
@@ -1566,14 +1576,14 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
           },
         ],
       };
-      store.applySessionUpdate("s-cfg", configPayload);
+      store.applySessionUpdate(sid("s-cfg"), configPayload);
       const activeListener = vi.fn();
       store.subscribeActive(activeListener);
-      const snapBefore = store.getSession("s-cfg");
+      const snapBefore = store.getSession(sid("s-cfg"));
 
-      store.applySessionUpdate("s-cfg", structuredClone(configPayload));
+      store.applySessionUpdate(sid("s-cfg"), structuredClone(configPayload));
       expect(activeListener).not.toHaveBeenCalled();
-      expect(store.getSession("s-cfg")).toBe(snapBefore);
+      expect(store.getSession(sid("s-cfg"))).toBe(snapBefore);
     } finally {
       store.dispose();
       setTimeoutSpy.mockRestore();
@@ -1601,8 +1611,8 @@ describe("SessionStore local config and load helpers", () => {
         activeTurn: assistantEntry({ id: "t", text: "partial", toolCalls: [call("cut", "in_progress")] }),
       }),
     );
-    store.finishLoad("s1", META, { replayed: false });
-    const calls = store.getSession("s1")!.entries.flatMap((e) => e.toolCalls);
+    store.finishLoad(sid("s1"), META, { replayed: false });
+    const calls = store.getSession(sid("s1"))!.entries.flatMap((e) => e.toolCalls);
     expect(Object.fromEntries(calls.map((tc) => [tc.toolCallId, tc.interrupted ?? false]))).toEqual({
       cancelled: true,
       done: false,
@@ -1617,18 +1627,18 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     const store = new SessionStore({ now: () => now });
     for (const id of ["s-err", "s-crash"]) {
       store.upsertSession(makeSession(id));
-      store.beginTurn(id, "think");
-      store.applySessionUpdate(id, {
+      store.beginTurn(sid(id), "think");
+      store.applySessionUpdate(sid(id), {
         sessionUpdate: "agent_thought_chunk",
         content: { type: "text", text: "thinking" },
       });
     }
     now = 14_000;
-    store.setSessionError("s-err", "boom");
+    store.setSessionError(sid("s-err"), "boom");
     store.markAllInFlightInterrupted("agy exited");
     for (const id of ["s-err", "s-crash"]) {
       const thought = store
-        .getSession(id)!
+        .getSession(sid(id))!
         .entries.flatMap((e) => e.blocks)
         .find((b) => b.kind === "thought");
       expect(thought).toMatchObject({ startedAt: 10_000, endedAt: 14_000 });
@@ -1640,15 +1650,15 @@ describe("turn end state", () => {
   function storeWithRunningTool(id: string): SessionStore {
     const store = new SessionStore();
     store.upsertSession(makeSession(id));
-    store.beginTurn(id, "run");
-    store.applySessionUpdate(id, {
+    store.beginTurn(sid(id), "run");
+    store.applySessionUpdate(sid(id), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-run",
       name: "bash",
       title: "Run build",
       status: "in_progress",
     });
-    store.applySessionUpdate(id, {
+    store.applySessionUpdate(sid(id), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-done",
       name: "bash",
@@ -1661,7 +1671,7 @@ describe("turn end state", () => {
   it("marks unfinished tool calls interrupted when agy goes away mid-turn", () => {
     const store = storeWithRunningTool("s-crash");
     store.markAllInFlightInterrupted("agy exited");
-    const turn = store.getSession("s-crash")!.entries.find((e) => e.role === "assistant")!;
+    const turn = store.getSession(sid("s-crash"))!.entries.find((e) => e.role === "assistant")!;
     expect(turn.toolCalls.map((tc) => tc.interrupted)).toEqual([true, undefined]);
   });
 
@@ -1669,8 +1679,8 @@ describe("turn end state", () => {
     "settles unfinished calls and notes the cut-off turn when it stops with %s",
     (stopReason) => {
       const store = storeWithRunningTool(`s-${stopReason}`);
-      store.completeTurn(`s-${stopReason}`, stopReason);
-      const entries = store.getSession(`s-${stopReason}`)!.entries;
+      store.completeTurn(sid(`s-${stopReason}`), stopReason);
+      const entries = store.getSession(sid(`s-${stopReason}`))!.entries;
       const turn = entries.find((e) => e.role === "assistant")!;
       expect(turn.toolCalls.map((tc) => tc.interrupted)).toEqual([true, undefined]);
       expect(entries.filter((e) => e.role === "system")).toHaveLength(1);
@@ -1681,8 +1691,8 @@ describe("turn end state", () => {
 
   it("marks unfinished tool calls interrupted and appends a notice when the turn is cancelled", () => {
     const store = storeWithRunningTool("s-cancel");
-    store.completeTurn("s-cancel", "cancelled");
-    const entries = store.getSession("s-cancel")!.entries;
+    store.completeTurn(sid("s-cancel"), "cancelled");
+    const entries = store.getSession(sid("s-cancel"))!.entries;
     const turn = entries.find((e) => e.role === "assistant")!;
     expect(turn.toolCalls.map((tc) => [tc.status, tc.interrupted])).toEqual([
       ["in_progress", true],
@@ -1694,8 +1704,8 @@ describe("turn end state", () => {
 
   it("appends an error marker with the message when a running turn fails", () => {
     const store = storeWithRunningTool("s-err");
-    store.setSessionError("s-err", "agy went away");
-    const entries = store.getSession("s-err")!.entries;
+    store.setSessionError(sid("s-err"), "agy went away");
+    const entries = store.getSession(sid("s-err"))!.entries;
     expect(entries.find((e) => e.role === "assistant")!.toolCalls[0]!.interrupted).toBe(true);
     expect(entries.at(-1)).toMatchObject({
       role: "system",
@@ -1706,9 +1716,9 @@ describe("turn end state", () => {
 
   it("adds no marker for an error outside a turn or a normal end", () => {
     const store = storeWithRunningTool("s-ok");
-    store.completeTurn("s-ok", "end_turn");
-    store.setSessionError("s-ok", "session/load failed");
-    const entries = store.getSession("s-ok")!.entries;
+    store.completeTurn(sid("s-ok"), "end_turn");
+    store.setSessionError(sid("s-ok"), "session/load failed");
+    const entries = store.getSession(sid("s-ok"))!.entries;
     expect(entries.some((e) => e.role === "system")).toBe(false);
     expect(entries.at(-1)!.toolCalls[0]!.interrupted).toBeUndefined();
   });
@@ -1718,15 +1728,15 @@ describe("tool result text", () => {
   it("keeps the text content of a tool call update, stripped of control codes and capped", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-res"));
-    store.beginTurn("s-res", "read");
-    store.applySessionUpdate("s-res", {
+    store.beginTurn(sid("s-res"), "read");
+    store.applySessionUpdate(sid("s-res"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-view",
       name: "view_file",
       title: "Read file",
       status: "in_progress",
     });
-    store.applySessionUpdate("s-res", {
+    store.applySessionUpdate(sid("s-res"), {
       sessionUpdate: "tool_call_update",
       toolCallId: "tc-view",
       status: "failed",
@@ -1735,7 +1745,7 @@ describe("tool result text", () => {
         { type: "content", content: { type: "text", text: "x".repeat(10_000) } },
       ],
     });
-    const tc = store.getSession("s-res")!.activeTurn!.toolCalls[0]!;
+    const tc = store.getSession(sid("s-res"))!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText?.startsWith("Error: file not found\nsrc/x.ts\n")).toBe(true);
     expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
     expect(tc.resultText!.endsWith("x".repeat(100))).toBe(true);
@@ -1745,16 +1755,16 @@ describe("tool result text", () => {
   it("fills the cap with text when most of the output is colour codes", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-col"));
-    store.beginTurn("s-col", "read");
+    store.beginTurn(sid("s-col"), "read");
     const token = "\u001b[38;2;255;100;50mab\u001b[0m";
-    store.applySessionUpdate("s-col", {
+    store.applySessionUpdate(sid("s-col"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-cat",
       title: "cat",
       status: "completed",
       content: [{ type: "content", content: { type: "text", text: token.repeat(5_000) } }],
     });
-    const tc = store.getSession("s-col")!.activeTurn!.toolCalls[0]!;
+    const tc = store.getSession(sid("s-col"))!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText).toBe("ab".repeat(2048));
     expect(tc.resultTextCut).toBe(2048);
   });
@@ -1798,15 +1808,15 @@ describe("tool result text", () => {
   ])("tool result text bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-b"));
-    store.beginTurn("s-b", "go");
-    store.applySessionUpdate("s-b", {
+    store.beginTurn(sid("s-b"), "go");
+    store.applySessionUpdate(sid("s-b"), {
       sessionUpdate: "tool_call",
       toolCallId: "t",
       title: "run",
       status: "failed",
       content: [{ type: "content", content: { type: "text", text: raw } }],
     });
-    const tc = store.getSession("s-b")!.activeTurn!.toolCalls[0]!;
+    const tc = store.getSession(sid("s-b"))!.activeTurn!.toolCalls[0]!;
     if (expected.text !== undefined) expect(tc.resultText).toBe(expected.text);
     if (expected.head !== undefined) expect(tc.resultText!.startsWith(expected.head)).toBe(true);
     if (expected.tail !== undefined) expect(tc.resultText!.endsWith(expected.tail)).toBe(true);
@@ -1825,9 +1835,9 @@ describe("tool result text", () => {
   it("keeps the command from args or rawInput across partial updates, newest input first", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-c"));
-    store.beginTurn("s-c", "go");
-    const tc = () => store.getSession("s-c")!.activeTurn!.toolCalls[0]!;
-    store.applySessionUpdate("s-c", {
+    store.beginTurn(sid("s-c"), "go");
+    const tc = () => store.getSession(sid("s-c"))!.activeTurn!.toolCalls[0]!;
+    store.applySessionUpdate(sid("s-c"), {
       sessionUpdate: "tool_call",
       toolCallId: "t",
       title: "Run",
@@ -1836,9 +1846,9 @@ describe("tool result text", () => {
       args: { CommandLine: "npm test -- a.ts" },
     });
     expect(tc().command).toBe("npm test -- a.ts");
-    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call_update", toolCallId: "t", status: "in_progress" });
+    store.applySessionUpdate(sid("s-c"), { sessionUpdate: "tool_call_update", toolCallId: "t", status: "in_progress" });
     expect(tc().command).toBe("npm test -- a.ts");
-    store.applySessionUpdate("s-c", {
+    store.applySessionUpdate(sid("s-c"), {
       sessionUpdate: "tool_call_update",
       toolCallId: "t",
       rawInput: { command: "npm test -- b.ts" },
@@ -1849,19 +1859,23 @@ describe("tool result text", () => {
   it("keeps a cut result through an update without text and drops the cut on a short replacement", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-u"));
-    store.beginTurn("s-u", "go");
+    store.beginTurn(sid("s-u"), "go");
     const content = (text: string) => [{ type: "content", content: { type: "text", text } }];
-    store.applySessionUpdate("s-u", {
+    store.applySessionUpdate(sid("s-u"), {
       sessionUpdate: "tool_call",
       toolCallId: "t",
       title: "run",
       status: "in_progress",
       content: content("q".repeat(9000)),
     });
-    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call_update", toolCallId: "t", status: "failed" });
-    expect(store.getSession("s-u")!.activeTurn!.toolCalls[0]!.resultTextCut).toBe(2048);
-    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call_update", toolCallId: "t", content: content("short") });
-    const tc = store.getSession("s-u")!.activeTurn!.toolCalls[0]!;
+    store.applySessionUpdate(sid("s-u"), { sessionUpdate: "tool_call_update", toolCallId: "t", status: "failed" });
+    expect(store.getSession(sid("s-u"))!.activeTurn!.toolCalls[0]!.resultTextCut).toBe(2048);
+    store.applySessionUpdate(sid("s-u"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      content: content("short"),
+    });
+    const tc = store.getSession(sid("s-u"))!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText).toBe("short");
     expect(tc.resultTextCut).toBeUndefined();
   });
@@ -1871,37 +1885,37 @@ describe("turn end state edge cases", () => {
   it("keeps a call interrupted when a late update still reports it running", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-late-int"));
-    store.beginTurn("s-late-int", "run");
-    store.applySessionUpdate("s-late-int", {
+    store.beginTurn(sid("s-late-int"), "run");
+    store.applySessionUpdate(sid("s-late-int"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc",
       name: "bash",
       title: "Run",
       status: "in_progress",
     });
-    store.completeTurn("s-late-int", "cancelled");
-    store.applySessionUpdate("s-late-int", {
+    store.completeTurn(sid("s-late-int"), "cancelled");
+    store.applySessionUpdate(sid("s-late-int"), {
       sessionUpdate: "tool_call_update",
       toolCallId: "tc",
       status: "in_progress",
     });
-    const turn = store.getSession("s-late-int")!.entries.find((e) => e.role === "assistant")!;
+    const turn = store.getSession(sid("s-late-int"))!.entries.find((e) => e.role === "assistant")!;
     expect(turn.toolCalls[0]!.interrupted).toBe(true);
   });
 
   it("adds no marker for a hidden internal turn", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-hidden"));
-    store.beginTurn("s-hidden", "keepalive", { hidden: true });
-    store.completeTurn("s-hidden", "cancelled");
-    expect(store.getSession("s-hidden")!.entries.some((e) => e.role === "system")).toBe(false);
+    store.beginTurn(sid("s-hidden"), "keepalive", { hidden: true });
+    store.completeTurn(sid("s-hidden"), "cancelled");
+    expect(store.getSession(sid("s-hidden"))!.entries.some((e) => e.role === "system")).toBe(false);
   });
 
   it("marks a crash notice as an error and a planned restart as a plain notice", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-crash", { status: "working" }));
     store.markAllInFlightInterrupted("agy acp exited unexpectedly", { tone: "error" });
-    expect(store.getSession("s-crash")?.entries.at(-1)).toMatchObject({
+    expect(store.getSession(sid("s-crash"))?.entries.at(-1)).toMatchObject({
       role: "system",
       text: "agy acp exited unexpectedly",
       tone: "error",
@@ -1909,7 +1923,7 @@ describe("turn end state edge cases", () => {
 
     store.upsertSession(makeSession("s-restart", { status: "working" }));
     store.markAllInFlightInterrupted("Restarting agy acp...");
-    expect(store.getSession("s-restart")?.entries.at(-1)?.tone).toBeUndefined();
+    expect(store.getSession(sid("s-restart"))?.entries.at(-1)?.tone).toBeUndefined();
   });
 });
 
@@ -1923,21 +1937,21 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   function storeWithSession(): SessionStore {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
-    store.beginTurn("s-1", "go");
+    store.beginTurn(sid("s-1"), "go");
     return store;
   }
 
   it("strips escapes from message and thought chunks but keeps layout", () => {
     const store = storeWithSession();
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "agent_thought_chunk",
       content: { type: "text", text: `think ${OSC52_IN_LINK}\n${CONCEAL}` },
     });
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: `a\n\`\`\`\ncode ${CONCEAL}\tx\n\`\`\`` },
     });
-    const turn = store.getSession("s-1")!.activeTurn!;
+    const turn = store.getSession(sid("s-1"))!.activeTurn!;
     expect(turn.text).toBe("a\n```\ncode HID\tx\n```");
     for (const block of turn.blocks) {
       if (block.kind === "text" || block.kind === "thought") {
@@ -1948,7 +1962,7 @@ describe("agent text reaching the store is free of terminal escapes", () => {
 
   it("rejects altered command identifiers and cleans descriptions and hints", () => {
     const store = storeWithSession();
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "available_commands_update",
       availableCommands: [
         { name: "pl\u0000an", description: "invalid" },
@@ -1961,14 +1975,14 @@ describe("agent text reaching the store is free of terminal escapes", () => {
         },
       ],
     });
-    expect(store.getSession("s-1")!.availableCommands).toEqual([
+    expect(store.getSession(sid("s-1"))!.availableCommands).toEqual([
       { name: "plan", description: "Run HID plan", input: { hint: "arg X" } },
     ]);
   });
 
   it("strips escapes and controls from tool_call title, summary, command, and subagent role", () => {
     const store = storeWithSession();
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "tool_call",
       toolCallId: "tc-clean",
       name: "invoke_subagent",
@@ -1976,7 +1990,7 @@ describe("agent text reaching the store is free of terminal escapes", () => {
       args: { Role: `Agent\u001b[31m`, command: `ls\u0007`, toolSummary: `List ${OSC52_IN_LINK}` },
       status: "completed",
     });
-    const tc = store.getSession("s-1")!.activeTurn!.toolCalls[0]!;
+    const tc = store.getSession(sid("s-1"))!.activeTurn!.toolCalls[0]!;
     expect(tc.title).toBe("Run HID");
     expect(tc.summary).toBe("List X");
     expect(tc.command).toBe("ls");
@@ -2019,9 +2033,12 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   ])("joins an escape sequence split across chunks before stripping it (%s)", (_name, chunks, expected) => {
     const store = storeWithSession();
     for (const chunk of chunks) {
-      store.applySessionUpdate("s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } });
+      store.applySessionUpdate(sid("s-1"), {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: chunk },
+      });
     }
-    const turn = store.getSession("s-1")!.activeTurn!;
+    const turn = store.getSession(sid("s-1"))!.activeTurn!;
     expect(turn.text).toBe(expected);
     for (const block of turn.blocks) {
       if (block.kind === "text") expect(block.text).not.toMatch(/[\u001b\u0007\u0090-\u009f]/);
@@ -2037,10 +2054,10 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   ])("releases %s held at the end of the turn", (_name, sessionUpdate, chunks, expected) => {
     const store = storeWithSession();
     for (const chunk of chunks) {
-      store.applySessionUpdate("s-1", { sessionUpdate, content: { type: "text", text: chunk } });
+      store.applySessionUpdate(sid("s-1"), { sessionUpdate, content: { type: "text", text: chunk } });
     }
-    store.completeTurn("s-1", "end_turn");
-    const done = store.getSession("s-1")!.entries.at(-1)!;
+    store.completeTurn(sid("s-1"), "end_turn");
+    const done = store.getSession(sid("s-1"))!.entries.at(-1)!;
     const shown =
       sessionUpdate === "agent_thought_chunk"
         ? done.blocks
@@ -2054,22 +2071,22 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   it("joins an 8-bit CSI split across user message chunks", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
-    store.applySessionUpdate("s-1", userChunk(text("a\u009b3")));
-    store.applySessionUpdate("s-1", userChunk(text("1mb")));
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("ab");
+    store.applySessionUpdate(sid("s-1"), userChunk(text("a\u009b3")));
+    store.applySessionUpdate(sid("s-1"), userChunk(text("1mb")));
+    expect(store.getSession(sid("s-1"))!.activeTurn!.text).toBe("ab");
   });
 
   it("strips escapes from titles, plan entries and diff previews", () => {
     const store = storeWithSession();
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "session_info_update",
       title: `Title ${OSC52_IN_LINK}`,
     });
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "plan",
       entries: [{ content: `Step ${CONCEAL}`, status: "pending", priority: "high" }],
     });
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "tool_call",
       toolCallId: "t1",
       title: "Edit",
@@ -2077,7 +2094,7 @@ describe("agent text reaching the store is free of terminal escapes", () => {
       status: "completed",
       content: [{ type: "diff", path: `a${OSC52_IN_LINK}.ts`, oldText: "a\n", newText: `b ${OSC52_IN_LINK}\n` }],
     });
-    const session = store.getSession("s-1")!;
+    const session = store.getSession(sid("s-1"))!;
     expect(session.title).toBe("Title X");
     expect(session.taskSteps?.[0]?.title).toBe("Step HID");
     const diff = session.activeTurn!.toolCalls[0]!.diffs![0]!;
@@ -2089,7 +2106,7 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   it("strips escapes from config option names and turn errors", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "config_option_update",
       configOptions: [
         {
@@ -2100,62 +2117,62 @@ describe("agent text reaching the store is free of terminal escapes", () => {
         },
       ],
     });
-    const model = store.getSession("s-1")!.availableModels?.[0];
+    const model = store.getSession(sid("s-1"))!.availableModels?.[0];
     expect(model).toMatchObject({ name: "Model HID", description: "d X" });
-    store.beginTurn("s-1", "go");
-    store.setSessionError("s-1", `boom \u202e${CONCEAL}`);
-    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Turn failed: boom \\u202eHID");
-    expect(store.getSession("s-1")!.errorMessage).toBe("boom \\u202eHID");
-    store.appendSystemMessage("s-1", "path\u200b");
-    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("path\\u200b");
+    store.beginTurn(sid("s-1"), "go");
+    store.setSessionError(sid("s-1"), `boom \u202e${CONCEAL}`);
+    expect(store.getSession(sid("s-1"))!.entries.at(-1)?.text).toBe("Turn failed: boom \\u202eHID");
+    expect(store.getSession(sid("s-1"))!.errorMessage).toBe("boom \\u202eHID");
+    store.appendSystemMessage(sid("s-1"), "path\u200b");
+    expect(store.getSession(sid("s-1"))!.entries.at(-1)?.text).toBe("path\\u200b");
   });
 
   it("keeps text after an unterminated OSC that arrives in its own chunk", () => {
     const store = storeWithSession();
     const send = (text: string) =>
-      store.applySessionUpdate("s-1", {
+      store.applySessionUpdate(sid("s-1"), {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text },
       });
     send("look: \u001b]");
     send(" here is the rest of my answer");
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("look:  here is the rest of my answer");
+    expect(store.getSession(sid("s-1"))!.activeTurn!.text).toBe("look:  here is the rest of my answer");
   });
 
   it("keeps the lines after an unterminated OSC title once the turn ends", () => {
     const store = storeWithSession();
     const send = (text: string) =>
-      store.applySessionUpdate("s-1", {
+      store.applySessionUpdate(sid("s-1"), {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text },
       });
     send("Setting title \u001b]0;build");
     send("\nAll tests pass");
-    store.completeTurn("s-1", "end_turn");
-    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Setting title \nAll tests pass");
+    store.completeTurn(sid("s-1"), "end_turn");
+    expect(store.getSession(sid("s-1"))!.entries.at(-1)?.text).toBe("Setting title \nAll tests pass");
   });
 
   it("ends the turn cleanly when a chunk stops inside an escape sequence", () => {
     const store = storeWithSession();
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "done \u001b]0;tail text" },
     });
-    store.completeTurn("s-1", "end_turn");
-    const last = store.getSession("s-1")!.entries.at(-1)!;
+    store.completeTurn(sid("s-1"), "end_turn");
+    const last = store.getSession(sid("s-1"))!.entries.at(-1)!;
     expect(last.text).toBe("done ");
-    expect(store.getSession("s-1")!.activeTurn).toBeNull();
+    expect(store.getSession(sid("s-1"))!.activeTurn).toBeNull();
   });
 
   it("joins an escape split around a tool call update", () => {
     const store = storeWithSession();
     const send = (text: string) =>
-      store.applySessionUpdate("s-1", {
+      store.applySessionUpdate(sid("s-1"), {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text },
       });
     send("red \u001b[");
-    store.applySessionUpdate("s-1", {
+    store.applySessionUpdate(sid("s-1"), {
       sessionUpdate: "tool_call",
       toolCallId: "t1",
       title: "Read",
@@ -2163,20 +2180,20 @@ describe("agent text reaching the store is free of terminal escapes", () => {
       status: "in_progress",
     });
     send("31mtext");
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("red text");
+    expect(store.getSession(sid("s-1"))!.activeTurn!.text).toBe("red text");
   });
 
   it("joins a split escape when the first chunk opens the assistant turn", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
     const send = (text: string) =>
-      store.applySessionUpdate("s-1", {
+      store.applySessionUpdate(sid("s-1"), {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text },
       });
     send("\u001b[");
     send("31mHello");
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("Hello");
+    expect(store.getSession(sid("s-1"))!.activeTurn!.text).toBe("Hello");
   });
 
   it.each<[string, Record<string, unknown>, (session: SessionState) => string | undefined, string]>([
@@ -2222,16 +2239,16 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     ],
   ])("spells out hidden format characters in %s", (_row, update, read, expected) => {
     const store = storeWithSession();
-    store.applySessionUpdate("s-1", update);
-    expect(read(store.getSession("s-1")!)).toBe(expected);
+    store.applySessionUpdate(sid("s-1"), update);
+    expect(read(store.getSession(sid("s-1"))!)).toBe(expected);
   });
 
   it("keeps the prompt the user sent as typed, with its hidden characters, for recall", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
-    store.beginTurn("s-1", "rename \u202efdp.exe");
-    store.applySessionUpdate("s-1", userChunk(text("replayed \u202ex")));
-    const session = store.getSession("s-1")!;
+    store.beginTurn(sid("s-1"), "rename \u202efdp.exe");
+    store.applySessionUpdate(sid("s-1"), userChunk(text("replayed \u202ex")));
+    const session = store.getSession(sid("s-1"))!;
     expect(session.entries.at(-1)?.text).toBe("rename \u202efdp.exe");
     expect(session.activeTurn?.text).toBe("replayed \u202ex");
     expect(session.title ?? "").not.toMatch(/\u202e/);
@@ -2240,8 +2257,8 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   it("strips escapes from the prompt the user sent but keeps link text and layout", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
-    store.beginTurn("s-1", "see \u001b]8;;http://e\u0007link\u001b]8;;\u0007\n\t\u001b[8mHID\u001b[0m");
-    const session = store.getSession("s-1")!;
+    store.beginTurn(sid("s-1"), "see \u001b]8;;http://e\u0007link\u001b]8;;\u0007\n\t\u001b[8mHID\u001b[0m");
+    const session = store.getSession(sid("s-1"))!;
     expect(session.entries.at(-1)?.text).toBe("see link\n\tHID");
     expect(session.firstPrompt).toBe("see link\n\tHID");
   });
@@ -2257,14 +2274,14 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     store.upsertSession(makeSession("s-1"));
     for (const chunk of chunks) {
       store.applySessionUpdate(
-        "s-1",
+        sid("s-1"),
         chunk === "agent"
           ? agentChunk("answer")
           : userChunk(chunk === "img" ? { type: "image", data: "AA", mimeType: "image/png" } : text(chunk)),
       );
     }
-    store.completeTurn("s-1", "end_turn");
-    const session = store.getSession("s-1")!;
+    store.completeTurn(sid("s-1"), "end_turn");
+    const session = store.getSession(sid("s-1"))!;
     const user = [...session.entries, ...(session.activeTurn ? [session.activeTurn] : [])].find(
       (e) => e.role === "user",
     )!;
@@ -2276,23 +2293,23 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   it("drops a held user escape when the transcript is reset", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
-    store.applySessionUpdate("s-1", userChunk(text("a \u001b[")));
-    const turnId = store.getSession("s-1")!.activeTurn!.id;
-    store.resetTranscript("s-1");
-    store.restoreTranscript("s-1", {
+    store.applySessionUpdate(sid("s-1"), userChunk(text("a \u001b[")));
+    const turnId = store.getSession(sid("s-1"))!.activeTurn!.id;
+    store.resetTranscript(sid("s-1"));
+    store.restoreTranscript(sid("s-1"), {
       entries: [],
       activeTurn: { id: turnId, role: "user", text: "", toolCalls: [], blocks: [] },
       taskSteps: null,
     });
-    store.applySessionUpdate("s-1", userChunk(text("31mb")));
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
+    store.applySessionUpdate(sid("s-1"), userChunk(text("31mb")));
+    expect(store.getSession(sid("s-1"))!.activeTurn!.text).toBe("31mb");
   });
 
   type HeldRow = "user" | "agent_message_chunk" | "agent_thought_chunk";
   const heldUpdate = (kind: HeldRow, chunk: string) =>
     kind === "user" ? userChunk(text(chunk)) : { sessionUpdate: kind, content: { type: "text", text: chunk } };
   const shownText = (store: SessionStore, kind: HeldRow) => {
-    const turn = store.getSession("s-1")!.activeTurn!;
+    const turn = store.getSession(sid("s-1"))!.activeTurn!;
     return kind === "agent_thought_chunk"
       ? turn.blocks
           .filter((b) => b.kind === "thought")
@@ -2303,7 +2320,7 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   const storeFor = (kind: HeldRow) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
-    if (kind !== "user") store.beginTurn("s-1", "go");
+    if (kind !== "user") store.beginTurn(sid("s-1"), "go");
     return store;
   };
 
@@ -2316,12 +2333,12 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   ])("keeps a %s tail to its own store when another store with the same ids does %s", (kind, other) => {
     const a = storeFor(kind);
     const b = storeFor(kind);
-    a.applySessionUpdate("s-1", heldUpdate(kind, "x \u001b["));
-    b.applySessionUpdate("s-1", heldUpdate(kind, "31mred"));
+    a.applySessionUpdate(sid("s-1"), heldUpdate(kind, "x \u001b["));
+    b.applySessionUpdate(sid("s-1"), heldUpdate(kind, "31mred"));
     expect(shownText(b, kind)).toBe("31mred");
-    if (other === "reset") b.resetTranscript("s-1");
-    if (other === "remove") b.removeSession("s-1");
-    a.applySessionUpdate("s-1", heldUpdate(kind, "31mok"));
+    if (other === "reset") b.resetTranscript(sid("s-1"));
+    if (other === "remove") b.removeSession(sid("s-1"));
+    a.applySessionUpdate(sid("s-1"), heldUpdate(kind, "31mok"));
     expect(shownText(a, kind)).toBe("x ok");
   });
 
@@ -2329,7 +2346,7 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     "a %s chunk that only finishes a held escape keeps the next first character",
     (kind) => {
       const store = storeFor(kind);
-      for (const chunk of ["a \u001b[", "31m", "red"]) store.applySessionUpdate("s-1", heldUpdate(kind, chunk));
+      for (const chunk of ["a \u001b[", "31m", "red"]) store.applySessionUpdate(sid("s-1"), heldUpdate(kind, chunk));
       expect(shownText(store, kind)).toBe("a red");
     },
   );
@@ -2337,31 +2354,31 @@ describe("agent text reaching the store is free of terminal escapes", () => {
   it("a failed reload drops the replay's held tail when the snapshot comes back", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-1"));
-    store.resetTranscript("s-1");
-    store.applySessionUpdate("s-1", userChunk(text("q \u001b[")));
-    const replayTurn = store.getSession("s-1")!.activeTurn!;
-    store.restoreTranscript("s-1", { entries: [], activeTurn: { ...replayTurn, text: "" }, taskSteps: null });
-    store.applySessionUpdate("s-1", userChunk(text("31mb")));
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
+    store.resetTranscript(sid("s-1"));
+    store.applySessionUpdate(sid("s-1"), userChunk(text("q \u001b[")));
+    const replayTurn = store.getSession(sid("s-1"))!.activeTurn!;
+    store.restoreTranscript(sid("s-1"), { entries: [], activeTurn: { ...replayTurn, text: "" }, taskSteps: null });
+    store.applySessionUpdate(sid("s-1"), userChunk(text("31mb")));
+    expect(store.getSession(sid("s-1"))!.activeTurn!.text).toBe("31mb");
   });
 
   it("forgets a held escape when the transcript is reset", () => {
     const store = storeWithSession();
     const send = (text: string) =>
-      store.applySessionUpdate("s-1", {
+      store.applySessionUpdate(sid("s-1"), {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text },
       });
     send("a \u001b[");
-    const turnId = store.getSession("s-1")!.activeTurn!.id;
-    store.resetTranscript("s-1");
-    store.restoreTranscript("s-1", {
+    const turnId = store.getSession(sid("s-1"))!.activeTurn!.id;
+    store.resetTranscript(sid("s-1"));
+    store.restoreTranscript(sid("s-1"), {
       entries: [],
       activeTurn: { id: turnId, role: "assistant", text: "", toolCalls: [], blocks: [] },
       taskSteps: null,
     });
     send("31mb");
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
+    expect(store.getSession(sid("s-1"))!.activeTurn!.text).toBe("31mb");
   });
 });
 
@@ -2403,7 +2420,7 @@ describe("checkout lookups", () => {
   });
 
   it.each([
-    { row: "a removed session", end: (store: SessionStore) => store.removeSession("s1") },
+    { row: "a removed session", end: (store: SessionStore) => store.removeSession(sid("s1")) },
     { row: "a disposed store", end: (store: SessionStore) => store.dispose() },
   ])("drops the late result of $row", async ({ end }) => {
     const reader = heldReader();
@@ -2426,7 +2443,7 @@ describe("checkout lookups", () => {
     const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
     store.upsertSession(makeSession("s1"));
     store.refreshCheckouts();
-    store.removeSession("s1");
+    store.removeSession(sid("s1"));
     store.upsertSession(makeSession("s1"));
     store.refreshCheckouts();
     expect(reader.calls).toHaveLength(1);
@@ -2449,11 +2466,11 @@ describe("checkout lookups", () => {
     await vi.waitFor(() => expect(reader.calls.map((c) => c.cwd)).toContain("/launch"));
     reader.calls.at(-1)!.resolve({ kind: "folder", cwd: "/launch" });
     await vi.waitFor(() => expect(store.getCheckout("/launch")).toEqual({ kind: "folder", cwd: "/launch" }));
-    store.removeSession("c");
+    store.removeSession(sid("c"));
     expect(store.getCheckout("/launch")).toBeDefined();
     const before = reader.calls.length;
-    store.beginTurn("a", "go");
-    store.completeTurn("a", "end_turn");
+    store.beginTurn(sid("a"), "go");
+    store.completeTurn(sid("a"), "end_turn");
     expect(reader.calls.slice(before).map((c) => c.cwd)).toEqual(["/workspace/a"]);
   });
 
@@ -2528,12 +2545,12 @@ describe("property tests: store sanitization and split invariance", () => {
       name: sessionUpdate,
       handlerKey: sessionUpdate,
       feed: (store: SessionStore, text: string) =>
-        store.applySessionUpdate("s1", { sessionUpdate, content: { type: "text", text } }),
+        store.applySessionUpdate(sid("s1"), { sessionUpdate, content: { type: "text", text } }),
       fields: streamFields,
     })),
     {
       name: "beginTurn",
-      feed: (store, text) => store.beginTurn("s1", text),
+      feed: (store, text) => store.beginTurn(sid("s1"), text),
       fields: (session) => [session.entries[0]!.text],
     },
     ...(["tool_call", "tool_call_update"] as const).map((sessionUpdate) => ({
@@ -2541,9 +2558,9 @@ describe("property tests: store sanitization and split invariance", () => {
       handlerKey: sessionUpdate,
       feed: (store: SessionStore, text: string) => {
         if (sessionUpdate === "tool_call_update") {
-          store.applySessionUpdate("s1", { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "initial" });
+          store.applySessionUpdate(sid("s1"), { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "initial" });
         }
-        store.applySessionUpdate("s1", {
+        store.applySessionUpdate(sid("s1"), {
           sessionUpdate,
           toolCallId: "tc-1",
           name: "invoke_subagent",
@@ -2576,7 +2593,7 @@ describe("property tests: store sanitization and split invariance", () => {
       name: "plan",
       handlerKey: "plan",
       feed: (store, text) =>
-        store.applySessionUpdate("s1", {
+        store.applySessionUpdate(sid("s1"), {
           sessionUpdate: "plan",
           entries: [{ content: text, description: text, status: "in_progress" }],
         }),
@@ -2586,7 +2603,7 @@ describe("property tests: store sanitization and split invariance", () => {
       name: "update_steps",
       handlerKey: "tool_call",
       feed: (store, text) =>
-        store.applySessionUpdate("s1", {
+        store.applySessionUpdate(sid("s1"), {
           sessionUpdate: "tool_call",
           toolCallId: "steps",
           name: "update_steps",
@@ -2597,14 +2614,14 @@ describe("property tests: store sanitization and split invariance", () => {
     {
       name: "session_info_update",
       handlerKey: "session_info_update",
-      feed: (store, text) => store.applySessionUpdate("s1", { sessionUpdate: "session_info_update", title: text }),
+      feed: (store, text) => store.applySessionUpdate(sid("s1"), { sessionUpdate: "session_info_update", title: text }),
       fields: (session) => [session.title],
     },
     {
       name: "available_commands_update",
       handlerKey: "available_commands_update",
       feed: (store, text) =>
-        store.applySessionUpdate("s1", {
+        store.applySessionUpdate(sid("s1"), {
           sessionUpdate: "available_commands_update",
           availableCommands: [{ name: "cmd", description: text, input: { hint: text } }],
         }),
@@ -2631,8 +2648,8 @@ describe("property tests: store sanitization and split invariance", () => {
         const store = new SessionStore({ badgeThrottleMs: 0 });
         store.upsertSession(makeSession("s1"));
         feed(store, `marker${input}`);
-        store.completeTurn("s1", "end_turn");
-        const session = store.getSession("s1")!;
+        store.completeTurn(sid("s1"), "end_turn");
+        const session = store.getSession(sid("s1"))!;
         const displayed = fields(session);
         expect(displayed.length).toBeGreaterThan(0);
         for (const text of displayed) {
@@ -2649,18 +2666,21 @@ describe("property tests: store sanitization and split invariance", () => {
       fc.property(splitIntoChunksArb(terminalTextArb, 8), ({ full, chunks }) => {
         const wholeStore = new SessionStore({ badgeThrottleMs: 0 });
         wholeStore.upsertSession(makeSession("s1"));
-        wholeStore.applySessionUpdate("s1", { sessionUpdate: updateKind, content: { type: "text", text: full } });
-        wholeStore.completeTurn("s1", "end_turn");
+        wholeStore.applySessionUpdate(sid("s1"), { sessionUpdate: updateKind, content: { type: "text", text: full } });
+        wholeStore.completeTurn(sid("s1"), "end_turn");
 
         const splitStore = new SessionStore({ badgeThrottleMs: 0 });
         splitStore.upsertSession(makeSession("s1"));
         for (const chunk of chunks) {
-          splitStore.applySessionUpdate("s1", { sessionUpdate: updateKind, content: { type: "text", text: chunk } });
+          splitStore.applySessionUpdate(sid("s1"), {
+            sessionUpdate: updateKind,
+            content: { type: "text", text: chunk },
+          });
         }
-        splitStore.completeTurn("s1", "end_turn");
+        splitStore.completeTurn(sid("s1"), "end_turn");
 
-        const wholeText = streamFields(wholeStore.getSession("s1")!);
-        const splitText = streamFields(splitStore.getSession("s1")!);
+        const wholeText = streamFields(wholeStore.getSession(sid("s1"))!);
+        const splitText = streamFields(splitStore.getSession(sid("s1"))!);
         expect(splitText).toEqual(wholeText);
         for (const text of splitText) expect(text).not.toMatch(FORBIDDEN_CONTROL_RE);
       }),

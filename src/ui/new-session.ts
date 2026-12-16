@@ -1,3 +1,4 @@
+import type { SessionId } from "../domain/ids.js";
 import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
 import type { SessionLocalMeta, SessionSettings } from "../store/local-session-meta.js";
@@ -52,7 +53,7 @@ export async function resetCurrentSessionInPlace(
   client: AcpClientLike,
   store: SessionStore,
   current: SessionState,
-  onOldSessionRemoved?: (sessionId: string) => void,
+  onOldSessionRemoved?: (sessionId: SessionId) => void,
 ): Promise<CreatedSession> {
   const oldMeta = store.getSessionLocalMeta(current.sessionId);
   const created = await createSessionWithDefaults(client, store, current.cwd, {
@@ -88,7 +89,7 @@ export async function resetCurrentSessionInPlace(
 
 export function pickCatalogSession(
   store: Pick<SessionStore, "getSession" | "listSessions">,
-  activeSessionId: string | null,
+  activeSessionId: SessionId | null,
 ): { source: SessionState | null; fallback: SessionState | null } {
   const active = activeSessionId ? (store.getSession(activeSessionId) ?? null) : null;
   const sessions = store.listSessions();

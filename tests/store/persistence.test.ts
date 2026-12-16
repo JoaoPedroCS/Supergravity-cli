@@ -55,6 +55,7 @@ import {
 import { onStateWriteError } from "../../src/store/state-file.js";
 import { lockPathFor, tryAcquireFileLock } from "../../src/store/state-lock.js";
 import { isPosix, withPlatform } from "../helpers/env.js";
+import { absPath, sid, wsRoot } from "../helpers/ids.js";
 
 const roots: string[] = [];
 const mk = (): string => {
@@ -669,9 +670,19 @@ describe("local-session-meta", () => {
       expected: { title: "Auth work", color: "cyan" },
     },
     {
-      row: "trimmed title, color and parent",
+      row: "trimmed title and color with byte-preserved parentSessionId",
       entry: { title: " t ", color: " red ", role: "builder", parentSessionId: " p " },
-      expected: { title: "t", color: "red", role: "builder", parentSessionId: "p" },
+      expected: { title: "t", color: "red", role: "builder", parentSessionId: " p " },
+    },
+    {
+      row: "rejected control char parentSessionId",
+      entry: { title: "t", parentSessionId: "bad\nid" },
+      expected: { title: "t" },
+    },
+    {
+      row: "rejected relative additionalDirectories",
+      entry: { title: "t", additionalDirectories: ["/abs", "rel/dir", "./dot", "/abs\0nul"] },
+      expected: { title: "t", additionalDirectories: ["/abs"] },
     },
     { row: "non-string color", entry: { title: "Bugfix", color: 123 }, expected: { title: "Bugfix" } },
     {
@@ -713,14 +724,14 @@ describe("local-session-meta", () => {
 
   it("persists title, color, settings, directories and role across reloads without clobbering sibling fields", () => {
     const file = path.join(mk(), "supergravity", "sessions.json");
-    const reload = (id: string) => createLocalSessionMetaStore(file).getSessionMeta(id);
+    const reload = (id: string) => createLocalSessionMetaStore(file).getSessionMeta(sid(id));
     const store = createLocalSessionMetaStore(file);
     expect(store.getAll()).toEqual({});
 
-    store.setSessionColorOverride("s-1", "magenta");
-    store.setSessionTitleOverride("s-1", "API redesign");
-    store.setSessionSettings("s-1", { modelId: "m", thoughtLevel: "low", modeId: "plan" });
-    store.setSessionAdditionalDirectories("s-1", ["/a", "/b"]);
+    store.setSessionColorOverride(sid("s-1"), "magenta");
+    store.setSessionTitleOverride(sid("s-1"), "API redesign");
+    store.setSessionSettings(sid("s-1"), { modelId: "m", thoughtLevel: "low", modeId: "plan" });
+    store.setSessionAdditionalDirectories(sid("s-1"), [absPath("/a"), absPath("/b")]);
     const full = {
       color: "magenta",
       title: "API redesign",
@@ -732,28 +743,28 @@ describe("local-session-meta", () => {
     expect(reload("s-1")).toEqual(full);
 
     const renameSpy = vi.spyOn(fs, "renameSync");
-    store.setSessionTitleOverride("s-1", "   ");
-    store.setSessionColorOverride("s-1", "  ");
-    store.setSessionSettings("s-1", { thoughtLevel: "" });
+    store.setSessionTitleOverride(sid("s-1"), "   ");
+    store.setSessionColorOverride(sid("s-1"), "  ");
+    store.setSessionSettings(sid("s-1"), { thoughtLevel: "" });
     expect(renameSpy).not.toHaveBeenCalled();
     renameSpy.mockRestore();
 
-    store.setSessionColorOverride("s-1", undefined);
+    store.setSessionColorOverride(sid("s-1"), undefined);
     const { color: _color, ...withoutColor } = full;
     expect(reload("s-1")).toEqual(withoutColor);
 
-    store.setSessionColorOverride("s-color-only", "green");
+    store.setSessionColorOverride(sid("s-color-only"), "green");
     expect(reload("s-color-only")).toEqual({ color: "green" });
-    store.setSessionColorOverride("s-color-only", undefined);
+    store.setSessionColorOverride(sid("s-color-only"), undefined);
     expect(reload("s-color-only")).toBeUndefined();
 
-    store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
+    store.setSessionMeta(sid("b-1"), { role: "builder", parentSessionId: sid("p-1") });
     expect(reload("b-1")).toEqual({ role: "builder", parentSessionId: "p-1" });
     const noWrite = vi.spyOn(fs, "renameSync");
-    store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
+    store.setSessionMeta(sid("b-1"), { role: "builder", parentSessionId: sid("p-1") });
     expect(noWrite).not.toHaveBeenCalled();
     noWrite.mockRestore();
-    store.setSessionMeta("b-1", { role: undefined, parentSessionId: undefined });
+    store.setSessionMeta(sid("b-1"), { role: undefined, parentSessionId: undefined });
     expect(reload("b-1")).toBeUndefined();
   });
 
@@ -761,13 +772,13 @@ describe("local-session-meta", () => {
     const file = path.join(mk(), "sessions.json");
     const storeA = createLocalSessionMetaStore(file);
     const storeB = createLocalSessionMetaStore(file);
-    storeA.setSessionTitleOverride("s-1", "Alpha");
-    storeB.setSessionColorOverride("s-2", "green");
+    storeA.setSessionTitleOverride(sid("s-1"), "Alpha");
+    storeB.setSessionColorOverride(sid("s-2"), "green");
     expect(loadSessionMeta(file)).toEqual({
       "s-1": { title: "Alpha" },
       "s-2": { color: "green" },
     });
-    storeB.setSessionColorOverride("s-2", undefined);
+    storeB.setSessionColorOverride(sid("s-2"), undefined);
     expect(loadSessionMeta(file)).toEqual({ "s-1": { title: "Alpha" } });
   });
 
@@ -776,13 +787,13 @@ describe("local-session-meta", () => {
     const storeA = createLocalSessionMetaStore(file);
     const storeB = createLocalSessionMetaStore(file);
 
-    storeA.setSessionTitleOverride("s-1", "Alpha");
-    storeB.setSessionColorOverride("s-2", "green");
+    storeA.setSessionTitleOverride(sid("s-1"), "Alpha");
+    storeB.setSessionColorOverride(sid("s-2"), "green");
 
     const renameSpy = vi.spyOn(fs, "renameSync");
-    storeA.setSessionTitleOverride("s-1", "Alpha");
+    storeA.setSessionTitleOverride(sid("s-1"), "Alpha");
     expect(renameSpy).not.toHaveBeenCalled();
-    expect(storeA.getSessionMeta("s-2")).toEqual({ color: "green" });
+    expect(storeA.getSessionMeta(sid("s-2"))).toEqual({ color: "green" });
     expect(storeA.getAll()).toEqual({
       "s-1": { title: "Alpha" },
       "s-2": { color: "green" },
@@ -798,14 +809,18 @@ describe("local-session-meta", () => {
     { key: "hasOwnProperty", usable: true },
   ])("session id $key is a plain key only when it is not a prototype key", ({ key, usable }) => {
     const dir = mk();
-    expect(createLocalSessionMetaStore(path.join(dir, "empty.json")).getSessionMeta(key)).toBeUndefined();
+    const empty = createLocalSessionMetaStore(path.join(dir, "empty.json"));
+    if (usable) expect(empty.getSessionMeta(sid(key))).toBeUndefined();
 
     const file = path.join(dir, "sessions.json");
     fs.writeFileSync(file, `{${JSON.stringify(key)}:{"title":"x"},"s-1":{"title":"ok"}}`);
     const store = createLocalSessionMetaStore(file);
-    expect(store.getSessionMeta(key)).toEqual(usable ? { title: "x" } : undefined);
-    store.setSessionMeta(key, { title: "Safe" });
-    expect(store.getSessionMeta(key)).toEqual(usable ? { title: "Safe" } : undefined);
+    if (usable) {
+      const id = sid(key);
+      expect(store.getSessionMeta(id)).toEqual({ title: "x" });
+      store.setSessionMeta(id, { title: "Safe" });
+      expect(store.getSessionMeta(id)).toEqual({ title: "Safe" });
+    }
     expect(Object.keys(loadSessionMeta(file))).toEqual(usable ? [key, "s-1"] : ["s-1"]);
     expect(({} as Record<string, unknown>).title).toBeUndefined();
   });
@@ -814,10 +829,10 @@ describe("local-session-meta", () => {
     const file = path.join(mk(), "sessions.json");
     const storeA = createLocalSessionMetaStore(file);
     const storeB = createLocalSessionMetaStore(file);
-    storeB.setSessionTitleOverride("other", "Sibling session");
+    storeB.setSessionTitleOverride(sid("other"), "Sibling session");
 
     const renameSpy = vi.spyOn(fs, "renameSync");
-    storeA.setSessionMeta("s1", {
+    storeA.setSessionMeta(sid("s1"), {
       title: "Batched title",
       color: "cyan",
       modelId: "gemini-4-neon",
@@ -837,8 +852,8 @@ describe("local-session-meta", () => {
 
     renameSpy.mockClear();
     const mapBefore = storeA.getAll();
-    expect(storeA.setSessionColorOverride("other", undefined)).toBe(mapBefore);
-    expect(storeA.setSessionMeta("s1", { title: "Batched title" })).toBe(mapBefore);
+    expect(storeA.setSessionColorOverride(sid("other"), undefined)).toBe(mapBefore);
+    expect(storeA.setSessionMeta(sid("s1"), { title: "Batched title" })).toBe(mapBefore);
     expect(renameSpy).not.toHaveBeenCalled();
   });
 });
@@ -916,30 +931,30 @@ describe("local-open-sessions (open-sessions.json)", () => {
     const file = path.join(mk(), "open-sessions.json");
     fs.writeFileSync(
       file,
-      '{"__proto__":[{"sessionId":"bad","cwd":"/x"}],"/ws/a":[{"sessionId":"s-1","cwd":"/ws/a","title":"One"}]}',
+      '{"__proto__":[{"sessionId":"bad","cwd":"/x"}],"toString":[{"sessionId":"bad","cwd":"toString"}],"relative/ws":[{"sessionId":"bad","cwd":"/x"}],"/ws/a":[{"sessionId":"s-1","cwd":"/ws/a","title":"One"}]}',
     );
     expect(Object.keys(loadOpenSessions(file))).toEqual(["/ws/a"]);
 
     const storeA = createLocalOpenSessionsStore(file);
     const storeB = createLocalOpenSessionsStore(file);
 
-    storeA.upsert("/ws/a", {
-      sessionId: "s-1",
-      cwd: "/ws/a",
+    storeA.upsert(wsRoot("/ws/a"), {
+      sessionId: sid("s-1"),
+      cwd: absPath("/ws/a"),
       title: "Alpha",
       modelId: "gemini-4-neon",
       thoughtLevel: "high",
       modeId: "plan",
     });
 
-    storeB.upsert("/ws/b", {
-      sessionId: "s-b1",
-      cwd: "/ws/b",
+    storeB.upsert(wsRoot("/ws/b"), {
+      sessionId: sid("s-b1"),
+      cwd: absPath("/ws/b"),
       firstPrompt: "Build beta",
     });
 
     const reloaded = createLocalOpenSessionsStore(file);
-    expect(reloaded.getForWorkspace("/ws/a")).toEqual([
+    expect(reloaded.getForWorkspace(wsRoot("/ws/a"))).toEqual([
       {
         sessionId: "s-1",
         cwd: "/ws/a",
@@ -949,7 +964,7 @@ describe("local-open-sessions (open-sessions.json)", () => {
         modeId: "plan",
       },
     ]);
-    expect(reloaded.getForWorkspace("/ws/b")).toEqual([
+    expect(reloaded.getForWorkspace(wsRoot("/ws/b"))).toEqual([
       {
         sessionId: "s-b1",
         cwd: "/ws/b",
@@ -957,39 +972,28 @@ describe("local-open-sessions (open-sessions.json)", () => {
       },
     ]);
 
-    reloaded.upsert("/ws/a", { sessionId: "s-2", cwd: "/ws/a", title: "Two" });
-    reloaded.upsert("/ws/a", { sessionId: "s-1", cwd: "/ws/a", title: "Alpha v2" });
-    expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
-    expect(reloaded.getForWorkspace("/ws/a")[0]?.title).toBe("Alpha v2");
+    reloaded.upsert(wsRoot("/ws/a"), { sessionId: sid("s-2"), cwd: absPath("/ws/a"), title: "Two" });
+    reloaded.upsert(wsRoot("/ws/a"), { sessionId: sid("s-1"), cwd: absPath("/ws/a"), title: "Alpha v2" });
+    expect(reloaded.getForWorkspace(wsRoot("/ws/a")).map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
+    expect(reloaded.getForWorkspace(wsRoot("/ws/a"))[0]?.title).toBe("Alpha v2");
 
-    reloaded.remove("/ws/a", "s-1");
-    expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-2"]);
-    expect(reloaded.getForWorkspace("/ws/b").map((s) => s.sessionId)).toEqual(["s-b1"]);
+    reloaded.remove(wsRoot("/ws/a"), sid("s-1"));
+    expect(reloaded.getForWorkspace(wsRoot("/ws/a")).map((s) => s.sessionId)).toEqual(["s-2"]);
+    expect(reloaded.getForWorkspace(wsRoot("/ws/b")).map((s) => s.sessionId)).toEqual(["s-b1"]);
 
     const mem = createInMemoryOpenSessionsStore({
-      "/ws/m": [{ sessionId: "m-1", cwd: "/ws/m", title: "Mem" }],
+      "/ws/m": [{ sessionId: sid("m-1"), cwd: absPath("/ws/m"), title: "Mem" }],
     });
-    expect(mem.getForWorkspace("/ws/m")).toHaveLength(1);
-    mem.remove("/ws/m", "m-1");
-    expect(mem.getForWorkspace("/ws/m")).toEqual([]);
+    expect(mem.getForWorkspace(wsRoot("/ws/m"))).toHaveLength(1);
+    mem.remove(wsRoot("/ws/m"), sid("m-1"));
+    expect(mem.getForWorkspace(wsRoot("/ws/m"))).toEqual([]);
     saveOpenSessions({}, file);
     expect(loadOpenSessions(file)).toEqual({});
-
-    for (const key of ["toString", "valueOf", "hasOwnProperty", "__proto__"]) {
-      expect(reloaded.getForWorkspace(key)).toEqual([]);
-      expect(mem.getForWorkspace(key)).toEqual([]);
-      expect(() => reloaded.remove(key, "s-1")).not.toThrow();
-    }
-    expect(() => reloaded.upsert("toString", { sessionId: "s-proto", cwd: "toString" })).not.toThrow();
-    expect(reloaded.getForWorkspace("toString")).toEqual([{ sessionId: "s-proto", cwd: "toString" }]);
-    expect(reloaded.getForWorkspace("valueOf")).toEqual([]);
-    expect(reloaded.upsert("__proto__", { sessionId: "s-x", cwd: "/x" })).toEqual([]);
-    expect(Object.keys(loadOpenSessions(file))).toEqual(["toString"]);
   });
 
   it("caps each workspace at 50 on load and upsert, skips no-op writes and drops empty workspaces", () => {
     const file = path.join(mk(), "open-sessions.json");
-    const entry = (i: number) => ({ sessionId: `s-${i}`, cwd: "/ws" });
+    const entry = (i: number) => ({ sessionId: sid(`s-${i}`), cwd: absPath("/ws") });
     fs.writeFileSync(
       file,
       JSON.stringify({
@@ -998,6 +1002,8 @@ describe("local-open-sessions (open-sessions.json)", () => {
           entry(0),
           { sessionId: " ", cwd: "/ws" },
           { sessionId: "__proto__", cwd: "/ws" },
+          { sessionId: "bad\nid", cwd: "/ws" },
+          { sessionId: "rel-cwd", cwd: "relative/path" },
           "x",
           ...Array.from({ length: 60 }, (_, i) => entry(i)),
         ],
@@ -1010,21 +1016,20 @@ describe("local-open-sessions (open-sessions.json)", () => {
     expect(loaded["/ws"]!.map((e) => e.sessionId)).toEqual(Array.from({ length: 50 }, (_, i) => `s-${i}`));
 
     const store = createLocalOpenSessionsStore(file);
-    for (let i = 100; i < 105; i += 1) store.upsert("/ws", entry(i));
-    const list = store.getForWorkspace("/ws").map((e) => e.sessionId);
+    for (let i = 100; i < 105; i += 1) store.upsert(wsRoot("/ws"), entry(i));
+    const list = store.getForWorkspace(wsRoot("/ws")).map((e) => e.sessionId);
     expect(list).toHaveLength(50);
     expect(list.slice(0, 2)).toEqual(["s-104", "s-103"]);
     expect(list.at(-1)).toBe("s-44");
 
     const renameSpy = vi.spyOn(fs, "renameSync");
-    store.upsert("/ws", { sessionId: " s-104 ", cwd: " /ws " });
-    store.upsert("/ws", { sessionId: "", cwd: "/ws" });
-    store.remove("/ws", "missing");
+    store.upsert(wsRoot("/ws"), entry(104));
+    store.remove(wsRoot("/ws"), sid("missing"));
     expect(renameSpy).not.toHaveBeenCalled();
     renameSpy.mockRestore();
 
-    store.upsert("/one", entry(1));
-    store.remove("/one", "s-1");
+    store.upsert(wsRoot("/one"), entry(1));
+    store.remove(wsRoot("/one"), sid("s-1"));
     expect("/one" in loadOpenSessions(file)).toBe(false);
   });
 });
@@ -1179,17 +1184,26 @@ const STATE_FILES = ["config.json", "history.json", "open-sessions.json", "sessi
 function writeEveryStore(env: NodeJS.ProcessEnv): void {
   createLocalConfigStore(resolveConfigPath(env)).setDefaultEffort("low");
   const meta = createLocalSessionMetaStore(resolveSessionsMetaPath(env));
-  meta.setSessionTitleOverride("s-1", "Renamed");
-  meta.setSessionSettings("s-1", { modelId: "gemini-4-neon", modeId: "plan" });
-  createLocalOpenSessionsStore(resolveOpenSessionsPath(env)).upsert("/ws", { sessionId: "s-1", cwd: "/ws" });
+  meta.setSessionTitleOverride(sid("s-1"), "Renamed");
+  meta.setSessionSettings(sid("s-1"), { modelId: "gemini-4-neon", modeId: "plan" });
+  createLocalOpenSessionsStore(resolveOpenSessionsPath(env)).upsert(wsRoot("/ws"), {
+    sessionId: sid("s-1"),
+    cwd: absPath("/ws"),
+  });
   createLocalHistoryStore(resolveHistoryPath(env), () => 7).record("hello", "/ws");
   const stats = createLocalStatsStore(resolveStatsPath(env));
-  stats.recordTurn({ ts: 1, sessionId: "s-1", modelId: "gemini-4-neon", effort: "low", usage: { inputTokens: 3 } });
+  stats.recordTurn({
+    ts: 1,
+    sessionId: sid("s-1"),
+    modelId: "gemini-4-neon",
+    effort: "low",
+    usage: { inputTokens: 3 },
+  });
   stats.flushSync();
 }
 
 describe("state files that cannot be written", () => {
-  const openSession = (sessionId: string) => ({ sessionId, cwd: "/w" });
+  const openSession = (sessionId: string) => ({ sessionId: sid(sessionId), cwd: absPath("/w") });
   it.each([
     [
       "history.json",
@@ -1207,7 +1221,7 @@ describe("state files that cannot be written", () => {
       (file: string) => {
         const store = createLocalSessionMetaStore(file);
         return {
-          put: (id: string) => store.setSessionSettings(id, { modelId: "m" }),
+          put: (id: string) => store.setSessionSettings(sid(id), { modelId: "m" }),
           held: () => Object.keys(store.getAll()),
           saved: () => Object.keys(loadSessionMeta(file)),
         };
@@ -1219,8 +1233,8 @@ describe("state files that cannot be written", () => {
         const store = createLocalOpenSessionsStore(file);
         const ids = (list: Array<{ sessionId: string }> = []) => list.map((s) => s.sessionId).reverse();
         return {
-          put: (id: string) => store.upsert("/w", openSession(id)),
-          held: () => ids(store.getForWorkspace("/w")),
+          put: (id: string) => store.upsert(wsRoot("/w"), openSession(id)),
+          held: () => ids(store.getForWorkspace(wsRoot("/w"))),
           saved: () => ids(loadOpenSessions(file)["/w"]),
         };
       },
@@ -1263,12 +1277,12 @@ describe("state dir round trip", () => {
       quotaEnabled: false,
       defaultEffort: "low",
     });
-    expect(createLocalSessionMetaStore(resolveSessionsMetaPath(env)).getSessionMeta("s-1")).toEqual({
+    expect(createLocalSessionMetaStore(resolveSessionsMetaPath(env)).getSessionMeta(sid("s-1"))).toEqual({
       title: "Renamed",
       modelId: "gemini-4-neon",
       modeId: "plan",
     });
-    expect(createLocalOpenSessionsStore(resolveOpenSessionsPath(env)).getForWorkspace("/ws")).toEqual([
+    expect(createLocalOpenSessionsStore(resolveOpenSessionsPath(env)).getForWorkspace(wsRoot("/ws"))).toEqual([
       { sessionId: "s-1", cwd: "/ws" },
     ]);
     expect(createLocalHistoryStore(resolveHistoryPath(env)).list("/ws")).toEqual([
@@ -1384,12 +1398,12 @@ describe("concurrent state-file transactions (§1.1)", () => {
         const a = createLocalSessionMetaStore(file);
         const b = createLocalSessionMetaStore(file);
         return {
-          writeA1: () => a.setSessionMeta("s-1", { title: "Title A", modeId: undefined }),
+          writeA1: () => a.setSessionMeta(sid("s-1"), { title: "Title A", modeId: undefined }),
           writeB: () => {
-            b.setSessionMeta("s-1", { color: "blue", modeId: "plan" });
-            b.setSessionMeta("s-2", { title: "From B" });
+            b.setSessionMeta(sid("s-1"), { color: "blue", modeId: "plan" });
+            b.setSessionMeta(sid("s-2"), { title: "From B" });
           },
-          writeA2: () => a.setSessionMeta("s-1", { thoughtLevel: "high" }),
+          writeA2: () => a.setSessionMeta(sid("s-1"), { thoughtLevel: "high" }),
           readAll: () => loadSessionMeta(file),
           expected: {
             "s-1": { title: "Title A", color: "blue", thoughtLevel: "high" },
@@ -1404,13 +1418,13 @@ describe("concurrent state-file transactions (§1.1)", () => {
         const a = createLocalOpenSessionsStore(file);
         const b = createLocalOpenSessionsStore(file);
         return {
-          writeA1: () => a.upsert("/w", { sessionId: "s-a1", cwd: "/w" }),
+          writeA1: () => a.upsert(wsRoot("/w"), { sessionId: sid("s-a1"), cwd: absPath("/w") }),
           writeB: () => {
-            b.upsert("/w", { sessionId: "s-closed", cwd: "/w" });
-            b.upsert("/w", { sessionId: "s-b", cwd: "/w" });
-            b.remove("/w", "s-closed");
+            b.upsert(wsRoot("/w"), { sessionId: sid("s-closed"), cwd: absPath("/w") });
+            b.upsert(wsRoot("/w"), { sessionId: sid("s-b"), cwd: absPath("/w") });
+            b.remove(wsRoot("/w"), sid("s-closed"));
           },
-          writeA2: () => a.upsert("/w", { sessionId: "s-a2", cwd: "/w" }),
+          writeA2: () => a.upsert(wsRoot("/w"), { sessionId: sid("s-a2"), cwd: absPath("/w") }),
           readAll: () => (loadOpenSessions(file)["/w"] ?? []).map((s) => s.sessionId),
           expected: ["s-a2", "s-a1", "s-b"],
         };
@@ -1457,7 +1471,7 @@ describe("concurrent state-file transactions (§1.1)", () => {
       (file: string) => {
         const store = createLocalSessionMetaStore(file);
         return {
-          mutate: (v: string) => store.setSessionMeta(v, { title: v }),
+          mutate: (v: string) => store.setSessionMeta(sid(v), { title: v }),
           held: () => Object.keys(store.getAll()),
           readDisk: () => Object.keys(loadSessionMeta(file)).sort(),
           validSeed: JSON.stringify({ "disk-entry": { title: "Disk" } }),
@@ -1470,10 +1484,10 @@ describe("concurrent state-file transactions (§1.1)", () => {
       (file: string) => {
         const store = createLocalOpenSessionsStore(file);
         return {
-          mutate: (v: string) => store.upsert("/w", { sessionId: v, cwd: "/w" }),
+          mutate: (v: string) => store.upsert(wsRoot("/w"), { sessionId: sid(v), cwd: absPath("/w") }),
           held: () =>
             store
-              .getForWorkspace("/w")
+              .getForWorkspace(wsRoot("/w"))
               .map((s) => s.sessionId)
               .reverse(),
           readDisk: () => (loadOpenSessions(file)["/w"] ?? []).map((s) => s.sessionId).sort(),
@@ -1539,7 +1553,10 @@ describe("concurrent state-file transactions (§1.1)", () => {
       "sessions.json",
       (file: string) => {
         const store = createLocalSessionMetaStore(file);
-        return { mutate: (v: string) => store.setSessionTitleOverride("s-1", v), dispose: () => store.dispose?.() };
+        return {
+          mutate: (v: string) => store.setSessionTitleOverride(sid("s-1"), v),
+          dispose: () => store.dispose?.(),
+        };
       },
     ],
     [
@@ -1547,7 +1564,7 @@ describe("concurrent state-file transactions (§1.1)", () => {
       (file: string) => {
         const store = createLocalOpenSessionsStore(file);
         return {
-          mutate: (v: string) => store.upsert("/w", { sessionId: v, cwd: "/w" }),
+          mutate: (v: string) => store.upsert(wsRoot("/w"), { sessionId: sid(v), cwd: absPath("/w") }),
           dispose: () => store.dispose?.(),
         };
       },
@@ -1597,12 +1614,12 @@ describe("concurrent state-file transactions (§1.1)", () => {
       "sessions.json",
       (file: string) => {
         const a = createLocalSessionMetaStore(file, { retryDelaysMs: [10, 20, 40] });
-        a.setSessionMeta("s-1", { title: "Initial", color: "red", modeId: "plan" });
+        a.setSessionMeta(sid("s-1"), { title: "Initial", color: "red", modeId: "plan" });
         const b = createLocalSessionMetaStore(file, { retryDelaysMs: [10, 20, 40] });
         return {
           writerB: () => {
-            b.setSessionMeta("s-1", { color: undefined, thoughtLevel: "high" });
-            b.setSessionMeta("s-b", { title: "Only B" });
+            b.setSessionMeta(sid("s-1"), { color: undefined, thoughtLevel: "high" });
+            b.setSessionMeta(sid("s-b"), { title: "Only B" });
           },
           heldB: () => b.getAll(),
           expectedHeldB: {
@@ -1629,15 +1646,19 @@ describe("concurrent state-file transactions (§1.1)", () => {
       "open-sessions.json",
       (file: string) => {
         const a = createLocalOpenSessionsStore(file, { retryDelaysMs: [10, 20, 40] });
-        a.upsert("/w", { sessionId: "s-closed", cwd: "/w" });
-        a.upsert("/w", { sessionId: "s-keep", cwd: "/w" });
+        a.upsert(wsRoot("/w"), { sessionId: sid("s-closed"), cwd: absPath("/w") });
+        a.upsert(wsRoot("/w"), { sessionId: sid("s-keep"), cwd: absPath("/w") });
         const b = createLocalOpenSessionsStore(file, { retryDelaysMs: [10, 20, 40] });
         return {
           writerB: () => {
-            b.upsert("/w", { sessionId: "s-b", cwd: "/w" });
-            b.upsert("/w", { sessionId: "s-closed", cwd: "/w", title: "Stale title" }, { ifPresent: true });
+            b.upsert(wsRoot("/w"), { sessionId: sid("s-b"), cwd: absPath("/w") });
+            b.upsert(
+              wsRoot("/w"),
+              { sessionId: sid("s-closed"), cwd: absPath("/w"), title: "Stale title" },
+              { ifPresent: true },
+            );
           },
-          heldB: () => b.getForWorkspace("/w").map((s) => s.sessionId),
+          heldB: () => b.getForWorkspace(wsRoot("/w")).map((s) => s.sessionId),
           expectedHeldB: ["s-closed", "s-b", "s-keep"],
           commitAWhileHoldingLock: () => {
             const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<

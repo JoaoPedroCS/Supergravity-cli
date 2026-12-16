@@ -1,7 +1,32 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import {
+  asBuilderSessionId,
+  asPlannerSessionId,
+  parseAbsolutePath,
+  parseSessionId,
+  parseSlotId,
+  parseTaskId,
+  parseWorkspaceRoot,
+  requireAbsolutePath,
+  requireSessionId,
+  requireSlotId,
+  requireTaskId,
+  requireWorkspaceRoot,
+  type AbsolutePath,
+  type BuilderSessionId,
+  type PlannerSessionId,
+  type SessionId,
+  type SlotId,
+  type TaskId,
+  type WorkspaceRoot,
+} from "../../src/domain/ids.js";
 import { parseAccountTier, parseInitializeResponse } from "../../src/acp/agent-info.js";
+import type { OrchestratorManager } from "../../src/acp/orchestrator.js";
+import type { LocalOpenSessionsStore } from "../../src/store/local-open-sessions.js";
+import type { SessionStore } from "../../src/store/session-store.js";
+import { absPath, sid } from "../helpers/ids.js";
 import {
   extractSessionMetadata,
   parseConfigUpdate,
@@ -288,8 +313,8 @@ describe("domain/models", () => {
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId: "s-1",
-    cwd: "/workspace/app",
+    sessionId: sid("s-1"),
+    cwd: absPath("/workspace/app"),
     status: "idle",
     modelId: "gemini-4-neon",
     availableModels: [
@@ -463,15 +488,16 @@ describe("effort-catalog", () => {
     );
     await client.start();
     try {
-      const source = await client.createSession("/repo");
+      const source = await client.createSession(absPath("/repo"));
       server.children[0]!.notify("session/update", {
         sessionId: source,
         update: { sessionUpdate: "config_option_update", ...catalog("claude-opus-6-0") },
       });
       await vi.waitFor(() => expect(store.getSession(source)?.availableModels[0]?.modelId).toBe("claude-opus-6-0"));
       const copy = await client.forkSession(source);
-      await client.loadSession("loaded", "/repo");
-      expect(store.getSession("loaded")?.availableModels[0]?.modelId).toBe("gemini-4-carbon");
+      const loadedId = sid("loaded");
+      await client.loadSession(loadedId, absPath("/repo"));
+      expect(store.getSession(loadedId)?.availableModels[0]?.modelId).toBe("gemini-4-carbon");
       expect(store.getSession(copy)?.availableModels[0]?.modelId).toBe("gemini-4-neon-preview");
       expect(store.getSession(copy)?.modelThoughtLevels?.["gemini-4-neon-preview"]).toEqual(["low"]);
       expect(log.mock.calls.filter(([, payload]) => payload.event === "catalog_drift")).toEqual([
@@ -523,5 +549,167 @@ describe("effort-catalog", () => {
     expect(isCatalogVersionMatch("1.5.99")).toBe(true);
     expect(isCatalogVersionMatch("1.6.0")).toBe(false);
     expect(isCatalogVersionMatch(undefined)).toBe(false);
+  });
+});
+
+describe("domain/ids opaque types and constructors", () => {
+  it.each([
+    ["empty string", ""],
+    ["whitespace only", "   \t "],
+    ["null", null],
+    ["undefined", undefined],
+    ["number", 42],
+    ["object", {}],
+    ["NUL byte", "s-1\0x"],
+    ["newline", "s-1\nx"],
+    ["carriage return", "s-1\rx"],
+    ["__proto__", "__proto__"],
+    ["constructor", "constructor"],
+    ["prototype", "prototype"],
+  ] as const)("rejects invalid opaque ID input: %s", (_label, raw) => {
+    expect(parseSessionId(raw)).toBeNull();
+    expect(parseTaskId(raw)).toBeNull();
+    expect(parseSlotId(raw)).toBeNull();
+    expect(() => requireSessionId(raw)).toThrow(/Invalid sessionId/);
+    expect(() => requireTaskId(raw)).toThrow(/Invalid taskId/);
+    expect(() => requireSlotId(raw)).toThrow(/Invalid slotId/);
+  });
+
+  it("preserves valid opaque IDs byte-for-byte", () => {
+    const raw = "  opaque:ID/123+foo=bar  ";
+    expect(parseSessionId(raw)).toBe(raw);
+    expect(parseTaskId(raw)).toBe(raw);
+    expect(parseSlotId(raw)).toBe(raw);
+    expect(requireSessionId(raw)).toBe(raw);
+    expect(requireTaskId(raw)).toBe(raw);
+    expect(requireSlotId(raw)).toBe(raw);
+  });
+
+  it("narrows validated session IDs to planner or builder only when role matches", () => {
+    const plain = requireSessionId("sess-ordinary");
+    expect(asPlannerSessionId(plain, undefined)).toBeNull();
+    expect(asBuilderSessionId(plain, undefined)).toBeNull();
+    expect(asPlannerSessionId(plain, "builder")).toBeNull();
+    expect(asBuilderSessionId(plain, "planner")).toBeNull();
+    expect(asPlannerSessionId(plain, "planner")).toBe(plain);
+    expect(asBuilderSessionId(plain, "builder")).toBe(plain);
+  });
+
+  it.each([
+    ["POSIX absolute", "/repo/sub", "linux", true],
+    ["POSIX relative", "repo/sub", "linux", false],
+    ["POSIX dot", ".", "linux", false],
+    ["POSIX empty", "", "linux", false],
+    ["POSIX NUL", "/repo\0sub", "linux", false],
+    ["POSIX __proto__", "__proto__", "linux", false],
+    ["Windows drive", "C:\\repo\\sub", "win32", true],
+    ["Windows UNC", "\\\\server\\share\\repo", "win32", true],
+    ["Windows relative", "repo\\sub", "win32", false],
+    ["Windows drive-relative", "C:repo", "win32", false],
+    ["non-string", 123, "linux", false],
+  ] as const)("validates AbsolutePath and WorkspaceRoot (%s)", (_label, raw, platform, valid) => {
+    if (valid) {
+      expect(parseAbsolutePath(raw, platform)).toBe(raw);
+      expect(parseWorkspaceRoot(raw, platform)).toBe(raw);
+      expect(requireAbsolutePath(raw, "path", platform)).toBe(raw);
+      expect(requireWorkspaceRoot(raw, "root", platform)).toBe(raw);
+    } else {
+      expect(parseAbsolutePath(raw, platform)).toBeNull();
+      expect(parseWorkspaceRoot(raw, platform)).toBeNull();
+      expect(() => requireAbsolutePath(raw, "path", platform)).toThrow(/Invalid path/);
+      expect(() => requireWorkspaceRoot(raw, "root", platform)).toThrow(/Invalid root/);
+    }
+  });
+
+  it("enforces opaque brand separation at compile time", () => {
+    const acceptSession = (id: SessionId): string => id;
+    const acceptPlanner = (id: PlannerSessionId): string => id;
+    const acceptBuilder = (id: BuilderSessionId): string => id;
+    const acceptTask = (id: TaskId): string => id;
+    const acceptSlot = (id: SlotId): string => id;
+    const acceptAbsPath = (p: AbsolutePath): string => p;
+    const acceptWorkspaceRoot = (r: WorkspaceRoot): string => r;
+
+    const sessionId = requireSessionId("s-1");
+    const plannerId = asPlannerSessionId(sessionId, "planner");
+    const builderId = asBuilderSessionId(requireSessionId("b-1"), "builder");
+    const taskId = requireTaskId("task-1");
+    const slotId = requireSlotId("slot-1");
+    const absPath = requireAbsolutePath("/repo/sub", "folder", "linux");
+    const workspaceRoot = requireWorkspaceRoot("/repo", "root", "linux");
+
+    expect(acceptSession(sessionId)).toBe("s-1");
+    expect(acceptSession(plannerId)).toBe("s-1");
+    expect(acceptSession(builderId)).toBe("b-1");
+    expect(acceptPlanner(plannerId)).toBe("s-1");
+    expect(acceptBuilder(builderId)).toBe("b-1");
+    expect(acceptTask(taskId)).toBe("task-1");
+    expect(acceptSlot(slotId)).toBe("slot-1");
+    expect(acceptAbsPath(absPath)).toBe("/repo/sub");
+    expect(acceptAbsPath(workspaceRoot)).toBe("/repo");
+    expect(acceptWorkspaceRoot(workspaceRoot)).toBe("/repo");
+
+    // Compile-time negative cases for mixed IDs and paths
+    const checkNegativeTypes = () => {
+      // @ts-expect-error raw string is not SessionId
+      acceptSession("raw");
+      // @ts-expect-error ordinary SessionId is not PlannerSessionId
+      acceptPlanner(sessionId);
+      // @ts-expect-error ordinary SessionId is not BuilderSessionId
+      acceptBuilder(sessionId);
+      // @ts-expect-error BuilderSessionId is not PlannerSessionId
+      acceptPlanner(builderId);
+      // @ts-expect-error PlannerSessionId is not BuilderSessionId
+      acceptBuilder(plannerId);
+      // @ts-expect-error TaskId is not SessionId
+      acceptSession(taskId);
+      // @ts-expect-error SlotId is not SessionId
+      acceptSession(slotId);
+      // @ts-expect-error SessionId is not TaskId
+      acceptTask(sessionId);
+      // @ts-expect-error SlotId is not TaskId
+      acceptTask(slotId);
+      // @ts-expect-error SessionId is not SlotId
+      acceptSlot(sessionId);
+      // @ts-expect-error TaskId is not SlotId
+      acceptSlot(taskId);
+      // @ts-expect-error raw string is not AbsolutePath
+      acceptAbsPath("/repo");
+      // @ts-expect-error raw string is not WorkspaceRoot
+      acceptWorkspaceRoot("/repo");
+      // @ts-expect-error AbsolutePath (session folder) is not WorkspaceRoot
+      acceptWorkspaceRoot(absPath);
+      // @ts-expect-error SessionId is not AbsolutePath
+      acceptAbsPath(sessionId);
+      // @ts-expect-error AbsolutePath is not SessionId
+      acceptSession(absPath);
+
+      const checkInterfaces = (
+        store: SessionStore,
+        openSessions: LocalOpenSessionsStore,
+        orchestrator: OrchestratorManager,
+      ) => {
+        // @ts-expect-error TaskId cannot be passed to SessionStore.getSession
+        store.getSession(taskId);
+        // @ts-expect-error SlotId cannot be passed to SessionStore.getSession
+        store.getSession(slotId);
+        // @ts-expect-error raw string cannot be passed to SessionStore.setActiveSession
+        store.setActiveSession("s-1");
+        // @ts-expect-error AbsolutePath (session folder) cannot be passed as WorkspaceRoot
+        openSessions.getForWorkspace(absPath);
+        // @ts-expect-error SessionId cannot be passed as SlotId to bindParentSession
+        orchestrator.bindParentSession(sessionId, plannerId);
+        // @ts-expect-error ordinary SessionId cannot be passed as PlannerSessionId to bindParentSession
+        orchestrator.bindParentSession(slotId, sessionId);
+        // @ts-expect-error BuilderSessionId cannot be passed as PlannerSessionId to getBuildersForParent
+        orchestrator.getBuildersForParent(builderId);
+        // @ts-expect-error PlannerSessionId cannot be passed as BuilderSessionId to getBuilderWarmRemainingSeconds
+        orchestrator.getBuilderWarmRemainingSeconds(plannerId);
+        // @ts-expect-error SessionId cannot be passed to unbindSlot
+        orchestrator.unbindSlot(sessionId);
+      };
+      expect(typeof checkInterfaces).toBe("function");
+    };
+    expect(typeof checkNegativeTypes).toBe("function");
   });
 });

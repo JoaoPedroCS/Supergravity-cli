@@ -1,4 +1,5 @@
 import type { CheckoutInfo } from "../acp/git-checkout.js";
+import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import { CheckoutCache, type CheckoutReader } from "./checkout-cache.js";
 import type {
   BackgroundTaskSummary,
@@ -41,7 +42,7 @@ export { createSessionState, mapStatusToBadge, normalizeStopReason } from "./ses
 
 export interface TurnCompletedEvent {
   ts: number;
-  sessionId: string;
+  sessionId: SessionId;
   modelId: string;
   effort: string;
   usage: TurnUsage;
@@ -68,11 +69,11 @@ const COALESCED_UPDATE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 export class SessionStore {
-  private readonly sessions = new Map<string, SessionState>();
+  private readonly sessions = new Map<SessionId, SessionState>();
   private readonly activeListeners = new Set<() => void>();
   private readonly badgeListeners = new Set<() => void>();
   private readonly localMetaListeners = new Set<() => void>();
-  private readonly transcriptDropListeners = new Set<(sessionId: string) => void>();
+  private readonly transcriptDropListeners = new Set<(sessionId: SessionId) => void>();
   private readonly badgeThrottleMs: number;
   private readonly activeEmitIntervalMs: number;
   private readonly localMetaStore: LocalSessionMetaStore;
@@ -83,7 +84,7 @@ export class SessionStore {
     isReplaying: true,
   };
 
-  private activeSessionId: string | null = null;
+  private activeSessionId: SessionId | null = null;
   private agentInfo: AgentInfo | null = null;
   private accountTier: AccountTier | null = null;
   private readonly activityListeners = new Map<() => void, () => void>();
@@ -91,7 +92,7 @@ export class SessionStore {
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
   private localMeta: SessionLocalMetaMap;
   private agyNewSessionBaseline: SessionSettings | null = null;
-  private readonly loadingSessions = new Set<string>();
+  private readonly loadingSessions = new Set<SessionId>();
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private activeTimer: ReturnType<typeof setTimeout> | null = null;
   private activePending = false;
@@ -142,7 +143,7 @@ export class SessionStore {
     return new Set([...Array.from(this.sessions.values(), (s) => s.cwd), ...this.checkoutExtras].filter(Boolean));
   }
 
-  getSessionLocalMeta(sessionId: string): SessionLocalMeta | undefined {
+  getSessionLocalMeta(sessionId: SessionId): SessionLocalMeta | undefined {
     return Object.hasOwn(this.localMeta, sessionId) ? this.localMeta[sessionId] : undefined;
   }
 
@@ -150,7 +151,7 @@ export class SessionStore {
     return this.localMeta;
   }
 
-  setSessionLocalTitle(sessionId: string, title: string): void {
+  setSessionLocalTitle(sessionId: SessionId, title: string): void {
     const trimmed = title.trim();
     if (!trimmed) {
       return;
@@ -158,7 +159,7 @@ export class SessionStore {
     this.updateLocalMeta(this.localMetaStore.setSessionTitleOverride(sessionId, trimmed), sessionId);
   }
 
-  setSessionAdditionalDirectories(sessionId: string, dirs: string[]): void {
+  setSessionAdditionalDirectories(sessionId: SessionId, dirs: AbsolutePath[]): void {
     this.updateLocalMeta(this.localMetaStore.setSessionAdditionalDirectories(sessionId, dirs));
     const session = this.sessions.get(sessionId);
     if (session) {
@@ -166,14 +167,14 @@ export class SessionStore {
     }
   }
 
-  setSessionLocalColor(sessionId: string, color: string | undefined): void {
+  setSessionLocalColor(sessionId: SessionId, color: string | undefined): void {
     if (color !== undefined && !color.trim()) {
       return;
     }
     this.updateLocalMeta(this.localMetaStore.setSessionColorOverride(sessionId, color), sessionId);
   }
 
-  setSessionRole(sessionId: string, role: SessionRole | undefined, parentSessionId?: string): void {
+  setSessionRole(sessionId: SessionId, role: SessionRole | undefined, parentSessionId?: SessionId): void {
     const clearParent = role !== "builder" && parentSessionId === undefined;
     const patch: SessionMetaPatch = {
       role,
@@ -194,7 +195,7 @@ export class SessionStore {
     }
   }
 
-  setOrchestratorLink(sessionId: string, link: OrchestratorLink | undefined): void {
+  setOrchestratorLink(sessionId: SessionId, link: OrchestratorLink | undefined): void {
     const session = this.sessions.get(sessionId);
     if (!session || session.orchestratorLink === link) {
       return;
@@ -203,7 +204,7 @@ export class SessionStore {
     this.commitSession(session, link !== undefined ? { ...rest, orchestratorLink: link } : rest);
   }
 
-  setBackgroundTasks(sessionId: string, tasks: readonly BackgroundTaskSummary[] | undefined): void {
+  setBackgroundTasks(sessionId: SessionId, tasks: readonly BackgroundTaskSummary[] | undefined): void {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return;
@@ -216,7 +217,7 @@ export class SessionStore {
     this.commitSession(session, normalized !== undefined ? { ...rest, backgroundTasks: normalized } : rest);
   }
 
-  touchSessionActivity(sessionId: string, timestamp: number = this.now()): void {
+  touchSessionActivity(sessionId: SessionId, timestamp: number = this.now()): void {
     const session = this.sessions.get(sessionId);
     if (!session || session.lastActivityAt === timestamp) {
       return;
@@ -224,7 +225,7 @@ export class SessionStore {
     this.commitSession(session, { ...session, lastActivityAt: timestamp });
   }
 
-  setSessionMetaBatch(sessionId: string, patch: SessionMetaPatch): void {
+  setSessionMetaBatch(sessionId: SessionId, patch: SessionMetaPatch): void {
     const badgeSessionId =
       "title" in patch || "color" in patch || "role" in patch || "parentSessionId" in patch ? sessionId : undefined;
     const nextMap = this.localMetaStore.setSessionMeta(sessionId, patch);
@@ -295,7 +296,7 @@ export class SessionStore {
     this.commitBatch((session) => applySessionError(session, message, () => this.nextEntryId(), this.now()));
   }
 
-  getActiveSessionId(): string | null {
+  getActiveSessionId(): SessionId | null {
     return this.activeSessionId;
   }
 
@@ -303,7 +304,7 @@ export class SessionStore {
     return this.activeSessionId === null ? null : (this.sessions.get(this.activeSessionId) ?? null);
   }
 
-  getSession(id: string): SessionState | undefined {
+  getSession(id: SessionId): SessionState | undefined {
     return this.sessions.get(id);
   }
 
@@ -369,7 +370,7 @@ export class SessionStore {
     }
   }
 
-  applyConfig(sessionId: string, patch: Partial<SessionMetadata>): void {
+  applyConfig(sessionId: SessionId, patch: Partial<SessionMetadata>): void {
     const session = this.sessions.get(sessionId);
     if (!session || Object.keys(patch).length === 0) {
       return;
@@ -379,20 +380,20 @@ export class SessionStore {
     this.persistSettingsChange(session, next);
   }
 
-  beginLoad(sessionId: string): void {
+  beginLoad(sessionId: SessionId): void {
     this.loadingSessions.add(sessionId);
   }
 
-  abortLoad(sessionId: string): void {
+  abortLoad(sessionId: SessionId): void {
     this.loadingSessions.delete(sessionId);
   }
 
-  finishLoad(sessionId: string, metadata: SessionMetadata, options: { replayed: boolean }): void {
+  finishLoad(sessionId: SessionId, metadata: SessionMetadata, options: { replayed: boolean }): void {
     this.loadingSessions.delete(sessionId);
     this.transitionSession(sessionId, (session) => applyFinishLoad(session, metadata, options));
   }
 
-  resetTranscript(sessionId: string): void {
+  resetTranscript(sessionId: SessionId): void {
     this.emitTranscriptDropped(sessionId);
     this.transitionSession(sessionId, (session) => ({
       ...withHeldEscape(session, undefined),
@@ -402,7 +403,7 @@ export class SessionStore {
     }));
   }
 
-  restoreTranscript(sessionId: string, snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">): void {
+  restoreTranscript(sessionId: SessionId, snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">): void {
     // `!` rows are dropped because their commands were stopped during reset.
     this.transitionSession(sessionId, (session) => ({
       ...withHeldEscape(session, undefined),
@@ -411,7 +412,7 @@ export class SessionStore {
     }));
   }
 
-  setActiveSession(id: string): void {
+  setActiveSession(id: SessionId): void {
     if (!this.sessions.has(id) || this.activeSessionId === id) {
       return;
     }
@@ -421,7 +422,7 @@ export class SessionStore {
     this.scheduleBadgeEmit();
   }
 
-  removeSession(id: string): void {
+  removeSession(id: SessionId): void {
     this.loadingSessions.delete(id);
     if (!this.sessions.has(id)) {
       return;
@@ -440,14 +441,14 @@ export class SessionStore {
     this.scheduleBadgeEmit();
   }
 
-  beginTurn(sessionId: string, userText: string, options?: { hidden?: boolean }): void {
+  beginTurn(sessionId: SessionId, userText: string, options?: { hidden?: boolean }): void {
     const ts = this.now();
     this.transitionSession(sessionId, (session) =>
       applyBeginTurn(session, userText, () => this.nextEntryId(), ts, options),
     );
   }
 
-  applySessionUpdate(sessionId: string, update: unknown): void {
+  applySessionUpdate(sessionId: SessionId, update: unknown): void {
     const session = this.sessions.get(sessionId);
     const u = unwrapSessionUpdate(update);
     if (!session || !u) {
@@ -469,7 +470,7 @@ export class SessionStore {
     }
   }
 
-  completeTurn(sessionId: string, stopReason?: string | null, usage?: TurnUsage | null): void {
+  completeTurn(sessionId: SessionId, stopReason?: string | null, usage?: TurnUsage | null): void {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return;
@@ -493,19 +494,19 @@ export class SessionStore {
     }
   }
 
-  setPendingPermission(sessionId: string, req: PendingPermission | null): void {
+  setPendingPermission(sessionId: SessionId, req: PendingPermission | null): void {
     this.transitionSession(sessionId, (session) => applyPendingPermission(session, req));
   }
 
-  markAskQuestionAnswered(sessionId: string): void {
+  markAskQuestionAnswered(sessionId: SessionId): void {
     this.transitionSession(sessionId, applyMarkAskQuestionAnswered);
   }
 
-  restoreAskQuestionChoices(sessionId: string): void {
+  restoreAskQuestionChoices(sessionId: SessionId): void {
     this.transitionSession(sessionId, applyRestoreAskQuestionChoices);
   }
 
-  markAllInFlightInterrupted(reason: string, { tone }: { tone?: "error" } = {}): string[] {
+  markAllInFlightInterrupted(reason: string, { tone }: { tone?: "error" } = {}): SessionId[] {
     return this.commitBatch((session) =>
       isSessionTurnRunning(session.status)
         ? applyInterruptTurn(session, reason, this.nextEntryId(), this.now(), tone)
@@ -513,7 +514,7 @@ export class SessionStore {
     );
   }
 
-  appendLocalCommand(sessionId: string, command: string): string | null {
+  appendLocalCommand(sessionId: SessionId, command: string): string | null {
     if (!this.sessions.has(sessionId)) return null;
     const id = this.nextEntryId();
     const toolCallId = `local-${id}`;
@@ -541,7 +542,7 @@ export class SessionStore {
     return id;
   }
 
-  hasLocalCommand(sessionId: string, entryId: string): boolean {
+  hasLocalCommand(sessionId: SessionId, entryId: string): boolean {
     const entries = this.sessions.get(sessionId)?.entries ?? [];
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       if (entries[i]!.id === entryId) return entries[i]!.local === true;
@@ -549,7 +550,7 @@ export class SessionStore {
     return false;
   }
 
-  updateLocalCommand(sessionId: string, entryId: string, patch: Partial<ToolCallRecord>): void {
+  updateLocalCommand(sessionId: SessionId, entryId: string, patch: Partial<ToolCallRecord>): void {
     if (!this.hasLocalCommand(sessionId, entryId)) return;
     this.transitionSession(sessionId, (session) => ({
       ...session,
@@ -561,11 +562,11 @@ export class SessionStore {
     }));
   }
 
-  appendSystemMessage(sessionId: string, text: string, tone?: "error"): void {
+  appendSystemMessage(sessionId: SessionId, text: string, tone?: "error"): void {
     this.transitionSession(sessionId, (session) => applySystemMessage(session, text, this.nextEntryId(), tone));
   }
 
-  setSessionError(sessionId: string, message: string): void {
+  setSessionError(sessionId: SessionId, message: string): void {
     this.transitionSession(sessionId, (session) =>
       applySessionError(session, message, () => this.nextEntryId(), this.now()),
     );
@@ -579,14 +580,14 @@ export class SessionStore {
     }
   }
 
-  subscribeTranscriptDrops(listener: (sessionId: string) => void): () => void {
+  subscribeTranscriptDrops(listener: (sessionId: SessionId) => void): () => void {
     this.transcriptDropListeners.add(listener);
     return () => {
       this.transcriptDropListeners.delete(listener);
     };
   }
 
-  private emitTranscriptDropped(sessionId: string): void {
+  private emitTranscriptDropped(sessionId: SessionId): void {
     for (const listener of [...this.transcriptDropListeners]) listener(sessionId);
   }
 
@@ -652,15 +653,15 @@ export class SessionStore {
     this.activityListeners.clear();
   }
 
-  private transitionSession(sessionId: string, fn: (session: SessionState) => SessionState): void {
+  private transitionSession(sessionId: SessionId, fn: (session: SessionState) => SessionState): void {
     const session = this.sessions.get(sessionId);
     if (session) {
       this.commitSession(session, fn(session));
     }
   }
 
-  private commitBatch(transform: (session: SessionState) => SessionState | null): string[] {
-    const affected: string[] = [];
+  private commitBatch(transform: (session: SessionState) => SessionState | null): SessionId[] {
+    const affected: SessionId[] = [];
     let activeChanged = false;
     for (const [sessionId, session] of this.sessions.entries()) {
       const next = transform(session);
@@ -705,7 +706,7 @@ export class SessionStore {
     this.updateLocalMeta(this.localMetaStore.setSessionSettings(session.sessionId, settings));
   }
 
-  private updateLocalMeta(nextMap: SessionLocalMetaMap, badgeSessionId?: string): void {
+  private updateLocalMeta(nextMap: SessionLocalMetaMap, badgeSessionId?: SessionId): void {
     if (nextMap === this.localMeta) {
       return;
     }

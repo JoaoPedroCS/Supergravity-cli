@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { gitEnvForFolder } from "../../acp/workspace.js";
+import type { AbsolutePath, SessionId } from "../../domain/ids.js";
 import {
   type LocalCommandHandle,
   type LocalCommandResult,
@@ -15,9 +16,9 @@ const LOCAL_OUTPUT_FLUSH_MS = 100;
 
 export interface LocalCommands {
   sessions: Map<string, SessionShellState>;
-  run(sessionId: string, command: string): boolean;
-  handleEscape(sessionId: string): boolean;
-  footer(sessionId: string | null): string | null;
+  run(sessionId: SessionId, command: string): boolean;
+  handleEscape(sessionId: SessionId): boolean;
+  footer(sessionId: SessionId | null): string | null;
 }
 
 interface Running {
@@ -43,12 +44,12 @@ function settledPatch(result: LocalCommandResult): Partial<ToolCallRecord> {
 
 export function useLocalCommands(
   store: SessionStore,
-  launchFolder: string,
+  launchFolder: AbsolutePath,
   notify: (message: string) => void,
   deps: LocalCommandDeps = {},
 ): LocalCommands {
   const sessions = useRef(new Map<string, SessionShellState>());
-  const runningRef = useRef(new Map<string, Running>());
+  const runningRef = useRef(new Map<SessionId, Running>());
   const [, setVersion] = useState(0);
   const bump = (): void => setVersion((v) => v + 1);
   const latest = useRef({ launchFolder, notify, deps });
@@ -78,7 +79,7 @@ export function useLocalCommands(
   );
 
   return useMemo<LocalCommands>(() => {
-    const flush = (sessionId: string, record: Running): void => {
+    const flush = (sessionId: SessionId, record: Running): void => {
       if (record.timer) clearTimeout(record.timer);
       record.timer = null;
       const { head, tail, omittedBytes } = record.output.read();
@@ -90,7 +91,7 @@ export function useLocalCommands(
       });
     };
 
-    const launch = async (sessionId: string, command: string, record: Running): Promise<void> => {
+    const launch = async (sessionId: SessionId, command: string, record: Running): Promise<void> => {
       const folder = store.getSession(sessionId)?.cwd || latest.current.launchFolder;
       const gitEnv = latest.current.deps.gitEnv ?? gitEnvForFolder;
       let env: NodeJS.ProcessEnv;

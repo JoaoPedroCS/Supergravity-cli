@@ -3,6 +3,7 @@ import React from "react";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
+import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { type LocalConfig, type LocalConfigPatch, resolveOrchestratorConfig } from "../../store/local-config.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
@@ -112,8 +113,8 @@ export interface OverlayHostProps {
   session: SessionState | null;
   store: SessionStore;
   client: AcpClientLike;
-  workspaceRoot: string;
-  launchFolder: string;
+  workspaceRoot: WorkspaceRoot;
+  launchFolder: AbsolutePath;
   columns: number;
   sessionsRows: number;
   mascotState: MascotState;
@@ -123,7 +124,7 @@ export interface OverlayHostProps {
   localConfig: LocalConfig;
   localMeta: SessionLocalMetaMap;
   persistedSessions?: readonly PersistedOpenSession[];
-  onRemovePersistedSession?: (sessionId: string) => void;
+  onRemovePersistedSession?: (sessionId: SessionId) => void;
   accentColor: SessionAccentColor | undefined;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   quotaState: QuotaViewState | null;

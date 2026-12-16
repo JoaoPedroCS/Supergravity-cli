@@ -3,6 +3,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk/unstable";
+import { parseSessionId, type SessionId } from "../domain/ids.js";
 import type { SessionStore } from "../store/session-store.js";
 import type { PendingPermission, PermissionOption } from "../types/acp.js";
 import { isRecord } from "../util/guards.js";
@@ -16,14 +17,14 @@ interface PendingPermissionEntry {
 
 export class PermissionBroker {
   private readonly store: SessionStore;
-  private readonly pending = new Map<string, PendingPermissionEntry[]>();
+  private readonly pending = new Map<SessionId, PendingPermissionEntry[]>();
   private nextRequestId = 0;
 
   constructor(store: SessionStore) {
     this.store = store;
   }
 
-  private syncStore(sessionId: string): void {
+  private syncStore(sessionId: SessionId): void {
     const queue = this.pending.get(sessionId);
     const head = queue?.[0];
     if (!head) {
@@ -40,10 +41,11 @@ export class PermissionBroker {
   }
 
   handleRequest(params: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
-    if (signal.aborted || !isRecord(params) || typeof params.sessionId !== "string") {
+    const sessionId = isRecord(params) ? parseSessionId(params.sessionId) : null;
+    if (signal.aborted || sessionId === null) {
       return Promise.resolve({ outcome: { outcome: "cancelled" } });
     }
-    const { sessionId, toolCall, options } = params;
+    const { toolCall, options } = params;
 
     return new Promise<RequestPermissionResponse>((resolve) => {
       let settled = false;
@@ -111,7 +113,7 @@ export class PermissionBroker {
     });
   }
 
-  resolve(sessionId: string, outcome: RequestPermissionOutcome, requestId?: string): void {
+  resolve(sessionId: SessionId, outcome: RequestPermissionOutcome, requestId?: string): void {
     const queue = this.pending.get(sessionId);
     if (requestId !== undefined && queue?.[0]?.permission.requestId !== requestId) {
       return;
@@ -127,7 +129,7 @@ export class PermissionBroker {
     this.syncStore(sessionId);
   }
 
-  cancelSession(sessionId: string): void {
+  cancelSession(sessionId: SessionId): void {
     const queue = this.pending.get(sessionId);
     this.pending.delete(sessionId);
     if (queue) {

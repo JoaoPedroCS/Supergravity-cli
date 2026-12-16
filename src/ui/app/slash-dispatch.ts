@@ -2,6 +2,7 @@ import path from "node:path";
 import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
 import { isValidInstanceName, type RemoteControl, type RemoteControlStatus } from "../../acp/remote-control.js";
+import { parseAbsolutePath, type AbsolutePath, type SessionId, type WorkspaceRoot } from "../../domain/ids.js";
 import { baseModelId, isOrchestratorModel, isValidEffortLevel, VALID_EFFORT_LEVELS } from "../../domain/models.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
 import {
@@ -38,8 +39,8 @@ export interface SlashContext {
   client: AcpClientLike;
   quotaManager?: QuotaManager;
   remoteControl?: RemoteControl;
-  workspaceRoot: string;
-  launchFolder?: string;
+  workspaceRoot: WorkspaceRoot;
+  launchFolder?: AbsolutePath;
   openOverlay(o: Overlay): void;
   setBannerError(msg: string | null): void;
   setQuotaEnabled(enabled: boolean): void;
@@ -50,7 +51,7 @@ export interface SlashContext {
   sendInitPrompt(): void;
   restartBackend(): void;
   agentsFileExists?: () => boolean;
-  onRemovePersistedSession?: (sessionId: string) => void;
+  onRemovePersistedSession?: (sessionId: SessionId) => void;
   localConfig?: LocalConfig;
   updateConfig?: (patch: LocalConfigPatch) => void;
   transcriptView?: {
@@ -214,8 +215,8 @@ const addDirHandler: SlashHandler = (ctx, args) => {
     store.appendSystemMessage(session.sessionId, "Usage: /add-dir <path>");
     return;
   }
-  const abs = resolveUserPath(raw, session.cwd || ctx.launchFolder || ctx.workspaceRoot);
-  if (!isDirectorySync(abs)) {
+  const abs = parseAbsolutePath(resolveUserPath(raw, session.cwd || ctx.launchFolder || ctx.workspaceRoot));
+  if (abs === null || !isDirectorySync(abs)) {
     store.appendSystemMessage(session.sessionId, `Not a directory: ${raw}`);
     return;
   }

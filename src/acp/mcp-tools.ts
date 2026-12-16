@@ -1,3 +1,4 @@
+import { parseSessionId, parseTaskId, type SessionId, type TaskId } from "../domain/ids.js";
 import { isOrchestratorModel } from "../domain/models.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
 
@@ -9,18 +10,18 @@ export type DelegateTaskMode = (typeof DELEGATE_TASK_MODES)[number];
 
 export interface DelegateTaskArgs {
   task: string;
-  session_id?: string;
+  session_id?: SessionId;
   model?: string;
   effort?: DelegateTaskEffort;
   mode?: DelegateTaskMode;
 }
 
 export interface TaskStatusArgs {
-  task_id: string;
+  task_id: TaskId;
 }
 
 export interface TaskCancelArgs {
-  task_id: string;
+  task_id: TaskId;
 }
 
 export interface DelegateTaskResult {
@@ -192,8 +193,8 @@ export function parseDelegateTaskArgs(
   const parsed: DelegateTaskArgs = { task: raw.task };
 
   if (raw.session_id !== undefined) {
-    const sid = nonEmptyString(raw.session_id);
-    if (!sid) {
+    const sid = parseSessionId(raw.session_id);
+    if (sid === null) {
       return { ok: false, error: "session_id must be a non-empty string" };
     }
     parsed.session_id = sid;
@@ -233,8 +234,8 @@ export function parseTaskIdArgs(raw: unknown): { ok: true; value: TaskStatusArgs
       return { ok: false, error: `unexpected argument: ${key}` };
     }
   }
-  const taskId = nonEmptyString(raw.task_id);
-  if (!taskId) {
+  const taskId = parseTaskId(raw.task_id);
+  if (taskId === null) {
     return { ok: false, error: "task_id must be a non-empty string" };
   }
   return { ok: true, value: { task_id: taskId } };

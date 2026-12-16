@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { SessionId } from "../../src/domain/ids.js";
 import { baseModelId, isOrchestratorModel } from "../../src/domain/models.js";
 import type { BootstrappedEngine } from "../../src/engine/bootstrap.js";
 import { findPendingAskQuestions, isAskQuestionToolCall } from "../../src/store/ask-question.js";
@@ -96,7 +97,7 @@ export function buildPermissionProposal(perm: PendingPermission): DriverPermissi
 
 export async function verifyEffectiveMode(
   engine: BootstrappedEngine,
-  sessionId: string,
+  sessionId: SessionId,
   requestedModeId?: string,
 ): Promise<string[]> {
   const current = () => engine.store.getSession(sessionId);
@@ -130,7 +131,7 @@ function supportedThoughtLevelsFor(session: SessionState, modelId: string): stri
 
 export async function applyAndVerifySessionSettings(
   engine: BootstrappedEngine,
-  sessionId: string,
+  sessionId: SessionId,
   settings?: DriverSessionSettings,
 ): Promise<string[]> {
   const reasons: string[] = [];
@@ -380,7 +381,7 @@ export function findTurnErrorNotice(session: SessionState | undefined, fromIndex
 
 function waitForInitialCommands(
   engine: BootstrappedEngine,
-  sessionId: string,
+  sessionId: SessionId,
   stopSignal: AbortSignal,
   maxWaitMs: number,
   graceMs = 150,
@@ -413,7 +414,7 @@ function waitForInitialCommands(
 
 export function assertPromptProtocolInvariants(args: {
   engine: BootstrappedEngine;
-  sessionId: string;
+  sessionId: SessionId;
   text: string;
   stopSignal: AbortSignal;
   waitTimeoutMs: number;

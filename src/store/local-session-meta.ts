@@ -1,4 +1,5 @@
 import path from "node:path";
+import { parseAbsolutePath, parseSessionId, type AbsolutePath, type SessionId } from "../domain/ids.js";
 import { resolveStateDir } from "./state-dir.js";
 import { isRecord } from "../util/guards.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
@@ -10,12 +11,12 @@ export type SessionRole = "planner" | "builder";
 export interface SessionLocalMeta {
   title?: string;
   color?: string;
-  additionalDirectories?: string[];
+  additionalDirectories?: AbsolutePath[];
   modelId?: string;
   thoughtLevel?: string;
   modeId?: string;
   role?: SessionRole;
-  parentSessionId?: string;
+  parentSessionId?: SessionId;
 }
 
 export type LocalSessionMetaEntry = SessionLocalMeta;
@@ -34,20 +35,18 @@ export type SessionLocalMetaMap = Record<string, SessionLocalMeta>;
 
 export interface LocalSessionMetaStore {
   getAll(): SessionLocalMetaMap;
-  getSessionMeta(sessionId: string): SessionLocalMeta | undefined;
-  setSessionMeta(sessionId: string, patch: SessionMetaPatch): SessionLocalMetaMap;
-  setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap;
-  setSessionColorOverride(sessionId: string, color: string | undefined): SessionLocalMetaMap;
-  setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap;
-  setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap;
+  getSessionMeta(sessionId: SessionId): SessionLocalMeta | undefined;
+  setSessionMeta(sessionId: SessionId, patch: SessionMetaPatch): SessionLocalMetaMap;
+  setSessionTitleOverride(sessionId: SessionId, title: string): SessionLocalMetaMap;
+  setSessionColorOverride(sessionId: SessionId, color: string | undefined): SessionLocalMetaMap;
+  setSessionAdditionalDirectories(sessionId: SessionId, dirs: AbsolutePath[]): SessionLocalMetaMap;
+  setSessionSettings(sessionId: SessionId, settings: SessionSettings): SessionLocalMetaMap;
   flush?(timeoutMs?: number): Promise<boolean>;
   flushSync?(): boolean;
   dispose?(): void;
 }
 
 const SETTINGS_KEYS = ["modelId", "thoughtLevel", "modeId"] as const;
-
-const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isValidSessionRole(value: unknown): value is SessionRole {
   return value === "planner" || value === "builder";
@@ -76,7 +75,11 @@ function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
     }
   }
   if (Array.isArray(entry.additionalDirectories)) {
-    const dirs = entry.additionalDirectories.filter((d): d is string => typeof d === "string" && d.length > 0);
+    const dirs: AbsolutePath[] = [];
+    for (const d of entry.additionalDirectories) {
+      const parsed = parseAbsolutePath(d);
+      if (parsed !== null) dirs.push(parsed);
+    }
     if (dirs.length > 0) {
       meta.additionalDirectories = dirs;
     }
@@ -84,16 +87,18 @@ function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
   if (isValidSessionRole(entry.role)) {
     meta.role = entry.role;
   }
-  if (typeof entry.parentSessionId === "string" && entry.parentSessionId.trim().length > 0) {
-    meta.parentSessionId = entry.parentSessionId.trim();
+  const parentSessionId = parseSessionId(entry.parentSessionId);
+  if (parentSessionId !== null) {
+    meta.parentSessionId = parentSessionId;
   }
   return Object.keys(meta).length > 0 ? meta : null;
 }
 
 function parseSessionMetaRecord(parsed: Record<string, unknown>): SessionLocalMetaMap {
   const result: SessionLocalMetaMap = {};
-  for (const [sessionId, entry] of Object.entries(parsed)) {
-    if (UNSAFE_KEYS.has(sessionId)) {
+  for (const [rawSessionId, entry] of Object.entries(parsed)) {
+    const sessionId = parseSessionId(rawSessionId);
+    if (sessionId === null) {
       continue;
     }
     const meta = sanitizeMetaEntry(entry);
@@ -198,7 +203,11 @@ function applyMetaPatchToEntry(
     if (patch.additionalDirectories === undefined) {
       delete next.additionalDirectories;
     } else if (Array.isArray(patch.additionalDirectories)) {
-      const dirs = patch.additionalDirectories.filter((d): d is string => typeof d === "string" && d.length > 0);
+      const dirs: AbsolutePath[] = [];
+      for (const d of patch.additionalDirectories) {
+        const parsed = parseAbsolutePath(d);
+        if (parsed !== null) dirs.push(parsed);
+      }
       if (dirs.length > 0) {
         next.additionalDirectories = dirs;
       } else {
@@ -230,10 +239,10 @@ function applyMetaPatchToEntry(
   if ("parentSessionId" in patch) {
     if (patch.parentSessionId === undefined) {
       delete next.parentSessionId;
-    } else if (typeof patch.parentSessionId === "string") {
-      const trimmed = patch.parentSessionId.trim();
-      if (trimmed.length > 0) {
-        next.parentSessionId = trimmed;
+    } else {
+      const parsedParent = parseSessionId(patch.parentSessionId);
+      if (parsedParent !== null) {
+        next.parentSessionId = parsedParent;
       }
     }
   }
@@ -252,7 +261,7 @@ function buildSettingsPatch(settings: SessionSettings): SessionSettings {
   return patch;
 }
 
-type SessionMetaOp = { type: "patch"; sessionId: string; patch: SessionMetaPatch };
+type SessionMetaOp = { type: "patch"; sessionId: SessionId; patch: SessionMetaPatch };
 
 function clonePatch(patch: SessionMetaPatch): SessionMetaPatch {
   const copy: SessionMetaPatch = { ...patch };
@@ -285,37 +294,38 @@ function buildSessionMetaStore(
   applyOp: (op: SessionMetaOp) => SessionLocalMetaMap,
   lifecycle?: { flush: (timeoutMs?: number) => Promise<boolean>; flushSync: () => boolean; dispose: () => void },
 ): LocalSessionMetaStore {
-  const setSessionMeta = (sessionId: string, patch: SessionMetaPatch): SessionLocalMetaMap => {
-    if (UNSAFE_KEYS.has(sessionId) || Object.keys(patch).length === 0) {
+  const setSessionMeta = (sessionId: SessionId, patch: SessionMetaPatch): SessionLocalMetaMap => {
+    const validId = parseSessionId(sessionId);
+    if (validId === null || Object.keys(patch).length === 0) {
       return getCurrent();
     }
-    return applyOp({ type: "patch", sessionId, patch: clonePatch(patch) });
+    return applyOp({ type: "patch", sessionId: validId, patch: clonePatch(patch) });
   };
 
   return {
     getAll(): SessionLocalMetaMap {
       return getCurrent();
     },
-    getSessionMeta(sessionId: string): SessionLocalMeta | undefined {
+    getSessionMeta(sessionId: SessionId): SessionLocalMeta | undefined {
       const currentMap = getCurrent();
       return Object.hasOwn(currentMap, sessionId) ? currentMap[sessionId] : undefined;
     },
     setSessionMeta,
-    setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap {
+    setSessionTitleOverride(sessionId: SessionId, title: string): SessionLocalMetaMap {
       const trimmed = title.trim();
       return trimmed ? setSessionMeta(sessionId, { title: trimmed }) : getCurrent();
     },
-    setSessionColorOverride(sessionId: string, color: string | undefined): SessionLocalMetaMap {
+    setSessionColorOverride(sessionId: SessionId, color: string | undefined): SessionLocalMetaMap {
       if (color === undefined) {
         return setSessionMeta(sessionId, { color: undefined });
       }
       const trimmed = color.trim();
       return trimmed ? setSessionMeta(sessionId, { color: trimmed }) : getCurrent();
     },
-    setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap {
+    setSessionAdditionalDirectories(sessionId: SessionId, dirs: AbsolutePath[]): SessionLocalMetaMap {
       return setSessionMeta(sessionId, { additionalDirectories: [...dirs] });
     },
-    setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap {
+    setSessionSettings(sessionId: SessionId, settings: SessionSettings): SessionLocalMetaMap {
       const patch = buildSettingsPatch(settings);
       return Object.keys(patch).length > 0 ? setSessionMeta(sessionId, patch) : getCurrent();
     },

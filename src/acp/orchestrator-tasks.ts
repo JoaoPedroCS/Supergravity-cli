@@ -1,4 +1,11 @@
 import crypto from "node:crypto";
+import {
+  requireTaskId,
+  type BuilderSessionId,
+  type PlannerSessionId,
+  type SessionId,
+  type TaskId,
+} from "../domain/ids.js";
 import type { BackgroundTaskStatus, BackgroundTaskSummary } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import type { DelegateTaskResult } from "./mcp-tools.js";
@@ -35,8 +42,8 @@ export interface QueueCapacityError extends DelegateTaskResult {
 }
 
 export interface QueuedItem<T> {
-  parentSessionId: string;
-  taskId?: string;
+  parentSessionId: PlannerSessionId;
+  taskId?: TaskId;
   payload: T;
 }
 
@@ -57,8 +64,8 @@ export function resolveTaskLimits(overrides?: Partial<OrchestratorTaskLimits>): 
 }
 
 export class FairBoundedQueue<T> {
-  private readonly queuesByParent = new Map<string, QueuedItem<T>[]>();
-  private readonly parentOrder: string[] = [];
+  private readonly queuesByParent = new Map<PlannerSessionId, QueuedItem<T>[]>();
+  private readonly parentOrder: PlannerSessionId[] = [];
   private total = 0;
 
   constructor(private readonly limits: Pick<OrchestratorTaskLimits, "maxQueuedPerParent" | "maxQueuedGlobal">) {}
@@ -67,11 +74,11 @@ export class FairBoundedQueue<T> {
     return this.total;
   }
 
-  sizeForParent(parentSessionId: string): number {
+  sizeForParent(parentSessionId: PlannerSessionId): number {
     return this.queuesByParent.get(parentSessionId)?.length ?? 0;
   }
 
-  checkCapacity(parentSessionId: string): { ok: true } | { ok: false; error: QueueCapacityError } {
+  checkCapacity(parentSessionId: PlannerSessionId): { ok: true } | { ok: false; error: QueueCapacityError } {
     const parentCount = this.queuesByParent.get(parentSessionId)?.length ?? 0;
     if (parentCount >= this.limits.maxQueuedPerParent) {
       return {
@@ -137,7 +144,7 @@ export class FairBoundedQueue<T> {
     return undefined;
   }
 
-  removeByTaskId(taskId: string): QueuedItem<T> | undefined {
+  removeByTaskId(taskId: TaskId): QueuedItem<T> | undefined {
     for (const [parentId, list] of this.queuesByParent) {
       const idx = list.findIndex((item) => item.taskId === taskId);
       if (idx === -1) continue;
@@ -153,11 +160,19 @@ export class FairBoundedQueue<T> {
     return undefined;
   }
 
-  removeForParent(parentSessionId: string): QueuedItem<T>[] {
-    const list = this.queuesByParent.get(parentSessionId);
+  removeForParent(parentSessionId: SessionId): QueuedItem<T>[] {
+    let matchedKey: PlannerSessionId | undefined;
+    for (const key of this.queuesByParent.keys()) {
+      if (key === parentSessionId) {
+        matchedKey = key;
+        break;
+      }
+    }
+    if (matchedKey === undefined) return [];
+    const list = this.queuesByParent.get(matchedKey);
     if (!list) return [];
-    this.queuesByParent.delete(parentSessionId);
-    const orderIdx = this.parentOrder.indexOf(parentSessionId);
+    this.queuesByParent.delete(matchedKey);
+    const orderIdx = this.parentOrder.indexOf(matchedKey);
     if (orderIdx !== -1) this.parentOrder.splice(orderIdx, 1);
     this.total -= list.length;
     return list;
@@ -188,7 +203,7 @@ export function buildTaskPreview(task: string, maxChars: number): string {
 }
 
 export function boundTerminalResult(
-  taskId: string,
+  taskId: TaskId,
   result: DelegateTaskResult,
   limits: Pick<OrchestratorTaskLimits, "maxSummaryChars" | "maxErrorChars" | "maxFilesChanged">,
 ): DelegateTaskResult {
@@ -226,13 +241,13 @@ export function boundTerminalResult(
 export type TerminalTaskStatus = "completed" | "error" | "cancelled" | "escalated";
 
 export interface BackgroundTaskRecord {
-  taskId: string;
-  parentSessionId: string;
+  taskId: TaskId;
+  parentSessionId: PlannerSessionId;
   parentEpoch: number;
   parentGeneration: number;
   status: BackgroundTaskStatus;
   taskPreview: string;
-  childSessionId?: string;
+  childSessionId?: BuilderSessionId;
   createdAt: number;
   startedAt?: number;
   completedAt?: number;
@@ -265,22 +280,22 @@ export class BackgroundTaskRegistry {
   private taskSeq = 0;
   private globalEpoch = 1;
   private nextGeneration = 0;
-  private readonly parentGenerations = new Map<string, number>();
-  private readonly tasks = new Map<string, BackgroundTaskRecord>();
-  private readonly tasksByParent = new Map<string, string[]>();
-  private readonly terminalOrder: string[] = [];
-  private readonly terminalByParent = new Map<string, string[]>();
+  private readonly parentGenerations = new Map<SessionId, number>();
+  private readonly tasks = new Map<TaskId, BackgroundTaskRecord>();
+  private readonly tasksByParent = new Map<SessionId, TaskId[]>();
+  private readonly terminalOrder: TaskId[] = [];
+  private readonly terminalByParent = new Map<SessionId, TaskId[]>();
   private readonly listeners = new Set<(event: BackgroundTaskEvent) => void>();
 
   constructor(
     private readonly limits: OrchestratorTaskLimits,
     private readonly publishParent: (
-      parentSessionId: string,
+      parentSessionId: SessionId,
       tasks: readonly BackgroundTaskSummary[] | undefined,
     ) => void,
   ) {}
 
-  getParentGeneration(parentSessionId: string): { epoch: number; generation: number } {
+  getParentGeneration(parentSessionId: PlannerSessionId): { epoch: number; generation: number } {
     let generation = this.parentGenerations.get(parentSessionId);
     if (generation === undefined) {
       generation = ++this.nextGeneration;
@@ -289,18 +304,18 @@ export class BackgroundTaskRegistry {
     return { epoch: this.globalEpoch, generation };
   }
 
-  isCurrentGeneration(parentSessionId: string, epoch: number, generation: number): boolean {
+  isCurrentGeneration(parentSessionId: SessionId, epoch: number, generation: number): boolean {
     return epoch === this.globalEpoch && generation === this.parentGenerations.get(parentSessionId);
   }
 
-  allocateTaskId(): string {
+  allocateTaskId(): TaskId {
     this.taskSeq += 1;
-    return `task-${this.taskSeq}-${crypto.randomBytes(4).toString("hex")}`;
+    return requireTaskId(`task-${this.taskSeq}-${crypto.randomBytes(4).toString("hex")}`, "taskId");
   }
 
   createTask(
-    taskId: string,
-    parentSessionId: string,
+    taskId: TaskId,
+    parentSessionId: PlannerSessionId,
     taskText: string,
     initialStatus: "queued" | "running",
     now: number,
@@ -330,7 +345,7 @@ export class BackgroundTaskRegistry {
     return record;
   }
 
-  private getActiveTask(taskId: string): BackgroundTaskRecord | undefined {
+  private getActiveTask(taskId: TaskId): BackgroundTaskRecord | undefined {
     const record = this.tasks.get(taskId);
     if (
       !record ||
@@ -343,7 +358,7 @@ export class BackgroundTaskRegistry {
     return record;
   }
 
-  markRunning(taskId: string, now: number): boolean {
+  markRunning(taskId: TaskId, now: number): boolean {
     const record = this.getActiveTask(taskId);
     if (!record) return false;
     record.status = "running";
@@ -353,14 +368,14 @@ export class BackgroundTaskRegistry {
     return true;
   }
 
-  attachChildSession(taskId: string, childSessionId: string): void {
+  attachChildSession(taskId: TaskId, childSessionId: BuilderSessionId): void {
     const record = this.getActiveTask(taskId);
     if (!record || record.childSessionId === childSessionId) return;
     record.childSessionId = childSessionId;
     this.publish(record.parentSessionId);
   }
 
-  settleTask(taskId: string, status: TerminalTaskStatus, result: DelegateTaskResult, now: number): boolean {
+  settleTask(taskId: TaskId, status: TerminalTaskStatus, result: DelegateTaskResult, now: number): boolean {
     const record = this.getActiveTask(taskId);
     if (!record) return false;
 
@@ -384,7 +399,7 @@ export class BackgroundTaskRegistry {
     if (parentTerminal) parentTerminal.push(taskId);
     else this.terminalByParent.set(record.parentSessionId, [taskId]);
 
-    const affectedParents = new Set<string>([record.parentSessionId]);
+    const affectedParents = new Set<SessionId>([record.parentSessionId]);
     this.evictOldestTerminal(record.parentSessionId, affectedParents);
 
     for (const parentId of affectedParents) {
@@ -394,7 +409,7 @@ export class BackgroundTaskRegistry {
     return true;
   }
 
-  getTaskForParent(parentSessionId: string, taskId: string): BackgroundTaskRecord | undefined {
+  getTaskForParent(parentSessionId: PlannerSessionId, taskId: TaskId): BackgroundTaskRecord | undefined {
     const record = this.tasks.get(taskId);
     if (!record || record.disposed) return undefined;
     if (record.parentSessionId !== parentSessionId) return undefined;
@@ -402,7 +417,7 @@ export class BackgroundTaskRegistry {
     return record;
   }
 
-  listSummaries(parentSessionId?: string): BackgroundTaskSummary[] {
+  listSummaries(parentSessionId?: SessionId): BackgroundTaskSummary[] {
     if (parentSessionId !== undefined) {
       const ids = this.tasksByParent.get(parentSessionId);
       if (!ids || ids.length === 0) return [];
@@ -420,7 +435,7 @@ export class BackgroundTaskRegistry {
     return out;
   }
 
-  disposeParent(parentSessionId: string): void {
+  disposeParent(parentSessionId: SessionId): void {
     this.parentGenerations.delete(parentSessionId);
 
     const ids = this.tasksByParent.get(parentSessionId);
@@ -445,7 +460,7 @@ export class BackgroundTaskRegistry {
   disposeAll(): void {
     this.globalEpoch += 1;
     this.parentGenerations.clear();
-    const affectedParents = new Set<string>(this.tasksByParent.keys());
+    const affectedParents = new Set<SessionId>(this.tasksByParent.keys());
     for (const record of this.tasks.values()) {
       record.disposed = true;
     }
@@ -465,7 +480,7 @@ export class BackgroundTaskRegistry {
     };
   }
 
-  private evictOldestTerminal(parentSessionId: string, affectedParents: Set<string>): void {
+  private evictOldestTerminal(parentSessionId: SessionId, affectedParents: Set<SessionId>): void {
     const parentTerminal = this.terminalByParent.get(parentSessionId);
     while (parentTerminal && parentTerminal.length > this.limits.maxTerminalPerParent) {
       const evictedId = parentTerminal.shift()!;
@@ -477,7 +492,7 @@ export class BackgroundTaskRegistry {
     }
   }
 
-  private removeEvictedTask(taskId: string, affectedParents: Set<string>): void {
+  private removeEvictedTask(taskId: TaskId, affectedParents: Set<SessionId>): void {
     const record = this.tasks.get(taskId);
     if (!record) return;
     record.disposed = true;
@@ -500,7 +515,7 @@ export class BackgroundTaskRegistry {
     if (globalIdx !== -1) this.terminalOrder.splice(globalIdx, 1);
   }
 
-  private publish(parentSessionId: string): void {
+  private publish(parentSessionId: SessionId): void {
     const summaries = this.listSummaries(parentSessionId);
     this.publishParent(parentSessionId, summaries.length > 0 ? summaries : undefined);
   }

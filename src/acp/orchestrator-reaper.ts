@@ -1,3 +1,4 @@
+import { asBuilderSessionId, asPlannerSessionId, type BuilderSessionId, type PlannerSessionId } from "../domain/ids.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isSessionBusy } from "../store/session-transitions.js";
@@ -6,8 +7,8 @@ import type { PromptAttachments, SessionState } from "../types/acp.js";
 export type PlannerCacheStatus = "warm" | "expiring" | "cold";
 
 export interface ReaperBuilderRecord {
-  sessionId: string;
-  parentSessionId: string;
+  sessionId: BuilderSessionId;
+  parentSessionId: PlannerSessionId;
   lastActivityAt: number;
   cold: boolean;
   active: boolean;
@@ -21,12 +22,12 @@ export interface PlannerKeepaliveState {
 
 export interface SweepContext {
   store: SessionStore;
-  builders: Map<string, ReaperBuilderRecord>;
-  keepaliveStates: Map<string, PlannerKeepaliveState>;
+  builders: Map<BuilderSessionId, ReaperBuilderRecord>;
+  keepaliveStates: Map<PlannerSessionId, PlannerKeepaliveState>;
   config: OrchestratorConfig;
   now: () => number;
-  closeBuilderSession: (sessionId: string) => Promise<void>;
-  sendKeepalivePrompt: (sessionId: string, text: string, attachments: PromptAttachments) => Promise<void>;
+  closeBuilderSession: (sessionId: BuilderSessionId) => Promise<void>;
+  sendKeepalivePrompt: (sessionId: PlannerSessionId, text: string, attachments: PromptAttachments) => Promise<void>;
 }
 
 const SOFT_CUTOFF_MARGIN_SECONDS = 30;
@@ -48,8 +49,8 @@ function isBuilderBusy(record: ReaperBuilderRecord, session: SessionState): bool
 }
 
 function hasActiveChildBuilder(
-  plannerSessionId: string,
-  builders: ReadonlyMap<string, ReaperBuilderRecord>,
+  plannerSessionId: PlannerSessionId,
+  builders: ReadonlyMap<BuilderSessionId, ReaperBuilderRecord>,
   store: SessionStore,
 ): boolean {
   for (const record of builders.values()) {
@@ -67,7 +68,7 @@ export function getPlannerCacheStatus(
   store: SessionStore,
   config: OrchestratorConfig,
   now: () => number,
-  plannerSessionId: string,
+  plannerSessionId: PlannerSessionId,
 ): PlannerCacheStatus {
   const session = store.getSession(plannerSessionId);
   if (!session || session.lastActivityAt === undefined) {
@@ -86,16 +87,22 @@ export function getPlannerCacheStatus(
 
 export function getBuilderWarmRemainingSeconds(
   store: SessionStore,
-  builders: ReadonlyMap<string, ReaperBuilderRecord>,
+  builders: ReadonlyMap<BuilderSessionId, ReaperBuilderRecord>,
   config: OrchestratorConfig,
   now: () => number,
-  builderSessionId: string,
+  builderSessionId: BuilderSessionId,
 ): number {
   const record = builders.get(builderSessionId);
   if (!record || record.cold) {
     return 0;
   }
   const session = store.getSession(builderSessionId);
+  if (
+    session &&
+    (asBuilderSessionId(session.sessionId, session.role) === null || session.parentSessionId !== record.parentSessionId)
+  ) {
+    return 0;
+  }
   const lastActivityAt = Math.max(record.lastActivityAt, session?.lastActivityAt ?? 0);
   const remainingMs = computeSoftCutoffMs(config) - (now() - lastActivityAt);
   return Math.max(0, Math.floor(remainingMs / 1000));
@@ -108,10 +115,10 @@ export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void
   const hardReapMs = config.builderIdleTtlSeconds * 1000;
   const activeSessionId = store.getActiveSessionId();
 
-  const reapIds: string[] = [];
+  const reapIds: BuilderSessionId[] = [];
   for (const record of [...builders.values()]) {
     const session = store.getSession(record.sessionId);
-    if (!session) {
+    if (!session || asBuilderSessionId(session.sessionId, session.role) === null) {
       builders.delete(record.sessionId);
       continue;
     }
@@ -133,22 +140,23 @@ export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void
   if (config.enabled && keepalive.enabled && keepalive.maxPings > 0) {
     const intervalMs = keepalive.intervalSeconds * 1000;
     for (const session of store.listSessions()) {
-      if (session.role !== "planner") continue;
+      const plannerId = asPlannerSessionId(session.sessionId, session.role);
+      if (plannerId === null) continue;
       if (isSessionBusy(session.status) || session.pendingPermission !== null) continue;
       if (!session.contextUsage || session.contextUsage.used < keepalive.minContextTokens) {
         continue;
       }
-      if (keepalive.onlyWhileBuildersActive && !hasActiveChildBuilder(session.sessionId, builders, store)) {
+      if (keepalive.onlyWhileBuildersActive && !hasActiveChildBuilder(plannerId, builders, store)) {
         continue;
       }
       if (session.lastActivityAt === undefined || currentTime - session.lastActivityAt < intervalMs) {
         continue;
       }
 
-      let state = keepaliveStates.get(session.sessionId);
+      let state = keepaliveStates.get(plannerId);
       if (!state) {
         state = { attempts: 0, inFlight: false };
-        keepaliveStates.set(session.sessionId, state);
+        keepaliveStates.set(plannerId, state);
       }
       if (
         state.inFlight ||
@@ -158,7 +166,6 @@ export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void
         continue;
       }
 
-      const plannerId = session.sessionId;
       const plannerState = state;
       plannerState.inFlight = true;
       plannerState.attempts += 1;

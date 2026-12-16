@@ -1,3 +1,4 @@
+import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import type {
   PendingPermission,
   SessionBadge,
@@ -48,8 +49,8 @@ export function mapStatusToBadge(status: SessionStatus): SessionBadge {
 }
 
 export function createSessionState(
-  sessionId: string,
-  cwd: string,
+  sessionId: SessionId,
+  cwd: AbsolutePath,
   metadata: Partial<SessionMetadata> = {},
 ): SessionState {
   return {

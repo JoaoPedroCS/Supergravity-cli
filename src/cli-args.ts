@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { parseAbsolutePath, type AbsolutePath } from "./domain/ids.js";
 import { stripTerminalControls } from "./util/terminal-text.js";
 import { resolveUserPath } from "./util/workspace-path.js";
 
@@ -83,7 +84,7 @@ export function formatArgumentErrors(flags: Pick<CliFlags, "unknown" | "problems
   return lines.join("\n");
 }
 
-export type CwdResult = { folder: string } | { error: string };
+export type CwdResult = { folder: AbsolutePath } | { error: string };
 
 export function resolveCwdArg(raw: string, base: string | (() => string) = () => process.cwd()): CwdResult {
   const shown = stripTerminalControls(raw);
@@ -116,5 +117,9 @@ export function resolveCwdArg(raw: string, base: string | (() => string) = () =>
   } catch {
     return { error: `--cwd: can't open folder: ${shown}` };
   }
-  return { folder: real };
+  const folder = parseAbsolutePath(real);
+  if (folder === null) {
+    return { error: `--cwd: not a folder: ${shown}` };
+  }
+  return { folder };
 }

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parseSessionId, type SessionId } from "../domain/ids.js";
 import { resolveStatsPath } from "./state-dir.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
 import { turnTotalTokens } from "../acp/usage.js";
@@ -20,7 +21,7 @@ export {
 
 export interface TurnStatRecord {
   ts: number;
-  sessionId: string;
+  sessionId: SessionId;
   modelId: string;
   effort: string;
   inputTokens: number;
@@ -42,11 +43,12 @@ export function sanitizeTurnRecord(raw: unknown): TurnStatRecord | null {
   if (!isRecord(raw)) {
     return null;
   }
-  const { ts, sessionId, modelId, effort } = raw;
+  const { ts, modelId, effort } = raw;
   if (!isFiniteNonNegative(ts)) {
     return null;
   }
-  if (typeof sessionId !== "string" || sessionId.length === 0) {
+  const sessionId = parseSessionId(raw.sessionId);
+  if (sessionId === null) {
     return null;
   }
   if (typeof modelId !== "string" || typeof effort !== "string") {

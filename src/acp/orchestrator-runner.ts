@@ -1,3 +1,10 @@
+import {
+  asBuilderSessionId,
+  asPlannerSessionId,
+  type BuilderSessionId,
+  type PlannerSessionId,
+  type TaskId,
+} from "../domain/ids.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
 import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
@@ -8,11 +15,11 @@ import { boundText } from "./orchestrator-tasks.js";
 import { applySessionSettings } from "./session-settings.js";
 
 export interface ActiveDelegation {
-  parentSessionId: string;
-  taskId?: string;
+  parentSessionId: PlannerSessionId;
+  taskId?: TaskId;
   parentEpoch: number;
   parentGeneration: number;
-  childSessionId?: string;
+  childSessionId?: BuilderSessionId;
   cancelled: boolean;
 }
 
@@ -100,32 +107,44 @@ export function resolveBuilderEffort(
 export interface RunDelegationEnv {
   store: SessionStore;
   client: OrchestratorClientBridge;
-  builders: Map<string, BuilderRecord>;
+  builders: Map<BuilderSessionId, BuilderRecord>;
   getConfig: () => OrchestratorConfig;
   isStopped: () => boolean;
   now: () => number;
   maxSummaryChars: number;
   reusableForSeconds: () => number;
-  canReuseBuilder: (record: BuilderRecord | undefined, parentSessionId: string) => record is BuilderRecord;
+  canReuseBuilder: (record: BuilderRecord | undefined, parentSessionId: PlannerSessionId) => record is BuilderRecord;
   isStaleParent: () => boolean;
-  onAttachChildSession: (childSessionId: string) => void;
-  closeBuilderSession: (sessionId: string) => Promise<void>;
+  onAttachChildSession: (childSessionId: BuilderSessionId) => void;
+  closeBuilderSession: (sessionId: BuilderSessionId) => Promise<void>;
   onFinally: () => void;
 }
 
 export async function executeBuilderDelegation(
-  parentSessionId: string,
+  parentSessionId: PlannerSessionId,
   args: DelegateTaskArgs,
   delegation: ActiveDelegation,
   env: RunDelegationEnv,
 ): Promise<DelegateTaskResult> {
   const runToken = Symbol("builder-run");
   let record: BuilderRecord | null = null;
-  let unregisteredBuilderId: string | undefined;
+  let unregisteredBuilderId: BuilderSessionId | undefined;
   let setupError = "";
-  const isAborted = () =>
-    env.isStopped() || delegation.cancelled || env.isStaleParent() || !env.store.getSession(parentSessionId);
-  const cancelledResult = (sessionId: string, summary = "", filesChanged: string[] = []): DelegateTaskResult => ({
+  const isAborted = () => {
+    const parent = env.store.getSession(parentSessionId);
+    return (
+      env.isStopped() ||
+      delegation.cancelled ||
+      env.isStaleParent() ||
+      !parent ||
+      asPlannerSessionId(parent.sessionId, parent.role) === null
+    );
+  };
+  const cancelledResult = (
+    sessionId: BuilderSessionId,
+    summary = "",
+    filesChanged: string[] = [],
+  ): DelegateTaskResult => ({
     status: "cancelled",
     session_id: sessionId,
     reusable_for_seconds: 0,
@@ -139,13 +158,17 @@ export async function executeBuilderDelegation(
       return { status: "cancelled", error: "Delegation cancelled while queued" };
     }
     const parent = env.store.getSession(parentSessionId);
-    if (!parent || delegation.cancelled) {
+    if (!parent || asPlannerSessionId(parent.sessionId, parent.role) === null || delegation.cancelled) {
       return { status: "cancelled", error: "Parent session is no longer active" };
     }
 
     let recycled = false;
     if (args.session_id) {
-      const candidate = env.builders.get(args.session_id);
+      const candidateSession = env.store.getSession(args.session_id);
+      const candidateBuilderId = candidateSession
+        ? asBuilderSessionId(candidateSession.sessionId, candidateSession.role)
+        : null;
+      const candidate = candidateBuilderId !== null ? env.builders.get(candidateBuilderId) : undefined;
       if (env.canReuseBuilder(candidate, parentSessionId)) {
         record = candidate;
       } else {

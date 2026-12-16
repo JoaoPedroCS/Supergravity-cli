@@ -1,3 +1,5 @@
+import { absPath, sid, wsRoot } from "../helpers/ids.js";
+import type { SessionId } from "../../src/domain/ids.js";
 import React, { act } from "react";
 import fs from "node:fs";
 import net from "node:net";
@@ -81,10 +83,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(server.invariantErrors).toEqual([]);
     });
     await client.start();
-    let sessionId: string | null = null;
+    let sessionId: SessionId | null = null;
     if (opts.createInitial !== false) {
       sessionId = await client.createSession(
-        appOverrides.launchFolder ?? appOverrides.workspaceRoot ?? "/workspace/app",
+        appOverrides.launchFolder ?? appOverrides.workspaceRoot ?? absPath("/workspace/app"),
       );
       store.setActiveSession(sessionId);
     }
@@ -95,7 +97,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         React.createElement(App, {
           store,
           client,
-          workspaceRoot: "/workspace/app",
+          workspaceRoot: wsRoot("/workspace/app"),
           ...appOverrides,
         }),
       );
@@ -134,7 +136,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           finish();
         },
       },
-      { workspaceRoot: cwd },
+      { workspaceRoot: wsRoot(cwd) },
     );
     const frame = () => instance.lastFrame() ?? "";
     await writeKeys(instance, ["!echo private\r"]);
@@ -148,7 +150,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["!", "echo duplicate", "\r"]);
     await waitForFrame(frame, (f) => f.includes("already running") && f.includes("! echo duplicate"));
     await writeKeys(instance, ["\x15", "\x7f"]);
-    const other = await client.createSession(cwd);
+    const other = await client.createSession(absPath(cwd));
     await act(async () => store.setActiveSession(other));
     await writeKeys(instance, ["!", "printf second", "\r"]);
     await waitForFrame(frame, (f) => f.includes("exit 0") && f.includes("second"));
@@ -168,7 +170,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const gitEnv = vi.fn(() => gate.promise);
     const { instance, store, sessionId, server } = await mountRealApp(
       {},
-      { workspaceRoot: cwd, localCommandDeps: { gitEnv } },
+      { workspaceRoot: wsRoot(cwd), localCommandDeps: { gitEnv } },
     );
     await writeKeys(instance, ["!", "touch unexpected", "\r"]);
     expect(gitEnv).toHaveBeenCalledOnce();
@@ -378,7 +380,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     async function mountSlash(row: SlashRow) {
       const workspace = mkTemp("sgy-e2e-slash-");
-      const props: Partial<AppProps> = { workspaceRoot: workspace, ...row.app?.(workspace) };
+      const props: Partial<AppProps> = { workspaceRoot: wsRoot(workspace), ...row.app?.(workspace) };
       const held: Array<() => void> = [];
       let holdPrompts = false;
       const mounted = await mountRealApp(
@@ -469,12 +471,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           expect(server.invariantErrors).toEqual([]);
         });
         await client.start();
-        store.setActiveSession(await client.createSession(workspaceRoot));
+        store.setActiveSession(await client.createSession(absPath(workspaceRoot)));
         const tty = await renderTty(
           <App
             client={client}
             store={store}
-            workspaceRoot={workspaceRoot}
+            workspaceRoot={wsRoot(workspaceRoot)}
             localConfigStore={createInMemoryConfigStore({ showHints })}
           />,
           { columns: 54, rows: 14 },
@@ -813,7 +815,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           );
           await c.submit("/fork");
           await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
-          expect(c.store.getSession("s-2")?.additionalDirectories).toEqual([sub]);
+          expect(c.store.getSession(sid("s-2"))?.additionalDirectories).toEqual([sub]);
           expect(c.texts()).toEqual([]);
         },
       },
@@ -1027,14 +1029,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(server.invariantErrors).toEqual([]);
     });
     await client.start();
-    store.setActiveSession(await client.createSession("/workspace/app"));
+    store.setActiveSession(await client.createSession(absPath("/workspace/app")));
     const localConfigStore = createInMemoryConfigStore({ reducedMotion: false });
     const tty = await renderTty(
       React.createElement(App, {
         client,
         store,
         localConfigStore,
-        workspaceRoot: "/workspace/app",
+        workspaceRoot: wsRoot("/workspace/app"),
         firstLaunch: true,
         detectedBackground: "light",
       }),
@@ -1306,7 +1308,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
       const seqMethods = server.requests.map((r) => r.method);
       expect(seqMethods.slice(0, 2)).toEqual(["session/new", "session/prompt"]);
-      expect(store.getSession("s-1")?.entries).toHaveLength(0);
+      expect(store.getSession(sid("s-1"))?.entries).toHaveLength(0);
     });
 
     it("keeps a failed model-selection warning visible after + New session closes the overlay", async () => {
@@ -1339,7 +1341,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("close failed"));
       closeReject = false;
       await writeKeys(instance, ["\u0018", "\u0018"]);
-      await vi.waitFor(() => expect(store.getSession("s-1")).toBeUndefined());
+      await vi.waitFor(() => expect(store.getSession(sid("s-1"))).toBeUndefined());
     });
 
     it("filters /resume to the current workspace after one session/list call before loading", async () => {
@@ -1391,7 +1393,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           child.respond(msg.id!, {});
         },
       });
-      store.setSessionMetaBatch("past-builder", { role: "builder", parentSessionId: "s-1" });
+      store.setSessionMetaBatch(sid("past-builder"), { role: "builder", parentSessionId: sid("s-1") });
 
       await typeAndSubmit(instance, "/resume release");
       await waitForFrame(
@@ -1604,7 +1606,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         onSetModel: (msg, child) => child.respondError(msg.id!, -32000, "model denied"),
         onSetConfigOption: (msg, child) => child.respondError(msg.id!, -32000, "mode denied"),
       });
-      store.setSessionMetaBatch("past-in", { modelId: "claude-opus-5-5", modeId: "plan" });
+      store.setSessionMetaBatch(sid("past-in"), { modelId: "claude-opus-5-5", modeId: "plan" });
       await typeAndSubmit(instance, "/resume old");
       await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
       await writeKeys(instance, ["\r"]);
@@ -1619,7 +1621,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     it("resume restores the saved model, effort and mode", async () => {
       const dir = mkTemp("sgy-resume-");
       const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
-      metaStore.setSessionSettings("past-in", {
+      metaStore.setSessionSettings(sid("past-in"), {
         modelId: "claude-opus-5-5",
         thoughtLevel: "low",
         modeId: "plan",
@@ -1631,11 +1633,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         expect(server.invariantErrors).toEqual([]);
       });
       await client.start();
-      const id = await client.createSession("/workspace/app");
+      const id = await client.createSession(absPath("/workspace/app"));
       store.setActiveSession(id);
       let instance!: ReturnType<typeof render>;
       await act(async () => {
-        instance = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }));
+        instance = render(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }));
       });
       await typeAndSubmit(instance, "/resume old");
       await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
@@ -1650,7 +1652,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         ["session/set_config_option", "thought_level", "low"],
         ["session/set_config_option", "mode", "plan"],
       ]);
-      expect(metaStore.getSessionMeta("past-in")).toMatchObject({
+      expect(metaStore.getSessionMeta(sid("past-in"))).toMatchObject({
         modelId: "claude-opus-5-5",
         thoughtLevel: "low",
         modeId: "plan",
@@ -1660,7 +1662,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     it("resume skips a model agy no longer offers", async () => {
       const dir = mkTemp("sgy-resume-");
       const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
-      metaStore.setSessionSettings("past-in", { modelId: "gone-model" });
+      metaStore.setSessionSettings(sid("past-in"), { modelId: "gone-model" });
       const store = new SessionStore({ badgeThrottleMs: 0, localMetaStore: metaStore });
       const { server, client } = createConnectedClient(resumeHandlers(), { store });
       stopClients.push(async () => {
@@ -1668,11 +1670,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         expect(server.invariantErrors).toEqual([]);
       });
       await client.start();
-      const id = await client.createSession("/workspace/app");
+      const id = await client.createSession(absPath("/workspace/app"));
       store.setActiveSession(id);
       let instance!: ReturnType<typeof render>;
       await act(async () => {
-        instance = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }));
+        instance = render(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }));
       });
       await typeAndSubmit(instance, "/resume old");
       await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
@@ -1681,7 +1683,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
       expect(server.requests.some((r) => r.method === "session/set_model")).toBe(false);
       expect(instance.lastFrame() ?? "").not.toContain("gone-model");
-      expect(metaStore.getSessionMeta("past-in")?.modelId).toBe("gone-model");
+      expect(metaStore.getSessionMeta(sid("past-in"))?.modelId).toBe("gone-model");
     });
   });
 
@@ -2218,7 +2220,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const workspace = mkTemp("sgy-add-dir-");
     const folder = path.join(workspace, "my dir (1) & notes");
     fs.mkdirSync(folder);
-    const { server, sessionId, instance } = await mountRealApp({}, { workspaceRoot: workspace });
+    const { server, sessionId, instance } = await mountRealApp({}, { workspaceRoot: wsRoot(workspace) });
 
     await typeAndSubmit(instance, String.raw`/add-dir my\ dir\ \(1\)\ \&\ notes`);
 
@@ -2426,7 +2428,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       },
     });
 
-    await client.createSession("/workspace/app");
+    await client.createSession(absPath("/workspace/app"));
     await vi.waitFor(() => {
       expect(store.listSessions()).toHaveLength(2);
     });
@@ -2476,7 +2478,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\u001b[B", "\u001b[D", "\r"]);
 
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
-    const created = store.getSession("s-2");
+    const created = store.getSession(sid("s-2"));
     expect(created?.modelId).toBe("claude-opus-5-5");
     expect(created?.thoughtLevel).toBe("low");
     expect(server.requests.map((r) => r.method)).toEqual([
@@ -2531,7 +2533,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           child.respond(msg.id!, { stopReason: "end_turn" });
         },
       },
-      { workspaceRoot, openSessionsStore },
+      { workspaceRoot: wsRoot(workspaceRoot), openSessionsStore },
     );
 
     await typeAndSubmit(instance, "/rename Auth work");
@@ -2539,7 +2541,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "Check auth");
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
     await vi.waitFor(() =>
-      expect(openSessionsStore.getForWorkspace(workspaceRoot).map((s) => s.sessionId)).toContain(sessionId),
+      expect(openSessionsStore.getForWorkspace(wsRoot(workspaceRoot)).map((s) => s.sessionId)).toContain(sessionId),
     );
 
     await typeAndSubmit(instance, "/clear");
@@ -2554,7 +2556,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(store.getSessionLocalMeta(cleared.sessionId)?.color).toBe("teal");
     expect(cleared.entries).toHaveLength(0);
     expect(store.getSession(sessionId!)).toBeUndefined();
-    expect(openSessionsStore.getForWorkspace(workspaceRoot).map((s) => s.sessionId)).not.toContain(sessionId);
+    expect(openSessionsStore.getForWorkspace(wsRoot(workspaceRoot)).map((s) => s.sessionId)).not.toContain(sessionId);
     expect(server.requests.some((r) => r.method === "session/close" && r.params.sessionId === sessionId)).toBe(true);
 
     await writeKeys(instance, ["\u001b[D"]);
@@ -2604,31 +2606,31 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const openSessionsStore = createInMemoryOpenSessionsStore();
     const workspaceRoot = "/workspace/app";
 
-    const run1 = await mountRealApp({}, { workspaceRoot, openSessionsStore });
+    const run1 = await mountRealApp({}, { workspaceRoot: wsRoot(workspaceRoot), openSessionsStore });
     const s1 = run1.sessionId!;
     await typeAndSubmit(run1.instance, "/rename Keep Me");
     await typeAndSubmit(run1.instance, "Hello from session 1");
-    await vi.waitFor(() => expect(run1.store.getSession(s1)?.status).toBe("done"));
-    await run1.client.setModel(s1, "claude-opus-5-5");
-    await run1.client.setConfigOption(s1, "thought_level", "low");
-    await run1.client.setConfigOption(s1, "mode", "plan");
+    await vi.waitFor(() => expect(run1.store.getSession(sid(s1))?.status).toBe("done"));
+    await run1.client.setModel(sid(s1), "claude-opus-5-5");
+    await run1.client.setConfigOption(sid(s1), "thought_level", "low");
+    await run1.client.setConfigOption(sid(s1), "mode", "plan");
 
     await typeAndSubmit(run1.instance, "/new");
     await vi.waitFor(() => expect(run1.store.getActiveSession()?.sessionId).toBe("s-2"));
     await typeAndSubmit(run1.instance, "/rename Close Me");
     await typeAndSubmit(run1.instance, "Hello from session 2");
-    await vi.waitFor(() => expect(run1.store.getSession("s-2")?.status).toBe("done"));
+    await vi.waitFor(() => expect(run1.store.getSession(sid("s-2"))?.status).toBe("done"));
 
     await writeKeys(run1.instance, ["\u001b[D"]);
     await vi.waitFor(() => expect(run1.instance.lastFrame() ?? "").toContain("Close Me"));
     await writeKeys(run1.instance, ["\u001b[B"]);
     await writeKeys(run1.instance, ["\u0018", "\u0018"]);
-    await vi.waitFor(() => expect(run1.store.getSession("s-2")).toBeUndefined());
+    await vi.waitFor(() => expect(run1.store.getSession(sid("s-2"))).toBeUndefined());
 
     await act(async () => {
       run1.instance.unmount();
     });
-    expect(openSessionsStore.getForWorkspace(workspaceRoot).map((s) => s.sessionId)).toEqual([s1]);
+    expect(openSessionsStore.getForWorkspace(wsRoot(workspaceRoot)).map((s) => s.sessionId)).toEqual([s1]);
 
     const run2 = await mountRealApp(
       {
@@ -2639,7 +2641,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           child.respond(msg.id!, defaultSessionNewPayload(String(msg.params?.sessionId ?? s1)));
         },
       },
-      { workspaceRoot, openSessionsStore },
+      { workspaceRoot: wsRoot(workspaceRoot), openSessionsStore },
     );
 
     await writeKeys(run2.instance, ["\u001b[D"]);
@@ -2873,22 +2875,22 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const { server, store, client, sessionId, instance } = await mountRealApp({}, { localConfigStore: configStore });
     client.updateOrchestratorConfig(orchestrator);
     const frame = () => instance.lastFrame() ?? "";
-    let sid = sessionId!;
+    let activeSid = sessionId!;
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
     if (attach === "label") {
       await act(async () => {
-        store.setSessionRole(sid, "planner");
+        store.setSessionRole(activeSid, "planner");
       });
     } else {
-      sid = await client.createSession("/workspace/app", { role: "planner" });
+      activeSid = await client.createSession(absPath("/workspace/app"), { role: "planner" });
       await act(async () => {
-        store.setActiveSession(sid);
+        store.setActiveSession(activeSid);
       });
       if (attach === "connect" || attach === "list") {
         const socket = connectAsShim(server, sockets);
         if (attach === "list") listTools(socket);
-        else await vi.waitFor(() => expect(store.getSession(sid)?.orchestratorLink).toBe("connected"));
+        else await vi.waitFor(() => expect(store.getSession(activeSid)?.orchestratorLink).toBe("connected"));
       }
     }
     if (footer) await waitForFrame(frame, (f) => f.includes(footer));
@@ -2907,7 +2909,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const frame = () => instance.lastFrame() ?? "";
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
-    const sid = await client.createSession("/workspace/app", { role: "planner" });
+    const sid = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     await act(async () => {
       store.setActiveSession(sid);
     });
@@ -2932,12 +2934,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
 
-    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const listedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     const listedSocket = connectAsShim(server, sockets);
     listTools(listedSocket);
     await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
 
-    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    const neverListedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     const neverListedSocket = connectAsShim(server, sockets);
     await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("connected"));
 
@@ -2982,12 +2984,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
 
-    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const listedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     const oldSocket = connectAsShim(server, sockets);
     listTools(oldSocket);
     await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
 
-    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    const neverListedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
 
     await act(async () => {
@@ -3051,12 +3053,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
 
-    const listedId = await client.createSession("/workspace/app", { role: "planner" });
+    const listedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     const oldSocket = connectAsShim(server, sockets);
     listTools(oldSocket);
     await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
 
-    const neverListedId = await client.createSession("/workspace/app", { role: "planner" });
+    const neverListedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
 
     await act(async () => {
@@ -3140,23 +3142,23 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const { server, store, client, instance } = await mountRealApp(
       {
         onSessionPrompt: (msg, child) => {
-          const sid = String(msg.params?.sessionId);
+          const sessionId = String(msg.params?.sessionId);
           const blocks = (msg.params?.prompt as Array<{ text?: string }>) ?? [];
           const text = blocks.map((b) => b.text ?? "").join("");
-          if (sid === plannerId || store.getSession(sid)?.role !== "builder") {
+          if (sessionId === plannerId || store.getSession(sid(sessionId))?.role !== "builder") {
             child.notify("session/update", {
-              sessionId: sid,
+              sessionId,
               update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `planner:${text}` } },
             });
             child.respond(msg.id!, { stopReason: "end_turn" });
             return;
           }
           heldBuilders.push({
-            sid,
+            sid: sessionId,
             task: text,
             finish: (reply) => {
               child.notify("session/update", {
-                sessionId: sid,
+                sessionId,
                 update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } },
               });
               child.respond(msg.id!, { stopReason: "end_turn" });
@@ -3174,10 +3176,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
 
-    plannerId = await client.createSession("/workspace/app", { role: "planner" });
-    const otherSessionId = await client.createSession("/workspace/app");
+    plannerId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
+    const otherSessionId = await client.createSession(absPath("/workspace/app"));
     await act(async () => {
-      store.setActiveSession(plannerId);
+      store.setActiveSession(sid(plannerId));
     });
     const plannerNewReq = server.requests.filter((r) => r.method === "session/new")[1]!;
     const env = new Map(
@@ -3194,7 +3196,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
     const callTool = createBridgeCaller(socket);
     listTools(socket);
-    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+    await vi.waitFor(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
 
     const started1 = await callTool("delegate_task", {
       task: "Audit\x1b[31m auth module\nnow",
@@ -3250,10 +3252,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.prompts.filter((p) => p.sessionId === plannerId)).toHaveLength(plannerPromptsBefore + 1);
 
     await act(async () => {
-      store.setActiveSession(plannerId);
+      store.setActiveSession(sid(plannerId));
     });
     await waitForFrame(frame, (f) => f.includes(taskId1) && f.includes(taskId2));
-    const plannerEntries = store.getSession(plannerId)!.entries.filter((e) => e.role === "system");
+    const plannerEntries = store.getSession(sid(plannerId))!.entries.filter((e) => e.role === "system");
     expect(plannerEntries.filter((e) => e.text.includes(taskId1))).toHaveLength(1);
     expect(plannerEntries.filter((e) => e.text.includes(taskId2))).toHaveLength(1);
     const errEntry = plannerEntries.find((e) => e.text.includes(taskId2))!;
@@ -3328,14 +3330,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
 
-    plannerId = await client.createSession("/workspace/app", { role: "planner" });
+    plannerId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     await act(async () => {
-      store.setActiveSession(plannerId);
+      store.setActiveSession(sid(plannerId));
     });
     const socket = connectAsShim(server, sockets);
     const callTool = createBridgeCaller(socket);
     listTools(socket);
-    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+    await vi.waitFor(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
 
     const t1 = await callTool("delegate_task", { task: "Builder one", mode: "background" });
     const t2 = await callTool("delegate_task", { task: "Builder two", mode: "background" });
@@ -3359,7 +3361,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("queued");
 
     const keepalivePromise = client
-      .sendPrompt(plannerId, "keepalive ping", { internalKeepalive: true })
+      .sendPrompt(sid(plannerId), "keepalive ping", { internalKeepalive: true })
       .catch(() => {});
     await vi.waitFor(() => expect(holdHiddenPlannerTurn).not.toBeNull());
     await typeAndSubmit(instance, "preempt keepalive");
@@ -3376,9 +3378,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     const builder1Id = heldBuilders[0]!.sid;
     await act(async () => {
-      store.setPendingPermission(builder1Id, {
+      store.setPendingPermission(sid(builder1Id), {
         requestId: "perm-bg-1",
-        sessionId: builder1Id,
+        sessionId: sid(builder1Id),
         toolCallId: "tc-perm-1",
         title: "Run check",
         name: "run_command",
@@ -3387,11 +3389,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     await waitForFrame(frame, (f) => f.includes("waiting approval") && f.includes("1 needs approval"));
     await act(async () => {
-      store.setActiveSession(builder1Id);
+      store.setActiveSession(sid(builder1Id));
     });
     await waitForFrame(frame, (f) => f.includes("Run check") && f.includes("Allow"));
     await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(store.getSession(builder1Id)?.pendingPermission).toBeNull());
+    await vi.waitFor(() => expect(store.getSession(sid(builder1Id))?.pendingPermission).toBeNull());
     await vi.waitFor(async () =>
       expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("cancelled"),
     );
@@ -3399,7 +3401,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(async () => expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("running"));
 
     await act(async () => {
-      store.setActiveSession(plannerId);
+      store.setActiveSession(sid(plannerId));
     });
     await waitForFrame(frame, (f) => f.includes("Builder two") && f.includes("Builder three"));
     const plannerCancelsBefore = server.notifications.filter(
@@ -3415,7 +3417,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     ).length;
     expect(plannerCancelsAfter).toBe(plannerCancelsBefore);
 
-    const notices = store.getSession(plannerId)!.entries.filter((e) => e.role === "system");
+    const notices = store.getSession(sid(plannerId))!.entries.filter((e) => e.role === "system");
     for (const id of [taskId1, taskId2, taskId3]) {
       expect(notices.filter((e) => e.text.includes(id))).toHaveLength(1);
     }
@@ -3437,12 +3439,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const { server, store, client, instance } = await mountRealApp(
       {
         onSessionPrompt: (msg, child) => {
-          const sid = String(msg.params?.sessionId);
-          if (store.getSession(sid)?.role !== "builder") {
+          const sessionId = String(msg.params?.sessionId);
+          if (store.getSession(sid(sessionId))?.role !== "builder") {
             child.respond(msg.id!, { stopReason: "end_turn" });
             return;
           }
-          heldBuilders.push({ sid });
+          heldBuilders.push({ sid: sessionId });
         },
         onSessionCancel: (msg, child) => {
           const sid = String(msg.params?.sessionId);
@@ -3461,14 +3463,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sockets: net.Socket[] = [];
     onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
 
-    plannerId = await client.createSession("/workspace/app", { role: "planner" });
+    plannerId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     await act(async () => {
-      store.setActiveSession(plannerId);
+      store.setActiveSession(sid(plannerId));
     });
     const sock1 = connectAsShim(server, sockets);
     const call1 = createBridgeCaller(sock1);
     listTools(sock1);
-    await vi.waitFor(() => expect(store.getSession(plannerId)?.orchestratorLink).toBe("listed"));
+    await vi.waitFor(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
 
     const r1 = await call1("delegate_task", { task: "Reload target", mode: "background" });
     const r2 = await call1("delegate_task", { task: "Reload queued", mode: "background" });
@@ -3476,17 +3478,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => f.includes("Reload queued"));
 
     await typeAndSubmit(instance, "/reload");
-    await vi.waitFor(() => expect(store.getSession(plannerId)?.backgroundTasks).toBeUndefined());
+    await vi.waitFor(() => expect(store.getSession(sid(plannerId))?.backgroundTasks).toBeUndefined());
     await waitForFrame(frame, (f) => !f.includes("Reload queued"));
     expect(
       store
-        .getSession(plannerId)!
+        .getSession(sid(plannerId))!
         .entries.filter(
           (e) => e.role === "system" && (e.text.includes(String(r1.task_id)) || e.text.includes(String(r2.task_id))),
         ),
     ).toHaveLength(0);
 
-    const planner2 = await client.createSession("/workspace/app", { role: "planner" });
+    const planner2 = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     await act(async () => {
       store.setActiveSession(planner2);
     });
@@ -3502,7 +3504,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(store.getSession(planner2)).toBeUndefined();
 
-    const planner3 = await client.createSession("/workspace/app", { role: "planner" });
+    const planner3 = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     await act(async () => {
       store.setActiveSession(planner3);
     });
@@ -3570,7 +3572,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       else delete (process.stdout as { isTTY?: boolean }).isTTY;
     });
     const { server, store, client } = await mountRealApp();
-    const bgId = await client.createSession("/workspace/app");
+    const bgId = await client.createSession(absPath("/workspace/app"));
     const child = server.children[0]!;
     child.notify("session/update", {
       sessionId: bgId,
@@ -3718,7 +3720,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             else child.respond(msg.id!, { stopReason: "end_turn" });
           },
         },
-        { launchFolder: root, localHistoryStore: createLocalHistoryStore(path.join(root, "history.json")) },
+        { launchFolder: absPath(root), localHistoryStore: createLocalHistoryStore(path.join(root, "history.json")) },
       );
       const frame = () => instance.lastFrame() ?? "";
       const keys = (...chunks: string[]) => writeKeys(instance, chunks);
@@ -3762,7 +3764,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const file = path.join(mkTemp("sgy-e2e-history-"), "history.json");
       let failNew = false;
       let newCount = 0;
-      const folders = { launchFolder: "/workspace/app/pkg", workspaceRoot: "/workspace/app" };
+      const folders = { launchFolder: absPath("/workspace/app/pkg"), workspaceRoot: wsRoot("/workspace/app") };
       const { server, store, instance } = await mountRealApp(
         {
           onSessionNew: (msg, child) => {
@@ -3834,7 +3836,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         {},
         {
           ...folders,
-          launchFolder: "/workspace/app/other",
+          launchFolder: absPath("/workspace/app/other"),
           localHistoryStore: history,
         },
       );
@@ -3904,11 +3906,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         await client.stop();
       });
       await client.start();
-      const sessionId = await client.createSession("/workspace/app");
+      const sessionId = await client.createSession(absPath("/workspace/app"));
       store.setActiveSession(sessionId);
       const localConfigStore = savedConfig((c) => c.setChrome(chrome));
       const tty = await renderTty(
-        React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore }),
+        React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app"), localConfigStore }),
         { columns, rows },
       );
       const promptBodyRows = () => {
@@ -4006,9 +4008,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await client.stop();
     });
     await client.start();
-    const sessionId = await client.createSession("/workspace/app");
+    const sessionId = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sessionId);
-    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }), {
+    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }), {
       columns: 100,
       rows: 24,
     });
@@ -4055,9 +4057,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await client.stop();
     });
     await client.start();
-    const sessionId = await client.createSession("/workspace/app");
+    const sessionId = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sessionId);
-    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }), {
+    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }), {
       columns: 100,
       rows: 30,
     });
@@ -4115,9 +4117,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await client.stop();
     });
     await client.start();
-    const sessionId = await client.createSession("/workspace/app");
+    const sessionId = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sessionId);
-    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }), {
+    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }), {
       columns: 80,
       rows: 30,
     });
@@ -4172,9 +4174,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await client.stop();
     });
     await client.start();
-    const sessionId = await client.createSession("/workspace/app");
+    const sessionId = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sessionId);
-    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }), {
+    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }), {
       columns: 100,
       rows: 24,
     });
@@ -4300,7 +4302,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         const { localHistoryStore } = seededHistory();
         const { server, instance } = await mountRealApp(
           {},
-          { workspaceRoot: "/repo", launchFolder: launch, localHistoryStore },
+          { workspaceRoot: wsRoot("/repo"), launchFolder: absPath(launch), localHistoryStore },
         );
         for (const text of expected) {
           await writeKeys(instance, ["\u001b[A"]);
@@ -4314,7 +4316,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const { file, localHistoryStore } = seededHistory();
       const { server, store, sessionId, instance } = await mountRealApp(
         {},
-        { workspaceRoot: "/repo", launchFolder: "/repo/pkg", localHistoryStore },
+        { workspaceRoot: wsRoot("/repo"), launchFolder: absPath("/repo/pkg"), localHistoryStore },
       );
       await typeAndSubmit(instance, "typed in pkg");
       await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
@@ -4324,7 +4326,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     it("opens new sessions in the launch folder and groups /resume and open sessions by the project root", async () => {
       const openSessionsStore = createInMemoryOpenSessionsStore();
-      openSessionsStore.upsert("/repo", { sessionId: "saved-1", cwd: "/repo", title: "Saved at the root" });
+      openSessionsStore.upsert(wsRoot("/repo"), {
+        sessionId: sid("saved-1"),
+        cwd: absPath("/repo"),
+        title: "Saved at the root",
+      });
       const { server, store, instance } = await mountRealApp(
         {
           onSessionList: (msg, child) => {
@@ -4337,7 +4343,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             });
           },
         },
-        { workspaceRoot: "/repo", launchFolder: "/repo/pkg", openSessionsStore },
+        { workspaceRoot: wsRoot("/repo"), launchFolder: absPath("/repo/pkg"), openSessionsStore },
         { createInitial: false },
       );
       const newCwds = () => server.requests.filter((r) => r.method === "session/new").map((r) => r.params.cwd);
@@ -4363,7 +4369,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     it("/new with no session opens in the launch folder", async () => {
       const { server, instance } = await mountRealApp(
         {},
-        { workspaceRoot: "/repo", launchFolder: "/repo/pkg" },
+        { workspaceRoot: wsRoot("/repo"), launchFolder: absPath("/repo/pkg") },
         { createInitial: false },
       );
       await typeAndSubmit(instance, "/new");
@@ -4387,7 +4393,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       }
       const { store, client, instance } = await mountRealApp(
         {},
-        { workspaceRoot: repo, launchFolder: path.join(repo, "a") },
+        { workspaceRoot: wsRoot(repo), launchFolder: absPath(path.join(repo, "a")) },
       );
 
       await act(async () => instance.stdin.write("@x"));
@@ -4398,7 +4404,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").not.toContain("a/x.txt");
 
       await writeKeys(instance, ["\u007f", "\u007f"]);
-      const second = await client.createSession(path.join(repo, "b"));
+      const second = await client.createSession(absPath(path.join(repo, "b")));
       const framesBefore = (instance as { frames: string[] }).frames.length;
       store.setActiveSession(second);
       await flushMicrotasks();
@@ -4415,7 +4421,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       vi.stubEnv("GIT_CEILING_DIRECTORIES", path.dirname(tmp));
       fs.mkdirSync(path.join(tmp, "src"), { recursive: true });
       fs.writeFileSync(path.join(tmp, "src/a.ts"), "1\n2\n3\n4\n5\n");
-      const { server, instance } = await mountRealApp({}, { workspaceRoot: tmp, launchFolder: tmp });
+      const { server, instance } = await mountRealApp({}, { workspaceRoot: wsRoot(tmp), launchFolder: absPath(tmp) });
 
       await act(async () => instance.stdin.write("check @src/a.ts#L2-4"));
       await waitForFrame(
@@ -4444,7 +4450,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       for (const dir of at) fs.writeFileSync(path.join(path.dirname(repo), dir, "AGENTS.md"), "# Existing\n");
       const { server, instance } = await mountRealApp(
         {},
-        { workspaceRoot: repo, launchFolder: path.join(repo, "pkg") },
+        { workspaceRoot: wsRoot(repo), launchFolder: absPath(path.join(repo, "pkg")) },
       );
       await typeAndSubmit(instance, "/init");
       if (confirm) {
@@ -4481,7 +4487,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             child.respond(msg.id!, { stopReason: "end_turn" });
           },
         },
-        { workspaceRoot, openSessionsStore, localHistoryStore },
+        { workspaceRoot: wsRoot(workspaceRoot), openSessionsStore, localHistoryStore },
       );
 
       await typeAndSubmit(instance, "First prompt");
@@ -4491,7 +4497,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
 
       const otherProcessStore = createLocalOpenSessionsStore(openFile);
-      otherProcessStore.remove(workspaceRoot, sessionId!);
+      otherProcessStore.remove(wsRoot(workspaceRoot), sessionId!);
       expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).not.toContain(sessionId);
 
       await typeAndSubmit(instance, "/rename Still open locally");
@@ -4574,8 +4580,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         });
         await client.start();
 
-        const firstId = await client.createSession("/workspace/repo");
-        const secondId = await client.createSession(otherCwd);
+        const firstId = await client.createSession(absPath("/workspace/repo"));
+        const secondId = await client.createSession(absPath(otherCwd));
         if (otherRole === "builder") {
           store.setSessionRole(firstId, "planner");
           store.setSessionRole(secondId, "builder", firstId);
@@ -4586,7 +4592,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           React.createElement(App, {
             store,
             client,
-            workspaceRoot: "/workspace/repo",
+            workspaceRoot: wsRoot("/workspace/repo"),
             localConfigStore: createInMemoryConfigStore({ showHints: false }),
           }),
           {
@@ -4637,15 +4643,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         });
         await client.start();
 
-        const s1 = await client.createSession("/workspace/repo/a");
-        const s2 = await client.createSession("/workspace/repo/b");
-        const s3 = await client.createSession("/workspace/other-wt");
+        const s1 = await client.createSession(absPath("/workspace/repo/a"));
+        const s2 = await client.createSession(absPath("/workspace/repo/b"));
+        const s3 = await client.createSession(absPath("/workspace/other-wt"));
         store.setActiveSession(s1);
 
-        const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: "/workspace/repo" }), {
-          columns: 80,
-          rows: 24,
-        });
+        const tty = await renderTty(
+          React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/repo") }),
+          {
+            columns: 80,
+            rows: 24,
+          },
+        );
         try {
           await vi.waitFor(() => {
             expect(resolvers.get("/workspace/repo/a")?.length).toBe(1);
@@ -4706,20 +4715,20 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         await client.start();
 
         const openSessionsStore = createInMemoryOpenSessionsStore();
-        openSessionsStore.upsert("/workspace/repo", {
-          sessionId: "persisted-unloaded-1",
-          cwd: "/workspace/repo/sub",
+        openSessionsStore.upsert(wsRoot("/workspace/repo"), {
+          sessionId: sid("persisted-unloaded-1"),
+          cwd: absPath("/workspace/repo/sub"),
           title: "Saved teammate",
         });
 
-        const s1 = await client.createSession("/workspace/repo");
+        const s1 = await client.createSession(absPath("/workspace/repo"));
         store.setActiveSession(s1);
 
         const tty = await renderTty(
           React.createElement(App, {
             store,
             client,
-            workspaceRoot: "/workspace/repo",
+            workspaceRoot: wsRoot("/workspace/repo"),
             openSessionsStore,
           }),
           { columns: 30, rows: 12 },

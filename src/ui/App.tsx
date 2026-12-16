@@ -1,6 +1,7 @@
 import React from "react";
 import { HintPreference } from "./hint-preference.js";
 import type { AcpClient } from "../acp/client.js";
+import type { AbsolutePath, WorkspaceRoot } from "../domain/ids.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
 import type { ClipboardContent } from "../input/clipboard.js";
@@ -45,8 +46,8 @@ export type AcpClientLike = Pick<
 export interface AppProps {
   store: SessionStore;
   client: AcpClientLike;
-  workspaceRoot: string;
-  launchFolder?: string;
+  workspaceRoot: WorkspaceRoot;
+  launchFolder?: AbsolutePath;
   mouseEnabled?: boolean;
   readClipboardContent?: () => Promise<ClipboardContent>;
   readClipboardImage?: () => Promise<PromptImage>;

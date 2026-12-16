@@ -1,5 +1,17 @@
 import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
 import {
+  asBuilderSessionId,
+  asPlannerSessionId,
+  parseSessionId,
+  requireSlotId,
+  type AbsolutePath,
+  type BuilderSessionId,
+  type PlannerSessionId,
+  type SessionId,
+  type SlotId,
+  type TaskId,
+} from "../domain/ids.js";
+import {
   DEFAULT_ORCHESTRATOR_CONFIG,
   normalizeOrchestratorConfig,
   type OrchestratorConfig,
@@ -46,8 +58,8 @@ export { DEFAULT_ORCHESTRATOR_TASK_LIMITS };
 const SWEEP_INTERVAL_MS = 15_000;
 
 export interface BuilderRecord {
-  sessionId: string;
-  parentSessionId: string;
+  sessionId: BuilderSessionId;
+  parentSessionId: PlannerSessionId;
   modelId: string;
   effort: string;
   turns: number;
@@ -59,10 +71,10 @@ export interface BuilderRecord {
 }
 
 export interface OrchestratorClientBridge extends SessionSettingsClient {
-  createBuilderSession(cwd: string): Promise<string>;
-  sendPrompt(sessionId: string, text: string, attachments?: PromptAttachments): Promise<void>;
-  cancelTurn(sessionId: string): Promise<void>;
-  closeSession(sessionId: string): Promise<void>;
+  createBuilderSession(cwd: AbsolutePath): Promise<BuilderSessionId>;
+  sendPrompt(sessionId: SessionId, text: string, attachments?: PromptAttachments): Promise<void>;
+  cancelTurn(sessionId: SessionId): Promise<void>;
+  closeSession(sessionId: SessionId): Promise<void>;
 }
 
 export interface OrchestratorManagerOptions {
@@ -77,7 +89,7 @@ export interface OrchestratorManagerOptions {
 
 type QueuedSlotPayload =
   | { kind: "blocking"; resolve: (acquired: boolean) => void }
-  | { kind: "background"; taskId: string; args: DelegateTaskArgs };
+  | { kind: "background"; taskId: TaskId; args: DelegateTaskArgs };
 
 export class OrchestratorManager {
   private readonly store: SessionStore;
@@ -91,8 +103,8 @@ export class OrchestratorManager {
   private slotSeq = 0;
   private stopped = false;
 
-  private readonly builders = new Map<string, BuilderRecord>();
-  private readonly keepaliveStates = new Map<string, PlannerKeepaliveState>();
+  private readonly builders = new Map<BuilderSessionId, BuilderRecord>();
+  private readonly keepaliveStates = new Map<PlannerSessionId, PlannerKeepaliveState>();
   private readonly activeDelegations = new Set<ActiveDelegation>();
   private readonly limits: OrchestratorTaskLimits;
   private readonly queue: FairBoundedQueue<QueuedSlotPayload>;
@@ -129,7 +141,7 @@ export class OrchestratorManager {
     return this.limits;
   }
 
-  getBackgroundTasks(parentSessionId?: string): BackgroundTaskSummary[] {
+  getBackgroundTasks(parentSessionId?: SessionId): BackgroundTaskSummary[] {
     return this.tasks.listSummaries(parentSessionId);
   }
 
@@ -141,7 +153,7 @@ export class OrchestratorManager {
     return Array.from(this.builders.values(), (record) => ({ ...record }));
   }
 
-  getBuildersForParent(parentSessionId: string): BuilderRecord[] {
+  getBuildersForParent(parentSessionId: PlannerSessionId): BuilderRecord[] {
     const out: BuilderRecord[] = [];
     for (const record of this.builders.values()) {
       if (record.parentSessionId === parentSessionId) {
@@ -155,23 +167,38 @@ export class OrchestratorManager {
     return this.activeSlots;
   }
 
-  isBuilderSession(sessionId: string): boolean {
-    return (
-      this.builders.has(sessionId) ||
-      this.store.getSession(sessionId)?.role === "builder" ||
-      this.store.getSessionLocalMeta(sessionId)?.role === "builder"
-    );
+  resolveBuilderSessionId(sessionId: SessionId): BuilderSessionId | null {
+    const session = this.store.getSession(sessionId);
+    if (session) {
+      return asBuilderSessionId(session.sessionId, session.role);
+    }
+    const meta = this.store.getSessionLocalMeta(sessionId);
+    return asBuilderSessionId(sessionId, meta?.role);
   }
 
-  isPlannerSession(sessionId: string): boolean {
-    return (
-      this.store.getSession(sessionId)?.role === "planner" ||
-      this.store.getSessionLocalMeta(sessionId)?.role === "planner"
-    );
+  resolvePlannerSessionId(sessionId: SessionId): PlannerSessionId | null {
+    const session = this.store.getSession(sessionId);
+    if (session) {
+      return asPlannerSessionId(session.sessionId, session.role);
+    }
+    const meta = this.store.getSessionLocalMeta(sessionId);
+    return asPlannerSessionId(sessionId, meta?.role);
+  }
+
+  isBuilderSession(sessionId: SessionId): boolean {
+    if (this.resolveBuilderSessionId(sessionId) !== null) return true;
+    for (const key of this.builders.keys()) {
+      if (key === sessionId) return true;
+    }
+    return false;
+  }
+
+  isPlannerSession(sessionId: SessionId): boolean {
+    return this.resolvePlannerSessionId(sessionId) !== null;
   }
 
   async getMcpServersForNewSession(): Promise<{
-    slotId: string | undefined;
+    slotId: SlotId | undefined;
     mcpServers: McpServerStdio[];
   }> {
     if (!this.config.enabled || this.stopped) {
@@ -191,7 +218,7 @@ export class OrchestratorManager {
       return { slotId: undefined, mcpServers: [] };
     }
     this.slotSeq += 1;
-    const slotId = `slot-${this.slotSeq}`;
+    const slotId = requireSlotId(`slot-${this.slotSeq}`, "slotId");
     this.links.begin(slotId);
     return {
       slotId,
@@ -199,17 +226,17 @@ export class OrchestratorManager {
     };
   }
 
-  bindParentSession(slotId: string | undefined, sessionId: string): void {
+  bindParentSession(slotId: SlotId | undefined, sessionId: PlannerSessionId): void {
     if (!slotId || !this.mcpServer) return;
     const replaced = this.links.bind(slotId, sessionId);
     if (replaced === null) return;
     for (const oldSlot of replaced) {
-      this.mcpServer.unbindSession(oldSlot);
+      this.mcpServer.unbindSlot(oldSlot);
     }
     this.mcpServer.bindSession(slotId, sessionId);
   }
 
-  getLink(sessionId: string): OrchestratorLink | undefined {
+  getLink(sessionId: SessionId): OrchestratorLink | undefined {
     return this.links.get(sessionId);
   }
 
@@ -219,23 +246,39 @@ export class OrchestratorManager {
     this.maybeReleaseIdleServer();
   }
 
-  registerParentSession(sessionId: string): void {
+  registerParentSession(sessionId: PlannerSessionId): void {
     if (this.config.enabled || this.links.get(sessionId) !== undefined) {
       this.store.setSessionRole(sessionId, "planner");
     }
   }
 
-  detachSession(sessionId: string): void {
+  detachSession(sessionId: SessionId): void {
     this.mcpServer?.unbindSession(sessionId);
-    this.links.drop(sessionId);
+    this.links.dropSession(sessionId);
     this.maybeReleaseIdleServer();
   }
 
-  unbindSession(sessionId: string): void {
+  unbindSlot(slotId: SlotId): void {
+    this.mcpServer?.unbindSlot(slotId);
+    this.links.dropSlot(slotId);
+    this.maybeReleaseIdleServer();
+  }
+
+  unbindSession(sessionId: SessionId): void {
     this.mcpServer?.unbindSession(sessionId);
-    this.links.drop(sessionId);
-    this.builders.delete(sessionId);
-    this.keepaliveStates.delete(sessionId);
+    this.links.dropSession(sessionId);
+    for (const builderId of this.builders.keys()) {
+      if (builderId === sessionId) {
+        this.builders.delete(builderId);
+        break;
+      }
+    }
+    for (const plannerId of this.keepaliveStates.keys()) {
+      if (plannerId === sessionId) {
+        this.keepaliveStates.delete(plannerId);
+        break;
+      }
+    }
     this.tasks.disposeParent(sessionId);
     for (const delegation of this.activeDelegations) {
       if (delegation.childSessionId === sessionId) {
@@ -245,24 +288,26 @@ export class OrchestratorManager {
     this.maybeReleaseIdleServer();
   }
 
-  async resetParentSession(parentSessionId: string): Promise<void> {
+  async resetParentSession(parentSessionId: SessionId): Promise<void> {
     this.tasks.disposeParent(parentSessionId);
     await this.cancelChildrenOf(parentSessionId);
   }
 
-  noteRealPromptActivity(sessionId: string): void {
-    const state = this.keepaliveStates.get(sessionId);
-    if (state) {
-      state.attempts = 0;
-      delete state.lastAttemptAt;
+  noteRealPromptActivity(sessionId: SessionId): void {
+    for (const [plannerId, state] of this.keepaliveStates) {
+      if (plannerId === sessionId) {
+        state.attempts = 0;
+        delete state.lastAttemptAt;
+        break;
+      }
     }
   }
 
-  getPlannerCacheStatus(plannerSessionId: string): PlannerCacheStatus {
+  getPlannerCacheStatus(plannerSessionId: PlannerSessionId): PlannerCacheStatus {
     return computePlannerCacheStatus(this.store, this.config, this.now, plannerSessionId);
   }
 
-  getBuilderWarmRemainingSeconds(builderSessionId: string): number {
+  getBuilderWarmRemainingSeconds(builderSessionId: BuilderSessionId): number {
     return computeBuilderWarmRemainingSeconds(this.store, this.builders, this.config, this.now, builderSessionId);
   }
 
@@ -308,7 +353,7 @@ export class OrchestratorManager {
     this.mcpServer?.updateToolOptions({ availableModels: ids });
   }
 
-  async cancelChildrenOf(parentSessionId: string): Promise<void> {
+  async cancelChildrenOf(parentSessionId: SessionId): Promise<void> {
     this.cancelQueuedForParent(parentSessionId);
     const cancels: Promise<void>[] = [];
     for (const delegation of this.activeDelegations) {
@@ -338,7 +383,7 @@ export class OrchestratorManager {
     }
   }
 
-  async closeChildrenOf(parentSessionId: string): Promise<void> {
+  async closeChildrenOf(parentSessionId: SessionId): Promise<void> {
     this.tasks.disposeParent(parentSessionId);
     await this.cancelChildrenOf(parentSessionId);
     const children: BuilderRecord[] = [];
@@ -439,7 +484,7 @@ export class OrchestratorManager {
     }
   }
 
-  private async closeBuilderSession(sessionId: string): Promise<void> {
+  private async closeBuilderSession(sessionId: BuilderSessionId): Promise<void> {
     this.builders.delete(sessionId);
     try {
       await this.client.closeSession(sessionId);
@@ -514,7 +559,7 @@ export class OrchestratorManager {
   }
 
   private acquireBlockingSlot(
-    parentSessionId: string,
+    parentSessionId: PlannerSessionId,
   ): Promise<{ ok: true } | { ok: false; result: DelegateTaskResult }> {
     if (this.stopped || !this.config.enabled) {
       return Promise.resolve({
@@ -567,7 +612,7 @@ export class OrchestratorManager {
     }
   }
 
-  private cancelQueuedForParent(parentSessionId: string): void {
+  private cancelQueuedForParent(parentSessionId: SessionId): void {
     this.settleCancelledQueuedItems(this.queue.removeForParent(parentSessionId), "Delegation cancelled while queued");
   }
 
@@ -575,12 +620,20 @@ export class OrchestratorManager {
     return Math.floor(computeSoftCutoffMs(this.config) / 1000);
   }
 
-  private canReuseBuilder(record: BuilderRecord | undefined, parentSessionId: string): record is BuilderRecord {
+  private canReuseBuilder(
+    record: BuilderRecord | undefined,
+    parentSessionId: PlannerSessionId,
+  ): record is BuilderRecord {
     if (!record) return false;
     if (record.parentSessionId !== parentSessionId) return false;
     if (record.cold || record.active) return false;
+    const parent = this.store.getSession(parentSessionId);
+    if (!parent || asPlannerSessionId(parent.sessionId, parent.role) === null) return false;
     const session = this.store.getSession(record.sessionId);
     if (!session || isSessionBusy(session.status) || session.pendingPermission !== null) return false;
+    if (asBuilderSessionId(session.sessionId, session.role) === null || session.parentSessionId !== parentSessionId) {
+      return false;
+    }
     if (record.turns >= this.config.maxBuilderTurnsBeforeRecycle) {
       record.cold = true;
       return false;
@@ -593,17 +646,29 @@ export class OrchestratorManager {
     return true;
   }
 
-  private resolveKnownTargetModel(parentSessionId: string, args: DelegateTaskArgs): string | undefined {
-    const candidate = args.session_id ? this.builders.get(args.session_id) : undefined;
+  private resolveKnownTargetModel(parentSessionId: PlannerSessionId, args: DelegateTaskArgs): string | undefined {
+    const candidateSession = args.session_id ? this.store.getSession(args.session_id) : undefined;
+    const candidateBuilderId = candidateSession
+      ? asBuilderSessionId(candidateSession.sessionId, candidateSession.role)
+      : null;
+    const candidate = candidateBuilderId !== null ? this.builders.get(candidateBuilderId) : undefined;
     const reusable = this.canReuseBuilder(candidate, parentSessionId) ? candidate : undefined;
     const childSession = reusable ? this.store.getSession(reusable.sessionId) : undefined;
     const currentModel = childSession?.modelId || reusable?.modelId || undefined;
     return args.model ?? currentModel ?? this.config.builder.model;
   }
 
-  private async handleDelegateTask(parentSessionId: string, args: DelegateTaskArgs): Promise<DelegateTaskResult> {
-    if (!this.store.getSession(parentSessionId)) {
-      return { status: "error", error: `Parent session not found: ${parentSessionId}` };
+  private async handleDelegateTask(
+    rawParentSessionId: PlannerSessionId,
+    args: DelegateTaskArgs,
+  ): Promise<DelegateTaskResult> {
+    const parentSession = this.store.getSession(rawParentSessionId);
+    if (!parentSession) {
+      return { status: "error", error: `Parent session not found: ${rawParentSessionId}` };
+    }
+    const parentSessionId = asPlannerSessionId(parentSession.sessionId, parentSession.role);
+    if (parentSessionId === null) {
+      return { status: "error", error: `Parent session is no longer a planner: ${rawParentSessionId}` };
     }
     if (this.stopped || !this.config.enabled) {
       return { status: "error", error: "Custom Orchestrator is disabled" };
@@ -634,7 +699,7 @@ export class OrchestratorManager {
     return this.runDelegation(delegation, args);
   }
 
-  private startBackgroundDelegation(parentSessionId: string, args: DelegateTaskArgs): DelegateTaskResult {
+  private startBackgroundDelegation(parentSessionId: PlannerSessionId, args: DelegateTaskArgs): DelegateTaskResult {
     const now = this.now();
     const taskId = this.tasks.allocateTaskId();
     if (this.activeSlots < this.config.maxParallel) {
@@ -683,9 +748,11 @@ export class OrchestratorManager {
     this.tasks.settleTask(task.taskId, terminalStatus, result, this.now());
   }
 
-  private handleTaskStatus(parentSessionId: string, args: TaskStatusArgs): DelegateTaskResult {
-    const task = this.tasks.getTaskForParent(parentSessionId, args.task_id);
-    if (!task) {
+  private handleTaskStatus(rawParentSessionId: PlannerSessionId, args: TaskStatusArgs): DelegateTaskResult {
+    const parentSession = this.store.getSession(rawParentSessionId);
+    const parentSessionId = parentSession ? asPlannerSessionId(parentSession.sessionId, parentSession.role) : null;
+    const task = parentSessionId ? this.tasks.getTaskForParent(parentSessionId, args.task_id) : undefined;
+    if (!parentSessionId || !task) {
       return {
         status: "error",
         code: "task_not_found",
@@ -710,13 +777,16 @@ export class OrchestratorManager {
     }
     const base = task.terminalResult ?? { status: task.status, task_id: task.taskId };
     let reusableSeconds = 0;
+    const parsedBaseSession = parseSessionId(base.session_id);
+    const baseSession = parsedBaseSession ? this.store.getSession(parsedBaseSession) : undefined;
+    const baseBuilderId = baseSession ? asBuilderSessionId(baseSession.sessionId, baseSession.role) : null;
     if (
-      typeof base.session_id === "string" &&
+      baseBuilderId !== null &&
       task.status !== "cancelled" &&
       task.status !== "escalated" &&
-      this.canReuseBuilder(this.builders.get(base.session_id), parentSessionId)
+      this.canReuseBuilder(this.builders.get(baseBuilderId), parentSessionId)
     ) {
-      reusableSeconds = this.getBuilderWarmRemainingSeconds(base.session_id);
+      reusableSeconds = this.getBuilderWarmRemainingSeconds(baseBuilderId);
     }
     return {
       ...base,
@@ -726,9 +796,14 @@ export class OrchestratorManager {
     };
   }
 
-  private async handleTaskCancel(parentSessionId: string, args: TaskCancelArgs): Promise<DelegateTaskResult> {
-    const task = this.tasks.getTaskForParent(parentSessionId, args.task_id);
-    if (!task) {
+  private async handleTaskCancel(
+    rawParentSessionId: PlannerSessionId,
+    args: TaskCancelArgs,
+  ): Promise<DelegateTaskResult> {
+    const parentSession = this.store.getSession(rawParentSessionId);
+    const parentSessionId = parentSession ? asPlannerSessionId(parentSession.sessionId, parentSession.role) : null;
+    const task = parentSessionId ? this.tasks.getTaskForParent(parentSessionId, args.task_id) : undefined;
+    if (!parentSessionId || !task) {
       return {
         status: "error",
         code: "task_not_found",

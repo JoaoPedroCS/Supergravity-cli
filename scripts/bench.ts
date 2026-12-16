@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { Box, render as inkRender } from "ink";
+import { requireSessionId, requireWorkspaceRoot, type SessionId } from "../src/domain/ids.js";
 import { SessionStore } from "../src/store/session-store.js";
 import {
   computeEffortMultiplier,
@@ -196,11 +197,11 @@ function createInMemoryTty(columns: number, rows: number) {
 
 function createStubClient(): AcpClientLike {
   return {
-    createSession: async () => "bench-s1",
+    createSession: async () => requireSessionId("bench-s1"),
     listSessions: async () => [],
     loadSession: async () => {},
     reloadSession: async () => {},
-    forkSession: async () => "bench-s2",
+    forkSession: async () => requireSessionId("bench-s2"),
     addDirectory: async () => {},
     sendPrompt: async () => {},
     cancelTurn: async () => {},
@@ -254,10 +255,14 @@ function buildTurns(turnCount: number, linesPerAssistantTurn: number): Transcrip
   return entries;
 }
 
-function createPrePopulatedSession(sessionId: string, turnCount: number, linesPerAssistantTurn: number): SessionState {
+function createPrePopulatedSession(
+  sessionId: SessionId,
+  turnCount: number,
+  linesPerAssistantTurn: number,
+): SessionState {
   return {
     sessionId,
-    cwd: ROOT_DIR,
+    cwd: requireWorkspaceRoot(ROOT_DIR),
     additionalDirectories: [],
     title: "Benchmark session",
     status: "idle",
@@ -341,16 +346,18 @@ async function benchStreaming500Chunks(): Promise<{
   const client = createStubClient();
 
   const { results } = await measureAsync(async () => {
+    const benchSessionId = requireSessionId("bench-stream");
+    const benchRoot = requireWorkspaceRoot(ROOT_DIR);
     const store = new SessionStore({ badgeThrottleMs: 100 });
-    store.upsertSession(createPrePopulatedSession("bench-stream", 40, 14));
-    store.setActiveSession("bench-stream");
+    store.upsertSession(createPrePopulatedSession(benchSessionId, 40, 14));
+    store.setActiveSession(benchSessionId);
 
     const tty = createInMemoryTty(120, 40);
     const instance = inkRender(
       React.createElement(App, {
         store,
         client,
-        workspaceRoot: ROOT_DIR,
+        workspaceRoot: benchRoot,
         mouseEnabled: false,
       }),
       {
@@ -368,18 +375,18 @@ async function benchStreaming500Chunks(): Promise<{
       tty.resetByteCount();
 
       const start = performance.now();
-      store.beginTurn("bench-stream", "Explain the render pipeline.");
+      store.beginTurn(benchSessionId, "Explain the render pipeline.");
       for (let i = 0; i < chunks.length; i += 10) {
         const end = Math.min(chunks.length, i + 10);
         for (let j = i; j < end; j += 1) {
-          store.applySessionUpdate("bench-stream", {
+          store.applySessionUpdate(benchSessionId, {
             sessionUpdate: "agent_message_chunk",
             content: { type: "text", text: chunks[j]! },
           });
         }
         await yieldImmediate();
       }
-      store.completeTurn("bench-stream", "end_turn");
+      store.completeTurn(benchSessionId, "end_turn");
       await instance.waitUntilRenderFlush();
       const elapsed = performance.now() - start;
       const bytes = tty.getByteCount();
@@ -607,7 +614,7 @@ function benchStats10k(): BenchStats {
       const dayOffset = Math.floor((i * 120) / 10_000);
       const record: TurnStatRecord = {
         ts: baseTs + dayOffset * dayMs + (i % 100) * 1000,
-        sessionId: `s-${(i % 200) + 1}`,
+        sessionId: requireSessionId(`s-${(i % 200) + 1}`),
         modelId: models[i % models.length]!,
         effort: efforts[i % efforts.length]!,
         inputTokens: 1200 + (i % 500),

@@ -1,3 +1,4 @@
+import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import {
   applySessionSettings,
   restoreSessionSettings,
@@ -10,11 +11,11 @@ import type { SessionStore } from "../store/session-store.js";
 export { applySessionSettings, restoreSessionSettings, type NewSessionDefaults, type SessionSettingsClient };
 
 export interface NewSessionClient extends SessionSettingsClient {
-  createSession(cwd: string, options?: { role?: "planner" | null }): Promise<string>;
+  createSession(cwd: AbsolutePath, options?: { role?: "planner" | null }): Promise<SessionId>;
 }
 
 export interface CreatedSession {
-  sessionId: string;
+  sessionId: SessionId;
   warnings: string[];
 }
 
@@ -40,7 +41,7 @@ export function newSessionDefaultsFromConfig(
 export async function createSessionWithDefaults(
   client: NewSessionClient,
   store: Pick<SessionStore, "getSession">,
-  cwd: string,
+  cwd: AbsolutePath,
   defaults: NewSessionDefaults | null,
   options?: { signal?: AbortSignal },
 ): Promise<CreatedSession> {
@@ -70,10 +71,10 @@ export async function createSessionWithDefaults(
 export async function createAndActivateSession(
   client: NewSessionClient,
   store: Pick<SessionStore, "getSession" | "setActiveSession">,
-  cwd: string,
+  cwd: AbsolutePath,
   defaults: NewSessionDefaults | null,
   onWarning?: (message: string) => void,
-): Promise<string> {
+): Promise<SessionId> {
   const { sessionId, warnings } = await createSessionWithDefaults(client, store, cwd, defaults);
   store.setActiveSession(sessionId);
   const warning = formatSessionWarnings(warnings);
