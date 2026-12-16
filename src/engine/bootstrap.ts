@@ -86,6 +86,7 @@ export interface EngineBootstrapDeps {
   appVersion?: string;
   /** Optional abort signal to cancel startup and roll back any initialized resources. */
   signal?: AbortSignal;
+  trackCheckouts?: boolean;
   checkAgyAvailability?: typeof checkAgyAvailability;
   /** Test seam: both folders are this root (the launch folder is not told apart from it). */
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
@@ -622,7 +623,7 @@ export async function bootstrapEngine(
     const store = new SessionStore({
       localMetaStore,
       onTurnCompleted: (event) => statsStore.recordTurn(event),
-      readCheckout: (cwd) => readCheckout(cwd),
+      readCheckout: deps.trackCheckouts === false ? undefined : readCheckout,
     });
     resources.store = store;
 
