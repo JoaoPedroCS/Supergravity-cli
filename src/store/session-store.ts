@@ -1,12 +1,6 @@
-import {
-  defaultSessionDiagnostics,
-  sessionViolation,
-  type CheckScope,
-  type SessionDiagnostics,
-} from "./session-invariants.js";
+import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 import type { AbsolutePath, SessionId } from "../domain/ids.js";
-import { CheckoutCache, type CheckoutReader } from "./checkout-cache.js";
 import type {
   BackgroundTaskSummary,
   BadgeSummary,
@@ -18,8 +12,7 @@ import type {
   TranscriptEntry,
   TurnUsage,
 } from "../types/acp.js";
-import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
-import { getFirstUserPrompt } from "./session-title.js";
+import { CheckoutCache, type CheckoutReader } from "./checkout-cache.js";
 import {
   createInMemorySessionMetaStore,
   type LocalSessionMetaStore,
@@ -29,6 +22,13 @@ import {
   type SessionRole,
   type SessionSettings,
 } from "./local-session-meta.js";
+import {
+  defaultSessionDiagnostics,
+  sessionViolation,
+  type CheckScope,
+  type SessionDiagnostics,
+} from "./session-invariants.js";
+import { getFirstUserPrompt } from "./session-title.js";
 import {
   applyBeginTurn,
   applyCompleteTurn,

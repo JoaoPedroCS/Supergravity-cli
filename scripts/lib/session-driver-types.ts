@@ -16,7 +16,8 @@ import type {
   ToolCallStatus,
   TurnUsage,
 } from "../../src/types/acp.js";
-import type { DriverErrorCode } from "./session-isolation.js";
+import { errorMessage } from "../../src/util/guards.js";
+import { SessionDriverError, type DriverErrorCode } from "./session-isolation.js";
 import type {
   DriverBlockedInput,
   DriverPermissionDecisionCallback,
@@ -660,4 +661,115 @@ export function syncSessionSnapshot(
   } else if (!session.errorMessage) {
     cursor.errorMessage = undefined;
   }
+}
+
+function defaultDriverSignals(): readonly NodeJS.Signals[] {
+  return process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+}
+
+export async function raceWithDriverBound<T>(
+  promise: Promise<T>,
+  options: {
+    timeoutMs: number;
+    label: string;
+    stopSignal: AbortSignal;
+    teardownOnTimeout: boolean;
+    onTimeoutStop: (message: string) => Promise<void>;
+  },
+): Promise<T> {
+  const { timeoutMs, label, stopSignal, teardownOnTimeout, onTimeoutStop } = options;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onStopAbort: (() => void) | undefined;
+  let timedOutError: SessionDriverError | null = null;
+  let teardownPromise: Promise<void> | null = null;
+  const stopError = (): Error =>
+    stopSignal.reason instanceof Error ? stopSignal.reason : new SessionDriverError("STOPPED", "SessionDriver stopped");
+
+  const boundPromise = new Promise<never>((_resolve, reject) => {
+    let settled = false;
+    const fail = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
+      reject(error);
+    };
+
+    if (stopSignal.aborted) {
+      fail(stopError());
+      return;
+    }
+    onStopAbort = () => fail(stopError());
+    stopSignal.addEventListener("abort", onStopAbort, { once: true });
+
+    timer = setTimeout(() => {
+      if (settled) return;
+      if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
+      const err = new SessionDriverError("WAIT_TIMEOUT", `${label} timed out after ${timeoutMs}ms`);
+      timedOutError = err;
+      if (teardownOnTimeout) {
+        teardownPromise = onTimeoutStop(err.message);
+        void teardownPromise.finally(() => fail(err));
+      } else {
+        fail(err);
+      }
+    }, timeoutMs);
+    timer.unref?.();
+  });
+
+  try {
+    const value = await Promise.race([promise, boundPromise]);
+    if (timedOutError) {
+      if (teardownPromise) await teardownPromise;
+      throw timedOutError;
+    }
+    if (stopSignal.aborted) {
+      throw stopError();
+    }
+    return value;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
+  }
+}
+
+export function installDriverProcessGuards(options: {
+  processTarget?: DriverProcessTarget;
+  signals?: readonly NodeJS.Signals[] | false;
+  outputStream?: DriverOutputTarget;
+  onStop: (reason: DriverStopReason, error: string) => void;
+  onExit: () => void;
+}): Array<() => void> {
+  const unsubs: Array<() => void> = [];
+  const procTarget: DriverProcessTarget = options.processTarget ?? process;
+  const signals = options.signals === false ? [] : (options.signals ?? defaultDriverSignals());
+
+  for (const sig of signals) {
+    const handler = () => {
+      options.onStop("signal", `Received signal ${sig}`);
+    };
+    procTarget.on(sig, handler);
+    unsubs.push(() => procTarget.removeListener(sig, handler));
+  }
+
+  procTarget.on("exit", options.onExit);
+  unsubs.push(() => procTarget.removeListener("exit", options.onExit));
+
+  const out = options.outputStream;
+  if (out) {
+    const onBrokenStdout = (err?: unknown) => {
+      const message = err ? `Output stream failed: ${errorMessage(err)}` : "Output stream closed";
+      options.onStop("broken_stdout", message);
+    };
+    out.on("error", onBrokenStdout);
+    out.on("close", onBrokenStdout);
+    unsubs.push(() => {
+      out.removeListener("error", onBrokenStdout);
+      out.removeListener("close", onBrokenStdout);
+    });
+    if (out.destroyed || out.writableEnded) {
+      onBrokenStdout();
+    }
+  }
+
+  return unsubs;
 }
