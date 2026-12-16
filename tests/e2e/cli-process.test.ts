@@ -4301,6 +4301,7 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
       expectedExit: 3,
       expectedOutcome: "blocked_input",
       expectedBlockedBy: "permission",
+      expectedStopReason: "cancelled",
       expectCancelledPerm: true,
     },
     {
@@ -4351,6 +4352,9 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
           (r) => r.event === "client_response" && (r as { id?: string }).id === "perm-1",
         ) as { result?: unknown } | undefined;
         expect(permReply?.result).toEqual({ outcome: { outcome: "cancelled" } });
+        const replyIndex = records.findIndex((r) => r === permReply);
+        const cancelIndex = records.findIndex((r) => r.method === "session/cancel");
+        expect(cancelIndex).toBeGreaterThan(replyIndex);
       }
       for (const r of records) {
         if (r.event === "spawn" && typeof r.pid === "number") {

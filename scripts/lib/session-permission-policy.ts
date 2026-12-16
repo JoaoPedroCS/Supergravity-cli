@@ -289,7 +289,6 @@ export function dispatchPermissionHead(ctx: PermissionDispatchContext): void {
       toolCallId: perm.toolCallId,
       cause,
     };
-    // Cancel on the wire BEFORE notifying observers so teardown cannot drop the cancellation response.
     engine.client.resolvePermission(session.sessionId, { outcome: "cancelled" }, perm.requestId);
     ctx.onBlocked(blocked, session.parentSessionId);
   };
