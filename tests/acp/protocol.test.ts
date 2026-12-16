@@ -1,3 +1,5 @@
+import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
+import { asPlannerSessionId } from "../../src/domain/ids.js";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -383,10 +385,10 @@ describe("ACP protocol & AcpClient", () => {
         orchestrator: true,
         run: async ({ client, server }) => {
           await client.start();
-          await client.createSession("/ws");
+          await client.createSession(absPath("/ws"));
           await Promise.all([client.stop(), client.start()]);
           expect(server.children.map((c) => c.killed)).toEqual([true, false]);
-          await client.createSession("/ws");
+          await client.createSession(absPath("/ws"));
           expect(server.requests.filter((r) => r.method === "session/new").map((r) => r.params.mcpServers)).toEqual([
             ORCHESTRATOR_MCP,
             ORCHESTRATOR_MCP,
@@ -418,7 +420,7 @@ describe("ACP protocol & AcpClient", () => {
         handlers: (held) => holdInitialize(1, held),
         run: async ({ client, server, held }) => {
           await client.start();
-          const sid = await client.createSession("/ws");
+          const sid = await client.createSession(absPath("/ws"));
           server.children[0]!.crash(1);
           await vi.waitFor(() => expect(held).toHaveLength(1));
           const starting = client.start();
@@ -438,7 +440,7 @@ describe("ACP protocol & AcpClient", () => {
         handlers: (held) => holdInitialize(1, held),
         run: async ({ client, server, store, held }) => {
           await client.start();
-          const sid = await client.createSession("/ws");
+          const sid = await client.createSession(absPath("/ws"));
           server.children[0]!.crash(1);
           await vi.waitFor(() => expect(held).toHaveLength(1));
           const starting = expect(client.start()).rejects.toThrow("recovery initialize failed");
@@ -468,7 +470,7 @@ describe("ACP protocol & AcpClient", () => {
         handlers: (held) => holdInitialize(1, held),
         run: async ({ client, server, store, held }) => {
           await client.start();
-          const sid = await client.createSession("/ws");
+          const sid = await client.createSession(absPath("/ws"));
           server.children[0]!.crash(1);
           await vi.waitFor(() => expect(held).toHaveLength(1));
           await client.stop();
@@ -542,7 +544,7 @@ describe("ACP protocol & AcpClient", () => {
       async (broker, store) => {
         const response = broker.handleRequest(permissionRequest(), AbortSignal.abort());
         expect(await response).toEqual({ outcome: { outcome: "cancelled" } });
-        expect(store.getSession("s")?.pendingPermission).toBeNull();
+        expect(store.getSession(sid("s"))?.pendingPermission).toBeNull();
       },
     ],
     [
@@ -561,19 +563,19 @@ describe("ACP protocol & AcpClient", () => {
           permissionRequest([{ optionId: "b", name: "no kind" }, { bad: 1 }]),
           ac.signal,
         );
-        expect(store.getSession("s")?.pendingPermission).toMatchObject({
+        expect(store.getSession(sid("s"))?.pendingPermission).toMatchObject({
           toolCallId: "t",
           options: [{ optionId: "a" }],
         });
         ac.abort();
         expect(await response).toEqual({ outcome: { outcome: "cancelled" } });
-        expect(store.getSession("s")?.pendingPermission).toBeNull();
+        expect(store.getSession(sid("s"))?.pendingPermission).toBeNull();
       },
     ],
     [
       "overlapping requests queue in arrival order: an abort removes only its own entry, an answer promotes the next",
       async (broker, store) => {
-        const head = () => store.getSession("s")?.pendingPermission;
+        const head = () => store.getSession(sid("s"))?.pendingPermission;
         const aborts = [1, 2, 3].map(() => new AbortController());
         const [p1, p2, p3] = aborts.map((ac, i) => broker.handleRequest(queuedPermission(`tc-${i + 1}`), ac.signal));
         expect(head()).toMatchObject({ toolCallId: "tc-1", queuePosition: 1, queueLength: 3 });
@@ -584,23 +586,23 @@ describe("ACP protocol & AcpClient", () => {
         expect(await p2).toEqual({ outcome: { outcome: "cancelled" } });
         expect(head()).toMatchObject({ toolCallId: "tc-1", queuePosition: 1, queueLength: 2 });
 
-        broker.resolve("s", { outcome: "selected", optionId: "allow_tc-1" });
+        broker.resolve(sid("s"), { outcome: "selected", optionId: "allow_tc-1" });
         expect(await p1).toEqual({ outcome: { outcome: "selected", optionId: "allow_tc-1" } });
         expect(head()).toMatchObject({ toolCallId: "tc-3", queuePosition: 1, queueLength: 1 });
         expect(head()?.requestId).not.toBe(firstRequestId);
 
-        broker.resolve("s", { outcome: "selected", optionId: "allow_tc-3" }, firstRequestId);
+        broker.resolve(sid("s"), { outcome: "selected", optionId: "allow_tc-3" }, firstRequestId);
         expect(await Promise.race([p3, Promise.resolve("pending")])).toBe("pending");
         expect(head()).toMatchObject({ toolCallId: "tc-3" });
 
-        broker.resolve("s", { outcome: "selected", optionId: "allow_tc-3" });
+        broker.resolve(sid("s"), { outcome: "selected", optionId: "allow_tc-3" });
         expect(await p3).toEqual({ outcome: { outcome: "selected", optionId: "allow_tc-3" } });
         expect(head()).toBeNull();
       },
     ],
   ])("PermissionBroker: %s", async (_name, run) => {
     const store = new SessionStore();
-    store.upsertSession(createSessionState("s", "/ws", {}));
+    store.upsertSession(createSessionState(sid("s"), absPath("/ws"), {}));
     await run(new PermissionBroker(store), store);
   });
 
@@ -629,7 +631,7 @@ describe("ACP protocol & AcpClient", () => {
   it("answers overlapping session/request_permission calls one at a time, in arrival order", async () => {
     const { client, server, store, promptIds, answer } = connectWithTwoPermissionsPerTurn();
     await client.start();
-    const sid = await client.createSession("/proj");
+    const sid = await client.createSession(absPath("/proj"));
     const turn = client.sendPrompt(sid, "two approvals");
     const head = () => store.getSession(sid)?.pendingPermission;
     await vi.waitFor(() => expect(head()).toMatchObject({ toolCallId: "tc-1a", queuePosition: 1, queueLength: 2 }));
@@ -649,8 +651,8 @@ describe("ACP protocol & AcpClient", () => {
   it.each<
     [string, (ctx: ReturnType<typeof connectWithTwoPermissionsPerTurn> & { sid: string }) => Promise<unknown>, boolean]
   >([
-    ["cancelTurn", ({ client, sid }) => client.cancelTurn(sid), true],
-    ["closeSession on the busy session", ({ client, sid }) => client.closeSession(sid), false],
+    ["cancelTurn", ({ client, sid: sessionId }) => client.cancelTurn(sid(sessionId)), true],
+    ["closeSession on the busy session", ({ client, sid: sessionId }) => client.closeSession(sid(sessionId)), false],
     [
       "agy ending the turn with stopReason cancelled",
       async ({ server, promptIds, sid }) =>
@@ -666,7 +668,7 @@ describe("ACP protocol & AcpClient", () => {
   ])("%s answers every queued permission request with cancelled", async (_name, end, agyOwesTurnEnd) => {
     const ctx = connectWithTwoPermissionsPerTurn();
     await ctx.client.start();
-    const sid = await ctx.client.createSession("/proj");
+    const sid = await ctx.client.createSession(absPath("/proj"));
     const turn = ctx.client.sendPrompt(sid, "two approvals");
     await vi.waitFor(() =>
       expect(ctx.store.getSession(sid)?.pendingPermission).toMatchObject({ toolCallId: "tc-1a", queueLength: 2 }),
@@ -767,7 +769,7 @@ describe("ACP protocol & AcpClient", () => {
     });
     track(client, server);
     await client.start();
-    const sid = await client.createSession("/ws");
+    const sid = await client.createSession(absPath("/ws"));
     await client.setModel(sid, "claude-opus-5-5");
     await client.setConfigOption(sid, "thought_level", "low");
     await client.setConfigOption(sid, "mode", "plan");
@@ -803,7 +805,7 @@ describe("ACP protocol & AcpClient", () => {
     await cancelling;
     expect(server.notifications).toContainEqual({ method: "session/cancel", params: { sessionId: sid } });
 
-    const closedId = await client.createSession("/ws");
+    const closedId = await client.createSession(absPath("/ws"));
     await client.closeSession(closedId);
     const interrupted = client.sendPrompt(sid, "hold");
     await vi.waitFor(() => expect(heldPrompts.has("hold")).toBe(true));
@@ -868,7 +870,7 @@ describe("ACP protocol & AcpClient", () => {
       );
       track(client, server);
       await client.start();
-      const sid = await client.createSession("/ws");
+      const sid = await client.createSession(absPath("/ws"));
       server.children[0]!.crash(1);
       await vi.waitFor(() => expect(store.getSession(sid)?.errorMessage).toMatch(/crashed repeatedly.*\/restart/));
       expect(server.children).toHaveLength(4);
@@ -891,7 +893,7 @@ describe("ACP protocol & AcpClient", () => {
       const { client, server, store } = createConnectedClient({}, { now: () => t });
       track(client, server);
       await client.start();
-      const sid = await client.createSession("/ws");
+      const sid = await client.createSession(absPath("/ws"));
       for (let crash = 1; crash <= 5; crash += 1) {
         server.children.at(-1)!.crash(1);
         await vi.waitFor(() => {
@@ -1003,8 +1005,8 @@ describe("ACP protocol & AcpClient", () => {
     it("clears stale thoughtLevel when session/load omits thought_level", async () => {
       const { store, client } = await startSessionClient();
       store.upsertSession({
-        sessionId: "old-1",
-        cwd: "/proj",
+        sessionId: sid("old-1"),
+        cwd: absPath("/proj"),
         additionalDirectories: [],
         status: "idle",
         modelId: "gemini-4-neon",
@@ -1021,20 +1023,20 @@ describe("ACP protocol & AcpClient", () => {
         turnUsage: null,
         contextUsage: null,
       });
-      await client.loadSession("old-1", "/proj");
-      expect(store.getSession("old-1")?.thoughtLevel).toBe("");
-      expect(store.getSession("old-1")?.availableThoughtLevels).toEqual([]);
+      await client.loadSession(sid("old-1"), absPath("/proj"));
+      expect(store.getSession(sid("old-1"))?.thoughtLevel).toBe("");
+      expect(store.getSession(sid("old-1"))?.availableThoughtLevels).toEqual([]);
     });
 
     it("rejects session/load for a missing session without storing it", async () => {
       const { store, client } = await startSessionClient();
-      await expect(client.loadSession("missing", "/proj")).rejects.toThrow(/Session not found/);
-      expect(store.getSession("missing")).toBeUndefined();
+      await expect(client.loadSession(sid("missing"), absPath("/proj"))).rejects.toThrow(/Session not found/);
+      expect(store.getSession(sid("missing"))).toBeUndefined();
     });
 
     it("parses accountTier with per-model thought levels from session/new", async () => {
       const { store, client } = await startSessionClient();
-      const s1 = await client.createSession("/proj");
+      const s1 = await client.createSession(absPath("/proj"));
       expect(client.getAccountTier()).toEqual({ name: "Google AI Pro", id: "g1-pro-tier" });
       expect(store.getSession(s1)?.modelThoughtLevels).toEqual({
         "gemini-4-neon": ["low", "high"],
@@ -1045,7 +1047,7 @@ describe("ACP protocol & AcpClient", () => {
 
     it("skips applySessionUpdate when setModel or setConfigOption returns no configOptions", async () => {
       const { store, client } = await startSessionClient();
-      const s1 = await client.createSession("/proj");
+      const s1 = await client.createSession(absPath("/proj"));
       const updateSpy = vi.spyOn(store, "applySessionUpdate");
       await client.setModel(s1, "claude-opus-5-5");
       await client.setConfigOption(s1, "thought_level", "low");
@@ -1095,8 +1097,8 @@ describe("ACP protocol & AcpClient", () => {
           }
         },
       });
-      const s1 = await client.createSession("/proj");
-      const s2 = await client.createSession("/proj");
+      const s1 = await client.createSession(absPath("/proj"));
+      const s2 = await client.createSession(absPath("/proj"));
       const order: string[] = [];
       const p1 = client.sendPrompt(s1, "p1").then(() => order.push(s1));
       const p2 = client.sendPrompt(s2, "p2").then(() => {
@@ -1151,7 +1153,7 @@ describe("ACP protocol & AcpClient", () => {
     );
     track(client, server);
     await client.start();
-    const sid = await client.createSession("/proj");
+    const sid = await client.createSession(absPath("/proj"));
     await client.sendPrompt(sid, "hello");
 
     expect(errSpy).not.toHaveBeenCalled();
@@ -1227,8 +1229,8 @@ describe("ACP protocol & AcpClient", () => {
     });
     track(client, server);
     await client.start();
-    const s1 = await client.createSession("/proj");
-    const s2 = await client.createSession("/proj");
+    const s1 = await client.createSession(absPath("/proj"));
+    const s2 = await client.createSession(absPath("/proj"));
 
     const p2 = client.sendPrompt(s2, "need perm");
     await vi.waitFor(() => expect(store.getSession(s2)?.status).toBe("waiting_approval"));
@@ -1259,7 +1261,7 @@ describe("ACP protocol & AcpClient", () => {
     expect(server.notifications).toEqual([]);
     expect(server.requests.map((r) => r.method)).toEqual(["session/close"]);
 
-    const s3 = await client.createSession("/proj");
+    const s3 = await client.createSession(absPath("/proj"));
     await client.sendPrompt(s3, "p-end");
     expect(store.getSession(s3)?.status).toBe("done");
     await client.sendPrompt(s3, "p-max");
@@ -1279,7 +1281,7 @@ describe("ACP protocol & AcpClient", () => {
     const noImg = createConnectedClient({ capabilities: { loadSession: true } });
     track(noImg.client, noImg.server);
     await noImg.client.start();
-    const sNo = await noImg.client.createSession("/proj");
+    const sNo = await noImg.client.createSession(absPath("/proj"));
     expect(noImg.client.supportsImagePrompts()).toBe(false);
     await expect(
       noImg.client.sendPrompt(sNo, "x", { images: [{ data: "AA", mimeType: "image/png" }] }),
@@ -1297,7 +1299,7 @@ describe("ACP protocol & AcpClient", () => {
     });
     track(client, server);
     await client.start();
-    const s1 = await client.createSession("/proj");
+    const s1 = await client.createSession(absPath("/proj"));
     expect(client.supportsImagePrompts()).toBe(false);
 
     server.children[0]!.crash(1);
@@ -1329,7 +1331,7 @@ describe("ACP protocol & AcpClient", () => {
     const { server, store, client } = createConnectedClient();
     track(client, server);
     await client.start();
-    const sid = await client.createSession("/proj");
+    const sid = await client.createSession(absPath("/proj"));
     const raw = "fix \u001b]52;c;cHduZWQ=\u0007this\u001b[2J\n\tnow";
     await client.sendPrompt(sid, raw);
     expect(server.prompts.at(-1)?.prompt).toEqual([{ type: "text", text: raw }]);
@@ -1378,9 +1380,9 @@ describe("ACP protocol & AcpClient", () => {
     });
     track(client, server);
     await client.start();
-    const s1 = await client.createSession("/proj/1");
-    const s2 = await client.createSession("/proj/2");
-    const sClosed = await client.createSession("/proj/3");
+    const s1 = await client.createSession(absPath("/proj/1"));
+    const s2 = await client.createSession(absPath("/proj/2"));
+    const sClosed = await client.createSession(absPath("/proj/3"));
     await client.closeSession(sClosed);
 
     const p1 = client.sendPrompt(s1, "work");
@@ -1446,7 +1448,7 @@ describe("ACP protocol & AcpClient", () => {
     });
     track(client, server);
     await client.start();
-    const sid = await client.createSession("/ws");
+    const sid = await client.createSession(absPath("/ws"));
     await client.sendPrompt(sid, "stale");
     await client.reloadSession(sid);
     expect(store.getSession(sid)?.entries.map((e) => e.text)).toEqual([
@@ -1487,7 +1489,7 @@ describe("ACP protocol & AcpClient", () => {
     });
     await expect(client.reloadSession(sid)).rejects.toThrow("reset boom");
     await expect(client.reloadSession(sid)).resolves.toBeUndefined();
-    await expect(client.reloadSession("nope")).rejects.toThrow("No active session");
+    await expect(client.reloadSession(builderSid("nope"))).rejects.toThrow("No active session");
 
     holdPrompt = true;
     void client.sendPrompt(sid, "hang").catch(() => {});
@@ -1517,7 +1519,7 @@ describe("ACP protocol & AcpClient", () => {
     });
     track(client, server);
     await client.start();
-    const sid = await client.createSession("/ws");
+    const sid = await client.createSession(absPath("/ws"));
     await client.sendPrompt(sid, "before");
 
     const reload = client.reloadSession(sid).catch((error: Error) => error.message);
@@ -1585,13 +1587,13 @@ describe("ACP protocol & AcpClient", () => {
     );
     track(client, server);
     await client.start();
-    const src = await client.createSession("/ws");
+    const src = await client.createSession(absPath("/ws"));
     store.setSessionLocalTitle(src, "My chat");
-    await client.addDirectory(src, "/a");
+    await client.addDirectory(src, absPath("/a"));
     expect(store.getSession(src)?.additionalDirectories).toEqual(["/a"]);
 
     failResume = true;
-    await expect(client.addDirectory(src, "/b")).rejects.toThrow("resume boom");
+    await expect(client.addDirectory(src, absPath("/b"))).rejects.toThrow("resume boom");
     expect(store.getSession(src)?.additionalDirectories).toEqual(["/a"]);
     failResume = false;
 
@@ -1615,7 +1617,9 @@ describe("ACP protocol & AcpClient", () => {
     void client.sendPrompt(src, "busy").catch(() => {});
     await vi.waitFor(() => expect(store.getSession(src)?.activeTurn).not.toBeNull());
     await expect(client.forkSession(src)).rejects.toThrow("Wait for the turn to finish before /fork");
-    await expect(client.addDirectory(src, "/b")).rejects.toThrow("Wait for the turn to finish before /add-dir");
+    await expect(client.addDirectory(src, absPath("/b"))).rejects.toThrow(
+      "Wait for the turn to finish before /add-dir",
+    );
 
     const msg1 = await client.logout();
     const msg2 = await client.logout();
@@ -1629,11 +1633,11 @@ describe("ACP protocol & AcpClient", () => {
     });
     track(noCaps.client, noCaps.server);
     await noCaps.client.start();
-    const sNo = await noCaps.client.createSession("/ws");
-    noCaps.store.setSessionAdditionalDirectories(sNo, ["/a"]);
+    const sNo = await noCaps.client.createSession(absPath("/ws"));
+    noCaps.store.setSessionAdditionalDirectories(sNo, [absPath("/a")]);
     await expect(noCaps.client.logout()).rejects.toThrow("doesn't support logout over ACP");
-    await expect(noCaps.client.addDirectory(sNo, "/b")).rejects.toThrow("can't add folders");
-    await noCaps.client.loadSession(sNo, "/ws");
+    await expect(noCaps.client.addDirectory(sNo, absPath("/b"))).rejects.toThrow("can't add folders");
+    await noCaps.client.loadSession(sNo, absPath("/ws"));
     await noCaps.client.forkSession(sNo);
     const loadReq = noCaps.server.requests.find((r) => r.method === "session/load");
     const forkReq = noCaps.server.requests.find((r) => r.method === "session/fork");
@@ -1651,8 +1655,8 @@ describe("ACP protocol & AcpClient", () => {
       );
     const first = make();
     await first.client.start();
-    const sid = await first.client.createSession("/ws");
-    await first.client.addDirectory(sid, "/a");
+    const sid = await first.client.createSession(absPath("/ws"));
+    await first.client.addDirectory(sid, absPath("/a"));
     await first.client.stop();
     if (process.platform !== "win32") {
       expect(fs.statSync(metaFile).mode & 0o777).toBe(0o600);
@@ -1661,7 +1665,7 @@ describe("ACP protocol & AcpClient", () => {
     const second = make();
     track(second.client, second.server);
     await second.client.start();
-    await second.client.loadSession(sid, "/ws");
+    await second.client.loadSession(sid, absPath("/ws"));
     const load = second.server.requests.find((r) => r.method === "session/load");
     expect(load?.params.additionalDirectories).toEqual(["/a"]);
     expect(second.store.getSession(sid)?.additionalDirectories).toEqual(["/a"]);
@@ -1677,11 +1681,11 @@ describe("ACP protocol & AcpClient", () => {
     track(client, server);
     await client.start();
     const open = [
-      await client.createSession("/ws/1"),
-      await client.createSession("/ws/2"),
-      await client.createSession("/ws/3"),
+      await client.createSession(absPath("/ws/1")),
+      await client.createSession(absPath("/ws/2")),
+      await client.createSession(absPath("/ws/3")),
     ];
-    const unrelated = await client.createSession("/ws/unrelated");
+    const unrelated = await client.createSession(absPath("/ws/unrelated"));
     server.children[0]!.crash(1);
     await vi.waitFor(() => expect(held).toHaveLength(4));
     expect(server.requests.filter((r) => r.method === "session/load").map((r) => r.params.sessionId)).toEqual([
@@ -1706,7 +1710,7 @@ describe("ACP protocol & AcpClient", () => {
     });
     track(client, server);
     await client.start();
-    const s1 = await client.createSession("/ws");
+    const s1 = await client.createSession(absPath("/ws"));
 
     const firstTurn = client.sendPrompt(s1, "first");
     await vi.waitFor(() => expect(pendingPromptId).not.toBeNull());
@@ -1791,8 +1795,8 @@ describe("ACP protocol & AcpClient", () => {
     track(client, server);
     await client.start();
 
-    const s1 = await client.createSession("/ws");
-    const s2 = await client.createSession("/ws");
+    const s1 = await client.createSession(absPath("/ws"));
+    const s2 = await client.createSession(absPath("/ws"));
     await client.closeSession(s2);
     store.removeSession(s2);
 
@@ -1848,8 +1852,8 @@ describe("ACP protocol & AcpClient", () => {
     track(client, server);
     await client.start();
 
-    const s1 = await client.createSession("/ws");
-    const s2 = await client.createSession("/ws");
+    const s1 = await client.createSession(absPath("/ws"));
+    const s2 = await client.createSession(absPath("/ws"));
     store.appendSystemMessage(s2, "keep me on load error");
 
     const turnPromise = client.sendPrompt(s1, "long running");
@@ -1914,8 +1918,8 @@ describe("ACP protocol & AcpClient", () => {
     track(client, server);
     await client.start();
 
-    const s1 = await client.createSession("/ws");
-    const s2 = await client.createSession("/ws");
+    const s1 = await client.createSession(absPath("/ws"));
+    const s2 = await client.createSession(absPath("/ws"));
     await client.setModel(s1, "claude-opus-5-5");
     await client.setConfigOption(s1, "thought_level", "low");
     await client.setConfigOption(s1, "mode", "plan");
@@ -2039,8 +2043,8 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         buf = buf.slice(i + 1);
       }
     });
-    const token = server.issueToken("p");
-    server.bindSession("p", "p");
+    const token = server.issueToken(slotId("p"));
+    server.bindSession(slotId("p"), plannerSid("p"));
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
     socket.write(`${authLine ?? JSON.stringify({ type: "auth", token, sessionId: "p" })}\n`);
     return { socket, lines, closed };
@@ -2133,7 +2137,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         socket.on("error", reject);
         socket.on("close", () => resolve());
         socket.resume();
-        const token = server.issueToken("parent");
+        const token = server.issueToken(slotId("parent"));
         socket.end(`${JSON.stringify({ type: "auth", token, sessionId: "parent" })}\n`);
       });
       expect(notifiedAfterEnd).toBe(true);
@@ -2178,8 +2182,8 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(exitCode).toBe(1);
   });
 
-  function spawnShimFor(server: OrchestratorMcpServer, slotId: string) {
-    const entry = server.buildMcpServerEntry(slotId);
+  function spawnShimFor(server: OrchestratorMcpServer, rawSlotId: string) {
+    const entry = server.buildMcpServerEntry(slotId(rawSlotId));
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
     for (const item of entry.env) {
       childEnv[item.name] = item.value;
@@ -2245,13 +2249,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     const port = await server.start();
     cleanups.push(() => server.close());
 
-    const tokenA = server.issueToken("slot-a");
-    server.issueToken("slot-b");
-    if (mode === "same") server.bindSession("slot-a", "slot-a");
-    if (mode === "alias") server.bindSession("slot-a", "real-parent-9");
+    const tokenA = server.issueToken(slotId("slot-a"));
+    server.issueToken(slotId("slot-b"));
+    if (mode === "same") server.bindSession(slotId("slot-a"), plannerSid("slot-a"));
+    if (mode === "alias") server.bindSession(slotId("slot-a"), plannerSid("real-parent-9"));
     if (mode === "revoked") {
-      server.bindSession("slot-a", "real-a");
-      server.unbindSession("real-a");
+      server.bindSession(slotId("slot-a"), plannerSid("real-a"));
+      server.unbindSession(sid("real-a"));
     }
 
     const auth =
@@ -2346,7 +2350,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect((await nextMessage((m) => m.id === 30)).error).toMatchObject({ code: -32000 });
     expect(calls).toHaveLength(0);
 
-    server.bindSession("parent-sess-42", "parent-sess-42");
+    server.bindSession(slotId("parent-sess-42"), plannerSid("parent-sess-42"));
 
     sendFrame({
       jsonrpc: "2.0",
@@ -2404,6 +2408,27 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       params: { name: "delegate_task", arguments: { task: "   " } },
     });
     expect(((await nextMessage((m) => m.id === 7)).error as { code: number }).code).toBe(-32602);
+
+    let nextId = 8;
+    for (const badId of ["", "   ", "__proto__", "constructor", "bad\0id", "bad\nid"]) {
+      const delegateReqId = nextId++;
+      sendFrame({
+        jsonrpc: "2.0",
+        id: delegateReqId,
+        method: "tools/call",
+        params: { name: "delegate_task", arguments: { task: "Work", session_id: badId } },
+      });
+      expect(((await nextMessage((m) => m.id === delegateReqId)).error as { code: number }).code).toBe(-32602);
+
+      const statusReqId = nextId++;
+      sendFrame({
+        jsonrpc: "2.0",
+        id: statusReqId,
+        method: "tools/call",
+        params: { name: "task_status", arguments: { task_id: badId } },
+      });
+      expect(((await nextMessage((m) => m.id === statusReqId)).error as { code: number }).code).toBe(-32602);
+    }
   });
 
   it("pushes notifications/tools/list_changed on option change and drains in-flight calls at EOF", async () => {
@@ -2420,7 +2445,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     cleanups.push(() => server.close());
 
     const { shim, sendFrame, nextMessage, exited } = spawnShimFor(server, "slot-live");
-    server.bindSession("slot-live", "parent-live");
+    server.bindSession(slotId("slot-live"), plannerSid("parent-live"));
     sendFrame({ jsonrpc: "2.0", id: 1, method: "ping" });
     await nextMessage((m) => m.id === 1);
 
@@ -2463,8 +2488,8 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(issuedTokens).toEqual([a.token, b.token]);
     expect(a.token).not.toBe(b.token);
 
-    server.bindSession("slot-a", "real-a");
-    server.bindSession("slot-b", "real-b");
+    server.bindSession(slotId("slot-a"), plannerSid("real-a"));
+    server.bindSession(slotId("slot-b"), plannerSid("real-b"));
     const delegate = async (client: typeof a, id: number, task: string, summary: string) => {
       client.sendFrame({
         jsonrpc: "2.0",
@@ -2480,7 +2505,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     };
     await Promise.all([delegate(a, 1, "first", "real-a: first"), delegate(b, 1, "second", "real-b: second")]);
 
-    server.unbindSession("real-a");
+    server.unbindSession(sid("real-a"));
     await a.exited;
     const bReply = await delegate(b, 2, `echo ${a.token} and ${b.token}`, "real-b: echo [redacted] and [redacted]");
     const replyJson = JSON.stringify(bReply);
@@ -2669,9 +2694,9 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       return;
     }
 
-    const entry = server.buildMcpServerEntry("slot-7");
+    const entry = server.buildMcpServerEntry(slotId("slot-7"));
     slotToken = entry.env.find((item) => item.name === "SUPERGRAVITY_MCP_TOKEN")?.value ?? "";
-    server.bindSession("slot-7", "slot-7");
+    server.bindSession(slotId("slot-7"), plannerSid("slot-7"));
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const item of entry.env) env[item.name] = item.value;
     const shim = nodeSpawn(entry.command, entry.args, { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -2850,7 +2875,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       expect(ctx.server.invariantErrors).toEqual([]);
     });
     await ctx.client.start();
-    const parentId = await ctx.client.createSession("/repo");
+    const parentId = asPlannerSessionId(await ctx.client.createSession(absPath("/repo")), "planner");
     const mcp = await connectMcpClientFromNewSession(
       ctx.server.requests.find((r) => r.method === "session/new")!.params,
     );
@@ -2858,8 +2883,8 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     return { ...ctx, parentId, mcp };
   };
 
-  const toolCallsOf = (store: SessionStore, sid: string) => {
-    const session = store.getSession(sid)!;
+  const toolCallsOf = (store: SessionStore, sessionId: string) => {
+    const session = store.getSession(sid(sessionId))!;
     return [...session.entries.flatMap((e) => e.toolCalls ?? []), ...(session.activeTurn?.toolCalls ?? [])];
   };
   const NATIVE_SUBAGENT_UPDATES = (
@@ -2894,7 +2919,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           expect(ctx.server.invariantErrors).toEqual([]);
         });
         await ctx.client.start();
-        const sid = await ctx.client.createSession("/repo");
+        const sid = await ctx.client.createSession(absPath("/repo"));
         expect(ctx.store.getSession(sid)?.orchestratorLink).toBe("listed");
         debugLogger.close();
         const lines = fs
@@ -2938,7 +2963,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           expect(ctx.server.invariantErrors).toEqual([]);
         });
         await ctx.client.start();
-        const failure = await ctx.client.createSession("/repo").catch((error: unknown) => error);
+        const failure = await ctx.client.createSession(absPath("/repo")).catch((error: unknown) => error);
         expect(failure).toBeInstanceOf(Error);
         debugLogger.close();
         const token = (
@@ -2980,12 +3005,12 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           expect(ctx.server.invariantErrors).toEqual([]);
         });
         await ctx.client.start();
-        const a = await ctx.client.createSession("/repo");
-        const b = await ctx.client.createSession("/repo");
+        const a = await ctx.client.createSession(absPath("/repo"));
+        const b = await ctx.client.createSession(absPath("/repo"));
         expect(tokens[0]).not.toBe(tokens[1]);
         await ctx.client.closeSession(a);
         await ctx.client.closeSession(b);
-        await expect(ctx.client.createSession("/repo")).rejects.toThrow("revoked echo");
+        await expect(ctx.client.createSession(absPath("/repo"))).rejects.toThrow("revoked echo");
         debugLogger.close();
         const written = fs.readFileSync(debugPath, "utf8");
         expect(written).toContain("revoked echo [redacted] / [redacted]");
@@ -3065,9 +3090,9 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           expect(ctx.server.invariantErrors).toEqual([]);
         });
         await ctx.client.start();
-        await expect(ctx.client.createSession("/repo")).rejects.toThrow();
+        await expect(ctx.client.createSession(absPath("/repo"))).rejects.toThrow();
         fail = false;
-        const sid = await ctx.client.createSession("/repo");
+        const sid = await ctx.client.createSession(absPath("/repo"));
         expect(ctx.store.getSession(sid)?.orchestratorLink).toBe("attached");
       },
     },
@@ -3093,10 +3118,10 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           expect(ctx.server.invariantErrors).toEqual([]);
         });
         await ctx.client.start();
-        ctx.store.setSessionRole("p-old", "planner");
-        await expect(ctx.client.loadSession("p-old", "/repo")).rejects.toThrow();
-        expect(ctx.client.orchestrator.getLink("p-old")).toBeUndefined();
-        expect(ctx.store.getSession("p-old")?.orchestratorLink).toBeUndefined();
+        ctx.store.setSessionRole(sid("p-old"), "planner");
+        await expect(ctx.client.loadSession(sid("p-old"), absPath("/repo"))).rejects.toThrow();
+        expect(ctx.client.orchestrator.getLink(sid("p-old"))).toBeUndefined();
+        expect(ctx.store.getSession(sid("p-old"))?.orchestratorLink).toBeUndefined();
       },
     },
     {
@@ -3127,25 +3152,25 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           expect(ctx.server.invariantErrors).toEqual([]);
         });
         await ctx.client.start();
-        ctx.store.setSessionRole("p-old", "planner");
-        await expect(ctx.client.loadSession("p-old", "/repo")).rejects.toThrow();
+        ctx.store.setSessionRole(sid("p-old"), "planner");
+        await expect(ctx.client.loadSession(sid("p-old"), absPath("/repo"))).rejects.toThrow();
         const late = await connectMcpClientFromNewSession(
           ctx.server.requests.find((r) => r.method === "session/load")!.params,
         );
         mcps.push(late);
         await expect(late.listTools()).rejects.toThrow("socket closed");
-        await ctx.client.loadSession("p-old", "/repo");
+        await ctx.client.loadSession(sid("p-old"), absPath("/repo"));
         expect(mcps).toHaveLength(2);
-        expect(ctx.client.orchestrator.getLink("p-old")).toBe("attached");
+        expect(ctx.client.orchestrator.getLink(sid("p-old"))).toBe("attached");
         const loads = ctx.server.requests.filter((r) => r.method === "session/load");
         const delayed = await connectMcpClientFromNewSession(loads[0]!.params);
         mcps.push(delayed);
         await expect(delayed.listTools()).rejects.toThrow("socket closed");
-        expect(ctx.store.getSession("p-old")?.orchestratorLink).toBe("attached");
+        expect(ctx.store.getSession(sid("p-old"))?.orchestratorLink).toBe("attached");
         const current = await connectMcpClientFromNewSession(loads[1]!.params);
         mcps.push(current);
         await current.listTools();
-        expect(ctx.store.getSession("p-old")?.orchestratorLink).toBe("listed");
+        expect(ctx.store.getSession(sid("p-old"))?.orchestratorLink).toBe("listed");
       },
     },
     {
@@ -3159,7 +3184,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await ctx.mcp.listTools();
         ctx.mcp.close();
         await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached"));
-        await expect(ctx.client.addDirectory(ctx.parentId, "/extra")).rejects.toThrow();
+        await expect(ctx.client.addDirectory(ctx.parentId, absPath("/extra"))).rejects.toThrow();
         const failed = ctx.server.requests.find((r) => r.method === "session/resume")!;
         const delayed = await connectMcpClientFromNewSession(failed.params);
         cleanups.push(() => delayed.close());
@@ -3171,9 +3196,9 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       row: "a successful resume attaches a previously unconnected Planner label",
       run: async () => {
         const ctx = await startPlanner();
-        const sid = await ctx.client.createSession("/repo", { role: null });
+        const sid = await ctx.client.createSession(absPath("/repo"), { role: null });
         ctx.store.setSessionRole(sid, "planner");
-        await ctx.client.addDirectory(sid, "/extra");
+        await ctx.client.addDirectory(sid, absPath("/extra"));
         const resumed = ctx.server.requests.find((r) => r.method === "session/resume")!;
         const current = await connectMcpClientFromNewSession(resumed.params);
         cleanups.push(() => current.close());
@@ -3286,7 +3311,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await ctx.mcp.listTools();
         await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
 
-        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        await ctx.client.addDirectory(ctx.parentId, absPath("/extra"));
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
         await expect(ctx.mcp.listTools()).rejects.toThrow("socket closed");
 
@@ -3296,13 +3321,13 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await replacement.listTools();
         await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed"));
 
-        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        await ctx.client.addDirectory(ctx.parentId, absPath("/extra"));
         expect(ctx.server.requests.filter((r) => r.method === "session/resume")).toHaveLength(1);
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
         await expect(replacement.listTools()).resolves.toBeDefined();
 
         ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
-        await ctx.client.addDirectory(ctx.parentId, "/extra");
+        await ctx.client.addDirectory(ctx.parentId, absPath("/extra"));
         expect(ctx.server.requests.filter((r) => r.method === "session/resume")).toHaveLength(1);
         expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
         await expect(replacement.listTools()).resolves.toBeDefined();
@@ -3372,7 +3397,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await ctx.client.closeSession(ctx.parentId);
         ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false });
         ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true });
-        const id = await ctx.client.createSession("/other");
+        const id = await ctx.client.createSession(absPath("/other"));
         const next = await connectMcpClientFromNewSession(
           ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
         );
@@ -3541,7 +3566,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => client.stop());
 
     await client.start();
-    const parentId = await client.createSession("/repo");
+    const parentId = await client.createSession(absPath("/repo"));
     expect(store.getSession(parentId)?.role).toBe("planner");
 
     await client.setConfigOption(parentId, "mode", "plan");
@@ -3568,7 +3593,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(newReqs).toHaveLength(2);
     expect(newReqs[1]!.params.mcpServers).toEqual([]);
 
-    const childSession = store.getSession(childId);
+    const childSession = store.getSession(sid(childId));
     expect(childSession?.role).toBe("builder");
     expect(childSession?.parentSessionId).toBe(parentId);
     expect(childSession?.lastActivityAt).toBeGreaterThan(0);
@@ -3629,7 +3654,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => client.stop());
 
     await client.start();
-    await client.createSession("/repo");
+    await client.createSession(absPath("/repo"));
     const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
     const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
     cleanups.push(() => mcp.close());
@@ -3656,12 +3681,12 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(fourth.recycled).toBe(true);
 
     const busyId = String(fourth.session_id);
-    store.beginTurn(busyId, "user is working in this builder");
+    store.beginTurn(sid(busyId), "user is working in this builder");
     const fifth = await mcp.callDelegateTask({ task: "step 5", session_id: busyId });
     expect(fifth.status).toBe("completed");
     expect(fifth.session_id).not.toBe(busyId);
     expect(fifth.recycled).toBe(true);
-    expect(store.getSession(busyId)?.status).toBe("thinking");
+    expect(store.getSession(sid(busyId))?.status).toBe("thinking");
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -3727,7 +3752,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     if (row.closesNewBuilder) {
       expect(server.requests.find((r) => r.method === "session/close")?.params.sessionId).toBe("s-2");
       expect(store.listSessions().map((session) => session.sessionId)).toEqual([parentId]);
-      expect(store.getSessionLocalMeta("s-2")).toBeUndefined();
+      expect(store.getSessionLocalMeta(sid("s-2"))).toBeUndefined();
     }
   });
 
@@ -3842,7 +3867,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       const args = step.reuse ? { ...step.args, session_id: previous!.session_id } : step.args;
       const result = await mcp.callDelegateTask(args);
       expect(result).toMatchObject({ ...step.result, ...(step.reuse ? { session_id: previous!.session_id } : {}) });
-      if (step.effort) expect(store.getSession(String(result.session_id))?.thoughtLevel).toBe(step.effort);
+      if (step.effort) expect(store.getSession(sid(String(result.session_id)))?.thoughtLevel).toBe(step.effort);
       if (step.result.status === "error") expect(server.prompts).toHaveLength(0);
       if (step.sessionNews) {
         expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(step.sessionNews);
@@ -3882,7 +3907,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => client.stop());
 
     await client.start();
-    await client.createSession("/repo");
+    await client.createSession(absPath("/repo"));
     const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
     const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
     cleanups.push(() => mcp.close());
@@ -3950,7 +3975,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => client.stop());
 
     await client.start();
-    await client.createSession("/repo");
+    await client.createSession(absPath("/repo"));
     const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
     const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
     cleanups.push(() => mcp.close());
@@ -3999,7 +4024,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => client.stop());
 
     await client.start();
-    const parentId = await client.createSession("/repo");
+    const parentId = await client.createSession(absPath("/repo"));
     const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
     const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
     cleanups.push(() => mcp.close());
@@ -4059,17 +4084,17 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const sweepTick = () => vi.advanceTimersByTimeAsync(15_000);
 
     const idle = String((await mcp.callDelegateTask({ task: "initial work" })).session_id);
-    expect(client.orchestrator.getBuilderWarmRemainingSeconds(idle)).toBe(270);
+    expect(client.orchestrator.getBuilderWarmRemainingSeconds(builderSid(idle))).toBe(270);
     expect(client.orchestrator.getPlannerCacheStatus(parentId)).toBe("warm");
 
     nowMs += 210_000;
     expect(client.orchestrator.getPlannerCacheStatus(parentId)).toBe("expiring");
-    expect(client.orchestrator.getBuilderWarmRemainingSeconds(idle)).toBe(60);
+    expect(client.orchestrator.getBuilderWarmRemainingSeconds(builderSid(idle))).toBe(60);
 
     nowMs += 60_000;
     await sweepTick();
     await vi.waitFor(() => expect(builder(idle)?.cold).toBe(true));
-    expect(client.orchestrator.getBuilderWarmRemainingSeconds(idle)).toBe(0);
+    expect(client.orchestrator.getBuilderWarmRemainingSeconds(builderSid(idle))).toBe(0);
     expect(client.orchestrator.getPlannerCacheStatus(parentId)).toBe("cold");
     expect(closed()).toEqual([]);
     const recycled = await mcp.callDelegateTask({ task: "follow-up", session_id: idle });
@@ -4081,9 +4106,9 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const activeCall = mcp.callDelegateTask({ task: "long-running" });
     await vi.waitFor(() => expect(held.size).toBe(1));
     const active = [...held.keys()][0]!;
-    store.setActiveSession(focused);
-    store.setPendingPermission(approval, {
-      sessionId: approval,
+    store.setActiveSession(sid(focused));
+    store.setPendingPermission(sid(approval), {
+      sessionId: sid(approval),
       toolCallId: "tc-perm-1",
       title: "Run command",
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
@@ -4092,10 +4117,10 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     nowMs += 310_000;
     await sweepTick();
     const reaped = [idle, String(recycled.session_id)];
-    await vi.waitFor(() => expect(reaped.map((id) => store.getSession(id))).toEqual([undefined, undefined]));
+    await vi.waitFor(() => expect(reaped.map((id) => store.getSession(sid(id)))).toEqual([undefined, undefined]));
     expect(reaped.map(builder)).toEqual([undefined, undefined]);
     expect([...closed()].sort()).toEqual([...reaped].sort());
-    for (const id of [focused, approval, active]) expect(store.getSession(id)).toBeDefined();
+    for (const id of [focused, approval, active]) expect(store.getSession(sid(id))).toBeDefined();
 
     held.get(active)!();
     await activeCall;
@@ -4122,7 +4147,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     );
     cleanups.push(() => client.stop());
     await client.start();
-    const parentId = await client.createSession("/repo");
+    const parentId = await client.createSession(absPath("/repo"));
     store.applySessionUpdate(parentId, { sessionUpdate: "usage_update", used: 25_000, size: 200_000 });
     const lastActivityAt = store.getSession(parentId)?.lastActivityAt;
     const send = vi.spyOn(client, "sendPrompt").mockRejectedValue(new Error("offline"));
@@ -4183,7 +4208,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => client.stop());
 
     await client.start();
-    const parentId = await client.createSession("/repo");
+    const parentId = await client.createSession(absPath("/repo"));
     const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
     const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
     cleanups.push(() => mcp.close());
@@ -4249,7 +4274,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
 
     builderResolvers.get(builderId)?.();
     await activeBuilderCall;
-    store.applySessionUpdate(builderId, {
+    store.applySessionUpdate(sid(builderId), {
       sessionUpdate: "usage_update",
       used: 30_000,
       size: 200_000,
@@ -4294,7 +4319,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     );
     cleanups.push(() => ctx.client.stop());
     await ctx.client.start();
-    const parentId = await ctx.client.createSession("/repo");
+    const parentId = asPlannerSessionId(await ctx.client.createSession(absPath("/repo")), "planner");
     const mcp = await connectMcpClientFromNewSession(
       ctx.server.requests.find((r) => r.method === "session/new")!.params,
     );
@@ -4340,7 +4365,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(planner.errorMessage).toBeUndefined();
     expect(planner.entries.filter((e) => !e.hidden)).toEqual([]);
     expect(cancels()).not.toContain(builderId);
-    expect(store.getSession(builderId)?.status).not.toBe("interrupted");
+    expect(store.getSession(sid(builderId))?.status).not.toBe("interrupted");
     await finishBuilder();
     expect(server.invariantErrors).toEqual([]);
   });
@@ -4362,7 +4387,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       "real work",
     ]);
     expect(cancels()).toEqual([parentId]);
-    expect(store.getSession(builderId)?.status).not.toBe("interrupted");
+    expect(store.getSession(sid(builderId))?.status).not.toBe("interrupted");
     expect(
       store
         .getSession(parentId)
@@ -4395,7 +4420,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     });
     cleanups.push(() => client.stop());
     await client.start();
-    const sessionId = await client.createSession("/repo");
+    const sessionId = await client.createSession(absPath("/repo"));
     const load = client.reloadSession(sessionId).catch(() => {});
     await vi.waitFor(() => expect(releaseLoad).toBeTypeOf("function"));
     const real = client.sendPrompt(sessionId, "real");
@@ -4435,7 +4460,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         enabled: false,
         mcp: false,
         act: async ({ client, request }) => {
-          const sessionId = await client.createSession("/repo");
+          const sessionId = await client.createSession(absPath("/repo"));
           return { sessionId, frames: [request("session/new", "")] };
         },
       },
@@ -4445,7 +4470,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       {
         mcp: false,
         act: async ({ client, request }) => {
-          const sessionId = await client.createSession("/repo", { role: null });
+          const sessionId = await client.createSession(absPath("/repo"), { role: null });
           return { sessionId, frames: [request("session/new", "")] };
         },
       },
@@ -4456,7 +4481,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         mcp: true,
         role: "planner",
         act: async ({ client, request }) => {
-          const sessionId = await client.createSession("/repo");
+          const sessionId = await client.createSession(absPath("/repo"));
           return { sessionId, frames: [request("session/new", "")] };
         },
       },
@@ -4466,7 +4491,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       {
         mcp: false,
         act: async ({ client, request }) => {
-          const sessionId = await client.forkSession(await client.createSession("/repo", { role: null }));
+          const sessionId = await client.forkSession(await client.createSession(absPath("/repo"), { role: null }));
           return { sessionId, frames: [request("session/fork", "s-1"), request("session/load", sessionId)] };
         },
       },
@@ -4477,7 +4502,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         mcp: true,
         role: "planner",
         act: async ({ client, request }) => {
-          const source = await client.createSession("/repo");
+          const source = await client.createSession(absPath("/repo"));
           const sessionId = await client.forkSession(source);
           expect(sessionId).not.toBe(source);
           return { sessionId, frames: [request("session/fork", source)] };
@@ -4490,9 +4515,9 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         mcp: false,
         role: "builder",
         act: async ({ client, request, delegateFrom }) => {
-          await client.createSession("/repo");
+          await client.createSession(absPath("/repo"));
           const builderId = await delegateFrom(request("session/new", ""));
-          const sessionId = await client.forkSession(builderId);
+          const sessionId = await client.forkSession(sid(builderId));
           return { sessionId, frames: [request("session/fork", builderId), request("session/load", sessionId)] };
         },
       },
@@ -4502,7 +4527,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       {
         mcp: false,
         act: async ({ client, request }) => {
-          await client.loadSession("plain-1", "/repo");
+          await client.loadSession(sid("plain-1"), absPath("/repo"));
           return { sessionId: "plain-1", frames: [request("session/load", "plain-1")] };
         },
       },
@@ -4513,8 +4538,8 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         mcp: true,
         role: "planner",
         act: async ({ client, store, request }) => {
-          store.setSessionRole("planner-1", "planner");
-          await client.loadSession("planner-1", "/repo");
+          store.setSessionRole(sid("planner-1"), "planner");
+          await client.loadSession(sid("planner-1"), absPath("/repo"));
           return { sessionId: "planner-1", frames: [request("session/load", "planner-1")] };
         },
       },
@@ -4525,9 +4550,9 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         mcp: false,
         role: "builder",
         act: async ({ client, request, delegateFrom }) => {
-          await client.createSession("/repo");
+          await client.createSession(absPath("/repo"));
           const sessionId = await delegateFrom(request("session/new", ""));
-          await client.loadSession(sessionId, "/repo");
+          await client.loadSession(sid(sessionId), absPath("/repo"));
           return { sessionId, frames: [request("session/load", sessionId)] };
         },
       },
@@ -4539,8 +4564,8 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         role: "builder",
         parent: "planner-9",
         act: async ({ client, store, request }) => {
-          store.setSessionRole("builder-9", "builder", "planner-9");
-          await client.loadSession("builder-9", "/repo");
+          store.setSessionRole(sid("builder-9"), "builder", sid("planner-9"));
+          await client.loadSession(sid("builder-9"), absPath("/repo"));
           return { sessionId: "builder-9", frames: [request("session/load", "builder-9")] };
         },
       },
@@ -4551,8 +4576,8 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         mcp: true,
         role: "planner",
         act: async ({ client, request }) => {
-          const sessionId = await client.createSession("/repo");
-          await client.addDirectory(sessionId, "/extra-dir");
+          const sessionId = await client.createSession(absPath("/repo"));
+          await client.addDirectory(sessionId, absPath("/extra-dir"));
           return { sessionId, frames: [request("session/resume", sessionId)] };
         },
       },
@@ -4564,9 +4589,9 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         role: "builder",
         parent: "s-1",
         act: async ({ client, store, request }) => {
-          store.setSessionRole("builder-7", "builder", await client.createSession("/repo"));
-          await client.loadSession("builder-7", "/repo");
-          await client.addDirectory("builder-7", "/extra-dir-2");
+          store.setSessionRole(sid("builder-7"), "builder", await client.createSession(absPath("/repo")));
+          await client.loadSession(sid("builder-7"), absPath("/repo"));
+          await client.addDirectory(sid("builder-7"), absPath("/extra-dir-2"));
           return { sessionId: "builder-7", frames: [request("session/resume", "builder-7")] };
         },
       },
@@ -4604,13 +4629,105 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const { sessionId, frames } = await row.act({ ...ctx, request, delegateFrom });
 
     for (const frame of frames) expect(frame.mcpServers).toEqual(row.mcp ? ORCHESTRATOR_MCP : []);
-    expect(store.getSession(sessionId)?.role).toBe(row.role);
-    if (!row.role) expect(store.getSessionLocalMeta(sessionId)?.role).toBeUndefined();
-    if (row.parent) expect(store.getSession(sessionId)?.parentSessionId).toBe(row.parent);
+    expect(store.getSession(sid(sessionId))?.role).toBe(row.role);
+    if (!row.role) expect(store.getSessionLocalMeta(sid(sessionId))?.role).toBeUndefined();
+    if (row.parent) expect(store.getSession(sid(sessionId))?.parentSessionId).toBe(row.parent);
     if (row.mcp && row.role === "planner") {
       const builderId = await delegateFrom(frames[0]!);
-      expect(store.getSession(builderId)).toMatchObject({ role: "builder", parentSessionId: sessionId });
+      expect(store.getSession(sid(builderId))).toMatchObject({ role: "builder", parentSessionId: sessionId });
     }
+  });
+
+  it.each([
+    [
+      "role cleared to ordinary session",
+      (store: SessionStore, builderId: string) => store.setSessionRole(sid(builderId), undefined),
+    ],
+    [
+      "role reassigned to planner",
+      (store: SessionStore, builderId: string) => store.setSessionRole(sid(builderId), "planner"),
+    ],
+    [
+      "ownership reassigned to another planner",
+      (store: SessionStore, builderId: string) => store.setSessionRole(sid(builderId), "builder", sid("other-planner")),
+    ],
+  ])("rechecks builder role and ownership on reuse when %s", async (_label, mutateBuilder) => {
+    let seq = 0;
+    const { store, mcp } = await startPlanner({
+      onSessionNew: (msg, child) => child.respond(msg.id!, defaultSessionNewPayload(`s-recheck-${++seq}`)),
+      onSessionPrompt: (msg, child) => {
+        child.notify("session/update", {
+          sessionId: String(msg.params?.sessionId ?? ""),
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const first = await mcp.callDelegateTask({ task: "first" });
+    expect(first.status).toBe("completed");
+    const firstBuilderId = String(first.session_id);
+
+    mutateBuilder(store, firstBuilderId);
+
+    const second = await mcp.callDelegateTask({ task: "follow-up", session_id: firstBuilderId });
+    expect(second.status).toBe("completed");
+    expect(second.recycled).toBe(true);
+    expect(second.session_id).not.toBe(firstBuilderId);
+  });
+
+  it("rejects delegation and background task queries when the planner role is removed", async () => {
+    let holdBuilder!: () => void;
+    const { store, parentId, mcp } = await startPlanner({
+      onSessionPrompt: (msg, child) => {
+        holdBuilder = () => child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const started = await mcp.callDelegateTask({ task: "bg work", mode: "background" });
+    expect(started.status).toBe("running");
+    const taskId = String(started.task_id);
+
+    store.setSessionRole(parentId, undefined);
+
+    const rejected = await mcp.callDelegateTask({ task: "after demotion" });
+    expect(rejected.status).toBe("error");
+    expect(String(rejected.error)).toMatch(/no longer a planner/);
+
+    const status = await mcp.callTaskStatus({ task_id: taskId });
+    expect(status).toMatchObject({ status: "error", code: "task_not_found" });
+
+    const cancelled = await mcp.callTaskCancel({ task_id: taskId });
+    expect(cancelled).toMatchObject({ status: "error", code: "task_not_found" });
+
+    holdBuilder?.();
+  });
+
+  it("filters malformed session IDs and relative paths from ACP session/list and rejects invalid session/new IDs", async () => {
+    let nextNewId = "__proto__";
+    const { server, client } = createConnectedClient({
+      onSessionNew: (msg, child) => child.respond(msg.id!, { sessionId: nextNewId }),
+      onSessionList: (msg, child) =>
+        child.respond(msg.id!, {
+          sessions: [
+            { sessionId: "", cwd: "/repo", title: "empty" },
+            { sessionId: "__proto__", cwd: "/repo", title: "proto" },
+            { sessionId: "bad\nid", cwd: "/repo", title: "newline" },
+            { sessionId: "rel-cwd", cwd: "relative/dir", title: "relative" },
+            { sessionId: "  opaque:valid/1  ", cwd: "/repo/sub", title: "valid" },
+          ],
+        }),
+    });
+    cleanups.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    await client.start();
+
+    await expect(client.createSession(absPath("/repo"))).rejects.toThrow(/Invalid session\/new sessionId/);
+    nextNewId = "valid-session-1";
+    expect(await client.createSession(absPath("/repo"))).toBe("valid-session-1");
+
+    const listed = await client.listSessions();
+    expect(listed).toEqual([{ sessionId: "  opaque:valid/1  ", cwd: "/repo/sub", title: "valid" }]);
   });
 
   it("frees the orchestrator slot when session/new is rejected", async () => {
@@ -4625,8 +4742,8 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       expect(server.invariantErrors).toEqual([]);
     });
     await client.start();
-    const unbind = vi.spyOn(client.orchestrator, "unbindSession");
-    await expect(client.createSession("/repo")).rejects.toThrow("new failed");
+    const unbind = vi.spyOn(client.orchestrator, "unbindSlot");
+    await expect(client.createSession(absPath("/repo"))).rejects.toThrow("new failed");
     const env = (server.requests[1]!.params.mcpServers as Array<{ env: Array<{ name: string; value: string }> }>)[0]!
       .env;
     expect(unbind).toHaveBeenCalledWith(env.find((e) => e.name === "SUPERGRAVITY_PARENT_SESSION_ID")!.value);
@@ -4648,12 +4765,12 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       expect(server.invariantErrors).toEqual([]);
     });
     await client.start();
-    const planner = await client.createSession(process.cwd(), { role: "planner" });
+    const planner = await client.createSession(absPath(process.cwd()), { role: "planner" });
     await expect(client.forkSession(planner)).rejects.toThrow("loading the copy failed");
     const forkedId = server.requests.find((req) => req.method === "session/load")?.params.sessionId;
     expect(typeof forkedId).toBe("string");
-    expect(store.getSessionLocalMeta(String(forkedId))).toBeUndefined();
-    expect(store.getSession(String(forkedId))).toBeUndefined();
+    expect(store.getSessionLocalMeta(sid(String(forkedId)))).toBeUndefined();
+    expect(store.getSession(sid(String(forkedId)))).toBeUndefined();
   });
 
   it("deduplicates concurrent OrchestratorMcpServer.start() calls and rejects if closed mid-start", async () => {
@@ -4772,7 +4889,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => client.stop());
 
     await client.start();
-    const parentId = await client.createSession("/repo");
+    const parentId = await client.createSession(absPath("/repo"));
     await client.setConfigOption(parentId, "mode", "plan");
 
     const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
@@ -4783,7 +4900,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const ceilingRes = await mcp.callDelegateTask({ task: "must not run with wrong mode" });
     expect(ceilingRes.status).toBe("error");
     expect(ceilingRes.reusable_for_seconds).toBe(0);
-    expect(store.getSessionLocalMeta(String(ceilingRes.session_id))).toBeUndefined();
+    expect(store.getSessionLocalMeta(sid(String(ceilingRes.session_id)))).toBeUndefined();
     expect(childPromptCount).toBe(0);
     failModeOption = false;
 
@@ -4803,7 +4920,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(cancelledCreateRes.reusable_for_seconds).toBe(0);
     const orphanId = String(cancelledCreateRes.session_id);
     expect(client.orchestrator.getBuilders().some((b) => b.sessionId === orphanId)).toBe(false);
-    expect(store.getSessionLocalMeta(orphanId)).toBeUndefined();
+    expect(store.getSessionLocalMeta(sid(orphanId))).toBeUndefined();
 
     const promptsBefore3 = childPromptCount;
     promptGate = () => {};
@@ -4892,7 +5009,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(rejectedRes.status).toBe("error");
     expect(heldPrompts).toHaveLength(1);
 
-    const unattachedId = await ctx.client.createSession("/repo", { role: "planner" });
+    const unattachedId = await ctx.client.createSession(absPath("/repo"), { role: "planner" });
     const unattachedReq = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
     expect(unattachedReq.mcpServers).toEqual([]);
     expect(ctx.store.getSession(unattachedId)?.orchestratorLink).toBeUndefined();
@@ -4912,7 +5029,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(cancelledRes.status).toBe("cancelled");
 
     ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 2 });
-    const secondId = await ctx.client.createSession("/repo", { role: "planner" });
+    const secondId = await ctx.client.createSession(absPath("/repo"), { role: "planner" });
     const secondReq = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
     expect(Number(mcpEnvironment(secondReq).get("SUPERGRAVITY_MCP_PORT"))).toBe(originalPort);
     expect(mcpEnvironment(secondReq).get("SUPERGRAVITY_MCP_TOKEN")).not.toBe(
@@ -5158,7 +5275,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       { maxParallel: 2 },
     );
 
-    await ctx.client.createSession("/repo");
+    await ctx.client.createSession(absPath("/repo"));
     const parentBReq = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
     const mcpB = await connectMcpClientFromNewSession(parentBReq);
     cleanups.push(() => mcpB.close());
@@ -5223,7 +5340,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     await ctx.client.start();
 
     const makeParent = async () => {
-      const id = await ctx.client.createSession("/repo");
+      const id = await ctx.client.createSession(absPath("/repo"));
       const req = ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
       const mcp = await connectMcpClientFromNewSession(req);
       cleanups.push(() => mcp.close());
@@ -5327,7 +5444,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     });
     await ctx.client.start();
 
-    const parentId = await ctx.client.createSession("/repo");
+    const parentId = asPlannerSessionId(await ctx.client.createSession(absPath("/repo")), "planner");
     const mcp = await connectMcpClientFromNewSession(
       ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
     );
@@ -5413,7 +5530,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       expect((await mcp.callTaskStatus({ task_id: String(tEsc2.task_id) })).status).toBe("escalated"),
     );
 
-    const parent2Id = await ctx.client.createSession("/repo");
+    const parent2Id = await ctx.client.createSession(absPath("/repo"));
     const mcp2 = await connectMcpClientFromNewSession(
       ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
     );
@@ -5494,7 +5611,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(terminalIds.length).toBe(terminalCountBeforeLate);
     expect(ctx.store.getSession(ctx.parentId)?.backgroundTasks).toBeUndefined();
 
-    const parent2Id = await ctx.client.createSession("/repo");
+    const parent2Id = await ctx.client.createSession(absPath("/repo"));
     const mcp2 = await connectMcpClientFromNewSession(
       ctx.server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
     );
@@ -5520,8 +5637,8 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         { optionId: "reject", name: "Reject", kind: "reject_once" },
       ],
     });
-    await vi.waitFor(() => expect(ctx.store.getSession(permChildSid)?.pendingPermission).not.toBeNull());
-    ctx.client.resolvePermission(permChildSid, { outcome: "selected", optionId: "allow-once" });
+    await vi.waitFor(() => expect(ctx.store.getSession(sid(permChildSid))?.pendingPermission).not.toBeNull());
+    ctx.client.resolvePermission(sid(permChildSid), { outcome: "selected", optionId: "allow-once" });
     await vi.waitFor(() =>
       expect(ctx.server.clientResponses.find((r) => r.id === "perm-bg-1")?.result).toMatchObject({
         outcome: { outcome: "selected", optionId: "allow-once" },
@@ -5588,26 +5705,26 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => client.stop());
 
     await client.start();
-    await client.loadSession("empty-cat-session", "/repo");
-    const warnings1 = await restoreSessionSettings(client, store, "empty-cat-session", {
+    await client.loadSession(sid("empty-cat-session"), absPath("/repo"));
+    const warnings1 = await restoreSessionSettings(client, store, sid("empty-cat-session"), {
       modelId: "gemini-4-hydrogen",
       thoughtLevel: "high",
       modeId: "auto",
     });
     expect(warnings1).toEqual([]);
-    expect(store.getSession("empty-cat-session")?.modelId).toBe("gemini-4-hydrogen");
-    expect(store.getSession("empty-cat-session")?.thoughtLevel).toBe("high");
-    expect(store.getSession("empty-cat-session")?.modeId).toBe("auto");
+    expect(store.getSession(sid("empty-cat-session"))?.modelId).toBe("gemini-4-hydrogen");
+    expect(store.getSession(sid("empty-cat-session"))?.thoughtLevel).toBe("high");
+    expect(store.getSession(sid("empty-cat-session"))?.modeId).toBe("auto");
 
     loadMode = "expanded-models";
-    await client.loadSession("expanded-session", "/repo");
-    const warnings2 = await restoreSessionSettings(client, store, "expanded-session", {
+    await client.loadSession(sid("expanded-session"), absPath("/repo"));
+    const warnings2 = await restoreSessionSettings(client, store, sid("expanded-session"), {
       modelId: "gemini-4-hydrogen",
       thoughtLevel: "high",
     });
     expect(warnings2).toEqual([]);
-    expect(store.getSession("expanded-session")?.modelId).toBe("gemini-4-hydrogen");
-    expect(store.getSession("expanded-session")?.thoughtLevel).toBe("high");
+    expect(store.getSession(sid("expanded-session"))?.modelId).toBe("gemini-4-hydrogen");
+    expect(store.getSession(sid("expanded-session"))?.thoughtLevel).toBe("high");
 
     expect(server.invariantErrors).toEqual([]);
   });
@@ -5644,7 +5761,7 @@ describe("default mode for new sessions (ST-020)", () => {
     const { sessionId, warnings } = await createSessionWithDefaults(
       client,
       store,
-      "/repo",
+      absPath("/repo"),
       newSessionDefaultsFromConfig(config.get()),
     );
 
@@ -5668,10 +5785,20 @@ describe("default mode for new sessions (ST-020)", () => {
     await client.start();
     const config = createInMemoryConfigStore();
 
-    const first = await createSessionWithDefaults(client, store, "/repo", newSessionDefaultsFromConfig(config.get()));
+    const first = await createSessionWithDefaults(
+      client,
+      store,
+      absPath("/repo"),
+      newSessionDefaultsFromConfig(config.get()),
+    );
     await client.setConfigOption(first.sessionId, "mode", "plan");
     expect(store.getSession(first.sessionId)?.modeId).toBe("plan");
-    const second = await createSessionWithDefaults(client, store, "/repo", newSessionDefaultsFromConfig(config.get()));
+    const second = await createSessionWithDefaults(
+      client,
+      store,
+      absPath("/repo"),
+      newSessionDefaultsFromConfig(config.get()),
+    );
 
     expect(config.get().defaultMode).toBe("auto");
     expect(store.getSession(second.sessionId)?.modeId).toBe("auto");
@@ -5764,7 +5891,7 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     const servers: FakeAgyServer[] = [];
     const bootstrapDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {
       checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-      resolveLaunchFolders: async (dir) => ({ sessionFolder: dir, projectRoot: dir }),
+      resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
       quotaManager: makeQuotaStub(),
       createClient: (options) => {
         const { server, client } = createConnectedClient(handlers, {
@@ -6231,7 +6358,7 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     });
     const bootstrapDeps: NonNullable<SessionDriverOptions["bootstrapDeps"]> = {
       checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-      resolveLaunchFolders: async (dir) => ({ sessionFolder: dir, projectRoot: dir }),
+      resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
       quotaManager: makeQuotaStub(),
       createClient: (options) => {
         const { server, client } = createConnectedClient(handlers, {
@@ -6985,7 +7112,7 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     expect(firstDelegation.session_id).toBe("s-reused-builder");
     expect(builderPrompts).toBe(1);
 
-    await builderDriver.engine!.client.setConfigOption(parentId, "mode", "plan");
+    await builderDriver.engine!.client.setConfigOption(sid(parentId), "mode", "plan");
     builderHarness.servers[0]!.children[0]!.notify("session/update", {
       sessionId: "s-reused-builder",
       update: {
@@ -7241,7 +7368,7 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     const first = callbacks[0]!;
     expect(first.proposal.toolCallId).toBe("tc-fifo-1");
 
-    driver.engine!.client.resolvePermission(started.sessionId, { outcome: "cancelled" }, first.proposal.requestId);
+    driver.engine!.client.resolvePermission(sid(started.sessionId), { outcome: "cancelled" }, first.proposal.requestId);
     await vi.waitFor(() => expect(callbacks).toHaveLength(2));
     const second = callbacks[1]!;
     expect(second.proposal.toolCallId).toBe("tc-fifo-2");

@@ -1,5 +1,6 @@
 import { useInput } from "ink";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { SessionId } from "../../domain/ids.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import { isSessionBusy } from "../../store/session-transitions.js";
 import type { BadgeSummary } from "../../types/acp.js";
@@ -17,8 +18,8 @@ export interface AgentsSelectionDeps {
   fallbackDefaultPreview: SessionPreviewInfo;
   onSelectedKeyChange?: (key: string) => void;
   onHoveredPreviewChange?: (preview: SessionPreviewInfo) => void;
-  onCancelSession: (sessionId: string) => void;
-  onCloseSession: (sessionId: string) => void;
+  onCancelSession: (sessionId: SessionId) => void;
+  onCloseSession: (sessionId: SessionId) => void;
 }
 
 export function useAgentsSelection({
@@ -155,17 +156,20 @@ export function useAgentsSelection({
       if (targetId === NEW_KEY) {
         return;
       }
-      if (pendingRemoveSessionId === targetId) {
+      const target = badges.find((badge) => badge.sessionId === targetId);
+      if (!target) {
+        return;
+      }
+      if (pendingRemoveSessionId === target.sessionId) {
         clearConfirm();
-        onCloseSession(targetId);
+        onCloseSession(target.sessionId);
         return;
       }
 
       clearConfirm();
-      const target = badges.find((badge) => badge.sessionId === targetId);
-      setPendingRemoveWasBusy(target ? isSessionBusy(target.status) : false);
-      onCancelSession(targetId);
-      setPendingRemoveSessionId(targetId);
+      setPendingRemoveWasBusy(isSessionBusy(target.status));
+      onCancelSession(target.sessionId);
+      setPendingRemoveSessionId(target.sessionId);
       confirmTimerRef.current = setTimeout(() => {
         confirmTimerRef.current = null;
         setPendingRemoveSessionId(null);

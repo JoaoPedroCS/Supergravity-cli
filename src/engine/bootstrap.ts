@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { AbsolutePath, SessionId, WorkspaceRoot } from "../domain/ids.js";
 import { checkAgyAvailability, mergeEnv, type TerminationHandle } from "../acp/agy-command.js";
 import type { AcpClient } from "../acp/client.js";
 import { createDebugLogger, isDebugEnabled, type DebugLogFile, type DebugLogger } from "../acp/debug-log.js";
@@ -93,9 +94,9 @@ export interface EngineBootstrapDeps {
 export interface BootstrappedEngine extends EngineTeardown {
   store: SessionStore;
   client: EngineClient;
-  workspaceRoot: string;
-  launchFolder: string;
-  sessionId: string;
+  workspaceRoot: WorkspaceRoot;
+  launchFolder: AbsolutePath;
+  sessionId: SessionId;
   warnings: string[];
   startupWarning?: string;
   quotaManager: QuotaManager;

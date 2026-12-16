@@ -8,6 +8,13 @@ import {
   type PromptResponse,
   type SetSessionConfigOptionResponse,
 } from "@agentclientprotocol/sdk/unstable";
+import {
+  parseAbsolutePath,
+  parseSessionId,
+  requireSessionId,
+  type AbsolutePath,
+  type SessionId,
+} from "../domain/ids.js";
 import { createSessionState, normalizeStopReason, type SessionStore } from "../store/session-store.js";
 import type { PromptAttachments, SessionState, SessionStatus } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
@@ -60,7 +67,7 @@ function isRequestCancelledError(error: unknown): boolean {
   return isRecord(error) && error.code === -32800;
 }
 
-export function storedDirectories(store: SessionStore, sessionId: string): string[] {
+export function storedDirectories(store: SessionStore, sessionId: SessionId): AbsolutePath[] {
   return (
     store.getSession(sessionId)?.additionalDirectories ??
     store.getSessionLocalMeta(sessionId)?.additionalDirectories ??
@@ -72,13 +79,13 @@ export async function loadSessionLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
   info: AgentInfo;
-  sessionId: string;
-  cwd: string;
+  sessionId: SessionId;
+  cwd: AbsolutePath;
   replay: "apply" | "suppress";
-  additionalDirectories?: string[];
+  additionalDirectories?: AbsolutePath[];
   mcpServers?: McpServer[];
-  rehydratingSessions: Set<string>;
-  closedSessions: Set<string>;
+  rehydratingSessions: Set<SessionId>;
+  closedSessions: Set<SessionId>;
   onResponse?: (response: RawLoadSessionResponse) => void;
 }): Promise<void> {
   const { conn, store, info, sessionId, cwd, replay, rehydratingSessions, closedSessions, onResponse } = args;
@@ -138,10 +145,10 @@ export async function loadSessionLifecycle(args: {
 export async function reloadSessionLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
-  sessionId: string;
+  sessionId: SessionId;
   turnActive: boolean;
-  closedSessions: Set<string>;
-  loadApply: (sessionId: string, cwd: string) => Promise<void>;
+  closedSessions: Set<SessionId>;
+  loadApply: (sessionId: SessionId, cwd: AbsolutePath) => Promise<void>;
 }): Promise<void> {
   const { conn, store, sessionId, turnActive, closedSessions, loadApply } = args;
   const session = store.getSession(sessionId);
@@ -178,12 +185,12 @@ export async function forkSessionLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
   info: AgentInfo;
-  sourceId: string;
+  sourceId: SessionId;
   turnActive: boolean;
   mcpServers?: McpServer[];
-  loadApply: (newId: string, cwd: string, additionalDirectories: string[]) => Promise<void>;
+  loadApply: (newId: SessionId, cwd: AbsolutePath, additionalDirectories: AbsolutePath[]) => Promise<void>;
   onResponse?: (response: RawNewSessionResponse) => void;
-}): Promise<string> {
+}): Promise<SessionId> {
   const { conn, store, info, sourceId, turnActive, loadApply, onResponse } = args;
   if (!info.sessionCapabilities.fork) {
     throw new Error(FORK_UNSUPPORTED_MESSAGE);
@@ -204,7 +211,7 @@ export async function forkSessionLifecycle(args: {
     ...(info.sessionCapabilities.additionalDirectories ? { additionalDirectories: dirs } : {}),
   });
   onResponse?.(response);
-  const newId = response.sessionId;
+  const newId = requireSessionId(response?.sessionId, "session/fork sessionId");
   try {
     await loadApply(newId, source.cwd, dirs);
   } catch (error) {
@@ -233,8 +240,8 @@ export async function addDirectoryLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
   info: AgentInfo;
-  sessionId: string;
-  absPath: string;
+  sessionId: SessionId;
+  absPath: AbsolutePath;
   turnActive: boolean;
   withAttachment: (request: (servers: McpServer[]) => Promise<void>) => Promise<void>;
 }): Promise<void> {
@@ -283,7 +290,7 @@ export async function logoutLifecycle(args: {
 export async function setConfigOptionLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
-  sessionId: string;
+  sessionId: SessionId;
   configId: string;
   value: string;
 }): Promise<void> {
@@ -303,9 +310,9 @@ export async function sendPromptLifecycle(args: {
   conn: ClientConnection;
   isConnectionCurrent: () => boolean;
   store: SessionStore;
-  activeTurns: Map<string, ActiveTurnEntry>;
-  cancelPermissions: (sessionId: string) => void;
-  sessionId: string;
+  activeTurns: Map<SessionId, ActiveTurnEntry>;
+  cancelPermissions: (sessionId: SessionId) => void;
+  sessionId: SessionId;
   text: string;
   attachments: PromptAttachments;
   imagePromptsSupported: boolean;
@@ -424,7 +431,7 @@ export async function sendPromptLifecycle(args: {
 export function createDirectSettingsClient(args: {
   conn: ClientConnection;
   store: SessionStore;
-  isActive: (sessionId: string) => boolean;
+  isActive: (sessionId: SessionId) => boolean;
 }): SessionSettingsClient {
   const { conn, store, isActive } = args;
   return {
@@ -444,9 +451,9 @@ export function createDirectSettingsClient(args: {
 export async function rehydrateSessionsLifecycle(args: {
   conn: ClientConnection;
   store: SessionStore;
-  closedSessions: Set<string>;
-  sessionRecoveryPromises: Map<string, Promise<void>>;
-  sessionLoads: ReadonlyMap<string, Promise<void>>;
+  closedSessions: Set<SessionId>;
+  sessionRecoveryPromises: Map<SessionId, Promise<void>>;
+  sessionLoads: ReadonlyMap<SessionId, Promise<void>>;
   isRecoveryActive: () => boolean;
   loadSession: (session: SessionState) => Promise<void>;
   restoreOnError?: boolean;
@@ -510,10 +517,10 @@ export async function rehydrateSessionsLifecycle(args: {
 }
 
 export function collectInFlightSessionIds(
-  activeTurns: ReadonlyMap<string, ActiveTurnEntry>,
+  activeTurns: ReadonlyMap<SessionId, ActiveTurnEntry>,
   store: SessionStore,
-): Set<string> {
-  const inFlight = new Set<string>(activeTurns.keys());
+): Set<SessionId> {
+  const inFlight = new Set<SessionId>(activeTurns.keys());
   for (const session of store.listSessions()) {
     if (IN_FLIGHT_STATUSES.has(session.status)) {
       inFlight.add(session.sessionId);
@@ -523,11 +530,11 @@ export function collectInFlightSessionIds(
 }
 
 export async function closeSessionLifecycle(args: {
-  sessionId: string;
+  sessionId: SessionId;
   store: SessionStore;
-  activeTurns: Map<string, ActiveTurnEntry>;
-  closedSessions: Set<string>;
-  cancelPermissions: (sessionId: string) => void;
+  activeTurns: Map<SessionId, ActiveTurnEntry>;
+  closedSessions: Set<SessionId>;
+  cancelPermissions: (sessionId: SessionId) => void;
   waitForTransportReady: () => Promise<void>;
   requireConnection: () => ClientConnection;
 }): Promise<void> {
@@ -561,8 +568,8 @@ export async function closeSessionLifecycle(args: {
 }
 
 export interface ListedSession {
-  sessionId: string;
-  cwd: string;
+  sessionId: SessionId;
+  cwd: AbsolutePath;
   title?: string;
   updatedAt?: string;
 }
@@ -578,9 +585,14 @@ export async function listAllSessions(conn: ClientConnection): Promise<ListedSes
       cursor ? { cursor } : {},
     );
     for (const info of response.sessions) {
+      const sessionId = parseSessionId(info?.sessionId);
+      const cwd = parseAbsolutePath(info?.cwd);
+      if (sessionId === null || cwd === null) {
+        continue;
+      }
       collected.push({
-        sessionId: info.sessionId,
-        cwd: info.cwd,
+        sessionId,
+        cwd,
         ...(typeof info.title === "string" ? { title: cleanTranscriptText(info.title, { scope: "prose" }) } : {}),
         ...(typeof info.updatedAt === "string" ? { updatedAt: info.updatedAt } : {}),
       });

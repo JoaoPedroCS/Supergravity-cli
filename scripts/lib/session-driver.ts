@@ -1,3 +1,4 @@
+import { parseSessionId, requireAbsolutePath, requireSessionId, type SessionId } from "../../src/domain/ids.js";
 import type { McpBridgeEvent } from "../../src/acp/mcp-server.js";
 import type { BackgroundTaskEvent } from "../../src/acp/orchestrator.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
@@ -164,7 +165,8 @@ export class SessionDriver {
   }
 
   getSession(sessionId?: string): SessionState | undefined {
-    const target = sessionId ?? this._sessionId;
+    const raw = sessionId ?? this._sessionId;
+    const target = raw ? parseSessionId(raw) : null;
     if (!target || !this._engine) return undefined;
     return this._engine.store.getSession(target);
   }
@@ -177,8 +179,12 @@ export class SessionDriver {
   getOutstandingChildTasks(parentSessionId?: string): BackgroundTaskSummary[] {
     const orch = this._engine?.client.orchestrator;
     if (!orch) return [];
-    const tasks = parentSessionId !== undefined ? orch.getBackgroundTasks(parentSessionId) : orch.getBackgroundTasks();
-    return tasks.filter((t) => isOutstandingChildStatus(t.status));
+    if (parentSessionId !== undefined) {
+      const parsed = parseSessionId(parentSessionId);
+      if (parsed === null) return [];
+      return orch.getBackgroundTasks(parsed).filter((t) => isOutstandingChildStatus(t.status));
+    }
+    return orch.getBackgroundTasks().filter((t) => isOutstandingChildStatus(t.status));
   }
 
   hasOutstandingChildWork(parentSessionId?: string): boolean {
@@ -242,9 +248,9 @@ export class SessionDriver {
     }
   }
 
-  async createSession(options: DriverCreateSessionOptions = {}): Promise<string> {
+  async createSession(options: DriverCreateSessionOptions = {}): Promise<SessionId> {
     const engine = this.requireEngine();
-    const targetCwd = options.cwd ?? engine.launchFolder;
+    const targetCwd = options.cwd !== undefined ? requireAbsolutePath(options.cwd, "cwd") : engine.launchFolder;
     const createTask = (async () => {
       const role = options.settings?.role;
       const sid = await engine.client.createSession(targetCwd, role !== undefined ? { role } : undefined);
@@ -263,23 +269,25 @@ export class SessionDriver {
 
   async closeSession(sessionId: string, options?: { timeoutMs?: number }): Promise<void> {
     const engine = this.requireEngine();
+    const validId = requireSessionId(sessionId, "sessionId");
     const timeoutMs = clampPositiveInt(options?.timeoutMs, this.bounds.shutdownTimeoutMs);
     const closeTask = (async () => {
-      await engine.client.closeSession(sessionId);
-      engine.store.removeSession(sessionId);
-      this.expectedModes.delete(sessionId);
-      this.cursors.delete(sessionId);
-      if (this._sessionId === sessionId) {
+      await engine.client.closeSession(validId);
+      engine.store.removeSession(validId);
+      this.expectedModes.delete(validId);
+      this.cursors.delete(validId);
+      if (this._sessionId === validId) {
         this._sessionId = engine.store.getActiveSessionId();
       }
     })();
     closeTask.catch(() => {});
-    await this.raceWithBound(closeTask, timeoutMs, `Closing session ${sessionId}`);
+    await this.raceWithBound(closeTask, timeoutMs, `Closing session ${validId}`);
   }
 
   async send(text: string, options: DriverSendOptions = {}): Promise<DriverTurnResult> {
     const engine = this.requireEngine();
-    const targetSessionId = options.sessionId ?? this._sessionId;
+    const rawTarget = options.sessionId ?? this._sessionId;
+    const targetSessionId = rawTarget ? parseSessionId(rawTarget) : null;
     if (!targetSessionId) {
       throw new SessionDriverError("NOT_STARTED", "No active session to send prompt to");
     }
@@ -443,29 +451,30 @@ export class SessionDriver {
 
   async resume(sessionId: string, options: DriverResumeOptions = {}): Promise<DriverResumeResult> {
     const engine = this.requireEngine();
-    const targetCwd = options.cwd ?? engine.launchFolder;
+    const validId = requireSessionId(sessionId, "sessionId");
+    const targetCwd = options.cwd !== undefined ? requireAbsolutePath(options.cwd, "cwd") : engine.launchFolder;
     const timeoutMs = clampPositiveInt(options.timeoutMs, this.bounds.waitTimeoutMs);
 
     const loadTask = (async () => {
-      await engine.client.loadSession(sessionId, targetCwd);
+      await engine.client.loadSession(validId, targetCwd);
       let warnings: string[] = [];
       if (options.restoreSettings !== false) {
-        const saved = engine.store.getSessionLocalMeta(sessionId);
-        warnings = await restoreSessionSettings(engine.client, engine.store, sessionId, saved);
+        const saved = engine.store.getSessionLocalMeta(validId);
+        warnings = await restoreSessionSettings(engine.client, engine.store, validId, saved);
       }
-      engine.store.setActiveSession(sessionId);
-      this._sessionId = sessionId;
+      engine.store.setActiveSession(validId);
+      this._sessionId = validId;
       this.syncAllSessions();
-      await this.verifySettings(engine, sessionId, options.settings);
-      const effectiveMode = options.settings?.modeId ?? (engine.store.getSession(sessionId)?.modeId || undefined);
-      this.expectedModes.set(sessionId, effectiveMode);
+      await this.verifySettings(engine, validId, options.settings);
+      const effectiveMode = options.settings?.modeId ?? (engine.store.getSession(validId)?.modeId || undefined);
+      this.expectedModes.set(validId, effectiveMode);
       return warnings;
     })();
     loadTask.catch(() => {});
 
-    const warnings = await this.raceWithBound(loadTask, timeoutMs, `Resuming session ${sessionId}`);
-    this.emit({ type: "session_resumed", sessionId, cwd: targetCwd, warnings });
-    return { sessionId, cwd: targetCwd, warnings };
+    const warnings = await this.raceWithBound(loadTask, timeoutMs, `Resuming session ${validId}`);
+    this.emit({ type: "session_resumed", sessionId: validId, cwd: targetCwd, warnings });
+    return { sessionId: validId, cwd: targetCwd, warnings };
   }
 
   async cancel(sessionId?: string, options?: { timeoutMs?: number }): Promise<void> {
@@ -474,7 +483,8 @@ export class SessionDriver {
       return;
     }
     const engine = this.requireEngine();
-    const targetSessionId = sessionId ?? this._sessionId;
+    const rawTarget = sessionId ?? this._sessionId;
+    const targetSessionId = rawTarget ? parseSessionId(rawTarget) : null;
     if (!targetSessionId) {
       throw new SessionDriverError("NOT_STARTED", "No active session to cancel");
     }
@@ -637,7 +647,7 @@ export class SessionDriver {
 
   private async verifySettings(
     engine: BootstrappedEngine,
-    sessionId: string,
+    sessionId: SessionId,
     settings: DriverSessionSettings | undefined,
     emitApplied = true,
   ): Promise<void> {
@@ -665,7 +675,8 @@ export class SessionDriver {
 
   private handleBridgeEvent(bridgeEvent: McpBridgeEvent): void {
     const id = "id" in bridgeEvent && typeof bridgeEvent.id === "string" ? bridgeEvent.id : undefined;
-    const sessionId = id && this._engine?.store.getSession(id) ? id : undefined;
+    const sessionId =
+      id && this._engine?.store.listSessions().some((session) => String(session.sessionId) === id) ? id : undefined;
     this.emit({
       type: "bridge",
       ...(sessionId ? { sessionId } : {}),

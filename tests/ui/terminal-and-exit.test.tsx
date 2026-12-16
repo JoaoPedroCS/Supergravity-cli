@@ -58,6 +58,7 @@ import { resolveColorMode, resolveModelTheme } from "../../src/ui/theme.js";
 import { resolveToolCallPillStyle } from "../../src/ui/ToolCallRow.js";
 import { contextLevelColor, usageColor, type ContextLevel } from "../../src/ui/usage-color.js";
 import { main } from "../../src/cli.js";
+import { wsRoot } from "../helpers/ids.js";
 import { DEFAULT_ANIMATION_INTERVAL_MS } from "../../src/ui/animation-clock.js";
 import { createInMemoryConfigStore } from "../../src/store/local-config.js";
 
@@ -1300,7 +1301,7 @@ describe("cli startup", () => {
     try {
       await main([], process.env, {
         checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) as never,
-        resolveWorkspaceRoot: async () => "/workspace/app",
+        resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         stdin: { isTTY: true },
         stdout: fakeTtyOut([]) as never,
         stderr: () => {},
@@ -1334,7 +1335,7 @@ describe("cli startup", () => {
           { XDG_STATE_HOME: notADir },
           {
             checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }) as never,
-            resolveWorkspaceRoot: async () => "/workspace/app",
+            resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
             stdin: { isTTY: true },
             stdout: fakeTtyOut(writes) as never,
             stderr: (m) => errors.push(m),

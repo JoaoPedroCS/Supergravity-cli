@@ -4,6 +4,9 @@ import { SessionStore, createSessionState } from "../../src/store/session-store.
 import { extractSteps, stepProgress, stepsFromPlanEntries } from "../../src/store/task-steps.js";
 import { extractSubagent, parseToolCall } from "../../src/store/tool-call-model.js";
 import type { SessionState, ToolCallRecord } from "../../src/types/acp.js";
+import { absPath, sid } from "../helpers/ids.js";
+
+const S1 = sid("s1");
 
 type Updates = Array<Record<string, unknown>>;
 function loadFixture<T = { updates: Updates }>(name: string): T {
@@ -23,7 +26,7 @@ function replay(updates: Updates): ToolCallRecord[] {
 
 function newStore(): SessionStore {
   const store = new SessionStore();
-  store.upsertSession(createSessionState("s1", "/ws"));
+  store.upsertSession(createSessionState(S1, absPath("/ws")));
   return store;
 }
 
@@ -218,12 +221,12 @@ describe("task steps parsing", () => {
 describe("task steps in the store", () => {
   it("empty steps clear the dock; plan entries render as steps", () => {
     const store = newStore();
-    store.beginTurn("s1", "go");
-    store.applySessionUpdate("s1", stepsCall("a", ["pending"]));
-    expect(store.getSession("s1")!.taskSteps).toHaveLength(1);
-    store.applySessionUpdate("s1", stepsCall("b", []));
-    expect(store.getSession("s1")!.taskSteps).toBeNull();
-    store.applySessionUpdate("s1", {
+    store.beginTurn(S1, "go");
+    store.applySessionUpdate(S1, stepsCall("a", ["pending"]));
+    expect(store.getSession(S1)!.taskSteps).toHaveLength(1);
+    store.applySessionUpdate(S1, stepsCall("b", []));
+    expect(store.getSession(S1)!.taskSteps).toBeNull();
+    store.applySessionUpdate(S1, {
       sessionUpdate: "plan",
       entries: [
         { content: "x", status: "completed", priority: "low" },
@@ -231,7 +234,7 @@ describe("task steps in the store", () => {
         { content: "z", status: "pending" },
       ],
     });
-    const steps = store.getSession("s1")!.taskSteps!;
+    const steps = store.getSession(S1)!.taskSteps!;
     expect(steps).toEqual([
       { title: "x", status: "done" },
       { title: "y", status: "in_progress" },
@@ -243,39 +246,39 @@ describe("task steps in the store", () => {
 
   it("turn 2 starts fresh and turn 1's frozen block is unchanged; resetTranscript clears", () => {
     const store = newStore();
-    store.beginTurn("s1", "one");
-    store.applySessionUpdate("s1", stepsCall("a", ["done", "in_progress"]));
-    store.completeTurn("s1", "end_turn");
-    store.beginTurn("s1", "two");
-    expect(store.getSession("s1")!.taskSteps).toBeNull();
-    store.applySessionUpdate("s1", stepsCall("b", ["pending"]));
-    store.completeTurn("s1", "end_turn");
-    expect(stepBlocks(store.getSession("s1")!).map((b) => b.steps.length)).toEqual([2, 1]);
-    store.beginTurn("s1", "three");
-    store.applySessionUpdate("s1", stepsCall("c", ["pending"]));
-    store.resetTranscript("s1");
-    expect(store.getSession("s1")!.taskSteps).toBeNull();
+    store.beginTurn(S1, "one");
+    store.applySessionUpdate(S1, stepsCall("a", ["done", "in_progress"]));
+    store.completeTurn(S1, "end_turn");
+    store.beginTurn(S1, "two");
+    expect(store.getSession(S1)!.taskSteps).toBeNull();
+    store.applySessionUpdate(S1, stepsCall("b", ["pending"]));
+    store.completeTurn(S1, "end_turn");
+    expect(stepBlocks(store.getSession(S1)!).map((b) => b.steps.length)).toEqual([2, 1]);
+    store.beginTurn(S1, "three");
+    store.applySessionUpdate(S1, stepsCall("c", ["pending"]));
+    store.resetTranscript(S1);
+    expect(store.getSession(S1)!.taskSteps).toBeNull();
   });
 
   it("replays tool-calls-1.5.25.json live: the dock tracks each checklist and freezes the last at turn end", () => {
     const store = newStore();
-    store.beginTurn("s1", "go");
+    store.beginTurn(S1, "go");
     const seen: string[] = [];
     for (const u of toolCalls.updates) {
-      store.applySessionUpdate("s1", u);
+      store.applySessionUpdate(S1, u);
       if (u.sessionUpdate === "tool_call" && u.name === "update_steps") {
         seen.push(
           store
-            .getSession("s1")!
+            .getSession(S1)!
             .taskSteps!.map((s) => s.status[0])
             .join(""),
         );
       }
     }
     expect(seen).toEqual(["ipp", "dip", "ddi", "ddd"]);
-    expect(store.getSession("s1")!.activeTurn!.toolCalls).toHaveLength(10);
-    store.completeTurn("s1", "end_turn");
-    const s = store.getSession("s1")!;
+    expect(store.getSession(S1)!.activeTurn!.toolCalls).toHaveLength(10);
+    store.completeTurn(S1, "end_turn");
+    const s = store.getSession(S1)!;
     expect(s.taskSteps).toBeNull();
     expect(stepBlocks(s).map((b) => b.steps.map((x) => x.status))).toEqual([["done", "done", "done"]]);
   });
@@ -289,12 +292,12 @@ describe("task steps in the store", () => {
 
   it("replays task-steps-live.json live: every status maps and the last checklist freezes once", () => {
     const store = newStore();
-    store.beginTurn("s1", "go");
+    store.beginTurn(S1, "go");
     const snapshots: string[][] = [];
     for (const u of liveSteps.updates) {
-      store.applySessionUpdate("s1", u);
+      store.applySessionUpdate(S1, u);
       if (u.sessionUpdate === "tool_call") {
-        snapshots.push(store.getSession("s1")!.taskSteps!.map((s) => s.status));
+        snapshots.push(store.getSession(S1)!.taskSteps!.map((s) => s.status));
       }
     }
     expect(snapshots).toEqual([
@@ -302,8 +305,8 @@ describe("task steps in the store", () => {
       ["done", "failed", "skipped", "in_progress"],
       ["done", "failed", "skipped", "done"],
     ]);
-    store.completeTurn("s1", "end_turn");
-    const s = store.getSession("s1")!;
+    store.completeTurn(S1, "end_turn");
+    const s = store.getSession(S1)!;
     expect(s.taskSteps).toBeNull();
     expect(stepBlocks(s).map((b) => b.steps)).toEqual([finalSteps]);
   });
@@ -311,14 +314,14 @@ describe("task steps in the store", () => {
   it("replays task-steps-live.json on session/load: each replayed turn keeps its last checklist once", () => {
     const store = newStore();
     for (const prompt of ["run steps", "run them again"]) {
-      store.applySessionUpdate("s1", {
+      store.applySessionUpdate(S1, {
         sessionUpdate: "user_message_chunk",
         content: { type: "text", text: prompt },
       });
-      for (const u of liveSteps.replayUpdates) store.applySessionUpdate("s1", u);
+      for (const u of liveSteps.replayUpdates) store.applySessionUpdate(S1, u);
     }
-    store.finishLoad("s1", {} as never, { replayed: true });
-    const s = store.getSession("s1")!;
+    store.finishLoad(S1, {} as never, { replayed: true });
+    const s = store.getSession(S1)!;
     expect(s.taskSteps).toBeNull();
     expect(stepBlocks(s).map((b) => b.steps)).toEqual([finalSteps, finalSteps]);
   });

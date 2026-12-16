@@ -2,6 +2,8 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App } from "../../src/ui/App.js";
+import type { SessionId } from "../../src/domain/ids.js";
+import { absPath, wsRoot } from "../helpers/ids.js";
 import { QueuedPrompts, queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
 import { createConnectedClient, type FakeChildProcess } from "../helpers/fake-agy.js";
 import { SHORTCUTS } from "../../src/ui/shortcuts.js";
@@ -31,12 +33,12 @@ async function mountQueue(sessions = 1) {
     },
   });
   await client.start();
-  const ids: string[] = [];
-  for (let i = 0; i < sessions; i += 1) ids.push(await client.createSession("/workspace/app"));
+  const ids: SessionId[] = [];
+  for (let i = 0; i < sessions; i += 1) ids.push(await client.createSession(absPath("/workspace/app")));
   store.setActiveSession(ids[0]!);
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App store={store} client={client} workspaceRoot="/workspace/app" />);
+    instance = render(<App store={store} client={client} workspaceRoot={wsRoot("/workspace/app")} />);
   });
   const settle = async (ms = 20) => {
     await act(async () => {
@@ -303,7 +305,7 @@ describe("prompt queue (real App over JSON-RPC)", () => {
 
   it("drains a background session's queue when its own turn ends, without blocking other sessions", async () => {
     const q = await mount(2);
-    const [a, b] = q.ids as [string, string];
+    const [a, b] = q.ids as [SessionId, SessionId];
     await q.submit("first");
     await q.submit("queued for a");
     await act(async () => {

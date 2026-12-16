@@ -3,11 +3,12 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render as inkRender } from "ink";
 import type { SessionState } from "../../src/types/acp.js";
+import { absPath, sid } from "./ids.js";
 
 export function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId: "s-1",
-    cwd: "/workspace/app",
+    sessionId: sid("s-1"),
+    cwd: absPath("/workspace/app"),
     additionalDirectories: [],
     title: "Main session",
     status: "idle",

@@ -1,5 +1,6 @@
 import type { CollapsedDiffOp } from "../util/diff.js";
 import type { CheckoutInfo } from "../acp/git-checkout.js";
+import type { AbsolutePath, BuilderSessionId, PlannerSessionId, SessionId, TaskId } from "../domain/ids.js";
 
 export type SessionStatus =
   "idle" | "thinking" | "working" | "waiting_approval" | "waiting_input" | "done" | "interrupted" | "error";
@@ -106,7 +107,7 @@ export type PermissionContent =
   { kind: "text"; text: string } | { kind: "diff"; path: string; oldText: string | null; newText: string };
 
 export interface PendingPermission {
-  sessionId: string;
+  sessionId: SessionId;
   toolCallId: string;
   requestId?: string;
   title?: string;
@@ -178,11 +179,11 @@ export type OrchestratorLink = "attached" | "connected" | "listed";
 export type BackgroundTaskStatus = "queued" | "running" | "completed" | "error" | "cancelled" | "escalated";
 
 export interface BackgroundTaskSummary {
-  taskId: string;
-  parentSessionId: string;
+  taskId: TaskId;
+  parentSessionId: PlannerSessionId;
   status: BackgroundTaskStatus;
   taskPreview: string;
-  childSessionId?: string;
+  childSessionId?: BuilderSessionId;
   createdAt: number;
   startedAt?: number;
   completedAt?: number;
@@ -190,9 +191,9 @@ export interface BackgroundTaskSummary {
 }
 
 export interface SessionState extends SessionMetadata {
-  sessionId: string;
-  cwd: string;
-  additionalDirectories: string[];
+  sessionId: SessionId;
+  cwd: AbsolutePath;
+  additionalDirectories: AbsolutePath[];
   title?: string;
   firstPrompt?: string;
   status: SessionStatus;
@@ -207,7 +208,7 @@ export interface SessionState extends SessionMetadata {
   contextUsage: ContextUsage | null;
   errorMessage?: string;
   role?: "planner" | "builder";
-  parentSessionId?: string;
+  parentSessionId?: SessionId;
   lastActivityAt?: number;
   orchestratorLink?: OrchestratorLink;
   backgroundTasks?: readonly BackgroundTaskSummary[];
@@ -223,15 +224,15 @@ export interface HeldEscape {
 export type SessionBadge = "Working" | "Needs Approval" | "Needs Input" | "Idle" | "Interrupted" | "Error";
 
 export interface BadgeSummary {
-  sessionId: string;
+  sessionId: SessionId;
   title?: string;
   overrideTitle?: string;
   firstPrompt?: string;
-  cwd: string;
+  cwd: AbsolutePath;
   checkout?: CheckoutInfo;
   status: SessionStatus;
   badge: SessionBadge;
   isActive: boolean;
   role?: "planner" | "builder";
-  parentSessionId?: string;
+  parentSessionId?: SessionId;
 }

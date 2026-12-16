@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionId, WorkspaceRoot } from "../../domain/ids.js";
 import {
   createInMemoryOpenSessionsStore,
   type LocalOpenSessionsStore,
@@ -31,11 +32,11 @@ export function useOpenSessions({
 }: {
   store: SessionStore;
   openSessionsStore?: LocalOpenSessionsStore;
-  workspaceRoot: string;
+  workspaceRoot: WorkspaceRoot;
   activeSession: SessionState | null;
 }): {
   persistedSessions: PersistedOpenSession[];
-  removePersistedSession: (sessionId: string) => void;
+  removePersistedSession: (sessionId: SessionId) => void;
 } {
   const fallbackStore = useMemo(() => createInMemoryOpenSessionsStore(), []);
   const openSessionsStore = providedStore ?? fallbackStore;
@@ -87,7 +88,7 @@ export function useOpenSessions({
   }, [store, syncLiveSessions]);
 
   const removePersistedSession = useCallback(
-    (sessionId: string) => {
+    (sessionId: SessionId) => {
       lastSyncedRef.current.delete(sessionId);
       setPersistedSessions(openSessionsStore.remove(workspaceRoot, sessionId));
     },

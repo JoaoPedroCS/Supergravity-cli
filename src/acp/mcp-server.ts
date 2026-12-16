@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
+import { parseSlotId, type PlannerSessionId, type SessionId, type SlotId } from "../domain/ids.js";
 import { scrubBridgePayload } from "./debug-log.js";
 import { errorMessage, isRecord, nonEmptyString } from "../util/guards.js";
 import {
@@ -54,33 +55,42 @@ const MAX_UNAUTH_BUFFER_BYTES = 64 * 1024;
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 export type McpBridgeEvent =
-  | { event: "connect"; connection: number; status: "ok"; id: string }
+  | { event: "connect"; connection: number; status: "ok"; id: SlotId }
   | { event: "connect"; connection: number; status: "rejected" }
   | {
       event: "initialize";
       connection: number;
-      id: string;
+      id: SlotId;
       protocolVersion?: unknown;
       clientInfo?: unknown;
       capabilities?: unknown;
     }
-  | { event: "tools/list"; connection: number; id: string }
+  | { event: "tools/list"; connection: number; id: SlotId }
   | {
       event: "tools/call";
       connection: number;
-      id: string;
+      id: SlotId;
       tool: string;
       argumentKeys: string[];
       outcome: McpToolCallOutcome;
     }
   | { event: "list_changed"; clients: number }
-  | { event: "disconnect"; connection: number; id?: string };
+  | { event: "disconnect"; connection: number; id?: SlotId };
 
 export interface OrchestratorMcpServerOptions {
   toolOptions: DelegateTaskToolOptions;
-  onDelegateTask: (parentSessionId: string, args: DelegateTaskArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
-  onTaskStatus?: (parentSessionId: string, args: TaskStatusArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
-  onTaskCancel?: (parentSessionId: string, args: TaskCancelArgs) => Promise<DelegateTaskResult> | DelegateTaskResult;
+  onDelegateTask: (
+    parentSessionId: PlannerSessionId,
+    args: DelegateTaskArgs,
+  ) => Promise<DelegateTaskResult> | DelegateTaskResult;
+  onTaskStatus?: (
+    parentSessionId: PlannerSessionId,
+    args: TaskStatusArgs,
+  ) => Promise<DelegateTaskResult> | DelegateTaskResult;
+  onTaskCancel?: (
+    parentSessionId: PlannerSessionId,
+    args: TaskCancelArgs,
+  ) => Promise<DelegateTaskResult> | DelegateTaskResult;
   onEvent?: (event: McpBridgeEvent) => void;
   onTokenIssued?: (token: string) => void;
 }
@@ -89,7 +99,7 @@ interface ClientConnectionState {
   socket: net.Socket;
   connection: number;
   authenticated: boolean;
-  sessionId: string;
+  slotId: SlotId | null;
   buffer: string;
 }
 
@@ -119,7 +129,7 @@ export class OrchestratorMcpServer {
   private readonly signingKey = crypto.randomBytes(32);
   /** All issued tokens, kept forever (even after revocation) so echoes and logs stay scrubbed. */
   private readonly secrets = new Set<string>();
-  private readonly issuedSessions = new Set<string>();
+  private readonly issuedSessions = new Set<SlotId>();
   private readonly onDelegateTask: OrchestratorMcpServerOptions["onDelegateTask"];
   private readonly onTaskStatus: OrchestratorMcpServerOptions["onTaskStatus"];
   private readonly onTaskCancel: OrchestratorMcpServerOptions["onTaskCancel"];
@@ -127,7 +137,7 @@ export class OrchestratorMcpServer {
   private readonly onTokenIssued: OrchestratorMcpServerOptions["onTokenIssued"];
   private connectionSeq = 0;
   private readonly clients = new Set<ClientConnectionState>();
-  private readonly sessionAliases = new Map<string, string>();
+  private readonly sessionAliases = new Map<SlotId, PlannerSessionId>();
   private toolOptions: DelegateTaskToolOptions;
   private serializedTools: string;
   private server: net.Server | null = null;
@@ -148,13 +158,13 @@ export class OrchestratorMcpServer {
     this.onTokenIssued = options.onTokenIssued;
   }
 
-  private deriveToken(sessionId: string): string {
-    return crypto.createHmac("sha256", this.signingKey).update(sessionId).digest("hex");
+  private deriveToken(slotId: SlotId): string {
+    return crypto.createHmac("sha256", this.signingKey).update(slotId).digest("hex");
   }
 
-  issueToken(sessionId: string): string {
-    const token = this.deriveToken(sessionId);
-    this.issuedSessions.add(sessionId);
+  issueToken(slotId: SlotId): string {
+    const token = this.deriveToken(slotId);
+    this.issuedSessions.add(slotId);
     this.secrets.add(token);
     if (this.onTokenIssued) {
       try {
@@ -283,7 +293,7 @@ export class OrchestratorMcpServer {
     this.emit({ event: "list_changed", clients });
   }
 
-  bindSession(aliasId: string, realSessionId: string): void {
+  bindSession(aliasId: SlotId, realSessionId: PlannerSessionId): void {
     this.sessionAliases.set(aliasId, realSessionId);
   }
 
@@ -295,8 +305,21 @@ export class OrchestratorMcpServer {
     }
   }
 
-  unbindSession(id: string): void {
-    const revoked = new Set<string>([id]);
+  unbindSlot(slotId: SlotId): void {
+    this.sessionAliases.delete(slotId);
+    this.issuedSessions.delete(slotId);
+    for (const client of this.clients) {
+      if (client.authenticated && client.slotId === slotId) {
+        client.socket.destroy();
+      }
+    }
+  }
+
+  unbindSession(id: SlotId | SessionId): void {
+    const revoked = new Set<SlotId>();
+    for (const issued of this.issuedSessions) {
+      if (issued === id) revoked.add(issued);
+    }
     for (const [alias, real] of this.sessionAliases.entries()) {
       if (real === id || alias === id) {
         revoked.add(alias);
@@ -307,15 +330,15 @@ export class OrchestratorMcpServer {
       this.issuedSessions.delete(sid);
     }
     for (const client of this.clients) {
-      if (client.authenticated && revoked.has(client.sessionId)) {
+      if (client.authenticated && client.slotId !== null && revoked.has(client.slotId)) {
         client.socket.destroy();
       }
     }
   }
 
-  buildMcpServerEntry(parentSessionId: string): McpServerStdio {
+  buildMcpServerEntry(slotId: SlotId): McpServerStdio {
     const port = this.getPort();
-    const token = this.issueToken(parentSessionId);
+    const token = this.issueToken(slotId);
     return {
       name: MCP_SERVER_NAME,
       command: process.execPath,
@@ -323,7 +346,7 @@ export class OrchestratorMcpServer {
       env: [
         { name: "SUPERGRAVITY_MCP_PORT", value: String(port) },
         { name: "SUPERGRAVITY_MCP_TOKEN", value: token },
-        { name: "SUPERGRAVITY_PARENT_SESSION_ID", value: parentSessionId },
+        { name: "SUPERGRAVITY_PARENT_SESSION_ID", value: slotId },
       ],
     };
   }
@@ -358,7 +381,7 @@ export class OrchestratorMcpServer {
       socket,
       connection: this.connectionSeq,
       authenticated: false,
-      sessionId: "",
+      slotId: null,
       buffer: "",
     };
     this.clients.add(state);
@@ -368,7 +391,7 @@ export class OrchestratorMcpServer {
       this.emit({
         event: "disconnect",
         connection: state.connection,
-        ...(state.authenticated ? { id: state.sessionId } : {}),
+        ...(state.authenticated && state.slotId !== null ? { id: state.slotId } : {}),
       });
     };
     socket.once("close", cleanup);
@@ -406,12 +429,12 @@ export class OrchestratorMcpServer {
         if (!line) continue;
 
         if (!state.authenticated) {
-          if (!this.authenticate(state, line)) {
+          if (!this.authenticate(state, line) || state.slotId === null) {
             this.emit({ event: "connect", connection: state.connection, status: "rejected" });
             socket.destroy();
             return;
           }
-          this.emit({ event: "connect", connection: state.connection, status: "ok", id: state.sessionId });
+          this.emit({ event: "connect", connection: state.connection, status: "ok", id: state.slotId });
           continue;
         }
 
@@ -437,15 +460,15 @@ export class OrchestratorMcpServer {
       return false;
     }
     const token = nonEmptyString(parsed.token);
-    const sessionId = nonEmptyString(parsed.sessionId);
-    if (!token || !sessionId || !this.issuedSessions.has(sessionId)) {
+    const slotId = parseSlotId(parsed.sessionId);
+    if (!token || slotId === null || !this.issuedSessions.has(slotId)) {
       return false;
     }
-    if (!timingSafeTokenMatch(this.deriveToken(sessionId), token)) {
+    if (!timingSafeTokenMatch(this.deriveToken(slotId), token)) {
       return false;
     }
     state.authenticated = true;
-    state.sessionId = scrubBridgePayload(sessionId, this.secrets);
+    state.slotId = slotId;
     return true;
   }
 
@@ -464,7 +487,8 @@ export class OrchestratorMcpServer {
   }
 
   private async handleJsonRpcLine(state: ClientConnectionState, line: string): Promise<void> {
-    if (!this.issuedSessions.has(state.sessionId)) {
+    const slotId = state.slotId;
+    if (slotId === null || !this.issuedSessions.has(slotId)) {
       state.socket.destroy();
       return;
     }
@@ -493,7 +517,7 @@ export class OrchestratorMcpServer {
       this.emit({
         event: "initialize",
         connection: state.connection,
-        id: state.sessionId,
+        id: slotId,
         ...("protocolVersion" in params ? { protocolVersion: params.protocolVersion } : {}),
         ...("clientInfo" in params ? { clientInfo: params.clientInfo } : {}),
         ...("capabilities" in params ? { capabilities: params.capabilities } : {}),
@@ -532,7 +556,7 @@ export class OrchestratorMcpServer {
         return;
       }
       this.sendResult(state.socket, id, { tools: buildOrchestratorTools(this.toolOptions) });
-      this.emit({ event: "tools/list", connection: state.connection, id: state.sessionId });
+      this.emit({ event: "tools/list", connection: state.connection, id: slotId });
       return;
     }
 
@@ -543,7 +567,7 @@ export class OrchestratorMcpServer {
         this.emit({
           event: "tools/call",
           connection: state.connection,
-          id: state.sessionId,
+          id: slotId,
           tool: toolName ?? "",
           argumentKeys: isRecord(params?.arguments) ? Object.keys(params.arguments) : [],
           outcome,
@@ -566,7 +590,7 @@ export class OrchestratorMcpServer {
         return;
       }
 
-      const parentSessionId = this.sessionAliases.get(state.sessionId);
+      const parentSessionId = this.sessionAliases.get(slotId);
       if (!parentSessionId) {
         callEvent("handler-threw");
         if (hasId) {

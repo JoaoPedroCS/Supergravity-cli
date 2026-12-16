@@ -1,6 +1,7 @@
 import { useShowHints } from "./hint-preference.js";
 import { promptRestRows } from "./app/use-layout-budget.js";
 import type { EditDraft } from "./use-external-editor.js";
+import type { SessionId } from "../domain/ids.js";
 import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text } from "ink";
@@ -63,10 +64,10 @@ export interface SessionSwitcherProps {
   slashFilter?: (name: string) => boolean;
   draftHint?: string | null;
   draftNotice?: string | null;
-  onSelectSession: (sessionId: string) => void;
+  onSelectSession: (sessionId: SessionId) => void;
   onNewSession: () => void;
-  onCancelSession: (sessionId: string) => void;
-  onCloseSession: (sessionId: string) => void;
+  onCancelSession: (sessionId: SessionId) => void;
+  onCloseSession: (sessionId: SessionId) => void;
   initialSelectedKey?: string;
   onSelectedKeyChange?: (key: string) => void;
   sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
@@ -371,7 +372,8 @@ export function SessionSwitcher({
               if (key === NEW_KEY) {
                 onNewSession();
               } else {
-                onSelectSession(key);
+                const target = badges.find((badge) => badge.sessionId === key);
+                if (target) onSelectSession(target.sessionId);
               }
             }}
             onClose={onClose}

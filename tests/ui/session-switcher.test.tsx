@@ -1,3 +1,4 @@
+import { absPath, sid, wsRoot } from "../helpers/ids.js";
 import { HintPreference } from "../../src/ui/hint-preference.js";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -48,9 +49,9 @@ function makeBadges(): BadgeSummary[] {
 
 const idleBadges = (count: number, title = (i: number) => `Session ${i}`): BadgeSummary[] =>
   Array.from({ length: count }, (_, i) => ({
-    sessionId: `s-${i}`,
+    sessionId: sid(`s-${i}`),
     title: title(i),
-    cwd: "/repo",
+    cwd: absPath("/repo"),
     status: "idle",
     badge: "Idle",
     isActive: false,
@@ -516,7 +517,7 @@ describe("SessionSwitcher", () => {
       const agentsDraft = useAgentsDraft({
         client,
         store,
-        launchFolder: "/repo",
+        launchFolder: absPath("/repo"),
         defaults: null,
         closeOverlay: vi.fn(),
         onError: vi.fn(),
@@ -622,8 +623,8 @@ describe("SessionSwitcher", () => {
 
   it("labels rows without redundant [Working]/[Idle]/(active) tags, marks the current one once, and names unnamed sessions", async () => {
     const unnamed: BadgeSummary = {
-      sessionId: "s-untitled",
-      cwd: "/repo",
+      sessionId: sid("s-untitled"),
+      cwd: absPath("/repo"),
       status: "idle",
       badge: "Idle",
       isActive: false,
@@ -678,8 +679,22 @@ describe("SessionSwitcher", () => {
       },
     };
     const twoBadges: BadgeSummary[] = [
-      { sessionId: "s-alpha", title: "Alpha chat", cwd: "/work/alpha", status: "idle", badge: "Idle", isActive: true },
-      { sessionId: "s-beta", title: "Beta chat", cwd: "/work/beta", status: "idle", badge: "Idle", isActive: false },
+      {
+        sessionId: sid("s-alpha"),
+        title: "Alpha chat",
+        cwd: absPath("/work/alpha"),
+        status: "idle",
+        badge: "Idle",
+        isActive: true,
+      },
+      {
+        sessionId: sid("s-beta"),
+        title: "Beta chat",
+        cwd: absPath("/work/beta"),
+        status: "idle",
+        badge: "Idle",
+        isActive: false,
+      },
     ];
 
     it("the header follows the highlighted row without switching; the draft bar keeps the new-session defaults", async () => {
@@ -816,33 +831,33 @@ describe("SessionSwitcher", () => {
   it("nests child Builder sessions under their parent Planner and allows selecting them via keyboard", async () => {
     const badges: BadgeSummary[] = [
       {
-        sessionId: "planner-1",
+        sessionId: sid("planner-1"),
         title: "Refactor API",
-        cwd: "/repo",
+        cwd: absPath("/repo"),
         status: "idle",
         badge: "Idle",
         isActive: true,
         role: "planner",
       },
       {
-        sessionId: "builder-1",
+        sessionId: sid("builder-1"),
         title: "Edit routes",
-        cwd: "/repo",
+        cwd: absPath("/repo"),
         status: "working",
         badge: "Working",
         isActive: false,
         role: "builder",
-        parentSessionId: "planner-1",
+        parentSessionId: sid("planner-1"),
       },
       {
-        sessionId: "builder-orphan",
+        sessionId: sid("builder-orphan"),
         title: "Orphan task",
-        cwd: "/repo",
+        cwd: absPath("/repo"),
         status: "idle",
         badge: "Idle",
         isActive: false,
         role: "builder",
-        parentSessionId: "closed-parent",
+        parentSessionId: sid("closed-parent"),
       },
     ];
     const { props, calls } = switcherProps({ badges, activeSessionId: "planner-1", columns: 90, rows: 24 });
@@ -990,7 +1005,7 @@ describe("SessionsOverlay", () => {
       await client.stop();
       expect(server.invariantErrors).toEqual([]);
     });
-    const oldId = await client.createSession("/work/repo");
+    const oldId = await client.createSession(absPath("/work/repo"));
     store.setActiveSession(oldId);
     setup?.(store, oldId);
     const onClose = vi.fn();
@@ -1001,8 +1016,8 @@ describe("SessionsOverlay", () => {
         <SessionsOverlay
           store={store}
           client={client}
-          workspaceRoot="/work/repo"
-          launchFolder="/work/repo"
+          workspaceRoot={wsRoot("/work/repo")}
+          launchFolder={absPath("/work/repo")}
           activeSessionId={oldId}
           mascotState="idle"
           columns={110}
@@ -1029,14 +1044,14 @@ describe("SessionsOverlay", () => {
     const o = await mountOverlay({
       persistedSessions: [
         {
-          sessionId: "persisted-1",
-          cwd: "/work/repo",
+          sessionId: sid("persisted-1"),
+          cwd: absPath("/work/repo"),
           title: "Saved API work",
           modelId: "gemini-4-neon",
           thoughtLevel: "high",
           modeId: "plan",
         },
-        { sessionId: "persisted-2", cwd: "/work/repo", title: "Drop me" },
+        { sessionId: sid("persisted-2"), cwd: absPath("/work/repo"), title: "Drop me" },
       ],
       onRemovePersistedSession,
     });
@@ -1121,7 +1136,7 @@ describe("SessionsOverlay", () => {
   });
 
   it("shows the Orchestrator tile and branding when a Custom Orchestrator planner is highlighted", async () => {
-    const o = await mountOverlay({}, (store, id) => store.setSessionRole(id, "planner"));
+    const o = await mountOverlay({}, (store, id) => store.setSessionRole(sid(id), "planner"));
     const plain = (o.instance.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
     expect(plain).toContain("OR");
     expect(plain).toContain("Orch");
@@ -1135,13 +1150,13 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
   });
 
   it("updates nested activity in place and keeps attention and sharing across resize", async () => {
-    const workspaceRoot = "/workspace/app";
+    const workspaceRoot = wsRoot("/workspace/app");
     const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: async (cwd) => ({ kind: "folder", cwd }) });
     const { server, client } = createConnectedClient({}, { store });
     await client.start();
-    const planner = await client.createSession(workspaceRoot);
-    const builder = await client.createSession(workspaceRoot);
-    const other = await client.createSession(workspaceRoot);
+    const planner = await client.createSession(absPath(workspaceRoot));
+    const builder = await client.createSession(absPath(workspaceRoot));
+    const other = await client.createSession(absPath(workspaceRoot));
     store.setActiveSession(planner);
     store.setSessionRole(planner, "planner");
     store.setSessionRole(builder, "builder", planner);
@@ -1163,7 +1178,7 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
       title: "Inspect routes",
       status: "in_progress",
     });
-    const tty = await renderTty(<App store={store} client={client} workspaceRoot={workspaceRoot} />, {
+    const tty = await renderTty(<App store={store} client={client} workspaceRoot={wsRoot(workspaceRoot)} />, {
       columns: 120,
       rows: 36,
     });
@@ -1203,11 +1218,11 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
   });
 
   it("groups, previews, closes, restores lazily with saved settings, and keeps a row whose load failed", async () => {
-    const workspaceRoot = "/workspace/app";
+    const workspaceRoot = wsRoot("/workspace/app");
     const openSessionsStore = createInMemoryOpenSessionsStore({
       [workspaceRoot]: [
         {
-          sessionId: "saved-ok",
+          sessionId: sid("saved-ok"),
           cwd: workspaceRoot,
           title: "Saved plan work",
           firstPrompt: "Design the API",
@@ -1215,9 +1230,9 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
           thoughtLevel: "low",
           modeId: "plan",
         },
-        { sessionId: "saved-bad", cwd: workspaceRoot, title: "Broken load" },
+        { sessionId: sid("saved-bad"), cwd: workspaceRoot, title: "Broken load" },
         {
-          sessionId: "saved-warn",
+          sessionId: sid("saved-warn"),
           cwd: workspaceRoot,
           title: "Warn twice",
           modelId: "claude-opus-5-5",
@@ -1240,8 +1255,8 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
       },
     });
     await client.start();
-    const front = await client.createSession(workspaceRoot);
-    const waiting = await client.createSession(workspaceRoot);
+    const front = await client.createSession(absPath(workspaceRoot));
+    const waiting = await client.createSession(absPath(workspaceRoot));
     store.setSessionLocalTitle(front, "Front chat");
     store.setSessionLocalTitle(waiting, "Waiting chat");
     store.setActiveSession(front);
@@ -1420,9 +1435,9 @@ describe("Agents view input, scrolling and loading", () => {
 
   it("shows how many sessions are above and below the visible list", async () => {
     const many: BadgeSummary[] = Array.from({ length: 20 }, (_, i) => ({
-      sessionId: `s-${i}`,
+      sessionId: sid(`s-${i}`),
       title: `Session number ${i}`,
-      cwd: "/repo",
+      cwd: absPath("/repo"),
       status: "idle",
       badge: "Idle",
       isActive: false,
@@ -1468,7 +1483,7 @@ describe("Agents view input, scrolling and loading", () => {
       },
     });
     await client.start();
-    const liveId = await client.createSession("/work/repo");
+    const liveId = await client.createSession(absPath("/work/repo"));
     store.setActiveSession(liveId);
     const onClose = vi.fn();
     let instance!: ReturnType<typeof render>;
@@ -1477,14 +1492,14 @@ describe("Agents view input, scrolling and loading", () => {
         React.createElement(SessionsOverlay, {
           store,
           client,
-          workspaceRoot: "/work/repo",
-          launchFolder: "/work/repo",
+          workspaceRoot: wsRoot("/work/repo"),
+          launchFolder: absPath("/work/repo"),
           activeSessionId: liveId,
           mascotState: "idle",
           columns: 110,
           rows: 24,
           localMeta: {},
-          persistedSessions: [{ sessionId: "persisted-1", cwd: "/work/repo", title: "Saved API work" }],
+          persistedSessions: [{ sessionId: sid("persisted-1"), cwd: absPath("/work/repo"), title: "Saved API work" }],
           onClose,
           onError: vi.fn(),
         }),
@@ -1716,9 +1731,9 @@ describe("Agents rows that share a checkout", () => {
     checkout: CheckoutInfo | undefined,
     extra: Partial<BadgeSummary> = {},
   ): BadgeSummary => ({
-    sessionId,
+    sessionId: sid(sessionId),
     title,
-    cwd: checkout?.cwd ?? "/repo",
+    cwd: absPath(checkout?.cwd ?? "/repo"),
     ...(checkout ? { checkout } : {}),
     status: "idle",
     badge: "Idle",
@@ -1737,7 +1752,7 @@ describe("Agents rows that share a checkout", () => {
       "a Planner and its Builder",
       [
         row("p", "Plan", onGit("/repo"), { role: "planner" }),
-        row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: "p" }),
+        row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: sid("p") }),
       ],
       { Plan: false, Kid: false },
     ],
@@ -1745,7 +1760,7 @@ describe("Agents rows that share a checkout", () => {
       "a team and an unrelated session",
       [
         row("p", "Plan", onGit("/repo"), { role: "planner" }),
-        row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: "p" }),
+        row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: sid("p") }),
         row("o", "Other", onGit("/repo")),
       ],
       { Plan: true, Kid: true, Other: true },
@@ -1837,7 +1852,7 @@ describe("Agents rows that share a checkout", () => {
     const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: read });
     const { server, client } = createConnectedClient({}, { store });
     await client.start();
-    const id = await client.createSession("/work/repo");
+    const id = await client.createSession(absPath("/work/repo"));
     store.setActiveSession(id);
     store.setSessionLocalTitle(id, "Live one");
     let instance!: ReturnType<typeof render>;
@@ -1846,16 +1861,16 @@ describe("Agents rows that share a checkout", () => {
         <SessionsOverlay
           store={store}
           client={client}
-          workspaceRoot="/work/repo"
-          launchFolder="/launch"
+          workspaceRoot={wsRoot("/work/repo")}
+          launchFolder={absPath("/launch")}
           activeSessionId={id}
           mascotState="idle"
           columns={110}
           rows={30}
           localMeta={store.getAllLocalMeta()}
           persistedSessions={[
-            { sessionId: "saved-1", cwd: "/work/repo", title: "Saved one" },
-            { sessionId: "saved-2", cwd: "/elsewhere", title: "Far one" },
+            { sessionId: sid("saved-1"), cwd: absPath("/work/repo"), title: "Saved one" },
+            { sessionId: sid("saved-2"), cwd: absPath("/elsewhere"), title: "Far one" },
           ]}
           onClose={vi.fn()}
           onError={vi.fn()}
@@ -1879,9 +1894,9 @@ describe("Agents rows that share a checkout", () => {
     ]);
     const live = [row("live-1", "Live", checkouts.get("/work/repo/a"))];
     const persisted = [
-      { sessionId: "live-1", cwd: "/work/repo/a", title: "Live" },
-      { sessionId: "saved-1", cwd: "/work/repo/b", title: "Saved teammate" },
-      { sessionId: "saved-2", cwd: "/elsewhere", title: "Other worktree" },
+      { sessionId: sid("live-1"), cwd: absPath("/work/repo/a"), title: "Live" },
+      { sessionId: sid("saved-1"), cwd: absPath("/work/repo/b"), title: "Saved teammate" },
+      { sessionId: sid("saved-2"), cwd: absPath("/elsewhere"), title: "Other worktree" },
     ];
     const merged = mergeOpenSessionBadges(live, persisted, {}, (cwd) => checkouts.get(cwd));
     const sharing = computeCheckoutSharing(merged, {});

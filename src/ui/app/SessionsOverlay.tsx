@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
+import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
 import { resolveModelDisplayName } from "../../domain/models.js";
 import type { Chrome, OrchestratorConfig } from "../../store/local-config.js";
 import { historyReadKeys, type LocalHistoryStore, mergePromptHistory } from "../../store/local-history.js";
@@ -38,9 +39,9 @@ export interface SessionsOverlayProps {
   chrome?: Chrome;
   store: SessionStore;
   client: AcpClientLike;
-  workspaceRoot: string;
-  launchFolder: string;
-  activeSessionId: string | null;
+  workspaceRoot: WorkspaceRoot;
+  launchFolder: AbsolutePath;
+  activeSessionId: SessionId | null;
   mascotState: MascotState;
   mouseEnabled?: boolean;
   columns: number;
@@ -52,7 +53,7 @@ export interface SessionsOverlayProps {
   quotaState?: QuotaViewState | null;
   localMeta: SessionLocalMetaMap;
   persistedSessions?: readonly PersistedOpenSession[];
-  onRemovePersistedSession?: (sessionId: string) => void;
+  onRemovePersistedSession?: (sessionId: SessionId) => void;
   newSessionDefaults?: NewSessionDefaults | null;
   orchestratorConfig?: OrchestratorConfig;
   onSelectCustomOrchestrator?: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
@@ -183,9 +184,9 @@ export function SessionsOverlay({
   const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
   // The session whose `session/load` is in flight. A ref, not state, so two Enters in one
   // stdin chunk see it; any other choice clears it so a late load cannot switch sessions.
-  const loadingSessionIdRef = useRef<string | null>(null);
+  const loadingSessionIdRef = useRef<SessionId | null>(null);
   const handleSelectSession = useCallback(
-    (sessionId: string) => {
+    (sessionId: SessionId) => {
       if (loadingSessionIdRef.current === sessionId) {
         return;
       }
@@ -426,7 +427,7 @@ export function SessionsOverlay({
   ]);
 
   const handleResumeSession = useCallback(
-    (sessionId: string, cwd: string) => {
+    (sessionId: SessionId, cwd: AbsolutePath) => {
       onClose();
       // Read before loading: replayed config updates must not change what is restored.
       const saved = store.getSessionLocalMeta(sessionId);
@@ -447,7 +448,7 @@ export function SessionsOverlay({
   );
 
   const handleCancelSession = useCallback(
-    (sessionId: string) => {
+    (sessionId: SessionId) => {
       if (!store.getSession(sessionId)) {
         return;
       }
@@ -459,7 +460,7 @@ export function SessionsOverlay({
   );
 
   const handleCloseSession = useCallback(
-    (sessionId: string) => {
+    (sessionId: SessionId) => {
       onRemovePersistedSession?.(sessionId);
       if (!store.getSession(sessionId)) {
         return;

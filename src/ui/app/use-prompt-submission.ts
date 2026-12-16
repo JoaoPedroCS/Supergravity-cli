@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl } from "../../acp/remote-control.js";
+import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
 import { type ParsedAutoCompactOverride, parseAutoCompactOverride } from "../../store/auto-compact.js";
 import {
   CHAT_DETAIL_CYCLE,
@@ -47,8 +48,8 @@ export interface PromptSubmissionDeps {
   activeSessionRef: React.RefObject<SessionState | null>;
   localConfigRef: React.RefObject<LocalConfig>;
   newSessionDefaultsRef: React.RefObject<NewSessionDefaults>;
-  workspaceRoot: string;
-  launchFolder: string;
+  workspaceRoot: WorkspaceRoot;
+  launchFolder: AbsolutePath;
   transcriptViewRef?: React.RefObject<{ columns: number; expanded: boolean }>;
   quotaManager?: QuotaManager | undefined;
   remoteControl?: RemoteControl | undefined;
@@ -63,14 +64,14 @@ export interface PromptSubmissionDeps {
   showStatusNotice: (message: string) => void;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
   onRestoreDraft: (draft: Omit<PendingDraft, "id">) => void;
-  onRemovePersistedSession?: (sessionId: string) => void;
+  onRemovePersistedSession?: (sessionId: SessionId) => void;
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: () => void;
 }
 
 export interface PromptSubmissionActions {
   queues: PromptQueues;
-  isQueuePaused: (sessionId: string) => boolean;
+  isQueuePaused: (sessionId: SessionId) => boolean;
   sendInitPrompt: () => void;
   restartBackend: () => void;
   handleSubmitPrompt: (text: string, attachments?: PromptAttachments) => void;
@@ -174,7 +175,7 @@ export function usePromptSubmission({
 
   const sendPromptNow = useCallback(
     (
-      sessionId: string,
+      sessionId: SessionId,
       text: string,
       attachments: PromptAttachments | undefined,
       restoreOnFail: boolean,
