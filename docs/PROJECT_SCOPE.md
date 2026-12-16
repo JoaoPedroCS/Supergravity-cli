@@ -1,6 +1,6 @@
 # Supergravity — Scope, Decisions and History
 
-What sgy is, what it refuses to be and why, then what each version shipped and what bit us. Invariants are in `AGENTS.md`; the per-feature checklist with its tests is in [TEST_FEATURE_MAP.md](./TEST_FEATURE_MAP.md); fix commits are in `git log`; open work is in [PDCA/1-Pre-Plan/PENDING.md](./PDCA/1-Pre-Plan/PENDING.md) and future versions in `PDCA/2-Plan/`. The full behavior spec this file replaced is at `git show 0aaf104:docs/PROJECT_SCOPE.md`.
+What sgy is, what it refuses to be and why, then what each version shipped and what bit us. Invariants are in `AGENTS.md`; the per-feature checklist with its tests is in [TEST_FEATURE_MAP.md](./TEST_FEATURE_MAP.md); fix commits are in `git log`; open work is in [PDCA/1-Pre-Plan/PENDING.md](./PDCA/1-Pre-Plan/PENDING.md) and future versions in `PDCA/2-Plan/`. The full behavior spec this file replaced is at `git show 6ea57f7:docs/PROJECT_SCOPE.md`.
 
 ## Scope
 
@@ -77,7 +77,7 @@ Left out on purpose because of ACP limits or policy. Re-check the ACP-blocked ro
 ## Version history
 
 ### 0.1.0 — first build to npm (4–11 December 2026)
-Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm by hand.
+Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm by hand.
 - **Core:** ACP client with parallel turns, crash recovery (respawn, reload open sessions, restore model/effort/mode), shutdown (`session/cancel` → SIGTERM → SIGKILL, `taskkill /T /F` on Windows); slash gating; images; scrolling transcript; per-model themes and pixel-art tiles; rename from Anti-Friction (state dir `anti-friction/` migrated once, never deleted).
 - **Account and visibility:** `agy usage --json` quota (cached, polled every 5 min, `/quota off`), footer `Ctx:` against `min(model window, auto-compact window)`, `/context`, tabbed settings (`/config`, `/usage`, Stats from `stats.jsonl`).
 - **Pickers:** `/model` with inline effort and a cache-invalidation confirm, `/effort`, `/permissions-mode`, `/color`; default model/effort/mode saved in `config.json`.
@@ -105,34 +105,34 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Piped stdin/stdout used to start the UI and write escapes (now exit 2). Copying inside tmux missed the system clipboard, and an OSC 52-only copy can't be confirmed.
   - Early UX decisions from bugs: a single Ctrl+C quit (now a double press), the first Ctrl+X closed a session (now cancel, then close), a bare `/` or partial `/clear` ran a command (now it only completes).
 
-### 0.2.0 — launch folder, Node 22, production React (PR #6, `a097357`, 12 December 2026)
+### 0.2.0 — launch folder, Node 22, production React (PR #6, `a537216`, 12 December 2026)
 - Sessions open in the launch folder (or `--cwd <dir>`), grouped by project root; the `agy acp` process keeps the shell's folder. Before, they opened at the repo root.
 - Node 22.15+ with a CI floor job.
 - React's production build unless `NODE_ENV` is set, set and removed in one synchronous step so agy and its children see the user's environment. Why: the shipped CLI ran React's dev build.
 - `delegate_task` description names `invoke_subagent` (guidance only).
 - **Difficulties:** an inherited `GIT_DIR`/`GIT_WORK_TREE` made `@` list another repository; a job-level CI guard used `runner.os`, which isn't available there.
 
-### 0.2.1 — orchestrator diagnostics (PR #7, `183e6f5`, 12 December 2026)
+### 0.2.1 — orchestrator diagnostics (PR #7, `b398cc1`, 12 December 2026)
 - Bridge token redacted everywhere (`--debug` had written it); `"mcp"` debug events; `npm run probe:mcp`.
 - Planner attachment facts per slot (attached / connected / listed) in footer `Orch:` and Status; mid-session Custom Orchestrator applies to new sessions only.
 - `--version`/`--help` work from a removed folder; one rule for inherited Git variables; literal black/white pill labels (bold palette black renders gray).
 - **Difficulties:** the "orchestrator never delegates" report is still open (0 of 6 prompts delegated in testing); live diagnosis in [the delegation checks](MANUAL-TESTS.html#orchestrator). Shim retries needed a separate slot per attempt so late connections from a failed attempt cannot bind to the retry. PTY tests could type before raw mode was on.
 
-### 0.3.0 — viewer, long output, mentions, shared checkouts (PR #8, `3533a2b`, 12 December 2026)
+### 0.3.0 — viewer, long output, mentions, shared checkouts (PR #8, `bc14f71`, 12 December 2026)
 - `/view` tool-call pager and honest expand hints; long failing output keeps head and tail.
 - `@` mentions work past the 10,000-entry index (exact path, then name, then fuzzy).
 - Agents view shows branch and `⚠ shared` when two teams work in one checkout (bounded Git lookups, never persisted).
 - User-message escape sequences stripped; unhandled rejections show a banner instead of killing all sessions; Agents drafts recorded in history; tests independent of inherited `NO_COLOR`/`FORCE_COLOR=0`/`TERM=dumb`.
 - **Difficulties:** a partial OSC payload in a kept tail could reach the screen; pager anchoring through resize and batched keys; folders reopened mid-lookup stayed unknown.
 
-### 0.4.0 — `/diff`, SIGHUP and Ctrl+Z, crash-loop guard (PR #9, `ac21e73`, 12 December 2026)
+### 0.4.0 — `/diff`, SIGHUP and Ctrl+Z, crash-loop guard (PR #9, `39997f9`, 12 December 2026)
 - `/diff`: a local, read-only working-tree browser (staged, unstaged, untracked; hunk jumps), reading Git through `src/git/` with plumbing diffs that never rewrite the index, literal pathspecs and configured clean filters switched off. Files whose names aren't valid UTF-8 are listed but not shown.
 - SIGHUP exits 129 like SIGTERM (stats flushed, agy stopped); a signal during startup owns shutdown. `Ctrl+Z` suspends through Ink's `suspendTerminal` and stops the whole job (agy too); Windows shows a notice.
 - The crash-loop guard counts crashes per recovery episode (a settle less than 60 s ago), not per 5 s window.
 - File checkpoints and `/restore` (TUI H6) moved to 0.4.1.
 - **Difficulties:** `git diff` refreshes `.git/index` even with `--no-optional-locks`, so the reader uses `diff-files`/`diff-index`; `--no-ext-diff --no-textconv` don't stop clean filters; a failed filter query must fail closed (only exit 1 means none). Node queues a signal only while it has a listener, so the SIGCONT listener goes in before `kill(0, SIGTSTP)`. Ink resumes raw mode before writing, so sgy's own modes are re-entered after `suspendTerminal` returns (else `bg` writes them to the shell). `stripVTControlCharacters` in tests hides raw C1 sequences: assert on `getLastRawFrame()`. Without `openat`, the untracked-file read is not race-free against an adversary flipping folders.
 
-### 0.5.0 — transcript search, compact chrome, Agents editor, safer text (PR #10, `e5c6028`, 12 December 2026)
+### 0.5.0 — transcript search, compact chrome, Agents editor, safer text (PR #10, `c0db1a8`, 12 December 2026)
 - **Transcript search** (`Ctrl+T`, `/find [text]`): text, failures and edits in one ordered index (session-local LRU, bounded by entries and document size), `Enter`/`↑`/`↓` between hits, `Tab` changes scope, `→` opens the matched call in `/view` at a wrapped offset, `Ctrl+O` toggles that entry. `Esc` restores the saved anchor (entry plus row, or tail); `Ctrl+T` stays at the match. Yields at once to permissions and questions.
 - **Searchable help:** one shortcut catalog keyed by action id (`shortcuts.ts`) feeds help, hints and the queue line. `q` types into the filter; `Esc` clears, then closes. Shortcuts come before commands in the overlay.
 - **Compact chrome** (Settings › Config › Chrome, default standard): a one-line header and a top rule above the prompt; 20 resting chat rows at 80×24 against 15. The header shows the branch or a detached short commit in both modes, dropped first when narrow.
@@ -147,7 +147,7 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Full-suite load made `waitForFrame` time out with the expected frame already drawn; the helper now evaluates the last frame before failing.
   - A link labelled `README.md` that points at GitHub shows `(github.com)` (`.md` is a TLD). Accepted.
 
-### 0.6.0 — external editor, local commands and reliability (PR #11, `968b8d5`, 13 December 2026)
+### 0.6.0 — external editor, local commands and reliability (PR #11, `7bc837f`, 13 December 2026)
 
 - Ctrl+G opens the chat or Agents draft in the external editor on Linux and macOS. Keep image labels intact and discard stale edits. Windows editing awaits console verification. Ctrl+X Ctrl+S and Ctrl+Enter force-send.
 - A standalone `!` in an empty chat prompt enters local command mode. Each session can run one command alongside agy. Command history and output stay local. Transcript replacement stops the child and removes its rows.
@@ -173,7 +173,7 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Unclosed quoted `@` mentions stop at the next word boundary after the cursor so mid-line completion preserves following prose, and literal filenames like `x#L1` win over range probes even in partial indexes.
   - Live theme changes must pass the active palette into effort previews and keep pill fills separate from light foregrounds; inline editors must budget `KeyHints` against remaining row width rather than full terminal width.
 
-### 0.8.0 — concurrent writes, background Builders and terminal layout ([PR #13](https://github.com/JoaoPedroCS/Supergravity-cli/pull/13), `9109b2c`, 14 December 2026)
+### 0.8.0 — concurrent writes, background Builders and terminal layout ([PR #13](https://github.com/JoaoPedroCS/Supergravity-cli/pull/13), `f2ed07e`, 14 December 2026)
 
 - Merged the 0.7.0 changes into the 0.8.0 package history. There was no separate npm release for 0.7.0. Both CLI names report 0.8.0. The tarball contains runtime JavaScript without declarations or source maps.
 - History, session metadata and open sessions replay pending operations against fresh disk state under per-file locks. Strict reads preserve invalid files and dangling links and keep private JSON out of errors.
@@ -187,7 +187,7 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Multiple keys can arrive before a render. Question submission uses current edits and a 250 ms Enter guard. Back derives its position from answer history. Resume IDs keep graphemes intact.
   - Late native tool updates belong to their original turn. Disposing the store cancels activity timers and listeners.
 
-### 0.8.1 — shared engine startup, teardown and offline CI (internal milestone, [PR #14](https://github.com/JoaoPedroCS/Supergravity-cli/pull/14), `b94671c`, 15 December 2026)
+### 0.8.1 — shared engine startup, teardown and offline CI (internal milestone, [PR #14](https://github.com/JoaoPedroCS/Supergravity-cli/pull/14), `6a5db94`, 15 December 2026)
 
 - Internal PDCA milestone; package and CLI versions stay at 0.8.0 with no new public flags or entrypoints.
 - Extracted non-UI startup, session creation and teardown into `src/engine/` (`bootstrapEngine`, `new-session.ts`), keeping Ink mounting, resize, terminal modes and remote-control probes in `src/ui/run-tui.ts`. Startup registers cancellation before preflight, isolates cleanup failures, falls back to authoritative `stopSync()`, and tracks availability, Git, quota and ACP children through bounded termination (including after `/quota off` or a second SIGINT).
@@ -200,7 +200,7 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - A handwritten layer scanner missed regexes after `=>`, parenthesized or asserted dynamic specifiers, inherited `Object.prototype` names, and implicit JSX `react/jsx-runtime` imports; parsing with `@babel/parser` and `@babel/types` before type erasure closed those gaps.
   - Cold isolated runs exposed OSC 11 split-reply ordering races in the alternate-screen test and late exits in preflight signal tests; fixtures now synchronize on OSC 11 fallback or the rendered exit notice and await `main` before restoring spies.
 
-### 0.8.2 — internal headless session driver ([PR #15](https://github.com/JoaoPedroCS/Supergravity-cli/pull/15), `e6c8efa`, 15 December 2026)
+### 0.8.2 — internal headless session driver ([PR #15](https://github.com/JoaoPedroCS/Supergravity-cli/pull/15), `60654a7`, 15 December 2026)
 
 - `npm --silent run headless -- -p "ping" --json` runs one prompt through the shared engine from a source checkout. The scripts stay outside the npm package. Both installed CLI names remain TTY-only at 0.8.0.
 - The driver creates a private state home before migration and a disposable workspace unless given `--cwd`. It supports parallel sessions, restart, resume, cancellation, named event waits and a Planner follow-up while a Builder runs.
@@ -213,7 +213,7 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - A Git process refreshing the Agents view could hold a temporary folder open on Windows. Headless sessions skip those lookups.
   - A single event-loop yield cannot establish that a delegation reached the queue. Cancellation tests wait for a subsequent response on the same MCP socket.
 
-### 0.8.3 — typed boundaries, store invariant checks and ownership models ([PR #16](https://github.com/JoaoPedroCS/Supergravity-cli/pull/16), `e1d1080`, 16 December 2026)
+### 0.8.3 — typed boundaries, store invariant checks and ownership models ([PR #16](https://github.com/JoaoPedroCS/Supergravity-cli/pull/16), `8fd073e`, 16 December 2026)
 
 - Internal PDCA milestone; package and CLI versions stay at 0.8.0 with no wire or disk format changes.
 - Added opaque branded types (`SessionId`, `PlannerSessionId`, `BuilderSessionId`, `TaskId`, `SlotId`, `AbsolutePath`, `WorkspaceRoot`) in `src/domain/ids.ts` with `parse*`/`require*` boundary constructors and `asPlannerSessionId`/`asBuilderSessionId` role narrowers, applied across CLI/workspace resolution, ACP decoding, saved-state stores, and orchestrator delegation/reuse. An AST-based static policy and `tsc --noEmit` negative fixture reject unchecked brand casts outside `src/domain/ids.ts`.
