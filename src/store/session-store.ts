@@ -1,3 +1,9 @@
+import {
+  defaultSessionDiagnostics,
+  sessionViolation,
+  type CheckScope,
+  type SessionDiagnostics,
+} from "./session-invariants.js";
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import { CheckoutCache, type CheckoutReader } from "./checkout-cache.js";
@@ -48,7 +54,7 @@ export interface TurnCompletedEvent {
   usage: TurnUsage;
 }
 
-export interface SessionStoreOptions {
+export interface SessionStoreOptions extends SessionDiagnostics {
   badgeThrottleMs?: number;
   activeEmitIntervalMs?: number;
   localMetaStore?: LocalSessionMetaStore;
@@ -69,6 +75,8 @@ const COALESCED_UPDATE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 export class SessionStore {
+  private readonly reportViolation: SessionDiagnostics["onInvariantViolation"];
+  private reporting = false;
   private readonly sessions = new Map<SessionId, SessionState>();
   private readonly activeListeners = new Set<() => void>();
   private readonly badgeListeners = new Set<() => void>();
@@ -101,6 +109,8 @@ export class SessionStore {
   private checkoutExtras: readonly string[] = [];
 
   constructor(options: SessionStoreOptions = {}) {
+    const { onInvariantViolation = defaultSessionDiagnostics.onInvariantViolation } = options;
+    this.reportViolation = onInvariantViolation;
     this.badgeThrottleMs = options.badgeThrottleMs ?? DEFAULT_BADGE_THROTTLE_MS;
     this.activeEmitIntervalMs = options.activeEmitIntervalMs ?? DEFAULT_ACTIVE_EMIT_INTERVAL_MS;
     this.localMetaStore = options.localMetaStore ?? createInMemorySessionMetaStore(options.initialLocalMeta);
@@ -113,6 +123,33 @@ export class SessionStore {
           this.scheduleBadgeEmit();
         })
       : null;
+  }
+
+  assertInvariants(): void {
+    const message = this.findViolation(this.sessions.values(), "snapshot");
+    if (message) throw new Error(message);
+  }
+
+  private findViolation(sessions: Iterable<SessionState>, scope: CheckScope): string | undefined {
+    if (this.activeSessionId !== null && !this.sessions.has(this.activeSessionId)) {
+      return "Active session is not open";
+    }
+    for (const session of sessions) {
+      const message = sessionViolation(session, scope);
+      if (message) return message;
+    }
+  }
+
+  private checkInvariants(sessions: Iterable<SessionState>, scope: CheckScope = "update"): void {
+    if (!this.reportViolation || this.reporting) return;
+    const message = this.findViolation(sessions, scope);
+    if (!message) return;
+    this.reporting = true;
+    try {
+      this.reportViolation(message);
+    } finally {
+      this.reporting = false;
+    }
   }
 
   getCheckout(cwd: string): CheckoutInfo | undefined {
@@ -364,7 +401,7 @@ export class SessionStore {
       prev?.backgroundTasks !== undefined && session.backgroundTasks === undefined
         ? { backgroundTasks: prev.backgroundTasks }
         : {};
-    this.commitSession(prev, { ...session, ...keepLink, ...keepBackgroundTasks });
+    this.commitSession(prev, { ...session, ...keepLink, ...keepBackgroundTasks }, "snapshot");
     if (session.modelId && !prev) {
       this.persistSettings(session);
     }
@@ -390,7 +427,11 @@ export class SessionStore {
 
   finishLoad(sessionId: SessionId, metadata: SessionMetadata, options: { replayed: boolean }): void {
     this.loadingSessions.delete(sessionId);
-    this.transitionSession(sessionId, (session) => applyFinishLoad(session, metadata, options));
+    this.transitionSession(
+      sessionId,
+      (session) => applyFinishLoad(session, metadata, options),
+      options.replayed ? "update" : "replay",
+    );
   }
 
   resetTranscript(sessionId: SessionId): void {
@@ -417,6 +458,7 @@ export class SessionStore {
       return;
     }
     this.activeSessionId = id;
+    this.checkInvariants([]);
     this.invalidateBadges();
     this.emitActiveNow();
     this.scheduleBadgeEmit();
@@ -434,6 +476,7 @@ export class SessionStore {
     if (wasActive) {
       this.activeSessionId = this.sessions.keys().next().value ?? null;
     }
+    this.checkInvariants([]);
     this.invalidateBadges();
     if (wasActive) {
       this.emitActiveNow();
@@ -463,7 +506,7 @@ export class SessionStore {
       : { nextEntryId: this.updateCtx.nextEntryId, now: this.now, isReplaying: false };
     const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, ctx);
     if (next) {
-      this.commitSession(session, next, COALESCED_UPDATE_KINDS.has(kind));
+      this.commitSession(session, next, "update", COALESCED_UPDATE_KINDS.has(kind));
       if (kind === "current_mode_update" || kind === "config_option_update") {
         this.persistSettingsChange(session, next);
       }
@@ -479,6 +522,7 @@ export class SessionStore {
     this.commitSession(
       session,
       applyCompleteTurn(session, stopReason, usage, ts, () => this.nextEntryId()),
+      session.activeTurn ? "snapshot" : "update",
     );
     this.checkouts?.refresh([session.cwd]);
     if (usage && this.onTurnCompleted && !session.activeTurn?.hidden) {
@@ -567,8 +611,12 @@ export class SessionStore {
   }
 
   setSessionError(sessionId: SessionId, message: string): void {
-    this.transitionSession(sessionId, (session) =>
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.commitSession(
+      session,
       applySessionError(session, message, () => this.nextEntryId(), this.now()),
+      session.activeTurn ? "interruption" : "update",
     );
   }
 
@@ -653,15 +701,20 @@ export class SessionStore {
     this.activityListeners.clear();
   }
 
-  private transitionSession(sessionId: SessionId, fn: (session: SessionState) => SessionState): void {
+  private transitionSession(
+    sessionId: SessionId,
+    fn: (session: SessionState) => SessionState,
+    scope: CheckScope = "update",
+  ): void {
     const session = this.sessions.get(sessionId);
     if (session) {
-      this.commitSession(session, fn(session));
+      this.commitSession(session, fn(session), scope);
     }
   }
 
   private commitBatch(transform: (session: SessionState) => SessionState | null): SessionId[] {
     const affected: SessionId[] = [];
+    const interrupted: SessionState[] | undefined = this.reportViolation ? [] : undefined;
     let activeChanged = false;
     for (const [sessionId, session] of this.sessions.entries()) {
       const next = transform(session);
@@ -672,8 +725,11 @@ export class SessionStore {
       if (sessionId === this.activeSessionId) {
         activeChanged = true;
       }
-      this.sessions.set(sessionId, this.withCachedFirstPrompt(session, next));
+      const stored = this.withCachedFirstPrompt(session, next);
+      this.sessions.set(sessionId, stored);
+      if (session.activeTurn) interrupted?.push(stored);
     }
+    if (interrupted) this.checkInvariants(interrupted, "interruption");
     if (affected.length > 0) {
       this.invalidateBadges();
       if (activeChanged) {
@@ -742,9 +798,15 @@ export class SessionStore {
     return id;
   }
 
-  private commitSession(prev: SessionState | undefined, next: SessionState, coalesce = false): void {
+  private commitSession(
+    prev: SessionState | undefined,
+    next: SessionState,
+    scope: CheckScope = "update",
+    coalesce = false,
+  ): void {
     const stored = this.withCachedFirstPrompt(prev, next);
     this.sessions.set(stored.sessionId, stored);
+    if (this.reportViolation) this.checkInvariants([stored], scope);
     if (
       prev?.activeTurn !== stored.activeTurn ||
       prev?.entries !== stored.entries ||

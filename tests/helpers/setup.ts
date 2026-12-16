@@ -1,6 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { beforeEach } from "vitest";
+import { defaultSessionDiagnostics } from "../../src/store/session-invariants.js";
+
+beforeEach(({ expect }) => {
+  defaultSessionDiagnostics.onInvariantViolation = (message) => {
+    expect.soft(message, "Session invariant violation").toBeUndefined();
+  };
+});
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

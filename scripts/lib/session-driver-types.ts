@@ -222,6 +222,7 @@ export type DriverEvent =
       type: "children_settled";
       sessionId: string;
     })
+  | (DriverEventBase & { type: "invariant_violation"; message: string })
   | (DriverEventBase & {
       type: "invariant_failure";
       sessionId?: string;
@@ -260,6 +261,17 @@ export interface DriverOutputTarget {
   removeListener(event: "error" | "close", listener: (...args: unknown[]) => void): unknown;
   destroyed?: boolean;
   writableEnded?: boolean;
+}
+
+export interface EventWaiter {
+  names: ReadonlySet<DriverEventName>;
+  sessionId?: string;
+  taskId?: string;
+  afterSeq: number;
+  predicate?: (event: DriverEvent) => boolean;
+  resolve: (event: DriverEvent) => void;
+  reject: (error: Error) => void;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 export interface SessionDriverOptions {

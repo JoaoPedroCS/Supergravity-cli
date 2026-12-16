@@ -29,6 +29,7 @@ import {
   type DriverStopReason,
   type DriverTurnResult,
   type DriverWaitOptions,
+  type EventWaiter,
   type ResolvedBounds,
   type SessionCursor,
   type SessionDriverOptions,
@@ -74,17 +75,6 @@ export type {
   DriverWaitOptions,
   SessionDriverOptions,
 } from "./session-driver-types.js";
-
-interface EventWaiter {
-  names: ReadonlySet<DriverEventName>;
-  sessionId?: string;
-  taskId?: string;
-  afterSeq: number;
-  predicate?: (event: DriverEvent) => boolean;
-  resolve: (event: DriverEvent) => void;
-  reject: (error: Error) => void;
-  timer?: ReturnType<typeof setTimeout>;
-}
 
 function defaultSignals(): readonly NodeJS.Signals[] {
   return process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -564,6 +554,11 @@ export class SessionDriver {
           signal: startupAbort.signal,
           diagnostics: {
             ...externalDiagnostics,
+            onInvariantViolation: (message) => {
+              if (this.stopAbort.signal.aborted) return;
+              this.emit({ type: "invariant_violation", message });
+              void this.stop({ error: message });
+            },
             onRedact: (secret) => {
               this.options.onRedact?.(secret);
               externalDiagnostics?.onRedact?.(secret);

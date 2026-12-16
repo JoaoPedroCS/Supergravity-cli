@@ -2629,6 +2629,35 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     expect(t.server.invariantErrors).toEqual([]);
   });
 
+  it.each([true, false])("reports invalid store snapshots only in interactive debug mode (%s)", async (debug) => {
+    let store!: SessionStore;
+    const t = startMain(undefined, {
+      env: { SUPERGRAVITY_DEBUG: debug ? "1" : "0" },
+      onClient: (options) => {
+        store = options.store;
+      },
+    });
+    await t.rendered();
+    const seen: string[] = [];
+    t.internalErrors().subscribe((messages) => seen.push(...messages));
+    store.setPendingPermission(store.getActiveSessionId()!, {
+      sessionId: sid("private-other-id"),
+      toolCallId: "private-tool",
+      title: "private-title",
+      options: [],
+    });
+    t.releaseInk();
+    await t.done;
+    expect(t.server.invariantErrors).toEqual([]);
+    expect(seen).toHaveLength(debug ? 1 : 0);
+    if (debug) {
+      const logPath = t.errs.join("\n").match(/Supergravity debug log: (.+)/)?.[1];
+      const log = fs.readFileSync(logPath!, "utf8");
+      expect(log).toContain("invariant_violation");
+      expect(log + seen.join("")).not.toContain("private-");
+    }
+  });
+
   it("logs each rejection with debug on, redacted, while the UI sees a repeat once; early ones wait for the logger", async () => {
     const secret = "s3cr3t-token-0123456789abcdef";
     let releaseAvailability!: () => void;
