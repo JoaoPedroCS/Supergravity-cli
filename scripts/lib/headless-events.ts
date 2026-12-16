@@ -488,18 +488,36 @@ export function createNdjsonEmitter(
     }
   };
 
+  type TextEvent = Extract<HeadlessEventPayload, { type: "output" | "thought" }>;
+  const pending = new Map<string, TextEvent>();
+
+  const flush = (sessionId?: string) => {
+    for (const [key, event] of pending) {
+      if (sessionId !== undefined && sessionId !== event.sessionId) continue;
+      pending.delete(key);
+      writeEvent(event);
+    }
+  };
+
+  const emit = (payload: HeadlessEventPayload) => {
+    if (resultEmitted) return;
+    if (payload.type === "output" || payload.type === "thought") {
+      const key = `${payload.type}:${payload.sessionId}`;
+      const prior = pending.get(key);
+      pending.set(key, { ...payload, text: (prior?.text ?? "") + payload.text });
+      return;
+    }
+    if (payload.type === "turn_released") flush(payload.sessionId);
+    if (payload.type === "child_completed" && payload.childSessionId) flush(payload.childSessionId);
+    if (payload.type === "stopped" || payload.type === "result") flush();
+    if (payload.type === "result") resultEmitted = true;
+    writeEvent(payload);
+  };
+
   return {
-    emit(payload: HeadlessEventPayload): void {
-      if (payload.type === "result") {
-        if (resultEmitted) return;
-        resultEmitted = true;
-      }
-      writeEvent(payload);
-    },
-    emitFinalResult(payload: Omit<HeadlessResultEvent, "v" | "seq" | "ts" | "type">): void {
-      if (resultEmitted) return;
-      resultEmitted = true;
-      writeEvent({ type: "result", ...payload });
+    emit,
+    emitFinalResult(payload) {
+      emit({ type: "result", ...payload });
     },
     get hasEmittedResult() {
       return resultEmitted;

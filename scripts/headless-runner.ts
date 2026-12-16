@@ -4,7 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SessionStatus } from "../src/types/acp.js";
 import { errorMessage } from "../src/util/guards.js";
-import { stripTerminalControls } from "../src/util/terminal-text.js";
 import {
   createNdjsonEmitter,
   mapDriverEventToHeadless,
@@ -176,7 +175,7 @@ export function parseHeadlessArgs(argv: readonly string[]): HeadlessCliArgs {
         const val = takeString(flag, arg.slice(eq + 1), true);
         if (val !== undefined) assignValueFlag(parsed, flag, val);
       } else {
-        parsed.errors.push(`unknown argument '${stripTerminalControls(arg)}'`);
+        parsed.errors.push("unknown argument");
       }
     }
   }
@@ -569,8 +568,8 @@ if (isDirectMainModule() || isMainModule()) {
     .then((code) => {
       process.exitCode = code;
     })
-    .catch((error) => {
-      process.stderr.write(`headless-runner: ${errorMessage(error)}\n`);
+    .catch(() => {
+      process.stderr.write("headless-runner: unexpected runner failure\n");
       process.exitCode = 1;
     });
 }
