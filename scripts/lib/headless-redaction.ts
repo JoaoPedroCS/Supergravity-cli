@@ -8,7 +8,7 @@ export const DEFAULT_MAX_STDERR_BYTES = 64 * 1024;
 const MIN_SECRET_LENGTH = 16;
 
 const SENSITIVE_KEY_RE =
-  /^(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|auth(?:orization)?|cookie|set[-_]?cookie|credential|private[-_]?key|client[-_]?secret|session[-_]?token|refresh[-_]?token|id[-_]?token|bearer|mcp[-_]?token|supergravity[-_]?mcp[-_]?token)$/i;
+  /^(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|auth(?:orization)?|cookie|set[-_]?cookie|credential|private[-_]?key|client[-_]?secret|access[-_]?token|session[-_]?token|refresh[-_]?token|id[-_]?token|bearer|mcp[-_]?token|supergravity[-_]?mcp[-_]?token)$/i;
 
 const PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 const IMAGE_DATA_URI_RE = /(data:image\/[a-zA-Z0-9.+-]+;base64,)[A-Za-z0-9+/=\s]+/g;
@@ -16,7 +16,7 @@ const BEARER_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
 const KNOWN_TOKEN_PREFIX_RE =
   /\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{10,}|AKIA[0-9A-Z]{16})\b/g;
 const KEY_VALUE_SECRET_RE =
-  /\b(SUPERGRAVITY_MCP_TOKEN|password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
+  /\b(SUPERGRAVITY_MCP_TOKEN|password|passwd|secret|(?:access[_-]?|refresh[_-]?|session[_-]?)?token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)(?:["'])?\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
 const CLI_FLAG_SECRET_RE =
   /(--(?:token|api-key|password|secret|auth|authorization|bearer))(=|\s+)(?:"[^"]*"|'[^']*'|[^\s]+)/gi;
 
@@ -47,7 +47,9 @@ export function createHeadlessRedactor(initialSecrets: readonly string[] = []): 
     if (secrets.size === 0) return text;
     let out = text;
     for (const secret of secrets) {
-      if (out.length < secret.length) continue;
+      const prefix = secret.slice(0, MIN_SECRET_LENGTH);
+      const start = out.lastIndexOf(prefix);
+      if (start >= 0 && secret.startsWith(out.slice(start))) out = out.slice(0, start) + REDACTED;
       if (out.includes(secret)) {
         out = out.replaceAll(secret, REDACTED);
       }
@@ -83,7 +85,12 @@ export function createHeadlessRedactor(initialSecrets: readonly string[] = []): 
       seen.add(node);
 
       if (Array.isArray(node)) {
-        return node.map((item) => visit(item));
+        return node.map((item, index) => {
+          const previous = node[index - 1];
+          return typeof previous === "string" && previous.startsWith("--") && isSensitiveKey(previous.slice(2))
+            ? REDACTED
+            : visit(item);
+        });
       }
 
       if (!isRecord(node)) return node;

@@ -6484,7 +6484,18 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
             sessionId: sid,
             update: {
               sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: `pong ok token=${bridgeToken}` },
+              content: { type: "text", text: `pong ok ${bridgeToken.slice(0, 16)}` },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "usage_update", used: 3200, size: 128_000 },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: bridgeToken.slice(16) },
             },
           });
           child.respond(msg.id!, {
@@ -6544,7 +6555,12 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     const rawStderr = harness.readStderr();
     expect(bridgeToken.length).toBeGreaterThanOrEqual(16);
     // Secrets, sensitive args, and base64 image payloads must never leak to stdout or stderr.
-    for (const leaked of [bridgeToken, "sk-live-secret-key-9876543210", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"]) {
+    for (const leaked of [
+      bridgeToken.slice(0, 16),
+      bridgeToken.slice(16),
+      "sk-live-secret-key-9876543210",
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
+    ]) {
       expect(rawStdout).not.toContain(leaked);
       expect(rawStderr).not.toContain(leaked);
     }
@@ -6851,6 +6867,9 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
 
     const scrubbed = redactor.redactValue({
       token: "tok-123",
+      argv: ["fetch", "--password", "private-argument"],
+      access_token: "opaque-credential",
+      serialized: JSON.stringify({ password: "nested-password" }),
       apiKey: "sk-proj-secret1234567890",
       nested: {
         env: [{ name: "SUPERGRAVITY_MCP_TOKEN", value: "plain-token-value" }],
@@ -6863,6 +6882,9 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     for (const forbidden of [
       secret,
       "tok-123",
+      "private-argument",
+      "opaque-credential",
+      "nested-password",
       "sk-proj-secret1234567890",
       "plain-token-value",
       "QUJDREVGR0hJSktMTU5PUA==",
@@ -6872,6 +6894,7 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
       expect(serialized).not.toContain(forbidden);
     }
     expect(scrubbed.safe).toBe("keep me");
+    expect(redactor.redactText(`truncated ${secret.slice(0, 32)}`)).not.toContain(secret.slice(0, 32));
 
     // Bounded stderr never exceeds maxBytes, never splits multi-byte UTF-8, and redacts secrets.
     const chunks: Buffer[] = [];
