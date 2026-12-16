@@ -5939,6 +5939,16 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     tempDirs.push(outerStateHome);
     fs.mkdirSync(path.join(outerStateHome, "anti-friction"), { recursive: true });
 
+    const foreign = makeInProcessDeps();
+    const invalid = createSessionDriver({
+      stateHome: outerStateHome,
+      signals: false,
+      bootstrapDeps: foreign.bootstrapDeps,
+    });
+    cleanups.push(() => invalid.stop());
+    await expect(invalid.start()).rejects.toMatchObject({ code: "INVALID_STATE" });
+    expect(foreign.servers).toHaveLength(0);
+
     let nextSessionNum = 0;
     let promptCount = 0;
     const { servers, bootstrapDeps } = makeInProcessDeps({
