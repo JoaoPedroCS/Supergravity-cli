@@ -407,7 +407,6 @@ export function takeUtf8Bytes(
 export interface TurnAccumulator {
   turnId: number;
   output: string;
-  capturedBytes: number;
   totalBytes: number;
   truncated: boolean;
   blockedInput?: DriverBlockedInput;
@@ -418,6 +417,8 @@ export interface SessionCursor {
   entryId: string | null;
   textLen: number;
   thoughtLen: number;
+  outputBytes: number;
+  thoughtBytes: number;
   toolStatuses: Map<string, ToolCallStatus>;
   permissionKey: string | null;
   permissionRequestId?: string;
@@ -463,7 +464,9 @@ function latestAssistantEntry(session: SessionState) {
   if (session.activeTurn) return session.activeTurn;
   for (let i = session.entries.length - 1; i >= 0; i -= 1) {
     const entry = session.entries[i]!;
-    if (entry.role === "assistant" && !entry.hidden) return entry;
+    if (entry.hidden) continue;
+    if (entry.role === "user") break;
+    if (entry.role === "assistant") return entry;
   }
   return null;
 }
@@ -485,6 +488,8 @@ export function syncSessionSnapshot(
       entryId: null,
       textLen: 0,
       thoughtLen: 0,
+      outputBytes: 0,
+      thoughtBytes: 0,
       toolStatuses: new Map(),
       permissionKey: null,
       questionKey: null,
@@ -499,46 +504,41 @@ export function syncSessionSnapshot(
       cursor.entryId = entry.id;
       cursor.textLen = 0;
       cursor.thoughtLen = 0;
+      cursor.outputBytes = 0;
+      cursor.thoughtBytes = 0;
+      cursor.questionKey = null;
       cursor.toolStatuses.clear();
     }
     if (entry.text.length > cursor.textLen) {
       const delta = entry.text.slice(cursor.textLen);
       cursor.textLen = entry.text.length;
       const deltaBytes = Buffer.byteLength(delta, "utf8");
-      if (activeTurn) {
-        activeTurn.totalBytes += deltaBytes;
-        const remaining = maxOutputBytes - activeTurn.capturedBytes;
+      const remaining = maxOutputBytes - cursor.outputBytes;
+      cursor.outputBytes += deltaBytes;
+      if (activeTurn) activeTurn.totalBytes += deltaBytes;
+      if (remaining >= 0) {
         const taken = takeUtf8Bytes(delta, remaining);
-        if (taken.truncated) activeTurn.truncated = true;
-        activeTurn.capturedBytes += taken.bytes;
-        activeTurn.output += taken.slice;
-        if (taken.slice.length > 0 || taken.truncated) {
-          emit({
-            type: "output",
-            sessionId: session.sessionId,
-            turnId: activeTurn.turnId,
-            text: taken.slice,
-            truncated: taken.truncated,
-            totalBytes: activeTurn.totalBytes,
-          });
+        if (activeTurn) {
+          activeTurn.output += taken.slice;
+          activeTurn.truncated ||= taken.truncated;
         }
-      } else {
-        const taken = takeUtf8Bytes(delta, maxOutputBytes);
         emit({
           type: "output",
           sessionId: session.sessionId,
+          ...(activeTurn ? { turnId: activeTurn.turnId } : {}),
           text: taken.slice,
           truncated: taken.truncated,
-          totalBytes: deltaBytes,
+          totalBytes: cursor.outputBytes,
         });
       }
     }
 
     const thought = extractThoughtText(session, entry.id);
-    if (thought.length > cursor.thoughtLen) {
+    if (thought.length > cursor.thoughtLen && cursor.thoughtBytes <= maxOutputBytes) {
       const delta = thought.slice(cursor.thoughtLen);
       cursor.thoughtLen = thought.length;
-      const taken = takeUtf8Bytes(delta, maxOutputBytes);
+      const taken = takeUtf8Bytes(delta, maxOutputBytes - cursor.thoughtBytes);
+      cursor.thoughtBytes += Buffer.byteLength(delta);
       emit({
         type: "thought",
         sessionId: session.sessionId,

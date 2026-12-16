@@ -326,7 +326,6 @@ export class SessionDriver {
     const accumulator: TurnAccumulator = {
       turnId,
       output: "",
-      capturedBytes: 0,
       totalBytes: 0,
       truncated: false,
     };
