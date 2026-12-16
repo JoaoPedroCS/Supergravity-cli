@@ -1,21 +1,22 @@
+import type { PlannerSessionId, SessionId, SlotId } from "../domain/ids.js";
 import type { OrchestratorLink } from "../types/acp.js";
 import type { McpBridgeEvent } from "./mcp-server.js";
 
 export type { OrchestratorLink };
 
 interface ConnectionFacts {
-  slot: string;
+  slot: SlotId;
   listed: boolean;
 }
 
 export class OrchestratorLinkTracker {
   private readonly connections = new Map<number, ConnectionFacts>();
-  private readonly slots = new Map<string, string | undefined>();
-  private readonly published = new Map<string, OrchestratorLink>();
+  private readonly slots = new Map<SlotId, PlannerSessionId | undefined>();
+  private readonly published = new Map<SessionId, OrchestratorLink>();
 
-  constructor(private readonly publish: (sessionId: string, link: OrchestratorLink | undefined) => void) {}
+  constructor(private readonly publish: (sessionId: SessionId, link: OrchestratorLink | undefined) => void) {}
 
-  get(sessionId: string): OrchestratorLink | undefined {
+  get(sessionId: SessionId): OrchestratorLink | undefined {
     return this.published.get(sessionId);
   }
 
@@ -23,13 +24,13 @@ export class OrchestratorLinkTracker {
     return this.slots.size > 0;
   }
 
-  begin(slot: string): void {
+  begin(slot: SlotId): void {
     this.slots.set(slot, undefined);
   }
 
-  bind(slot: string, sessionId: string): string[] | null {
+  bind(slot: SlotId, sessionId: PlannerSessionId): SlotId[] | null {
     if (!this.slots.has(slot)) return null;
-    const replaced: string[] = [];
+    const replaced: SlotId[] = [];
     for (const [existingSlot, existingSession] of this.slots) {
       if (existingSlot !== slot && existingSession === sessionId) {
         replaced.push(existingSlot);
@@ -72,14 +73,21 @@ export class OrchestratorLinkTracker {
     }
   }
 
-  drop(id: string): void {
-    for (const [slot, sessionId] of this.slots) {
-      if (slot === id || sessionId === id) this.slots.delete(slot);
+  dropSlot(slot: SlotId): void {
+    this.slots.delete(slot);
+    for (const [connection, facts] of this.connections) {
+      if (!this.slots.has(facts.slot)) this.connections.delete(connection);
+    }
+  }
+
+  dropSession(sessionId: SessionId): void {
+    for (const [slot, boundSessionId] of this.slots) {
+      if (boundSessionId === sessionId) this.slots.delete(slot);
     }
     for (const [connection, facts] of this.connections) {
       if (!this.slots.has(facts.slot)) this.connections.delete(connection);
     }
-    if (this.published.delete(id)) this.publish(id, undefined);
+    if (this.published.delete(sessionId)) this.publish(sessionId, undefined);
   }
 
   reset(): void {
@@ -90,7 +98,7 @@ export class OrchestratorLinkTracker {
     for (const id of sessions) this.publish(id, undefined);
   }
 
-  private refresh(sessionId: string | undefined, force = false): void {
+  private refresh(sessionId: PlannerSessionId | undefined, force = false): void {
     if (sessionId === undefined) return;
     let link: OrchestratorLink = "attached";
     for (const facts of this.connections.values()) {

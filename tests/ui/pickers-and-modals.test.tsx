@@ -1,3 +1,4 @@
+import { absPath, sid, wsRoot } from "../helpers/ids.js";
 import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
 import { Box, render as inkRender } from "ink";
@@ -130,7 +131,7 @@ afterEach(async () => {
 
 function makePermission(overrides: Partial<PendingPermission> = {}): PendingPermission {
   return {
-    sessionId: "sess-1",
+    sessionId: sid("sess-1"),
     toolCallId: "tc-1",
     title: "Run shell command",
     name: "run_command",
@@ -151,8 +152,8 @@ function makePermission(overrides: Partial<PendingPermission> = {}): PendingPerm
 
 function modelSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId: "sess-1",
-    cwd: "/workspace/supergravity",
+    sessionId: sid("sess-1"),
+    cwd: absPath("/workspace/supergravity"),
     title: "Test Session",
     status: "idle",
     modelId: "gemini-4-neon",
@@ -201,8 +202,8 @@ const hydrogenModels = [
 
 function effortSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId: "sess-1",
-    cwd: "/workspace/supergravity",
+    sessionId: sid("sess-1"),
+    cwd: absPath("/workspace/supergravity"),
     title: "Test Session",
     status: "idle",
     modelId: "gemini-4-neon",
@@ -234,8 +235,8 @@ function effortSession(overrides: Partial<SessionState> = {}): SessionState {
 
 function pickerSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId: "sess-1",
-    cwd: "/workspace/supergravity",
+    sessionId: sid("sess-1"),
+    cwd: absPath("/workspace/supergravity"),
     title: "Test Session",
     status: "idle",
     modelId: "gemini-2.5-pro",
@@ -279,8 +280,8 @@ function pickerSession(overrides: Partial<SessionState> = {}): SessionState {
 
 function settingsSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId: "sess-1234",
-    cwd: "/workspace/supergravity",
+    sessionId: sid("sess-1234"),
+    cwd: absPath("/workspace/supergravity"),
     title: "Refactor Settings",
     status: "idle",
     modelId: "gemini-2.5-pro",
@@ -370,7 +371,7 @@ function makeStatsTurns(): TurnStatRecord[] {
   return [
     {
       ts: daysAgo(20),
-      sessionId: "s-old",
+      sessionId: sid("s-old"),
       modelId: "claude-opus-5-5",
       effort: "high",
       inputTokens: 4000,
@@ -382,7 +383,7 @@ function makeStatsTurns(): TurnStatRecord[] {
     },
     {
       ts: daysAgo(2),
-      sessionId: "s-1",
+      sessionId: sid("s-1"),
       modelId: "gemini-2.5-pro",
       effort: "medium",
       inputTokens: 1200,
@@ -394,7 +395,7 @@ function makeStatsTurns(): TurnStatRecord[] {
     },
     {
       ts: daysAgo(1),
-      sessionId: "s-1",
+      sessionId: sid("s-1"),
       modelId: "gemini-2.5-pro",
       effort: "high",
       inputTokens: 2000,
@@ -406,7 +407,7 @@ function makeStatsTurns(): TurnStatRecord[] {
     },
     {
       ts: daysAgo(0),
-      sessionId: "s-2",
+      sessionId: sid("s-2"),
       modelId: "gemini-2.5-pro",
       effort: "high",
       inputTokens: 1000,
@@ -1206,7 +1207,7 @@ describe("new-session settings", () => {
     await client.start();
     let applying: Promise<string[]> | undefined;
     try {
-      const sessionId = await client.createSession("/workspace/app");
+      const sessionId = await client.createSession(absPath("/workspace/app"));
       applying = applySessionSettings(
         client,
         store,
@@ -1231,7 +1232,7 @@ describe("new-session settings", () => {
 
   it("createAndActivateSession activates the new session and reports every refused default in one warning", async () => {
     const client = {
-      createSession: vi.fn(async () => "s-new"),
+      createSession: vi.fn(async () => sid("s-new")),
       setModel: vi.fn(async () => {
         throw new Error("model down");
       }),
@@ -1242,7 +1243,7 @@ describe("new-session settings", () => {
     const store = { getSession: vi.fn(() => undefined), setActiveSession: vi.fn() };
     const onWarning = vi.fn();
     await expect(
-      createAndActivateSession(client, store, "/w", { modelId: "m-x", modeId: "plan" }, onWarning),
+      createAndActivateSession(client, store, absPath("/w"), { modelId: "m-x", modeId: "plan" }, onWarning),
     ).resolves.toBe("s-new");
     expect(store.setActiveSession).toHaveBeenCalledWith("s-new");
     expect(onWarning).toHaveBeenCalledTimes(1);
@@ -1256,7 +1257,7 @@ describe("new-session settings", () => {
     );
     await client.start();
     try {
-      const plainId = await client.createSession("/workspace/app");
+      const plainId = await client.createSession(absPath("/workspace/app"));
       store.setSessionRole(plainId, undefined);
       const plainSession = store.getSession(plainId)!;
       expect(plainSession.role).toBeUndefined();
@@ -1770,7 +1771,7 @@ describe("EffortPicker", () => {
   function turns(effort: string, count: number, totalTokens: number): TurnStatRecord[] {
     return Array.from({ length: count }, (_, i) => ({
       ts: 1000 + i,
-      sessionId: "s-1",
+      sessionId: sid("s-1"),
       modelId: "gemini-4-neon",
       effort,
       inputTokens: totalTokens * 0.4,
@@ -2344,9 +2345,9 @@ function orchestratorConfig(
 
 describe("<ResumePicker />", () => {
   const pastSessions = [
-    { sessionId: "s-planner", cwd: "/w/app", title: "Planner session" },
-    { sessionId: "s-builder", cwd: "/w/app", title: "Ephemeral builder" },
-    { sessionId: "s-normal", cwd: "/w/app", title: "Normal session" },
+    { sessionId: sid("s-planner"), cwd: absPath("/w/app"), title: "Planner session" },
+    { sessionId: sid("s-builder"), cwd: absPath("/w/app"), title: "Ephemeral builder" },
+    { sessionId: sid("s-normal"), cwd: absPath("/w/app"), title: "Normal session" },
   ];
 
   it("gives the shortcut row back to past sessions and keeps the external turns note", async () => {
@@ -2377,7 +2378,7 @@ describe("<ResumePicker />", () => {
         listState: { kind: "populated", sessions: pastSessions },
         localMeta: {
           "s-planner": { role: "planner" },
-          "s-builder": { role: "builder", parentSessionId: "s-planner" },
+          "s-builder": { role: "builder", parentSessionId: sid("s-planner") },
         },
         rows: 20,
         columns: 80,
@@ -2398,12 +2399,32 @@ describe("<ResumePicker />", () => {
           listState: {
             kind: "populated",
             sessions: [
-              { sessionId: "id-invalid-b", cwd: "/w/app", title: "Invalid B", updatedAt: "not-a-date" },
-              { sessionId: "id-tie-b", cwd: "/w/app", title: "Tie B", updatedAt: "2026-12-14T10:00:00.000Z" },
-              { sessionId: "id-missing-a", cwd: "/w/app", title: "Missing A" },
-              { sessionId: "id-newest", cwd: "/w/app", title: "Newest", updatedAt: "2026-12-14T11:55:00.000Z" },
-              { sessionId: "id-tie-a", cwd: "/w/app", title: "Tie A", updatedAt: "2026-12-14T10:00:00.000Z" },
-              { sessionId: "id-oldest", cwd: "/w/app", title: "Oldest", updatedAt: "2026-12-12T12:00:00.000Z" },
+              { sessionId: sid("id-invalid-b"), cwd: absPath("/w/app"), title: "Invalid B", updatedAt: "not-a-date" },
+              {
+                sessionId: sid("id-tie-b"),
+                cwd: absPath("/w/app"),
+                title: "Tie B",
+                updatedAt: "2026-12-14T10:00:00.000Z",
+              },
+              { sessionId: sid("id-missing-a"), cwd: absPath("/w/app"), title: "Missing A" },
+              {
+                sessionId: sid("id-newest"),
+                cwd: absPath("/w/app"),
+                title: "Newest",
+                updatedAt: "2026-12-14T11:55:00.000Z",
+              },
+              {
+                sessionId: sid("id-tie-a"),
+                cwd: absPath("/w/app"),
+                title: "Tie A",
+                updatedAt: "2026-12-14T10:00:00.000Z",
+              },
+              {
+                sessionId: sid("id-oldest"),
+                cwd: absPath("/w/app"),
+                title: "Oldest",
+                updatedAt: "2026-12-12T12:00:00.000Z",
+              },
             ],
           },
           rows: 20,
@@ -2432,8 +2453,8 @@ describe("<ResumePicker />", () => {
     try {
       vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
       const onResume = vi.fn();
-      const rawIdSecond = "session-2026-12-14-\u001b[31mb🐞-9999";
-      const rawIdFirst = "session-2026-12-14-alpha-1111";
+      const rawIdSecond = sid("session-2026-12-14-\u001b[31mb🐞-9999");
+      const rawIdFirst = sid("session-2026-12-14-alpha-1111");
       const view = await mount(
         React.createElement(ResumePicker, {
           listState: {
@@ -2441,19 +2462,19 @@ describe("<ResumePicker />", () => {
             sessions: [
               {
                 sessionId: rawIdSecond,
-                cwd: "/w/app",
+                cwd: absPath("/w/app"),
                 title: "Original second",
                 updatedAt: "2026-12-14T11:00:00.000Z",
               },
               {
                 sessionId: rawIdFirst,
-                cwd: "/w/app",
+                cwd: absPath("/w/app"),
                 title: "Original first",
                 updatedAt: "2026-12-14T11:30:00.000Z",
               },
               {
-                sessionId: "session-2026-12-14-b🐝-other",
-                cwd: "/w/app",
+                sessionId: sid("session-2026-12-14-b🐝-other"),
+                cwd: absPath("/w/app"),
                 title: "Unrelated task",
                 updatedAt: "2026-12-14T11:50:00.000Z",
               },
@@ -2495,14 +2516,14 @@ describe("<ResumePicker />", () => {
             kind: "populated",
             sessions: [
               {
-                sessionId: "very-long-shared-prefix-2026-12-14-alpha",
-                cwd: "/workspace/very/deep/folder",
+                sessionId: sid("very-long-shared-prefix-2026-12-14-alpha"),
+                cwd: absPath("/workspace/very/deep/folder"),
                 title: "Same long session title",
                 updatedAt: "2026-12-14T11:50:00.000Z",
               },
               {
-                sessionId: "very-long-shared-prefix-2026-12-14-beta",
-                cwd: "/workspace/very/deep/folder",
+                sessionId: sid("very-long-shared-prefix-2026-12-14-beta"),
+                cwd: absPath("/workspace/very/deep/folder"),
                 title: "Same long session title",
                 updatedAt: "2026-12-14T11:50:00.000Z",
               },
@@ -2558,13 +2579,13 @@ describe("lazy overlay loading", () => {
   it("opens ModelPicker on the first /model command and closes cleanly on Esc", async () => {
     const { server, store, client } = createConnectedClient();
     await client.start();
-    const sessionId = await client.createSession("/workspace/app");
+    const sessionId = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sessionId);
 
     let instance!: ReturnType<typeof render>;
     try {
       await act(async () => {
-        instance = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }));
+        instance = render(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }));
       });
       await act(async () => {
         instance.stdin.write("/model");
@@ -2783,14 +2804,14 @@ describe("SettingsModal tabs, colors and motion", () => {
     let view: Awaited<ReturnType<typeof renderTty>> | undefined;
     try {
       await client.start();
-      const sessionId = await client.createSession(tmpDir);
+      const sessionId = await client.createSession(absPath(tmpDir));
       await client.setConfigOption(sessionId, "mode", "auto");
       store.setActiveSession(sessionId);
       view = await renderTty(
         React.createElement(App, {
           store,
           client,
-          workspaceRoot: tmpDir,
+          workspaceRoot: wsRoot(tmpDir),
           localConfigStore,
           detectedBackground: "dark",
         }),
@@ -3545,8 +3566,8 @@ describe("resume picker filter", () => {
           listState: {
             kind: "populated",
             sessions: [
-              { sessionId: "s-auth", cwd: "/w/app", title: "Fix auth flow" },
-              { sessionId: "s-docs", cwd: "/w/app", title: "Write docs" },
+              { sessionId: sid("s-auth"), cwd: absPath("/w/app"), title: "Fix auth flow" },
+              { sessionId: sid("s-docs"), cwd: absPath("/w/app"), title: "Write docs" },
             ],
           },
           rows: 20,
@@ -3719,7 +3740,7 @@ describe("CopyPicker labels", () => {
 
 describe("permission modal in short terminals", () => {
   const editPermission: PendingPermission = {
-    sessionId: "s",
+    sessionId: sid("s"),
     toolCallId: "t",
     title: "Edit index.ts",
     name: "replace_file_content",
@@ -3782,7 +3803,7 @@ describe("permission Enter guard", () => {
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const onSelect = vi.fn();
     const request = (toolCallId: string): PendingPermission => ({
-      sessionId: "s",
+      sessionId: sid("s"),
       toolCallId,
       title: "Run",
       name: "run_command",

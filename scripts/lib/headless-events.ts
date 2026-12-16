@@ -233,6 +233,7 @@ export type HeadlessEvent =
       type: "children_settled";
       sessionId: string;
     })
+  | (HeadlessEventBase & { type: "invariant_violation"; message: string })
   | (HeadlessEventBase & {
       type: "invariant_failure";
       sessionId?: string;
@@ -429,6 +430,8 @@ export function mapDriverEventToHeadless(event: DriverEvent): HeadlessEventPaylo
       };
     case "children_settled":
       return { type: "children_settled", sessionId: event.sessionId };
+    case "invariant_violation":
+      return { type: event.type, message: event.message };
     case "invariant_failure":
       return {
         type: "invariant_failure",

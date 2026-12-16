@@ -390,6 +390,7 @@ export async function main(
       ...(deps.localConfigStore ? { localConfigStore: deps.localConfigStore } : {}),
       ...(deps.statsStore ? { statsStore: deps.statsStore } : {}),
       diagnostics: {
+        onInternalError: internalErrors.report,
         onTeardownReady: installFullHandlers,
         onDebugLogger: (logger) => {
           debugLogger = logger;

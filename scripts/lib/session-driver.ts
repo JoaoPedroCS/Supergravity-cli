@@ -1,3 +1,4 @@
+import { parseSessionId, requireAbsolutePath, requireSessionId, type SessionId } from "../../src/domain/ids.js";
 import type { McpBridgeEvent } from "../../src/acp/mcp-server.js";
 import type { BackgroundTaskEvent } from "../../src/acp/orchestrator.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
@@ -7,8 +8,10 @@ import { errorMessage } from "../../src/util/guards.js";
 import {
   applyAndVerifySessionSettings,
   clampPositiveInt,
+  installDriverProcessGuards,
   isOutstandingChildStatus,
   matchesDriverEvent,
+  raceWithDriverBound,
   resolveBounds,
   syncSessionSnapshot,
   verifyEffectiveMode,
@@ -18,7 +21,6 @@ import {
   type DriverEventName,
   type DriverEventPayload,
   type DriverPermissionPolicy,
-  type DriverProcessTarget,
   type DriverResumeOptions,
   type DriverResumeResult,
   type DriverSendOptions,
@@ -28,6 +30,7 @@ import {
   type DriverStopReason,
   type DriverTurnResult,
   type DriverWaitOptions,
+  type EventWaiter,
   type ResolvedBounds,
   type SessionCursor,
   type SessionDriverOptions,
@@ -73,21 +76,6 @@ export type {
   DriverWaitOptions,
   SessionDriverOptions,
 } from "./session-driver-types.js";
-
-interface EventWaiter {
-  names: ReadonlySet<DriverEventName>;
-  sessionId?: string;
-  taskId?: string;
-  afterSeq: number;
-  predicate?: (event: DriverEvent) => boolean;
-  resolve: (event: DriverEvent) => void;
-  reject: (error: Error) => void;
-  timer?: ReturnType<typeof setTimeout>;
-}
-
-function defaultSignals(): readonly NodeJS.Signals[] {
-  return process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
-}
 
 export class SessionDriver {
   private readonly options: SessionDriverOptions;
@@ -164,7 +152,8 @@ export class SessionDriver {
   }
 
   getSession(sessionId?: string): SessionState | undefined {
-    const target = sessionId ?? this._sessionId;
+    const raw = sessionId ?? this._sessionId;
+    const target = raw ? parseSessionId(raw) : null;
     if (!target || !this._engine) return undefined;
     return this._engine.store.getSession(target);
   }
@@ -177,8 +166,12 @@ export class SessionDriver {
   getOutstandingChildTasks(parentSessionId?: string): BackgroundTaskSummary[] {
     const orch = this._engine?.client.orchestrator;
     if (!orch) return [];
-    const tasks = parentSessionId !== undefined ? orch.getBackgroundTasks(parentSessionId) : orch.getBackgroundTasks();
-    return tasks.filter((t) => isOutstandingChildStatus(t.status));
+    if (parentSessionId !== undefined) {
+      const parsed = parseSessionId(parentSessionId);
+      if (parsed === null) return [];
+      return orch.getBackgroundTasks(parsed).filter((t) => isOutstandingChildStatus(t.status));
+    }
+    return orch.getBackgroundTasks().filter((t) => isOutstandingChildStatus(t.status));
   }
 
   hasOutstandingChildWork(parentSessionId?: string): boolean {
@@ -242,9 +235,9 @@ export class SessionDriver {
     }
   }
 
-  async createSession(options: DriverCreateSessionOptions = {}): Promise<string> {
+  async createSession(options: DriverCreateSessionOptions = {}): Promise<SessionId> {
     const engine = this.requireEngine();
-    const targetCwd = options.cwd ?? engine.launchFolder;
+    const targetCwd = options.cwd !== undefined ? requireAbsolutePath(options.cwd, "cwd") : engine.launchFolder;
     const createTask = (async () => {
       const role = options.settings?.role;
       const sid = await engine.client.createSession(targetCwd, role !== undefined ? { role } : undefined);
@@ -263,23 +256,25 @@ export class SessionDriver {
 
   async closeSession(sessionId: string, options?: { timeoutMs?: number }): Promise<void> {
     const engine = this.requireEngine();
+    const validId = requireSessionId(sessionId, "sessionId");
     const timeoutMs = clampPositiveInt(options?.timeoutMs, this.bounds.shutdownTimeoutMs);
     const closeTask = (async () => {
-      await engine.client.closeSession(sessionId);
-      engine.store.removeSession(sessionId);
-      this.expectedModes.delete(sessionId);
-      this.cursors.delete(sessionId);
-      if (this._sessionId === sessionId) {
+      await engine.client.closeSession(validId);
+      engine.store.removeSession(validId);
+      this.expectedModes.delete(validId);
+      this.cursors.delete(validId);
+      if (this._sessionId === validId) {
         this._sessionId = engine.store.getActiveSessionId();
       }
     })();
     closeTask.catch(() => {});
-    await this.raceWithBound(closeTask, timeoutMs, `Closing session ${sessionId}`);
+    await this.raceWithBound(closeTask, timeoutMs, `Closing session ${validId}`);
   }
 
   async send(text: string, options: DriverSendOptions = {}): Promise<DriverTurnResult> {
     const engine = this.requireEngine();
-    const targetSessionId = options.sessionId ?? this._sessionId;
+    const rawTarget = options.sessionId ?? this._sessionId;
+    const targetSessionId = rawTarget ? parseSessionId(rawTarget) : null;
     if (!targetSessionId) {
       throw new SessionDriverError("NOT_STARTED", "No active session to send prompt to");
     }
@@ -443,29 +438,30 @@ export class SessionDriver {
 
   async resume(sessionId: string, options: DriverResumeOptions = {}): Promise<DriverResumeResult> {
     const engine = this.requireEngine();
-    const targetCwd = options.cwd ?? engine.launchFolder;
+    const validId = requireSessionId(sessionId, "sessionId");
+    const targetCwd = options.cwd !== undefined ? requireAbsolutePath(options.cwd, "cwd") : engine.launchFolder;
     const timeoutMs = clampPositiveInt(options.timeoutMs, this.bounds.waitTimeoutMs);
 
     const loadTask = (async () => {
-      await engine.client.loadSession(sessionId, targetCwd);
+      await engine.client.loadSession(validId, targetCwd);
       let warnings: string[] = [];
       if (options.restoreSettings !== false) {
-        const saved = engine.store.getSessionLocalMeta(sessionId);
-        warnings = await restoreSessionSettings(engine.client, engine.store, sessionId, saved);
+        const saved = engine.store.getSessionLocalMeta(validId);
+        warnings = await restoreSessionSettings(engine.client, engine.store, validId, saved);
       }
-      engine.store.setActiveSession(sessionId);
-      this._sessionId = sessionId;
+      engine.store.setActiveSession(validId);
+      this._sessionId = validId;
       this.syncAllSessions();
-      await this.verifySettings(engine, sessionId, options.settings);
-      const effectiveMode = options.settings?.modeId ?? (engine.store.getSession(sessionId)?.modeId || undefined);
-      this.expectedModes.set(sessionId, effectiveMode);
+      await this.verifySettings(engine, validId, options.settings);
+      const effectiveMode = options.settings?.modeId ?? (engine.store.getSession(validId)?.modeId || undefined);
+      this.expectedModes.set(validId, effectiveMode);
       return warnings;
     })();
     loadTask.catch(() => {});
 
-    const warnings = await this.raceWithBound(loadTask, timeoutMs, `Resuming session ${sessionId}`);
-    this.emit({ type: "session_resumed", sessionId, cwd: targetCwd, warnings });
-    return { sessionId, cwd: targetCwd, warnings };
+    const warnings = await this.raceWithBound(loadTask, timeoutMs, `Resuming session ${validId}`);
+    this.emit({ type: "session_resumed", sessionId: validId, cwd: targetCwd, warnings });
+    return { sessionId: validId, cwd: targetCwd, warnings };
   }
 
   async cancel(sessionId?: string, options?: { timeoutMs?: number }): Promise<void> {
@@ -474,7 +470,8 @@ export class SessionDriver {
       return;
     }
     const engine = this.requireEngine();
-    const targetSessionId = sessionId ?? this._sessionId;
+    const rawTarget = sessionId ?? this._sessionId;
+    const targetSessionId = rawTarget ? parseSessionId(rawTarget) : null;
     if (!targetSessionId) {
       throw new SessionDriverError("NOT_STARTED", "No active session to cancel");
     }
@@ -554,6 +551,11 @@ export class SessionDriver {
           signal: startupAbort.signal,
           diagnostics: {
             ...externalDiagnostics,
+            onInvariantViolation: (message) => {
+              if (this.stopAbort.signal.aborted) return;
+              this.emit({ type: "invariant_violation", message });
+              void this.stop({ error: message });
+            },
             onRedact: (secret) => {
               this.options.onRedact?.(secret);
               externalDiagnostics?.onRedact?.(secret);
@@ -637,7 +639,7 @@ export class SessionDriver {
 
   private async verifySettings(
     engine: BootstrappedEngine,
-    sessionId: string,
+    sessionId: SessionId,
     settings: DriverSessionSettings | undefined,
     emitApplied = true,
   ): Promise<void> {
@@ -665,7 +667,8 @@ export class SessionDriver {
 
   private handleBridgeEvent(bridgeEvent: McpBridgeEvent): void {
     const id = "id" in bridgeEvent && typeof bridgeEvent.id === "string" ? bridgeEvent.id : undefined;
-    const sessionId = id && this._engine?.store.getSession(id) ? id : undefined;
+    const sessionId =
+      id && this._engine?.store.listSessions().some((session) => String(session.sessionId) === id) ? id : undefined;
     this.emit({
       type: "bridge",
       ...(sessionId ? { sessionId } : {}),
@@ -805,62 +808,14 @@ export class SessionDriver {
     }
   }
 
-  private async raceWithBound<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let onStopAbort: (() => void) | undefined;
-    let timedOutError: SessionDriverError | null = null;
-    let teardownPromise: Promise<void> | null = null;
-    const stopSignal = this.stopAbort.signal;
-    const stopError = (): Error =>
-      stopSignal.reason instanceof Error
-        ? stopSignal.reason
-        : new SessionDriverError("STOPPED", "SessionDriver stopped");
-
-    const boundPromise = new Promise<never>((_resolve, reject) => {
-      let settled = false;
-      const fail = (error: Error): void => {
-        if (settled) return;
-        settled = true;
-        if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
-        reject(error);
-      };
-
-      if (stopSignal.aborted) {
-        fail(stopError());
-        return;
-      }
-      onStopAbort = () => fail(stopError());
-      stopSignal.addEventListener("abort", onStopAbort, { once: true });
-
-      timer = setTimeout(() => {
-        if (settled) return;
-        if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
-        const err = new SessionDriverError("WAIT_TIMEOUT", `${label} timed out after ${timeoutMs}ms`);
-        timedOutError = err;
-        if (this.bounds.teardownOnTimeout) {
-          teardownPromise = this.stop({ reason: "timeout", error: err.message });
-          void teardownPromise.finally(() => fail(err));
-        } else {
-          fail(err);
-        }
-      }, timeoutMs);
-      timer.unref?.();
+  private raceWithBound<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+    return raceWithDriverBound(promise, {
+      timeoutMs,
+      label,
+      stopSignal: this.stopAbort.signal,
+      teardownOnTimeout: this.bounds.teardownOnTimeout,
+      onTimeoutStop: (message) => this.stop({ reason: "timeout", error: message }),
     });
-
-    try {
-      const value = await Promise.race([promise, boundPromise]);
-      if (timedOutError) {
-        if (teardownPromise) await teardownPromise;
-        throw timedOutError;
-      }
-      if (stopSignal.aborted) {
-        throw stopError();
-      }
-      return value;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      if (onStopAbort) stopSignal.removeEventListener("abort", onStopAbort);
-    }
   }
 
   private async stopEngineOnly(): Promise<void> {
@@ -906,42 +861,20 @@ export class SessionDriver {
 
   private installProcessGuards(): void {
     this.removeProcessGuards();
-    const procTarget: DriverProcessTarget = this.options.processTarget ?? process;
-    const signals = this.options.signals === false ? [] : (this.options.signals ?? defaultSignals());
-
-    for (const sig of signals) {
-      const handler = () => {
-        void this.stop({ reason: "signal", error: `Received signal ${sig}` });
-      };
-      procTarget.on(sig, handler);
-      this.guardUnsubs.push(() => procTarget.removeListener(sig, handler));
-    }
-
-    const onExit = () => {
-      try {
-        (this.activeTeardown ?? this._engine)?.stopSync();
-      } catch {}
-      this._isolation?.cleanup({ keepState: this.options.preserveStateOnStop ?? false });
-    };
-    procTarget.on("exit", onExit);
-    this.guardUnsubs.push(() => procTarget.removeListener("exit", onExit));
-
-    const out = this.options.outputStream;
-    if (out) {
-      const onBrokenStdout = (err?: unknown) => {
-        const message = err ? `Output stream failed: ${errorMessage(err)}` : "Output stream closed";
-        void this.stop({ reason: "broken_stdout", error: message });
-      };
-      out.on("error", onBrokenStdout);
-      out.on("close", onBrokenStdout);
-      this.guardUnsubs.push(() => {
-        out.removeListener("error", onBrokenStdout);
-        out.removeListener("close", onBrokenStdout);
-      });
-      if (out.destroyed || out.writableEnded) {
-        onBrokenStdout();
-      }
-    }
+    this.guardUnsubs = installDriverProcessGuards({
+      ...(this.options.processTarget !== undefined ? { processTarget: this.options.processTarget } : {}),
+      ...(this.options.signals !== undefined ? { signals: this.options.signals } : {}),
+      ...(this.options.outputStream !== undefined ? { outputStream: this.options.outputStream } : {}),
+      onStop: (reason, error) => {
+        void this.stop({ reason, error });
+      },
+      onExit: () => {
+        try {
+          (this.activeTeardown ?? this._engine)?.stopSync();
+        } catch {}
+        this._isolation?.cleanup({ keepState: this.options.preserveStateOnStop ?? false });
+      },
+    });
   }
 
   private removeProcessGuards(): void {

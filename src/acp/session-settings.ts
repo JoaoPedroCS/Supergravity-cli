@@ -1,3 +1,4 @@
+import type { SessionId } from "../domain/ids.js";
 import { baseModelId, isOrchestratorModel } from "../domain/models.js";
 import type { SessionSettings } from "../store/local-session-meta.js";
 import type { SessionStore } from "../store/session-store.js";
@@ -12,8 +13,8 @@ export interface NewSessionDefaults {
 }
 
 export interface SessionSettingsClient {
-  setModel(sessionId: string, modelId: string): Promise<void>;
-  setConfigOption(sessionId: string, configId: string, value: string): Promise<void>;
+  setModel(sessionId: SessionId, modelId: string): Promise<void>;
+  setConfigOption(sessionId: SessionId, configId: string, value: string): Promise<void>;
 }
 
 function levelsFor(session: SessionState, modelId: string): string[] | null {
@@ -46,7 +47,7 @@ export function captureSessionSettings(
 export async function applySessionSettings(
   client: SessionSettingsClient,
   store: Pick<SessionStore, "getSession">,
-  sessionId: string,
+  sessionId: SessionId,
   defaults: NewSessionDefaults,
   opts: { missingModel: "warn" | "skip"; signal?: AbortSignal },
 ): Promise<string[]> {
@@ -134,7 +135,7 @@ export async function applySessionSettings(
 export function restoreSessionSettings(
   client: SessionSettingsClient,
   store: Pick<SessionStore, "getSession">,
-  sessionId: string,
+  sessionId: SessionId,
   saved: SessionSettings | undefined,
 ): Promise<string[]> {
   if (!saved) {

@@ -1,6 +1,7 @@
 import { execFile, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { requireAbsolutePath, requireWorkspaceRoot, type AbsolutePath, type WorkspaceRoot } from "../domain/ids.js";
 import { killChildProcessSync, terminateChildProcess, type TerminationHandle } from "./agy-command.js";
 
 const GIT_TIMEOUT_MS = 5_000;
@@ -138,7 +139,7 @@ export async function resolveWorkspaceRoot(
   cwd: string = process.cwd(),
   gitRootRunner?: GitRootRunner,
   options?: WorkspaceLookupOptions,
-): Promise<string> {
+): Promise<WorkspaceRoot> {
   const tracker = options ? createGitLookupTracker(options) : undefined;
   if (tracker && options?.onTermination) {
     options.onTermination({ stop: () => tracker.stop(), stopSync: () => tracker.stopSync() });
@@ -154,7 +155,7 @@ export async function resolveWorkspaceRoot(
         try {
           const gitPath = await fs.promises.stat(path.join(dir, ".git"));
           if (gitPath.isDirectory()) {
-            return fs.realpathSync(dir);
+            return requireWorkspaceRoot(fs.realpathSync(dir), "workspace root");
           }
           useGit = true;
           break;
@@ -177,13 +178,13 @@ export async function resolveWorkspaceRoot(
             : await gitRootRunner(targetCwd, GIT_TIMEOUT_MS)
           : await runGitRoot(targetCwd, GIT_TIMEOUT_MS, tracker);
         if (toplevel.length > 0) {
-          return fs.realpathSync(toplevel);
+          return requireWorkspaceRoot(fs.realpathSync(toplevel), "workspace root");
         }
       } catch (error) {
         if (tracker?.aborted) throw error;
       }
     }
-    return fs.realpathSync(targetCwd);
+    return requireWorkspaceRoot(fs.realpathSync(targetCwd), "workspace root");
   } finally {
     tracker?.dispose();
   }
@@ -282,8 +283,8 @@ export async function gitEnvForFolder(
 }
 
 export interface LaunchFolders {
-  sessionFolder: string;
-  projectRoot: string;
+  sessionFolder: AbsolutePath;
+  projectRoot: WorkspaceRoot;
 }
 
 export async function resolveLaunchFolders(
@@ -291,11 +292,13 @@ export async function resolveLaunchFolders(
   gitRootRunner?: GitRootRunner,
   options?: WorkspaceLookupOptions,
 ): Promise<LaunchFolders> {
-  const sessionFolder = fs.realpathSync(dir);
+  const sessionFolder = requireAbsolutePath(fs.realpathSync(dir), "session folder");
   const projectRoot = await resolveWorkspaceRoot(sessionFolder, gitRootRunner, options);
   return {
     sessionFolder,
-    projectRoot: isResolvedPathUnderRoot(sessionFolder, projectRoot) ? projectRoot : sessionFolder,
+    projectRoot: isResolvedPathUnderRoot(sessionFolder, projectRoot)
+      ? projectRoot
+      : requireWorkspaceRoot(sessionFolder, "workspace root"),
   };
 }
 

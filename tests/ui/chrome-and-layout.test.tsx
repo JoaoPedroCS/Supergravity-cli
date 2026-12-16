@@ -1,3 +1,5 @@
+import { absPath, builderSid, plannerSid, sid, tid, wsRoot } from "../helpers/ids.js";
+import type { SessionId } from "../../src/domain/ids.js";
 import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
 import fs from "node:fs";
@@ -132,7 +134,7 @@ const eight = stepsOf(8, 6);
 const steps8 = stepsOf(8, 3);
 
 function dockSession(over: Partial<SessionState> = {}): SessionState {
-  return { ...createSessionState("s-1", "/workspace/app"), status: "working", ...over };
+  return { ...createSessionState(sid("s-1"), absPath("/workspace/app")), status: "working", ...over };
 }
 
 async function frameOf(node: React.JSX.Element): Promise<string> {
@@ -178,7 +180,7 @@ function useAppHarness() {
   }): Promise<AppHarness> {
     const { server, store, client } = createConnectedClient({}, { store: opts.store });
     await client.start();
-    const sessionId = await client.createSession("/workspace/app");
+    const sessionId = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sessionId);
     if (opts.session) store.upsertSession({ ...store.getSession(sessionId)!, ...opts.session });
     let dir: string | undefined;
@@ -200,7 +202,7 @@ function useAppHarness() {
       React.createElement(App, {
         store,
         client,
-        workspaceRoot: "/workspace/app",
+        workspaceRoot: wsRoot("/workspace/app"),
         ...(quotaManager ? { quotaManager } : {}),
         ...(localConfigStore ? { localConfigStore } : {}),
       }),
@@ -510,14 +512,14 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
       columns: 100,
       rows: 31,
       setup: (store, id) => {
-        store.setSessionLocalTitle(id, "Long chat");
+        store.setSessionLocalTitle(sid(id), "Long chat");
         for (let i = 1; i <= 20; i += 1) {
-          store.beginTurn(id, `Message ${i}`);
-          store.applySessionUpdate(id, {
+          store.beginTurn(sid(id), `Message ${i}`);
+          store.applySessionUpdate(sid(id), {
             sessionUpdate: "agent_message_chunk",
             content: { type: "text", text: `Reply ${i}\nsecond line` },
           });
-          store.completeTurn(id, "end_turn");
+          store.completeTurn(sid(id), "end_turn");
         }
       },
       waitFor: "Reply 20",
@@ -574,7 +576,7 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
     if (row.session) {
       const patch = row.session(h.sessionId);
       await act(async () => {
-        h.store.upsertSession({ ...h.store.getSession(h.sessionId)!, ...patch });
+        h.store.upsertSession({ ...h.store.getSession(sid(h.sessionId))!, ...patch });
       });
     }
     if (row.setup) {
@@ -608,8 +610,8 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
     const h = await mount({ columns: 80, rows: 24, store });
     expect(readCheckout).toHaveBeenCalledWith("/workspace/app");
     await act(async () => {
-      store.upsertSession(createSessionState("second", "/workspace/other"));
-      store.setActiveSession("second");
+      store.upsertSession(createSessionState(sid("second"), absPath("/workspace/other")));
+      store.setActiveSession(sid("second"));
     });
     await waitForFrame(h.getLastFrame, (f) => f.includes("current-branch"));
     await act(async () => first.resolve());
@@ -634,7 +636,7 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
         const { render: inkRender } = await import("ink");
         const { server, store, client } = createConnectedClient();
         await client.start();
-        const sessionId = await client.createSession("/workspace/app");
+        const sessionId = await client.createSession(absPath("/workspace/app"));
         store.setActiveSession(sessionId);
         store.upsertSession({ ...store.getSession(sessionId)!, entries: makeLongEntries(4) });
         const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
@@ -649,7 +651,7 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
         });
         let inst!: ReturnType<typeof inkRender>;
         await act(async () => {
-          inst = inkRender(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }), {
+          inst = inkRender(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }), {
             stdout: stdout as unknown as NodeJS.WriteStream,
             stdin: stdin as unknown as NodeJS.ReadStream,
             debug: true,
@@ -693,9 +695,9 @@ describe("background attention (real <App />)", () => {
     localConfigStore.update({ notifications });
     const { server, store, client } = createConnectedClient();
     await client.start();
-    const ids: Record<string, string> = {};
+    const ids: Record<string, SessionId> = {};
     for (const name of ["Front", "Alpha", "Beta", "Gamma", "Delta"]) {
-      ids[name] = await client.createSession("/workspace/app");
+      ids[name] = await client.createSession(absPath("/workspace/app"));
       store.setSessionLocalTitle(ids[name]!, name);
     }
     store.setActiveSession(ids.Front!);
@@ -707,7 +709,7 @@ describe("background attention (real <App />)", () => {
       return true;
     }) as never);
     const tty = await renderTty(
-      React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore }),
+      React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app"), localConfigStore }),
       { columns: 100, rows: 30 },
     );
     cleanups.push(async () => {
@@ -752,22 +754,22 @@ describe("background attention (real <App />)", () => {
   it.each<[string, (store: SessionStore, id: string) => void, string]>([
     [
       "a local title with BEL, an OSC 52 write and C1 controls keeps only its text",
-      (store, id) => store.setSessionLocalTitle(id, "Build\u0007\u001b]52;c;aGVsbG8=\u0007\u009b31m\u0085Job"),
+      (store, id) => store.setSessionLocalTitle(sid(id), "Build\u0007\u001b]52;c;aGVsbG8=\u0007\u009b31m\u0085Job"),
       "BuildJob",
     ],
     [
       "a local title of controls only falls back to agy's title, stripped as well",
       (store, id) => {
-        store.setSessionLocalTitle(id, "\u001b[31m\u0007");
-        store.upsertSession({ ...store.getSession(id)!, title: "Srv\u001b]0;x\u0007Name\u0090dcs\u009c" });
+        store.setSessionLocalTitle(sid(id), "\u001b[31m\u0007");
+        store.upsertSession({ ...store.getSession(sid(id))!, title: "Srv\u001b]0;x\u0007Name\u0090dcs\u009c" });
       },
       "SrvName",
     ],
     [
       "titles with nothing printable fall back to a generic label",
       (store, id) => {
-        store.setSessionLocalTitle(id, "\u009b2J\u0085");
-        store.upsertSession({ ...store.getSession(id)!, title: "\u001bP1$r\u001b\\" });
+        store.setSessionLocalTitle(sid(id), "\u009b2J\u0085");
+        store.upsertSession({ ...store.getSession(sid(id))!, title: "\u001bP1$r\u001b\\" });
       },
       "Background session",
     ],
@@ -1231,7 +1233,7 @@ describe("buildOccupancyGrid", () => {
 
 describe("<ContextPanel />", () => {
   it("shows the grid, used and free tokens and the auto-compact line, honoring valid overrides only", async () => {
-    const session = createSessionState("sess-1", "/workspace/supergravity", {
+    const session = createSessionState(sid("sess-1"), absPath("/workspace/supergravity"), {
       modelId: "gemini-2.5-pro",
       availableModels: [{ modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }],
     });
@@ -1745,7 +1747,7 @@ describe("<Header />", () => {
   });
 
   const neon = (over: Partial<SessionState> = {}): SessionState => ({
-    ...createSessionState("s1", "/home/joao/Projects/Anti-friction"),
+    ...createSessionState(sid("s1"), absPath("/home/joao/Projects/Anti-friction")),
     title: "Refactor header",
     modelId: "gemini-4-neon",
     thoughtLevel: "high",
@@ -1780,7 +1782,7 @@ describe("<Header />", () => {
     ["unnamed session", { session: neon({ title: "" }) }, 5, ["Current chat"], []],
     [
       "extra directories, finished turn",
-      { session: neon({ additionalDirectories: ["/a", "/b"], status: "done" }) },
+      { session: neon({ additionalDirectories: [absPath("/a"), absPath("/b")], status: "done" }) },
       5,
       ["Anti-friction  +2 dirs", "Done"],
       [],
@@ -2034,7 +2036,7 @@ test("PromptInput consumes pendingDraft once without overwriting non-empty input
 test("streaming chunks do not re-render memoized PromptInput when active chrome props stay unchanged", async () => {
   const { server, store, client } = createConnectedClient();
   await client.start();
-  const sessionId = await client.createSession("/workspace/app");
+  const sessionId = await client.createSession(absPath("/workspace/app"));
   store.setActiveSession(sessionId);
 
   let promptRenders = 0;
@@ -2231,31 +2233,31 @@ describe("Orchestrator footer status and live builders", () => {
   it("renders queued and starting background Builder tasks with sanitized previews and respects maxRows", async () => {
     const backgroundTasks: BackgroundTaskSummary[] = [
       {
-        taskId: "task-1-aaaa",
-        parentSessionId: "p-1",
+        taskId: tid("task-1-aaaa"),
+        parentSessionId: plannerSid("p-1"),
         status: "running",
         taskPreview: "Edit\x1b[31m auth.ts\nnow",
-        childSessionId: "b-1",
+        childSessionId: builderSid("b-1"),
         createdAt: 1000,
         startedAt: 1001,
       },
       {
-        taskId: "task-2-bbbb",
-        parentSessionId: "p-1",
+        taskId: tid("task-2-bbbb"),
+        parentSessionId: plannerSid("p-1"),
         status: "queued",
         taskPreview: "Run\x1b[32m tests\r\nin repo",
         createdAt: 1002,
       },
       {
-        taskId: "task-3-cccc",
-        parentSessionId: "p-1",
+        taskId: tid("task-3-cccc"),
+        parentSessionId: plannerSid("p-1"),
         status: "running",
         taskPreview: "Starting\x1b]0;bad\x07 builder",
         createdAt: 1003,
       },
       {
-        taskId: "task-4-dddd",
-        parentSessionId: "p-1",
+        taskId: tid("task-4-dddd"),
+        parentSessionId: plannerSid("p-1"),
         status: "completed",
         taskPreview: "Finished work",
         createdAt: 900,
@@ -2312,8 +2314,8 @@ describe("Orchestrator footer status and live builders", () => {
     const longPreview = "x".repeat(200);
     const longError = "e".repeat(250);
     const completed = formatBackgroundTaskNotice({
-      taskId: "task-1-abcd",
-      parentSessionId: "p-1",
+      taskId: tid("task-1-abcd"),
+      parentSessionId: plannerSid("p-1"),
       status: "completed",
       taskPreview: `\x1b[31m${longPreview}\nline2`,
       createdAt: 1,
@@ -2327,8 +2329,8 @@ describe("Orchestrator footer status and live builders", () => {
     expect(completed.text.length).toBeLessThan(200);
 
     const failed = formatBackgroundTaskNotice({
-      taskId: "task-2-efgh",
-      parentSessionId: "p-1",
+      taskId: tid("task-2-efgh"),
+      parentSessionId: plannerSid("p-1"),
       status: "error",
       taskPreview: "Build step",
       error: `\x1b[31m${longError}\r\nmore`,
@@ -2342,8 +2344,8 @@ describe("Orchestrator footer status and live builders", () => {
     expect(failed.text.length).toBeLessThan(260);
 
     const escalated = formatBackgroundTaskNotice({
-      taskId: "task-3-ijkl",
-      parentSessionId: "p-1",
+      taskId: tid("task-3-ijkl"),
+      parentSessionId: plannerSid("p-1"),
       status: "escalated",
       taskPreview: "Fix lint",
       error: "repeated failure",
@@ -2355,8 +2357,8 @@ describe("Orchestrator footer status and live builders", () => {
     expect(escalated.text).toContain("repeated failure");
 
     const cancelled = formatBackgroundTaskNotice({
-      taskId: "task-4-mnop",
-      parentSessionId: "p-1",
+      taskId: tid("task-4-mnop"),
+      parentSessionId: plannerSid("p-1"),
       status: "cancelled",
       taskPreview: "Audit files",
       createdAt: 1,
@@ -2416,7 +2418,7 @@ describe("Orchestrator footer status and live builders", () => {
     };
     const store = new SessionStore();
     store.upsertSession(
-      createSessionState("s-plain", "/repo", {
+      createSessionState(sid("s-plain"), absPath("/repo"), {
         modelId: "gemini-4-neon",
         thoughtLevel: "medium",
         availableModels: [
@@ -2427,9 +2429,13 @@ describe("Orchestrator footer status and live builders", () => {
       }),
     );
     const status = () =>
-      buildOrchestratorFooterStatus({ config, activeSession: store.getSession("s-plain")!, orchestrator: undefined });
+      buildOrchestratorFooterStatus({
+        config,
+        activeSession: store.getSession(sid("s-plain"))!,
+        orchestrator: undefined,
+      });
     expect(status()).toBeUndefined();
-    store.setSessionRole("s-plain", "planner");
+    store.setSessionRole(sid("s-plain"), "planner");
     const cold = {
       builderLabel: "Hydrogen(med)",
       activeBuilders: 0,
@@ -2438,7 +2444,7 @@ describe("Orchestrator footer status and live builders", () => {
       readiness: "not-attached",
     };
     expect(status()).toEqual({ plannerLabel: "Neon(med)", ...cold });
-    store.applyConfig("s-plain", { modelId: "gemini-4-carbon", thoughtLevel: "low" });
+    store.applyConfig(sid("s-plain"), { modelId: "gemini-4-carbon", thoughtLevel: "low" });
     expect(status()).toEqual({ plannerLabel: "Carbon(low)", ...cold });
   });
 
@@ -2465,8 +2471,8 @@ describe("Orchestrator footer status and live builders", () => {
 
 function layoutSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId: "s-1",
-    cwd: "/workspace/app",
+    sessionId: sid("s-1"),
+    cwd: absPath("/workspace/app"),
     title: "Long chat session",
     status: "done",
     modelId: "gemini-2.5-pro",
@@ -2489,7 +2495,7 @@ function layoutSession(overrides: Partial<SessionState> = {}): SessionState {
 
 function layoutClient(): AcpClientLike {
   return {
-    createSession: vi.fn(async () => "s-new"),
+    createSession: vi.fn(async () => sid("s-new")),
     listSessions: vi.fn(async () => []),
     loadSession: vi.fn(async () => {}),
     sendPrompt: vi.fn(async () => {}),
@@ -2499,7 +2505,7 @@ function layoutClient(): AcpClientLike {
     setConfigOption: vi.fn(async () => {}),
     resolvePermission: vi.fn(),
     reloadSession: vi.fn(async () => {}),
-    forkSession: vi.fn(async () => "s-fork"),
+    forkSession: vi.fn(async () => sid("s-fork")),
     addDirectory: vi.fn(async () => {}),
   };
 }
@@ -2514,12 +2520,12 @@ async function mountLayoutApp(
 ): Promise<RenderedTty> {
   const store = new SessionStore({ badgeThrottleMs: 0 });
   store.upsertSession(layoutSession(session));
-  store.setActiveSession("s-1");
+  store.setActiveSession(sid("s-1"));
   const tty = await renderTty(
     React.createElement(App, {
       store,
       client: layoutClient(),
-      workspaceRoot: "/workspace/app",
+      workspaceRoot: wsRoot("/workspace/app"),
       ...props,
     }),
     { columns, rows },
@@ -2723,9 +2729,9 @@ describe("background attention bell", () => {
       return true;
     });
     const badge = (status: BadgeSummary["status"]): BadgeSummary => ({
-      sessionId: "bg",
+      sessionId: sid("bg"),
       title: "evil\x1b]0;pwned\x07\x1b[2Jtitle",
-      cwd: "/workspace/app",
+      cwd: absPath("/workspace/app"),
       status,
       badge: "Idle",
       isActive: false,
@@ -2787,7 +2793,7 @@ describe("Ctrl+L redraw", () => {
   it("clears the screen and repaints the whole frame, keeping the draft", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(layoutSession({ entries: makeLongEntries(4) }));
-    store.setActiveSession("s-1");
+    store.setActiveSession(sid("s-1"));
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     let written = "";
     stdout.on("data", (chunk: Buffer) => {
@@ -2800,7 +2806,7 @@ describe("Ctrl+L redraw", () => {
       unref: () => stdin,
     });
     const inst = inkRender(
-      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+      React.createElement(App, { store, client: layoutClient(), workspaceRoot: wsRoot("/workspace/app") }),
       {
         stdout: stdout as unknown as NodeJS.WriteStream,
         stdin: stdin as unknown as NodeJS.ReadStream,
@@ -2885,7 +2891,7 @@ describe("mascot under NO_COLOR and narrow widths", () => {
   });
 
   const session = () => {
-    const s = createSessionState("s1", "/workspace/app");
+    const s = createSessionState(sid("s1"), absPath("/workspace/app"));
     s.title = "Refactor header";
     s.modelId = "gemini-4-neon";
     s.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
@@ -3075,7 +3081,7 @@ describe("the slash menu without a session", () => {
     it(`keeps the prompt and the no-session notice inside 60x${rows} with / typed`, async () => {
       const store = new SessionStore({ badgeThrottleMs: 0 });
       const tty = await renderTty(
-        React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+        React.createElement(App, { store, client: layoutClient(), workspaceRoot: wsRoot("/workspace/app") }),
         { columns: 60, rows },
       );
       mountedApps.push(tty);
@@ -3116,11 +3122,11 @@ describe("agent-supplied names and errors on screen", () => {
       await client.stop();
     });
     await client.start();
-    const sid = await client.createSession("/workspace/app");
+    const sid = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sid);
     let inst!: ReturnType<typeof render>;
     await act(async () => {
-      inst = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }));
+      inst = render(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }));
     });
     await act(async () => inst.stdin.write("go"));
     await act(async () => inst.stdin.write("\r"));

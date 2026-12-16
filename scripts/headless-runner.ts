@@ -219,7 +219,6 @@ function classifyDriverError(error: unknown): {
 
 function classifyTurnResult(
   turn: DriverTurnResult,
-  invariantFailures: readonly string[],
   firstBlockedInput: DriverBlockedInput | null,
 ): {
   ok: boolean;
@@ -238,14 +237,6 @@ function classifyTurnResult(
       blockedBy: blocked.reason,
       blockedSessionId: blocked.sessionId,
       error: blocked.cause,
-    };
-  }
-  if (invariantFailures.length > 0) {
-    return {
-      ok: false,
-      exitCode: 1,
-      outcome: "invariant_failure",
-      error: invariantFailures.join("; "),
     };
   }
   if (turn.status === "waiting_input" || turn.waitingInput) {
@@ -426,7 +417,7 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
           ...(event.sessionUsage !== undefined ? { sessionUsage: event.sessionUsage } : {}),
           ...(event.contextUsage !== undefined ? { contextUsage: event.contextUsage } : {}),
         };
-      } else if (event.type === "invariant_failure") {
+      } else if (event.type === "invariant_violation" || event.type === "invariant_failure") {
         invariantFailures.push(event.message);
       } else if (event.type === "blocked_input") {
         const { type: _type, seq: _seq, ts: _ts, ...blocked } = event;
@@ -486,16 +477,13 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
       }
     }
 
-    const classified = classifyTurnResult(turn, invariantFailures, firstBlockedInput ?? driver.getBlockedInput());
+    const classified = classifyTurnResult(turn, firstBlockedInput ?? driver.getBlockedInput());
     ok = classified.ok;
     exitCode = classified.exitCode;
     outcome = classified.outcome;
     blockedBy = classified.blockedBy;
     blockedSessionId = classified.blockedSessionId;
     errorText = classified.error;
-    if (errorText) {
-      stderr.writeLine(`headless-runner: ${errorText}`);
-    }
   } catch (error) {
     const blocked = firstBlockedInput ?? driver.getBlockedInput();
     if (blocked) {
@@ -512,10 +500,19 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
       outcome = classified.outcome;
       errorText = classified.message;
     }
-    stderr.writeLine(`headless-runner: ${errorText}`);
   } finally {
     await driver.stop();
   }
+
+  if (invariantFailures.length > 0) {
+    ok = false;
+    exitCode = 1;
+    outcome = "invariant_failure";
+    errorText = invariantFailures.join("; ");
+    blockedBy = undefined;
+    blockedSessionId = undefined;
+  }
+  if (errorText) stderr.writeLine(`headless-runner: ${errorText}`);
 
   if (emitter) {
     emitter.emitFinalResult({

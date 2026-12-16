@@ -5,6 +5,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createInMemoryConfigStore } from "../../src/store/local-config.js";
 import { createSessionState, SessionStore } from "../../src/store/session-store.js";
+import type { AbsolutePath, SessionId } from "../../src/domain/ids.js";
+import { absPath, sid } from "../helpers/ids.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 import type { NewSessionDefaults } from "../../src/ui/new-session.js";
 import type { Overlay } from "../../src/ui/app/overlay.js";
@@ -380,7 +382,7 @@ const DISPATCH: DispatchRow[] = [
   },
   {
     input: "/add-dir sub",
-    setup: (h) => (h.session!.additionalDirectories = [path.join(WS, "sub")]),
+    setup: (h) => (h.session!.additionalDirectories = [absPath(path.join(WS, "sub"))]),
     system: /Already added/,
     check: (h) => expect(h.client.addDirectory).not.toHaveBeenCalled(),
   },
@@ -752,7 +754,7 @@ describe("/clear session lifecycle", () => {
     };
     const oldSession =
       opts?.session === undefined
-        ? createSessionState("s-1", "/proj", {
+        ? createSessionState(sid("s-1"), absPath("/proj"), {
             ...catalog,
             modelId: "claude-opus-5-5",
             modeId: "plan",
@@ -768,9 +770,9 @@ describe("/clear session lifecycle", () => {
     const client = {
       createSession: vi.fn(
         opts?.createImpl ??
-          (async (cwd: string) => {
+          (async (cwd: AbsolutePath) => {
             seq += 1;
-            const id = `s-${seq}`;
+            const id = sid(`s-${seq}`);
             store.upsertSession(
               createSessionState(id, cwd, {
                 ...catalog,
@@ -782,10 +784,10 @@ describe("/clear session lifecycle", () => {
             return id;
           }),
       ),
-      setModel: vi.fn(async (sessionId: string, modelId: string) => {
+      setModel: vi.fn(async (sessionId: SessionId, modelId: string) => {
         store.applyConfig(sessionId, { modelId });
       }),
-      setConfigOption: vi.fn(async (sessionId: string, configId: string, value: string) => {
+      setConfigOption: vi.fn(async (sessionId: SessionId, configId: string, value: string) => {
         if (configId === "mode") store.applyConfig(sessionId, { modeId: value });
         if (configId === "thought_level") store.applyConfig(sessionId, { thoughtLevel: value });
       }),
@@ -793,7 +795,7 @@ describe("/clear session lifecycle", () => {
     };
 
     const removedWhileAbsent: boolean[] = [];
-    const onRemovePersistedSession = vi.fn((sessionId: string) => {
+    const onRemovePersistedSession = vi.fn((sessionId: SessionId) => {
       removedWhileAbsent.push(store.getSession(sessionId) === undefined);
     });
 
@@ -817,14 +819,14 @@ describe("/clear session lifecycle", () => {
 
   it("/clear resets current session in place, carries over config & localMeta, and closes/removes old session", async () => {
     const { ctx, store, client, onRemovePersistedSession, removedWhileAbsent } = makeSessionStoreCtx();
-    store.setSessionLocalTitle("s-1", "Auth work");
-    store.setSessionLocalColor("s-1", "cyan");
-    store.setSessionAdditionalDirectories("s-1", ["/extra"]);
+    store.setSessionLocalTitle(sid("s-1"), "Auth work");
+    store.setSessionLocalColor(sid("s-1"), "cyan");
+    store.setSessionAdditionalDirectories(sid("s-1"), [absPath("/extra")]);
 
     expect(dispatchSlash(ctx as SlashContext, parse("/clear"))).toBe("handled");
 
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
-    await vi.waitFor(() => expect(store.getSession("s-1")).toBeUndefined());
+    await vi.waitFor(() => expect(store.getSession(sid("s-1"))).toBeUndefined());
 
     expect(client.createSession).toHaveBeenCalledWith("/proj", { role: null });
     expect(client.setModel).toHaveBeenCalledWith("s-2", "claude-opus-5-5");
@@ -835,13 +837,13 @@ describe("/clear session lifecycle", () => {
     expect(onRemovePersistedSession).toHaveBeenCalledWith("s-1");
     expect(removedWhileAbsent).toEqual([true]);
 
-    const next = store.getSession("s-2");
+    const next = store.getSession(sid("s-2"));
     expect(next?.cwd).toBe("/proj");
     expect(next?.modelId).toBe("claude-opus-5-5");
     expect(next?.modeId).toBe("plan");
     expect(next?.thoughtLevel).toBe("high");
     expect(next?.additionalDirectories).toEqual(["/extra"]);
-    expect(store.getSessionLocalMeta("s-2")).toMatchObject({
+    expect(store.getSessionLocalMeta(sid("s-2"))).toMatchObject({
       title: "Auth work",
       color: "cyan",
       additionalDirectories: ["/extra"],
@@ -868,9 +870,9 @@ describe("/clear session lifecycle", () => {
         throw new Error("spawn failed");
       },
     });
-    store.setSessionLocalTitle("s-1", "Keep me");
-    store.beginTurn("s-1", "hello");
-    store.completeTurn("s-1", "end_turn");
+    store.setSessionLocalTitle(sid("s-1"), "Keep me");
+    store.beginTurn(sid("s-1"), "hello");
+    store.completeTurn(sid("s-1"), "end_turn");
 
     expect(dispatchSlash(ctx as SlashContext, parse("/clear"))).toBe("handled");
 
@@ -878,8 +880,8 @@ describe("/clear session lifecycle", () => {
     expect(client.closeSession).not.toHaveBeenCalled();
     expect(onRemovePersistedSession).not.toHaveBeenCalled();
     expect(store.getActiveSession()?.sessionId).toBe("s-1");
-    expect(store.getSession("s-1")?.entries).toHaveLength(1);
-    expect(store.getSessionLocalMeta("s-1")?.title).toBe("Keep me");
+    expect(store.getSession(sid("s-1"))?.entries).toHaveLength(1);
+    expect(store.getSessionLocalMeta(sid("s-1"))?.title).toBe("Keep me");
   });
 
   it("/clear when sessionless creates and activates a fresh session using newSessionDefaults", async () => {

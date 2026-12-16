@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
+import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { fuzzyFilter } from "../util/fuzzy.js";
@@ -24,8 +25,8 @@ import { useTheme } from "./theme.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface PastSessionSummary {
-  sessionId: string;
-  cwd: string;
+  sessionId: SessionId;
+  cwd: AbsolutePath;
   title?: string;
   overrideTitle?: string;
   updatedAt?: string;
@@ -43,7 +44,7 @@ export interface ResumePickerProps {
   filter?: string;
   rows?: number;
   columns?: number;
-  onResume(sessionId: string, cwd: string): void;
+  onResume(sessionId: SessionId, cwd: AbsolutePath): void;
   onRetry?(): void;
   onClose(): void;
 }

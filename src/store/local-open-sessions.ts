@@ -1,12 +1,20 @@
 import path from "node:path";
+import {
+  parseAbsolutePath,
+  parseSessionId,
+  parseWorkspaceRoot,
+  type AbsolutePath,
+  type SessionId,
+  type WorkspaceRoot,
+} from "../domain/ids.js";
 import { isRecord } from "../util/guards.js";
 import { readJsonRecord, readJsonRecordStrict, writeJsonAtomic } from "./atomic-file.js";
 import { createStateFile, type StateFileOptions } from "./state-file.js";
 import { resolveStateDir } from "./state-dir.js";
 
 export interface PersistedOpenSession {
-  sessionId: string;
-  cwd: string;
+  sessionId: SessionId;
+  cwd: AbsolutePath;
   title?: string;
   firstPrompt?: string;
   modelId?: string;
@@ -21,20 +29,19 @@ export interface OpenSessionUpsertOptions {
 }
 
 export interface LocalOpenSessionsStore {
-  getForWorkspace(workspaceRoot: string): PersistedOpenSession[];
+  getForWorkspace(workspaceRoot: WorkspaceRoot): PersistedOpenSession[];
   upsert(
-    workspaceRoot: string,
+    workspaceRoot: WorkspaceRoot,
     entry: PersistedOpenSession,
     options?: OpenSessionUpsertOptions,
   ): PersistedOpenSession[];
-  remove(workspaceRoot: string, sessionId: string): PersistedOpenSession[];
+  remove(workspaceRoot: WorkspaceRoot, sessionId: SessionId): PersistedOpenSession[];
   flush?(timeoutMs?: number): Promise<boolean>;
   flushSync?(): boolean;
   dispose?(): void;
 }
 
 const MAX_SESSIONS_PER_WORKSPACE = 50;
-const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const OPTIONAL_STRING_KEYS = ["title", "firstPrompt", "modelId", "thoughtLevel", "modeId"] as const;
 
 export function resolveOpenSessionsPath(env: NodeJS.ProcessEnv = process.env, homeDir?: string): string {
@@ -45,9 +52,9 @@ function sanitizeEntry(raw: unknown): PersistedOpenSession | null {
   if (!isRecord(raw)) {
     return null;
   }
-  const sessionId = typeof raw.sessionId === "string" ? raw.sessionId.trim() : "";
-  const cwd = typeof raw.cwd === "string" ? raw.cwd.trim() : "";
-  if (!sessionId || !cwd || UNSAFE_KEYS.has(sessionId)) {
+  const sessionId = parseSessionId(raw.sessionId);
+  const cwd = parseAbsolutePath(raw.cwd);
+  if (sessionId === null || cwd === null) {
     return null;
   }
   const entry: PersistedOpenSession = { sessionId, cwd };
@@ -74,11 +81,12 @@ function entriesEqual(a: PersistedOpenSession, b: PersistedOpenSession): boolean
 
 function parseOpenSessionsRecord(parsed: Record<string, unknown>): OpenSessionsByWorkspace {
   const result: OpenSessionsByWorkspace = {};
-  for (const [workspaceRoot, rawList] of Object.entries(parsed)) {
-    if (UNSAFE_KEYS.has(workspaceRoot) || !Array.isArray(rawList)) {
+  for (const [rawWorkspaceRoot, rawList] of Object.entries(parsed)) {
+    const workspaceRoot = parseWorkspaceRoot(rawWorkspaceRoot);
+    if (workspaceRoot === null || !Array.isArray(rawList)) {
       continue;
     }
-    const seen = new Set<string>();
+    const seen = new Set<SessionId>();
     const list: PersistedOpenSession[] = [];
     for (const item of rawList) {
       const clean = sanitizeEntry(item);
@@ -109,13 +117,13 @@ export function saveOpenSessions(map: OpenSessionsByWorkspace, filePath: string 
   writeJsonAtomic(filePath, map);
 }
 
-function getWorkspaceList(map: OpenSessionsByWorkspace, workspaceRoot: string): PersistedOpenSession[] {
+function getWorkspaceList(map: OpenSessionsByWorkspace, workspaceRoot: WorkspaceRoot): PersistedOpenSession[] {
   return Object.hasOwn(map, workspaceRoot) ? map[workspaceRoot]! : [];
 }
 
 type OpenSessionsOp =
-  | { type: "upsert"; workspaceRoot: string; entry: PersistedOpenSession; ifPresent: boolean }
-  | { type: "remove"; workspaceRoot: string; sessionId: string };
+  | { type: "upsert"; workspaceRoot: WorkspaceRoot; entry: PersistedOpenSession; ifPresent: boolean }
+  | { type: "remove"; workspaceRoot: WorkspaceRoot; sessionId: SessionId };
 
 function applyOpenSessionsOp(
   map: OpenSessionsByWorkspace,
@@ -159,38 +167,42 @@ function buildOpenSessionsStore(
   lifecycle?: { flush: (timeoutMs?: number) => Promise<boolean>; flushSync: () => boolean; dispose: () => void },
 ): LocalOpenSessionsStore {
   return {
-    getForWorkspace(workspaceRoot: string): PersistedOpenSession[] {
-      if (UNSAFE_KEYS.has(workspaceRoot)) {
+    getForWorkspace(workspaceRoot: WorkspaceRoot): PersistedOpenSession[] {
+      const validRoot = parseWorkspaceRoot(workspaceRoot);
+      if (validRoot === null) {
         return [];
       }
-      return getWorkspaceList(getCurrent(), workspaceRoot);
+      return getWorkspaceList(getCurrent(), validRoot);
     },
     upsert(
-      workspaceRoot: string,
+      workspaceRoot: WorkspaceRoot,
       rawEntry: PersistedOpenSession,
       options?: OpenSessionUpsertOptions,
     ): PersistedOpenSession[] {
-      if (UNSAFE_KEYS.has(workspaceRoot)) {
+      const validRoot = parseWorkspaceRoot(workspaceRoot);
+      if (validRoot === null) {
         return [];
       }
       const clean = sanitizeEntry(rawEntry);
       if (!clean) {
-        return getWorkspaceList(getCurrent(), workspaceRoot);
+        return getWorkspaceList(getCurrent(), validRoot);
       }
       const nextMap = applyOp({
         type: "upsert",
-        workspaceRoot,
+        workspaceRoot: validRoot,
         entry: clean,
         ifPresent: options?.ifPresent === true,
       });
-      return getWorkspaceList(nextMap, workspaceRoot);
+      return getWorkspaceList(nextMap, validRoot);
     },
-    remove(workspaceRoot: string, sessionId: string): PersistedOpenSession[] {
-      if (UNSAFE_KEYS.has(workspaceRoot)) {
+    remove(workspaceRoot: WorkspaceRoot, sessionId: SessionId): PersistedOpenSession[] {
+      const validRoot = parseWorkspaceRoot(workspaceRoot);
+      const validSessionId = parseSessionId(sessionId);
+      if (validRoot === null || validSessionId === null) {
         return [];
       }
-      const nextMap = applyOp({ type: "remove", workspaceRoot, sessionId });
-      return getWorkspaceList(nextMap, workspaceRoot);
+      const nextMap = applyOp({ type: "remove", workspaceRoot: validRoot, sessionId: validSessionId });
+      return getWorkspaceList(nextMap, validRoot);
     },
     ...(lifecycle ? { flush: lifecycle.flush, flushSync: lifecycle.flushSync, dispose: lifecycle.dispose } : {}),
   };
@@ -199,8 +211,9 @@ function buildOpenSessionsStore(
 export function createInMemoryOpenSessionsStore(initial: OpenSessionsByWorkspace = {}): LocalOpenSessionsStore {
   let map: OpenSessionsByWorkspace = {};
   for (const [key, list] of Object.entries(initial)) {
-    if (!UNSAFE_KEYS.has(key)) {
-      map[key] = [...list];
+    const validRoot = parseWorkspaceRoot(key);
+    if (validRoot !== null) {
+      map[validRoot] = [...list];
     }
   }
   return buildOpenSessionsStore(

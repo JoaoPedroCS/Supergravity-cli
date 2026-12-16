@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AbsolutePath, SessionId } from "../../domain/ids.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { PromptAttachments, PromptImage } from "../../types/acp.js";
@@ -13,7 +14,7 @@ export const SLASH_DRAFT_HINT = "Slash commands run inside a session";
 export interface AgentsDraftDeps {
   client: AcpClientLike;
   store: SessionStore;
-  launchFolder: string;
+  launchFolder: AbsolutePath;
   defaults: NewSessionDefaults | null;
   closeOverlay: () => void;
   onError: (message: string) => void;
@@ -71,7 +72,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     }
     busyRef.current = true;
     const d = depsRef.current;
-    let sessionId: string;
+    let sessionId: SessionId;
     const warning: { message: string | null } = { message: null };
     try {
       sessionId = await createAndActivateSession(d.client, d.store, d.launchFolder, d.defaults, (message) => {

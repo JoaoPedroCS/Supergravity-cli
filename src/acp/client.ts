@@ -6,6 +6,15 @@ import {
   type RequestPermissionOutcome,
   type SessionNotification,
 } from "@agentclientprotocol/sdk/unstable";
+import {
+  asBuilderSessionId,
+  asPlannerSessionId,
+  parseSessionId,
+  requireSessionId,
+  type AbsolutePath,
+  type BuilderSessionId,
+  type SessionId,
+} from "../domain/ids.js";
 import { CATALOG_VERIFIED_AGY, compareCatalog } from "../domain/models.js";
 import { checkAgyAvailability, type AgyAvailabilityResult } from "./agy-command.js";
 import { parseAccountTier, parseInitializeResponse, type AccountTier, type AgentInfo } from "./agent-info.js";
@@ -92,7 +101,7 @@ export class AcpClient {
   private transportReadyPromise: Promise<void> | null = null;
   private recoveryPromise: Promise<void> | null = null;
   private restartState: RestartState | null = null;
-  private readonly sessionRecoveryPromises = new Map<string, Promise<void>>();
+  private readonly sessionRecoveryPromises = new Map<SessionId, Promise<void>>();
   private intentionallyStopped = false;
   private stopGeneration = 0;
   private consecutiveCrashCount = 0;
@@ -100,12 +109,12 @@ export class AcpClient {
   private readonly now: () => number;
   private readonly env: NodeJS.ProcessEnv | undefined;
 
-  private readonly activeTurns = new Map<string, ActiveTurnEntry>();
-  private readonly rehydratingSessions = new Set<string>();
-  private readonly closedSessions = new Set<string>();
-  private readonly realPromptsWaiting = new Map<string, number>();
+  private readonly activeTurns = new Map<SessionId, ActiveTurnEntry>();
+  private readonly rehydratingSessions = new Set<SessionId>();
+  private readonly closedSessions = new Set<SessionId>();
+  private readonly realPromptsWaiting = new Map<SessionId, number>();
   private imagePromptsSupported = false;
-  private readonly sessionLoads = new Map<string, Promise<void>>();
+  private readonly sessionLoads = new Map<SessionId, Promise<void>>();
   private agentInfo: AgentInfo = parseInitializeResponse(undefined);
   private loggedOutMessage: string | null = null;
   private catalogLoggedForConn: ClientConnection | null = null;
@@ -288,7 +297,7 @@ export class AcpClient {
     return restartFlow;
   }
 
-  async createSession(cwd: string, options?: { role?: "planner" | null }): Promise<string> {
+  async createSession(cwd: AbsolutePath, options?: { role?: "planner" | null }): Promise<SessionId> {
     await this.waitForTransportReady();
     const conn = this.transport.requireConnection();
     const attachOrchestrator =
@@ -297,23 +306,26 @@ export class AcpClient {
       ? await this.orchestrator.getMcpServersForNewSession()
       : { slotId: undefined, mcpServers: [] };
     let response: RawNewSessionResponse;
+    let sessionId: SessionId;
     try {
       response = await conn.agent.request<RawNewSessionResponse>(methods.agent.session.new, { cwd, mcpServers });
+      sessionId = requireSessionId(response?.sessionId, "session/new sessionId");
     } catch (error) {
       if (slotId) {
-        this.orchestrator.unbindSession(slotId);
+        this.orchestrator.unbindSlot(slotId);
       }
       throw error;
     }
     const metadata = extractSessionMetadata(response);
-    this.store.upsertSession(createSessionState(response.sessionId, cwd, metadata));
+    this.store.upsertSession(createSessionState(sessionId, cwd, metadata));
     this.noteAccountTier(response);
     if (attachOrchestrator) {
-      this.orchestrator.bindParentSession(slotId, response.sessionId);
-      this.orchestrator.registerParentSession(response.sessionId);
+      const plannerId = asPlannerSessionId(sessionId, "planner");
+      this.orchestrator.bindParentSession(slotId, plannerId);
+      this.orchestrator.registerParentSession(plannerId);
     }
     this.noteAvailableModels(metadata.availableModels);
-    return response.sessionId;
+    return sessionId;
   }
 
   private noteAvailableModels(models: readonly AvailableModel[]): void {
@@ -332,18 +344,19 @@ export class AcpClient {
     }
   }
 
-  async createBuilderSession(cwd: string): Promise<string> {
+  async createBuilderSession(cwd: AbsolutePath): Promise<BuilderSessionId> {
     await this.waitForTransportReady();
     const conn = this.transport.requireConnection();
     const response = await conn.agent.request<RawNewSessionResponse>(methods.agent.session.new, {
       cwd,
       mcpServers: [],
     });
+    const sessionId = requireSessionId(response?.sessionId, "session/new builder sessionId");
     const metadata = extractSessionMetadata(response);
-    this.store.upsertSession(createSessionState(response.sessionId, cwd, metadata));
+    this.store.upsertSession(createSessionState(sessionId, cwd, metadata));
     this.noteAccountTier(response);
     this.noteAvailableModels(metadata.availableModels);
-    return response.sessionId;
+    return asBuilderSessionId(sessionId, "builder");
   }
 
   async listSessions(): Promise<ListedSession[]> {
@@ -351,7 +364,7 @@ export class AcpClient {
     return listAllSessions(this.transport.requireConnection());
   }
 
-  async loadSession(sessionId: string, cwd: string): Promise<void> {
+  async loadSession(sessionId: SessionId, cwd: AbsolutePath): Promise<void> {
     this.closedSessions.delete(sessionId);
     await this.waitForSessionRecovery(sessionId);
     await this.waitForSessionLoads(sessionId);
@@ -370,7 +383,7 @@ export class AcpClient {
     );
   }
 
-  async reloadSession(sessionId: string): Promise<void> {
+  async reloadSession(sessionId: SessionId): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
     if (this.sessionLoads.has(sessionId)) throw new Error("A reload is already running");
     const conn = this.transport.requireConnection();
@@ -387,14 +400,14 @@ export class AcpClient {
     );
   }
 
-  private async waitForSessionLoads(sessionId: string): Promise<void> {
+  private async waitForSessionLoads(sessionId: SessionId): Promise<void> {
     while (this.sessionLoads.has(sessionId)) {
       await this.sessionLoads.get(sessionId)?.catch(() => {});
       await this.waitForSessionRecovery(sessionId);
     }
   }
 
-  private async trackSessionLoad(sessionId: string, load: Promise<void>): Promise<void> {
+  private async trackSessionLoad(sessionId: SessionId, load: Promise<void>): Promise<void> {
     this.sessionLoads.set(sessionId, load);
     try {
       await load;
@@ -403,7 +416,7 @@ export class AcpClient {
     }
   }
 
-  async forkSession(sessionId: string): Promise<string> {
+  async forkSession(sessionId: SessionId): Promise<SessionId> {
     await this.waitForSessionRecovery(sessionId);
     const isBuilder = this.orchestrator.isBuilderSession(sessionId);
     const isPlanner = !isBuilder && this.orchestrator.isPlannerSession(sessionId);
@@ -435,15 +448,16 @@ export class AcpClient {
         },
       });
       if (isPlanner) {
-        this.orchestrator.bindParentSession(slotId, forkedId);
-        this.orchestrator.registerParentSession(forkedId);
+        const plannerId = asPlannerSessionId(forkedId, "planner");
+        this.orchestrator.bindParentSession(slotId, plannerId);
+        this.orchestrator.registerParentSession(plannerId);
       } else if (isBuilder) {
         this.store.setSessionRole(forkedId, "builder", this.store.getSession(sessionId)?.parentSessionId);
       }
       return forkedId;
     } catch (error) {
       if (slotId) {
-        this.orchestrator.unbindSession(slotId);
+        this.orchestrator.unbindSlot(slotId);
       }
       throw error;
     }
@@ -469,7 +483,7 @@ export class AcpClient {
     return this.store.getAccountTier();
   }
 
-  async addDirectory(sessionId: string, absPath: string): Promise<void> {
+  async addDirectory(sessionId: SessionId, absPath: AbsolutePath): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
     return addDirectoryLifecycle({
       conn: this.transport.requireConnection(),
@@ -490,7 +504,7 @@ export class AcpClient {
     return this.imagePromptsSupported;
   }
 
-  async sendPrompt(sessionId: string, text: string, attachments: PromptAttachments = {}): Promise<void> {
+  async sendPrompt(sessionId: SessionId, text: string, attachments: PromptAttachments = {}): Promise<void> {
     if (this.loggedOutMessage) throw new Error(this.loggedOutMessage);
     const internal = attachments.internalKeepalive === true;
     const waiting = this.realPromptsWaiting;
@@ -532,7 +546,7 @@ export class AcpClient {
     });
   }
 
-  private async claimTurnSlot(sessionId: string, internal: boolean): Promise<void> {
+  private async claimTurnSlot(sessionId: SessionId, internal: boolean): Promise<void> {
     const token = this.activeTurns.get(sessionId);
     if (!token) return;
     if (!internal && token.hidden) {
@@ -551,7 +565,7 @@ export class AcpClient {
     throw new Error("A turn is already active for this session.");
   }
 
-  async cancelTurn(sessionId: string): Promise<void> {
+  async cancelTurn(sessionId: SessionId): Promise<void> {
     this.permissions.cancelSession(sessionId);
     const token = this.activeTurns.get(sessionId);
     if (token?.hidden) {
@@ -570,7 +584,7 @@ export class AcpClient {
     await cancelChildren;
   }
 
-  async closeSession(sessionId: string): Promise<void> {
+  async closeSession(sessionId: SessionId): Promise<void> {
     this.closedSessions.add(sessionId);
     this.orchestrator.unbindSession(sessionId);
     await this.orchestrator.closeChildrenOf(sessionId);
@@ -585,14 +599,14 @@ export class AcpClient {
     });
   }
 
-  async setModel(sessionId: string, modelId: string): Promise<void> {
+  async setModel(sessionId: SessionId, modelId: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
     const conn = this.transport.requireConnection();
     await conn.agent.request("session/set_model", { sessionId, modelId });
     this.store.applyConfig(sessionId, { modelId });
   }
 
-  async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+  async setConfigOption(sessionId: SessionId, configId: string, value: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
     return setConfigOptionLifecycle({
       conn: this.transport.requireConnection(),
@@ -603,7 +617,7 @@ export class AcpClient {
     });
   }
 
-  resolvePermission(sessionId: string, outcome: RequestPermissionOutcome, requestId?: string): void {
+  resolvePermission(sessionId: SessionId, outcome: RequestPermissionOutcome, requestId?: string): void {
     this.permissions.resolve(sessionId, outcome, requestId);
   }
 
@@ -621,11 +635,11 @@ export class AcpClient {
   }
 
   private async runLoad(
-    sessionId: string,
-    cwd: string,
+    sessionId: SessionId,
+    cwd: AbsolutePath,
     options: {
       replay: "apply" | "suppress";
-      additionalDirectories?: string[];
+      additionalDirectories?: AbsolutePath[];
       mcpServers?: McpServer[];
     },
     connOverride?: ClientConnection,
@@ -637,7 +651,7 @@ export class AcpClient {
   }
 
   private async withPlannerAttachment(
-    sessionId: string,
+    sessionId: SessionId,
     request: (servers: McpServer[]) => Promise<void>,
   ): Promise<void> {
     if (!this.orchestrator.isPlannerSession(sessionId)) return request([]);
@@ -650,21 +664,22 @@ export class AcpClient {
     try {
       await request(mcpServers);
     } catch (error) {
-      this.orchestrator.unbindSession(slotId);
+      this.orchestrator.unbindSlot(slotId);
       throw error;
     }
-    if (this.closedSessions.has(sessionId)) {
-      this.orchestrator.unbindSession(slotId);
+    const plannerId = this.orchestrator.resolvePlannerSessionId(sessionId);
+    if (this.closedSessions.has(sessionId) || plannerId === null) {
+      this.orchestrator.unbindSlot(slotId);
       return;
     }
-    this.orchestrator.bindParentSession(slotId, sessionId);
-    this.orchestrator.registerParentSession(sessionId);
+    this.orchestrator.bindParentSession(slotId, plannerId);
+    this.orchestrator.registerParentSession(plannerId);
   }
 
   private sendLoad(
-    sessionId: string,
-    cwd: string,
-    options: { replay: "apply" | "suppress"; additionalDirectories?: string[] },
+    sessionId: SessionId,
+    cwd: AbsolutePath,
+    options: { replay: "apply" | "suppress"; additionalDirectories?: AbsolutePath[] },
     mcpServers: McpServer[],
     connOverride?: ClientConnection,
   ): Promise<void> {
@@ -708,16 +723,13 @@ export class AcpClient {
   }
 
   private handleSessionUpdate(notification: SessionNotification): void {
-    if (
-      !notification ||
-      typeof notification.sessionId !== "string" ||
-      this.closedSessions.has(notification.sessionId)
-    ) {
+    const sessionId = notification ? parseSessionId(notification.sessionId) : null;
+    if (sessionId === null || this.closedSessions.has(sessionId)) {
       return;
     }
     const update = notification.update as unknown;
     if (
-      this.rehydratingSessions.has(notification.sessionId) &&
+      this.rehydratingSessions.has(sessionId) &&
       isRecord(update) &&
       typeof update.sessionUpdate === "string" &&
       REPLAY_CONTENT_UPDATES.has(update.sessionUpdate)
@@ -725,10 +737,10 @@ export class AcpClient {
       return;
     }
     const configUpdate = isRecord(update) && update.sessionUpdate === "config_option_update";
-    const previous = configUpdate ? this.store.getSession(notification.sessionId)?.availableModels : undefined;
-    this.store.applySessionUpdate(notification.sessionId, update);
+    const previous = configUpdate ? this.store.getSession(sessionId)?.availableModels : undefined;
+    this.store.applySessionUpdate(sessionId, update);
     if (configUpdate) {
-      const models = this.store.getSession(notification.sessionId)?.availableModels;
+      const models = this.store.getSession(sessionId)?.availableModels;
       if (models && models !== previous) this.noteAvailableModels(models);
     }
   }
@@ -807,7 +819,7 @@ export class AcpClient {
     while (this.transportReadyPromise) await this.transportReadyPromise;
   }
 
-  private async waitForSessionRecovery(sessionId: string): Promise<void> {
+  private async waitForSessionRecovery(sessionId: SessionId): Promise<void> {
     while (this.transportReadyPromise || this.sessionRecoveryPromises.has(sessionId)) {
       if (this.transportReadyPromise) await this.transportReadyPromise;
       const pending = this.sessionRecoveryPromises.get(sessionId);

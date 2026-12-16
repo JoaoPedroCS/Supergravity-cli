@@ -1,3 +1,4 @@
+import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import type {
   PendingPermission,
   SessionBadge,
@@ -48,8 +49,8 @@ export function mapStatusToBadge(status: SessionStatus): SessionBadge {
 }
 
 export function createSessionState(
-  sessionId: string,
-  cwd: string,
+  sessionId: SessionId,
+  cwd: AbsolutePath,
   metadata: Partial<SessionMetadata> = {},
 ): SessionState {
   return {
@@ -121,6 +122,10 @@ const CUT_SHORT_NOTICES: ReadonlyMap<string, string> = new Map([
   ["refusal", "The model declined to continue"],
 ]);
 
+export function isCutShort(stopReason: string): boolean {
+  return stopReason === "cancelled" || stopReason === "error" || CUT_SHORT_NOTICES.has(stopReason);
+}
+
 export function applyFinishLoad(
   session: SessionState,
   metadata: SessionMetadata,
@@ -176,7 +181,7 @@ export function applyCompleteTurn(
   const normalizedStopReason = normalizeStopReason(stopReason);
   const isCancelled = normalizedStopReason === "cancelled";
   const isError = normalizedStopReason === "error";
-  const cutShort = isCancelled || isError || CUT_SHORT_NOTICES.has(normalizedStopReason);
+  const cutShort = isCutShort(normalizedStopReason);
   const hasPendingAsk =
     normalizedStopReason === "end_turn" &&
     activeTurn !== null &&

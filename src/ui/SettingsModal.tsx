@@ -19,7 +19,7 @@ import { ConfigTabView } from "./settings/ConfigTab.js";
 import { useConfigTab } from "./settings/use-config-tab.js";
 import { StatsTabView } from "./settings/StatsTab.js";
 import { StatusTabView } from "./settings/StatusTab.js";
-import { UsageTabView } from "./settings/UsageTab.js";
+import { UsageTabView, type UsageTabSession } from "./settings/UsageTab.js";
 
 export type SettingsTab = "status" | "config" | "usage" | "stats";
 
@@ -91,23 +91,8 @@ function StatsTabContainer({
   );
 }
 
-const EMPTY_USAGE_SESSION: SessionState = {
-  sessionId: "",
-  cwd: "",
-  additionalDirectories: [],
-  status: "idle",
+const EMPTY_USAGE_SESSION: UsageTabSession = {
   modelId: "",
-  availableModels: [],
-  modeId: "",
-  availableModes: [],
-  thoughtLevel: "",
-  availableThoughtLevels: [],
-  availableCommands: [],
-  entries: [],
-  activeTurn: null,
-  taskSteps: null,
-  pendingPermission: null,
-  turnUsage: null,
   contextUsage: null,
 };
 

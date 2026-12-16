@@ -56,6 +56,7 @@ import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { getModelPaletteEntry, ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { createSessionState, SessionStore } from "../../src/store/session-store.js";
+import { absPath, sid } from "../helpers/ids.js";
 import { type ChatDetail } from "../../src/store/local-config.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 
@@ -107,8 +108,8 @@ const PAGE_DOWN = "\u001b[6~";
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
-    sessionId: "sess-1",
-    cwd: "/workspace/supergravity",
+    sessionId: sid("sess-1"),
+    cwd: absPath("/workspace/supergravity"),
     title: "Refactor UI",
     status: "thinking",
     modelId: "gemini-2.5-pro",
@@ -269,7 +270,7 @@ describe("transcript scenario over the real App", () => {
       },
     });
     await client.start();
-    const sid = await client.createSession("/workspace/app");
+    const sid = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sid);
     const tty = await renderTty(
       React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore } as never),
@@ -428,11 +429,12 @@ describe("ChatStream", () => {
   it("renders a replayed assistant entry identically to a live one", async () => {
     const chunks = ["Hello ", "there"];
     const store = new SessionStore();
-    store.upsertSession(makeSession({ sessionId: "r1" }));
+    const r1 = sid("r1");
+    store.upsertSession(makeSession({ sessionId: r1 }));
     for (const text of chunks) {
-      store.applySessionUpdate("r1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      store.applySessionUpdate(r1, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
     }
-    const replayed = store.getSession("r1")!.activeTurn!;
+    const replayed = store.getSession(r1)!.activeTurn!;
     const live = assistantEntry({ id: replayed.id, text: chunks.join("") });
     expect(replayed.blocks).toEqual([{ kind: "text", text: "Hello there" }]);
     const replayedFrame = frameOf(await chat({ entries: [replayed] }));
@@ -1563,10 +1565,11 @@ describe("virtual rows and height estimates", () => {
     "local command preview, copy, search and pager in %s",
     async (chatDetail) => {
       const store = new SessionStore();
-      store.upsertSession(createSessionState("s", "/repo"));
-      const id = store.appendLocalCommand("s", "pwd")!;
-      store.updateLocalCommand("s", id, { status: "completed", exitCode: 0, resultText: "local-output" });
-      const session = store.getSession("s")!;
+      const s = sid("s");
+      store.upsertSession(createSessionState(s, absPath("/repo")));
+      const id = store.appendLocalCommand(s, "pwd")!;
+      store.updateLocalCommand(s, id, { status: "completed", exitCode: 0, resultText: "local-output" });
+      const session = store.getSession(s)!;
       const entry = session.entries[0]!;
       const rows = extractUnmountedVirtualRows(
         [entry],
@@ -3715,7 +3718,7 @@ describe("tool call viewer (/view) over the real App", () => {
       },
     });
     await client.start();
-    const sid = await client.createSession("/workspace/app");
+    const sid = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sid);
     const tty = await renderTty(
       React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore } as never),
@@ -3974,7 +3977,7 @@ describe("tool call viewer (/view) over the real App", () => {
     const { client, store, sid, submit, frame, type } = await startViewerApp();
     await submit("go");
     await frame((f) => f.includes("All done."));
-    const other = await client.createSession("/workspace/app");
+    const other = await client.createSession(absPath("/workspace/app"));
     await client.sendPrompt(other, "another turn");
     await act(async () => {
       store.setActiveSession(sid);

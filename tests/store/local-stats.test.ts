@@ -15,13 +15,17 @@ import {
 } from "../../src/store/local-stats.js";
 import { type TurnCompletedEvent } from "../../src/store/session-store.js";
 import { buildHeatmapGrid } from "../../src/ui/settings/heatmap.js";
+import { sid } from "../helpers/ids.js";
 
 const day = (daysAgo: number, hour = 12): number => new Date(2026, 11, 7 - daysAgo, hour).getTime();
 
-function makeRecord(overrides: Partial<TurnStatRecord> = {}): TurnStatRecord {
+function makeRecord(
+  overrides: Partial<Omit<TurnStatRecord, "sessionId">> & { sessionId?: string } = {},
+): TurnStatRecord {
+  const { sessionId = "sess-1", ...rest } = overrides;
   return {
     ts: day(0),
-    sessionId: "sess-1",
+    sessionId: sid(sessionId),
     modelId: "gemini-4-neon",
     effort: "medium",
     inputTokens: 100,
@@ -30,18 +34,21 @@ function makeRecord(overrides: Partial<TurnStatRecord> = {}): TurnStatRecord {
     cachedWriteTokens: 0,
     thoughtTokens: 50,
     totalTokens: 350,
-    ...overrides,
+    ...rest,
   };
 }
 
-function makeEvent(overrides: Partial<TurnCompletedEvent> = {}): TurnCompletedEvent {
+function makeEvent(
+  overrides: Partial<Omit<TurnCompletedEvent, "sessionId">> & { sessionId?: string } = {},
+): TurnCompletedEvent {
+  const { sessionId = "sess-1", ...rest } = overrides;
   return {
     ts: day(0),
-    sessionId: "sess-1",
+    sessionId: sid(sessionId),
     modelId: "gemini-4-neon",
     effort: "medium",
     usage: { inputTokens: 100, outputTokens: 200, thoughtTokens: 50, totalTokens: 350 },
-    ...overrides,
+    ...rest,
   };
 }
 
@@ -75,6 +82,9 @@ describe("local-stats", () => {
         '"bad"',
         JSON.stringify({ ts: "nope", sessionId: "s1", modelId: "m1", effort: "low", totalTokens: 10 }),
         JSON.stringify({ ts: 1700000000001, sessionId: "", modelId: "m1", effort: "low", totalTokens: 10 }),
+        JSON.stringify({ ts: 1700000000001, sessionId: "   ", modelId: "m1", effort: "low", totalTokens: 10 }),
+        JSON.stringify({ ts: 1700000000001, sessionId: "__proto__", modelId: "m1", effort: "low", totalTokens: 10 }),
+        JSON.stringify({ ts: 1700000000001, sessionId: "s\0bad", modelId: "m1", effort: "low", totalTokens: 10 }),
         JSON.stringify({ ts: 1700000000002, sessionId: "s2", modelId: "m1", effort: "low", totalTokens: -5 }),
         JSON.stringify({ ts: 1700000000003, sessionId: "s3", modelId: "m1", effort: "low" }),
         JSON.stringify(valid),

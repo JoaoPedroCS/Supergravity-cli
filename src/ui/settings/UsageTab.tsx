@@ -87,7 +87,9 @@ function QuotaBarRow({
   );
 }
 
-function formatSessionTokensText(session: SessionState): string {
+export type UsageTabSession = Pick<SessionState, "modelId" | "contextUsage" | "sessionUsage">;
+
+function formatSessionTokensText(session: UsageTabSession): string {
   const totals = session.sessionUsage;
   if (!totals || totals.turns <= 0) {
     return "Session tokens: no completed turns yet";
@@ -112,7 +114,7 @@ export function UsageTabView({
   contentBudget,
   innerColumns = null,
 }: {
-  session: SessionState;
+  session: UsageTabSession;
   accountTier?: AccountTier | null;
   quotaState: QuotaViewState | null;
   launchAutoCompact: ParsedAutoCompactOverride | null;

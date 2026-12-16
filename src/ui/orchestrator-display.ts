@@ -1,4 +1,5 @@
 import type { OrchestratorManager } from "../acp/orchestrator.js";
+import { asPlannerSessionId } from "../domain/ids.js";
 import { resolveModelDisplayName, resolveModelSpec } from "../domain/models.js";
 import type { OrchestratorArtPair } from "../mascot/ModelArt.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
@@ -67,7 +68,8 @@ export function buildOrchestratorFooterStatus(options: {
   orchestrator: OrchestratorManager | undefined;
 }): OrchestratorFooterStatus | undefined {
   const { config, activeSession, orchestrator } = options;
-  if (!config?.enabled || !activeSession || activeSession.role !== "planner") {
+  const plannerId = activeSession ? asPlannerSessionId(activeSession.sessionId, activeSession.role) : null;
+  if (!config?.enabled || !activeSession || plannerId === null) {
     return undefined;
   }
   const plannerModelId = activeSession.modelId || config.planner.model;
@@ -80,7 +82,7 @@ export function buildOrchestratorFooterStatus(options: {
     builderLabel: formatModelWithEffort(builderModelId, builderEffort, activeSession.availableModels),
     activeBuilders: orchestrator ? orchestrator.getActiveBuilderCount() : 0,
     maxParallel: config.maxParallel,
-    cacheStatus: orchestrator ? orchestrator.getPlannerCacheStatus(activeSession.sessionId) : "cold",
+    cacheStatus: orchestrator ? orchestrator.getPlannerCacheStatus(plannerId) : "cold",
     readiness:
       activeSession.orchestratorLink === "listed"
         ? "ready"
@@ -113,10 +115,11 @@ export function buildLiveBuilders(options: {
   store: SessionStore;
 }): LiveBuilderItem[] {
   const { activeSession, orchestrator, store } = options;
-  if (!activeSession || !orchestrator) {
+  const plannerId = activeSession ? asPlannerSessionId(activeSession.sessionId, activeSession.role) : null;
+  if (!activeSession || !orchestrator || plannerId === null) {
     return [];
   }
-  const records = orchestrator.getBuildersForParent(activeSession.sessionId);
+  const records = orchestrator.getBuildersForParent(plannerId);
   if (records.length === 0) {
     return [];
   }

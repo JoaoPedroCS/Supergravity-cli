@@ -1,3 +1,4 @@
+import { absPath, sid, wsRoot } from "../helpers/ids.js";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import type { EffortLevel } from "../../src/domain/models.js";
 import fs from "node:fs";
@@ -1705,7 +1706,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         },
         resolveWorkspaceRoot: async () => {
           events.push("resolve");
-          return "/workspace/app";
+          return wsRoot("/workspace/app");
         },
         createClient: (options) =>
           new AcpClient({
@@ -1758,7 +1759,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         { XDG_STATE_HOME: stateDir },
         {
           checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-          resolveWorkspaceRoot: async () => "/workspace/app",
+          resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
           createClient: (options) =>
             new AcpClient({
               ...options,
@@ -1825,7 +1826,10 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       { XDG_STATE_HOME: stateDir },
       {
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-        resolveLaunchFolders: async (dir) => ({ sessionFolder: `${dir}/pkg`, projectRoot: "/workspace/app" }),
+        resolveLaunchFolders: async (dir) => ({
+          sessionFolder: absPath(`${dir}/pkg`),
+          projectRoot: wsRoot("/workspace/app"),
+        }),
         createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
         quotaManager: quota,
         stderr: () => {},
@@ -1899,7 +1903,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
           await backgroundRestored.promise;
           return { ok: true, version: "1.5.25" };
         },
-        resolveWorkspaceRoot: async () => "/workspace/app",
+        resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         createClient: (options) => {
           stdin.write("ffff/ffff\x07keys");
           capturedStore = options.store;
@@ -1937,20 +1941,20 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     await vi.waitFor(() => expect(stripVTControlCharacters(written)).toContain("earlykeys"));
     stdin.write("\x15");
 
-    capturedStore.beginTurn("s-1", "hi");
-    capturedStore.completeTurn("s-1", "end_turn", {
+    capturedStore.beginTurn(sid("s-1"), "hi");
+    capturedStore.completeTurn(sid("s-1"), "end_turn", {
       inputTokens: 100,
       outputTokens: 200,
     });
     await vi.waitFor(() => expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1));
 
-    capturedStore.beginTurn("s-1", "bye");
-    capturedStore.completeTurn("s-1", "end_turn", {
+    capturedStore.beginTurn(sid("s-1"), "bye");
+    capturedStore.completeTurn(sid("s-1"), "end_turn", {
       inputTokens: 50,
       outputTokens: 60,
     });
 
-    capturedStore.setSessionLocalTitle("s-1", `evil\u001b]0;pwned\u0007\u001b[?1049h${"x".repeat(200)}`);
+    capturedStore.setSessionLocalTitle(sid("s-1"), `evil\u001b]0;pwned\u0007\u001b[?1049h${"x".repeat(200)}`);
 
     stdin.write("\u0003");
     await vi.waitFor(() => expect(stripVTControlCharacters(written)).toMatch(/Press Ctrl\+C again/));
@@ -1988,7 +1992,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       { XDG_STATE_HOME: stateDir },
       {
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-        resolveWorkspaceRoot: async () => "/workspace/app",
+        resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         createClient: (options) => {
           store2 = options.store;
           return new AcpClient({
@@ -2012,15 +2016,15 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
           }) as never,
       },
     );
-    store2.upsertSession(makeSession({ sessionId: "s-x" }));
-    store2.beginTurn("s-x", "hi");
+    store2.upsertSession(makeSession({ sessionId: sid("s-x") }));
+    store2.beginTurn(sid("s-x"), "hi");
     expect(() =>
-      store2.completeTurn("s-x", "end_turn", {
+      store2.completeTurn(sid("s-x"), "end_turn", {
         inputTokens: 1,
         outputTokens: 2,
       }),
     ).not.toThrow();
-    expect(store2.getSession("s-x")?.status).toBe("done");
+    expect(store2.getSession(sid("s-x"))?.status).toBe("done");
     expect(server2.invariantErrors).toEqual([]);
   });
 
@@ -2116,7 +2120,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
           [],
           { XDG_STATE_HOME: stateHome },
           {
-            resolveWorkspaceRoot: async () => "/workspace/app",
+            resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
             stdin: { isTTY: true },
             stdout: fakeTtyStdout(),
             stderr: (message) => errors.push(message),
@@ -2150,7 +2154,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
             }
           }),
           checkAgyAvailability: () => availability.promise,
-          resolveWorkspaceRoot: async () => "/workspace/app",
+          resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
           stderr: (message) => errors.push(message),
         },
       );
@@ -2177,7 +2181,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         { XDG_STATE_HOME: stateHome },
         {
           checkAgyAvailability: () => new Promise(() => {}),
-          resolveWorkspaceRoot: async () => "/workspace/app",
+          resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
           stdin,
           stdout,
         },
@@ -2262,7 +2266,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         { XDG_STATE_HOME: stateDir },
         {
           checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-          resolveWorkspaceRoot: async () => "/workspace/app",
+          resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
           createClient: (options) => {
             const client = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
             const origStop = client.stop.bind(client);
@@ -2353,7 +2357,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       { XDG_STATE_HOME: stateDir, ...extra.env },
       {
         checkAgyAvailability: extra.checkAgyAvailability ?? (async () => ({ ok: true, version: "1.5.25" })),
-        resolveWorkspaceRoot: async () => "/workspace/app",
+        resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         createClient: (options) => {
           extra.onClient?.(options);
           const c = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
@@ -2469,8 +2473,8 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       { onClient: (options) => (store = options.store) },
     );
     await t.rendered();
-    store.beginTurn("s-1", "hi");
-    store.completeTurn("s-1", "end_turn", {});
+    store.beginTurn(sid("s-1"), "hi");
+    store.completeTurn(sid("s-1"), "end_turn", {});
     handlerFor("SIGHUP")("SIGHUP");
     expect(t.terminalRestored()).toBe(true);
     expect(() => t.stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
@@ -2623,6 +2627,35 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     expect(t.exits).toEqual([]);
     for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
     expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it.each([true, false])("reports invalid store snapshots only in interactive debug mode (%s)", async (debug) => {
+    let store!: SessionStore;
+    const t = startMain(undefined, {
+      env: { SUPERGRAVITY_DEBUG: debug ? "1" : "0" },
+      onClient: (options) => {
+        store = options.store;
+      },
+    });
+    await t.rendered();
+    const seen: string[] = [];
+    t.internalErrors().subscribe((messages) => seen.push(...messages));
+    store.setPendingPermission(store.getActiveSessionId()!, {
+      sessionId: sid("private-other-id"),
+      toolCallId: "private-tool",
+      title: "private-title",
+      options: [],
+    });
+    t.releaseInk();
+    await t.done;
+    expect(t.server.invariantErrors).toEqual([]);
+    expect(seen).toHaveLength(debug ? 1 : 0);
+    if (debug) {
+      const logPath = t.errs.join("\n").match(/Supergravity debug log: (.+)/)?.[1];
+      const log = fs.readFileSync(logPath!, "utf8");
+      expect(log).toContain("invariant_violation");
+      expect(log + seen.join("")).not.toContain("private-");
+    }
   });
 
   it("logs each rejection with debug on, redacted, while the UI sees a repeat once; early ones wait for the logger", async () => {
@@ -2789,7 +2822,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         { XDG_STATE_HOME: stateDir },
         {
           checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-          resolveWorkspaceRoot: async () => "/workspace/app",
+          resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
           localMetaStore,
           openSessionsStore,
           localHistoryStore,
@@ -3053,8 +3086,13 @@ describe("bootstrapEngine lifecycle", () => {
           launchDir: "/repo/root/pkg",
           checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
           ...(useLaunchFolders
-            ? { resolveLaunchFolders: async () => ({ sessionFolder: "/repo/root/pkg", projectRoot: "/repo/root" }) }
-            : { resolveWorkspaceRoot: async () => "/repo/root" }),
+            ? {
+                resolveLaunchFolders: async () => ({
+                  sessionFolder: absPath("/repo/root/pkg"),
+                  projectRoot: wsRoot("/repo/root"),
+                }),
+              }
+            : { resolveWorkspaceRoot: async () => wsRoot("/repo/root") }),
           quotaManager: quota,
           createClient: (options) => {
             options.debugLogger.redact("secret-bridge-token");
@@ -3107,7 +3145,7 @@ describe("bootstrapEngine lifecycle", () => {
         env: { XDG_STATE_HOME: stateDir },
         launchDir: "/repo/root",
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-        resolveWorkspaceRoot: async () => "/repo/root",
+        resolveWorkspaceRoot: async () => wsRoot("/repo/root"),
         quotaManager: quota,
         localMetaStore: {
           getAll: () => ({}),
@@ -3202,7 +3240,7 @@ describe("bootstrapEngine lifecycle", () => {
         env: { XDG_STATE_HOME: stateDir },
         launchDir: "/repo/root",
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-        resolveWorkspaceRoot: async () => "/repo/root",
+        resolveWorkspaceRoot: async () => wsRoot("/repo/root"),
         quotaManager: {
           start: vi.fn(),
           dispose: vi.fn(() => {
@@ -3318,7 +3356,7 @@ describe("bootstrapEngine lifecycle", () => {
           env: { XDG_STATE_HOME: stateDir },
           launchDir: "/repo/root",
           checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-          resolveWorkspaceRoot: async () => "/repo/root",
+          resolveWorkspaceRoot: async () => wsRoot("/repo/root"),
           quotaManager: {
             start: vi.fn(),
             dispose: vi.fn(() => {
@@ -3405,7 +3443,7 @@ describe("bootstrapEngine lifecycle", () => {
             launchDir: "/repo/root",
             signal: controller.signal,
             checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-            resolveWorkspaceRoot: async () => "/repo/root",
+            resolveWorkspaceRoot: async () => wsRoot("/repo/root"),
             quotaManager: {
               start: quotaStart,
               dispose: quotaDispose,
@@ -3464,7 +3502,7 @@ describe("bootstrapEngine lifecycle", () => {
         {
           signal: preAborted.signal,
           checkAgyAvailability: check,
-          resolveWorkspaceRoot: async () => "/repo/root",
+          resolveWorkspaceRoot: async () => wsRoot("/repo/root"),
         },
       ),
     ).rejects.toThrow("already stopped");
@@ -3488,7 +3526,7 @@ describe("bootstrapEngine lifecycle", () => {
         launchDir: "/repo/root",
         signal: controller.signal,
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-        resolveWorkspaceRoot: async () => "/repo/root",
+        resolveWorkspaceRoot: async () => wsRoot("/repo/root"),
         quotaManager: quota,
         createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
       },
@@ -4321,7 +4359,7 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
       signals: false,
       bootstrapDeps: {
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-        resolveLaunchFolders: async (dir) => ({ sessionFolder: dir, projectRoot: dir }),
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
         quotaManager: {
           start: vi.fn(),
           dispose: vi.fn(),

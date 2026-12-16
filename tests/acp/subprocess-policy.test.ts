@@ -2050,6 +2050,207 @@ describe("policy static checks over src/", () => {
       .map(({ rel }) => rel);
     expect(offenders).toEqual([]);
   });
+
+  const BRANDED_ID_TYPES = new Set([
+    "SessionId",
+    "PlannerSessionId",
+    "BuilderSessionId",
+    "TaskId",
+    "SlotId",
+    "AbsolutePath",
+    "WorkspaceRoot",
+  ]);
+  const BRAND_CONSTRUCTOR_FILES = new Set(["domain/ids.ts"]);
+
+  function findUncheckedBrandCasts(entries: readonly { rel: string; text: string }[]): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      if (BRAND_CONSTRUCTOR_FILES.has(rel)) continue;
+      const ast = parse(text, {
+        sourceFilename: rel,
+        sourceType: "unambiguous",
+        createImportExpressions: true,
+        plugins: JSX_FILE_RE.test(rel) ? ["typescript", "jsx"] : ["typescript"],
+      });
+      const brandNames = new Set(BRANDED_ID_TYPES);
+      const idNamespaces = new Set<string>();
+      for (const stmt of ast.program.body) {
+        if (stmt.type !== "ImportDeclaration") continue;
+        for (const spec of stmt.specifiers) {
+          if (spec.type === "ImportSpecifier") {
+            const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+            if (BRANDED_ID_TYPES.has(imported)) {
+              brandNames.add(spec.local.name);
+            }
+          } else if (
+            spec.type === "ImportNamespaceSpecifier" &&
+            /(?:^|\/)ids(?:\.[cm]?[jt]s)?$/.test(stmt.source.value)
+          ) {
+            idNamespaces.add(spec.local.name);
+          }
+        }
+      }
+      const typeNameText = (node: Node): string | null => {
+        if (node.type === "Identifier") return node.name;
+        if (node.type === "TSQualifiedName") {
+          const left = typeNameText(node.left);
+          return left ? `${left}.${node.right.name}` : null;
+        }
+        return null;
+      };
+      const referencedBrand = (typeNode: Node): string | null => {
+        let hit: string | null = null;
+        traverseFast(typeNode, (inner) => {
+          if (hit !== null || inner.type !== "TSTypeReference") return;
+          const name = typeNameText(inner.typeName);
+          if (!name) return;
+          if (brandNames.has(name)) {
+            hit = name;
+            return;
+          }
+          const dot = name.indexOf(".");
+          if (dot !== -1 && idNamespaces.has(name.slice(0, dot)) && BRANDED_ID_TYPES.has(name.slice(dot + 1))) {
+            hit = name;
+          }
+        });
+        return hit;
+      };
+      traverseFast(ast, (node) => {
+        if (node.type !== "TSAsExpression" && node.type !== "TSTypeAssertion") return;
+        const brand = referencedBrand(node.typeAnnotation);
+        if (brand !== null) {
+          violations.push(`${rel} -> unchecked cast to ${brand}`);
+        }
+      });
+    }
+    return violations;
+  }
+
+  it("rejects unchecked brand casts outside src/domain/ids.ts", () => {
+    expect(findUncheckedBrandCasts(files)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects direct as-casts, double casts, angle-bracket casts, and compound brand casts",
+      entries: [
+        {
+          rel: "acp/bad.ts",
+          text: 'import type { SessionId, WorkspaceRoot } from "../domain/ids.js";\nconst a = "x" as SessionId;\nconst b = ("/w" as unknown) as WorkspaceRoot;',
+        },
+        {
+          rel: "store/bad.ts",
+          text: 'import type { TaskId, SlotId, AbsolutePath } from "../domain/ids.js";\nconst t = <TaskId>"t-1";\nconst s = "slot" as SlotId | null;\nconst p = ["/a"] as AbsolutePath[];',
+        },
+        {
+          rel: "engine/bad.ts",
+          text: 'import type { PlannerSessionId, BuilderSessionId } from "../domain/ids.js";\nconst p = ({ id: "p" }) as { id: PlannerSessionId };\nconst b = "b" as BuilderSessionId;',
+        },
+      ],
+      expected: [
+        "acp/bad.ts -> unchecked cast to SessionId",
+        "acp/bad.ts -> unchecked cast to WorkspaceRoot",
+        "store/bad.ts -> unchecked cast to TaskId",
+        "store/bad.ts -> unchecked cast to SlotId",
+        "store/bad.ts -> unchecked cast to AbsolutePath",
+        "engine/bad.ts -> unchecked cast to PlannerSessionId",
+        "engine/bad.ts -> unchecked cast to BuilderSessionId",
+      ],
+    },
+    {
+      name: "rejects aliased and namespace type-only imports used in brand casts",
+      entries: [
+        {
+          rel: "acp/alias.ts",
+          text: 'import type { SessionId as Sid, AbsolutePath as Abs } from "../domain/ids.js";\nconst a = "x" as Sid;\nconst b = "/p" as Abs;',
+        },
+        {
+          rel: "acp/ns.ts",
+          text: 'import type * as Ids from "../domain/ids.js";\nconst a = "x" as Ids.PlannerSessionId;',
+        },
+      ],
+      expected: [
+        "acp/alias.ts -> unchecked cast to Sid",
+        "acp/alias.ts -> unchecked cast to Abs",
+        "acp/ns.ts -> unchecked cast to Ids.PlannerSessionId",
+      ],
+    },
+    {
+      name: "allows brand casts inside src/domain/ids.ts and legal type-only imports, annotations, satisfies, comments and strings",
+      entries: [
+        { rel: "domain/ids.ts", text: "export const mk = (x: string) => x as SessionId;" },
+        {
+          rel: "acp/ok.ts",
+          text: [
+            'import type { SessionId, PlannerSessionId, WorkspaceRoot } from "../domain/ids.js";',
+            'import type { TaskId as Tid } from "../domain/ids.js";',
+            '// "raw" as SessionId',
+            "/* raw as unknown as WorkspaceRoot */",
+            'const text = "raw as SessionId";',
+            'const tpl = `${"raw"} as TaskId`;',
+            "export function pass(id: SessionId, task: Tid, root: WorkspaceRoot): SessionId {",
+            "  const checked = id satisfies SessionId;",
+            "  const err = ({} as NodeJS.ErrnoException).code;",
+            "  return checked;",
+            "}",
+            "export type Pair = { planner: PlannerSessionId; root: WorkspaceRoot };",
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("brand cast checker: $name", ({ entries, expected }) => {
+    expect(findUncheckedBrandCasts(entries)).toEqual(expected);
+  });
+
+  it("rejects a deliberately bad ID in a negative typecheck fixture", () => {
+    const dir = tmpDir("sgy-tsc-neg-");
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
+    const idsPath = path.join(REPO_ROOT, "src/domain/ids.ts");
+    const badFixture = path.join(dir, "bad.ts");
+    const goodFixture = path.join(dir, "good.ts");
+    fs.writeFileSync(
+      badFixture,
+      `import type { SessionId } from "@ids";\nexport function take(id: SessionId): string { return id; }\ntake("raw-string-id");\n`,
+    );
+    fs.writeFileSync(
+      goodFixture,
+      `import { requireSessionId, type SessionId } from "@ids";\nexport function take(id: SessionId): string { return id; }\ntake(requireSessionId("ok-id"));\n`,
+    );
+    const tscJs = path.join(REPO_ROOT, "node_modules", "typescript", "bin", "tsc");
+    const runTsc = (file: string) => {
+      const cfg = path.join(dir, `tsconfig.${path.basename(file)}.json`);
+      fs.writeFileSync(
+        cfg,
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2024",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            noUncheckedIndexedAccess: true,
+            skipLibCheck: true,
+            paths: { "@ids": [idsPath] },
+            typeRoots: [path.join(REPO_ROOT, "node_modules/@types")],
+            types: ["node"],
+          },
+          include: [file],
+        }),
+      );
+      return spawnSync(process.execPath, [tscJs, "--noEmit", "-p", cfg], { encoding: "utf8", cwd: REPO_ROOT });
+    };
+    const badResult = runTsc(badFixture);
+    expect(badResult.error).toBeUndefined();
+    expect(badResult.status).not.toBe(0);
+    expect(`${badResult.stdout}\n${badResult.stderr}`).toMatch(/TS2345/);
+    const goodResult = runTsc(goodFixture);
+    expect(goodResult.error).toBeUndefined();
+    expect(goodResult.status).toBe(0);
+  });
 });
 
 describe("local ! commands (local-shell)", () => {
