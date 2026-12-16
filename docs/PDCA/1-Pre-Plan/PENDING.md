@@ -11,6 +11,8 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 
 - **Release 0.8.0.** Tag the verified commit and publish to npm with provenance when authorized. The package includes the 0.7.0 changes.
 - **Async `history.json` writes.** Now that per-file state locking is in place (0.8.0), move `history.json` persistence off the synchronous prompt-submit path (or onto an append-only `.jsonl` log) so large histories never block input.
+- **Root entrypoint branch coverage for 0.9.0.** After 0.8.1 (`npm run coverage` on Linux / Node 24.21.0, mandatory PTYs, 4 workers), root entrypoints (`src/cli.ts`, `src/cli-args.ts`, `src/react-runtime.ts`) sat at 82.07% branches (151/184), below the planned 85% group floor for 0.9.0 (`src/engine/` met it at 85.31%, 180/211; aggregate 88.75%). Add in-process branch coverage for root entrypoints before enforcing the 0.9.0 group floor.
+- **Intermittent test flakes under full-suite load.** Observed during 0.8.1 verification on unchanged code (each passed in isolation): a timeout in the `--cwd` launch-folder PTY test (`tests/e2e/cli-process.test.ts`, whose failure did not log the last completed step or PTY output), an incomplete exact-cap listing in the `readdir` test (`tests/input/workspace-and-util.test.ts`), and an incomplete file index in the Agents history test. Capture step and PTY diagnostics on recurrence before adjusting any deadlines.
 
 ## 3. Everyday use
 

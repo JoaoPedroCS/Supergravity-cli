@@ -75,12 +75,43 @@ if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {
   setInterval(() => {}, 1 << 30);
 }
 
+if (process.env.FAKE_AGY_STDERR_WARNING) {
+  process.stderr.write(`${process.env.FAKE_AGY_STDERR_WARNING}\n`);
+}
+
 let sessionSeq = 0;
 let buffer = "";
+const heldPrompts = new Map();
+const pendingPermissions = new Map();
+let permissionSeq = 0;
 process.stdin.setEncoding("utf8");
+
+function configuredModes() {
+  const raw = process.env.FAKE_AGY_MODES;
+  if (!raw) {
+    return [
+      { value: "default", name: "Default" },
+      { value: "plan", name: "Plan" },
+    ];
+  }
+  return raw
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .map((value) => ({ value, name: value }));
+}
 
 const send = (obj) => {
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+};
+
+const sendSplitUtf8 = (obj) => {
+  const buf = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`, "utf8");
+  // Split right inside a 4-byte UTF-8 sequence (0xF0 leading byte) when present.
+  const emojiIdx = buf.indexOf(0xf0);
+  const splitAt = emojiIdx !== -1 ? emojiIdx + 2 : Math.max(1, Math.floor(buf.length / 2));
+  process.stdout.write(buf.subarray(0, splitAt));
+  process.stdout.write(buf.subarray(splitAt));
 };
 
 process.stdin.on("data", (chunk) => {
@@ -91,6 +122,16 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(idx + 1);
     if (line.length > 0) {
       const msg = JSON.parse(line);
+      if (!msg.method && msg.id != null) {
+        record({ event: "client_response", id: msg.id, result: msg.result, error: msg.error });
+        const pendingPerm = pendingPermissions.get(msg.id);
+        if (pendingPerm) {
+          pendingPermissions.delete(msg.id);
+          pendingPerm(msg.result);
+        }
+        idx = buffer.indexOf("\n");
+        continue;
+      }
       record({ event: "rpc", method: msg.method, params: msg.params });
       if (msg.method === "initialize" && msg.id != null) {
         if (process.env.FAKE_AGY_AUTH_ERROR === "1") {
@@ -107,10 +148,12 @@ process.stdin.on("data", (chunk) => {
         }
       } else if (msg.method === "session/new" && msg.id != null) {
         sessionSeq += 1;
+        const prefix = process.env.FAKE_AGY_SESSION_PREFIX || "s";
+        const newSid = `${prefix}-${sessionSeq}`;
         send({
           id: msg.id,
           result: {
-            sessionId: `s-${sessionSeq}`,
+            sessionId: newSid,
             configOptions: [
               {
                 id: "model",
@@ -118,7 +161,10 @@ process.stdin.on("data", (chunk) => {
                 name: "Model",
                 type: "select",
                 currentValue: "gemini-4-neon",
-                options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+                options: [
+                  { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                  { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+                ],
               },
               {
                 id: "thought_level",
@@ -132,22 +178,257 @@ process.stdin.on("data", (chunk) => {
                   { value: "high", name: "High" },
                 ],
               },
+              {
+                id: "mode",
+                category: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: process.env.FAKE_AGY_INITIAL_MODE ?? configuredModes()[0]?.value ?? "default",
+                options: configuredModes(),
+              },
             ],
           },
         });
-      } else if (msg.method === "session/set_config_option" && msg.id != null) {
+        if (process.env.FAKE_AGY_COMMANDS) {
+          const cmds = process.env.FAKE_AGY_COMMANDS.split(",")
+            .map((name) => name.trim())
+            .filter(Boolean)
+            .map((name) => ({ name, description: `Advertised ${name}` }));
+          send({
+            method: "session/update",
+            params: {
+              sessionId: newSid,
+              update: {
+                sessionUpdate: "available_commands_update",
+                availableCommands: cmds,
+              },
+            },
+          });
+        }
+      } else if (msg.method === "session/load" && msg.id != null) {
         send({ id: msg.id, result: {} });
+      } else if (msg.method === "session/set_model" && msg.id != null) {
+        if (process.env.FAKE_AGY_REJECT_SETTING === "model") {
+          send({ id: msg.id, error: { code: -32602, message: "Model rejected" } });
+        } else if (msg.params?.configId === "mode") {
+          const modes = configuredModes();
+          const currentValue =
+            process.env.FAKE_AGY_NOOP_MODE === "1"
+              ? (process.env.FAKE_AGY_INITIAL_MODE ?? modes[0]?.value ?? "default")
+              : String(msg.params?.value ?? "default");
+          send({
+            id: msg.id,
+            result: {
+              configOptions: [
+                {
+                  id: "mode",
+                  category: "mode",
+                  name: "Mode",
+                  type: "select",
+                  currentValue,
+                  options: modes,
+                },
+              ],
+            },
+          });
+        } else {
+          send({ id: msg.id, result: {} });
+        }
+      } else if (msg.method === "session/set_config_option" && msg.id != null) {
+        if (
+          process.env.FAKE_AGY_REJECT_SETTING &&
+          (process.env.FAKE_AGY_REJECT_SETTING === msg.params?.configId ||
+            process.env.FAKE_AGY_REJECT_SETTING === msg.params?.value)
+        ) {
+          send({ id: msg.id, error: { code: -32602, message: `Setting rejected: ${msg.params?.configId}` } });
+        } else if (msg.params?.configId === "mode") {
+          const modes = configuredModes();
+          const currentValue =
+            process.env.FAKE_AGY_NOOP_MODE === "1"
+              ? (process.env.FAKE_AGY_INITIAL_MODE ?? modes[0]?.value ?? "default")
+              : String(msg.params?.value ?? "default");
+          send({
+            id: msg.id,
+            result: {
+              configOptions: [
+                {
+                  id: "mode",
+                  category: "mode",
+                  name: "Mode",
+                  type: "select",
+                  currentValue,
+                  options: modes,
+                },
+              ],
+            },
+          });
+        } else {
+          send({ id: msg.id, result: {} });
+        }
       } else if (msg.method === "session/prompt" && msg.id != null) {
-        const finish = () => send({ id: msg.id, result: { stopReason: "end_turn" } });
-        if (process.env.FAKE_AGY_HOLD_PROMPT) {
-          process.once("SIGUSR2", () => {
-            send({ method: "session/update", params: { sessionId: msg.params.sessionId, update: {
-              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "held response" },
-            } } });
+        const sid = msg.params?.sessionId;
+        const finish = (stopReason = "end_turn", extra = {}) => send({ id: msg.id, result: { stopReason, ...extra } });
+        if (process.env.FAKE_AGY_REQUEST_PERMISSION) {
+          const permMode = process.env.FAKE_AGY_REQUEST_PERMISSION;
+          const permId = `perm-${++permissionSeq}`;
+          const options =
+            permMode === "persistent_only"
+              ? [
+                  { optionId: "opt-always-1", name: "Allow always", kind: "allow_always" },
+                  { optionId: "opt-reject-1", name: "Reject", kind: "reject_once" },
+                ]
+              : [
+                  { optionId: "opt-once-1", name: "Allow once", kind: "allow_once" },
+                  { optionId: "opt-always-1", name: "Allow always", kind: "allow_always" },
+                ];
+          if (permMode === "hold") {
+            heldPrompts.set(sid, { finish, onSigUsr2: () => {} });
+          } else {
+            pendingPermissions.set(permId, () => {
+              finish(process.env.FAKE_AGY_STOP_REASON ?? "end_turn");
+            });
+          }
+          send({
+            id: permId,
+            method: "session/request_permission",
+            params: {
+              sessionId: sid,
+              toolCall: {
+                toolCallId: `tc-perm-${permissionSeq}`,
+                title: "Run shell command",
+                name: "bash",
+                rawInput: { command: "rm -rf /tmp/demo", token: "secret-perm-token-123456" },
+              },
+              options,
+            },
+          });
+        } else if (process.env.FAKE_AGY_ASK_QUESTION === "1") {
+          send({
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-ask-1",
+                name: "ask_question",
+                title: "Ask question",
+                status: "pending",
+                rawInput: {
+                  questions: [{ question: "Continue unattended?", options: ["Yes", "No"] }],
+                },
+              },
+            },
+          });
+          finish("end_turn");
+        } else if (process.env.FAKE_AGY_HOLD_PROMPT) {
+          const onSigUsr2 = () => {
+            if (!heldPrompts.delete(sid)) return;
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "held response" },
+                },
+              },
+            });
             finish();
             record({ event: "finished", pid: process.pid });
-          });
-        } else finish();
+          };
+          heldPrompts.set(sid, { finish, onSigUsr2 });
+          process.once("SIGUSR2", onSigUsr2);
+        } else {
+          if (process.env.FAKE_AGY_TOOL_CALL === "1") {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "tc-fake-1",
+                  name: "fetch",
+                  title: "Fetch secret API",
+                  kind: "fetch",
+                  status: "in_progress",
+                  rawInput: {
+                    url: "https://example.test/api",
+                    apiKey: "sk-fake-secret-value-1234567890",
+                    authorization: "Bearer secret-bearer-token-9999999999",
+                  },
+                },
+              },
+            });
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "tc-fake-1",
+                  status: "completed",
+                },
+              },
+            });
+          }
+          if (process.env.FAKE_AGY_SPLIT_UTF8 === "1") {
+            sendSplitUtf8({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: process.env.FAKE_AGY_PROMPT_REPLY ?? "héllo 🚀 世界" },
+                },
+              },
+            });
+          } else if (process.env.FAKE_AGY_ECHO_PROMPT === "1") {
+            const firstText = msg.params?.prompt?.[0]?.text ?? "";
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: firstText },
+                },
+              },
+            });
+          } else if (process.env.FAKE_AGY_PROMPT_REPLY) {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: process.env.FAKE_AGY_PROMPT_REPLY },
+                },
+              },
+            });
+          }
+          if (process.env.FAKE_AGY_USAGE === "1") {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: { sessionUpdate: "usage_update", used: 1200, size: 200000 },
+              },
+            });
+            finish(process.env.FAKE_AGY_STOP_REASON ?? "end_turn", {
+              usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+            });
+          } else {
+            finish(process.env.FAKE_AGY_STOP_REASON ?? "end_turn");
+          }
+        }
+      } else if (msg.method === "session/cancel") {
+        const sid = msg.params?.sessionId;
+        const held = heldPrompts.get(sid);
+        if (held) {
+          heldPrompts.delete(sid);
+          process.removeListener("SIGUSR2", held.onSigUsr2);
+          held.finish("cancelled");
+        }
       } else if (msg.method === "session/close" && msg.id != null) {
         send({ id: msg.id, result: {} });
       }

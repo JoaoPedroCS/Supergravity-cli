@@ -44,6 +44,7 @@
     "generate:mascot": "tsx scripts/generate-mascot.ts",
     "start": "node dist/cli.js",
     "dev": "tsx src/cli.ts",
+    "headless": "tsx scripts/headless-runner.ts",
     "bench": "tsx scripts/bench.ts",
     "probe:mcp": "node scripts/mcp-probe.mjs",
     "lint": "biome lint && biome format",

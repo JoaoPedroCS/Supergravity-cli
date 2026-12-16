@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { checkAgyAvailability, type TerminationHandle } from "../acp/agy-command.js";
+import { checkAgyAvailability, mergeEnv, type TerminationHandle } from "../acp/agy-command.js";
 import type { AcpClient } from "../acp/client.js";
 import { createDebugLogger, isDebugEnabled, type DebugLogFile, type DebugLogger } from "../acp/debug-log.js";
+import type { McpBridgeEvent } from "../acp/mcp-server.js";
 import { readCheckout } from "../acp/git-checkout.js";
 import { QuotaManager } from "../acp/quota.js";
 import {
@@ -70,6 +71,8 @@ export interface EngineBootstrapDiagnostics {
   onDebugLogger?: (logger: DebugLogFile) => void;
   /** Called whenever a secret is registered on the client debug logger (e.g. bridge token). */
   onRedact?: (secret: string) => void;
+  /** Called whenever the orchestrator MCP bridge emits a lifecycle/tool event. */
+  onBridgeEvent?: (event: McpBridgeEvent) => void;
   /** Called as soon as teardown handles exist, before fallible resource setup begins. */
   onTeardownReady?: (teardown: EngineTeardown) => void;
 }
@@ -83,6 +86,7 @@ export interface EngineBootstrapDeps {
   appVersion?: string;
   /** Optional abort signal to cancel startup and roll back any initialized resources. */
   signal?: AbortSignal;
+  trackCheckouts?: boolean;
   checkAgyAvailability?: typeof checkAgyAvailability;
   /** Test seam: both folders are this root (the launch folder is not told apart from it). */
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
@@ -403,6 +407,7 @@ export async function bootstrapEngine(
   deps: EngineBootstrapDeps = {},
 ): Promise<EngineBootstrapResult> {
   const env = deps.env ?? process.env;
+  const childEnv = deps.env ? mergeEnv(process.env, deps.env, process.platform) : undefined;
   const signal = deps.signal;
   if (signal?.aborted) {
     throw abortErrorFor(signal);
@@ -462,6 +467,7 @@ export async function bootstrapEngine(
     let availabilityHandle: TerminationHandle | undefined;
     const availabilityOptions = {
       signal: preflightAbort.signal,
+      ...(childEnv ? { env: childEnv } : {}),
       onTermination: (handle: TerminationHandle) => {
         availabilityHandle = handle;
         preflightHandles.add(handle);
@@ -617,7 +623,7 @@ export async function bootstrapEngine(
     const store = new SessionStore({
       localMetaStore,
       onTurnCompleted: (event) => statsStore.recordTurn(event),
-      readCheckout: (cwd) => readCheckout(cwd),
+      readCheckout: deps.trackCheckouts === false ? undefined : readCheckout,
     });
     resources.store = store;
 
@@ -628,6 +634,7 @@ export async function bootstrapEngine(
         configStore: localConfigStore,
         cacheFilePath: path.join(stateDir, "quota-cache.json"),
         ...(availability.version ? { agyVersion: availability.version } : {}),
+        ...(childEnv ? { env: childEnv } : {}),
       });
     resources.quotaManager = quotaManager;
     throwIfCancelled();
@@ -646,7 +653,12 @@ export async function bootstrapEngine(
       get filePath() {
         return debugLogger.filePath;
       },
-      log: (direction, payload) => debugLogger.log(direction, payload),
+      log: (direction, payload) => {
+        debugLogger.log(direction, payload);
+        if (direction === "mcp") {
+          deps.diagnostics?.onBridgeEvent?.(payload as McpBridgeEvent);
+        }
+      },
       redact: (secret) => {
         debugLogger.redact(secret);
         deps.diagnostics?.onRedact?.(secret);
@@ -659,6 +671,7 @@ export async function bootstrapEngine(
       isolated: flags.isolated,
       appVersion,
       orchestratorConfig: resolveOrchestratorConfig(config),
+      ...(childEnv ? { env: childEnv } : {}),
       ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
     });
     resources.client = client;
