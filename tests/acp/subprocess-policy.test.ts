@@ -2210,20 +2210,18 @@ describe("policy static checks over src/", () => {
   it("rejects a deliberately bad ID in a negative typecheck fixture", () => {
     const dir = tmpDir("sgy-tsc-neg-");
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
-    const idsImport = path
-      .relative(dir, path.join(REPO_ROOT, "src/domain/ids.ts"))
-      .replace(/\\/g, "/")
-      .replace(/\.ts$/, ".js");
+    const idsPath = path.join(REPO_ROOT, "src/domain/ids.ts");
     const badFixture = path.join(dir, "bad.ts");
     const goodFixture = path.join(dir, "good.ts");
     fs.writeFileSync(
       badFixture,
-      `import type { SessionId } from "${idsImport}";\nexport function take(id: SessionId): string { return id; }\ntake("raw-string-id");\n`,
+      `import type { SessionId } from "@ids";\nexport function take(id: SessionId): string { return id; }\ntake("raw-string-id");\n`,
     );
     fs.writeFileSync(
       goodFixture,
-      `import { requireSessionId, type SessionId } from "${idsImport}";\nexport function take(id: SessionId): string { return id; }\ntake(requireSessionId("ok-id"));\n`,
+      `import { requireSessionId, type SessionId } from "@ids";\nexport function take(id: SessionId): string { return id; }\ntake(requireSessionId("ok-id"));\n`,
     );
+    const tscJs = path.join(REPO_ROOT, "node_modules", "typescript", "bin", "tsc");
     const runTsc = (file: string) => {
       const cfg = path.join(dir, `tsconfig.${path.basename(file)}.json`);
       fs.writeFileSync(
@@ -2236,19 +2234,21 @@ describe("policy static checks over src/", () => {
             strict: true,
             noUncheckedIndexedAccess: true,
             skipLibCheck: true,
+            paths: { "@ids": [idsPath] },
             typeRoots: [path.join(REPO_ROOT, "node_modules/@types")],
             types: ["node"],
           },
           include: [file],
         }),
       );
-      const tscBin = path.join(REPO_ROOT, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
-      return spawnSync(tscBin, ["--noEmit", "-p", cfg], { encoding: "utf8", cwd: REPO_ROOT });
+      return spawnSync(process.execPath, [tscJs, "--noEmit", "-p", cfg], { encoding: "utf8", cwd: REPO_ROOT });
     };
     const badResult = runTsc(badFixture);
+    expect(badResult.error).toBeUndefined();
     expect(badResult.status).not.toBe(0);
     expect(`${badResult.stdout}\n${badResult.stderr}`).toMatch(/TS2345/);
     const goodResult = runTsc(goodFixture);
+    expect(goodResult.error).toBeUndefined();
     expect(goodResult.status).toBe(0);
   });
 });
