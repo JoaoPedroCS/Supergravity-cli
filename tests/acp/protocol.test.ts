@@ -24,6 +24,7 @@ import {
   normalizePermissionContent,
   type AcpClientOptions,
 } from "../../src/acp/client.js";
+import { CheckoutCache } from "../../src/store/checkout-cache.js";
 import { PermissionBroker } from "../../src/acp/permissions.js";
 import { createDebugLogger } from "../../src/acp/debug-log.js";
 import {
@@ -7735,11 +7736,13 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
       signals: false,
       bootstrapDeps: h1.bootstrapDeps,
     });
+    const refresh = vi.spyOn(CheckoutCache.prototype, "refresh");
     const s1 = await d1.start();
     const savedStateHome = s1.stateHome;
     tempDirs.push(savedStateHome);
     await d1.send("first session prompt");
     await d1.stop({ keepState: true, keepWorkspace: true });
+    expect(refresh).not.toHaveBeenCalled();
 
     const h2 = makeHeadlessHarness({
       onSessionNew: (msg, child) => child.respond(msg.id!, defaultSessionNewPayload("s-reopened-boot")),

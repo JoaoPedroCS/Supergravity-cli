@@ -550,6 +550,7 @@ export class SessionDriver {
           ...this.options.bootstrapDeps,
           env: isolation.env,
           launchDir: isolation.workspaceDir,
+          trackCheckouts: false,
           signal: startupAbort.signal,
           diagnostics: {
             ...externalDiagnostics,
