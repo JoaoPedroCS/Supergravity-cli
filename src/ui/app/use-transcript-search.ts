@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
 import type { Key } from "ink";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionState } from "../../types/acp.js";
 import { stripTerminalControls } from "../../util/terminal-text.js";
 import type { ChatStreamHandle, ScrollAnchor } from "../ChatStream.js";

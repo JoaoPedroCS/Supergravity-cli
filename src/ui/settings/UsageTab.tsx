@@ -1,17 +1,14 @@
-import React from "react";
 import { Box, Text } from "ink";
-import { cellWidth, truncateCells } from "../text-layout.js";
-import { useShowHints } from "../hint-preference.js";
+import React from "react";
 import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaGroup, QuotaViewState } from "../../acp/quota.js";
 import {
   computeAutoCompactPercent,
-  resolveAutoCompactWindow,
   type ParsedAutoCompactOverride,
+  resolveAutoCompactWindow,
 } from "../../store/auto-compact.js";
 import type { SessionState } from "../../types/acp.js";
-import { useTheme, type ColorMode } from "../theme.js";
-import { usageColor } from "../usage-color.js";
+import { useShowHints } from "../hint-preference.js";
 import {
   formatBucketLabel,
   formatQuotaBar,
@@ -19,7 +16,10 @@ import {
   formatResetTime,
   formatUpdatedAgo,
 } from "../quota-format.js";
+import { cellWidth, truncateCells } from "../text-layout.js";
+import { type ColorMode, useTheme } from "../theme.js";
 import { formatAutoCompactLine, formatContextPercent, formatTokenCount } from "../token-format.js";
+import { usageColor } from "../usage-color.js";
 
 function formatBucketSummary(
   bucket: NonNullable<QuotaViewState["snapshot"]>["groups"][number]["buckets"][number],
@@ -54,10 +54,8 @@ function quotaLine(groups: QuotaGroup[], columns: number | null): string {
 const BAR_LABEL_WIDTH = 6;
 const BAR_MIN_WIDTH = 10;
 const BAR_MAX_WIDTH = 40;
-// Indent, label, spaces and the longest tail: " 100% used · resets in 6d 23h".
 const BAR_RESERVED_COLUMNS = 2 + BAR_LABEL_WIDTH + 1 + 30;
 
-/** Bar width that fits the modal's inner width next to the label and reset text. */
 export function usageBarWidth(innerColumns: number | null): number {
   if (innerColumns === null || !Number.isFinite(innerColumns)) return 20;
   return Math.min(BAR_MAX_WIDTH, Math.max(BAR_MIN_WIDTH, Math.floor(innerColumns) - BAR_RESERVED_COLUMNS));
@@ -119,7 +117,6 @@ export function UsageTabView({
   quotaState: QuotaViewState | null;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   contentBudget: number | null;
-  /** Usable width inside the modal border and padding; null falls back to a 20-cell bar. */
   innerColumns?: number | null;
 }): React.JSX.Element {
   const { colorMode, semantic } = useTheme();

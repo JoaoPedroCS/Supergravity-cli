@@ -240,7 +240,6 @@ export function parseTaskIdArgs(raw: unknown): { ok: true; value: TaskStatusArgs
   return { ok: true, value: { task_id: taskId } };
 }
 
-/** The log outcome of a Builder or task tool result: only a clean completion/active state is `ok`. */
 export function delegateResultOutcome(result: DelegateTaskResult): McpToolCallOutcome {
   if (result.status === "error") return "error";
   if (result.status === "cancelled") return "cancelled";

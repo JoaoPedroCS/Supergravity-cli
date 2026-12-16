@@ -18,23 +18,15 @@ function segmentWidth(segment: string): number {
   return SINGLE_PRINTABLE_ASCII_RE.test(segment) ? 1 : stringWidth(segment);
 }
 
-/** Terminal cell width of `text`, fast-pathed for printable ASCII. */
 export function cellWidth(text: string): number {
   if (text.length === 0) return 0;
   return PRINTABLE_ASCII_RE.test(text) ? text.length : stringWidth(text);
 }
 
-/**
- * Expand tabs to 8-column stops exactly as Ink does before it measures and draws a text node
- * (wrap-ansi with an infinite width), so row estimates and selection columns match the screen.
- */
 export function expandTabsInkCompat(text: string): string {
   return text.includes("\t") ? wrapAnsi(text, Infinity, { trim: false }) : text;
 }
 
-/**
- * Truncate `text` to at most `maxWidth` terminal cells in linear time, appending `"…"` if cut.
- */
 export function truncateCells(text: string, maxWidth: number): string {
   if (!Number.isFinite(maxWidth) || maxWidth <= 0) {
     return "";
@@ -65,10 +57,6 @@ export function truncateCells(text: string, maxWidth: number): string {
   return text;
 }
 
-/**
- * Fit `text` into `maxWidth` cells by cutting the middle: the head ends in `"…"` and the
- * tail keeps up to half the room, so a path keeps its file name.
- */
 export function truncateMiddleCells(text: string, maxWidth: number): string {
   if (cellWidth(text) <= maxWidth) return text;
   const tailBudget = Math.floor((maxWidth - 1) / 2);
@@ -152,9 +140,6 @@ function wrapParagraphCells(paragraph: string, safeWidth: number): string[] {
   return lines;
 }
 
-/**
- * Word-wrap `text` to `maxWidth` terminal cells per line, preserving explicit line breaks.
- */
 export function wrapCells(text: string, maxWidth: number): string[] {
   const normalized = text.replace(/\r\n?/g, "\n").trim();
   if (normalized.length === 0) {
@@ -191,10 +176,6 @@ type ResizeSubscriberStream = {
   [RESIZE_SUBSCRIBE_SYMBOL]?: (listener: () => void) => () => void;
 };
 
-/**
- * Return `{ columns, rows }`, subscribing to `stdout` resize events only for dimensions
- * that were not explicitly overridden.
- */
 export function useTerminalSize(overrideColumns?: number, overrideRows?: number): TerminalSize {
   const { stdout } = useStdout();
   const fixedCols = validDimension(overrideColumns);
@@ -229,10 +210,6 @@ export function useTerminalSize(overrideColumns?: number, overrideRows?: number)
   };
 }
 
-/**
- * Return terminal column width, subscribing to `stdout` resize events only when
- * `overrideColumns` is omitted.
- */
 export function useTerminalColumns(overrideColumns?: number): number {
   return useTerminalSize(overrideColumns, 1).columns;
 }

@@ -15,9 +15,7 @@ import {
 
 export interface ActivityDockProps {
   session: SessionState;
-  /** Live child Builders for the active Planner session. */
   liveBuilders?: readonly LiveBuilderItem[];
-  /** Rows the dock may use; 0 hides it (the permission modal keeps its rows first). */
   maxRows: number;
   accentColor?: string;
   clock?: AnimationClock;
@@ -51,7 +49,6 @@ function dockContent(
   };
 }
 
-/** Rows the dock wants for `session` (0 when it has nothing to show). */
 export function activityDockRows(session: SessionState, liveBuilders: readonly LiveBuilderItem[] = []): number {
   return dockContent(session, liveBuilders).wanted;
 }
@@ -87,7 +84,6 @@ function formatDockSummary(
   return parts.join(" · ");
 }
 
-/** `Tasks 3/8 · 2 subagents`, the one-line form when rows are short. */
 export function dockSummary(session: SessionState, liveBuilders: readonly LiveBuilderItem[] = []): string {
   const calls = session.activeTurn?.toolCalls ?? [];
   return formatDockSummary(
@@ -99,7 +95,6 @@ export function dockSummary(session: SessionState, liveBuilders: readonly LiveBu
   );
 }
 
-/** Pinned above the prompt while a turn or background work runs: checklist, then the subagent strip. */
 export const ActivityDock = React.memo(function ActivityDock({
   session,
   liveBuilders = [],
@@ -110,7 +105,6 @@ export const ActivityDock = React.memo(function ActivityDock({
   const { stepCount, pending, running, swarm, subagents, wanted } = dockContent(session, liveBuilders);
   if (maxRows < 1 || wanted === 0) return null;
   const fits = wanted <= maxRows;
-  // Collapse to one summary line only when almost no rows are left.
   if (!fits && (maxRows <= 2 || (stepCount > 0 && subagents > 0 && maxRows < 3))) {
     return (
       <Box flexShrink={0}>

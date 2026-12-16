@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { QuotaManager, QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
-import type { LocalStatsStore, TurnStatRecord } from "../../store/local-stats.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
+import type { LocalStatsStore, TurnStatRecord } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { BadgeSummary, SessionState } from "../../types/acp.js";
 
 const EMPTY_STATS_TURNS: readonly TurnStatRecord[] = [];
 
-/** Latest account quota state, or `null` when no quota manager is wired. */
 export function useQuotaState(quotaManager: QuotaManager | undefined): QuotaViewState | null {
   const subscribe = useCallback(
     (listener: () => void) => quotaManager?.subscribe(listener) ?? (() => {}),
@@ -18,7 +17,6 @@ export function useQuotaState(quotaManager: QuotaManager | undefined): QuotaView
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** Persisted per-turn stats, empty when no stats store is wired. */
 export function useStatsTurns(statsStore: LocalStatsStore | undefined): readonly TurnStatRecord[] {
   const subscribe = useCallback((listener: () => void) => statsStore?.subscribe(listener) ?? (() => {}), [statsStore]);
   const getSnapshot = useCallback(
@@ -28,7 +26,6 @@ export function useStatsTurns(statsStore: LocalStatsStore | undefined): readonly
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** Last known remote-control status, or `null` when unknown or not wired. */
 export function useRemoteStatus(remoteControl: RemoteControl | undefined): RemoteControlStatus | null {
   const subscribe = useCallback(
     (listener: () => void) => remoteControl?.subscribe(listener) ?? (() => {}),

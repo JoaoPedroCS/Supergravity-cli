@@ -11,11 +11,6 @@ export interface DiffStats {
 }
 
 const MAX_MYERS_EDITS = 2_000;
-/**
- * Work shared by every search in one diff: Myers diagonal and snake steps, and the
- * per-line scans of the patience fallback. When it runs out, the gaps left are shown
- * as replaced, but anchors already found are still emitted unchanged.
- */
 const DEFAULT_WORK_BUDGET = 20_000_000;
 
 interface Budget {
@@ -39,10 +34,6 @@ function pushReplaced(
   for (let j = bLo; j < bHi; j += 1) ops.push({ op: "+", line: b[j]! });
 }
 
-/**
- * Myers O(ND) on `a[aLo..aLo+n)` against `b[bLo..bLo+m)`; false (nothing pushed) if it gives up.
- * It may spend at most half of what is left, so a patience pass can still find anchors after it.
- */
 function appendMyersDiff(
   ops: DiffOp[],
   a: readonly string[],
@@ -120,7 +111,6 @@ function appendMyersDiff(
     revOps.push({ op: " ", line: a[aLo + x]! });
   }
 
-  // Emit in forward order, placing removals before additions within each changed hunk.
   let idx = revOps.length - 1;
   while (idx >= 0) {
     if (revOps[idx]!.op === " ") {
@@ -145,10 +135,6 @@ function appendMyersDiff(
   return true;
 }
 
-/**
- * Lines unique on both sides, as `[oldIndex, newIndex]` pairs in old-line order, reduced to the
- * longest run whose new indexes increase (patience diff's anchors).
- */
 function patienceAnchors(
   a: readonly string[],
   aLo: number,
@@ -178,7 +164,6 @@ function patienceAnchors(
     if (entry.inA === 1 && entry.inB === 1) pairs.push([i, entry.bIdx]);
   }
   if (pairs.length === 0) return pairs;
-  // Longest increasing subsequence of new indexes, by patience sorting.
   const tails: number[] = [];
   const prev = new Int32Array(pairs.length).fill(-1);
   for (let p = 0; p < pairs.length; p += 1) {
@@ -201,10 +186,6 @@ function patienceAnchors(
 
 type RangeTask = { aLo: number; aHi: number; bLo: number; bHi: number } | DiffOp;
 
-/**
- * Diff `a[aLo..aHi)` against `b[bLo..bHi)`: trim, Myers, then patience anchors with the gaps
- * between them diffed the same way. An explicit stack keeps deep anchor chains off the call stack.
- */
 function appendRangeDiff(ops: DiffOp[], a: readonly string[], b: readonly string[], budget: Budget): void {
   const stack: RangeTask[] = [{ aLo: 0, aHi: a.length, bLo: 0, bHi: b.length }];
   while (stack.length > 0) {
@@ -220,7 +201,6 @@ function appendRangeDiff(ops: DiffOp[], a: readonly string[], b: readonly string
     while (aHi - end > aLo + start && bHi - end > bLo + start && a[aHi - end - 1] === b[bHi - end - 1]) end += 1;
     budget.left -= start + end;
     for (let i = 0; i < start; i += 1) ops.push({ op: " ", line: a[aLo + i]! });
-    // Pushed first, so it is emitted after everything in the middle.
     for (let i = aHi - 1; i >= aHi - end; i -= 1) stack.push({ op: " ", line: a[i]! });
     const midA = aLo + start;
     const midB = bLo + start;
@@ -236,7 +216,6 @@ function appendRangeDiff(ops: DiffOp[], a: readonly string[], b: readonly string
       pushReplaced(ops, a, midA, midA + n, b, midB, midB + m);
       continue;
     }
-    // Last gap first: the stack emits in reverse push order.
     let ai = midA + n;
     let bi = midB + m;
     for (let k = anchors.length - 1; k >= 0; k -= 1) {
@@ -250,11 +229,6 @@ function appendRangeDiff(ops: DiffOp[], a: readonly string[], b: readonly string
   }
 }
 
-/**
- * Line diff of `oldText` → `newText`: common prefix/suffix trimmed, bounded Myers O(ND) on the
- * rest, and a patience fallback (lines unique on both sides as anchors) when Myers gives up.
- * The whole diff shares one work budget; past it, unresolved gaps show as replaced.
- */
 export function diffLines(oldText: string | null, newText: string, options: { workBudget?: number } = {}): DiffOp[] {
   const a = oldText === null ? [] : splitLines(oldText);
   const b = splitLines(newText);
@@ -263,7 +237,6 @@ export function diffLines(oldText: string | null, newText: string, options: { wo
   return ops;
 }
 
-/** Count added and removed lines in a diff op list. */
 export function computeDiffStats(ops: readonly DiffOp[]): DiffStats {
   let added = 0;
   let removed = 0;
@@ -274,10 +247,6 @@ export function computeDiffStats(ops: readonly DiffOp[]): DiffStats {
   return { added, removed };
 }
 
-/**
- * Collapse long unchanged runs to `contextLines` of context.
- * Only unchanged lines are ever elided; every added or removed line stays visible.
- */
 export function collapseDiffOps(ops: readonly DiffOp[], contextLines = 3): CollapsedDiffOp[] {
   const out: CollapsedDiffOp[] = [];
   let idx = 0;

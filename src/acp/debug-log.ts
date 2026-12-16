@@ -4,48 +4,35 @@ import { resolveStateDir } from "../store/state-dir.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { isRecord } from "../util/guards.js";
 
-/** `in`/`out`: ACP frames; `mcp`: orchestrator bridge events; `app`: internal errors. */
 export type DebugDirection = "in" | "out" | "mcp" | "app";
 
 export interface DebugLogger {
   readonly filePath: string | null;
   log(direction: DebugDirection, payload: unknown): void;
-  /** Register a secret: every later line has each occurrence replaced by `[redacted]`. */
   redact(secret: string): void;
   close(): void;
 }
 
-/** The logger `createDebugLogger` returns: also names the files a run leaves behind. */
 export interface DebugLogFile extends DebugLogger {
-  /** The current part, then the older part if one survives; empty when logging is off. */
   survivingPaths(): string[];
 }
 
 export interface CreateDebugLoggerOptions {
   enabled: boolean;
   filePath?: string;
-  /** Environment used to resolve `XDG_STATE_HOME` / `HOME` (defaults to `process.env`). */
   env?: NodeJS.ProcessEnv;
-  /** Cap of one part in bytes; one older part is kept (tests). */
   maxPartBytes?: number;
-  /** Debug runs kept by pruning, the current one included (tests). */
   keepRuns?: number;
-  /** Clock for pruning's age check (tests). */
   now?: () => number;
-  /** Whether a PID is alive: `undefined` when it can't be told (tests). */
   isPidAlive?: (pid: number) => boolean | undefined;
 }
 
 const DEFAULT_MAX_PART_BYTES = 10 * 1024 * 1024;
 const DEFAULT_KEEP_RUNS = 5;
-/** A run with a part written this recently may belong to another running sgy. */
 const RECENT_RUN_MS = 60 * 60 * 1000;
-/** Room in a part for the rotation marker, so any record that fits the cap fits a fresh part. */
 const MARKER_RESERVE_BYTES = 128;
-/** `debug-<ISO stamp with : and . as ->-<pid>[.1].jsonl`, exactly as `defaultDebugLogPath` makes it. */
 const DEBUG_LOG_NAME_RE = /^debug-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)-(\d+)(\.1)?\.jsonl$/;
 
-/** The older part's path: `.jsonl` becomes `.1.jsonl`. */
 export function olderPartPath(filePath: string): string {
   return filePath.endsWith(".jsonl") ? `${filePath.slice(0, -".jsonl".length)}.1.jsonl` : `${filePath}.1`;
 }
@@ -56,7 +43,6 @@ function defaultIsPidAlive(pid: number): boolean | undefined {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    // EPERM: alive, owned by someone else.
     return code === "ESRCH" ? false : code === "EPERM" ? true : undefined;
   }
 }
@@ -64,17 +50,10 @@ function defaultIsPidAlive(pid: number): boolean | undefined {
 interface PruneOptions {
   keepRuns: number;
   now: number;
-  /** The run being written now, never pruned. */
   currentPath: string;
   isPidAlive: (pid: number) => boolean | undefined;
 }
 
-/**
- * Keep the newest `keepRuns` debug runs in `dir` (the current one included) and delete the
- * files of older runs. A run is its parts grouped by stamp and PID. A run is kept anyway when
- * it is the current one, when any of its parts changed in the last hour, or when its PID is
- * alive or can't be checked. Only regular files whose names match the log pattern are touched.
- */
 export function pruneDebugLogs(dir: string, options: PruneOptions): string[] {
   let names: string[];
   try {
@@ -117,25 +96,16 @@ export function pruneDebugLogs(dir: string, options: PruneOptions): string[] {
       try {
         fs.unlinkSync(file);
         deleted.push(file);
-      } catch {
-        // Best effort: a file that can't be removed stays.
-      }
+      } catch {}
     }
   }
   return deleted;
 }
 
-/**
- * Determine whether JSON-RPC debug logging is enabled via CLI flags or env.
- */
 export function isDebugEnabled(argv: string[], env: NodeJS.ProcessEnv): boolean {
   return argv.includes("--debug") || env.SUPERGRAVITY_DEBUG === "1" || env.ANTI_FRICTION_DEBUG === "1";
 }
 
-/**
- * Per-user state directory for debug logs: `$XDG_STATE_HOME/supergravity`, falling
- * back to `~/.local/state/supergravity`.
- */
 export function debugLogDirectory(env: NodeJS.ProcessEnv = process.env): string {
   return resolveStateDir(env);
 }
@@ -145,7 +115,6 @@ function defaultDebugLogPath(env: NodeJS.ProcessEnv): string {
   return path.join(debugLogDirectory(env), `debug-${stamp}-${process.pid}.jsonl`);
 }
 
-/** JSON replacer that swaps inline base64 image data for a length marker. */
 function imageDataReplacer(_key: string, value: unknown): unknown {
   if (
     typeof value === "object" &&
@@ -165,11 +134,9 @@ function shouldRedactImages(direction: DebugDirection, payload: unknown): boolea
   return direction === "out" && isRecord(payload) && payload.method === "session/prompt";
 }
 
-/** The env entry that carries the orchestrator bridge's secret in `mcpServers`. */
 const BRIDGE_TOKEN_ENV = "SUPERGRAVITY_MCP_TOKEN";
 const REDACTED = "[redacted]";
 
-/** JSON replacer that blanks the bridge token in any `{ name, value }` env entry. */
 function bridgeTokenReplacer(_key: string, value: unknown): unknown {
   if (isRecord(value) && value.name === BRIDGE_TOKEN_ENV && typeof value.value === "string") {
     return { ...value, value: REDACTED };
@@ -177,9 +144,6 @@ function bridgeTokenReplacer(_key: string, value: unknown): unknown {
   return value;
 }
 
-/** Redact echoed bridge tokens in JSON values and keys before they reach a consumer.
- * Keep the original object (and any terminal formatting) unless a token actually occurs.
- */
 export function scrubBridgePayload<T>(payload: T, secrets: ReadonlySet<string>): T {
   if (!secrets.size) return payload;
   function scrubText(text: string): string {
@@ -223,20 +187,13 @@ function serializeEntry(entry: { direction: DebugDirection; payload: unknown }, 
   let line = shouldRedactImages(entry.direction, entry.payload)
     ? JSON.stringify(entry, imageDataReplacer)
     : JSON.stringify(entry);
-  // Session requests that attach the orchestrator carry the token in `mcpServers[].env`,
-  // even a token this logger was never told about.
   if (line.includes(`"${BRIDGE_TOKEN_ENV}"`)) {
     line = JSON.stringify(JSON.parse(line) as unknown, bridgeTokenReplacer);
   }
-  // Anything else (a stringified error, MCP metadata) loses the actual secret value.
   for (const secret of secrets) line = line.replaceAll(secret, REDACTED);
   return line;
 }
 
-/**
- * Create an opt-in JSONL debug logger. The file is created atomically with mode
- * 0600 and `O_EXCL`, so an existing file or symlink at the path is never reused.
- */
 export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFile {
   if (!options.enabled) {
     return {
@@ -265,7 +222,6 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
   let flushTimer: NodeJS.Immediate | null = null;
   let partBytes = 0;
   let part = 1;
-  // The older part this logger created, so a later rotation replaces only its own file.
   let olderIdentity: fs.Stats | null = null;
   const owns = (file: string, identity: fs.Stats | null) => {
     const stat = lstatOrNull(file);
@@ -280,9 +236,7 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
     fd = null;
     try {
       fs.closeSync(targetFd);
-    } catch {
-      // Ignore close errors during teardown.
-    }
+    } catch {}
   };
 
   const writeAll = (text: string): boolean => {
@@ -300,7 +254,6 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
       }
       return true;
     } catch {
-      // Logging is best-effort, including at shutdown.
       closeFdSafe();
       return false;
     }
@@ -359,13 +312,11 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogFi
       const entry = { ts, direction, payload };
       let line = `${serializeEntry(entry, secrets)}\n`;
       const bytes = Buffer.byteLength(line);
-      // A record that can't fit a part with its marker is replaced by its size.
       if (bytes > maxPartBytes - MARKER_RESERVE_BYTES) {
         line = `${JSON.stringify({ ts, direction, event: "debug_record_omitted", bytes })}\n`;
       }
       pending.push(line);
       if (flushTimer === null) {
-        // Batch writes outside ACP dispatch while keeping exit cleanup synchronous.
         flushTimer = setImmediate(flush);
         flushTimer.unref?.();
       }
@@ -398,7 +349,6 @@ function lstatOrNull(file: string): fs.Stats | null {
   }
 }
 
-/** Create a part with mode 0600 and `O_EXCL`, so an existing file or symlink is never reused. */
 function openPart(file: string): number {
   if (process.platform === "win32" && lstatOrNull(file)) {
     const err = new Error(`EEXIST: file already exists, open '${file}'`) as NodeJS.ErrnoException;

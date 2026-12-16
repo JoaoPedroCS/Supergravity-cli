@@ -4,7 +4,6 @@ import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 
-/** Model/effort/mode/role applied to a session (saved defaults or a restore target). */
 export interface NewSessionDefaults {
   modelId?: string;
   effort?: string;
@@ -25,10 +24,6 @@ function levelsFor(session: SessionState, modelId: string): string[] | null {
   return map[modelId] ?? map[baseModelId(modelId)] ?? null;
 }
 
-/**
- * Snapshot a session's current model, effort, and mode before a reload/fork/recovery,
- * falling back to `sessions.json` if the live state has no model loaded yet.
- */
 export function captureSessionSettings(
   store: Pick<SessionStore, "getSessionLocalMeta">,
   session: SessionState,
@@ -48,12 +43,6 @@ export function captureSessionSettings(
   };
 }
 
-/**
- * Apply model, then effort, then mode to an existing session through
- * `session/set_model` and `session/set_config_option` only. A model agy no longer
- * offers is a warning (`"warn"`) or silently ignored (`"skip"`); a mode agy doesn't
- * list is always ignored silently. Returns the warnings.
- */
 export async function applySessionSettings(
   client: SessionSettingsClient,
   store: Pick<SessionStore, "getSession">,
@@ -142,10 +131,6 @@ export async function applySessionSettings(
   return warnings;
 }
 
-/**
- * After a load, resume, reload, fork, or recovery, put back the model, effort
- * and mode the session last ran with. A model agy no longer offers is skipped silently.
- */
 export function restoreSessionSettings(
   client: SessionSettingsClient,
   store: Pick<SessionStore, "getSession">,

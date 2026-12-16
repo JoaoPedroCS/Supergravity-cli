@@ -9,7 +9,6 @@ import type { SessionStore } from "../store/session-store.js";
 
 export { applySessionSettings, restoreSessionSettings, type NewSessionDefaults, type SessionSettingsClient };
 
-/** Minimal ACP client surface needed to create a session and apply saved defaults. */
 export interface NewSessionClient extends SessionSettingsClient {
   createSession(cwd: string, options?: { role?: "planner" | null }): Promise<string>;
 }
@@ -19,12 +18,10 @@ export interface CreatedSession {
   warnings: string[];
 }
 
-/** Combine session-default warnings into a single display line, or `undefined` when empty. */
 export function formatSessionWarnings(warnings: readonly string[]): string | undefined {
   return warnings.length > 0 ? warnings.join(" · ") : undefined;
 }
 
-/** The `NewSessionDefaults` saved in `config.json` (unset keys omitted). */
 export function newSessionDefaultsFromConfig(
   config: Pick<LocalConfig, "defaultModel" | "defaultEffort" | "defaultRole" | "defaultMode" | "orchestrator">,
 ): NewSessionDefaults {
@@ -40,11 +37,6 @@ export function newSessionDefaultsFromConfig(
   };
 }
 
-/**
- * Create a session, then apply the optional defaults via `session/set_model` and
- * `session/set_config_option` only (no prompt text). Failures to apply defaults
- * become warnings; the new session id is still returned.
- */
 export async function createSessionWithDefaults(
   client: NewSessionClient,
   store: Pick<SessionStore, "getSession">,
@@ -75,11 +67,6 @@ export async function createSessionWithDefaults(
   return { sessionId, warnings };
 }
 
-/**
- * Create a session with the defaults, make it the active session and report the
- * defaults warnings (if any) through `onWarning`. Rejects when the session
- * itself can't be created.
- */
 export async function createAndActivateSession(
   client: NewSessionClient,
   store: Pick<SessionStore, "getSession" | "setActiveSession">,

@@ -18,11 +18,8 @@ export interface HelpOverlayProps {
   onClose: () => void;
 }
 
-// Border, title, spacer, the search row and the scroll indicator row.
 const CHROME_ROWS = 6;
-// Below this height the spacer under the title goes.
 const SPACER_MIN_ROWS = 8;
-// Border and horizontal padding.
 const CHROME_COLUMNS = 4;
 
 interface HelpLine {
@@ -41,7 +38,6 @@ const HELP_HINTS: readonly KeyHint[] = [
   { keys: "Type", action: "to filter" },
 ];
 
-/** Searchable list of keys and commands: typing filters, Esc clears and then closes. */
 export function HelpOverlay({
   availableCommands,
   columns,

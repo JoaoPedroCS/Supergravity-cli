@@ -4,7 +4,6 @@ import { isRecord } from "../util/guards.js";
 
 const ensuredDirs = new Set<string>();
 
-/** Ensure `dir` exists with `0o700` permissions, caching verified directories. */
 export function ensureDir(dir: string): void {
   if (ensuredDirs.has(dir)) {
     return;
@@ -13,7 +12,6 @@ export function ensureDir(dir: string): void {
   ensuredDirs.add(dir);
 }
 
-/** Run `fn` after ensuring `dir` exists, retrying once if a cached dir vanished. */
 export function withEnsuredDir<T>(dir: string, fn: () => T): T {
   const cached = ensuredDirs.has(dir);
   ensureDir(dir);
@@ -44,10 +42,6 @@ function renameSyncWithRetry(tmpPath: string, filePath: string): void {
   }
 }
 
-/**
- * Write a whole file atomically (temp file + rename). The directory is created
- * `0o700` and the file `0o600`; the temp file is opened with `O_EXCL`.
- */
 export function writeFileAtomic(filePath: string, data: string): void {
   const dir = path.dirname(filePath);
   const tmpName = `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
@@ -65,20 +59,15 @@ export function writeFileAtomic(filePath: string, data: string): void {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {
-        // Ignore close errors during cleanup.
-      }
+      } catch {}
     }
     try {
       fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors if the temp file was never created or already moved.
-    }
+    } catch {}
     throw error;
   }
 }
 
-/** Read and parse a JSON object file; returns `{}` when missing, empty, or invalid. */
 export function readJsonRecord(filePath: string): Record<string, unknown> {
   let raw: string;
   try {
@@ -98,11 +87,6 @@ export function readJsonRecord(filePath: string): Record<string, unknown> {
   return isRecord(parsed) ? parsed : {};
 }
 
-/**
- * Strictly read and parse a JSON file for write transactions.
- * Only a missing entry (`!lstatSync`) returns `undefined`; dangling symlinks,
- * other I/O errors, and empty/malformed JSON throw without quoting raw file contents.
- */
 export function readJsonStrict(filePath: string): unknown {
   if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) {
     return undefined;
@@ -116,11 +100,6 @@ export function readJsonStrict(filePath: string): unknown {
   }
 }
 
-/**
- * Strictly read and parse a JSON object file for write transactions.
- * Only a missing file returns `{}`; any other I/O error, dangling symlink,
- * empty/malformed JSON, or non-object root throws so a transaction never clobbers disk.
- */
 export function readJsonRecordStrict(filePath: string): Record<string, unknown> {
   const parsed = readJsonStrict(filePath);
   if (parsed === undefined) {
@@ -132,7 +111,6 @@ export function readJsonRecordStrict(filePath: string): Record<string, unknown> 
   return parsed;
 }
 
-/** Serialize `value` as formatted JSON and write it atomically with mode `0o600`. */
 export function writeJsonAtomic(filePath: string, value: unknown): void {
   writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }

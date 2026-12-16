@@ -24,20 +24,16 @@ const MAX_MENTION_RESULTS = 50;
 const WORKSPACE_REFRESH_MS = 5_000;
 const NO_LISTING: WorkspaceListing = { entries: [], complete: true, source: "readdir" };
 
-/** The listing of one folder. `failed` holds the `@` query it failed on, retried only on a new one. */
 interface WorkspaceIndex {
   root: string;
   listing: WorkspaceListing;
   loadedAt: number;
-  /** Bumped per published listing: a probe result belongs to one revision. */
   revision: number;
   failed?: string;
 }
 
-/** A path lookup's identity: the folder, its listing revision and the normalized query. */
 const probeKeyOf = (root: string, revision: number, query: string): string => `${root}\0${revision}\0${query}`;
 
-/** A readdir listing that stopped early may miss an exact path: look that one up on disk. */
 function wantsProbe(listing: WorkspaceListing, normalized: string): boolean {
   if (listing.complete || listing.source !== "readdir") return false;
   if (!normalized || normalized.endsWith("/") || normalized.includes("\0")) return false;
@@ -67,7 +63,6 @@ interface PromptDropdownOptions {
   commitState: (state: InputState) => void;
   resetInput: (state: InputState) => void;
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
-  /** Keeps only the slash suggestions this returns true for (the Agents draft's sessionless set). */
   slashFilter?: ((name: string) => boolean) | undefined;
 }
 
@@ -86,22 +81,16 @@ export function usePromptDropdown({
 }: PromptDropdownOptions): {
   items: DropdownItem[];
   selectedIndex: number;
-  /** Shown in place of rows when an `@` mention has none: indexing, or no match. */
   emptyLabel: string | undefined;
   handleEscape: (current: InputState) => boolean;
   handleEnter: (current: InputState) => boolean;
   handleTab: (current: InputState) => void;
   handleArrow: (current: InputState, direction: -1 | 1, shift: boolean) => boolean;
 } {
-  // One index, tagged with the folder it lists: matching only ever uses the entries of the
-  // current folder, so a folder switch can never show the previous folder's files. The ref
-  // is for key handlers, which read it before the next render.
   const [index, setIndex] = useState<WorkspaceIndex | null>(null);
   const indexRef = useRef<WorkspaceIndex | null>(null);
   const rootRef = useRef(workspaceRoot);
   rootRef.current = workspaceRoot;
-  // At most one listing in flight per folder. A listing is published only if it is still the
-  // newest request for its folder and that folder is still the current one.
   const inFlightRef = useRef(new Map<string, number>());
   const requestCountRef = useRef(0);
   const mountedRef = useRef(true);
@@ -114,7 +103,6 @@ export function usePromptDropdown({
   }, []);
 
   const revisionRef = useRef(0);
-  // A probe belongs to a single visit to a query. Only the latest queued visit can start.
   const probing = useRef(false);
   const waiting = useRef<(() => void) | null>(null);
   const [probeResult, setProbeResult] = useState<{
@@ -133,7 +121,6 @@ export function usePromptDropdown({
   const indexFor = (idx: WorkspaceIndex | null): WorkspaceIndex | null =>
     idx !== null && idx.root === workspaceRoot ? idx : null;
 
-  /** One matcher for render and keys, so Enter and Tab pick exactly the row shown. */
   const matchesFor = (idx: WorkspaceIndex | null, query: string): MentionMatchResult => {
     const current = indexFor(idx);
     const cached = matchCacheRef.current;
@@ -174,7 +161,6 @@ export function usePromptDropdown({
     [suggestions.length, state.value, state.cursor, workspaceRoot, index, probeResult],
   );
 
-  // Look up an exact path a partial readdir listing does not hold (checking literal `#L…` names first).
   const parsedMention = mentionState && !state.dropdownDismissed ? parseMentionRange(mentionState.mention.query) : null;
   const literalQuery = parsedMention?.literalQuery ?? "";
   const pathQuery = parsedMention?.pathQuery ?? "";
@@ -246,9 +232,8 @@ export function usePromptDropdown({
       }
       inFlightRef.current.delete(root);
       if (rootRef.current !== root) {
-        return; // a later visit to this folder lists it again
+        return;
       }
-      // A new listing starts a new revision: earlier path lookups no longer apply.
       indexRef.current = next;
       setIndex(next);
     };
@@ -416,7 +401,6 @@ export function usePromptDropdown({
           : `No indexed file matches "${emptyMention.query}" (the index is incomplete)`;
   const selectedIndex = activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
 
-  // Bounded lazy line count for only the currently highlighted file row when a range is active.
   const highlightedEntry = activeSuggestions.length === 0 ? activeMentions[selectedIndex] : undefined;
   const highlightedFilePath =
     !probePending && activeRange !== undefined && highlightedEntry !== undefined && !highlightedEntry.isDir

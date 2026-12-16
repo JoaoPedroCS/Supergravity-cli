@@ -1,7 +1,7 @@
-import React from "react";
 import { Text, useInput } from "ink";
+import React from "react";
 import { useShowHints } from "../hint-preference.js";
-import { KeyHints, fitKeyHints } from "../KeyHints.js";
+import { fitKeyHints, KeyHints } from "../KeyHints.js";
 import { shortcutHints } from "../shortcuts.js";
 import { cellWidth, truncateMiddleCells } from "../text-layout.js";
 import type { useTranscriptSearch } from "./use-transcript-search.js";

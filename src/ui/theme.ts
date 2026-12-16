@@ -37,10 +37,6 @@ export interface ModelPaletteEntry {
 
 const HEX_COLOR_RE = /^#([0-9a-f]{6})$/i;
 
-/**
- * Determine the active terminal color capability, honoring `NO_COLOR`, `TERM=dumb` and
- * `FORCE_COLOR` (0 none, 1 ansi16, 2–3 hex palette that chalk downsamples at level 2).
- */
 export function resolveColorMode(env: NodeJS.ProcessEnv = process.env): ColorMode {
   if (env.NO_COLOR || env.TERM === "dumb" || env.FORCE_COLOR === "0") {
     return "none";
@@ -54,9 +50,6 @@ export function resolveColorMode(env: NodeJS.ProcessEnv = process.env): ColorMod
   return "ansi16";
 }
 
-/**
- * Look up the base hex and ANSI16 fallback color for a model ID.
- */
 export function getModelPaletteEntry(modelId: string): ModelPaletteEntry {
   const spec = resolveModelSpec(modelId);
   return { hex: spec.accentHex, ansi16: spec.ansi16 };
@@ -132,9 +125,6 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
 }
 
-/**
- * Scale a `#RRGGBB` color's saturation and lightness according to effort level.
- */
 export function scaleEffortHex(baseHex: string, effort: string | undefined): string {
   const normalized = effort?.trim().toLowerCase();
   if (!normalized || normalized === "medium") {
@@ -169,11 +159,6 @@ export function scaleEffortHex(baseHex: string, effort: string | undefined): str
   return baseHex;
 }
 
-/**
- * Adjust a `#RRGGBB` color's HSL lightness until its WCAG contrast ratio against
- * `backgroundHex` is at least `minRatio`. Preserves hue and saturation and returns
- * `hex` unchanged if it already meets the target.
- */
 export function ensureContrast(hex: string, backgroundHex: string, minRatio = 4.5): string {
   if (contrastRatio(hex, backgroundHex) >= minRatio) {
     return hex;
@@ -216,9 +201,6 @@ export function ensureContrast(hex: string, backgroundHex: string, minRatio = 4.
   return best;
 }
 
-/**
- * Build the shimmer color sequence for the active color mode.
- */
 export function buildShimmerPalette(
   baseHex: string,
   colorMode: ColorMode,
@@ -255,9 +237,6 @@ export function buildShimmerPalette(
   return background === "light" ? stops.map((stop) => ensureContrast(stop, "#FFFFFF", 4.5)) : stops;
 }
 
-/**
- * Resolve a complete `ModelTheme` for a given model, effort level, color mode, background and colorblind flag.
- */
 export function resolveModelTheme(
   modelId: string,
   effort?: string,
@@ -336,10 +315,6 @@ export function resolveModelTheme(
 
 const ThemeContext = createContext<ModelTheme>(resolveModelTheme("", undefined));
 
-/**
- * Provide the active `ModelTheme` to descendant UI components.
- * Unspecified `background` or `colorblind` props inherit from an outer `ThemeProvider`.
- */
 export function ThemeProvider(props: {
   modelId: string;
   effort?: string;
@@ -364,14 +339,10 @@ export function ThemeProvider(props: {
   return React.createElement(ThemeContext.Provider, { value: theme }, props.children);
 }
 
-/**
- * Read the current `ModelTheme` from React context.
- */
 export function useTheme(): ModelTheme {
   return useContext(ThemeContext);
 }
 
-/** Map a live ACP session status to the reactive `<Mascot />` sprite state. */
 export function mapStatusToMascot(status: SessionStatus): MascotState {
   switch (status) {
     case "idle":

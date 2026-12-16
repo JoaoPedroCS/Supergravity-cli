@@ -5,7 +5,6 @@ const REMOTE_CONTROL_MAX_OUTPUT_BYTES = 64 * 1024;
 
 const INSTANCE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-/** Strict allowlist for `--name`: no flags, whitespace or shell/cmd.exe metacharacters. */
 export function isValidInstanceName(name: string): boolean {
   return INSTANCE_NAME_RE.test(name);
 }
@@ -16,7 +15,6 @@ export interface RemoteControlStatus {
   checkedAt: number;
 }
 
-/** Parse the plain-text output of `agy remote-control status`. */
 export function parseRemoteControlStatus(stdout: string, now: number): RemoteControlStatus {
   let state: RemoteControlStatus["state"] = "unknown";
   let instanceName: string | undefined;
@@ -45,7 +43,6 @@ export interface RemoteControl {
   start(opts: { name?: string; session?: boolean }): Promise<RemoteControlStatus>;
   stop(): Promise<RemoteControlStatus>;
   getLast(): RemoteControlStatus | null;
-  /** Runs `status` unless one was attempted within `maxAgeMs`; never rejects. */
   refreshIfStale(maxAgeMs: number): Promise<void>;
   subscribe(fn: () => void): () => void;
   dispose?(): void;
@@ -170,15 +167,12 @@ export function createRemoteControl(deps: { run: typeof runAgyCommand; now?: () 
       activeAbort = null;
       try {
         abort?.();
-      } catch {
-        // ignore
-      }
+      } catch {}
       listeners.clear();
     },
   };
 }
 
-/** Production instance bound to the real `runAgyCommand`. */
 export function createDefaultRemoteControl(): RemoteControlRunner {
   return createRemoteControl({ run: runAgyCommand });
 }

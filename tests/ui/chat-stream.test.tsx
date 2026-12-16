@@ -66,10 +66,8 @@ const ESC_CSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 const stripAnsi = (s: string): string => s.replace(ESC_CSI, "").replace(/\u001b\]8;;[^\u0007]*\u0007/g, "");
 const frameOf = (inst: Instance): string => inst.lastFrame() ?? "";
 const plainLines = (inst: Instance): string[] => stripAnsi(frameOf(inst)).split("\n");
-/** Wait until the rendered frame satisfies `predicate` (a positive wait, never a fixed sleep). */
 const until = (inst: Instance, predicate: (frame: string) => boolean): Promise<string> =>
   waitForFrame(() => frameOf(inst), predicate);
-/** Write each chunk to the Ink stdin in its own act (ink-testing-library renders synchronously). */
 async function press(inst: Instance, ...chunks: string[]): Promise<void> {
   for (const chunk of chunks) {
     await act(async () => {
@@ -84,7 +82,6 @@ async function mount(node: React.ReactElement): Promise<Instance> {
   });
   return inst;
 }
-/** Render a ChatStream, optionally inside a sized Box and a ThemeProvider. */
 function chat(
   props: Partial<ChatStreamProps> & { entries?: TranscriptEntry[] },
   box?: { width?: number; height?: number },
@@ -166,7 +163,6 @@ afterEach(async () => {
   });
 });
 
-/** Ink paints through chalk, which detects no color support under vitest; force it for color-sensitive checks. */
 function withChalkColor(): void {
   const previous = chalk.level;
   chalk.level = 3;
@@ -225,7 +221,6 @@ describe("transcript scenario over the real App", () => {
         if (prompts === 1) {
           u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Plan: inspect files first" } });
           u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Looking around." } });
-          // The first read streams as in_progress and completes through a tool_call_update.
           u({
             sessionUpdate: "tool_call",
             toolCallId: "r1",
@@ -298,7 +293,6 @@ describe("transcript scenario over the real App", () => {
       await frame((f) => f.includes(text));
       await type("\r");
     };
-    /** PgUp until the frame shows what the predicate wants (the first turn sits above a long one). */
     const scrollUpTo = async (predicate: (f: string) => boolean) => {
       for (let i = 0; i < 8 && !predicate(tty.getLastFrame()); i += 1) await type(PAGE_UP);
       return frame(predicate);
@@ -310,7 +304,6 @@ describe("transcript scenario over the real App", () => {
     const { type, frame, submit, scrollUpTo, localConfigStore } = await startApp();
     await submit("go");
 
-    // detailed (default): thought in its own block, arrival order, first 3 output lines, collapsed diff.
     const detailed = await frame((f) => f.includes("All done."));
     const lines = detailed.split("\n");
     const thoughtLine = lines.findIndex((l) => l.includes("Plan: inspect files first"));
@@ -327,8 +320,6 @@ describe("transcript scenario over the real App", () => {
     expect(detailed).toMatch(/1    - const v0/);
     expect(detailed).toMatch(/more diff lines/);
 
-    // Ctrl+O expands in place without touching config; the notice expires on its own. Its timer
-    // is fake so a loaded machine can't outlast the wait; the rest keep running in real time.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     onTestFinished(() => {
       vi.useRealTimers();
@@ -345,7 +336,6 @@ describe("transcript scenario over the real App", () => {
     await type("\x0f");
     await frame((f) => /more diff lines/.test(f) && f.includes("Collapsed transcript details"));
 
-    // Scrolled up inside a later turn, toggling keeps the top visible line anchored.
     await submit("more");
     await frame((f) => f.includes("Note 100"));
     await type(PAGE_UP);
@@ -363,7 +353,6 @@ describe("transcript scenario over the real App", () => {
     await type(PAGE_DOWN.repeat(4));
     await frame((f) => f.includes("Note 100") && !/more lines/.test(f));
 
-    // minimal: one tally line per turn, no thought text, final text kept.
     await submit("/focus minimal");
     await frame((f) => f.includes("Chat detail: minimal"));
     const minimal = await scrollUpTo(
@@ -374,7 +363,6 @@ describe("transcript scenario over the real App", () => {
     expect(minimal).not.toContain("Read a.ts");
     expect(minimal).not.toContain("npm test");
 
-    // balanced: grouped thought / explored / ran; edits stay visible with a shorter diff; Ctrl+O expands it.
     await submit("/focus balanced");
     await frame((f) => f.includes("Chat detail: balanced"));
     const balanced = await scrollUpTo((f) => /Explored 2 files/.test(f) && f.includes("Edit values.ts"));
@@ -467,14 +455,12 @@ describe("ChatStream", () => {
     await press(inst, PAGE_UP);
     expect(await until(inst, (f) => /↓ \d+ more lines/.test(f))).not.toContain("message 19");
 
-    // New streamed content does not yank a scrolled-up view.
     await act(async () => {
       inst.rerender(view(assistantEntry({ id: "a1", text: "streamed reply" })));
     });
     expect(frameOf(inst)).toMatch(/more lines/);
     expect(frameOf(inst)).not.toContain("streamed reply");
 
-    // Scrolling back to the bottom resumes following the tail.
     await press(inst, ...Array<string>(6).fill(PAGE_DOWN));
     await until(inst, (f) => f.includes("streamed reply") && !/more lines/.test(f));
     await act(async () => {
@@ -553,9 +539,8 @@ describe("ChatStream", () => {
     const entries = Array.from({ length: 15 }, (_, i) => userEntry(`m-${i}`, `WheelRow ${i + 1}`));
     const inst = await chat({ entries }, { height: 8, width: 60 });
     expect(frameOf(inst)).not.toMatch(/more lines/);
-    await press(inst, "\u001b[<0;10;5M"); // left click: no scroll
+    await press(inst, "\u001b[<0;10;5M");
     await press(inst, "\u001b[<64;10;5M");
-    // Exactly one notch from the tail, so the click above moved nothing.
     await until(inst, (f) => f.includes("↓ 3 more lines"));
     await press(inst, "\u001b[<65;10;5M");
     await until(inst, (f) => !/more lines/.test(f));
@@ -571,7 +556,6 @@ describe("ChatStream", () => {
     const inst = await chat({ entries: [entry], workspaceRoot, hyperlinksEnabled: true });
     const osc = frameOf(inst);
     expect(osc).not.toContain("[Docs](");
-    // A BEL or ESC inside the URL must not end the OSC 8 sequence early.
     expect(osc).toContain("\u001b]8;;https://x.test/pwn\u0007Evil\u001b]8;;\u0007");
     expect(osc).not.toContain("\u001b[2J");
     expect(osc).toContain("\u001b]8;;https://example.com/docs\u0007Docs\u001b]8;;\u0007");
@@ -622,7 +606,6 @@ describe("ChatStream", () => {
     for (const text of shows) expect(visible).toContain(text);
     for (const text of hides) expect(visible).not.toContain(text);
     expect(frame.includes("\u001b]8;;")).toBe(!plainText);
-    // The host suffix sits outside the hyperlink, so it is not clickable.
     if (!plainText) expect(frame).toMatch(/\u001b\]8;;\u0007[^\n]*/);
     const line = `See ${markdown} now`;
     expect(formatInlineLineText(line, { workspaceRoot: "/ws", hyperlinksEnabled: true })).toContain(shows[0]!);
@@ -805,7 +788,6 @@ describe("tool call pills", () => {
   ])("$name", async ({ call, category, workspaceRoot, shows, hides = [] }) => {
     expect(classifyToolCallCategory(call)).toBe(category);
     for (const colorMode of ["truecolor", "none"] as const) {
-      // Legacy shape: tool calls not placed in blocks still render after the blocks.
       const entry = assistantEntry({ id: "t-rich", toolCalls: [call], blocks: [] });
       const frame = stripAnsi(frameOf(await chat({ entries: [entry], workspaceRoot }, undefined, colorMode)));
       for (const text of shows) expect(frame).toContain(text);
@@ -857,7 +839,7 @@ describe("tool call pills", () => {
       );
       frames.push(frameOf(inst));
     }
-    expect(frames[0]).toMatch(/\u001b\[38;2;/); // colors really are on
+    expect(frames[0]).toMatch(/\u001b\[38;2;/);
     expect(frames[0]).toBe(frames[1]);
     const plain = stripAnsi(frames[0]!);
     for (const shown of ["Heading", "Title", "Section", "foo()", "docs (https://example.com)", "const x = 1;"]) {
@@ -973,7 +955,6 @@ describe("minimal (focused) and detailed tool activity", () => {
       blocks: [{ kind: "text", text: "Done." }],
     });
     const opts = { stripChoices: false, fileIcons: "unicode" as const };
-    // summary (1) + gap (1) + text (1) + marginBottom (1)
     expect(estimateEntryRows(sixTools, 80, { ...opts, chatDetail: "minimal" })).toBe(4);
     expect(estimateEntryRows(sixTools, 80, { ...opts, chatDetail: "detailed" })).toBeGreaterThan(4);
   });
@@ -1159,7 +1140,6 @@ describe("thinking and checklist animation", () => {
       </ThemeProvider>
     );
 
-    // A frozen checklist in history never subscribes; its in_progress step shows a static marker.
     const frozen = await mount(
       themed(
         <ChatStream
@@ -1212,7 +1192,6 @@ describe("mouse drag selection", () => {
     const single = normalizeSelection({ row: 1, col: 2 }, { row: 1, col: 12 });
     expect(extractSelectedText(lines, single)).toBe("Second line");
     expect(getSelectionOverlaySlices(lines, single)).toEqual([{ row: 1, col: 2, text: "Second line" }]);
-    // Reversed drag (bottom-right to top-left) trims trailing spaces and the trailing empty line.
     const reversed = normalizeSelection({ row: 3, col: 5 }, { row: 0, col: 6 });
     expect(reversed).toEqual({ startRow: 0, startCol: 6, endRow: 3, endCol: 5 });
     expect(extractSelectedText(lines, reversed)).toBe("line\n  Second line here\n  Third line end");
@@ -1308,8 +1287,8 @@ describe("mouse drag selection", () => {
     await press(inst, WHEEL_DOWN, WHEEL_DOWN);
     await until(inst, (f) => !/more lines/.test(f));
 
-    await press(inst, "\u001b[<0;3;2M", "\u001b[<0;3;2m"); // plain click
-    await press(inst, "\u001b[<0;3;20M", "\u001b[<32;12;20M", "\u001b[<0;12;20m"); // outside the 8-row viewport
+    await press(inst, "\u001b[<0;3;2M", "\u001b[<0;3;2m");
+    await press(inst, "\u001b[<0;3;20M", "\u001b[<32;12;20M", "\u001b[<0;12;20m");
     await press(inst, WHEEL_UP, WHEEL_UP);
     await until(inst, (f) => f.includes("HelloWorld123") && f.includes("First row"));
     await press(inst, "\u001b[<0;3;2M", "\u001b[<32;12;2M", "\u001b[<0;12;2m");
@@ -1319,7 +1298,6 @@ describe("mouse drag selection", () => {
     for (const esc of ["\u001b", "\u001b[27u", "\u001b[27;1u", "\u001b[27;1:1u"]) {
       await press(inst, "\u001b[<0;3;2M", "\u001b[<32;12;2M", esc, "\u001b[<0;12;2m");
     }
-    // Each Escape cancelled its drag; a final drag proves releases are still handled.
     await press(inst, "\u001b[<0;3;2M", "\u001b[<32;7;2M", "\u001b[<0;7;2m");
     expect(onCopy).toHaveBeenCalledTimes(2);
     expect(onCopy).toHaveBeenLastCalledWith("Hello");
@@ -1384,7 +1362,6 @@ describe("mouse drag selection", () => {
       { entries: lineEntries("Line", 14), mouseScrollActive: true, onCopySelection: onCopy },
       { height: 6, width: 60 },
     );
-    // Press near the bottom at the tail, wheel up, release at the top row.
     await press(inst, "\u001b[<0;9;5M", WHEEL_UP, "\u001b[<0;3;1m");
     expect(onCopy).toHaveBeenCalledTimes(1);
     const lines = (onCopy.mock.calls[0]?.[0] as string).split("\n");
@@ -1437,7 +1414,6 @@ describe("mouse drag selection", () => {
     const inst = await mount(<Harness scrollOffset={0} />);
     await press(inst, "\u001b[<0;1;1M");
     snapshots.length = 0;
-    // The wheel advances the live offset to 3 before React commits scrollOffset=3; the drag lands in the same chunk.
     await act(async () => {
       liveOffset = 3;
       inst.stdin.write("\u001b[<65;5;2M\u001b[<32;6;2M");
@@ -1479,7 +1455,6 @@ describe("mouse drag selection", () => {
         inst.rerender(<Harness cacheKey={i} />);
       });
     }
-    // One render per parent prop change and no extra selection re-renders.
     expect(renders - before).toBe(5);
   });
 
@@ -1499,19 +1474,15 @@ describe("mouse drag selection", () => {
     const assistantRow = lines.findIndex((l) => l.includes("Assistant reply line"));
     expect(firstUserRow).toBeGreaterThan(assistantRow);
 
-    // Drag from column 0 (left margin) across both wrapped bubble lines.
     await press(inst, `\u001b[<0;1;${firstUserRow + 1}M`, `\u001b[<32;49;${secondUserRow + 1}M`);
-    // The overlay leaves the text in place and its highlight (inverse video) starts inside the bubble border.
     expect(plainLines(inst)[secondUserRow]).toBe(lines[secondUserRow]);
     const dragRow = frameOf(inst).split("\n")[secondUserRow] ?? "";
     expect(dragRow.indexOf("│")).toBeGreaterThan(0);
     expect(dragRow.indexOf("\u001b[7m")).toBeGreaterThan(dragRow.indexOf("│"));
     await press(inst, `\u001b[<0;49;${secondUserRow + 1}m`);
     expect(onCopy).toHaveBeenCalledTimes(1);
-    // The soft wrap is joined back, with no margin or border characters.
     expect(onCopy).toHaveBeenCalledWith("User first wrapped line and user second line");
 
-    // A drag inside the margin only copies nothing; a mixed drag keeps assistant indentation.
     await press(
       inst,
       `\u001b[<0;2;${firstUserRow + 1}M`,
@@ -1536,14 +1507,12 @@ describe("mouse drag selection", () => {
     const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { width: 30, height: 6 });
     const firstBulletLine = plainLines(inst)[0] ?? "";
     const dashCol = firstBulletLine.indexOf("◦");
-    expect(dashCol).toBeGreaterThanOrEqual(4); // "◆ " (2) + "  " (2)
+    expect(dashCol).toBeGreaterThanOrEqual(4);
     await press(inst, `\u001b[<0;${dashCol + 1};1M`, `\u001b[<32;${dashCol + 10};1M`);
-    // The overlay must not shift or duplicate characters.
     expect(plainLines(inst)[0]).toBe(firstBulletLine);
     await press(inst, `\u001b[<0;${dashCol + 10};1m`);
     expect(onCopy).toHaveBeenCalledWith("◦ item one");
 
-    // Two-cell CJK characters align by terminal cell, not UTF-16 offset: a(0) 界(1-2) b(3) 界(4-5) c(6).
     const wideRange = normalizeSelection({ row: 0, col: 3 }, { row: 0, col: 6 });
     expect(extractSelectedText(["a界b界c"], wideRange)).toBe("b界c");
     expect(getSelectionOverlaySlices(["a界b界c"], wideRange)).toEqual([{ row: 0, col: 3, text: "b界c" }]);
@@ -1566,13 +1535,11 @@ describe("mouse drag selection", () => {
     const indicator = plainLines(inst).find((l) => l.includes("more lines"));
     expect(indicator).not.toContain("BLEED_MARKER");
     const rawIndicator = frameOf(inst).split("\n")[7];
-    // Drag from the top row down onto the indicator row (y=8).
     await press(inst, "\u001b[<0;3;1M", "\u001b[<32;20;8M");
     const during = frameOf(inst).split("\n");
     expect(during).toHaveLength(8);
     expect(stripAnsi(during[7]!)).toBe(indicator);
     expect(during.slice(0, 7).join("\n")).toContain("\u001b[7m");
-    // The indicator row is drawn exactly as before the drag.
     expect(during[7]).toBe(rawIndicator);
   });
 
@@ -1584,7 +1551,6 @@ describe("mouse drag selection", () => {
     const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { height: 8, width: 60 });
     await press(inst, ...Array<string>(20).fill(WHEEL_UP));
     await until(inst, (f) => f.includes("Entry 00 unique payload"));
-    // Press on Entry 00, then jump 36 rows in one burst so the entries in between never mount.
     await press(inst, "\u001b[<0;1;1M", WHEEL_DOWN.repeat(12), "\u001b[<0;30;7m");
     expect(onCopy).toHaveBeenCalledTimes(1);
     const copied = onCopy.mock.calls[0]?.[0] as string;
@@ -1635,7 +1601,6 @@ describe("virtual rows and height estimates", () => {
     cache: new WeakMap(),
     ...extra,
   });
-  /** Rendered rows of a lone entry; the frame omits the trailing marginBottom row. */
   const renderedRows = async (entry: TranscriptEntry, width: number, props: Partial<ChatStreamProps> = {}) =>
     stripAnsi(frameOf(await chat({ entries: [entry], columns: width, ...props }, { width })))
       .trimEnd()
@@ -1730,7 +1695,6 @@ describe("virtual rows and height estimates", () => {
   );
 
   it.each([
-    // Ink fills "abc defghijk" before hard-wrapping the long word; a word-first wrapper would use three rows.
     { name: "word-wrapped user bubble", entry: userEntry("u-wordwrap", "abc defghijklmnopq rs"), width: 20 },
     {
       name: "thought and answer",
@@ -1822,7 +1786,6 @@ describe("virtual rows and height estimates", () => {
     expect(win.endIndex).toBe(count);
     expect(win.bottomSpacerRows).toBe(0);
     if (virtualized) {
-      // Only the visible tail plus overscan is mounted.
       expect(win.endIndex - win.startIndex).toBeLessThan(Math.min(count, 8));
       expect(win.topSpacerRows).toBeGreaterThan(0);
     } else {
@@ -1902,7 +1865,6 @@ describe("virtual rows and height estimates", () => {
       mode: "compact",
     });
     await rerender(view({ width: 40, chatDetail: "minimal", fileIcons: "off", headerNode }));
-    // A streaming turn growing across wrapped lines stays pinned to the true bottom.
     const activeTurn = assistantEntry({
       id: "live-turn",
       text: "Streaming reply that grows across several wrapped lines in a narrow 40-column viewport ending with TAIL_END_MARKER",
@@ -1976,11 +1938,10 @@ describe("message HH:MM timestamps", () => {
     const plain = lines.join("\n");
     const userTs = lines.find((l) => l.includes("09:05")) ?? "";
     expect(userTs.trim()).toBe("09:05");
-    expect(userTs.indexOf("09:05")).toBeGreaterThan(30); // right-aligned under the bubble
-    expect(plain.match(/17:42/g)).toHaveLength(1); // completed assistant, not the streaming turn
-    expect(plain.match(/09:05/g)).toHaveLength(1); // user, not system
+    expect(userTs.indexOf("09:05")).toBeGreaterThan(30);
+    expect(plain.match(/17:42/g)).toHaveLength(1);
+    expect(plain.match(/09:05/g)).toHaveLength(1);
 
-    // Selecting the bubble row still excludes the left margin.
     const row = lines.findIndex((l) => l.includes("Hello timestamp")) + 1;
     await press(inst, `\u001b[<0;1;${row}M`, `\u001b[<32;60;${row}M`, `\u001b[<0;60;${row}m`);
     expect(onCopy).toHaveBeenCalledWith("Hello timestamp");
@@ -2192,7 +2153,6 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
     expect(narrow.mode).toBe("cards");
     expect(narrow.totalRows).toBeGreaterThan(0);
 
-    // Just too wide for natural widths: the long column shrinks and wraps, the short one keeps its width.
     const long = "a long description that needs wrapping inside a narrower column";
     const shrunk = layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["ok", long]], 40);
     if (shrunk.mode !== "grid") throw new Error("expected a grid");
@@ -2202,7 +2162,6 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
     expect(bodyLines.length).toBeGreaterThan(1);
     expect(bodyLines.map((l) => (l.kind === "row" ? l.cells[1]!.trim() : "")).join(" ")).toBe(long);
 
-    // A table still missing its separator row mid-stream stays plain text.
     const partial = splitMarkdownBlocks("| ColA | ColB |\n| val1 | val2 |");
     expect(partial).toHaveLength(1);
     expect(partial[0]?.kind).toBe("text");
@@ -2327,7 +2286,6 @@ describe("balanced view grouping", () => {
     diffPaths: ["/repo/src/Header.tsx"],
     diffs: [{ path: "/repo/src/Header.tsx", oldText: "const a = 1;", newText: "const a = 2;" }],
   });
-  /** Blocks follow the given order; strings are text blocks, numbers are thought durations in ms. */
   const turn = (...items: Array<ToolCallRecord | string | number | null>): TranscriptEntry => {
     const calls = items.filter((i): i is ToolCallRecord => typeof i === "object" && i !== null);
     return {
@@ -3137,7 +3095,6 @@ describe("transcript viewport and markdown", () => {
 
   const detailedOptions = { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false } as const;
 
-  // The frame is trimmed, so the blank row that separates entries is not in it.
   const ENTRY_GAP_ROWS = 1;
 
   const expectEstimateMatchesFrame = (entry: TranscriptEntry, width: number, frameRows: readonly string[]) =>
@@ -3910,11 +3867,9 @@ describe("tool call viewer (/view) over the real App", () => {
     await frame((f) => viewerOpen(f) && f.includes("call 1/2") && f.includes("added line 1"));
     await type("]");
     await frame((f) => viewerOpen(f) && f.includes("call 2/2"));
-    // Several keys in one chunk all apply.
     await type("[]]");
     await frame((f) => viewerOpen(f) && f.includes("call 2/2"));
 
-    // A permission request takes over: the viewer closes and the request stays pending.
     server.children[0]!.requestClient("perm-view", "session/request_permission", {
       sessionId: sid,
       toolCall: { toolCallId: "p1", title: "Run rm", name: "run_command", rawInput: { CommandLine: "rm x" } },
@@ -4154,7 +4109,6 @@ describe("transcript search", () => {
         );
         const plain = stripAnsi(frame);
         for (const row of plain.split("\n")) expect(stringWidth(row)).toBeLessThanOrEqual(width);
-        // Rejoin code continuations only. A numbered list's next row starts with a digit.
         const visible = plain.replace(/\n▎ /g, "").match(/tok\d+/g) ?? [];
         expect(new Set(visible)).toEqual(new Set(words));
       }),

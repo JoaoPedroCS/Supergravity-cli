@@ -66,7 +66,6 @@ function categoryGlyphColor(category: ToolCallCategory, semantic: SemanticPalett
   }
 }
 
-/** Classify a tool call into a visual category for icon and tinting hierarchy. */
 export function classifyToolCallCategory(toolCall: Pick<ToolCallRecord, "kind" | "subagent">): ToolCallCategory {
   if (toolCall.subagent !== undefined) return "subagent";
   switch (toolCall.kind) {
@@ -85,7 +84,6 @@ export function classifyToolCallCategory(toolCall: Pick<ToolCallRecord, "kind" |
   }
 }
 
-/** Color of a settled outcome's status mark. */
 export function toolOutcomeColor(
   outcome: "succeeded" | "failed" | "interrupted",
   semantic: SemanticPalette,
@@ -94,7 +92,6 @@ export function toolOutcomeColor(
   return outcome === "succeeded" ? semantic.statusSuccess : semantic.textMuted;
 }
 
-/** Resolve muted category-tinted styles for completed pills and crisp highlights for active/failed ones. */
 export function resolveToolCallPillStyle(
   toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent" | "interrupted" | "exitCode">,
   colorMode: ColorMode = "truecolor",
@@ -158,7 +155,6 @@ export function resolveToolCallPillStyle(
   };
 }
 
-/** The words that follow a tool header; the status icon alone covers running and success. */
 export function toolCallStatusWord(
   toolCall: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">,
 ): string | undefined {
@@ -184,15 +180,11 @@ function isNearDuplicate(a: string, b: string): boolean {
 
 interface ToolCallHeader {
   label: string;
-  /** First touched path, shown when the label doesn't already name it. */
   pathLabel?: string;
-  /** The raw command under the header in detailed views, unless it repeats the label or file. */
   commandLine?: string;
-  /** Raw first path, for its file icon, when `pathLabel` is shown. */
   iconPath?: string;
 }
 
-/** Untrusted text as one printable row: its first non-empty line, with ` …` if more follow. */
 export function oneLine(text: string): string {
   const lines = cleanTranscriptText(text, { keepLayout: true })
     .replace(/\t/g, " ")
@@ -218,10 +210,6 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
   return { label, pathLabel, commandLine, iconPath: pathLabel ? rawPaths[0] : undefined };
 }
 
-/**
- * Lines shown under a tool row: command output in detailed views, and at every detail level
- * why a failed call failed (see `toolOutputPreview`).
- */
 export function toolResultLines(toolCall: ToolCallRecord, detailed: boolean, expanded: boolean): string[] {
   return toolOutputPreview(toolCall, detailed, expanded).rows;
 }
@@ -230,7 +218,6 @@ function rawCommand(toolCall: ToolCallRecord): string {
   return toolCallCommand(toolCall) ?? (toolCall.title || toolCall.name);
 }
 
-/** Hard-wrap rows to `width` cells, keeping their indentation. */
 function wrapRows(lines: readonly string[], width: number): string[] {
   const w = Math.max(1, width);
   return lines.flatMap((line) =>
@@ -289,10 +276,6 @@ function renderDiffDetailLine(line: DetailLine, key: string): React.JSX.Element 
 
 const MIN_PATH_WIDTH = 6;
 
-/**
- * Fit label and path into `width` cells: the label keeps at least half the room, the path is
- * cut in the middle, and a path with too little room left is dropped.
- */
 function fitHeader(label: string, pathText: string | undefined, width: number): { label: string; pathText?: string } {
   const labelWidth = cellWidth(label);
   if (!pathText) return { label: truncateCells(label, width) };
@@ -316,7 +299,6 @@ interface ToolRowOptions {
   semantic?: SemanticPalette;
 }
 
-/** Fit the header without building or highlighting a diff when choosing a viewer target. */
 export function fittedToolHeader(
   toolCall: ToolCallRecord,
   width: number,
@@ -351,7 +333,6 @@ export function fittedToolHeader(
   };
 }
 
-/** Everything a tool row shows, fitted to `width` columns; shared by the row and its plain text. */
 function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowOptions) {
   const expanded = options.transcriptExpanded ?? false;
   const detailed = options.chatDetail === "detailed" || expanded;
@@ -381,11 +362,6 @@ function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowO
   };
 }
 
-/**
- * What the row says about diff rows it does not show. It offers Ctrl+O only when expanding
- * shows more, `/view` when even the expanded row is capped, and never offers rows that were
- * not kept (a diff over the memory cap).
- */
 export function diffHintText(
   preview: { lines: readonly unknown[]; omittedLines: number; discardedLines: number },
   expanded: boolean,
@@ -406,7 +382,6 @@ export function diffHintText(
   return null;
 }
 
-/** The rows a tool call renders as, in plain text: used for its height and for copying it. */
 export function toolCallPlainLines(
   toolCall: ToolCallRecord,
   width: number,
@@ -451,7 +426,6 @@ export const ToolCallPill = memo(function ToolCallPill({
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   transcriptExpanded?: boolean;
-  /** Columns available to the row; the header is fitted to one line of this width. */
   width: number;
 }): React.JSX.Element {
   const { colorMode, semantic } = useTheme();

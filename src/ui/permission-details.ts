@@ -10,7 +10,6 @@ import type { ColorMode } from "./theme.js";
 
 export { diffLines };
 
-/** Styled inline span inside a `PermissionDetailLine` (used for syntax & intra-line diffs). */
 export interface DetailSpan {
   text: string;
   color?: string;
@@ -19,7 +18,6 @@ export interface DetailSpan {
   dim?: boolean;
 }
 
-/** One terminal row of the permission modal's scrollable detail area or inline diff preview. */
 export interface PermissionDetailLine {
   text: string;
   color?: string;
@@ -34,13 +32,10 @@ export interface CompactDiffPreview {
   added: number;
   removed: number;
   lines: DetailLine[];
-  /** Retained rows past the cap: a larger view (Ctrl+O, `/view`) shows them. */
   omittedLines: number;
-  /** Rows dropped on arrival (a diff over the memory cap): nothing can show them. */
   discardedLines: number;
 }
 
-/** Rows `buildCompactDiffPreview` would produce, and the rows dropped on arrival, without highlighting. */
 export function countCompactDiffRows(
   diffs: readonly ToolCallDiff[],
   contextLines = 2,
@@ -61,7 +56,6 @@ export function countCompactDiffRows(
 const COMMAND_LABEL = "Command:";
 const INPUT_LABEL = "Input:";
 
-/** Drop the rows that only introduce the details, for a modal too short to spare them. */
 export function withoutLeadingLabel(lines: readonly PermissionDetailLine[]): PermissionDetailLine[] {
   let start = lines[0]?.text === COMMAND_LABEL || lines[0]?.text === INPUT_LABEL ? 1 : 0;
   if (start === 1 && lines[1]?.text === "{" && lines.length > 2) start = 2;
@@ -75,7 +69,6 @@ function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
 }
 
-/** The permission modal's title (shown after "◆ "); the layout budget wraps the same text. */
 export function permissionTitle(
   permission: Pick<PendingPermission, "title" | "queuePosition" | "queueLength">,
 ): string {
@@ -84,7 +77,6 @@ export function permissionTitle(
   return `${showControls(permission.title ?? "Approval required")}${queued}`;
 }
 
-/** A line of file or tool text as shown: tabs expanded as in the transcript, controls spelled out. */
 function displayLine(text: string): string {
   return showControls(text.replace(/\t/g, "  "));
 }
@@ -175,7 +167,6 @@ function collapsedOpsToDetailLines(
       continue;
     }
 
-    // Collect contiguous removal + addition block to pair lines for intra-line emphasis.
     const removals: string[] = [];
     const additions: string[] = [];
     while (idx < collapsedOps.length && collapsedOps[idx]!.op === "-") {
@@ -223,10 +214,6 @@ function collapsedOpsToDetailLines(
   return lines;
 }
 
-/**
- * Collapse long unchanged runs to `DIFF_CONTEXT_LINES` of context. Only unchanged
- * lines are ever elided; every added or removed line stays visible.
- */
 function diffToLines(
   filePath: string,
   oldText: string | null,
@@ -245,7 +232,6 @@ function diffToLines(
   return [header, ...collapsedOpsToDetailLines(filePath, collapsed, semantic, colorMode)];
 }
 
-/** Compute total added/removed line counts across a tool call's diffs. */
 export function computeToolDiffStats(diffs: readonly ToolCallDiff[] | undefined): { added: number; removed: number } {
   if (!diffs || diffs.length === 0) {
     return { added: 0, removed: 0 };
@@ -265,7 +251,6 @@ export function computeToolDiffStats(diffs: readonly ToolCallDiff[] | undefined)
   return { added, removed };
 }
 
-/** Size both columns before clipping so the gutter stays put when expanded. */
 function numberDiffRows(ops: readonly CollapsedDiffOp[], lines: DetailLine[]): void {
   let old = 0;
   let next = 0;
@@ -291,10 +276,6 @@ function numberDiffRows(ops: readonly CollapsedDiffOp[], lines: DetailLine[]): v
   }
 }
 
-/**
- * Build a bounded inline diff preview for transcript rendering (sharing syntax-colored
- * context and intra-line emphasis with `PermissionModal`).
- */
 export function buildCompactDiffPreview(
   diffs: readonly ToolCallDiff[],
   options: {
@@ -347,7 +328,6 @@ export function buildCompactDiffPreview(
   return { added, removed, lines, omittedLines: total - lines.length, discardedLines };
 }
 
-/** Input keys that hold a shell command; agy 1.5 sends `CommandLine`. */
 const COMMAND_KEYS = ["command", "cmd", "CommandLine"] as const;
 
 function formatCommand(command: unknown): string | null {
@@ -355,7 +335,6 @@ function formatCommand(command: unknown): string | null {
     return command;
   }
   if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
-    // Quote arguments that would otherwise blur where one ends and the next starts.
     return command.map((part) => (part === "" || /[\s"'\\]/.test(part) ? JSON.stringify(part) : part)).join(" ");
   }
   return null;
@@ -385,11 +364,9 @@ function inputToLines(rawInput: unknown, semantic: SemanticPalette): { command: 
     const commandText = commandKey === undefined ? null : formatCommand(rawInput[commandKey]);
     if (commandText !== null) {
       command.push({ text: COMMAND_LABEL, dim: true });
-      // Only real newlines split the command; a lone `\r` is spelled out instead.
       for (const line of commandText.split(/\r?\n/)) {
         command.push({ text: `$ ${showControls(line)}`, color: semantic.command, bold: true });
       }
-      // Only the key shown above is left out, so a request with two of them hides neither.
       const others = Object.entries(rawInput).filter(([key]) => key !== commandKey);
       rest = others.length > 0 ? Object.fromEntries(others) : undefined;
     }
@@ -456,10 +433,6 @@ function sliceSpansForPieces(spans: readonly DetailSpan[], pieces: readonly stri
   return result;
 }
 
-/**
- * Hard-wrap a line to `width` columns, preferring to break after a space.
- * Concatenating the pieces gives back the original text exactly.
- */
 export function wrapText(text: string, width: number): string[] {
   if (width <= 0 || cellWidth(text) <= width) {
     return [text];
@@ -511,12 +484,6 @@ export function wrapText(text: string, width: number): string[] {
   return pieces;
 }
 
-/**
- * Build every row of the permission modal's detail area, wrapped to `width`:
- * the command and diffs first, then the raw input. Nothing is truncated; the
- * modal scrolls instead. Diff headers show paths under `workspaceRoot` relative;
- * the raw input stays verbatim.
- */
 export function buildPermissionDetailLines(
   permission: Pick<PendingPermission, "rawInput" | "content">,
   width: number,

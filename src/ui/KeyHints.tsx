@@ -10,7 +10,6 @@ export interface KeyHint {
 
 export interface KeyHintsProps {
   hints: readonly KeyHint[];
-  /** Maximum width in terminal cells; defaults to the terminal width. */
   maxWidth?: number;
 }
 
@@ -21,10 +20,6 @@ function hintWidth(keys: string, action: string): number {
   return action.length > 0 ? cellWidth(keys) + 1 + cellWidth(action) : cellWidth(keys);
 }
 
-/**
- * Fit as many hints as possible into `maxWidth` terminal cells in priority order,
- * normalizing actions to lowercase and dropping lower-priority hints whole from the end.
- */
 export function fitKeyHints(hints: readonly KeyHint[], maxWidth?: number): KeyHint[] {
   const normalized = hints.map((hint) => ({
     keys: hint.keys,
@@ -51,10 +46,6 @@ export function fitKeyHints(hints: readonly KeyHint[], maxWidth?: number): KeyHi
   return kept;
 }
 
-/**
- * Shared overlay key-hint line: keys in the normal text color, lowercase actions dimmed,
- * joined by `" · "`, dropping lowest-priority hints whole when `maxWidth` is tight.
- */
 export function KeyHints({ hints, maxWidth }: KeyHintsProps): React.JSX.Element | null {
   const { semantic } = useTheme();
   const terminalColumns = useTerminalColumns(maxWidth !== undefined ? Math.max(1, maxWidth) : undefined);

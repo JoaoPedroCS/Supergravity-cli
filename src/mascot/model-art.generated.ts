@@ -161,9 +161,6 @@ function renderBigLines(key: ModelArtKey, mode: ModelArtColorMode, scaleIdx: num
   return Object.freeze(lines);
 }
 
-/**
- * Return cached 9-row Big art lines for `key`, `colorMode`, and `frameIndex` (0..3).
- */
 export function getModelBigArtLines(
   key: ModelArtKey,
   colorMode: ModelArtColorMode,

@@ -1,7 +1,3 @@
-/**
- * `/view`: the full content of one tool call. Picks the call, builds its rows, and does the
- * pager arithmetic. No React here, so the rules are testable on their own.
- */
 import wrapAnsi from "wrap-ansi";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { SessionState, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
@@ -22,7 +18,6 @@ import {
 } from "./tool-output.js";
 import { buildBalancedRenderItems } from "./transcript-groups.js";
 
-/** Which call the viewer shows; resolved against the live session on every render. */
 export interface ToolViewTarget {
   sessionId: string;
   entryId: string;
@@ -31,9 +26,7 @@ export interface ToolViewTarget {
   initialOffset?: number;
 }
 
-/** How the transcript currently shows tool rows: decides which calls hide content. */
 export interface TranscriptView {
-  /** Columns of a tool row (the assistant block width). */
   width: number;
   chatDetail: ChatDetail;
   workspaceRoot: string;
@@ -42,7 +35,6 @@ export interface TranscriptView {
   overrides?: ReadonlyMap<string, boolean>;
 }
 
-/** Tool rows sit beside the assistant gutter: two columns narrower than the transcript. */
 export function transcriptToolRowWidth(columns: number): number {
   return Math.max(1, columns - 2);
 }
@@ -52,7 +44,6 @@ interface ViewableCall {
   toolCall: ToolCallRecord;
 }
 
-/** Visible calls in timeline order: completed entries, then the active turn. */
 export function listViewableCalls(session: SessionState): ViewableCall[] {
   const out: ViewableCall[] = [];
   const entries = session.activeTurn ? [...session.entries, session.activeTurn] : session.entries;
@@ -73,7 +64,6 @@ function pillIds(entry: TranscriptEntry, isStreaming: boolean): Set<string> {
   return ids;
 }
 
-/** True when the viewer would show something the transcript row does not. */
 export function hidesContent(toolCall: ToolCallRecord, shownAsRow: boolean, view: TranscriptView): boolean {
   if (!shownAsRow) return true;
   const detailed = toolCall.local || view.chatDetail === "detailed" || view.expanded;
@@ -97,17 +87,12 @@ export function hidesContent(toolCall: ToolCallRecord, shownAsRow: boolean, view
   const source = toolCallOutputSource(toolCall);
   if (source !== null) {
     const preview = toolOutputPreview(toolCall, detailed, view.expanded);
-    // Not shown at all (a success outside detailed views), shortened, or cut at the edge.
     if (preview.rows.length === 0 || preview.hidden > 0) return true;
     if (preview.rows.some((line) => cellWidth(line) > view.width - 2)) return true;
   }
   return false;
 }
 
-/**
- * The call `/view` opens: the newest one that hides content in the transcript, else the
- * newest call. Stops at the first match.
- */
 export function pickViewTarget(session: SessionState, view: TranscriptView): ToolViewTarget | null {
   let newest: ToolViewTarget | null = null;
   for (let i = session.entries.length; i >= 0; i--) {
@@ -129,7 +114,6 @@ export function pickViewTarget(session: SessionState, view: TranscriptView): Too
   return newest;
 }
 
-/** The target's call in the live session, with its position among the viewable calls. */
 export function resolveViewTarget(
   session: SessionState | null,
   target: ToolViewTarget,
@@ -139,8 +123,6 @@ export function resolveViewTarget(
   const index = calls.findIndex((c) => c.entry.id === target.entryId && c.toolCall.toolCallId === target.toolCallId);
   return index < 0 ? null : { toolCall: calls[index]!.toolCall, index, calls };
 }
-
-// ---- document ----
 
 export type ViewTone = "add" | "remove" | "context" | "path" | "command" | "faint" | "error" | "plain";
 
@@ -165,7 +147,6 @@ function opLines(ops: readonly CollapsedDiffOp[]): ViewLine[] {
   });
 }
 
-/** Every row of a call: the full command, each diff with its path, then the output. */
 export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: string): ViewLine[] {
   const lines: ViewLine[] = [];
   const command = toolCallCommand(toolCall);
@@ -209,14 +190,11 @@ export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: 
   return lines;
 }
 
-// ---- pager ----
-
 export interface PagerPosition {
   line: number;
   offset: number;
 }
 
-/** Wrapped rows of a document at one width, computed a line at a time and cached. */
 export class WrappedDocument {
   private readonly cache = new Map<number, string[]>();
 
@@ -229,7 +207,6 @@ export class WrappedDocument {
     return this.lines.length;
   }
 
-  /** Map the UTF-16 offset of a search hit to a wrapped row. */
   position(line: number, char: number): PagerPosition {
     const rows = this.rows(line);
     let offset = 0;
@@ -255,7 +232,6 @@ export class WrappedDocument {
 
 export const PAGER_START: PagerPosition = { line: 0, offset: 0 };
 
-/** Move by `delta` rows, clamped to the first and the last row. */
 export function moveRows(doc: WrappedDocument, from: PagerPosition, delta: number): PagerPosition {
   let { line, offset } = from;
   let left = delta;
@@ -279,7 +255,6 @@ export function moveRows(doc: WrappedDocument, from: PagerPosition, delta: numbe
   return { line, offset };
 }
 
-/** The top position that puts the last row at the bottom of a `height`-row page. */
 export function endPosition(doc: WrappedDocument, height: number): PagerPosition {
   if (doc.lineCount === 0) return PAGER_START;
   const last = doc.lineCount - 1;
@@ -290,11 +265,9 @@ export function comparePositions(a: PagerPosition, b: PagerPosition): number {
   return a.line !== b.line ? a.line - b.line : a.offset - b.offset;
 }
 
-/** Keep a page full: never scroll past the end position. */
 export function clampTop(doc: WrappedDocument, pos: PagerPosition, height: number): PagerPosition {
   const end = endPosition(doc, height);
   if (comparePositions(pos, end) > 0) return end;
-  // A wider terminal or a shorter replacement line can remove a wrap boundary.
   return { line: pos.line, offset: Math.min(pos.offset, doc.rows(pos.line).length - 1) };
 }
 
@@ -302,7 +275,6 @@ export function isAtEnd(doc: WrappedDocument, pos: PagerPosition, height: number
   return comparePositions(pos, endPosition(doc, height)) >= 0;
 }
 
-/** The rows of one page, each with the line it belongs to. */
 export function pageRows(
   doc: WrappedDocument,
   top: PagerPosition,

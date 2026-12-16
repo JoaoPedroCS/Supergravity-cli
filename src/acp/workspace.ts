@@ -127,7 +127,6 @@ async function runGitRoot(cwd: string, timeoutMs: number, tracker?: GitLookupTra
   if (tracker?.aborted) throw new Error("git lookup aborted");
   if (association === "elsewhere") return cwd;
   if (typeof association === "object") return association.root;
-  // A linked checkout needs Git for discovery even without GIT_DIR.
   const env = withoutGitLocation(process.env);
   const remaining = timeoutMs - (Date.now() - started);
   if (remaining <= 0) return cwd;
@@ -135,10 +134,6 @@ async function runGitRoot(cwd: string, timeoutMs: number, tracker?: GitLookupTra
   return stdout.replace(/\r?\n$/, "");
 }
 
-/**
- * Resolve the workspace root to the enclosing git repository toplevel when
- * available, falling back to the real path of `cwd` (defaulting to `process.cwd()`).
- */
 export async function resolveWorkspaceRoot(
   cwd: string = process.cwd(),
   gitRootRunner?: GitRootRunner,
@@ -163,9 +158,7 @@ export async function resolveWorkspaceRoot(
           }
           useGit = true;
           break;
-        } catch {
-          // Continue walking toward the filesystem root.
-        }
+        } catch {}
 
         const parent = path.dirname(dir);
         if (parent === dir) {
@@ -188,7 +181,6 @@ export async function resolveWorkspaceRoot(
         }
       } catch (error) {
         if (tracker?.aborted) throw error;
-        // Non-git directories, invalid worktrees or missing git fall back to cwd.
       }
     }
     return fs.realpathSync(targetCwd);
@@ -217,10 +209,8 @@ function withoutGitLocation(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return stripped;
 }
 
-/** Where Supergravity creates worktrees, relative to the project root. */
 export const MANAGED_WORKTREES_DIR = path.join(".sgy", "worktrees");
 
-/** Whether `folder` lies inside one worktree under `<root>/.sgy/worktrees/` (both real paths). */
 export function isManagedWorktreePath(folder: string, root: string): boolean {
   const relative = path.relative(root, folder);
   const parts = relative.split(path.sep);
@@ -232,15 +222,6 @@ export function isManagedWorktreePath(folder: string, root: string): boolean {
   );
 }
 
-/**
- * What inherited Git location variables mean for `folder`:
- * - `none`: no `GIT_DIR`.
- * - `unassociated`: `GIT_DIR` names no work tree (no `GIT_WORK_TREE`, no `core.worktree`), so
- *   Git would take the current folder as the work tree of whatever repository it names.
- * - `{ root }`: the work tree they name contains the folder (but not as a worktree under
- *   `.sgy/worktrees/`, which counts as `unassociated` so Git finds its own metadata).
- * - `elsewhere`: it does not, or Git could not tell in time.
- */
 async function inheritedGitAssociation(
   folder: string,
   env: NodeJS.ProcessEnv,
@@ -264,7 +245,6 @@ async function inheritedGitAssociation(
     }
   } catch (error) {
     if (tracker?.aborted) throw error;
-    // `git config --get` exits 1 when the key is unset.
     return "unassociated";
   }
   try {
@@ -290,16 +270,6 @@ async function inheritedGitAssociation(
   }
 }
 
-/**
- * The environment for running Git on `folder`. Inherited Git location variables apply only
- * when `GIT_DIR` is set with a work tree of its own (`GIT_WORK_TREE` or `core.worktree`) and
- * that work tree contains the folder (a separate git dir, such as a bare "dotfiles"
- * repository with `GIT_WORK_TREE=~`); otherwise all four are dropped and Git discovers the
- * folder's own repository. `GIT_DIR` alone is dropped too: Git would treat the current folder
- * as the work tree of the repository it names, whatever that repository is.
- * `resolveLaunchFolders` applies the same rule to the project root. Relative values are
- * resolved by Git against `folder`.
- */
 export async function gitEnvForFolder(
   folder: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -312,19 +282,10 @@ export async function gitEnvForFolder(
 }
 
 export interface LaunchFolders {
-  /** Where new sessions open: the launch folder (or `--cwd`), as a real path. */
   sessionFolder: string;
-  /** The enclosing git toplevel, used to group sessions in `/resume` and the Agents view. */
   projectRoot: string;
 }
 
-/**
- * The folder a launch opens sessions in, and the project root that groups them. The root is
- * worked out from the real path of `dir`: walking up from a symlink's own spelling would group
- * a link into another repository under the wrong one. When the root does not contain the
- * folder (an inherited `GIT_DIR` and `GIT_WORK_TREE` can do that), the folder is its own root,
- * like a folder outside any repository.
- */
 export async function resolveLaunchFolders(
   dir: string = process.cwd(),
   gitRootRunner?: GitRootRunner,
@@ -347,10 +308,6 @@ function safeRealpath(p: string): string {
   }
 }
 
-/**
- * Return whether `candidateCwd` is equal to or nested beneath `root`,
- * avoiding sibling prefix collisions such as `/proj/app` vs `/proj/app-other`.
- */
 export function isUnderRoot(candidateCwd: string, root: string): boolean {
   return isResolvedPathUnderRoot(safeRealpath(candidateCwd), safeRealpath(root));
 }
@@ -367,9 +324,6 @@ export function isResolvedPathUnderRoot(
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel));
 }
 
-/**
- * Filter session descriptors to those whose `cwd` belongs to `root`.
- */
 export function filterSessionsByRoot<T extends { cwd: string }>(sessions: T[], root: string): T[] {
   const resolvedRoot = safeRealpath(root);
   const resolvedCwds = new Map<string, string>();

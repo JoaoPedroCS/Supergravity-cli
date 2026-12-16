@@ -116,9 +116,7 @@ describe("SessionStore", () => {
       content: { type: "text", text: "Chunk 2" },
     });
 
-    // Active stream listeners must never fire for background session updates.
     expect(activeListener).not.toHaveBeenCalled();
-    // Badge notifications must be coalesced behind the 150ms trailing timer.
     expect(badgeListener).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(149);
@@ -135,12 +133,10 @@ describe("SessionStore", () => {
       text: "Thinking... ",
     });
 
-    // More chunks that leave the badge unchanged never emit again.
     for (let i = 0; i < 5; i++) store.applySessionUpdate("s-bg", agentChunk("x"));
     vi.advanceTimersByTime(1000);
     expect(badgeListener).toHaveBeenCalledTimes(1);
 
-    // Subsequent background completion triggers another trailing 150ms window.
     store.completeTurn("s-bg", "end_turn", {
       inputTokens: 100,
       outputTokens: 50,
@@ -172,7 +168,6 @@ describe("SessionStore", () => {
       },
     ]);
 
-    // Active session updates notify subscribeActive synchronously.
     store.beginTurn("s-active", "hello");
     expect(activeListener).toHaveBeenCalledTimes(1);
     store.applySessionUpdate("s-active", {
@@ -210,7 +205,6 @@ describe("SessionStore", () => {
       },
     ];
 
-    // Path 1: dismiss with Esc -> restoreAskQuestionChoices()
     const store1 = new SessionStore();
     store1.upsertSession(makeSession("s1"));
     store1.setActiveSession("s1");
@@ -254,7 +248,6 @@ describe("SessionStore", () => {
     expect(restored.entries[1]?.hideNumberedChoices).toBe(false);
     expect(restored.entries[1]?.toolCalls[0]?.status).toBe("pending");
 
-    // Path 2: submit answer -> markAskQuestionAnswered() (supports rawInput.questions too)
     const store2 = new SessionStore();
     store2.upsertSession(makeSession("s2"));
     store2.setActiveSession("s2");
@@ -277,7 +270,6 @@ describe("SessionStore", () => {
     expect(answered.entries[1]?.toolCalls[0]?.status).toBe("answered");
     expect(answered.entries[1]?.hideNumberedChoices).toBe(true);
 
-    // Path 3: an ask with no valid questions ends the turn normally.
     const store3 = new SessionStore();
     store3.upsertSession(makeSession("s3"));
     store3.beginTurn("s3", "hi");
@@ -328,7 +320,6 @@ describe("SessionStore", () => {
     const interrupted = store.markAllInFlightInterrupted("agy acp exited unexpectedly");
 
     expect(interrupted).toEqual(["s-thinking", "s-working", "s-approval"]);
-    // Active session was idle, so subscribeActive must not fire.
     expect(activeListener).not.toHaveBeenCalled();
 
     expect(store.getSession("s-thinking")?.status).toBe("interrupted");
@@ -414,7 +405,6 @@ describe("SessionStore", () => {
     });
 
     const s1 = store.getActiveSession()!;
-    // Metadata updates should not push an idle session into thinking.
     expect(s1.status).toBe("idle");
     expect(s1.availableCommands).toEqual([
       { name: "goal", description: "Run goal", input: { hint: "task" } },
@@ -431,7 +421,6 @@ describe("SessionStore", () => {
     ]);
     expect(s1.title).toBe("Refactor store");
 
-    // Tool call + permission + completion with usage
     store.beginTurn("s1", "edit file");
     store.applySessionUpdate("s1", {
       sessionUpdate: "tool_call",
@@ -507,12 +496,10 @@ describe("SessionStore", () => {
       fs.readFileSync(new URL("../fixtures/acp/load-after-external-turn.json", import.meta.url), "utf8"),
     ) as { updates: Array<{ params: { update: unknown } }> };
     const store = new SessionStore();
-    // A load starts with an empty modelId, so updates replay history.
     store.upsertSession(makeSession("s-resume", { modelId: "" }));
     store.setActiveSession("s-resume");
     for (const frame of fixture.updates) store.applySessionUpdate("s-resume", frame.params.update);
 
-    // Turn 3: user chunks join; a tool_call_update starts the replayed assistant turn.
     store.applySessionUpdate("s-resume", userChunk(text("Check ")));
     store.applySessionUpdate("s-resume", userChunk(text("status")));
     store.applySessionUpdate("s-resume", {
@@ -542,7 +529,6 @@ describe("SessionStore", () => {
     ]);
     expect(replayed.activeTurn).toBeNull();
     expect(replayed.status).toBe("idle");
-    // A replay whose first update is a tool_call_update opens the replayed turn for it.
     store.upsertSession(makeSession("s-replay-tc", { modelId: "" }));
     store.applySessionUpdate("s-replay-tc", {
       sessionUpdate: "tool_call_update",
@@ -676,7 +662,6 @@ describe("SessionStore", () => {
       vi.advanceTimersByTime(200);
       expect(onActivity).not.toHaveBeenCalled();
 
-      // Post-dispose updates must not schedule any new timer either.
       store.applySessionUpdate("s1", agentChunk("after"));
       vi.advanceTimersByTime(200);
       expect(onActivity).not.toHaveBeenCalled();
@@ -737,19 +722,16 @@ describe("SessionStore", () => {
         overrideTitle: "My Custom Title",
       });
 
-      // Blank titles and colors are ignored without a notification.
       store.setSessionLocalTitle("s-1", "   ");
       store.setSessionLocalColor("s-1", "  ");
       expect(localMetaListener).toHaveBeenCalledTimes(1);
       expect(store.getSessionLocalMeta("s-1")?.title).toBe("My Custom Title");
       expect(store.getSessionLocalMeta("s-1")?.color).toBeUndefined();
 
-      // Background local title update notifies localMetaListener without firing activeListener.
       store.setSessionLocalTitle("s-2", "BG Renamed");
       expect(localMetaListener).toHaveBeenCalledTimes(2);
       expect(activeListener).toHaveBeenCalledTimes(1);
 
-      // Fresh store backed by the same sessions.json sees persisted titles immediately.
       const reloadedStore = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),
       });
@@ -843,14 +825,12 @@ describe("SessionStore", () => {
       }),
     );
 
-    // 1. Null / undefined usage must not emit
     store.beginTurn("s-stats", "p1");
     store.completeTurn("s-stats", "end_turn", undefined);
     store.beginTurn("s-stats", "p2");
     store.completeTurn("s-stats", "end_turn", null);
     expect(recorded).toHaveLength(0);
 
-    // 2. The raw usage is passed through untouched
     const usage = {
       inputTokens: 120,
       outputTokens: 80,
@@ -868,12 +848,10 @@ describe("SessionStore", () => {
     });
     expect(typeof recorded[0]?.ts).toBe("number");
 
-    // Hidden keepalive turns are not recorded.
     store.beginTurn("s-stats", "keepalive", { hidden: true });
     store.completeTurn("s-stats", "end_turn", { inputTokens: 100, outputTokens: 10, totalTokens: 110 });
     expect(recorded).toHaveLength(1);
 
-    // 3. Throwing callback never breaks completeTurn
     const throwingStore = new SessionStore({
       onTurnCompleted: () => {
         throw new Error("disk full");
@@ -941,7 +919,6 @@ describe("SessionStore", () => {
       store.finishLoad("s2", { ...META, modelId: "other" }, { replayed: false });
       expect(metaStore.getSessionMeta("s2")).toBeUndefined();
 
-      // Replayed updates during a load never overwrite settings saved earlier.
       metaStore.setSessionSettings("s3", { modelId: "saved", thoughtLevel: "low", modeId: "plan" });
       store.upsertSession(makeSession("s3", { modelId: "" }));
       store.applySessionUpdate("s3", { sessionUpdate: "config_option_update", modelId: "agy-model" });
@@ -978,7 +955,6 @@ describe("SessionStore", () => {
       const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
       const store = new SessionStore({ localMetaStore: metaStore });
       store.upsertSession(makeSession("s1", { modelId: "a" }));
-      // A load starts by upserting an empty state over the open session.
       store.upsertSession(makeSession("s1", { modelId: "" }));
       store.abortLoad("s1");
       store.applyConfig("s1", { modelId: "b" });
@@ -1210,7 +1186,6 @@ describe("session display title", () => {
         firstPrompt: "First",
       }).text,
     ).toBe("Agent");
-    // Raw ids (UUID-like or equal to the session id) are never shown as titles.
     expect(
       resolveSessionDisplayTitle({
         sessionId: uuid,
@@ -1358,7 +1333,6 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     const after = store.getSession("s-ts")!;
     expect(after.entries[1]?.timestamp).toBe(1_700_000_060_000);
 
-    // Replayed history never fabricates timestamps
     store.upsertSession(makeSession("s-replay"));
     store.applySessionUpdate("s-replay", {
       sessionUpdate: "user_message_chunk",
@@ -1403,7 +1377,6 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
       expect(thought.endedAt).toBe(20_000);
     }
 
-    // Replayed history does not fabricate thought timestamps
     store.upsertSession(makeSession("s-replay-thought"));
     store.beginLoad("s-replay-thought");
     store.applySessionUpdate("s-replay-thought", {
@@ -1500,7 +1473,6 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     const pre = store.getSession("s-big")!.activeTurn!.toolCalls[0]!.diffs![0]!.precomputed!;
     expect(pre.omittedOps ?? 0).toBe(omitted);
     expect(pre.ops.length).toBeLessThanOrEqual(250);
-    // No synthetic "more diff lines" op: the loss is a count, not a line.
     expect(pre.ops.some((op) => /more diff lines/.test(op.line))).toBe(false);
   });
 
@@ -1513,7 +1485,6 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     expect(store.getSessionLocalMeta("s-role")?.parentSessionId).toBe("parent-1");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-1");
 
-    // Switching to planner (or undefined) without parentSessionId strips parentSessionId everywhere
     store.setSessionRole("s-role", "planner");
     expect(store.getSession("s-role")?.role).toBe("planner");
     expect(store.getSession("s-role")?.parentSessionId).toBeUndefined();
@@ -1521,14 +1492,12 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     expect(store.getBadgeSummaries()[0]?.role).toBe("planner");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBeUndefined();
 
-    // setSessionMetaBatch mirrors role & parentSessionId onto SessionState and invalidates badges
     store.setSessionMetaBatch("s-role", { role: "builder", parentSessionId: "parent-2" });
     expect(store.getSession("s-role")?.role).toBe("builder");
     expect(store.getSession("s-role")?.parentSessionId).toBe("parent-2");
     expect(store.getBadgeSummaries()[0]?.role).toBe("builder");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-2");
 
-    // Changing only parentSessionId via setSessionMetaBatch invalidates badge cache
     store.setSessionMetaBatch("s-role", { parentSessionId: "parent-3" });
     expect(store.getSession("s-role")?.parentSessionId).toBe("parent-3");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-3");
@@ -1559,9 +1528,8 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "a" },
       });
-      expect(unrefSpy).toHaveBeenCalledTimes(2); // badgeTimer + activeTimer
+      expect(unrefSpy).toHaveBeenCalledTimes(2);
 
-      // First config_option_update establishes canonical option lists
       const configPayload = {
         sessionUpdate: "config_option_update",
         configOptions: [
@@ -1603,7 +1571,6 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
       store.subscribeActive(activeListener);
       const snapBefore = store.getSession("s-cfg");
 
-      // Re-sending structurally identical config_option_update must not emit or allocate new session state
       store.applySessionUpdate("s-cfg", structuredClone(configPayload));
       expect(activeListener).not.toHaveBeenCalled();
       expect(store.getSession("s-cfg")).toBe(snapBefore);
@@ -1771,7 +1738,6 @@ describe("tool result text", () => {
     const tc = store.getSession("s-res")!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText?.startsWith("Error: file not found\nsrc/x.ts\n")).toBe(true);
     expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
-    // The end survives too: the middle is what is dropped, at a recorded offset.
     expect(tc.resultText!.endsWith("x".repeat(100))).toBe(true);
     expect(tc.resultTextCut).toBe(2048);
   });
@@ -2017,7 +1983,6 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     expect(tc.subagent).toEqual({ role: "Agent" });
   });
 
-  // Closed sequences in every introducer form, each wrapped as "a<seq>b".
   const CLOSED_SEQUENCES = [
     "\u009b31m",
     "\u001b[31m",
@@ -2269,7 +2234,6 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     const session = store.getSession("s-1")!;
     expect(session.entries.at(-1)?.text).toBe("rename \u202efdp.exe");
     expect(session.activeTurn?.text).toBe("replayed \u202ex");
-    // Only the title, a display string, spells it out.
     expect(session.title ?? "").not.toMatch(/\u202e/);
   });
 
@@ -2454,7 +2418,6 @@ describe("checkout lookups", () => {
     await Promise.resolve();
     expect(store.getCheckout("/workspace/s1")).toBeUndefined();
     store.refreshCheckouts();
-    // A disposed store reads nothing more; after a removal only live sessions are read.
     expect(reader.read).toHaveBeenCalledTimes(1);
   });
 
@@ -2486,7 +2449,6 @@ describe("checkout lookups", () => {
     await vi.waitFor(() => expect(reader.calls.map((c) => c.cwd)).toContain("/launch"));
     reader.calls.at(-1)!.resolve({ kind: "folder", cwd: "/launch" });
     await vi.waitFor(() => expect(store.getCheckout("/launch")).toEqual({ kind: "folder", cwd: "/launch" }));
-    // Removing a session keeps the extra folder.
     store.removeSession("c");
     expect(store.getCheckout("/launch")).toBeDefined();
     const before = reader.calls.length;
@@ -2514,8 +2476,6 @@ describe("checkout lookups", () => {
     store.refreshCheckout("/workspace/a");
     expect(reader.calls.map((c) => c.cwd)).toEqual(["/workspace/a"]);
 
-    // Calling ensureCheckouts while /workspace/a is in flight does not schedule a rerun;
-    // it only starts the uncached extra folder.
     store.ensureCheckouts(["/saved/b"]);
     expect(reader.calls.map((c) => c.cwd)).toEqual(["/workspace/a", "/saved/b"]);
 
@@ -2523,11 +2483,9 @@ describe("checkout lookups", () => {
     reader.calls[1]!.resolve(onBranch("/saved/b", "main"));
     await vi.waitFor(() => expect(store.getCheckout("/saved/b")).toBeDefined());
 
-    // Calling ensureCheckouts again with the same folders triggers zero additional reads.
     store.ensureCheckouts(["/saved/b"]);
     expect(reader.calls).toHaveLength(2);
 
-    // Dropping an extra folder retains only active sessions and discards the removed folder.
     store.ensureCheckouts([]);
     expect(store.getCheckout("/saved/b")).toBeUndefined();
     expect(store.getCheckout("/workspace/a")).toBeDefined();
@@ -2672,7 +2630,6 @@ describe("property tests: store sanitization and split invariance", () => {
       fc.property(terminalTextArb, (input) => {
         const store = new SessionStore({ badgeThrottleMs: 0 });
         store.upsertSession(makeSession("s1"));
-        // Keep even all-control samples observable in fields that reject empty strings.
         feed(store, `marker${input}`);
         store.completeTurn("s1", "end_turn");
         const session = store.getSession("s1")!;

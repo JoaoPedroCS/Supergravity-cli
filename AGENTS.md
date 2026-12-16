@@ -99,6 +99,7 @@ Same-level and downward imports are allowed; upward imports, unknown `src/` dire
 - Every `src` file stays under 1000 lines.
 
 ## Invariants (never break)
+- **Code speaks for itself (HIGH PRIORITY):** Avoid comments by default—code should speak for itself through clear naming and structure. Never write comments that narrate what code does, or that justify bad behavior, workarounds, or lazy routes; fix the code instead. Only keep or write a comment when it captures a genuinely critical, non-obvious invariant, protocol/terminal/platform trap, or subtle constraint that cannot be expressed in code alone.
 - **No added capabilities:** `clientCapabilities: {}`.
 - **Local commands:** Only a typed standalone `!` in an empty session prompt enters command mode. Keep commands and output out of ACP, prompt history and queues. Stop children on transcript replacement, close and exit.
 - **No prompt overhead:** never add wrapper text to prompts, `ask_question` answers or picker changes. Pickers use `session/set_model` and `session/set_config_option`.

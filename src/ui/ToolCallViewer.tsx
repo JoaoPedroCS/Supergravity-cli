@@ -22,18 +22,15 @@ import { PickerFrame, ScrollIndicators } from "./use-windowed-list.js";
 import { shortcutHints } from "./shortcuts.js";
 
 export interface ToolCallViewerProps {
-  /** The active session; the target is resolved against it on every render. */
   session: SessionState | null;
   target: ToolViewTarget;
   columns: number;
   maxHeightRows: number;
   workspaceRoot?: string;
   onClose: () => void;
-  /** `[` / `]`: show another call. */
   onNavigate: (target: ToolViewTarget) => void;
 }
 
-/** Border, title, subtitle, spacer and the scroll line. */
 const CHROME_ROWS = 6;
 const CHROME_COLUMNS = 4;
 
@@ -59,11 +56,9 @@ export function toneColor(tone: ViewTone, semantic: SemanticPalette): { color?: 
 
 interface PagerState {
   top: PagerPosition;
-  /** After End or reaching the bottom: stay on the last row as content grows. */
   follow: boolean;
 }
 
-/** Full content of one tool call, in the prompt slot: command, every diff, all output. */
 export function ToolCallViewer({
   session,
   target,
@@ -87,11 +82,9 @@ export function ToolCallViewer({
     top: doc.position(target.initialLine ?? 0, target.initialOffset ?? 0),
     follow: false,
   }));
-  // A second key in the same input chunk acts on the newly selected call.
   const indexRef = useRef(resolved?.index);
   indexRef.current = resolved?.index;
 
-  // The call went away (reload, a closed session, another session became active).
   const gone = resolved === null;
   useEffect(() => {
     if (gone) onClose();
@@ -147,7 +140,6 @@ export function ToolCallViewer({
   const title = [header.label, header.pathLabel].filter(Boolean).join(" ");
   const subtitle = [`call ${resolved.index + 1}/${resolved.calls.length}`, status ?? toolCall.status].join(" · ");
   const rows = pageRows(doc, top, height);
-  // Count logical lines on both sides. End must not wrap the entire document.
   const rowsAbove = top.line + (top.offset > 0 ? 1 : 0);
   const last = rows.at(-1);
   const below = last === undefined ? 0 : isAtEnd(doc, top, height) ? 0 : Math.max(1, doc.lineCount - 1 - last.line);

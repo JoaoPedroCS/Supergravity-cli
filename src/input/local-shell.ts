@@ -2,16 +2,13 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { isWindowsAbsoluteDir, markWrappedChild, terminateChildProcess } from "../acp/agy-command.js";
 import { errorMessage } from "../util/guards.js";
 
-/** Output kept from the start and the end of a command; the middle is counted, not kept. */
 export const OUTPUT_HEAD_BYTES = 64 * 1024;
 export const OUTPUT_TAIL_BYTES = 192 * 1024;
-/** How long a stopped command gets after TERM before its process group is killed. */
 export const STOP_GRACE_MS = 2000;
 
 export interface LocalCommandOutput {
   head: string;
   tail: string;
-  /** Bytes dropped between `head` and `tail`. */
   omittedBytes: number;
 }
 
@@ -19,25 +16,21 @@ export interface LocalCommandResult {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   stopped: boolean;
-  /** The shell could not be started. */
   error?: string;
 }
 
 export interface LocalShell {
   cmd: string;
   args: string[];
-  /** Windows: the command line is passed as is (`cmd.exe /d /s /c "…"`). */
   verbatim: boolean;
 }
 
-/** Bytes before `end` that begin a UTF-8 character, so a cut never splits one. */
 function charStart(buf: Buffer, index: number): number {
   let i = Math.max(0, Math.min(index, buf.length));
   while (i > 0 && i < buf.length && (buf[i]! & 0xc0) === 0x80) i -= 1;
   return i;
 }
 
-/** Merged stdout and stderr: the first 64 KiB and the last 192 KiB, split on characters. */
 export class OutputWindow {
   private head = Buffer.alloc(0);
   private tail = Buffer.alloc(0);
@@ -74,10 +67,6 @@ export class OutputWindow {
   }
 }
 
-/**
- * The shell for one command: `$SHELL -c` (else `/bin/sh`) on POSIX; on Windows a fully
- * qualified `ComSpec`, else `%SystemRoot%\System32\cmd.exe`, with `/d /s /c`.
- */
 export function resolveLocalShell(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): LocalShell {
   if (platform === "win32") {
     const comspec = env.ComSpec ?? env.COMSPEC;
@@ -93,23 +82,16 @@ export function resolveLocalShell(command: string, env: NodeJS.ProcessEnv, platf
 }
 
 export interface LocalCommandHandle {
-  /** Stop the command and everything it started. Safe to call more than once. */
   stop(force?: boolean): void;
   readonly done: Promise<LocalCommandResult>;
 }
 
 const running = new Set<LocalCommandHandle>();
 
-/** sgy is exiting: stop every local command. */
 export function stopAllLocalCommands(): void {
   for (const handle of running) handle.stop(true);
 }
 
-/**
- * Run `command` in a fresh shell in `cwd` with no input. Output is merged in arrival order
- * into an `OutputWindow`; `onOutput` is called after each chunk. `done` settles once, after
- * the exit and the pipes closing (or a launch failure).
- */
 export function startLocalCommand(options: {
   command: string;
   cwd: string;
@@ -138,9 +120,7 @@ export function startLocalCommand(options: {
       const signalGroup = (signal: NodeJS.Signals): void => {
         try {
           process.kill(-group, signal);
-        } catch {
-          // The group is gone.
-        }
+        } catch {}
       };
       if (force) {
         signalGroup("SIGKILL");

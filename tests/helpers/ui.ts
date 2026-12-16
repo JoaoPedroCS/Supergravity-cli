@@ -77,7 +77,6 @@ export async function waitForFrame(
 export interface RenderedTty {
   stdin: PassThrough & NodeJS.ReadStream;
   getLastFrame: () => string;
-  /** The last frame as written, escape sequences and all. */
   getLastRawFrame: () => string;
   rerender: (node: React.ReactElement) => void;
   resize: (columns: number, rows: number) => Promise<void>;
@@ -141,5 +140,4 @@ export async function renderTty(
   };
 }
 
-/** Any SGR sequence that sets a foreground or background color. */
 export const COLOR_SGR = /\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;

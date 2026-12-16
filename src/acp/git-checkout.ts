@@ -3,14 +3,6 @@ import path from "node:path";
 import { runGit as runBoundedGit } from "../git/git-command.js";
 import { gitEnvForFolder } from "./workspace.js";
 
-/**
- * What a session folder is checked out from:
- * - `git`: a work tree. `toplevel` and `commonDir` are real paths; `branch` is null when HEAD
- *   is detached; `head` is the short commit SHA, null on an unborn branch.
- * - `folder`: a folder outside Git, compared by its real path only.
- * - `unavailable`: missing, a bare repository or Git directory, or Git failed or timed out.
- *   It is never shared and can never be the source of a worktree.
- */
 export type CheckoutInfo =
   | {
       kind: "git";
@@ -48,10 +40,6 @@ function realOrResolved(p: string): string {
   }
 }
 
-/**
- * Identify the checkout `cwd` belongs to, with bounded Git calls run from the folder itself
- * (so relative Git variables stay anchored to it). Never throws.
- */
 export async function readCheckout(
   cwd: string,
   options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},

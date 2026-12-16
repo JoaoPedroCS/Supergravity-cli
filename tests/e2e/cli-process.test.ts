@@ -44,21 +44,17 @@ import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
-// The React build owner test runs against dist/cli.js when CI sets SGY_CLI_ENTRY=dist.
 const REACT_BUILD_ENTRY =
   process.env.SGY_CLI_ENTRY === "dist" ? path.resolve(__dirname, "../../dist/cli.js") : CLI_ENTRY;
 const REACT_ROLLBACK_HELPER = path.resolve(__dirname, "../helpers/react-rollback.mjs");
 const TSX_LOADER = pathToFileURL(path.resolve(__dirname, "../../node_modules/tsx/dist/loader.mjs")).href;
-// A file URL, because `node --import C:\\...` fails on Windows.
 const IMPORT_TRACE = pathToFileURL(path.resolve(__dirname, "../helpers/import-trace.mjs")).href;
-// Absolute, because some tests put only a temp dir on PATH.
 const PYTHON3 = hasCommand("python3")
   ? execFileSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim()
   : "python3";
 
 type MainStdout = NonNullable<NonNullable<Parameters<typeof main>[2]>["stdout"]>;
 
-/** An 80x24 TTY-like stdout for `main()`; `onWrite` sees every chunk written to it. */
 function fakeTtyStdout(onWrite?: (chunk: string) => void): MainStdout {
   const stream = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
   if (onWrite) {
@@ -79,11 +75,6 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/**
- * SIGKILLs every fake agy that a record file says was spawned and is still
- * alive. A failed test can leave one behind (e.g. one told to ignore SIGTERM),
- * and killing only our direct child would orphan it.
- */
 function killRecordedFakeAgys(recordFile: string): void {
   if (!fs.existsSync(recordFile)) return;
   for (const line of fs.readFileSync(recordFile, "utf8").split("\n")) {
@@ -92,14 +83,11 @@ function killRecordedFakeAgys(recordFile: string): void {
     if (entry.event === "spawn" && typeof entry.pid === "number" && isAlive(entry.pid)) {
       try {
         process.kill(entry.pid, "SIGKILL");
-      } catch {
-        // exited in between
-      }
+      } catch {}
     }
   }
 }
 
-/** Resolves once `getText()` has stopped growing for `quietMs`. */
 async function waitForQuiet(getText: () => string, quietMs = 200, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastLength = getText().length;
@@ -134,7 +122,6 @@ describe("CLI real subprocess & terminal contract", () => {
         ],
         { stdio: "ignore" },
       );
-      // dist/cli.js reads ../package.json for its version and ESM package type.
       fs.copyFileSync(path.resolve(__dirname, "../../package.json"), path.join(builtCliRoot, "package.json"));
       builtCliEntry = path.join(builtCliRoot, "dist", "cli.js");
     }
@@ -156,15 +143,12 @@ describe("CLI real subprocess & terminal contract", () => {
       if (child.exitCode === null && child.signalCode === null) {
         try {
           child.kill("SIGKILL");
-        } catch {
-          // already exited
-        }
+        } catch {}
       }
     }
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
       killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
-      // Windows can keep agy.cmd locked briefly after the child exits.
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     }
   });
@@ -368,7 +352,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         "-c",
         PTY_WRAPPER,
         process.execPath,
-        // A file URL: a bare `--import tsx` cannot be found from a folder outside the repo.
         ...(entry.endsWith(".ts") ? ["--import", TSX_LOADER] : []),
         ...nodeArgs,
         entry,
@@ -385,7 +368,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     child.stderr?.on("data", (d) => {
       stderr += String(d);
     });
-    // The wrapper's replies on fd 3, one per line, in the order it sent them.
     const control: string[] = [];
     let controlBuf = "";
     const controlWaiters = new Set<() => void>();
@@ -421,7 +403,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       child.stdin?.write(`${what}\n`);
       return controlLineAt(index, what);
     };
-    /** Waits for a job-control report ("stopped" or "continued") after `index`. */
     const report = (what: "stopped" | "continued", index: number) => controlLineAt(index, what);
     const exited = new Promise<{
       code: number | null;
@@ -434,24 +415,18 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       getStdout: () => stdout,
       getStderr: () => stderr,
       exited,
-      /** Resolves once the PTY has ECHO and ICANON off (the app is in raw mode). */
       waitForRawMode: async () => {
         await command("waitraw");
       },
       ping: () => command("ping"),
       controlCount: () => control.length,
       report,
-      /** Job-control mode only: give the job the terminal and continue it, like `fg`. */
       fg: () => child.stdin?.write("fg\n"),
-      /** Job-control mode only: continue the job without the terminal, like `bg`. */
       bg: () => child.stdin?.write("bg\n"),
       resize: (columns: number, rows: number) => child.stdin?.write(`resize ${columns} ${rows}\n`),
     };
   }
 
-  // The PTY echoes input until Ink turns raw mode on, which happens after the prompt's first
-  // frame. Wait for the prompt, then for raw mode, before typing. With a draft, wait for Ink
-  // to repaint it (it can repaint just the draft without repeating the marker).
   async function waitForPrompt(proc: ReturnType<typeof spawnCliTty>, draft?: string) {
     await vi.waitFor(
       () => {
@@ -568,7 +543,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const { tmp, env } = makeEnv();
       const gone = path.join(tmp, "gone");
       fs.mkdirSync(gone);
-      // `shift` drops the folder, so the CLI sees only the row's argv.
       const child = spawn(
         "sh",
         [
@@ -731,7 +705,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       }
     });
 
-    // GitHub's Windows runner user is an administrator; a deny ACE still applies to it.
     it.runIf(!isPosix)("a folder whose ACL denies listing it", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-denied-"));
       tempDirs.push(dir);
@@ -805,7 +778,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     const { tmp, env } = makeEnv();
     const argv = flag ? [flag, ...extra] : extra;
     const run = spawnCli(argv, env, CLI_ENTRY, ["--import", IMPORT_TRACE], tmp);
-    // The exit code and output prove the CLI really ran with the trace loaded.
     expect((await run.exited).code).toBe(code);
     expect(run.getStdout()).toMatch(stdout);
     expect(run.getStderr()).not.toContain("IMPORT_TRACE");
@@ -831,16 +803,12 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           settled = true;
           try {
             child.kill("SIGTERM");
-          } catch {
-            // already exited
-          }
+          } catch {}
           killTimer = setTimeout(() => {
             if (child.exitCode === null && child.signalCode === null) {
               try {
                 child.kill("SIGKILL");
-              } catch {
-                // already exited
-              }
+              } catch {}
             }
           }, 500);
           killTimer.unref?.();
@@ -947,7 +915,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(JSON.parse(run.stdout)).toEqual(["check", "folders", "sdk"]);
   });
 
-  // `true` and `false` are POSIX commands; `false` runs but exits non-zero.
   it.runIf(isPosix).each([
     { name: "true", present: true },
     { name: "false", present: false },
@@ -956,8 +923,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(hasCommand(name, [])).toBe(present);
   });
 
-  // CI sets SGY_REQUIRE_PTY=1 on Linux and macOS: without python3 the PTY block below would skip
-  // silently and the job would pass on fewer tests.
   it.runIf(process.env.SGY_REQUIRE_PTY === "1")("the POSIX PTY prerequisites are present", () => {
     expect(isPosix && hasCommand("python3")).toBe(true);
   });
@@ -999,7 +964,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       );
       const proc = spawnCliTty([], env, [], child);
       await vi.waitFor(() => expect(proc.getStdout()).toContain("cooked"), { timeout: 10_000 });
-      // The child now blocks in a canonical read: ask for the gate while the terminal is cooked.
       const opened = proc.waitForRawMode();
       expect(await proc.ping()).toBe("pong");
       proc.child.stdin?.write(`send ${Buffer.from("x\n").toString("hex")}\n`);
@@ -1085,14 +1049,13 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         () => expect(records().find((r) => r.method === "session/new")?.params?.cwd).toBe(fs.realpathSync(expected)),
         { timeout: 10_000 },
       );
-      // The agy process itself still runs in the shell's folder.
       expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
       const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
       await waitForPrompt(proc);
       typeKeys("zqx");
       await waitForPrompt(proc, "zqx");
-      typeKeys("\u0003"); // clears the text
-      typeKeys("\u0003"); // arms the exit
+      typeKeys("\u0003");
+      typeKeys("\u0003");
       await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
       typeKeys("\u0003");
       expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
@@ -1108,7 +1071,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       { timeout: 20_000 },
       async ({ nodeEnv, build }) => {
         const { binDir, recordFile, env } = makeEnv({ SGY_TEST_SENTINEL: "kept" });
-        // A fake `git` on PATH records its env and fails, so `@` falls back to reading the folder.
         fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "git"));
         if (nodeEnv === undefined) delete env.NODE_ENV;
         else env.NODE_ENV = nodeEnv;
@@ -1168,7 +1130,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const { env } = makeEnv();
       const run = spawnCliTty([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" }, ["--import", IMPORT_TRACE]);
       expect((await run.exited).code).toBe(1);
-      // The old-agy check fails after the UI modules have been resolved.
       for (const module of ["ink", "react", "@agentclientprotocol/sdk"]) {
         expect(run.getStderr()).toContain(`IMPORT_TRACE ${module}`);
       }
@@ -1284,7 +1245,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       typeKeys("\u0003");
       typeKeys("\u0003");
       expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
-      // Once at startup, once again after the terminal was restored.
       const lines = proc.getStderr().match(/Supergravity debug log: \S+debug-\S+\.jsonl/g) ?? [];
       expect(lines).toHaveLength(2);
       expect(proc.getStdout()).toContain("\u001b[?1049l");
@@ -1370,10 +1330,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(stripVTControlCharacters(suspended)).toMatch(/suspended.*fg/);
       expect(execFileSync("ps", ["-o", "stat=", "-p", String(agyPid)], { encoding: "utf8" })).toMatch(/^\s*T/);
 
-      // The shell owns the terminal while the job is stopped, so this resize never signals it.
       proc.resize(100, 30);
-      // In the background, Ink's raw mode change stops the job again (SIGTTOU) before sgy
-      // switches any mode of its own back on.
       const resumeMark = proc.getStdout().length;
       const bgReports = proc.controlCount();
       proc.bg();
@@ -1389,7 +1346,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           expect(resumed.indexOf(ENABLE_SGR_MOUSE)).toBeGreaterThan(altScreen);
           expect(resumed.indexOf(DISABLE_AUTOWRAP)).toBeGreaterThan(altScreen);
           expect(stripVTControlCharacters(resumed)).toContain("kept draft");
-          // Redrawn at the size the terminal got while the job was stopped.
           expect(stripVTControlCharacters(resumed)).toMatch(/─{90}/);
         },
         { timeout: 8000 },
@@ -1475,7 +1431,6 @@ const report = ${JSON.stringify(report)};
       expect(seen.stty).toMatch(/(^|\s)-isig(\s|$)/);
       expect(seen.stty).toMatch(/(^|\s)icanon(\s|$)/);
       expect(() => process.kill(agyPid, 0)).not.toThrow();
-      // Back in raw mode, Ctrl+C clears the draft and a double Ctrl+C still exits 130.
       await proc.waitForRawMode();
       const exitMark = proc.getStdout().length;
       typeKeys("\u0003");
@@ -1554,7 +1509,6 @@ process.stdin.resume();`,
     }, async () => {
       const { tmp, recordFile, env } = makeEnv();
       const pidFile = path.join(tmp, "sgy.pid");
-      // Preloaded into the CLI process: records its pid and rejects a promise on SIGUSR2.
       const crashInject = `data:text/javascript,${encodeURIComponent(
         `import fs from "node:fs";
 fs.writeFileSync(process.env.SGY_CRASH_PIDFILE, String(process.pid));
@@ -1636,7 +1590,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
       const records = fs.readFileSync(recordFile, "utf8");
       expect(records).toContain("sigterm_ignored");
-      // The fake ignores SIGTERM and stays alive, so only SIGKILL can have ended it.
       const spawnRecord = records
         .split("\n")
         .filter(Boolean)
@@ -1657,8 +1610,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       await vi.waitFor(() => expect(proc.getStdout()).toContain("Supergravity"), {
         timeout: 8000,
       });
-      // Let the initial frame and Kitty probe finish writing, so the offset
-      // never lands inside a repaint whose end marker would satisfy the wait below.
       await waitForQuiet(proc.getStdout);
       const beforeOffset = proc.getStdout().length;
 
@@ -1672,8 +1623,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         proc.child.stdin?.write(`resize ${cols} ${rows}\n`);
         await new Promise((r) => setTimeout(r, 12));
       }
-      // Wait for a whole synchronized frame after the offset, then for the
-      // remaining resize repaints to finish writing.
       await vi.waitFor(
         () => {
           const after = proc.getStdout().slice(beforeOffset);
@@ -1691,7 +1640,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       expect(resizeOutput).toContain(END_SYNC_OUTPUT);
       expect(resizeOutput).not.toContain("\u001b[2J");
 
-      // Strip every balanced BSU..ESU synchronized block; nothing outside should erase the screen or lines.
       const outsideSync = resizeOutput.replace(/\u001b\[\?2026h[\s\S]*?\u001b\[\?2026l/g, "");
       expect(outsideSync).not.toContain(BEGIN_SYNC_OUTPUT);
       expect(outsideSync).not.toContain(END_SYNC_OUTPUT);
@@ -1729,8 +1677,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         subscribe: () => () => {},
       }) as unknown as QuotaManager;
 
-    // The agy check and the workspace lookup run together, and quota starts while agy is
-    // still initializing (startup latency, not correctness, is what this guards).
     const events: string[] = [];
     let releaseCheck!: () => void;
     const checkGate = new Promise<void>((r) => (releaseCheck = r));
@@ -1780,8 +1726,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     releaseInit();
     await ordered;
 
-    // defaultEffort equal to the session's level sends nothing; a rejected change never
-    // blocks startup; a saved default model agy no longer offers becomes a startup warning.
     const runWithDefaults = async (
       defaults: { defaultEffort?: EffortLevel; defaultModel?: string },
       rejectConfig = false,
@@ -1952,13 +1896,11 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       { XDG_STATE_HOME: stateDir },
       {
         checkAgyAvailability: async () => {
-          // Engine and OSC 11 imports can finish in either order on a cold start.
           await backgroundRestored.promise;
           return { ok: true, version: "1.5.25" };
         },
         resolveWorkspaceRoot: async () => "/workspace/app",
         createClient: (options) => {
-          // Detection timed out while agy was starting. The remaining bytes arrive before Ink mounts.
           stdin.write("ffff/ffff\x07keys");
           capturedStore = options.store;
           const c = new AcpClient({
@@ -2002,7 +1944,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     });
     await vi.waitFor(() => expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1));
 
-    // A turn recorded right before SIGINT is flushed synchronously during teardown.
     capturedStore.beginTurn("s-1", "bye");
     capturedStore.completeTurn("s-1", "end_turn", {
       inputTokens: 50,
@@ -2011,7 +1952,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
 
     capturedStore.setSessionLocalTitle("s-1", `evil\u001b]0;pwned\u0007\u001b[?1049h${"x".repeat(200)}`);
 
-    // Wait for the first press to arm exit before sending the second.
     stdin.write("\u0003");
     await vi.waitFor(() => expect(stripVTControlCharacters(written)).toMatch(/Press Ctrl\+C again/));
     stdin.write("\u0003");
@@ -2022,13 +1962,11 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     expect(process.exitCode).toBe(EXIT_CODE_SIGINT);
     expect(written).toContain("\u001b[?1049l");
     expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(written.lastIndexOf("\u001b[?1049l"));
-    // The resume hint printed after exit carries a stripped, shortened title.
     const afterExit = written.slice(written.lastIndexOf("\u001b[?1049l"));
     expect(afterExit).toContain("/resume");
     expect(afterExit).not.toContain("\u001b]");
     expect(afterExit).not.toContain("\u001b[?1049h");
     expect(afterExit).not.toContain("x".repeat(100));
-    // The boot status line is erased before Ink takes over the screen.
     const altScreen = written.indexOf("\u001b[?1049h");
     const starting = written.indexOf("Starting agy acp");
     expect(starting).toBeGreaterThanOrEqual(0);
@@ -2036,7 +1974,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     expect(events.indexOf("quota.dispose")).toBeLessThan(events.indexOf("client.stop"));
     expect(server.invariantErrors).toEqual([]);
 
-    // Throwing statsStore must not break completeTurn
     const throwingStats: LocalStatsStore = {
       getTurns: () => [],
       recordTurn: () => {
@@ -2091,7 +2028,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     it.each([
       { nodeEnv: "test", result: "skipped" },
       { nodeEnv: "", result: "skipped" },
-      // The test worker has already imported Ink and development React.
       { nodeEnv: undefined, result: "already-loaded" },
     ])(
       "the production React preload with NODE_ENV=$nodeEnv returns $result and leaves the env and module cache alone",
@@ -2172,7 +2108,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       }
       const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
       const savedEnv = { ...process.env };
-      // Only the temp bin dir goes on PATH, so a real agy on this machine is never reached.
       Object.assign(process.env, extra, { [pathKey]: binDir });
       const errors: string[] = [];
       const render = vi.fn();
@@ -2196,7 +2131,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       }
       expect(process.exitCode).toBe(1);
       expect(render).not.toHaveBeenCalled();
-      // The fix appears once, not repeated by every layer that saw the error.
       expect(errors.join("\n").split(hint)).toHaveLength(2);
     });
 
@@ -2262,7 +2196,6 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     it.runIf(isPosix && hasCommand("python3"))(
       "explains a missing or non-executable agy in plain words",
       async () => {
-        // Only temp dirs go on PATH, so a real agy installed on this machine can never be reached.
         const hermetic = (setup: (binDir: string) => void) => {
           const { binDir, env } = makeEnv();
           fs.rmSync(path.join(binDir, "agy"));
@@ -2373,7 +2306,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     before = new Map(EVENTS.map((e) => [e, listenersOf(e)]));
   });
   afterEach(() => {
-    // A hung teardown never returns from main(): drop the handlers it left behind.
     for (const e of EVENTS) {
       for (const l of listenersOf(e)) if (!before.get(e)!.includes(l)) process.off(e, l);
     }
@@ -2383,7 +2315,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
-  /** The one handler main() added for `event` (the test calls it instead of raising the signal). */
   const handlerFor = (event: (typeof EVENTS)[number]): Listener => {
     const added = listenersOf(event).filter((l) => !before.get(event)!.includes(l));
     expect(added).toHaveLength(1);
@@ -2459,7 +2390,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       },
     );
     const rendered = () => vi.waitFor(() => expect(written).toContain(ENABLE_SGR_MOUSE));
-    /** Mouse reporting and auto-wrap are switched back after the last time they were enabled. */
     const terminalRestored = () => {
       const tail = written.slice(written.lastIndexOf(ENABLE_SGR_MOUSE));
       return tail.includes(DISABLE_SGR_MOUSE) && tail.includes(ENABLE_AUTOWRAP);
@@ -2516,10 +2446,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     onSigint("SIGINT");
     expect(t.terminalRestored()).toBe(true);
     onSigint("SIGINT");
-    // The second signal exits at once, before the graceful teardown has finished.
     expect(t.exits).toEqual([EXIT_CODE_SIGINT]);
-    // Then the graceful teardown finishes and exits too (the mocked exit returns, so the
-    // second handler call also goes on to schedule a teardown exit of its own).
     await vi.waitFor(() => expect(t.exits.slice(0, 2)).toEqual([EXIT_CODE_SIGINT, EXIT_CODE_SIGINT]));
     expect(new Set(t.exits)).toEqual(new Set([EXIT_CODE_SIGINT]));
     expect(t.events.slice(0, 3)).toEqual(["unmount", "quota.dispose", "client.stop"]);
@@ -2546,10 +2473,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     store.completeTurn("s-1", "end_turn", {});
     handlerFor("SIGHUP")("SIGHUP");
     expect(t.terminalRestored()).toBe(true);
-    // Without a listener, an EIO from the closed terminal would throw (uncaughtException, exit 1).
     expect(() => t.stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
-    // Ink's exit resolves while the teardown is still held: main() restores the terminal a
-    // second time, where it would print the hint.
     t.releaseInk();
     await vi.waitFor(() => expect(t.events.filter((e) => e === "unmount")).toHaveLength(2));
     expect(t.written()).not.toMatch(/resume/);
@@ -2628,7 +2552,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     vi.advanceTimersByTime(1);
     expect(t.exits).toEqual([EXIT_CODE_SIGTERM]);
     t.releaseInk();
-    // Teardown is shared and hangs forever, so main() never returns here.
     expect(t.server.invariantErrors).toEqual([]);
   });
 
@@ -2647,7 +2570,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       await t.rendered();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       t.releaseInk();
-      // Advance past the bounded exit flush timeout (500 ms) so cleanupAsync finishes promptly.
       await vi.advanceTimersByTimeAsync(600);
       await t.done;
       expect(t.terminalRestored()).toBe(true);
@@ -2669,7 +2591,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     expect(t.errs.join("\n")).toMatch(/sgy: crashed: .*kaboom/);
     t.releaseInk();
     await t.done;
-    // The synchronous crash teardown already ran, so the async one does not stop the client again.
     expect(t.events).not.toContain("client.stop");
     for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
     expect(t.server.invariantErrors).toEqual([]);
@@ -2985,7 +2906,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         if (stage === "preflight") {
           const spawned = await probeReady.promise;
           expect(t.written()).toContain("Starting agy acp");
-          // Signal while the real probe child is still running; never manually complete it.
           handlerFor(signal)(signal);
           await t.done;
           await vi.waitFor(() => expect(t.exits).toEqual([code]));
@@ -3017,9 +2937,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         if (probeChild && probeChild.exitCode === null && probeChild.signalCode === null) {
           try {
             probeChild.kill("SIGKILL");
-          } catch {
-            // already exited
-          }
+          } catch {}
         }
       }
     },
@@ -3250,17 +3168,14 @@ describe("bootstrapEngine lifecycle", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    // Async stop starts and holds in client.stop(); synchronous fallback takes ownership.
     const firstStop = result.engine.stop();
     result.engine.stopSync();
     result.engine.stopSync();
 
-    // A later stop() after synchronous completion resolves immediately without a second client.stop().
     await result.engine.stop();
     expect(stopCalls).toBe(1);
     expect(stopSyncCalls).toBe(1);
 
-    // Releasing the earlier client.stop() hold must not flush already-disposed stores.
     stopHold.resolve();
     await firstStop;
 
@@ -3392,7 +3307,6 @@ describe("bootstrapEngine lifecycle", () => {
     }
     expect(server.invariantErrors).toEqual([]);
 
-    // Rollback with throwing disposers must preserve the original startup error.
     const rollbackDisposed: string[] = [];
     const failServer = new FakeAgyServer({
       onSessionNew: (msg, child) => child.respondError(msg.id!, -32603, "original startup failure"),
@@ -3607,7 +3521,6 @@ describe("bootstrapEngine lifecycle", () => {
       }) as unknown as typeof spawn;
 
     try {
-      // 1. Direct AbortSignal aborts held availability probe + held folder lookup without waiting for them.
       const controller = new AbortController();
       const probeReady = Promise.withResolvers<ChildProcess>();
       let folderAborted = false;
@@ -3641,7 +3554,6 @@ describe("bootstrapEngine lifecycle", () => {
       if (probeChild.pid !== undefined) expect(isAlive(probeChild.pid)).toBe(false);
       expect(folderAborted).toBe(true);
 
-      // 2. Unavailable agy cancels a held sibling folder lookup and waits for its child termination.
       const gitStopped = vi.fn();
       let siblingAborted = false;
       const unavailable = await bootstrapEngine(
@@ -3674,7 +3586,6 @@ describe("bootstrapEngine lifecycle", () => {
       expect(siblingAborted).toBe(true);
       expect(gitStopped).toHaveBeenCalledTimes(1);
 
-      // 3. A rejecting folder lookup cancels a running availability probe child and waits for exit.
       const probeReady2 = Promise.withResolvers<ChildProcess>();
       const folderFail = Promise.withResolvers<never>();
       const failing = bootstrapEngine(
@@ -3699,9 +3610,7 @@ describe("bootstrapEngine lifecycle", () => {
         if (child.exitCode === null && child.signalCode === null) {
           try {
             child.kill("SIGKILL");
-          } catch {
-            // already exited
-          }
+          } catch {}
         }
       }
     }
@@ -3725,8 +3634,6 @@ describe("bounded session driver with fake agy on PATH", () => {
     const binDir = path.join(tmp, "bin");
     const outerStateHome = path.join(tmp, "outer-state");
     fs.mkdirSync(binDir, { recursive: true });
-    // Seed a legacy anti-friction dir in the caller's outer XDG_STATE_HOME to prove the driver
-    // allocates its own private state home BEFORE migration and never touches the caller's state.
     fs.mkdirSync(path.join(outerStateHome, "anti-friction"), { recursive: true });
     fs.writeFileSync(path.join(outerStateHome, "anti-friction", "sentinel.txt"), "do-not-migrate");
     if (process.platform === "win32") {
@@ -3777,10 +3684,8 @@ describe("bounded session driver with fake agy on PATH", () => {
     expect(isolation.workspaceDir.startsWith(isolation.stateHome)).toBe(false);
     expect(fs.existsSync(isolation.stateDir)).toBe(true);
     expect(fs.existsSync(isolation.workspaceDir)).toBe(true);
-    // Outer caller state home must remain untouched (legacy anti-friction never migrated).
     expect(fs.existsSync(path.join(outerStateHome, "anti-friction", "sentinel.txt"))).toBe(true);
     expect(fs.existsSync(path.join(outerStateHome, "supergravity"))).toBe(false);
-    // Debug log lives inside the private state home.
     expect(driver.engine?.debugLogger.filePath?.startsWith(isolation.stateDir)).toBe(true);
 
     const turn = await driver.send("ping");
@@ -3790,7 +3695,6 @@ describe("bounded session driver with fake agy on PATH", () => {
     const outputEvent = await driver.waitFor("output");
     expect(outputEvent.text).toContain("pong from fake agy");
 
-    // Restart reuses ONLY the scenario's own private state home, then resumes the first session.
     const firstSessionId = started.sessionId;
     const restarted = await driver.restart();
     expect(restarted.stateHome).toBe(isolation.stateHome);
@@ -3922,7 +3826,6 @@ describe("bounded session driver with fake agy on PATH", () => {
   });
 
   it("cancels a held turn and tears down on signal or broken stdout", { timeout: 30_000 }, async () => {
-    // 1. Explicit turn cancellation against fake agy on PATH.
     const env1 = makeFakeAgyEnv({ FAKE_AGY_HOLD_PROMPT: "1" });
     const driver1 = createSessionDriver({ env: env1.env, signals: false });
     await driver1.start();
@@ -3936,7 +3839,6 @@ describe("bounded session driver with fake agy on PATH", () => {
       await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
     }
 
-    // 2. Broken stdout triggers immediate teardown and cleanup.
     const env2 = makeFakeAgyEnv();
     const fakeStdout = new PassThrough();
     const driver2 = createSessionDriver({
@@ -4039,7 +3941,6 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
     });
     expect(pkg.files?.some((entry) => entry.includes("scripts") || entry.includes("headless"))).toBe(false);
 
-    // Installed CLI rejects headless flags and stays TTY-only.
     const { env } = makeFakeAgyEnv();
     const cliRun = spawnSync(process.execPath, ["--import", TSX_LOADER, CLI_ENTRY, "-p", "ping", "--json"], {
       env,
@@ -4117,7 +4018,6 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
     expect(newRpc?.params?.cwd).toBe(fs.realpathSync(workspace));
     expect(Array.isArray(newRpc?.params?.mcpServers)).toBe(true);
     expect((newRpc?.params?.mcpServers as unknown[]).length).toBe(1);
-    // Bridge token from session/new must never appear in stdout or stderr.
     const mcpEnv =
       (newRpc?.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>)[0]?.env ?? [];
     const token = mcpEnv.find((entry) => entry.name === "SUPERGRAVITY_MCP_TOKEN")?.value ?? "";
@@ -4387,13 +4287,11 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
       "plan",
     ];
 
-    // 1. Command boundary run
     const procRes = runHeadlessProc(args, env);
     expect(procRes.status).toBe(0);
     const procEvents = parseNdjsonEvents(procRes.stdout.toString("utf8"));
     const procFinal = procEvents.at(-1) as HeadlessResultEvent;
 
-    // 2. In-process run with matching fake server behavior
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     const stdout = new PassThrough();
@@ -4454,7 +4352,6 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
     });
     expect(normalize(procFinal)).toEqual(normalize(inProcFinal));
 
-    // 3. Persist/reopen with the same settings and folder via fake agy on PATH
     const d1 = createSessionDriver({
       cwd: workspace,
       env: { ...env, FAKE_AGY_SESSION_PREFIX: "s-run1" },

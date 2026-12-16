@@ -96,10 +96,6 @@ function computeStreaks(
   return { currentStreakDays, longestStreakDays };
 }
 
-/**
- * Aggregate recorded turn stats over `"all"`, `"7d"` (today and prior 6 days),
- * or `"30d"` (today and prior 29 days), plus a 365-day chronological year heatmap.
- */
 export function summarizeStats(
   turns: readonly TurnStatRecord[],
   range: StatsRange,
@@ -257,11 +253,6 @@ export function summarizeStats(
   };
 }
 
-/**
- * Estimate measured token-spend ratio for `targetLevel` relative to `defaultLevel`
- * on the same base model over the most recent up to 20 turns per level.
- * Returns `null` unless both levels have `>= 5` turns and `defaultMean > 0`.
- */
 export function computeEffortMultiplier(
   turns: readonly TurnStatRecord[],
   modelId: string,

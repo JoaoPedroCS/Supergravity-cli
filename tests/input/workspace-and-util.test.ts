@@ -31,7 +31,6 @@ import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
 import { editedDraftText, editTextInEditor, resolveEditor, splitCommandLine } from "../../src/input/external-editor.js";
 
-// ---- workspace-files ----
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix: string): string {
@@ -192,7 +191,6 @@ describe("parseMentionRange", () => {
     const listing: WorkspaceListing = { entries, complete: true, source: "git" };
     expect(matchWorkspaceListing(listing, "x#L1", 10).map((e) => e.path)).toEqual(["x#L1"]);
 
-    // Also when found only by the incomplete-index probe on disk.
     const dir = makeTempDir("sgy-ws-literal-range-");
     writeFile(dir, "x#L1", "literal\n");
     await expect(probeWorkspacePath(dir, "x#L1")).resolves.toMatchObject({ path: "x#L1", isDir: false });
@@ -238,13 +236,11 @@ describe("filterWorkspaceEntries", () => {
   });
 });
 
-/** The entries of a listing (completeness is checked by its own rows). */
 const listEntries = async (...args: Parameters<typeof listWorkspaceEntries>): Promise<WorkspaceEntry[]> =>
   (await listWorkspaceEntries(...args)).entries;
 
 describe("listWorkspaceEntries", () => {
   beforeEach(() => {
-    // Temp dirs must never be read as part of an enclosing repo when TMPDIR is inside one.
     const tmp = os.tmpdir();
     vi.stubEnv("GIT_CEILING_DIRECTORIES", [tmp, fs.realpathSync(tmp)].join(path.delimiter));
   });
@@ -281,7 +277,6 @@ describe("listWorkspaceEntries", () => {
         const returned = call === "miss" ? miss : await listEntries(dir);
         returned.push({ path: "injected", isDir: false });
         writeFile(dir, "b.txt");
-        // Within the TTL the cached listing is served (no b.txt), untouched by the caller's push.
         await expect(listEntries(dir)).resolves.toEqual([expect.objectContaining({ path: "a.txt", isDir: false })]);
       },
     ]),
@@ -360,7 +355,6 @@ describe("listWorkspaceEntries", () => {
     );
   });
 
-  // The rows are shared with ACP-142 (resolveLaunchFolders) in tests/acp/subprocess-policy.test.ts.
   it.runIf(hasCommand("git")).each(GIT_OVERRIDE_ROWS)(
     "applies inherited Git variables only when their work tree contains the folder: $row",
     async ({ setup }) => {
@@ -409,7 +403,6 @@ describe("listWorkspaceEntries", () => {
     writeFile(dir, "docs/guide.md", "# guide\n");
     writeFile(dir, ".git/HEAD", "ref: refs/heads/main\n");
     writeFile(dir, "node_modules/dep/index.js", "");
-    // git never lists an empty directory, so seeing it proves the readdir path ran.
     fs.mkdirSync(path.join(dir, "empty"));
     // "junction" lets this run unprivileged on Windows; POSIX ignores the type.
     fs.symlinkSync(path.join(dir, "docs"), path.join(dir, "docs-link"), "junction");
@@ -446,7 +439,6 @@ describe("listWorkspaceEntries", () => {
     expect(unrefSpies.every((spy) => spy.mock.calls.length > 0)).toBe(true);
     vi.mocked(globalThis.setTimeout).mockRestore();
 
-    // The clock passes the deadline while the root readdir is in flight.
     clearWorkspaceFileCache();
     vi.useFakeTimers({ toFake: ["Date"] });
     const readdir = fs.promises.readdir;
@@ -601,7 +593,6 @@ describe("readWorkspaceFileLineCount", () => {
   });
 });
 
-// ---- git checkouts ----
 describe.runIf(hasCommand("git"))("readCheckout", () => {
   // Match fs.promises.realpath in readCheckout. On Windows the temp directory
   // can contain an 8.3 alias (RUNNER~1) that non-native realpathSync preserves.
@@ -621,7 +612,6 @@ describe.runIf(hasCommand("git"))("readCheckout", () => {
   };
   const git = (cwd: string, ...args: string[]): string =>
     execFileSync("git", args, { cwd, env: { ...gitEnvFor(cwd), ...identity }, encoding: "utf8" }).trim();
-  /** A repo on branch `main` with one commit. */
   const committedRepo = (prefix: string): string => {
     const repo = real(makeTempDir(prefix));
     git(repo, "init", "-q");
@@ -741,7 +731,6 @@ describe.runIf(hasCommand("git"))("readCheckout", () => {
     vi.stubEnv("GIT_WORK_TREE", repo);
 
     await expect(readCheckout(wt)).resolves.toMatchObject({ kind: "git", toplevel: real(wt), branch: "sgy/w1" });
-    // The parent keeps the inherited variables (the 0.2.1 rule) and never lists the worktree.
     await expect(readCheckout(repo)).resolves.toMatchObject({ kind: "git", toplevel: repo, branch: "main" });
     await expect(resolveWorkspaceRoot(wt)).resolves.toBe(real(wt));
     const fromParent = (await listWorkspaceEntries(repo)).entries.map((e) => e.path);
@@ -784,7 +773,6 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       env: { ...gitEnvFor(cwd), ...identity },
       encoding: "utf8",
     });
-  /** A repo with `a.txt` (1..3) and `b.txt` committed, plus `files` committed too. */
   const repoWith = (files: Record<string, string> = {}): string => {
     const repo = real(makeTempDir("sgy-diff-"));
     git(repo, "init", "-q");
@@ -796,14 +784,12 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     return repo;
   };
   const append = (repo: string, rel: string, text: string) => fs.appendFileSync(path.join(repo, rel), text);
-  /** The diff as `+`/`-`/` ` prefixed lines, or the notice. */
   const diffText = (diff: FileDiff): string =>
     diff.kind === "notice"
       ? diff.message
       : diff.hunks
           .flatMap((h) => h.lines.map((l) => `${{ add: "+", del: "-", context: " ", meta: "" }[l.kind]}${l.text}`))
           .join("\n");
-  /** Hunk headers and lines with their old and new numbers (`_` for none). */
   const numberedLines = (diff: FileDiff): string[] =>
     diff.kind === "notice"
       ? [diff.message]
@@ -815,7 +801,6 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
               : `${l.oldNo ?? "_"} ${l.newNo ?? "_"} ${{ add: "+", del: "-", context: " " }[l.kind]}${l.text}`,
           ),
         ]);
-  /** Stage `file` as a symbolic link to `target` without making one on disk (Windows can't always). */
   const stageLink = (repo: string, file: string, target: string) => {
     fs.writeFileSync(path.join(repo, ".git", "link-target"), target);
     const blob = git(repo, "hash-object", "-w", path.join(".git", "link-target")).trim();
@@ -916,9 +901,7 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
         git(repo, "commit", "-q", "-am", "mine");
         try {
           git(repo, "merge", "-q", "other");
-        } catch {
-          // The conflict is the point.
-        }
+        } catch {}
         return { folder: repo, files: [{ side: "unstaged", path: "a.txt", kind: "U", conflict: "UU", has: ["UU"] }] };
       },
     ],
@@ -1047,7 +1030,6 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       expect(link).toContain(outside);
       expect(link).not.toContain("outside-content");
       expect(await open("two\nlines.txt")).toContain("+n");
-      // The folder of a listed file becomes a link to another folder before the file is opened.
       fs.rmSync(path.join(repo, "dir"), { recursive: true });
       fs.symlinkSync(outsideDir, path.join(repo, "dir"));
       expect(await open("dir/test")).not.toContain("outside-content");
@@ -1113,8 +1095,6 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     expect(diffText(await readFileDiff(repo, plain))).toContain("+plain");
     expect(fs.existsSync(marker)).toBe(false);
 
-    // When the filter query itself fails (here: more output than it may print), the filters
-    // are unknown, so no comparison may start.
     fs.appendFileSync(path.join(repo, ".git", "config"), `[filter "pad"]\n\tsmudge = ${"x".repeat(1024 * 1024 + 1)}\n`);
     expect(await readWorkingTreeStatus(repo)).toMatchObject({ kind: "error" });
     expect(await readFileDiff(repo, plain)).toMatchObject({ kind: "notice" });
@@ -1124,7 +1104,6 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
   it("reads while .git/index.lock exists, without writing the index or leaving a lock", async () => {
     const repo = repoWith();
     append(repo, "a.txt", "4\n");
-    // Make every entry stat-dirty, so a refreshing status would want to rewrite the index.
     const later = new Date(Date.now() + 5_000);
     fs.utimesSync(path.join(repo, "b.txt"), later, later);
     const index = path.join(repo, ".git", "index");
@@ -1153,7 +1132,6 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     await expect(readWorkingTreeStatus(setup().folder)).resolves.toMatchObject(expected);
   });
 
-  // A `git` first on PATH that sleeps before running the real one for the commands it names.
   it.runIf(isPosix).each([
     [
       "one time limit covers every Git command of a read",
@@ -1182,7 +1160,6 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
   });
 });
 
-// ---- fuzzy ----
 describe("fuzzyScore", () => {
   it.each<[string, string, "zero" | "match" | null]>([
     ["", "compact", "zero"],
@@ -1257,14 +1234,12 @@ describe("fuzzyFilter", () => {
   });
 });
 
-// ---- semver ----
 describe("semver", () => {
   it("compares numerically", () => {
     expect(compareSemver("1.5.22", "1.5.3")).toBeGreaterThan(0);
     expect(compareSemver("1.5.3", "1.5.22")).toBeLessThan(0);
     expect(compareSemver("1.5.3", "1.5.3")).toBe(0);
     expect(compareSemver("x", "1.0.0")).toBeNull();
-    // A leading "v" must not turn a version gate into "equal".
     expect(compareSemver("v1.5.20", "1.5.22")).toBeLessThan(0);
     expect(parseSemver("v1.5.20")).toEqual([1, 5, 20]);
   });
@@ -1280,7 +1255,6 @@ describe("semver", () => {
 
 describe("stripTerminalControls", () => {
   it("removes escape sequences and C0/C1 controls from untrusted text", () => {
-    // `\u009bc` is a whole sequence: an 8-bit CSI and its final byte.
     const hostile = "a\u001b[31mred\u001b[0m\u001b]0;title\u0007\u0007b\u009bc\u0000d";
     expect(stripTerminalControls(hostile)).toBe("aredbd");
   });
@@ -1290,7 +1264,6 @@ describe("stripTerminalControls", () => {
     expect(stripTerminalControls("x\n\ty\r", { keepLayout: true })).toBe("x\n\ty");
   });
 
-  // Quadratic backtracking here would run into the test timeout.
   it.each(["\u001b]a", "\u001bPa", "\u0090a"])("stays linear on many unterminated %j openers", (opener) => {
     expect(stripTerminalControls(opener.repeat(100_000), { keepLayout: true })).toBe("a".repeat(100_000));
   });
@@ -1355,7 +1328,6 @@ describe("external editor (Ctrl+G)", () => {
     expect(editedDraftText(original, saved)).toEqual(expected);
   });
 
-  /** A fake editor: a Node script that edits the file it is given as FAKE_EDIT says. */
   function fakeEditorEnv(mode: string, report?: string): NodeJS.ProcessEnv {
     const dir = makeTempDir("sg-fake-editor-");
     const script = path.join(dir, "edit.mjs");

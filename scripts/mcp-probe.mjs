@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// Probe the Custom Orchestrator bridge without agy or a live session.
-//
-// Starts its own OrchestratorMcpServer (its own random token, never printed), spawns the
-// stdio shim exactly as `buildMcpServerEntry` describes it to agy (same command, args and
-// env names), then speaks MCP to it: initialize, notifications/initialized, tools/list.
-// It tells a shim-side failure (path, loader, env, auth, protocol) from agy never starting
-// the shim: if this probe passes and the `--debug` log shows no `connect`, the shim was
-// never started by agy.
-//
-// Everything it prints goes through `clean`: the token becomes `[redacted]` and terminal
-// controls are dropped. It refuses to run under NODE_DEBUG, whose child_process tracing
-// prints the shim's env (token included) before any of this code could intervene.
-//
-//   npm run build && node scripts/mcp-probe.mjs                  # the shim `sgy` gives agy (dist/)
-//   node --import tsx scripts/mcp-probe.mjs --src                # the shim `npm run dev` gives agy
-//   node scripts/mcp-probe.mjs --root <installed-package-root>   # an installed tarball's dist/ shim
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -66,7 +50,6 @@ if (process.env.NODE_DEBUG) {
 
 let token = null;
 let strip = (text) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
-/** Diagnostic text made safe to print: no token, no terminal controls. */
 function clean(value) {
   // Removing a control sequence can join two parts of the token. Redact the final text.
   const text = strip(String(value));

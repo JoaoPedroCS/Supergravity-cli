@@ -66,7 +66,6 @@ export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
 export type FileIconMode = "nerd" | "unicode" | "off";
 export type ChatDetail = "minimal" | "balanced" | "detailed";
 export type HeaderSize = "full" | "small";
-/** `compact` trades borders for rows: a one-line header and a top-rule-only prompt. */
 export type Chrome = "standard" | "compact";
 export type ThemePreference = "auto" | "dark" | "light";
 
@@ -213,7 +212,6 @@ const oneOf =
   (value: unknown): T | undefined =>
     allowed.find((a) => a === value);
 
-/** One entry per config key: its default (if any) and a parser returning `undefined` for invalid input. */
 const FIELDS = {
   quotaEnabled: { default: true, parse: bool },
   setupCompleted: { parse: bool },
@@ -400,17 +398,14 @@ function configsEqual(a: LocalConfig, b: LocalConfig): boolean {
   return true;
 }
 
-/** `<stateHome>/supergravity/config.json`. */
 export function resolveConfigPath(env: NodeJS.ProcessEnv = process.env, homeDir?: string): string {
   return path.join(resolveStateDir(env, homeDir), "config.json");
 }
 
-/** Load `config.json`; missing or malformed content yields defaults. */
 export function loadLocalConfig(filePath: string = resolveConfigPath()): LocalConfig {
   return normalizeLocalConfig(readJsonRecord(filePath));
 }
 
-/** Persist atomically (temp file + rename) with `0o700` dir and `0o600` file. */
 export function saveLocalConfig(config: LocalConfig, filePath: string = resolveConfigPath()): void {
   writeJsonAtomic(filePath, config);
 }
@@ -422,7 +417,6 @@ function buildConfigStore(
 ): LocalConfigStore {
   let current = initial;
 
-  /** `undefined` deletes an optional key; an invalid value keeps the previous one. */
   const update = (patch: LocalConfigPatch): LocalConfig => {
     const baseline = readLatest();
     const next = applyConfigPatch(baseline, patch);
@@ -456,7 +450,6 @@ function buildConfigStore(
   };
 }
 
-/** Create an in-memory config store for tests or isolated sessions. */
 export function createInMemoryConfigStore(initial: LocalConfigPatch = {}): LocalConfigStore {
   let stored = applyConfigPatch(normalizeLocalConfig({}), initial);
   return buildConfigStore(

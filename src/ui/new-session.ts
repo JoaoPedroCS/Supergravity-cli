@@ -28,11 +28,6 @@ export {
   type SessionSettingsClient,
 };
 
-/**
- * What a new session will start with, for the Agents draft bar: the saved default
- * when agy still offers it, else what agy gave its first new session (`baseline`),
- * else the catalog's current value. Never the current session's own choice.
- */
 export function resolveNewSessionPreview(
   defaults: NewSessionDefaults,
   baseline: SessionSettings | null,
@@ -53,11 +48,6 @@ export function resolveNewSessionPreview(
   return { modelId, ...(effort ? { effort } : {}), modeId };
 }
 
-/**
- * Replace `current` with a fresh underlying session in place, carrying over
- * its cwd, model/effort/mode, and local metadata while closing and removing
- * the old session without deleting disk history.
- */
 export async function resetCurrentSessionInPlace(
   client: AcpClientLike,
   store: SessionStore,
@@ -96,10 +86,6 @@ export async function resetCurrentSessionInPlace(
   return created;
 }
 
-/**
- * The session whose model catalog describes a new session: the active one, else
- * the first with models, else any session. Shared by the Agents draft bar and its theme.
- */
 export function pickCatalogSession(
   store: Pick<SessionStore, "getSession" | "listSessions">,
   activeSessionId: string | null,
@@ -113,7 +99,6 @@ export function pickCatalogSession(
   return { source, fallback: source ?? sessions[0] ?? null };
 }
 
-/** Session snapshot for `ModelPicker` that shows the current defaults as selected. */
 export function buildDefaultsTemplateSession(source: SessionState, defaults: NewSessionDefaults | null): SessionState {
   const modelId =
     defaults?.modelId && source.availableModels.some((m) => m.modelId === defaults.modelId)

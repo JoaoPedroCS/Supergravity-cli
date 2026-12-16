@@ -15,7 +15,6 @@ export interface SelectionRange {
 export interface ViewportLine {
   text: string;
   minCol?: number;
-  /** Set when Ink soft-wrapped this row into the next: what joins them when copied. */
   joinNext?: string;
 }
 
@@ -65,10 +64,6 @@ function sliceLineByCells(line: string, startCol: number, endCol: number): { tex
   return { text: out, startCol: actualStart === -1 ? startCol : actualStart };
 }
 
-/**
- * Clip a content-space `SelectionRange` to `[scrollOffset, scrollOffset + viewportHeight)`
- * in viewport-local coordinates, or return `null` if it lies completely outside.
- */
 export function clipContentSelectionToViewport(
   range: SelectionRange,
   scrollOffset: number,
@@ -85,10 +80,6 @@ export function clipContentSelectionToViewport(
   };
 }
 
-/**
- * Order two viewport-local selection endpoints into a canonical top-left to
- * bottom-right `SelectionRange`.
- */
 export function normalizeSelection(a: SelectionPoint, b: SelectionPoint): SelectionRange {
   if (a.row < b.row || (a.row === b.row && a.col <= b.col)) {
     return { startRow: a.row, startCol: a.col, endRow: b.row, endCol: b.col };
@@ -106,11 +97,6 @@ export function resolveSelectionLine(entry: SelectionLine | undefined): { text: 
   };
 }
 
-/**
- * Extract plain text across `lines` for a normalized `SelectionRange`, stripping
- * ANSI escapes, trimming trailing whitespace per row, and trimming leading/trailing
- * empty lines.
- */
 export function extractSelectedText(lines: readonly SelectionLine[], range: SelectionRange): string {
   if (lines.length === 0) {
     return "";
@@ -154,10 +140,6 @@ export function extractSelectedText(lines: readonly SelectionLine[], range: Sele
   return out.join("\n");
 }
 
-/**
- * Compute per-row plain-text slices to highlight with inverse styling while a
- * selection drag is active.
- */
 export function getSelectionOverlaySlices(
   lines: readonly SelectionLine[],
   range: SelectionRange,

@@ -20,12 +20,9 @@ export interface UseChatMouseSelectionOptions {
   viewportRef: RefObject<DOMElement | null>;
   getVisibleLines: () => readonly SelectionLine[];
   scrollOffset?: number;
-  /** Live synchronous getter for the current scroll offset (used during same-chunk wheel + pointer events). */
   getScrollOffset?: () => number;
-  /** Optional fallback row extractor for unmounted virtualized entries in `[startRow, endRow]`. */
   getFallbackContentRows?: (startRow: number, endRow: number) => Map<number, SelectionLine>;
   onSelectCopy?: (text: string) => void;
-  /** Changing this value invalidates the cached drag-press viewport snapshot. */
   cacheKey?: unknown;
 }
 
@@ -53,7 +50,6 @@ const IDLE_RESULT: ChatMouseSelectionResult = {
   visibleLines: EMPTY_VISIBLE_LINES,
 };
 
-/** A bare Escape key press: legacy `\u001b` or its kitty CSI-u form (`\u001b[27u`, modifier 1). */
 function isRawEscape(chunk: string): boolean {
   return chunk === "\u001b" || /^\u001b\[27(?:;1(?::1)?)?u$/.test(chunk);
 }
@@ -104,11 +100,6 @@ function reconcileSelectionResult(
   return { selection, visibleLines };
 }
 
-/**
- * Track left-button mouse drag selection inside `viewportRef`, returning the
- * active `SelectionRange` and cached `visibleLines` while dragging and calling
- * `onSelectCopy(text)` on release when a non-empty drag occurred.
- */
 export function useChatMouseSelection({
   enabled,
   stdin,
@@ -121,8 +112,6 @@ export function useChatMouseSelection({
   cacheKey,
 }: UseChatMouseSelectionOptions): ChatMouseSelectionResult {
   const [result, setResultState] = useState<ChatMouseSelectionResult>(IDLE_RESULT);
-  // Mirrors the latest result so no-op updates skip setState entirely (a
-  // functional updater that returns `prev` can still cost one render).
   const resultRef = useRef(result);
   const setResult = (update: (prev: ChatMouseSelectionResult) => ChatMouseSelectionResult): void => {
     const next = update(resultRef.current);

@@ -70,7 +70,6 @@ afterEach(() => {
 const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
 const mode = (p: string): number => fs.statSync(p).mode & 0o777;
 
-/** What a missing or unreadable config.json loads as. */
 const CONFIG_DEFAULTS: LocalConfig = {
   quotaEnabled: true,
   stickyHeader: true,
@@ -81,11 +80,9 @@ const CONFIG_DEFAULTS: LocalConfig = {
   showHints: true,
   fileIcons: "unicode",
   chatDetail: "detailed",
-  // Decided by the owner (ST-020): with nothing saved, new sessions start in auto.
   defaultMode: "auto",
 };
 
-// ---- atomic-file ----
 describe("writeFileAtomic", () => {
   it("creates the file in a fresh nested dir and overwrites it in place", () => {
     const file = path.join(mk(), "state", "a.json");
@@ -99,7 +96,6 @@ describe("writeFileAtomic", () => {
     {
       row: "rename onto a directory",
       setup: (file: string) => fs.mkdirSync(file),
-      // Windows reports a rename onto a directory as EPERM or EACCES.
       code: isPosix ? "EISDIR" : expect.stringMatching(/^E(PERM|ACCES|ISDIR)$/),
     },
     {
@@ -160,7 +156,6 @@ describe("writeFileAtomic", () => {
   );
 });
 
-// ---- state-dir ----
 describe("state-dir", () => {
   const resolvers = {
     state: resolveStateDir,
@@ -319,7 +314,6 @@ describe("state-dir", () => {
   });
 });
 
-// ---- local-config ----
 describe("local-config", () => {
   type Setter = Exclude<keyof LocalConfigStore, "get">;
   const fields: Array<{
@@ -405,7 +399,6 @@ describe("local-config", () => {
       stored: "balanced",
       invalid: ["loud"],
     },
-    // Legacy "focused" silently maps to "minimal".
     {
       field: "chatDetail",
       setter: "setChatDetail",
@@ -455,7 +448,6 @@ describe("local-config", () => {
       invalid: ["off", "0", "-50", "0%", "150%", "50.5%", "abc", ""],
     },
   ];
-  // Only the file store: an in-memory store seeded with a non-record orchestrator starts from the defaults.
   const fileOnlyFields: typeof fields = [
     {
       field: "orchestrator",
@@ -512,7 +504,6 @@ describe("local-config", () => {
         }
         expect(reload()[field]).toEqual(stored);
 
-        // undefined resets a required field and deletes an optional one.
         expect(set(store, undefined)[field]).toEqual(def);
         expect(field in onDisk()).toBe(def !== undefined);
         expect(reload()[field]).toEqual(def);
@@ -535,7 +526,6 @@ describe("local-config", () => {
       defaultEffort: "high",
     });
 
-    // An external writer adds a field; the next setter keeps it and clears only its own key.
     saveLocalConfig({ ...loadLocalConfig(f), autoCompactOverride: "80%" }, f);
     expect(b.setDefaultEffort(undefined)).toEqual({
       ...CONFIG_DEFAULTS,
@@ -564,7 +554,6 @@ describe("local-config", () => {
     expect(renameSpy).not.toHaveBeenCalled();
     renameSpy.mockRestore();
 
-    // Make config.json unwritable by replacing it with a directory.
     fs.rmSync(f);
     fs.mkdirSync(f);
     expect(() => store.update({ stickyHeader: false })).toThrow();
@@ -653,7 +642,6 @@ describe("local-config", () => {
   });
 });
 
-// ---- unreadable state files ----
 it.each([
   { row: "missing", content: undefined },
   { row: "empty", content: "   \n" },
@@ -673,7 +661,6 @@ it.each([
   expect(loadPromptHistory(at("history.json"))).toEqual([]);
 });
 
-// ---- local-session-meta ----
 describe("local-session-meta", () => {
   it.each([
     {
@@ -744,7 +731,6 @@ describe("local-session-meta", () => {
     };
     expect(reload("s-1")).toEqual(full);
 
-    // Blank values and empty settings are ignored without a write.
     const renameSpy = vi.spyOn(fs, "renameSync");
     store.setSessionTitleOverride("s-1", "   ");
     store.setSessionColorOverride("s-1", "  ");
@@ -752,18 +738,15 @@ describe("local-session-meta", () => {
     expect(renameSpy).not.toHaveBeenCalled();
     renameSpy.mockRestore();
 
-    // Clearing color keeps every sibling field.
     store.setSessionColorOverride("s-1", undefined);
     const { color: _color, ...withoutColor } = full;
     expect(reload("s-1")).toEqual(withoutColor);
 
-    // Clearing the only field of an entry removes the entry.
     store.setSessionColorOverride("s-color-only", "green");
     expect(reload("s-color-only")).toEqual({ color: "green" });
     store.setSessionColorOverride("s-color-only", undefined);
     expect(reload("s-color-only")).toBeUndefined();
 
-    // Role and parent: set, unchanged patch skips the write, clearing both removes the entry.
     store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
     expect(reload("b-1")).toEqual({ role: "builder", parentSessionId: "p-1" });
     const noWrite = vi.spyOn(fs, "renameSync");
@@ -852,7 +835,6 @@ describe("local-session-meta", () => {
       },
     });
 
-    // No-op clear/patch on file-backed store performs 0 writes and preserves getAll() reference.
     renameSpy.mockClear();
     const mapBefore = storeA.getAll();
     expect(storeA.setSessionColorOverride("other", undefined)).toBe(mapBefore);
@@ -861,7 +843,6 @@ describe("local-session-meta", () => {
   });
 });
 
-// ---- auto-compact ----
 describe("auto-compact", () => {
   it.each([
     { raw: "300000", expected: { kind: "tokens", tokens: 300_000, normalized: "300000" } },
@@ -930,7 +911,6 @@ describe("auto-compact", () => {
   });
 });
 
-// ---- local-open-sessions ----
 describe("local-open-sessions (open-sessions.json)", () => {
   it("isolates workspaces, preserves concurrent writes, deduplicates, and guards prototype keys", () => {
     const file = path.join(mk(), "open-sessions.json");
@@ -952,7 +932,6 @@ describe("local-open-sessions (open-sessions.json)", () => {
       modeId: "plan",
     });
 
-    // Concurrent writer for workspace B preserves workspace A (read-merge-write)
     storeB.upsert("/ws/b", {
       sessionId: "s-b1",
       cwd: "/ws/b",
@@ -978,18 +957,15 @@ describe("local-open-sessions (open-sessions.json)", () => {
       },
     ]);
 
-    // Upsert deduplicates and moves most-recently-updated session to the front
     reloaded.upsert("/ws/a", { sessionId: "s-2", cwd: "/ws/a", title: "Two" });
     reloaded.upsert("/ws/a", { sessionId: "s-1", cwd: "/ws/a", title: "Alpha v2" });
     expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
     expect(reloaded.getForWorkspace("/ws/a")[0]?.title).toBe("Alpha v2");
 
-    // Remove deletes only the targeted session
     reloaded.remove("/ws/a", "s-1");
     expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-2"]);
     expect(reloaded.getForWorkspace("/ws/b").map((s) => s.sessionId)).toEqual(["s-b1"]);
 
-    // In-memory store mirrors behavior without touching disk
     const mem = createInMemoryOpenSessionsStore({
       "/ws/m": [{ sessionId: "m-1", cwd: "/ws/m", title: "Mem" }],
     });
@@ -999,7 +975,6 @@ describe("local-open-sessions (open-sessions.json)", () => {
     saveOpenSessions({}, file);
     expect(loadOpenSessions(file)).toEqual({});
 
-    // Prototype-property keys must return [] and never invoke Object.prototype methods
     for (const key of ["toString", "valueOf", "hasOwnProperty", "__proto__"]) {
       expect(reloaded.getForWorkspace(key)).toEqual([]);
       expect(mem.getForWorkspace(key)).toEqual([]);
@@ -1054,11 +1029,9 @@ describe("local-open-sessions (open-sessions.json)", () => {
   });
 });
 
-// ---- local-history ----
 const historyRun = (n: number, cwd: (i: number) => string, from = 0) =>
   Array.from({ length: n }, (_, i) => ({ text: `e-${from + i}`, ts: from + i, cwd: cwd(from + i) }));
 
-/** Caps that loading and saving both apply: 500 per workspace, 5,000 overall, newest kept. */
 const HISTORY_CAP_ROWS = [
   {
     row: "more than 500 entries in one workspace",
@@ -1084,7 +1057,7 @@ describe("local-history (history.json)", () => {
     const store = createLocalHistoryStore(file, () => ++now);
     store.record("   ", "/ws/a");
     store.record("first prompt", "/ws/a");
-    store.record("first prompt", "/ws/a"); // consecutive duplicate ignored
+    store.record("first prompt", "/ws/a");
     store.record("other workspace", "/ws/b");
     store.record("second prompt", "/ws/a");
 
@@ -1093,15 +1066,12 @@ describe("local-history (history.json)", () => {
     expect(reloaded.list("/ws/b").map((e) => e.text)).toEqual(["other workspace"]);
     expect(reloaded.list().map((e) => e.text)).toEqual(["first prompt", "other workspace", "second prompt"]);
 
-    // Seam deduplication when merging persisted + current-session prompts
     expect(mergePromptHistory(reloaded.list("/ws/a"), ["second prompt", "third prompt", "third prompt"])).toEqual([
       "first prompt",
       "second prompt",
       "third prompt",
     ]);
 
-    // A busy workspace is capped at MAX_HISTORY_ENTRIES_PER_CWD (500) on its own; quieter workspaces
-    // keep their entries, and the file stays in chronological order across workspaces.
     for (let i = 0; i < MAX_HISTORY_ENTRIES_PER_CWD + 25; i++) {
       reloaded.record(`entry-${i}`, "/ws/cap");
     }
@@ -1198,17 +1168,14 @@ describe("local-history (history.json)", () => {
     expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
     expect(storeB.list().map((e) => e.text)).toEqual(["from A", "from B"]);
 
-    // Recording an entry matching the latest disk entry deduplicates and refreshes in-memory list
     storeA.record("from B", "/ws/b");
     expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
     expect(storeA.list().map((e) => e.text)).toEqual(["from A", "from B"]);
   });
 });
 
-// ---- state dir round trip (S6) ----
 const STATE_FILES = ["config.json", "history.json", "open-sessions.json", "sessions.json", "stats.jsonl"];
 
-/** Writes one value through every file-backed store rooted at `env`'s state dir. */
 function writeEveryStore(env: NodeJS.ProcessEnv): void {
   createLocalConfigStore(resolveConfigPath(env)).setDefaultEffort("low");
   const meta = createLocalSessionMetaStore(resolveSessionsMetaPath(env));
@@ -1259,7 +1226,6 @@ describe("state files that cannot be written", () => {
       },
     ],
   ])("%s keeps changes in memory, reports once, and saves them all when it can", (name, open) => {
-    // A regular file where the state dir should be: every write fails, for root and on Windows too.
     const dir = path.join(mk(), "state");
     fs.writeFileSync(dir, "");
     const messages: string[] = [];
@@ -1456,7 +1422,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
     const stop = onStateWriteError((m) => messages.push(m));
     try {
       const ctx = setup(file);
-      // Fail Writer A's first save by throwing on renameSync.
       const spy = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
         throw errno("ENOSPC");
       });
@@ -1464,10 +1429,8 @@ describe("concurrent state-file transactions (§1.1)", () => {
       spy.mockRestore();
       expect(messages).toHaveLength(1);
 
-      // Writer B commits successfully while Writer A still has pending ops.
       ctx.writeB();
 
-      // Writer A's next mutation replays its pending ops onto Writer B's state.
       ctx.writeA2();
       expect(ctx.readAll()).toEqual(ctx.expected);
     } finally {
@@ -1530,21 +1493,17 @@ describe("concurrent state-file transactions (§1.1)", () => {
       try {
         const store = open(file);
         store.mutate("pending-1");
-        // Corrupt file must NOT be overwritten, pending change must remain in memory, error reported once
-        // without quoting private file contents from JSON.parse SyntaxError.
         expect(fs.readFileSync(file, "utf8")).toBe(corruptContent);
         expect(store.held()).toEqual(["pending-1"]);
         expect(messages).toHaveLength(1);
         expect(messages[0]).not.toContain("secret-private-token");
         expect(messages[0]).toContain(`Invalid JSON in ${name}`);
 
-        // Non-ENOENT read error (e.g. EACCES) also aborts without clobbering.
         fs.writeFileSync(file, store.validSeed, "utf8");
         const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
           if (String(target) === file) throw errno("EACCES");
           return (fs.readFileSync as unknown as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
         });
-        // Restore immediately after one call using mockImplementationOnce on the real target check:
         readSpy.mockRestore();
         const origReadFileSync = fs.readFileSync;
         const eaccesSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
@@ -1556,12 +1515,10 @@ describe("concurrent state-file transactions (§1.1)", () => {
         } finally {
           eaccesSpy.mockRestore();
         }
-        // Disk still has untouched validSeed; both pending ops are preserved in memory.
         expect(fs.readFileSync(file, "utf8")).toBe(store.validSeed);
         expect(store.held()).toEqual(["pending-1", "pending-2"]);
         expect(messages).toHaveLength(1);
 
-        // Once readable again, flush/next mutation merges disk + both pending ops.
         store.mutate("pending-2");
         expect(store.readDisk()).toEqual(store.expectedAfterRepair);
       } finally {
@@ -1621,7 +1578,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
         return {
           writerB: () => {
             b.record("from-b", "/w");
-            // Duplicate right after is deduplicated locally and on replay.
             b.record("from-b", "/w");
           },
           heldB: () => b.list("/w").map((e) => e.text),
@@ -1678,7 +1634,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
         const b = createLocalOpenSessionsStore(file, { retryDelaysMs: [10, 20, 40] });
         return {
           writerB: () => {
-            // Unrelated write + stale ifPresent update for s-closed must not reopen s-closed.
             b.upsert("/w", { sessionId: "s-b", cwd: "/w" });
             b.upsert("/w", { sessionId: "s-closed", cwd: "/w", title: "Stale title" }, { ifPresent: true });
           },
@@ -1705,24 +1660,19 @@ describe("concurrent state-file transactions (§1.1)", () => {
     const file = path.join(mk(), name);
     const ctx = setup(file);
 
-    // Barrier: Writer A acquires the exclusive lock and holds it between read and commit.
     const lockA = tryAcquireFileLock(file);
     expect(lockA.status).toBe("acquired");
     if (lockA.status !== "acquired") return;
 
     try {
-      // Writer B attempts a change while Writer A holds the lock: returns immediately
-      // with local state updated, without blocking the event loop.
       ctx.writerB();
       expect(ctx.heldB()).toEqual(ctx.expectedHeldB);
 
-      // Writer A finishes its commit and releases the lock.
       ctx.commitAWhileHoldingLock();
     } finally {
       expect(lockA.handle.release()).toBe(true);
     }
 
-    // Writer B retries and replays its ordered operations onto Writer A's committed state.
     expect(await ctx.flushB()).toBe(true);
     expect(ctx.readDisk()).toEqual(ctx.expectedDisk);
   });
@@ -1741,14 +1691,11 @@ describe("concurrent state-file transactions (§1.1)", () => {
       store.record("second", "/w");
       expect(store.list("/w").map((e) => e.text)).toEqual(["first", "second"]);
 
-      // Wait for bounded retries to exhaust and report once.
       await vi.waitFor(() => expect(messages).toHaveLength(1));
       expect(messages[0]).toContain("history.json");
 
-      // Bounded flush returns false promptly while lock is still held.
       expect(await store.flush!(30)).toBe(false);
 
-      // Release lock: next mutation commits all retained pending ops + itself without duplicates.
       held.handle.release();
       store.record("third", "/w");
       expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["first", "second", "third"]);
@@ -1783,7 +1730,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
         child.on("close", (code) => resolve({ code, stdout, stderr }));
       });
 
-    // 1. Deadline: lock stays held; explicit flush(80) keeps Node alive until deadline and resolves false.
     const deadlineFile = path.join(mk(), "history.json");
     const deadlineLock = tryAcquireFileLock(deadlineFile);
     expect(deadlineLock.status).toBe("acquired");
@@ -1803,7 +1749,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
       deadlineLock.handle.release();
     }
 
-    // 2. Completion: lock is released after child enters flush; child stays alive, commits, and resolves true.
     const commitFile = path.join(mk(), "history.json");
     const commitLock = tryAcquireFileLock(commitFile);
     expect(commitLock.status).toBe("acquired");
@@ -1834,7 +1779,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
       commitLock.handle.release();
     }
 
-    // 3. Ordinary retry timer stays unref'd: child with a 60s retry exits immediately without flush().
     const unrefFile = path.join(mk(), "history.json");
     const unrefLock = tryAcquireFileLock(unrefFile);
     expect(unrefLock.status).toBe("acquired");
@@ -1862,7 +1806,6 @@ describe("per-file state lock (state-lock.ts)", () => {
     expect(first.status).toBe("acquired");
     if (first.status !== "acquired") return;
 
-    // Simulate external replacement of the lock file with a different owner token.
     const otherPayload = JSON.stringify({ pid: process.pid, token: "other-owner-token", createdAt: Date.now() });
     fs.writeFileSync(lockPathFor(file), `${otherPayload}\n`, "utf8");
 
@@ -1890,7 +1833,6 @@ describe("per-file state lock (state-lock.ts)", () => {
     const file = path.join(mk(), "history.json");
     const lockPath = lockPathFor(file);
 
-    // Dead PID lock: reclaimed immediately.
     fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 999999, token: "dead-owner", createdAt: Date.now() })}\n`);
     const acquired = tryAcquireFileLock(file, { isPidAlive: (pid) => pid !== 999999 });
     expect(acquired.status).toBe("acquired");
@@ -1898,7 +1840,6 @@ describe("per-file state lock (state-lock.ts)", () => {
       expect(acquired.handle.release()).toBe(true);
     }
 
-    // 0-byte lock (death during creation): busy within grace window, reclaimed after grace window.
     fs.writeFileSync(lockPath, "");
     const mtime = fs.statSync(lockPath).mtimeMs;
     const withinGrace = tryAcquireFileLock(file, { now: () => mtime + 100, creatingGraceMs: 500 });
@@ -1915,14 +1856,12 @@ describe("per-file state lock (state-lock.ts)", () => {
     const file = path.join(mk(), "open-sessions.json");
     const lockPath = lockPathFor(file);
 
-    // Case 1: dead-PID stale lock.
     fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 888888, token: "stale-dead", createdAt: 1 })}\n`);
     const winnerBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
     const loser = tryAcquireFileLock(file, {
       pid: 2222,
       isPidAlive: (pid) => pid !== 888888,
       beforeReclaim: () => {
-        // While Reclaimer C is about to reclaim, Reclaimer B wins and acquires a live lock.
         winnerBox.result = tryAcquireFileLock(file, {
           pid: 1111,
           isPidAlive: (pid) => pid !== 888888,
@@ -1932,12 +1871,10 @@ describe("per-file state lock (state-lock.ts)", () => {
     expect(winnerBox.result?.status).toBe("acquired");
     expect(loser.status).toBe("busy");
     if (winnerBox.result?.status === "acquired") {
-      // Winner's lock file MUST still be intact with winner's token!
       expect(JSON.parse(fs.readFileSync(lockPath, "utf8")).token).toBe(winnerBox.result.handle.token);
       expect(winnerBox.result.handle.release()).toBe(true);
     }
 
-    // Case 2: 0-byte death-during-creation stale lock.
     fs.writeFileSync(lockPath, "");
     const mtime = fs.statSync(lockPath).mtimeMs;
     const corruptBox: { result: ReturnType<typeof tryAcquireFileLock> | null } = { result: null };
@@ -1974,9 +1911,6 @@ describe("per-file state lock (state-lock.ts)", () => {
     const writeSpy = vi.spyOn(fs, "writeSync").mockImplementation((...args) => {
       if (!intercepted) {
         intercepted = true;
-        // Simulate Owner 1 pausing > creatingGraceMs before finishing its payload write.
-        // Owner 1 must NOT have published a blank lock file that lets Owner 2 steal ownership
-        // while Owner 1 still returns acquired.
         competitorBox.result = tryAcquireFileLock(file, {
           pid: 2222,
           now: () => 2000,
@@ -1995,14 +1929,11 @@ describe("per-file state lock (state-lock.ts)", () => {
         isPidAlive: () => true,
       });
 
-      // Mutual exclusion: NEVER both acquired!
       expect(owner1.status === "acquired" && competitorBox.result?.status === "acquired").toBe(false);
-      // Specifically, since Owner 2 arrived before Owner 1 published, Owner 2 won and Owner 1 saw busy.
       expect(competitorBox.result?.status).toBe("acquired");
       expect(owner1).toEqual({ status: "busy", ownerPid: 2222 });
 
       if (competitorBox.result?.status === "acquired") {
-        // Published fallback lock is complete immediately and survives well past creatingGraceMs.
         expect(fs.lstatSync(lockPath).isDirectory()).toBe(true);
         const laterContender = tryAcquireFileLock(file, {
           pid: 3333,
@@ -2015,7 +1946,6 @@ describe("per-file state lock (state-lock.ts)", () => {
         expect(fs.existsSync(lockPath)).toBe(false);
       }
 
-      // Dead-PID directory lock can be reclaimed cleanly when hardlinks remain unsupported.
       const deadDirOwner = tryAcquireFileLock(file, { pid: 777777, now: () => 1000 });
       expect(deadDirOwner.status).toBe("acquired");
       const reclaimed = tryAcquireFileLock(file, {
@@ -2028,7 +1958,6 @@ describe("per-file state lock (state-lock.ts)", () => {
         expect(reclaimed.handle.release()).toBe(true);
       }
 
-      // If neither hardlinks nor directory rename are supported, fail closed with pending state and error.
       const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation(() => {
         throw errno("ENOTSUP");
       });
@@ -2058,7 +1987,6 @@ describe("per-file state lock (state-lock.ts)", () => {
     const lockPath = lockPathFor(file);
     fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 888888, token: "stale-dead", createdAt: 1 })}\n`);
 
-    // Simulate Reclaimer A (PID 777777) crashing while holding the reclaim gate.
     const origUnlinkSync = fs.unlinkSync;
     const crashSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
       const p = String(target);
@@ -2079,8 +2007,6 @@ describe("per-file state lock (state-lock.ts)", () => {
     const deadGateRaw = fs.readFileSync(gatePath, "utf8");
     expect(JSON.parse(deadGateRaw).pid).toBe(777777);
 
-    // Case 1: While Reclaimer C is about to recover the dead reclaim gate, another reclaimer
-    // recovers it and Reclaimer D creates a new live gate at gatePath. C must NOT delete D's live gate.
     const liveGatePayload = `${JSON.stringify({ pid: 4444, token: "live-gate-d", createdAt: Date.now() })}\n`;
     let swapped = false;
     const res = tryAcquireFileLock(file, {
@@ -2095,11 +2021,9 @@ describe("per-file state lock (state-lock.ts)", () => {
     });
     expect(swapped).toBe(true);
     expect(res.status).toBe("busy");
-    // Reclaimer D's live gate MUST still be intact!
     expect(fs.existsSync(gatePath)).toBe(true);
     expect(JSON.parse(fs.readFileSync(gatePath, "utf8")).token).toBe("live-gate-d");
 
-    // Case 2: With no live replacement, a dead reclaim gate is safely recovered and the lock is acquired.
     fs.writeFileSync(gatePath, deadGateRaw, "utf8");
     const recovered = tryAcquireFileLock(file, {
       pid: 5555,
@@ -2116,7 +2040,6 @@ describe("per-file state lock (state-lock.ts)", () => {
     const file = path.join(dir, "sessions.json");
     const lockPath = lockPathFor(file);
 
-    // Dangling symlink must never livelock as "missing".
     fs.symlinkSync(path.join(dir, "nonexistent-target"), lockPath);
     const danglingMtime = fs.lstatSync(lockPath).mtimeMs;
     expect(tryAcquireFileLock(file, { now: () => danglingMtime + 100, creatingGraceMs: 500 }).status).toBe("busy");
@@ -2126,7 +2049,6 @@ describe("per-file state lock (state-lock.ts)", () => {
       expect(afterDangling.handle.release()).toBe(true);
     }
 
-    // Live symlink pointing at valid lock JSON must not be followed as a valid live lock.
     const decoy = path.join(dir, "decoy.json");
     fs.writeFileSync(decoy, `${JSON.stringify({ pid: process.pid, token: "decoy", createdAt: 1 })}\n`, "utf8");
     fs.symlinkSync(decoy, lockPath);
@@ -2175,7 +2097,6 @@ describe("per-file state lock (state-lock.ts)", () => {
         expect(acquired.status).toBe("acquired");
         if (acquired.status !== "acquired") return;
 
-        // Release retries transient EBUSY on Windows instead of leaking a live-PID dir lock.
         let releaseAttempts = 0;
         const releaseSpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
           if (String(from) === lockPath && releaseAttempts < 2) {
@@ -2192,7 +2113,6 @@ describe("per-file state lock (state-lock.ts)", () => {
           releaseSpy.mockRestore();
         }
 
-        // Another reader can hold owner open for longer than all synchronous retries.
         vi.useFakeTimers();
         const slow = tryAcquireFileLock(file);
         expect(slow.status).toBe("acquired");
@@ -2210,7 +2130,6 @@ describe("per-file state lock (state-lock.ts)", () => {
         vi.useRealTimers();
         expect(fs.existsSync(lockPath)).toBe(false);
 
-        // Contended directory rename returning EBUSY is treated as busy, not a fatal error.
         const held = tryAcquireFileLock(file, { pid: 2222, isPidAlive: () => true });
         expect(held.status).toBe("acquired");
         if (held.status !== "acquired") return;
@@ -2230,7 +2149,6 @@ describe("per-file state lock (state-lock.ts)", () => {
           expect(held.handle.release()).toBe(true);
         }
 
-        // Stale directory reclaim hitting EBUSY during removal returns busy instead of throwing.
         const dead = tryAcquireFileLock(file, { pid: 999999 });
         expect(dead.status).toBe("acquired");
         const reclaimBusySpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
@@ -2247,7 +2165,6 @@ describe("per-file state lock (state-lock.ts)", () => {
         } finally {
           reclaimBusySpy.mockRestore();
         }
-        // Once transient EBUSY clears, reclaim succeeds.
         const reclaimed = tryAcquireFileLock(file, { pid: 4444, isPidAlive: (p) => p !== 999999 });
         expect(reclaimed.status).toBe("acquired");
         if (reclaimed.status === "acquired") {

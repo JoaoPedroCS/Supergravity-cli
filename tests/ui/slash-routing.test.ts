@@ -34,7 +34,6 @@ function parse(text: string) {
   return slash;
 }
 
-/** Temp workspace: AGENTS.md, plain dirs, a dir named `a\b` (legal on POSIX) and a fake home. */
 let WS = "";
 beforeAll(() => {
   WS = fs.mkdtempSync(path.join(os.tmpdir(), "sg-slash-"));
@@ -50,7 +49,6 @@ afterEach(() => {
 
 type Mode = "idle" | "running" | "none";
 
-/** A dispatch context whose collaborators are all spies; `mode: "none"` means no active session. */
 function harness(mode: Mode = "idle", commands: string[] = ["compact"]) {
   const opened: Overlay[] = [];
   const session =
@@ -157,7 +155,6 @@ interface DispatchRow {
 }
 
 const usage: Overlay = { kind: "settings", tab: "usage" };
-// os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
 const home = () => {
   vi.stubEnv("HOME", path.join(WS, "home"));
   vi.stubEnv("USERPROFILE", path.join(WS, "home"));
@@ -166,7 +163,6 @@ const added = (rel: string) => (h: Harness) =>
   expect(h.client.addDirectory).toHaveBeenCalledWith("s-1", path.join(WS, rel));
 
 const DISPATCH: DispatchRow[] = [
-  // routing: advertised commands forward; everything else is unknown or needs a session
   { input: "/foo", result: "unknown" },
   { input: "/compact keep tests", result: "forward" },
   { input: "/constructor", commands: [], result: "unknown" },
@@ -176,16 +172,13 @@ const DISPATCH: DispatchRow[] = [
   { input: "/fork", mode: "none", result: "needs_session" },
   { input: "/compact", mode: "none", result: "needs_session" },
   { input: "/doesnotexist", mode: "none", result: "unknown" },
-  // overlays
   { input: "/config", opened: [{ kind: "settings", tab: "config" }] },
   { input: "/usage", opened: [usage] },
   { input: "/context", opened: [{ kind: "context" }] },
-  // /view: local even when agy advertises "view"; arguments show usage; nothing to view → notice
   { input: "/view", system: /No tool calls to view/ },
   { input: "/view", commands: ["view"], system: /No tool calls to view/ },
   { input: "/view last", commands: ["view"], banner: /Usage: \/view/ },
   { input: "/view", mode: "none", result: "needs_session" },
-  // /diff: local even when agy advertises "diff"; arguments show usage
   { input: "/diff", commands: ["diff"], opened: [{ kind: "diff" }] },
   { input: "/diff HEAD~1", commands: ["diff"], banner: /Usage: \/diff/ },
   {
@@ -239,7 +232,6 @@ const DISPATCH: DispatchRow[] = [
   { input: "/usage", mode: "none", opened: [usage] },
   { input: "/config", mode: "none", opened: [{ kind: "settings", tab: "config" }] },
   { input: "/resume", mode: "none", opened: [{ kind: "sessions", focus: "resume" }] },
-  // /quota: refresh only without a snapshot; refresh/on force it; off persists; bad arg → usage
   { input: "/quota", opened: [usage], check: (h) => expect(h.quotaManager.refresh).toHaveBeenCalledWith() },
   {
     input: "/quota",
@@ -273,12 +265,10 @@ const DISPATCH: DispatchRow[] = [
     opened: [usage],
   },
   { input: "/quota sometimes", banner: /Usage: \/quota/ },
-  // /help and /commands open the help overlay, without writing to the transcript
   { input: "/help", opened: [{ kind: "help" }] },
   { input: "/commands", opened: [{ kind: "help" }] },
   { input: "/help", mode: "none", opened: [{ kind: "help" }] },
   { input: "/commands", mode: "none", opened: [{ kind: "help" }] },
-  // /plan
   {
     input: "/plan",
     commands: [],
@@ -310,7 +300,6 @@ const DISPATCH: DispatchRow[] = [
     result: "unknown",
     check: (h) => expect(h.client.setConfigOption).not.toHaveBeenCalled(),
   },
-  // /init: no AGENTS.md sends the prompt, an existing one asks first, a running turn refuses
   { input: "/init", check: (h) => expect(h.ctx.sendInitPrompt).toHaveBeenCalledTimes(1) },
   {
     input: "/init",
@@ -330,7 +319,6 @@ const DISPATCH: DispatchRow[] = [
     banner: /Wait for the turn to finish/,
     check: (h) => expect(h.ctx.sendInitPrompt).not.toHaveBeenCalled(),
   },
-  // /rename
   {
     input: "/rename  Auth\nwork ",
     notice: /Renamed/,
@@ -346,7 +334,6 @@ const DISPATCH: DispatchRow[] = [
     setup: (h) => h.store.setSessionLocalTitle.mockImplementation(throwing("disk full")),
     banner: /disk full/,
   },
-  // /color
   {
     input: "/color magenta",
     notice: /lavender/,
@@ -367,12 +354,10 @@ const DISPATCH: DispatchRow[] = [
     setup: (h) => h.store.setSessionLocalColor.mockImplementation(throwing("disk full")),
     banner: /disk full/,
   },
-  // /reload and /fork
   { input: "/reload", check: (h) => expect(h.client.reloadSession).toHaveBeenCalledWith("s-1") },
   { input: "/reload", setup: (h) => (h.client.reloadSession = fail("reload broke")), banner: /reload broke/ },
   { input: "/fork", check: (h) => expect(h.store.setActiveSession).toHaveBeenCalledWith("s-fork") },
   { input: "/fork", setup: (h) => (h.client.forkSession = fail("fork broke")), banner: /fork broke/ },
-  // /add-dir: quotes, escapes, ~, relative paths, errors; Windows branches via withPlatform
   { input: "/add-dir", system: /Usage: \/add-dir/ },
   { input: `/add-dir "my dir"`, system: /Added folder/, check: added("my dir") },
   { input: "/add-dir my\\ dir", system: /Added folder/, check: added("my dir") },
@@ -400,7 +385,6 @@ const DISPATCH: DispatchRow[] = [
     check: (h) => expect(h.client.addDirectory).not.toHaveBeenCalled(),
   },
   { input: "/add-dir sub", setup: (h) => (h.client.addDirectory = fail("not allowed")), banner: /not allowed/ },
-  // /logout
   { input: "/logout", opened: [{ kind: "logout" }] },
   {
     input: "/logout",
@@ -413,7 +397,6 @@ const DISPATCH: DispatchRow[] = [
     setup: (h) => h.client.isLoggedOut.mockReturnValue(true),
     banner: /Logged out/,
   },
-  // /remote-control
   {
     input: "/remote-control",
     system: /Remote control: inactive/,
@@ -443,7 +426,6 @@ const DISPATCH: DispatchRow[] = [
     banner: /unavailable/,
   },
   { input: "/remote-control start", setup: (h) => (h.remoteControl.start = fail("rc crashed")), banner: /rc crashed/ },
-  // /focus
   {
     input: "/focus",
     notice: /detailed/,
@@ -465,7 +447,6 @@ const DISPATCH: DispatchRow[] = [
     banner: /Usage: \/focus/,
     check: (h) => expect(h.ctx.toggleChatDetail).not.toHaveBeenCalled(),
   },
-  // /copy: nothing to copy, one target (copied at once), several (picker), write failure
   { input: "/copy", notice: /Nothing to copy/ },
   {
     input: "/copy",
@@ -477,7 +458,7 @@ const DISPATCH: DispatchRow[] = [
     input: "/copy",
     setup: (h) => {
       h.session!.entries = [reply("e1", "the answer")];
-      h.ctx.writeClipboardText = vi.fn(async () => true); // only OSC 52 was emitted
+      h.ctx.writeClipboardText = vi.fn(async () => true);
     },
     notice: /OSC 52/,
   },
@@ -499,7 +480,6 @@ const DISPATCH: DispatchRow[] = [
     },
     banner: /no xclip/,
   },
-  // /new
   { input: "/new", mode: "none", check: (h) => expect(h.store.setActiveSession).toHaveBeenCalledWith("s-new") },
   {
     input: "/new",
@@ -508,7 +488,6 @@ const DISPATCH: DispatchRow[] = [
     check: (h) => expect(h.store.setActiveSession).not.toHaveBeenCalled(),
   },
   {
-    // Every failed default ends up in one banner, in order.
     input: "/new",
     mode: "none",
     setup: (h) => {
@@ -519,7 +498,6 @@ const DISPATCH: DispatchRow[] = [
     banner: /model down · .*mode down/,
     check: (h) => expect(h.store.setActiveSession).toHaveBeenCalledWith("s-new"),
   },
-  // /restart: immediate when idle, confirm with the running-turn count, unavailable
   { input: "/restart", mode: "none", check: (h) => expect(h.ctx.restartBackend).toHaveBeenCalledTimes(1) },
   {
     input: "/restart",
@@ -747,13 +725,10 @@ describe("classifyAgentCommand and buildSlashSuggestions", () => {
     expect(names("mo", [])).toContain("model");
     expect(names("mo", [])).not.toContain("mode");
     expect(names("mode", [{ name: "mode", description: "agy mode" }])).not.toContain("mode");
-    // Aliases find the main command instead of taking a row of their own.
     expect(names("perm", [])).toEqual(["permissions-mode"]);
   });
 });
 
-// The plan moves these three into tests/e2e/tui-acp.test.tsx (TA-24 and the C2 slash
-// matrix); they stay here until that file absorbs them.
 describe("/clear session lifecycle", () => {
   function makeSessionStoreCtx(opts?: {
     session?: SessionState | null;
@@ -928,7 +903,6 @@ describe("/clear session lifecycle", () => {
   });
 });
 
-// ---- slash-dispatch ----
 describe("formatHelpText content", () => {
   it("formatHelpText strips terminal controls from agy commands", () => {
     const help = formatHelpText([{ name: "evil", description: "do \u001b[31mred\u0007" }]);

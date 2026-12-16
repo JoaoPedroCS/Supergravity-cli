@@ -97,7 +97,6 @@ afterEach(async () => {
   });
 });
 
-// ---- shared fixtures ----
 function makeLongEntries(count: number): TranscriptEntry[] {
   return Array.from({ length: count }, (_, idx) => {
     const i = idx + 1;
@@ -158,7 +157,6 @@ const perm = (sessionId: string, toolCallId: string, extra: Record<string, unkno
     ...extra,
   }) as NonNullable<SessionState["pendingPermission"]>;
 
-// ---- the real App over the fake agy ----
 interface AppHarness extends RenderedTty {
   store: SessionStore;
   sessionId: string;
@@ -234,7 +232,6 @@ function expectFits(frame: string, columns: number, rows: number): string[] {
   return lines;
 }
 
-/** Fits the terminal, one footer on the last line, the prompt box intact right above it. */
 function expectChrome(frame: string, columns: number, rows: number): string[] {
   const lines = expectFits(frame, columns, rows);
   expect(lines.filter((line) => line.includes("Ctx:"))).toHaveLength(1);
@@ -426,11 +423,8 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
       waitFor: "Allow once",
       check: async (lines, frame, h) => {
         expect(frame).toContain("Reject");
-        // The options never show without the start of the command they approve.
         expect(frame).toContain("echo 0");
         expect(frame).not.toContain("3/8");
-        // Nothing is cut: PgDn walks the details to the last echo while the
-        // options, the prompt and the footer stay on screen.
         let shown = frame;
         let seen = frame;
         for (let i = 0; i < 40 && !seen.includes("echo 29"); i += 1) {
@@ -625,13 +619,10 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
   });
 
   it("renders in color even when the developer's shell disables it", () => {
-    // tests/helpers/setup.ts clears an inherited NO_COLOR, FORCE_COLOR=0 or TERM=dumb;
-    // tests that want no color set it themselves.
     expect(resolveColorMode()).not.toBe("none");
   });
 
   it("NO_COLOR removes every color escape from the App's output", async () => {
-    // Color SGR codes: 30-38/40-48/90-97/100-107 foregrounds and backgrounds.
     const colorSgr = /\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;
     const prevLevel = chalk.level;
     chalk.level = 3;
@@ -687,7 +678,6 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
   });
 });
 
-// ---- background attention: BEL + OSC 9 and the footer badge ----
 describe("background attention (real <App />)", () => {
   const alert = (text: string) => `\x07\x1b]9;Supergravity: ${text}\x07`;
   const cleanups: Array<() => Promise<void>> = [];
@@ -728,7 +718,6 @@ describe("background attention (real <App />)", () => {
       expect(server.invariantErrors).toEqual([]);
     });
     const alerts = () => writes.filter((s) => s.includes("\x1b]9;"));
-    /** Applies a change at a fixed clock time and lets the throttled badge update land. */
     const at = async (time: number, change: () => void) => {
       vi.setSystemTime(time);
       await act(async () => {
@@ -743,19 +732,16 @@ describe("background attention (real <App />)", () => {
     const { store, ids, alerts, tty, at } = await mountAttention();
     const T0 = new Date(2026, 5, 1, 12).getTime();
 
-    // An errored background session counts as needing input, but does not ring.
     await at(T0 - 60_000, () => store.setSessionError(ids.Alpha!, "boom"));
     await waitForFrame(tty.getLastFrame, (f) => f.includes("◈ 1 needs input"));
     expect(alerts()).toEqual([]);
 
-    // Foreground approval first, then a background one: only the background one rings.
     await at(T0, () => store.setPendingPermission(ids.Front!, perm(ids.Front!, "f1")));
     await at(T0, () => store.setPendingPermission(ids.Beta!, perm(ids.Beta!, "b1")));
     await vi.waitFor(() => expect(alerts()).toHaveLength(1));
     expect(alerts()).toEqual([alert("Beta needs approval")]);
     await waitForFrame(tty.getLastFrame, (f) => f.includes("◆ 1 needs approval"));
 
-    // Within 5 s: silent. At exactly 5 s: the next transition rings.
     await at(T0 + 4_999, () => store.setPendingPermission(ids.Gamma!, perm(ids.Gamma!, "g1")));
     await at(T0 + 5_000, () => store.upsertSession({ ...store.getSession(ids.Delta!)!, status: "waiting_input" }));
     await vi.waitFor(() => expect(alerts().length).toBeGreaterThanOrEqual(2));
@@ -793,7 +779,6 @@ describe("background attention (real <App />)", () => {
     });
     await vi.waitFor(() => expect(alerts()).toHaveLength(1));
     expect(alerts()).toEqual([alert(`${label} needs approval`)]);
-    // Between the OSC 9 introducer and its BEL terminator: no ESC, BEL or any other C0/C1 control.
     expect(alerts()[0]!.slice("\x07\x1b]9;".length, -1)).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
   });
 
@@ -810,7 +795,6 @@ describe("background attention (real <App />)", () => {
   });
 });
 
-// ---- useLayoutBudget ----
 describe("useLayoutBudget", () => {
   const permission = (options: number, title?: string) =>
     ({
@@ -869,20 +853,16 @@ describe("useLayoutBudget", () => {
 
       expect(free).toBeGreaterThanOrEqual(0);
       expect(b.promptMaxRows).toBeGreaterThanOrEqual(restRows);
-      // Compact chrome never boxes the header.
       if (input.chrome === "compact") expect(["line", "hidden"]).toContain(b.headerMode);
       expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS + warningRows).toBeLessThanOrEqual(input.rows);
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
       expect(b.permissionDetailRows).toBeGreaterThanOrEqual(0);
       if (modalShown && input.permissionDetailLineCount! > 0) {
-        // What is being approved is never hidden: the details keep a scrollable row,
-        // and the minimum viewport unless the modal is already compact.
         expect(b.permissionDetailRows).toBeGreaterThanOrEqual(
           b.permissionForm === "compact" ? 1 : Math.min(MIN_PERMISSION_DETAIL_ROWS, input.permissionDetailLineCount!),
         );
       }
       if (modalShown) {
-        // The whole modal fits beside the chrome: no option is ever cut off.
         expect(
           permissionModalRows(
             input.pendingPermission!,
@@ -895,21 +875,17 @@ describe("useLayoutBudget", () => {
       }
       expect(b.dockMaxRows).toBeGreaterThanOrEqual(0);
       expect(b.dockMaxRows).toBeLessThanOrEqual(input.dockWantedRows);
-      // The header mascot only shows in a chat, with room, and never over an approval.
       if (b.showHeaderMascot) {
         expect(b.headerMode).toBe("full");
         expect(input.pendingPermission).toBeNull();
         expect(input.hasMessages).toBe(true);
       }
-      // A full pinned header in a chat always leaves MIN_CHAT_ROWS for the transcript.
       if (b.headerMode === "full" && input.hasMessages && !input.headerScrollsWithChat) {
         expect(free).toBeGreaterThanOrEqual(MIN_CHAT_ROWS);
       }
-      // A full pinned header next to an overlay still leaves the picker 9 rows.
       if (b.headerMode === "full" && input.hasOverlay && !input.headerScrollsWithChat) {
         expect(free).toBeGreaterThanOrEqual(9);
       }
-      // Above the one-line header, an approval keeps its minimum detail rows.
       if (
         input.pendingPermission !== null &&
         !input.headerScrollsWithChat &&
@@ -918,11 +894,9 @@ describe("useLayoutBudget", () => {
         expect(b.permissionDetailRows).toBeGreaterThanOrEqual(MIN_MODAL_DETAIL_ROWS);
       }
       if (input.pendingPermission === null) {
-        // Pickers keep the dock at 0; otherwise the dock always leaves 3 chat rows.
         if (input.hasOverlay) expect(b.dockMaxRows).toBe(0);
         else if (b.dockMaxRows > 0) expect(free - b.dockMaxRows).toBeGreaterThanOrEqual(3);
       } else if (input.permissionDetailLineCount !== undefined && b.dockMaxRows > 0) {
-        // Under the permission modal the dock only gets rows the modal leaves free.
         const modal = permissionModalRows(
           input.pendingPermission,
           input.permissionDetailLineCount,
@@ -988,7 +962,6 @@ describe("useLayoutBudget", () => {
     dockWantedRows: 11,
   };
   it.each([
-    // 12 - 4 chrome - modal (2 border + 1 title + 3 options + 1 hint) = 1 row left for the dock.
     [
       "short permission: dock gets the leftover row",
       { ...base, pendingPermission: perm("s", "p"), permissionDetailLineCount: 0 },
@@ -1055,7 +1028,6 @@ describe("useLayoutBudget", () => {
   });
 });
 
-// ---- pure layout math (slash-menu-layout) ----
 describe("pure layout math", () => {
   it("adjustScrollWindow keeps the active row visible with minimal movement", () => {
     for (let total = 0; total <= 25; total += 1) {
@@ -1118,7 +1090,6 @@ describe("pure layout math", () => {
   });
 });
 
-// ---- task checklist and activity dock ----
 describe("TaskChecklist", () => {
   it("keeps the in-progress step visible even when it does not fit", async () => {
     expect((await frameOf(<TaskChecklist maxRows={2} steps={eight} />)).split("\n")).toEqual([
@@ -1227,7 +1198,6 @@ describe("ActivityDock", () => {
   });
 });
 
-// ---- context panel ----
 const GLYPHS = { used: "█", threshold: "┆", free: "░" } as const;
 const gridText = (grid: readonly (readonly GridCell[])[]): string[] =>
   grid.map((row) => row.map((cell) => GLYPHS[cell]).join(""));
@@ -1303,7 +1273,6 @@ describe("<ContextPanel />", () => {
   });
 });
 
-// ---- usage colors and quota text ----
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
 const iso = (offsetMs: number): string => new Date(NOW + offsetMs).toISOString();
@@ -1426,7 +1395,6 @@ describe("quota-format", () => {
   });
 });
 
-// ---- footer ----
 describe("Footer", () => {
   interface FooterRow {
     props?: Partial<React.ComponentProps<typeof Footer>>;
@@ -1638,7 +1606,6 @@ describe("Footer", () => {
   });
 });
 
-// ---- model art, header, welcome ----
 describe("model art", () => {
   it.each<[string, ModelArtKey]>([
     ["gemini-4-neon", "neon"],
@@ -1760,7 +1727,7 @@ describe("model art", () => {
     try {
       expect(idleClock.getSubscriberCount()).toBe(0);
       await act(async () => {
-        idleTty.stdin.write("\x1b[<0;5;3M"); // SGR left click inside the 64x9 art
+        idleTty.stdin.write("\x1b[<0;5;3M");
       });
       expect(idleClock.getSubscriberCount()).toBe(1);
     } finally {
@@ -1923,7 +1890,6 @@ describe("<Header />", () => {
     for (const text of shows) expect(plain).toContain(text);
     for (const text of hides) expect(plain).not.toContain(text);
     if (!("orchestratorPair" in props) && (shows as readonly string[]).includes("10")) {
-      // The tile sits left of the title.
       expect(lines[1]!.indexOf("10")).toBeGreaterThanOrEqual(0);
       expect(lines[1]!.indexOf("10")).toBeLessThan(lines[1]!.search(/Supergravity|Refactor header/));
     }
@@ -1967,7 +1933,6 @@ describe("<Header />", () => {
   });
 });
 
-// The theme enables the mascot, but the terminal determines which glyphs it renders.
 const neonBigLine = stripAnsi(getModelBigArtLines("neon", supportsTruecolor() ? "truecolor" : "ansi256", 0)[1]!).trim();
 
 describe("<Welcome />", () => {
@@ -2008,7 +1973,6 @@ describe("<Welcome />", () => {
   });
 });
 
-// ---- cell width ----
 test("truncateCells truncates long strings to an exact cell width", () => {
   const out = truncateCells("word ".repeat(2_000), 40);
   expect(out.endsWith("…")).toBe(true);
@@ -2141,7 +2105,6 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
       });
     }
 
-    // PromptInput is React.memo and all chrome props stay referentially stable across chunks.
     expect((PromptInput as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
     expect(promptRenders).toBe(0);
   } finally {
@@ -2164,7 +2127,6 @@ describe("supportsTruecolor", () => {
   });
 });
 
-// ---- orchestrator chrome ----
 describe("Orchestrator footer status and live builders", () => {
   it("renders the Orch: summary in the Footer only when given, on one line even when narrow", () => {
     const orchStatus = {
@@ -2313,7 +2275,6 @@ describe("Orchestrator footer status and live builders", () => {
       },
     ];
     const sess = dockSession({ backgroundTasks });
-    // b-1 is represented in liveBuilders; task-2 (queued) and task-3 (unattached running) add 2 rows; completed adds 0.
     expect(activityDockRows(sess, liveBuilders)).toBe(3);
 
     const full = await frameOf(<ActivityDock session={sess} liveBuilders={liveBuilders} maxRows={6} />);
@@ -2415,7 +2376,6 @@ describe("Orchestrator footer status and live builders", () => {
         orchestrator: orch(true, { ...planner, builder: { model: "gemini-4-hydrogen", effort: "low" } }),
       }),
     ).toEqual({ modelId: "gemini-4-carbon", effort: "high", modeId: "plan" });
-    // Explicit defaultModel / defaultEffort still win over the planner fallback.
     expect(
       newSessionDefaultsFromConfig({
         defaultModel: "gemini-4-neon",
@@ -2424,11 +2384,9 @@ describe("Orchestrator footer status and live builders", () => {
         orchestrator: orch(true, planner),
       }),
     ).toEqual({ modelId: "gemini-4-neon", effort: "medium", modeId: "plan" });
-    // A disabled orchestrator does not affect the defaults.
     expect(newSessionDefaultsFromConfig({ defaultMode: "plan", orchestrator: orch(false, planner) })).toEqual({
       modeId: "plan",
     });
-    // defaultRole "planner" is forwarded only when the orchestrator is enabled.
     expect(
       newSessionDefaultsFromConfig({
         defaultModel: "gemini-4-neon",
@@ -2472,7 +2430,6 @@ describe("Orchestrator footer status and live builders", () => {
       buildOrchestratorFooterStatus({ config, activeSession: store.getSession("s-plain")!, orchestrator: undefined });
     expect(status()).toBeUndefined();
     store.setSessionRole("s-plain", "planner");
-    // A labeled session without the shim is "not-attached" (the readiness rows are in tui-acp).
     const cold = {
       builderLabel: "Hydrogen(med)",
       activeBuilders: 0,
@@ -2481,7 +2438,6 @@ describe("Orchestrator footer status and live builders", () => {
       readiness: "not-attached",
     };
     expect(status()).toEqual({ plannerLabel: "Neon(med)", ...cold });
-    // After /model and /effort the live session wins over the configured planner.
     store.applyConfig("s-plain", { modelId: "gemini-4-carbon", thoughtLevel: "low" });
     expect(status()).toEqual({ plannerLabel: "Carbon(low)", ...cold });
   });
@@ -2507,7 +2463,6 @@ describe("Orchestrator footer status and live builders", () => {
   });
 });
 
-// ---- layout ----
 function layoutSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "s-1",
@@ -2999,7 +2954,6 @@ describe("the slash menu stays inside short terminals", () => {
         expect(lines.length).toBeLessThanOrEqual(rows);
         expect(lines.at(-1)).toContain("Ctx");
         expect(lines.some((line) => line.includes("> /"))).toBe(true);
-        // The header row and the banner row keep their place while the menu is open.
         expect(lines[0]).toBe(before[0]);
         const bannerAt = (frameLines: string[]) => frameLines.findIndex((line) => line.includes("agy 0.1"));
         expect(bannerAt(lines)).toBe(bannerAt(before));
@@ -3043,7 +2997,6 @@ describe("the permission modal in the app", () => {
       const lines = frame.replace(/\n$/, "").split("\n");
       expect(lines.length).toBeLessThanOrEqual(24);
       expect(lines.at(-1)).toContain("Ctx");
-      // Six detail rows: the relative diff header and at least five lines of the diff.
       expect(frame).toContain("Diff: src/index.ts");
       expect(lines.filter((line) => /const value\d+ = /.test(line)).length).toBeGreaterThanOrEqual(5);
       expect(frame).not.toContain("/workspace/app/src");
@@ -3202,10 +3155,6 @@ describe("KeyHints", () => {
   });
 
   it("drops lowest-priority hints whole from the end as maxWidth shrinks", async () => {
-    // Full: "↑/↓ navigate · Enter select · Tab switch tab · Esc close" (56 cols)
-    // 3 hints: "↑/↓ navigate · Enter select · Tab switch tab" (44 cols)
-    // 2 hints: "↑/↓ navigate · Enter select" (27 cols)
-    // 1 hint: "↑/↓ navigate" (12 cols)
     const renderAt = async (maxWidth: number) =>
       stripAnsi(await frameOf(<KeyHints hints={sampleHints} maxWidth={maxWidth} />));
     expect(await renderAt(56)).toBe("↑/↓ navigate · Enter select · Tab switch tab · Esc close");

@@ -58,39 +58,27 @@ export type EngineClient = Pick<
   >;
 
 export interface EngineTeardown {
-  /** Idempotent asynchronous shutdown for probes, client, stores and logs. */
   stop(): Promise<void>;
-  /** Idempotent synchronous last-resort fallback (e.g. fatal crash or process `exit`). */
   stopSync(): void;
-  /** Whether any asynchronous teardown work (active preflight probes, client or stores) is registered. */
   hasAsyncWork?(): boolean;
 }
 
 export interface EngineBootstrapDiagnostics {
-  /** Called as soon as the debug log file is created (before client start). */
   onDebugLogger?: (logger: DebugLogFile) => void;
-  /** Called whenever a secret is registered on the client debug logger (e.g. bridge token). */
   onRedact?: (secret: string) => void;
-  /** Called whenever the orchestrator MCP bridge emits a lifecycle/tool event. */
   onBridgeEvent?: (event: McpBridgeEvent) => void;
-  /** Called as soon as teardown handles exist, before fallible resource setup begins. */
   onTeardownReady?: (teardown: EngineTeardown) => void;
 }
 
 export interface EngineBootstrapDeps {
   argv?: readonly string[];
   env?: NodeJS.ProcessEnv;
-  /** Already-resolved launch folder; defaults to resolving `flags.cwd` or `process.cwd()`. */
   launchDir?: string;
-  /** Client version advertised in ACP `initialize`; defaults to `package.json`. */
   appVersion?: string;
-  /** Optional abort signal to cancel startup and roll back any initialized resources. */
   signal?: AbortSignal;
   trackCheckouts?: boolean;
   checkAgyAvailability?: typeof checkAgyAvailability;
-  /** Test seam: both folders are this root (the launch folder is not told apart from it). */
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
-  /** Test seam: the session folder and the project root of a launch in `dir`. */
   resolveLaunchFolders?: (dir: string, options?: WorkspaceLookupOptions) => Promise<LaunchFolders>;
   createClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => EngineClient;
   localMetaStore?: LocalSessionMetaStore;
@@ -105,15 +93,10 @@ export interface EngineBootstrapDeps {
 export interface BootstrappedEngine extends EngineTeardown {
   store: SessionStore;
   client: EngineClient;
-  /** The project root (the git toplevel): groups `/resume` and open-session rows. */
   workspaceRoot: string;
-  /** Where new sessions open: the launch folder or `--cwd`. */
   launchFolder: string;
-  /** Initial active session created during bootstrap. */
   sessionId: string;
-  /** Individual non-fatal warnings from applying saved new-session defaults. */
   warnings: string[];
-  /** Joined display string for `warnings`, or `undefined` when there were none. */
   startupWarning?: string;
   quotaManager: QuotaManager;
   localConfigStore: LocalConfigStore;
@@ -142,7 +125,6 @@ interface EngineResources {
 }
 
 interface InternalEngineTeardown extends EngineTeardown {
-  /** Internal rollback drain used by `bootstrapEngine` to clean up every acquired resource. */
   drainRollback(): Promise<void>;
 }
 
@@ -176,9 +158,7 @@ function abortErrorFor(signal: AbortSignal): Error {
 function ignoreSync(fn: () => void): void {
   try {
     fn();
-  } catch {
-    // Isolate cleanup failures so later resources still dispose.
-  }
+  } catch {}
 }
 
 function resolveInitialLaunchDir(flags: EngineBootstrapFlags, launchDir?: string): string {
@@ -213,7 +193,6 @@ function createEngineTeardown(
     );
 
   const stopPreflightAsync = async (): Promise<void> => {
-    // A second signal runs stopSync while graceful termination is still pending.
     await Promise.allSettled(
       [...preflightHandles].map(async (handle) => {
         try {
@@ -330,7 +309,6 @@ function createEngineTeardown(
       try {
         await resources.client.stop();
       } catch {
-        // Async stop failed (possibly before transport shutdown); attempt synchronous fallback once.
         stopClientSyncOnce();
       }
     }
@@ -345,7 +323,6 @@ function createEngineTeardown(
 
   const stopSync = (): void => {
     onExternalStop?.();
-    // Still runs when async teardown started but has not finished (e.g. it hung).
     if (syncStopped || asyncStopDone) return;
     syncStopped = true;
     runSyncDisposalPass();
@@ -392,16 +369,6 @@ function createEngineTeardown(
   return { stop, stopSync, hasAsyncWork, drainRollback };
 }
 
-/**
- * Shared non-UI engine startup: checks `agy` availability and resolves launch/project folders
- * in parallel (while dynamically loading the default ACP client), migrates legacy state,
- * opens stores and debug logging, starts quota probing, constructs and starts the ACP client,
- * and creates and activates the initial session.
- *
- * Cancellation and teardown handles are registered before preflight begins, and every resource
- * is registered before the next fallible step, so a startup error or abort leaves no probes,
- * stores, logs or child processes behind.
- */
 export async function bootstrapEngine(
   flags: EngineBootstrapFlags,
   deps: EngineBootstrapDeps = {},
@@ -502,7 +469,6 @@ export async function bootstrapEngine(
       }
     });
 
-    // Load the default ACP client (and SDK) in parallel with preflight rather than before it.
     if (!deps.createClient) {
       clientModulePromise = import("../acp/client.js");
     }
@@ -677,7 +643,6 @@ export async function bootstrapEngine(
     resources.client = client;
     throwIfCancelled();
 
-    // Probe quota in parallel with `agy acp` boot and session creation.
     quotaManager.start();
     throwIfCancelled();
 

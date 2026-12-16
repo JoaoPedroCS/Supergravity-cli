@@ -55,7 +55,6 @@ export interface BuilderRecord {
   lastActivityAt: number;
   cold: boolean;
   active: boolean;
-  /** Internal token for the currently executing turn; prevents a late unwind from clearing a reused Builder. */
   activeRunToken?: symbol;
 }
 
@@ -72,9 +71,7 @@ export interface OrchestratorManagerOptions {
   config?: OrchestratorConfig;
   taskLimits?: Partial<OrchestratorTaskLimits>;
   now?: () => number;
-  /** Bridge events, for the `--debug` log. A throwing sink is ignored. */
   onBridgeEvent?: (event: McpBridgeEvent) => void;
-  /** The bridge token, as soon as a bridge exists, so the debug log can scrub it. */
   onBridgeSecret?: (secret: string) => void;
 }
 
@@ -212,12 +209,10 @@ export class OrchestratorManager {
     this.mcpServer.bindSession(slotId, sessionId);
   }
 
-  /** How far this session's bridge got with agy; undefined when it was never attached. */
   getLink(sessionId: string): OrchestratorLink | undefined {
     return this.links.get(sessionId);
   }
 
-  /** agy exited: every shim went with it. */
   resetLinks(): void {
     this.mcpServer?.clearSessionBindings();
     this.links.reset();
@@ -230,7 +225,6 @@ export class OrchestratorManager {
     }
   }
 
-  /** Revoke a session's MCP attachment slots without discarding its builder records. */
   detachSession(sessionId: string): void {
     this.mcpServer?.unbindSession(sessionId);
     this.links.drop(sessionId);
@@ -251,7 +245,6 @@ export class OrchestratorManager {
     this.maybeReleaseIdleServer();
   }
 
-  /** Dispose background tasks and cancel running/queued children after a parent reload replaces runtime state. */
   async resetParentSession(parentSessionId: string): Promise<void> {
     this.tasks.disposeParent(parentSessionId);
     await this.cancelChildrenOf(parentSessionId);
@@ -398,9 +391,7 @@ export class OrchestratorManager {
       try {
         const started = await pending;
         await started.close();
-      } catch {
-        // Ignore startup errors during teardown.
-      }
+      } catch {}
     }
     const server = this.mcpServer;
     this.mcpServer = null;
@@ -479,16 +470,12 @@ export class OrchestratorManager {
         if (this.mcpServer === server) this.links.onBridgeEvent(event);
         try {
           this.onBridgeEvent?.(event);
-        } catch {
-          // The debug log never touches the bridge.
-        }
+        } catch {}
       },
       onTokenIssued: (token) => {
         try {
           this.onBridgeSecret?.(token);
-        } catch {
-          // The debug log never touches the bridge.
-        }
+        } catch {}
       },
     });
 

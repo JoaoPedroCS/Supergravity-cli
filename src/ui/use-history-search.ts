@@ -14,7 +14,6 @@ export interface SavedHistoryDraft {
 
 export interface HistorySearchController {
   active: boolean;
-  /** Reads `active` at key time, so keys in the same stdin chunk as Ctrl+R see it. */
   isActive: () => boolean;
   query: string;
   match: string | null;
@@ -22,24 +21,17 @@ export interface HistorySearchController {
   matchCount: number;
   open: (draft: SavedHistoryDraft) => void;
   close: () => void;
-  /** Accepts the current match (or restores the saved draft when nothing matches). */
   accept: () => void;
-  /** Adds pasted text (its first line) to the query. */
   appendQuery: (text: string) => void;
   handleKey: (input: string, key: Key) => boolean;
 }
 
 export interface UseHistorySearchOptions {
   entries: readonly string[];
-  /** Accepts the match with the caret at `cursor`. */
   onAccept: (text: string, cursor: number) => void;
   onCancel: (draft: SavedHistoryDraft) => void;
 }
 
-/**
- * Filter prompt history entries by case-insensitive substring match, ordered
- * newest → oldest and deduplicated so cycling Ctrl+R never repeats identical lines.
- */
 export function filterHistoryMatches(entries: readonly string[], query: string): string[] {
   const needle = query.toLowerCase();
   const seen = new Set<string>();
@@ -71,7 +63,6 @@ export function formatHistorySearchLine(
   const full = truncateCells(`${prefix}${preview}${suffix}`, innerWidth);
   const prefixLen = Math.min(prefix.length, full.length);
   const rest = full.slice(prefixLen);
-  // Matched on the original text: lower-casing can change a string's length.
   const found =
     query.length > 0
       ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(rest.slice(0, preview.length))
@@ -87,7 +78,6 @@ export function formatHistorySearchLine(
 }
 
 export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySearchOptions): HistorySearchController {
-  // Chunk-safe: several keys can arrive in one stdin read, before a render.
   const [active, readActive, setActive] = useChunkSafeState(false);
   const [query, readQuery, setQuery] = useChunkSafeState("");
   const [matchIndex, readMatchIndex, setMatchIndex] = useChunkSafeState(0);
@@ -97,7 +87,6 @@ export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySear
   const clampedIndex = matches.length === 0 ? 0 : Math.min(matchIndex, matches.length - 1);
   const match = matches[clampedIndex] ?? null;
 
-  /** Matches for the query as of now (not as of the last render). */
   const currentMatches = (): string[] =>
     readActive() === active && readQuery() === query ? matches : filterHistoryMatches(entries, readQuery());
 
@@ -181,7 +170,6 @@ export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySear
     if (key.ctrl || key.meta || !input) {
       return true;
     }
-    // Typed text and Enter batched in one chunk (`fix\r`, `fix\r\n`): search, then accept.
     const enter = /\r\n?$|\n$/.exec(input);
     const printable = extractPrintableInput(enter ? input.slice(0, enter.index) : input);
     if (printable) {

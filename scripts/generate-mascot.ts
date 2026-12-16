@@ -22,10 +22,6 @@ const MODEL_ART_TS_PATH = path.join(ROOT_DIR, "src", "mascot", "model-art.genera
 
 const RESET = "\x1b[0m";
 
-/**
- * Map an RGB color to the nearest xterm 256-color palette index (16..255),
- * avoiding system palette indices 0..15 whose appearance varies by terminal theme.
- */
 function rgbToAnsi256({ r, g, b }: Rgb): number {
   let bestIdx = 16;
   let bestDist = Number.POSITIVE_INFINITY;
@@ -62,9 +58,6 @@ function sgr(mode: ColorMode, layer: "fg" | "bg", px: Rgb): string {
   return mode === "truecolor" ? `\x1b[${base};2;${px.r};${px.g};${px.b}m` : `\x1b[${base};5;${rgbToAnsi256(px)}m`;
 }
 
-/**
- * Render pixel rows as half-block cells (retained for preview tooling).
- */
 export function renderHalfBlocks(grid: PixelGrid, mode: ColorMode): string {
   const lines: string[] = [];
   const width = grid[0]?.length ?? 0;
@@ -106,8 +99,6 @@ export function renderHalfBlocks(grid: PixelGrid, mode: ColorMode): string {
 
   return lines.join("\n");
 }
-
-// ---- 64x18 model art renderer (emits compact palette-RLE src/mascot/model-art.generated.ts) ----
 
 const MODEL_BIG_WIDTH = 64;
 const MODEL_BIG_HEIGHT = 18;
@@ -861,9 +852,6 @@ function renderBigLines(key: ModelArtKey, mode: ModelArtColorMode, scaleIdx: num
   return Object.freeze(lines);
 }
 
-/**
- * Return cached 9-row Big art lines for \`key\`, \`colorMode\`, and \`frameIndex\` (0..3).
- */
 export function getModelBigArtLines(
   key: ModelArtKey,
   colorMode: ModelArtColorMode,

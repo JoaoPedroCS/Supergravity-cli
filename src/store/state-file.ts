@@ -5,10 +5,8 @@ import { tryAcquireFileLock, type FileLockOptions } from "./state-lock.js";
 type WriteErrorListener = (message: string) => void;
 
 const listeners = new Set<WriteErrorListener>();
-/** A failure from before anyone listened (startup), kept for the first listener. */
 let unreported: string | null = null;
 
-/** Hear about state files that could not be saved: once per file until it saves again. */
 export function onStateWriteError(listener: WriteErrorListener): () => void {
   listeners.add(listener);
   if (unreported !== null) {
@@ -29,16 +27,12 @@ function report(message: string): void {
   for (const listener of listeners) listener(message);
 }
 
-/** Default nonblocking backoff schedule (ms) when a per-file lock is contended. */
 export const DEFAULT_LOCK_RETRY_DELAYS_MS: readonly number[] = [15, 30, 60, 120, 240];
 
-/** Default bounded timeout (ms) for flushing pending state operations during exit. */
 export const DEFAULT_STATE_FLUSH_TIMEOUT_MS = 500;
 
 export interface StateFileTransactionHooks<T> {
-  /** Optional test seam invoked inside the lock after reading fresh disk state, before applying ops. */
   afterRead?: (fresh: T) => void;
-  /** Optional test seam invoked inside the lock right before writing, after applying ops. */
   beforeWrite?: (next: T) => void;
 }
 
@@ -49,52 +43,26 @@ export interface StateFileOptions<T> {
 }
 
 export interface StateFile<T, Op> {
-  /** Current in-memory state (initial/last-committed state with any pending ops applied). */
   get(): T;
-  /**
-   * Queue `op`, apply it locally immediately, and attempt a nonblocking locked
-   * read-replay-write commit. On lock contention, schedules bounded async retries.
-   */
   apply(op: Op): T;
-  /** Number of operations currently waiting to be committed to disk. */
   pendingCount(): number;
-  /** Attempt one nonblocking commit right now. Returns `true` when no pending ops remain. */
   flushSync(): boolean;
-  /**
-   * Wait (nonblockingly, bounded by `timeoutMs`) for pending operations to commit.
-   * Returns `true` when all pending operations are committed, `false` on timeout or error.
-   */
   flush(timeoutMs?: number): Promise<boolean>;
-  /** Cancel any scheduled retry timer without discarding pending operations. */
   dispose(): void;
 }
 
 export interface CreateStateFileParams<T, Op> {
   filePath: string;
-  /** Lenient load used once on startup so a corrupt file never crashes launch. */
   loadInitial: (filePath: string) => T;
-  /**
-   * Strict load used inside the lock before replaying pending ops.
-   * Only `ENOENT` may return an empty state; any other error must throw.
-   */
   loadStrict: (filePath: string) => T;
-  /** Atomically persist `value` to `filePath` with mode `0o600`. */
   save: (value: T, filePath: string) => void;
-  /** Pure reducer applying one operation to a state snapshot. */
   reduce: (state: T, op: Op) => { state: T; changed: boolean };
-  /** Optional equality check to preserve reference identity when disk state matches memory. */
   equals?: (a: T, b: T) => boolean;
   options?: StateFileOptions<T>;
 }
 
 type CommitOutcome = "committed" | "busy" | "error";
 
-/**
- * Best-effort transactional persistence for local state files (`history.json`,
- * `sessions.json`, `open-sessions.json`). Mutations apply locally immediately,
- * queue as ordered operations, and commit under an exclusive per-file lock by
- * reading fresh disk state, replaying pending operations, and writing atomically.
- */
 export function createStateFile<T, Op>({
   filePath,
   loadInitial,

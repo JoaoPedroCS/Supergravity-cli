@@ -20,11 +20,6 @@ export function compareSemver(a: string, b: string): number | null {
   return 0;
 }
 
-/**
- * Extract the CLI's own version from help/version text. Only a number labelled
- * as the version (`agy 1.5.22`, `Antigravity CLI v1.5.22`, `version: 1.5.22`)
- * counts, so unrelated numbers in help text (protocol or example versions) are ignored.
- */
 export function extractVersion(text: string): string | undefined {
   const banner =
     /^[ \t]*(?:agy|antigravity(?:[ -]cli)?)\b[ \t]*(?:version\b[ \t]*)?[:=]?[ \t]*v?(\d+\.\d+\.\d+)\b/im.exec(text);

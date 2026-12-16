@@ -44,9 +44,7 @@ export function appendTail(current: string, chunk: unknown, maxChars: number = M
 function safeLog(debugLogger: DebugLogger, direction: "in" | "out", payload: AnyMessage): void {
   try {
     debugLogger.log(direction, payload);
-  } catch {
-    // Never allow debug logging failures to interrupt ACP traffic.
-  }
+  } catch {}
 }
 
 export function createLoggedStream(
@@ -87,9 +85,7 @@ export function createLoggedStream(
       released = true;
       try {
         writer.releaseLock();
-      } catch {
-        // Ignore if already released.
-      }
+      } catch {}
     }
   };
 
@@ -144,27 +140,19 @@ export function teardownChildAndConnection(
         stdio: "ignore",
       });
       treeTerminated = true;
-    } catch {
-      // Fall back to signaling the wrapper.
-    }
+    } catch {}
   }
   try {
     conn?.close();
-  } catch {
-    // Ignore connection close errors during teardown.
-  }
+  } catch {}
   if (!child) return;
   try {
     child.stdin?.end();
-  } catch {
-    // Ignore stdin close errors during teardown.
-  }
+  } catch {}
   if (kill && !treeTerminated && !child.killed && child.exitCode == null && child.signalCode == null) {
     try {
       child.kill("SIGTERM");
-    } catch {
-      // Ignore kill errors if process already exited.
-    }
+    } catch {}
   }
 }
 
@@ -183,10 +171,6 @@ export interface AgyTransportOptions {
   isStopped: () => boolean;
 }
 
-/**
- * Manages the `agy acp` child process, stdio NDJSON transport, and `initialize`
- * handshake (with `clientCapabilities: {}`).
- */
 const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
 const DEFAULT_TRANSPORT_KILL_GRACE_MS = 2000;
 
@@ -434,7 +418,6 @@ export class AgyTransport {
       if (ownsChild) {
         await this.terminateOwnedChild(child, conn, resolved.wrapped, killGraceMs, platform);
       } else {
-        // Another stop already took ownership of `child`; close `conn` without duplicating termination.
         teardownChildAndConnection(null, conn, { kill: false });
       }
       throw formatStartupError(error, capturedStderr);

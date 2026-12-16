@@ -3,10 +3,6 @@ import type { SettingsTab } from "../SettingsModal.js";
 import type { PickerKind } from "../slash-commands.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 
-/**
- * The single overlay that can be open over the chat. Opening one replaces whatever
- * was open before, so overlays are mutually exclusive by construction.
- */
 export type Overlay =
   | { kind: "picker"; picker: PickerKind }
   | { kind: "default_model_picker" }
@@ -22,7 +18,6 @@ export type Overlay =
   | { kind: "tool_view"; target: ToolViewTarget }
   | { kind: "diff" };
 
-/** Every open overlay takes over input: the prompt is disabled and Ctrl+C must not clear its draft. */
 export function isBlockingOverlay(overlay: Overlay | null): boolean {
   return overlay !== null;
 }

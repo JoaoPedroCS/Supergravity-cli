@@ -6,7 +6,6 @@ export interface VisualRow {
 
 export interface VerticalMoveOptions {
   desiredCol?: number;
-  /** Precomputed `computeVisualRows` result for the same value, width and charWidth. */
   rows?: readonly VisualRow[];
   firstLinePrefixCols?: number;
   charWidth?: (ch: string) => number;
@@ -16,7 +15,6 @@ const defaultCharWidth = (): number => 1;
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** Grapheme clusters of `value[from, to)` with their absolute start index. */
 function* clustersOf(value: string, from: number, to: number): Generator<[number, string]> {
   for (const { index, segment } of graphemes.segment(value.slice(from, to))) {
     yield [from + index, segment];
@@ -36,10 +34,6 @@ function safeCharWidth(ch: string, charWidth: (ch: string) => number): number {
   return Number.isFinite(w) ? Math.max(0, w) : 1;
 }
 
-/**
- * Compute visual rows for `value` wrapped to `innerWidth` columns.
- * Row 0 reserves `firstLinePrefixCols` (e.g. `"> "`), and subsequent rows use `innerWidth`.
- */
 export function computeVisualRows(
   value: string,
   innerWidth: number,
@@ -88,7 +82,6 @@ export function isSoftWrappedRow(rows: readonly VisualRow[], rowIndex: number): 
   return rowIndex + 1 < rows.length && rows[rowIndex + 1]!.start === rows[rowIndex]!.end;
 }
 
-/** Index of the visual row that shows `cursor` (a soft-wrap seam belongs to the next row). */
 export function visualRowOf(rows: readonly VisualRow[], cursor: number): number {
   let low = 0;
   let high = rows.length - 1;
@@ -153,11 +146,6 @@ function cursorForTargetCol(
   return bestCursor;
 }
 
-/**
- * Move the cursor vertically by one visual row (`-1` up, `+1` down), preserving `desiredCol`
- * across shorter lines and measuring grapheme clusters and chips via `charWidth`.
- * Returns `null` when already on the first (for `-1`) or last (for `+1`) visual row.
- */
 export function moveCursorVerticallyVisual(
   value: string,
   cursor: number,
@@ -183,10 +171,6 @@ export interface VisualPointHit {
   rowEnd: number;
 }
 
-/**
- * Map a 0-based visual `(visualRow, visualCol)` coordinate inside wrapped `value`
- * to a string index hit, preserving atomic multi-cell tokens (e.g. image chips).
- */
 export function visualPointToHit(
   value: string,
   visualRow: number,
@@ -219,9 +203,6 @@ function nextClusterIndex(value: string, idx: number, maxEnd: number): number {
   return idx;
 }
 
-/**
- * Compute `{ cursor, selectionAnchor }` from mouse `anchor` and `current` hits.
- */
 export function computeMouseSelection(
   value: string,
   anchor: VisualPointHit,

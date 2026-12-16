@@ -31,13 +31,10 @@ export const DEFAULT_MAX_VISIBLE_MODELS = 6;
 export interface ModelPickerProps {
   session: SessionState;
   hasHistory: boolean;
-  /** Optional header title override for list view (defaults to `"Select Model"`). */
   title?: string;
   orchestratorConfig?: OrchestratorConfig;
-  /** True when opened from `/config` Default model (only saves defaults, no mid-session confirm). */
   defaultOnly?: boolean;
   maxVisibleModels?: number;
-  /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
   maxHeightRows?: number;
   columns?: number;
   onSelect: (modelId: string, effort?: string) => void;
@@ -108,10 +105,6 @@ function resolveInitialEffortIndex(
   return 0;
 }
 
-/**
- * Windowed `/model` picker with grouped Orchestrator preset sub-view, official model
- * use-cases, inline `<EffortBar />`, and mid-session cache-invalidation confirmation.
- */
 export function ModelPicker({
   session,
   hasHistory,
@@ -352,7 +345,6 @@ export function ModelPicker({
         defaultOnly={defaultOnly}
         maxHeightRows={maxHeightRows}
         columns={safeColumns}
-        // It applies to new sessions only, so the current one keeps its cache: no confirm.
         onApply={(selection, options) => onSelectCustomOrchestrator?.(selection, options)}
         onBack={() => {
           if (orchestratorPresets.length > 0) {

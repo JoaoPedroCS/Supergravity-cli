@@ -27,7 +27,6 @@ export interface SettingsModalProps {
   initialTab: SettingsTab;
   session: SessionState | null;
   overrideTitle?: string;
-  /** Shown as the folder when no session is active. */
   launchFolder: string;
   appVersion?: string;
   agyVersion?: string;
@@ -112,10 +111,6 @@ const EMPTY_USAGE_SESSION: SessionState = {
   contextUsage: null,
 };
 
-/**
- * Tabbed Settings overlay modal (`/config`, `/usage`, `/quota`) covering
- * Status, Config, Usage, and Stats with height-aware layout condensation.
- */
 export function SettingsModal({
   initialTab,
   session,
@@ -187,7 +182,6 @@ export function SettingsModal({
   };
 
   useInput((input, key) => {
-    // Config tab: inline editor, search and row navigation own the keyboard, Tab included.
     if (activeTab === "config") {
       config.handleInput(input, key, { switchTab, onClose });
       return;
@@ -197,7 +191,6 @@ export function SettingsModal({
       return;
     }
 
-    // Shared tab & modal controls on Status / Usage / Stats
     if (key.escape) {
       onClose();
       return;

@@ -3,9 +3,7 @@ import path from "node:path";
 import type { FileIconMode } from "../store/local-config.js";
 
 interface IconPair {
-  /** Nerd Font private-use glyph. */
   nerd: string;
-  /** Single-width BMP fallback that renders without a Nerd Font. */
   unicode: string;
 }
 
@@ -35,7 +33,6 @@ const BY_EXTENSION: Readonly<Record<string, IconPair>> = {
   ".yaml": YAML,
 };
 
-/** Icon (no trailing space) for a path, or `""` when icons are off. */
 export function iconForPath(filePath: string, mode: FileIconMode, isDir: boolean = false): string {
   if (mode === "off") {
     return "";

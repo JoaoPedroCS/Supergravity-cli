@@ -392,7 +392,6 @@ async function benchStreaming500Chunks(): Promise<{
     }
   });
 
-  // Use the precise inner streaming duration rather than including setup/teardown.
   const innerSamples = results.map((r) => r.elapsed);
   const byteSamples = results.map((r) => r.bytes);
   return {
@@ -439,7 +438,6 @@ function benchTranscriptSearch(): Record<string, BenchStats> {
 }
 
 async function benchLongChatScrollAndDrag(): Promise<BenchStats> {
-  // 60 turns with 38 assistant lines + 1 user line + gaps ≈ 2,400+ lines.
   const entries = buildTurns(60, 38);
 
   const { results } = await measureAsync(async () => {
@@ -474,14 +472,12 @@ async function benchLongChatScrollAndDrag(): Promise<BenchStats> {
       await sleep(20);
 
       const start = performance.now();
-      // 20 SGR wheel events (15 up, 5 down).
       for (let i = 0; i < 20; i += 1) {
         const button = i < 15 ? 64 : 65;
         tty.stdin.write(`\u001b[<${button};10;10M`);
         await yieldImmediate();
       }
 
-      // Press inside viewport, 30 SGR drag-motion packets, then release.
       tty.stdin.write("\u001b[<0;2;2M");
       await yieldImmediate();
       for (let i = 0; i < 30; i += 1) {
@@ -553,7 +549,6 @@ function benchPermissionDiff(): BenchStats {
   for (let i = 0; i < 1000; i += 1) {
     const base = `export const line_${i} = computeValue(${i}, "baseline-payload");`;
     oldLines.push(base);
-    // Change 40 lines across the interior (every 25th line from 24..999, capped at 40).
     if (i >= 24 && (i - 24) % 24 === 0 && i < 24 + 40 * 24) {
       newLines.push(`export const line_${i} = computeUpdatedValue(${i}, "modified-payload");`);
     } else {
@@ -648,7 +643,6 @@ function benchHistoryRecord(): HistoryRecordBreakdown {
   const payload = "x".repeat(980);
 
   try {
-    // Seed ~2 MiB of prompt history across 5 workspaces (400 entries each, under MAX_HISTORY_ENTRIES_PER_CWD).
     const seed: PromptHistoryEntry[] = [];
     for (let i = 0; i < 2_000; i += 1) {
       seed.push({
@@ -665,9 +659,7 @@ function benchHistoryRecord(): HistoryRecordBreakdown {
       const prompt = `Bench prompt ${seq++}: analyze module and summarize findings.`;
       const start = performance.now();
       store.record(prompt, "/bench/workspace-0");
-      // Synchronous record completes enqueue and durable write together; split when async writes land.
       const elapsed = performance.now() - start;
-      // A failed write stays visible in store.list() and can be retried by the next record.
       const saved = loadPromptHistory(historyPath).at(-1);
       if (saved?.text !== prompt || saved.cwd !== "/bench/workspace-0") {
         throw new Error("historyRecordMs failed to persist the recorded prompt");

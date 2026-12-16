@@ -141,9 +141,6 @@ export interface BoundedStderrWriter {
   writeLine(text: string): void;
 }
 
-/**
- * Write redacted, UTF-8-safe diagnostics to stderr without ever exceeding `maxBytes`.
- */
 export function createBoundedStderrWriter(
   stream: WritableTextStream,
   redactor: HeadlessRedactor,
@@ -167,9 +164,7 @@ export function createBoundedStderrWriter(
     bytesWritten += taken.bytes;
     try {
       stream.write(taken.slice);
-    } catch {
-      // Best-effort diagnostics write; never crash on broken stderr.
-    }
+    } catch {}
   };
 
   const writeLine = (text: string): void => {

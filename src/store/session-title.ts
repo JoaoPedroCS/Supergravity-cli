@@ -18,16 +18,10 @@ export interface ResolveSessionDisplayTitleInput {
   overrideTitle?: string | null;
 }
 
-/**
- * Return true when `value` matches a standard canonical UUID string.
- */
 export function isUuidLike(value: string): boolean {
   return UUID_PATTERN.test(value);
 }
 
-/**
- * Extract the text of the first non-whitespace user prompt from transcript entries.
- */
 export function getFirstUserPrompt(entries: readonly TranscriptEntry[]): string | undefined {
   for (const entry of entries) {
     if (entry.role === "user" && !entry.hidden && entry.text.trim().length > 0) {
@@ -40,7 +34,6 @@ export function getFirstUserPrompt(entries: readonly TranscriptEntry[]): string 
 const WHITESPACE_CHAR_RE = /\s/;
 
 function collapseAndTruncatePrompt(prompt: string, maxChars: number): string {
-  // Rows restored from an older open-sessions.json may still carry escapes.
   const raw = cleanTranscriptText(prompt, { keepLayout: true, scope: "prose" });
   const out: string[] = [];
   let pendingSpace = false;
@@ -75,9 +68,6 @@ function collapseAndTruncatePrompt(prompt: string, maxChars: number): string {
   return out.join("");
 }
 
-/**
- * Resolve a human-friendly session title without ever exposing raw UUIDs or session IDs.
- */
 export function resolveSessionDisplayTitle({
   sessionId,
   title,

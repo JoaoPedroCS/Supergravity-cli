@@ -17,11 +17,6 @@ export interface PersistedOpenSession {
 export type OpenSessionsByWorkspace = Record<string, PersistedOpenSession[]>;
 
 export interface OpenSessionUpsertOptions {
-  /**
-   * When true, only update the session if it is still present in the workspace
-   * list on disk. Prevents stale UI metadata syncs from resurrecting a session
-   * closed by another process.
-   */
   ifPresent?: boolean;
 }
 
@@ -33,11 +28,8 @@ export interface LocalOpenSessionsStore {
     options?: OpenSessionUpsertOptions,
   ): PersistedOpenSession[];
   remove(workspaceRoot: string, sessionId: string): PersistedOpenSession[];
-  /** Wait (bounded) for any contended pending writes to finish. */
   flush?(timeoutMs?: number): Promise<boolean>;
-  /** Attempt one nonblocking flush of pending writes. */
   flushSync?(): boolean;
-  /** Cancel any scheduled retry timers without discarding pending operations. */
   dispose?(): void;
 }
 
@@ -105,9 +97,6 @@ function parseOpenSessionsRecord(parsed: Record<string, unknown>): OpenSessionsB
   return result;
 }
 
-/**
- * Safely load and validate `open-sessions.json`. Returns `{}` if missing or malformed.
- */
 export function loadOpenSessions(filePath: string = resolveOpenSessionsPath()): OpenSessionsByWorkspace {
   return parseOpenSessionsRecord(readJsonRecord(filePath));
 }
@@ -116,9 +105,6 @@ function loadOpenSessionsStrict(filePath: string): OpenSessionsByWorkspace {
   return parseOpenSessionsRecord(readJsonRecordStrict(filePath));
 }
 
-/**
- * Persist `open-sessions.json` atomically with `0o700` parent dir and `0o600` file permissions.
- */
 export function saveOpenSessions(map: OpenSessionsByWorkspace, filePath: string = resolveOpenSessionsPath()): void {
   writeJsonAtomic(filePath, map);
 }

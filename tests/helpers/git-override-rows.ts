@@ -4,18 +4,10 @@ import path from "node:path";
 import { vi } from "vitest";
 import { gitEnvFor } from "./env.js";
 
-/**
- * One table for the two Git lookups of a folder: the `@` mention listing (IN-023,
- * `listWorkspaceEntries`) and the project root (ACP-142, `resolveLaunchFolders`). Both owners
- * run every row, so the rule they share cannot drift: inherited Git variables apply only when
- * `GIT_DIR` is set and the work tree it selects contains the folder.
- */
 export interface GitOverrideRow {
   row: string;
-  /** Builds the repositories under `tmp` (a real path), stubs the env, returns the expectations. */
   setup(tmp: string): {
     sessionFolder: string;
-    /** Every listed path, relative to the session folder (order not asserted). */
     listing: string[];
     projectRoot: string;
   };
@@ -35,7 +27,6 @@ function write(root: string, rel: string, content = ""): void {
   fs.writeFileSync(full, content, "utf8");
 }
 
-/** A repo with `pkg/local.txt` and an ignored `pkg/debug.log`, and another with `pkg/foreign.txt`. */
 function twoRepos(tmp: string): { repo: string; other: string } {
   const repo = path.join(tmp, "repo");
   const other = path.join(tmp, "other");
@@ -96,7 +87,6 @@ export const GIT_OVERRIDE_ROWS: GitOverrideRow[] = [
       vi.stubEnv("GIT_WORK_TREE", home);
       return {
         sessionFolder: proj,
-        // Tracked files, the nested folder, and untracked files that are not ignored.
         listing: [".gitignore", "nested", "nested/deep.txt", "scratch.txt", "top.txt"],
         projectRoot: home,
       };
@@ -105,7 +95,6 @@ export const GIT_OVERRIDE_ROWS: GitOverrideRow[] = [
   {
     row: "GIT_DIR alone points at another repository",
     setup: (tmp) => {
-      // Git takes the current folder as that repository's work tree and lists its index.
       const { repo, other } = twoRepos(tmp);
       vi.stubEnv("GIT_DIR", path.join(other, ".git"));
       return { sessionFolder: path.join(repo, "pkg"), listing: ["local.txt"], projectRoot: repo };
@@ -147,7 +136,6 @@ export const GIT_OVERRIDE_ROWS: GitOverrideRow[] = [
   },
 ];
 
-/** A real temp area whose Git never walks above it, with no inherited Git variables. */
 export function gitOverrideArea(makeDir: () => string): string {
   const tmp = fs.realpathSync.native(makeDir());
   vi.stubEnv("GIT_CEILING_DIRECTORIES", gitEnvFor(path.join(tmp, "x")).GIT_CEILING_DIRECTORIES);

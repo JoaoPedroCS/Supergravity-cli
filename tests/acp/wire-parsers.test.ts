@@ -33,7 +33,6 @@ import {
 
 import { createConnectedClient } from "../helpers/fake-agy.js";
 
-// ---- agent-info ----
 const recorded = JSON.parse(fs.readFileSync(path.join(__dirname, "../fixtures/acp/fork-and-resume.json"), "utf8")) as {
   initialize: { agentCapabilities: { _meta: unknown } };
   forkLoadResponse: { _meta: unknown };
@@ -97,7 +96,6 @@ describe("parseAccountTier", () => {
       recorded.forkLoadResponse._meta,
       expect.objectContaining({ name: "Google AI Pro" }),
     ],
-    // initialize only flags tier support ({ tier: true }); the tier itself comes later.
     ["the recorded initialize response", recorded.initialize.agentCapabilities._meta, null],
     ["a name without an id", { antigravity: { tier: { name: "Free" } } }, { name: "Free" }],
     ["undefined", undefined, null],
@@ -113,7 +111,6 @@ describe("parseAccountTier", () => {
   });
 });
 
-// ---- session-config ----
 describe("parseSessionConfig", () => {
   it.each<[string, unknown, Partial<ReturnType<typeof parseSessionConfig>>]>([
     [
@@ -150,7 +147,6 @@ describe("parseSessionConfig", () => {
       },
     ],
     [
-      // Guards the Orchestrator rule: a preset without thought_level clears effort.
       "a model option without a thought_level option clears the thought level",
       [
         {
@@ -234,7 +230,6 @@ describe("parseConfigUpdate and parseModeUpdate", () => {
   });
 });
 
-// ---- models ----
 describe("domain/models", () => {
   it("validates effort levels", () => {
     for (const level of VALID_EFFORT_LEVELS) {
@@ -291,7 +286,6 @@ describe("domain/models", () => {
   });
 });
 
-// ---- effort-catalog ----
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "s-1",
@@ -506,7 +500,6 @@ describe("effort-catalog", () => {
       expect(fixture._synthetic).not.toBe(true);
     }
 
-    // Check each list separately so a model present in one cannot mask a gap in the other.
     const sources = {
       "models.availableModels": fixture.models.availableModels.map((model) => model.modelId),
       configOptions: fixture.configOptions.find((option) => option.id === "model")?.options.map((o) => o.value) ?? [],
@@ -522,7 +515,6 @@ describe("effort-catalog", () => {
       }
     }
 
-    // Broad substring lookalikes (e.g. a future opus-6 or neon-2) must still report as unknown.
     const drift = compareCatalog(["gemini-4-neon-high", "claude-opus-6-0-medium", "gemini-5-neon"]);
     expect(drift.unknown).toEqual(["claude-opus-6-0", "gemini-5-neon"]);
     expect(drift.neverAdvertised).toContain("claude-opus-5-5");

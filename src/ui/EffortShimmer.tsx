@@ -1,8 +1,5 @@
 export type ShimmerStrength = "none" | "high" | "xhigh";
 
-/**
- * Map an effort level string to its shimmer intensity.
- */
 export function shimmerStrengthForEffort(effort: string | undefined): ShimmerStrength {
   const normalized = effort?.trim().toLowerCase();
   if (normalized === "high") {
@@ -34,9 +31,6 @@ function getGentlePalette(palette: readonly string[]): readonly string[] {
   return cached;
 }
 
-/**
- * Pick a shimmer color from `palette` for the given animation tick, character/segment position, and strength.
- */
 export function shimmerColorAt(
   palette: readonly string[],
   tick: number,
@@ -64,6 +58,5 @@ export function shimmerColorAt(
     return gentle[((step % gentle.length) + gentle.length) % gentle.length];
   }
 
-  // xhigh: faster wave across the full palette contrast range
   return palette[pingPongIndex(tick * 2 + position, palette.length)];
 }

@@ -58,7 +58,6 @@ const idleBadges = (count: number, title = (i: number) => `Session ${i}`): Badge
 
 type SwitcherProps = React.ComponentProps<typeof SessionSwitcher>;
 
-/** A SessionSwitcher with spy callbacks; `calls` logs selections in order. */
 function switcherProps(over: Partial<SwitcherProps> = {}) {
   const calls: string[] = [];
   const props: SwitcherProps = {
@@ -98,7 +97,6 @@ async function mountSwitcher(props: SwitcherProps) {
   return { instance, press, rerender, frame };
 }
 
-/** Writes a lone Esc and lets Ink's escape timeout pass (fake or real timers). */
 async function pressEscKey(instance: ReturnType<typeof render>, fake = false) {
   await act(async () => {
     instance.stdin.write(ESC);
@@ -167,7 +165,6 @@ describe("SessionSwitcher", () => {
     expect(instance.lastFrame() ?? "").toContain("0123456789");
   });
 
-  // Grouped order of the first two badges: s-approval (needs input), s-working, + New session.
   it.each([
     ["Enter on the first row opens it", "", ["\r"], ["s-approval"]],
     ["Down, Enter opens the second row", "", [DOWN, "\r"], ["s-working"]],
@@ -191,7 +188,6 @@ describe("SessionSwitcher", () => {
     const sw = await mountSwitcher(props);
     const pending = /Ctrl\+X.*2s/i;
 
-    // Expiry: after 2000 ms the next Ctrl+X starts over.
     await sw.press(CTRL_X);
     expect(props.onCancelSession).toHaveBeenCalledWith("s-working");
     expect(sw.frame()).toMatch(pending);
@@ -203,7 +199,6 @@ describe("SessionSwitcher", () => {
     expect(props.onCancelSession).toHaveBeenCalledTimes(2);
     expect(props.onCloseSession).not.toHaveBeenCalled();
 
-    // Esc drops the pending confirmation without closing; a second Esc closes the view.
     await pressEscKey(sw.instance, true);
     expect(sw.frame()).not.toMatch(pending);
     expect(props.onClose).not.toHaveBeenCalled();
@@ -211,7 +206,6 @@ describe("SessionSwitcher", () => {
     await pressEscKey(sw.instance, true);
     expect(props.onClose).toHaveBeenCalledTimes(1);
 
-    // Confirm: a second Ctrl+X within 2 s closes and removes the session.
     await sw.press(CTRL_X);
     expect(props.onCancelSession).toHaveBeenCalledTimes(3);
     await act(async () => {
@@ -221,7 +215,6 @@ describe("SessionSwitcher", () => {
     expect(props.onCloseSession).toHaveBeenCalledTimes(1);
     expect(props.onCloseSession).toHaveBeenCalledWith("s-working");
 
-    // Unmounting with a confirmation pending leaves no timer behind.
     await sw.press(CTRL_X);
     expect(sw.frame()).toMatch(pending);
     await act(async () => {
@@ -245,7 +238,6 @@ describe("SessionSwitcher", () => {
   const base = makeBadges();
   const asInput = (b: BadgeSummary): BadgeSummary => ({ ...b, badge: "Needs Input", status: "waiting_input" });
   const three = idleBadges(3);
-  // Each step is keys to press, or a new badge list. `calls` logs Enter targets in order.
   it.each<[string, Partial<SwitcherProps>, Array<string | BadgeSummary[]>, string[], string?]>([
     [
       "the cursor stays on its session when another moves above or below it",
@@ -323,9 +315,6 @@ describe("SessionSwitcher", () => {
     }
   });
 
-  // Short terminals drop the optional rows (spacer, divider, defaults strip, quota,
-  // then the header) so the frame never outgrows the terminal; 9 rows is the floor
-  // that still holds the list row, + New session, the draft box, the hint and the key hints.
   it.each([
     [9, true],
     [10, true],
@@ -369,9 +358,6 @@ describe("SessionSwitcher", () => {
     },
   );
 
-  // Growing the terminal only ever adds rows: an optional element shown at h
-  // rows stays at h+1, the header is the last optional element dropped, and the
-  // list gets a few rows before the divider and spacer.
   it("adds optional rows monotonically as the terminal grows from 9 to 30 rows", async () => {
     const qb = (window: "5h" | "weekly", used: number): QuotaBucket => ({
       id: `q-${window}`,
@@ -407,7 +393,6 @@ describe("SessionSwitcher", () => {
         spacer: footer > 0 && /^│\s*│$/.test(lines[footer - 1]!),
       };
       const listRows = lines.filter((l) => /Agent \d/.test(l)).length;
-      // The group heading, two sessions and the "n more" row come before the divider.
       if (shown.divider) expect(listRows, `rows=${rows}`).toBeGreaterThanOrEqual(2);
       if (Object.values(shown).some(Boolean)) expect(shown.header, `rows=${rows}`).toBe(true);
       if (prev) {
@@ -443,7 +428,6 @@ describe("SessionSwitcher", () => {
     expect(listRows()).toBe(before + 1);
   });
 
-  // The Ctrl+X confirmation line stays on screen together with the selected row.
   it.each([
     ["one session at 100x17", 1, 17, 0],
     ["one session at 100x12", 1, 12, 0],
@@ -628,7 +612,6 @@ describe("SessionSwitcher", () => {
       for (const text of shows) expect(frame).toContain(text);
       for (const text of hides) expect(frame).not.toContain(text);
       if (size.columns === 100) {
-        // The quota line sits right above the draft bar's top border, not in the header.
         const draftTop = lines.findIndex((l) => l.includes("New chat with")) - 1;
         expect(draftTop).toBeGreaterThan(AGENTS_HEADER_ROWS);
         expect(lines[draftTop - 1]).toContain("Gemini · 5h 20% · Weekly 50% used");
@@ -723,7 +706,6 @@ describe("SessionSwitcher", () => {
       expect(frame).toContain("Opus");
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-beta"]);
       expect(props.onSelectSession).not.toHaveBeenCalled();
-      // The bordered draft bar still offers the default model, with mode and effort below it.
       const lines = frame.split("\n");
       const draftIdx = lines.findIndex((l) =>
         l.includes("New chat with Gemini 4 Neon · /commands to see available commands"),
@@ -866,12 +848,10 @@ describe("SessionSwitcher", () => {
     const { props, calls } = switcherProps({ badges, activeSessionId: "planner-1", columns: 90, rows: 24 });
     const sw = await mountSwitcher(props);
     const frame = sw.frame();
-    // builder-1 sits right under planner-1, not in a separate Working group.
     expect(frame).not.toContain("\nWorking\n");
     expect(frame.indexOf("Refactor API")).toBeGreaterThan(-1);
     expect(frame.indexOf("└ Builder")).toBeGreaterThan(frame.indexOf("Refactor API"));
     expect(frame).toContain("Edit routes");
-    // A builder whose parent is closed stays visible as a labeled Builder row.
     expect(frame).toContain("Orphan task");
     await sw.press(DOWN, "\r");
     expect(calls).toEqual(["builder-1"]);
@@ -991,7 +971,6 @@ describe("SessionSwitcher", () => {
   });
 });
 
-// ---- SessionsOverlay over the fake agy ----
 describe("SessionsOverlay", () => {
   const stops: Array<() => Promise<void>> = [];
   afterEach(async () => {
@@ -1087,7 +1066,6 @@ describe("SessionsOverlay", () => {
   const newOrchestratorSession = async (o: Awaited<ReturnType<typeof mountOverlay>>) => {
     await o.press(DOWN, "\r");
     expect(o.instance.lastFrame() ?? "").toContain("New session — Select model & effort");
-    // Third item: Gemini 4 Neon, Claude Opus 5.5, Orchestrator.
     await o.press(DOWN, DOWN, "\r");
   };
 
@@ -1099,7 +1077,6 @@ describe("SessionsOverlay", () => {
     await o.press("\r");
     expect(o.instance.lastFrame() ?? "").toContain("Planner");
     expect(o.instance.lastFrame() ?? "").toContain("Executor");
-    // Planner model right -> Claude Opus 5.5, then confirm.
     await o.press(RIGHT, "\r");
     await vi.waitFor(() => expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(1));
     expect(onSelectCustomOrchestrator).toHaveBeenCalledWith(
@@ -1123,7 +1100,7 @@ describe("SessionsOverlay", () => {
       newSessionDefaults: { modelId: "gemini-4-neon", effort: "high", modeId: "plan" },
     });
     await newOrchestratorSession(o);
-    await o.press("\r"); // first built-in preset: Orchestrator Neon, fixed effort
+    await o.press("\r");
     await vi.waitFor(() => {
       const active = o.store.getActiveSession();
       expect(active?.sessionId).not.toBe(o.oldId);
@@ -1151,7 +1128,6 @@ describe("SessionsOverlay", () => {
   });
 });
 
-// ---- the Agents view in the real App ----
 describe("Agents view scenario (real <App /> over the fake agy)", () => {
   const stops: Array<() => Promise<void>> = [];
   afterEach(async () => {
@@ -1298,13 +1274,11 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
       await press(LEFT);
       return waitForFrame(tty.getLastFrame, (f) => f.includes("+ New session"));
     };
-    /** Moves the highlight to the row with `title` (the list starts on the active session). */
     const highlight = async (title: string) => {
       for (let i = 0; i < 10 && !tty.getLastFrame().includes(`› ${title}`); i += 1) await press(DOWN);
       expect(tty.getLastFrame()).toContain(`› ${title}`);
     };
 
-    // Groups: the background session waiting for approval comes first, persisted ones under Idle.
     const agents = await openAgents();
     expect(agents).toMatch(/Waiting chat.*Needs Approval.*Neon.*Run it/);
     expect(agents).toMatch(/Saved plan work.*Opus.*Design the API/);
@@ -1316,27 +1290,23 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(agents.indexOf("Needs input")).toBeLessThan(order[0]!);
 
-    // Hover preview: the header shows the saved settings; nothing is switched or loaded.
     await highlight("Saved plan work");
     await waitForFrame(tty.getLastFrame, (f) => f.includes("Claude Opus 5.5 · low"));
     expect(store.getActiveSessionId()).toBe(front);
     expect(server.requests.some((r) => r.method === "session/load")).toBe(false);
 
-    // Double Ctrl+X closes a live session.
     await press(UP, UP, UP);
     await highlight("Waiting chat");
     await press(CTRL_X, CTRL_X);
     await vi.waitFor(() => expect(requests("session/close", waiting)).toHaveLength(1));
     await vi.waitFor(() => expect(store.getSession(waiting)).toBeUndefined());
 
-    // A failed load reports the error and keeps the row for another try.
     await highlight("Broken load");
     await press("\r");
     await waitForFrame(tty.getLastFrame, (f) => f.includes("Failed to restore session"));
     expect(store.getActiveSessionId()).toBe(front);
     expect(await openAgents()).toContain("Broken load");
 
-    // Two rejected settings (model, mode) become one banner.
     await highlight("Warn twice");
     await press("\r");
     await vi.waitFor(() => expect(store.getActiveSessionId()).toBe("saved-warn"));
@@ -1344,7 +1314,6 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
     const banner = await waitForFrame(tty.getLastFrame, (f) => twoWarnings.test(f));
     expect(banner.split("\n").filter((l) => l.includes(": no"))).toHaveLength(1);
 
-    // Lazy restore: load, then the saved model, effort and mode, then switch.
     await openAgents();
     await highlight("Saved plan work");
     await press("\r");
@@ -1388,7 +1357,6 @@ describe("Agents view input, scrolling and loading", () => {
       );
     });
 
-    // Grouped order: s-approval, s-input, s-working, + New session.
     await act(async () => {
       instance.stdin.write("\u001b[B\u001b[B\r");
     });
@@ -1537,7 +1505,6 @@ describe("Agents view input, scrolling and loading", () => {
         view.instance.stdin.write("\r");
       });
       await vi.waitFor(() => expect(view.loadRequests()).toBe(1));
-      // Typing does not dismiss the notice.
       await act(async () => {
         view.instance.stdin.write("a");
       });
@@ -1577,7 +1544,6 @@ describe("Agents view input, scrolling and loading", () => {
       await act(async () => {
         view.release();
       });
-      // Let the late load and its settings restore finish.
       await new Promise((r) => setTimeout(r, 50));
       expect(view.store.getActiveSession()?.sessionId).toBe(view.liveId);
     } finally {
@@ -1668,7 +1634,6 @@ describe("Agents view input, scrolling and loading", () => {
         instance.stdin.write("\r");
       });
       expect(instance.lastFrame()).toContain("> keep this");
-      // A second Enter while the first is still creating its session sends nothing more.
       await act(async () => {
         instance.stdin.write("\r");
       });

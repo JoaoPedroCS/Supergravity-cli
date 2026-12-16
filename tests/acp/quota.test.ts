@@ -25,7 +25,6 @@ function usage(groups: unknown, overrides: Record<string, unknown> = {}): string
 }
 const oneGroup = (buckets: unknown[]) => usage([{ name: "G", buckets }]);
 
-/** The parsed bucket for `remaining` (already clamped), with `extra` fields such as `name`. */
 function bucket(id: string, window: string, remaining: number, resetTime: string | null, extra: object = {}) {
   return {
     id,
@@ -76,7 +75,6 @@ const cfg = (quotaEnabled: boolean): LocalConfig => ({
   defaultMode: "auto",
 });
 
-/** A config store whose only meaningful operations are get and setQuotaEnabled. */
 function quotaStore(get: () => LocalConfig, setQuotaEnabled: (enabled: boolean) => LocalConfig): LocalConfigStore {
   return {
     get,
@@ -341,13 +339,13 @@ describe("QuotaManager", () => {
     m.notifyTurnCompleted();
     await m.refresh();
     expect(probe).toHaveBeenCalledTimes(1);
-    clock += 31_000; // 61 s
+    clock += 31_000;
     m.notifyTurnCompleted();
     expect(probe).toHaveBeenCalledTimes(2);
     pending[1]!.resolve({ ok: true, snapshot: snapshot(clock) });
     await vi.advanceTimersByTimeAsync(0);
     clock += 120_000;
-    await m.refresh(); // < 5 min: cached
+    await m.refresh();
     expect(probe).toHaveBeenCalledTimes(2);
     const f = m.refresh({ force: true });
     expect(probe).toHaveBeenCalledTimes(3);
@@ -367,12 +365,12 @@ describe("QuotaManager", () => {
     m.start();
     pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
     await vi.advanceTimersByTimeAsync(0);
-    clock += 270_000; // 4:30
+    clock += 270_000;
     m.notifyTurnCompleted();
     expect(probe).toHaveBeenCalledTimes(2);
     pending[1]!.resolve({ ok: true, snapshot: snapshot(clock) });
     await vi.advanceTimersByTimeAsync(0);
-    clock += 30_000; // 5:00 tick
+    clock += 30_000;
     await vi.advanceTimersByTimeAsync(300_000);
     expect(probe).toHaveBeenCalledTimes(2);
     m.dispose();

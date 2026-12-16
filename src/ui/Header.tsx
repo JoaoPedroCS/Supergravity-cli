@@ -14,11 +14,8 @@ import { SessionLabel } from "./SessionLabel.js";
 import { cellWidth } from "./text-layout.js";
 import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
 
-/** Minimum chat rows required before switching to the compact header. */
 export const MIN_CHAT_ROWS = 8;
-/** Compact header height (2 text lines + top/bottom border). */
 export const HEADER_COMPACT_ROWS = 4;
-/** One borderless title line for very short terminals. */
 export const HEADER_LINE_ROWS = 1;
 
 export type HeaderMode = "full" | "compact" | "line";
@@ -26,32 +23,19 @@ export type HeaderMode = "full" | "compact" | "line";
 export interface HeaderProps {
   session: SessionState;
   agyVersion?: string;
-  /** Local title override (e.g. from `/rename`), taking precedence over ACP/prompt titles. */
   overrideTitle?: string;
-  /** Local accent color override (e.g. from `/color`) applied to the session title. */
   accentColor?: string;
-  /** Show the header mascot (hidden on the welcome screen, narrow terminals, and compact mode). */
   showMascot?: boolean;
-  /** How much of the header fits: compact is two text lines, line is the title row alone. */
   mode?: HeaderMode;
-  /** Terminal column width: narrow terminals drop the compact tile and the brand. */
   columns?: number;
-  /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
-  /** Planner/Builder pair when the session is running in Custom Orchestrator mode. */
   orchestratorPair?: OrchestratorArtPair;
-  /** The folder's branch (or short commit), already cleaned; dropped first when space runs out. */
   branch?: string;
-  /** `compact` puts the branch, model and effort on the one-line form. */
   chrome?: Chrome;
 }
 
-const SEPARATOR_COLS = 3; // " · "
+const SEPARATOR_COLS = 3;
 
-/**
- * How many of `optional` (most important first) fit after `fixed` columns in `width`,
- * each behind a separator. Without a width all of them fit.
- */
 function fittingCount(fixed: number, optional: readonly string[], width: number | undefined): number {
   if (width === undefined) return optional.length;
   let used = fixed;
@@ -88,7 +72,6 @@ function resolveStatusMeta(
   }
 }
 
-/** Title ("Supergravity · session") on the left and the status label on the right. */
 function HeaderTitleRow({
   displayTitle,
   accentColor,
@@ -100,7 +83,6 @@ function HeaderTitleRow({
   accentColor: string | undefined;
   statusMeta: { icon: string; label: string; color?: string };
   showBrand: boolean;
-  /** Dim facts after the title (the compact-chrome line). */
   details?: readonly string[];
 }): React.JSX.Element {
   const { accent, semantic } = useTheme();
@@ -138,29 +120,18 @@ function HeaderTitleRow({
   );
 }
 
-/**
- * Return the workspace folder basename for display in headers and switchers.
- * Trailing slashes are stripped except for the root path `"/"`.
- */
 export function formatWorkspaceFolderName(cwd: string): string {
   if (!cwd) return "";
   const trimmed = cwd.replace(/\/+$/, "") || "/";
   return path.basename(trimmed) || trimmed;
 }
 
-/**
- * Compute the exact full header height (including top/bottom borders) so the
- * layout never shrinks the header or crops the mascot.
- */
 export function computeFullHeaderRows(showMascot: boolean, hasErrorMessage: boolean): number {
   const textRows = hasErrorMessage ? 4 : 3;
   const contentRows = showMascot ? Math.max(textRows, MODEL_NORMAL_ROWS) : textRows;
   return contentRows + 2;
 }
 
-/**
- * Render the top header with the mascot (when it fits) and active session metadata.
- */
 export const Header = React.memo(function Header({
   session,
   agyVersion,
@@ -175,7 +146,6 @@ export const Header = React.memo(function Header({
   chrome = "standard",
 }: HeaderProps): React.JSX.Element {
   const { accent, dimAccent, semantic, colorMode } = useTheme();
-  // Tiles are color blocks; without color they read as noise.
   const tileAllowed = colorMode !== "none";
   const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
@@ -231,7 +201,6 @@ export const Header = React.memo(function Header({
   if (mode === "line") {
     let details: string[] = [];
     if (chrome === "compact") {
-      // Kept most important first (model, effort, branch), drawn as title · branch · model · effort.
       const optional = [...identityParts, ...(branch ? [branch] : [])];
       const titleCols = cellWidth(displayTitle.text) + (validAccentColor ? 2 : 0);
       const statusCols = cellWidth(`${statusMeta.icon} ${statusMeta.label}`) + 1;

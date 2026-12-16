@@ -101,7 +101,6 @@ function applyValue(patch: Partial<SessionMetadata>, key: ConfigCategory, value:
   }
 }
 
-/** Parses ACP `configOptions` into a metadata patch. */
 export function parseSessionConfig(configOptions: unknown): Partial<SessionMetadata> {
   const patch: Partial<SessionMetadata> = {};
   if (!Array.isArray(configOptions)) {
@@ -135,7 +134,6 @@ export function parseSessionConfig(configOptions: unknown): Partial<SessionMetad
   return patch;
 }
 
-/** Maps a single `configId`/`value` pair through the same category resolver. */
 export function parseSingleConfigValue(configId: string, value: string): Partial<SessionMetadata> {
   const patch: Partial<SessionMetadata> = {};
   const key = resolveCategory(undefined, configId);
@@ -145,7 +143,6 @@ export function parseSingleConfigValue(configId: string, value: string): Partial
   return patch;
 }
 
-/** Parses wire-format `config_option_update` payloads (`configOptions`, `configId`/`value`, and top-level aliases). */
 export function parseConfigUpdate(u: Record<string, unknown>): Partial<SessionMetadata> {
   const patch = parseSessionConfig(u.configOptions);
   if (typeof u.configId === "string" && typeof u.value === "string") {
@@ -167,7 +164,6 @@ export function parseConfigUpdate(u: Record<string, unknown>): Partial<SessionMe
   return patch;
 }
 
-/** Extracts mode ID from a `current_mode_update` wire payload (`currentModeId` or `modeId`). */
 export function parseModeUpdate(u: Record<string, unknown>): string | undefined {
   if (typeof u.currentModeId === "string") return u.currentModeId;
   if (typeof u.modeId === "string") return u.modeId;
@@ -232,9 +228,6 @@ export function extractSessionMetadata(
   return metadata;
 }
 
-/**
- * Normalize ACP `toolCall.content` into text blocks and diffs for the permission modal.
- */
 export function normalizePermissionContent(raw: unknown): PermissionContent[] {
   if (!Array.isArray(raw)) {
     return [];

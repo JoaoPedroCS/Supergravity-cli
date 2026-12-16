@@ -1,10 +1,6 @@
 import { execFile } from "node:child_process";
 
-/**
- * Put before the subcommand on every call: never take the index lock or refresh the index
- * (an agent may be running `git commit`), never start an fsmonitor daemon, and print paths
- * unquoted (with `-z`, as raw bytes).
- */
+/** Applied before every subcommand: avoid index lock contention with agent commits, fsmonitor daemons, and quoted paths. */
 const SAFETY_ARGS = ["--no-optional-locks", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false"];
 
 export type GitResult =
@@ -13,7 +9,6 @@ export type GitResult =
       ok: false;
       reason: "missing-git" | "timeout" | "too-large" | "failed";
       stderr: string;
-      /** Git's exit status, when it exited on its own with one. */
       exitCode?: number;
     };
 
@@ -22,11 +17,9 @@ export interface GitRunOptions {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   maxBytes: number;
-  /** Written to git's stdin, which is then closed. */
   input?: string | Buffer;
 }
 
-/** Run git with argument arrays only, bounded in time and output, and return stdout as bytes. */
 export function runGit(args: readonly string[], options: GitRunOptions): Promise<GitResult> {
   if (options.timeoutMs <= 0) return Promise.resolve({ ok: false, reason: "timeout", stderr: "" });
   return new Promise((resolve) => {
@@ -46,7 +39,6 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
           resolve({ ok: true, stdout });
           return;
         }
-        // `code` is an error name, or the exit status when git exited non-zero.
         const failure = error as Omit<NodeJS.ErrnoException, "code"> & { code?: string | number; killed?: boolean };
         const reason =
           failure.code === "ENOENT"
@@ -64,7 +56,6 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
         });
       },
     );
-    // git may exit before reading all of its input; the result above still reports why.
     child.stdin?.on("error", () => {});
     child.stdin?.end(options.input);
   });

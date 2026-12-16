@@ -14,10 +14,6 @@ const CTRL_X = "\u0018";
 const CTRL_ENTER = "\u001b[13;5u";
 const prompts = (...texts: string[]) => texts.map((text) => [{ type: "text", text }]);
 
-/**
- * agy over JSON-RPC whose turns stay open until `finish` ends them. A prompt that
- * arrives while its session already has an open turn is recorded in `overlaps`.
- */
 async function mountQueue(sessions = 1) {
   const open = new Map<string, { id: number | string; child: FakeChildProcess }>();
   const overlaps: string[] = [];
@@ -47,7 +43,6 @@ async function mountQueue(sessions = 1) {
       await new Promise((r) => setTimeout(r, ms));
     });
   };
-  /** Writes raw keys; a lone Esc needs Ink's escape-disambiguation delay. */
   const key = async (text: string) => {
     await act(async () => {
       instance.stdin.write(text);
@@ -64,7 +59,6 @@ async function mountQueue(sessions = 1) {
     turn?.child.respond(turn.id, { stopReason });
     await settle();
   };
-  /** Ends the open turn with a JSON-RPC error, leaving the session in "error". */
   const failTurn = async (sessionId = ids[0]!) => {
     const turn = open.get(sessionId);
     open.delete(sessionId);
@@ -76,7 +70,6 @@ async function mountQueue(sessions = 1) {
   const waitFrame = (pattern: RegExp) => vi.waitFor(() => expect(frame()).toMatch(pattern));
   const cancels = () => server.notifications.filter((n) => n.method === "session/cancel").length;
   const history: string[] = [];
-  /** Waits until agy has received exactly the prompts so far plus `texts`, each verbatim. */
   const expectSent = (...texts: string[]) => {
     history.push(...texts);
     return vi.waitFor(() => expect(sent()).toEqual(prompts(...history)));
@@ -174,13 +167,11 @@ describe("prompt queue (real App over JSON-RPC)", () => {
   it("running turn: queue, ↑ recall, drain, Esc/Ctrl+X interrupt, pause and resume, failed send, force-send", async () => {
     const q = await mount();
 
-    // Enter during a turn queues verbatim; one prompt per turn, in order.
     for (const text of ["first", "second", "third", "fourth"]) await q.submit(text);
     await q.waitFrame(/3 queued/);
     await q.expectSent("first");
     expect(q.frame()).toContain("› second");
 
-    // ↑ on the empty prompt pops the newest queued prompt back into the input.
     await q.key(UP);
     await q.waitFrame(/2 queued/);
     expect(q.frame()).toMatch(/> fourth/);
@@ -191,7 +182,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.expectSent("second");
     await q.waitFrame(/1 queued/);
 
-    // Esc interrupts (session/cancel), keeps the draft, and the queue pauses.
     await q.key("keep this draft");
     await q.key(ESC);
     await q.expectCancels(1);
@@ -201,13 +191,11 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.waitFrame(/1 queued · paused/);
     expect(q.frame()).toContain("keep this draft");
 
-    // Enter on an empty prompt resumes the paused queue.
     await q.key(CTRL_C);
     await q.submit("");
     await q.expectSent("third");
     await vi.waitFor(() => expect(q.frame()).not.toContain("queued"));
 
-    // A failed queued send goes back to the front, pauses, and shows a banner.
     await q.submit("will fail");
     q.failNextWith("agy went away");
     await q.finish();
@@ -215,7 +203,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.waitFrame(/Failed to send queued prompt/);
     expect(q.frame()).toMatch(/1 queued · paused/);
     expect(q.frame()).toContain("› will fail");
-    // Store activity re-runs the queue flush synchronously; a paused queue must still hold.
     await act(async () => {
       q.store.appendSystemMessage(q.ids[0]!, "store tick");
       q.store.flushActive();
@@ -225,7 +212,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.submit("");
     await q.expectSent("will fail");
 
-    // Ctrl+X interrupts even with the slash dropdown open, and keeps the text.
     await q.key("/mod");
     await q.key(CTRL_X);
     await q.expectCancels(2);
@@ -234,7 +220,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.key(CTRL_C);
     await q.finish(undefined, "cancelled");
 
-    // Ctrl+Enter with a draft cancels, waits for the turn to settle, then sends the draft.
     await q.submit("next");
     await q.expectSent("next");
     await q.key("urgent fix");
@@ -244,7 +229,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.expectSent("urgent fix");
     expect(q.frame()).not.toContain("paused");
 
-    // Ctrl+Enter on an empty prompt force-sends the queued head.
     await q.submit("queued head");
     await q.key(CTRL_ENTER);
     await q.expectCancels(4);
@@ -252,7 +236,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.expectSent("queued head");
     expect(q.frame()).not.toMatch(/\d+ queued/);
 
-    // A second force-send re-queues the earlier pending one instead of dropping it.
     await q.key("a");
     await q.key(CTRL_ENTER);
     await q.key("b");
@@ -262,7 +245,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.finish();
     await q.expectSent("a");
 
-    // Esc and Ctrl+X drop a pending force-send: the next prompt sent is the probe.
     await q.key("urgent draft");
     await q.key(CTRL_ENTER);
     await q.key(ESC);
@@ -285,12 +267,10 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.waitFrame(/1 queued/);
     expect(q.frame()).not.toContain("paused");
 
-    // Enter on an empty prompt mid-turn must not resume (send) the queue.
     await q.submit("");
     expect(q.sent()).toEqual(prompts("first"));
     expect(q.frame()).toMatch(/1 queued/);
 
-    // The client rejects before any turn starts, so the status stays idle/done, not "error".
     const sendPrompt = vi.spyOn(q.client, "sendPrompt").mockRejectedValueOnce(new Error("not connected"));
     await q.finish();
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
@@ -308,7 +288,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.submit("");
     await q.expectSent("queued one");
 
-    // A direct turn that ends in error holds the queue (shown paused) until Enter resumes it.
     await q.finish();
     await q.submit("direct");
     await q.expectSent("direct");
@@ -317,7 +296,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await vi.waitFor(() => expect(q.store.getSession(q.ids[0]!)?.status).toBe("error"));
     await q.waitFrame(/1 queued · paused/);
     expect(q.sent()).toEqual(prompts("first", "queued one", "direct"));
-    // The failed direct prompt is restored into the input; clear it, then resume.
     await q.key(CTRL_C);
     await q.submit("");
     await q.expectSent("behind error");
@@ -363,7 +341,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.submit("real one");
     await q.submit("real two");
     await q.expectCancels(1);
-    // The ping is still open: nothing else reaches agy until it settles.
     expect(q.sent().at(-1)).toEqual(prompts(".")[0]);
     if (variant === "session failure") q.store.setSessionError(id, "connection lost");
     await q.finish(id, "cancelled");
@@ -375,7 +352,6 @@ describe("prompt queue (real App over JSON-RPC)", () => {
       return;
     }
     if (variant === "failed send") {
-      // The refused prompt is kept at the front of the queue, which waits for the user.
       await q.waitFrame(/2 queued · paused/);
       expect(q.sent().at(-1)).toEqual(prompts("real one")[0]);
       return;

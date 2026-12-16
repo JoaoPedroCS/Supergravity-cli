@@ -16,9 +16,6 @@ import {
 import { type TurnCompletedEvent } from "../../src/store/session-store.js";
 import { buildHeatmapGrid } from "../../src/ui/settings/heatmap.js";
 
-// ---- local-stats ----
-// Every date is built as local noon (or a given hour) N days before the fixed "today",
-// 2026-12-07, so a DST change can never move a turn to another day.
 const day = (daysAgo: number, hour = 12): number => new Date(2026, 11, 7 - daysAgo, hour).getTime();
 
 function makeRecord(overrides: Partial<TurnStatRecord> = {}): TurnStatRecord {
@@ -109,7 +106,6 @@ describe("local-stats", () => {
     expect(loadLocalStats(filePath)).toHaveLength(loaded);
     expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacyBytes);
     expect(fs.existsSync(filePath)).toBe(loaded > 0);
-    // Later loads read the jsonl; new turns neither re-import nor modify the legacy file.
     appendLocalStat(makeRecord({ ts: 3 }), filePath);
     expect(loadLocalStats(filePath)).toHaveLength(loaded + 1);
     expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacyBytes);
@@ -238,14 +234,13 @@ describe("local-stats", () => {
           totalTokens: t[5],
         });
       const turns: TurnStatRecord[] = [
-        // Today: 2 turns across 2 models. totalTokens 0 falls back to 300 + 400 + 100 = 800.
         rec(0, 9, "s-today", "gemini-4-neon", [100, 200, 40, 10, 50, 350]),
         rec(0, 14, "s-today", "claude-opus-5-5", [300, 400, 60, 20, 100, 0]),
-        rec(6, 10, "s-6d", "gemini-4-neon", [100, 150, 0, 0, 50, 300]), // last day inside 7d
-        rec(7, 10, "s-7d", "gemini-4-neon", [200, 200, 10, 0, 0, 400]), // outside 7d, inside 30d
-        rec(29, 10, "s-29d", "claude-opus-5-5", [500, 500, 0, 0, 200, 1200]), // last day inside 30d
-        rec(30, 10, "s-30d", "claude-sonnet-5-5", [100, 100, 0, 0, 0, 200]), // outside 30d, inside the year heatmap
-        rec(400, 10, "s-old", "gemini-4-carbon", [50, 50, 0, 0, 0, 100]), // outside the heatmap, inside all
+        rec(6, 10, "s-6d", "gemini-4-neon", [100, 150, 0, 0, 50, 300]),
+        rec(7, 10, "s-7d", "gemini-4-neon", [200, 200, 10, 0, 0, 400]),
+        rec(29, 10, "s-29d", "claude-opus-5-5", [500, 500, 0, 0, 200, 1200]),
+        rec(30, 10, "s-30d", "claude-sonnet-5-5", [100, 100, 0, 0, 0, 200]),
+        rec(400, 10, "s-old", "gemini-4-carbon", [50, 50, 0, 0, 0, 100]),
       ];
 
       const summary7d = summarizeStats(turns, "7d");
@@ -260,15 +255,12 @@ describe("local-stats", () => {
         cachedWriteTokens: 30,
         thoughtTokens: 200,
         totalTokens: 350 + 800 + 300,
-        // gemini-4-neon has 2 turns (650 tokens), claude-opus-5-5 has 1 (800): most turns wins.
         favoriteModelId: "gemini-4-neon",
       });
-      // perModel sorted by totalTokens descending, tokensPerDay = totalTokens / 7
       expect(summary7d.perModel).toEqual([
         { modelId: "claude-opus-5-5", totalTokens: 800, turns: 1, tokensPerDay: 800 / 7 },
         { modelId: "gemini-4-neon", totalTokens: 650, turns: 2, tokensPerDay: 650 / 7 },
       ]);
-      // The year heatmap covers the last 365 days whatever the numeric range.
       expect(summary7d.heatmap).toEqual([
         { dateKey: "2026-11-07", tokens: 200, turns: 1 },
         { dateKey: "2026-11-08", tokens: 1200, turns: 1 },
@@ -297,7 +289,6 @@ describe("local-stats", () => {
         sessions: 6,
         totalTokens: 350 + 800 + 300 + 400 + 1200 + 200 + 100,
       });
-      // Span from 400 days ago to today inclusive = 401 days
       expect(summaryAll.perModel[0]).toEqual({
         modelId: "claude-opus-5-5",
         totalTokens: 2000,
@@ -363,7 +354,6 @@ describe("local-stats", () => {
 
   describe("computeEffortMultiplier", () => {
     let seq = 0;
-    /** `n` turns at `effort`, each spending `tokens` (0 makes every token field 0). */
     const runs = (effort: string, n: number, tokens: number, modelId = "gemini-4-neon"): TurnStatRecord[] =>
       Array.from({ length: n }, () =>
         makeRecord({
@@ -421,8 +411,6 @@ describe("local-stats", () => {
         row: "base-model variants count, other models and the token fallback are honored",
         turns: [
           ...runs("medium", 5, 1000),
-          // 6 target turns: a case/suffix variant of the model, and one whose totalTokens 0
-          // falls back to 1000 + 700 + 400 = 2100 -> mean 2100 -> 2.1x
           ...Array.from({ length: 6 }, (_, i) =>
             makeRecord({
               ts: 2000 + i,
@@ -530,7 +518,6 @@ describe("local-stats", () => {
     store.flushSync();
     expect(loadLocalStats(filePath).map((r) => r.sessionId)).toEqual(["s-1", "s-2"]);
 
-    // Without flushSync the zero-delay background flush writes the turn.
     store.recordTurn(makeEvent({ ts: 7000, sessionId: "s-3" }));
     await vi.waitFor(() => {
       expect(loadLocalStats(filePath).map((r) => r.sessionId)).toEqual(["s-1", "s-2", "s-3"]);
@@ -551,7 +538,6 @@ describe("local-stats", () => {
 
   it("caps the pending retry buffer on repeated flushSync failures, dropping oldest", () => {
     const filePath = path.join(mk(), "stats.jsonl");
-    // Make stats.jsonl a directory so flushSync repeatedly fails with EISDIR.
     fs.mkdirSync(filePath);
 
     const store = createLocalStatsStore(filePath);
@@ -560,7 +546,6 @@ describe("local-stats", () => {
       expect(() => store.flushSync()).toThrow();
     }
 
-    // Recover disk path and verify only the newest 500 entries were kept.
     fs.rmdirSync(filePath);
     store.flushSync();
     const flushed = loadLocalStats(filePath);
@@ -570,8 +555,6 @@ describe("local-stats", () => {
   });
 });
 
-// ---- heatmap ----
-// Wednesday 2026-07-15, local noon.
 const NOW = new Date(2026, 6, 15, 12).getTime();
 const key = (daysAgo: number): string => formatLocalDateKey(new Date(2026, 6, 15 - daysAgo, 12).getTime());
 
@@ -587,9 +570,7 @@ describe("buildHeatmapGrid", () => {
       NOW,
     );
     expect(grid).toHaveLength(7);
-    // Today is Wednesday (row 3), last week column.
     expect(grid[3]).toBe("░█");
-    // Thursday..Saturday of the current week are in the future.
     expect(grid[4]).toBe("· ");
     expect(grid[6]).toBe("· ");
   });

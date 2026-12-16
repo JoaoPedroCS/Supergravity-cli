@@ -18,23 +18,17 @@ import { useScrollOffset, useWindowedList } from "./use-windowed-list.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
-  /** Receives the request that was on screen, so a stale answer can be told apart. */
   onSelect: (optionId: string, shown: PendingPermission) => void;
   onCancel: () => void;
   detailLines?: readonly PermissionDetailLine[];
-  /** Rows available for the scrollable detail area (defaults to half the terminal). */
   maxDetailRows?: number;
-  /** Session cwd; paths under it render relative when the modal builds its own detail lines. */
   cwd?: string;
   columns?: number;
   rows?: number;
-  /** Chrome to keep (a short terminal drops some to keep every option visible). */
   form?: PermissionForm;
-  /** Start with no option selected, so an Enter meant for the prompt draft approves nothing. */
   hasPromptDraft?: boolean;
 }
 
-// Round border (2 columns) + paddingX={1} (2 columns) + detail left-rail (2 columns).
 const MODAL_HORIZONTAL_CHROME = 6;
 
 const DETAIL_RAIL_BORDER = {
@@ -47,13 +41,8 @@ const DETAIL_RAIL_BORDER = {
   bottomLeft: "",
 } as const;
 
-/**
- * Enter confirms only after this long with no Enter since the request appeared, so
- * type-ahead or a held key never approves it.
- */
 export const PERMISSION_ENTER_GUARD_MS = 250;
 
-/** Focus a one-time allow, else a rejection, else any non-remembered option; never "always allow". */
 function initialPermissionIndex(options: readonly PermissionOption[]): number {
   const preferences: Array<(kind: string) => boolean> = [
     (kind) => kind === "allow_once",
@@ -69,9 +58,6 @@ function initialPermissionIndex(options: readonly PermissionOption[]): number {
   return 0;
 }
 
-/**
- * Render a dynamic permission prompt modal using the options provided by `agy`.
- */
 export function PermissionModal({
   permission,
   onSelect,
@@ -86,7 +72,6 @@ export function PermissionModal({
 }: PermissionModalProps): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
   const options = permission.options;
-  // Another request joining the queue re-renders this one; only a new request resets the modal.
   const requestKey = permission.requestId ?? permission;
   const [armed, isArmed, setArmed] = useChunkSafeState(!hasPromptDraft);
   useEffect(() => setArmed(!hasPromptDraft), [requestKey, hasPromptDraft]);
@@ -110,19 +95,15 @@ export function PermissionModal({
   const compact = form === "compact";
   const detailLines = useMemo(() => {
     const lines = preparedDetailLines ?? buildPermissionDetailLines(permission, detailWidth, colorMode, cwd, semantic);
-    // The first row may be the only one on screen: it must show the command, not its label.
     return compact ? withoutLeadingLabel(lines) : lines;
   }, [preparedDetailLines, permission, detailWidth, colorMode, cwd, semantic, compact]);
   const viewportRows = Math.max(0, maxDetailRows ?? Math.max(3, Math.floor(rows / 2)));
   const overflows = detailLines.length > viewportRows;
-  // Reserve two rows for the "above"/"below" indicators when scrolling. Two rows share one
-  // indicator, and a single row marks hidden lines on its rail.
   const splitIndicators = viewportRows >= MIN_PERMISSION_DETAIL_ROWS;
   const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
   const { top: clampedScroll, handleKey: scrollDetails } = useScrollOffset(detailLines.length, visibleRows, {
     resetKey: requestKey,
   });
-  // At the top there is nothing above, so its indicator row shows one more detail line.
   const shownRows = overflows && splitIndicators && clampedScroll === 0 ? visibleRows + 1 : visibleRows;
   const linesBelow = detailLines.length - clampedScroll - shownRows;
   const shownAtRef = useRef(performance.now());

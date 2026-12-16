@@ -106,7 +106,6 @@ export interface AgentsSessionListProps {
   stepProgress?: Record<string, { done: number; total: number }>;
   sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
   builderTtl?: Readonly<Record<string, string>>;
-  /** Branch and shared-checkout marks per session (see `computeCheckoutSharing`). */
   checkoutMarks?: ReadonlyMap<string, CheckoutMark>;
   effectiveColumns: number;
   accent: string | undefined;
@@ -115,13 +114,8 @@ export interface AgentsSessionListProps {
 const SHARED_TAG = "⚠ shared";
 const SHARED_TAG_SHORT = "⚠";
 const MAX_REF_COLUMNS = 20;
-/** Title columns kept before the branch, then the word "shared", give way. */
 const TITLE_KEEP_COLUMNS = 24;
 
-/**
- * The branch and shared tag that fit beside a title of `titleLength` in `available` columns:
- * the branch goes first, then the tag shortens to ⚠ (it never goes away).
- */
 function fitCheckoutMark(
   mark: CheckoutMark | undefined,
   titleLength: number,
@@ -249,7 +243,6 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
                 : "";
             let current = isActive;
             let progressLabel = progressText;
-            // Keep the selector, title pill, attention and at least the warning glyph.
             const base = effectiveColumns - 4 - 2 - 2 - indent.length - (showBadge ? badge.badge.length + 3 : 0);
             const remaining = () =>
               base -
@@ -267,7 +260,6 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
             const titleSpace = available - checkoutFit.columns;
             const spare =
               effectiveColumns >= WIDE_AGENTS_COLUMNS ? titleSpace - Math.min(titleWidth, TITLE_KEEP_COLUMNS) : 0;
-            // Align the two right-hand columns until the row needs their space.
             const showModel = !useModelTitle && !!model && spare >= 10;
             const modelWidth = spare >= 30 ? 18 : showModel ? Math.min(18, spare - 1) : 0;
             const modelText = showModel ? truncateCells(model, modelWidth) : "";

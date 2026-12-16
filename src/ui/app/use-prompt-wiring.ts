@@ -1,9 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
-import { historyReadKeys, mergePromptHistory, type LocalHistoryStore } from "../../store/local-history.js";
+import { historyReadKeys, type LocalHistoryStore, mergePromptHistory } from "../../store/local-history.js";
 import type { PromptImage, SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
-import { copyNotice, type ClipboardTextWriter, type CopyTarget } from "../copy-targets.js";
+import { type ClipboardTextWriter, type CopyTarget, copyNotice } from "../copy-targets.js";
 import type { PendingDraft } from "../PromptInput.js";
 
 export interface UsePromptWiringOptions {

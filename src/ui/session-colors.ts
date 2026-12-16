@@ -51,12 +51,6 @@ const LEGACY_COLOR_ALIASES: Record<string, SessionAccentColor> = {
 
 const VALID_COLOR_SET: ReadonlySet<string> = new Set(SESSION_ACCENT_COLORS);
 
-/**
- * Normalize a user-supplied `/color` argument.
- * Maps `"default"` or `"reset"` (case-insensitive) to `"default"`,
- * canonical names and legacy ANSI aliases to their canonical palette name,
- * and anything else to `null`.
- */
 export function normalizeSessionColor(input: string): SessionAccentColor | "default" | null {
   const normalized = input.trim().toLowerCase();
   if (!normalized) {
@@ -71,10 +65,6 @@ export function normalizeSessionColor(input: string): SessionAccentColor | "defa
   return LEGACY_COLOR_ALIASES[normalized] ?? null;
 }
 
-/**
- * Validate a stored local color override from `sessions.json`.
- * Returns the canonical `SessionAccentColor`, or `undefined` if missing, `"default"`, or invalid.
- */
 export function resolveValidSessionColor(color: string | undefined): SessionAccentColor | undefined {
   if (!color) {
     return undefined;
@@ -86,7 +76,6 @@ export function resolveValidSessionColor(color: string | undefined): SessionAcce
   return normalized;
 }
 
-/** Resolve a canonical or legacy session color name to an Ink color for the active colorMode. */
 export function resolveSessionColorInk(
   color: string | undefined,
   colorMode: ColorMode,
@@ -107,11 +96,6 @@ export function resolveSessionColorInk(
   return background === "light" && usage === "foreground" ? ensureContrast(spec.hex, "#FFFFFF") : spec.hex;
 }
 
-/**
- * Readable foreground for a session color pill background. In truecolor, picks literal
- * black or white by WCAG contrast ratio against the pill hex (>= 4.5:1 for every swatch);
- * in 16 colors only palette names exist (draw them without bold, see `SessionLabel`).
- */
 export function getSessionPillForeground(
   color: SessionAccentColor,
   colorMode: ColorMode,

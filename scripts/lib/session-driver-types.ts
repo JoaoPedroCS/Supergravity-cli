@@ -51,7 +51,6 @@ export interface DriverBounds {
   permissionDecisionTimeoutMs?: number;
   maxOutputBytes?: number;
   maxEvents?: number;
-  /** Tear down the engine automatically on startup or wait timeout (default `true`). */
   teardownOnTimeout?: boolean;
 }
 
@@ -277,7 +276,6 @@ export interface SessionDriverOptions {
   processTarget?: DriverProcessTarget;
   outputStream?: DriverOutputTarget;
   bootstrapDeps?: Omit<EngineBootstrapDeps, "env" | "launchDir" | "signal">;
-  /** Optional direct supervisor callback for each session's FIFO permission head (unredacted). */
   onPermissionRequest?: DriverPermissionDecisionCallback;
   onEvent?: (event: DriverEvent) => void;
   onRedact?: (secret: string) => void;
@@ -383,7 +381,6 @@ export function resolveBounds(bounds?: DriverBounds): ResolvedBounds {
   };
 }
 
-/** Truncate `text` to at most `remainingBytes` UTF-8 bytes without splitting code points or surrogates. */
 export function takeUtf8Bytes(
   text: string,
   remainingBytes: number,
@@ -472,10 +469,6 @@ function latestAssistantEntry(session: SessionState) {
   return null;
 }
 
-/**
- * Diff a `SessionState` snapshot against its cursor and emit bounded output,
- * thought, tool call, permission and error events.
- */
 export function syncSessionSnapshot(
   session: SessionState,
   cursors: Map<string, SessionCursor>,

@@ -1,24 +1,24 @@
-import React from "react";
-import type { EditDraft } from "../use-external-editor.js";
-import type { ToolViewTarget } from "../tool-call-view.js";
-import type { LocalHistoryStore } from "../../store/local-history.js";
 import { useInput } from "ink";
+import React from "react";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
-import { resolveOrchestratorConfig, type LocalConfig, type LocalConfigPatch } from "../../store/local-config.js";
-import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
+import { type LocalConfig, type LocalConfigPatch, resolveOrchestratorConfig } from "../../store/local-config.js";
+import type { LocalHistoryStore } from "../../store/local-history.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
+import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { MascotState, PromptImage, SessionState } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
-import type { CopyTarget } from "../copy-targets.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
+import type { CopyTarget } from "../copy-targets.js";
+import { buildDefaultsTemplateSession, type NewSessionDefaults } from "../new-session.js";
 import type { SessionAccentColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
-import { buildDefaultsTemplateSession, type NewSessionDefaults } from "../new-session.js";
+import type { ToolViewTarget } from "../tool-call-view.js";
+import type { EditDraft } from "../use-external-editor.js";
 import type { Overlay } from "./overlay.js";
 
 const LazyHelpOverlay = React.lazy(() =>
@@ -76,7 +76,6 @@ const LazySessionsOverlay = React.lazy(() =>
 );
 
 export interface OverlayHandlers {
-  /** Closes the open overlay and clears the banner error. */
   onClose: () => void;
   onSelectModelAndEffort: (modelId: string, effort?: string) => void | Promise<void>;
   onSelectCustomOrchestrator: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
@@ -98,36 +97,27 @@ export interface OverlayHandlers {
   onUpdateConfig: (patch: LocalConfigPatch) => void;
   onRefreshQuota: () => void;
   onError: (message: string) => void;
-  /** Close the logout confirm and show its outcome as the banner. */
   onLogoutResult: (message: string) => void;
-  /** Put a draft back into the main prompt; `text` holds `[Image #N]` chips for `images`. */
   onRestorePrompt: (text: string, images?: PromptImage[]) => void;
   onCopyTarget: (target: CopyTarget) => void;
   onConfirmInit: () => void;
   onConfirmRestart: () => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
-  /** A prompt history entry was recorded (the Agents draft). */
   onHistoryRecorded?: () => void;
-  /** `/view`: `[` / `]` moved to another call. */
   onNavigateToolView: (target: ToolViewTarget) => void;
 }
 
 export interface OverlayHostProps {
   overlay: Exclude<Overlay, { kind: "setup" }>;
-  /** The active session; every overlay except `sessions` needs it. */
   session: SessionState | null;
   store: SessionStore;
   client: AcpClientLike;
-  /** The project root. */
   workspaceRoot: string;
-  /** Where new sessions open; also shown when no session is active. */
   launchFolder: string;
   columns: number;
-  /** Rows given to the full-screen sessions overlay. */
   sessionsRows: number;
   mascotState: MascotState;
   mouseEnabled?: boolean;
-  /** Rows available to pickers and panels above the prompt. */
   overlayBudgetRows: number;
   hasMessages: boolean;
   localConfig: LocalConfig;
@@ -144,13 +134,11 @@ export interface OverlayHostProps {
   appVersion?: string | undefined;
   agyVersion?: string | undefined;
   localHistoryStore?: LocalHistoryStore | undefined;
-  /** Whether a new session's first prompt may carry images (the Agents draft). */
   imagesSupported?: boolean;
   editDraft?: EditDraft;
   handlers: OverlayHandlers;
 }
 
-/** Renders the single open overlay; the caller decides it takes precedence over permission and ask-question modals. */
 function OverlayHostContent({
   overlay,
   session,

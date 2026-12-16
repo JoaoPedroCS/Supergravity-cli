@@ -21,24 +21,14 @@ import { ThinkingIndicator } from "./ThinkingIndicator.js";
 import { CODE_RAIL_BORDER, TOOL_STATUS_ICONS, ToolCallPill, toolOutcomeColor, toolResultLines } from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
-/** The mark beside an assistant turn, or `!` beside a command sgy ran locally. */
 export function entryGutter(entry: Pick<TranscriptEntry, "local">): string {
   return entry.local ? "!" : "◆";
 }
 
-/** The mark beside a system line: a failure mark for errors, a dot for notices. */
 export function systemGutter(entry: Pick<TranscriptEntry, "tone">): string {
   return entry.tone === "error" ? "✗" : "·";
 }
 
-/**
- * Maximum column width for a right-aligned user message bubble: 80% of the
- * viewport, with a 12-column floor clamped to the viewport when narrower.
- */
-/**
- * A user bubble's visible text. The store keeps what the user sent (for recall and resend);
- * hidden format characters are spelled out only here, where it is drawn and measured.
- */
 export function userBubbleText(text: string, stripChoices: boolean | undefined): string {
   return revealHiddenFormat(stripChoices ? stripTrailingNumberedChoices(text) : text, "prose");
 }
@@ -50,9 +40,7 @@ export function computeUserBubbleMaxWidth(viewportWidth: number): number {
   return Math.min(viewportWidth, Math.max(12, Math.floor(viewportWidth * 0.8)));
 }
 
-/** Tool calls shown in the activity dock / frozen checklist instead of as pills. */
 const HIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set(["update_steps"]);
-/** Hidden only when its steps parsed; a malformed payload stays a plain tool line. */
 export const isHiddenToolCall = (tc: ToolCallRecord): boolean =>
   HIDDEN_TOOL_NAMES.has(tc.name) && (tc.hasValidSteps ?? extractSteps(tc, {}) !== null);
 export const FROZEN_CHECKLIST_ROWS = 12;
@@ -75,7 +63,6 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
       {blocks.map((block, bIdx) => {
         if (block.kind === "code") {
           const tokenizedLines = tokenizeCodeLines(block.lines, block.lang, colorMode);
-          // CODE_RAIL_BORDER: left rail (1) + paddingLeft (1) = 2 columns.
           const langHeader = formatCodeLangHeader(block.lang, Math.max(1, contentWidth - 2));
           return (
             <Box
@@ -180,10 +167,6 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
   );
 });
 
-/**
- * Render model reasoning as a separate dimmed block, never mixed into the answer: a live
- * "Thinking…" indicator while it streams, else its settled `label`.
- */
 export const ThoughtBlock = memo(function ThoughtBlock({
   thought,
   label,
@@ -239,15 +222,11 @@ function classifySummaryBucket(tc: ToolCallRecord): ToolSummaryBucket {
 }
 
 export interface ToolActivitySummary {
-  /** Counts of the visible calls that ran to an end, plus any that were interrupted. */
   text: string;
-  /** The worst outcome: any failure, else any call that never settled, else success. */
   outcome: "succeeded" | "failed" | "interrupted";
-  /** Why the first failed call failed. */
   failureLines: string[];
 }
 
-/** One pass over a turn's visible tool calls for the `minimal` summary row. */
 export function summarizeToolActivity(toolCalls: readonly ToolCallRecord[]): ToolActivitySummary | null {
   const counts: Record<ToolSummaryBucket, number> = {
     read: 0,
@@ -293,7 +272,6 @@ export function summarizeToolActivity(toolCalls: readonly ToolCallRecord[]): Too
   };
 }
 
-/** A one-line summary of the visible tool calls, for `minimal` mode. */
 export function formatToolActivitySummary(toolCalls: readonly ToolCallRecord[]): string {
   return summarizeToolActivity(toolCalls)?.text ?? "";
 }
@@ -306,9 +284,6 @@ type RenderedBlock =
       node: React.JSX.Element;
     };
 
-/**
- * Format an epoch millisecond timestamp as local 24-hour `HH:MM`, or `""` when invalid.
- */
 export function formatMessageTime(ts: number): string {
   if (!Number.isFinite(ts)) {
     return "";
@@ -392,7 +367,6 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
-  /** Width beside the assistant gutter (glyph and gap). */
   const blockWidth = Math.max(1, contentWidth - 2);
   const renderSteps = (steps: TaskStep[]): React.JSX.Element =>
     !isStreaming && !transcriptExpanded && steps.length > 0 ? (

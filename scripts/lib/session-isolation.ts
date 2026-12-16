@@ -32,39 +32,25 @@ export class SessionDriverError extends Error {
 }
 
 export interface SessionIsolationOptions {
-  /** Explicit `--cwd` folder resolved through the shared CLI resolver. */
   cwd?: string;
-  /** Optional base folder for resolving a relative `cwd`. */
   cwdBase?: string | (() => string);
-  /** Existing private scenario state home to reuse across restart/resume. */
   stateHome?: string;
-  /** Base environment cloned before pinning `XDG_STATE_HOME` (defaults to `process.env`). */
   baseEnv?: NodeJS.ProcessEnv;
-  /** Platform override (primarily for tests). */
   platform?: NodeJS.Platform;
 }
 
 export interface SessionIsolationCleanupOptions {
-  /** Keep an owned `stateHome` on disk (e.g. for cross-process restart/resume). */
   keepState?: boolean;
-  /** Keep an owned disposable `workspaceDir` on disk. */
   keepWorkspace?: boolean;
 }
 
 export interface SessionIsolation {
-  /** Private `XDG_STATE_HOME` root allocated before state migration. */
   readonly stateHome: string;
-  /** Resolved Supergravity state dir (`<stateHome>/supergravity`) for history, stats, debug and locks. */
   readonly stateDir: string;
-  /** Resolved session workspace folder (explicit `--cwd` or separate disposable folder). */
   readonly workspaceDir: string;
-  /** True when this handle allocated `stateHome` and may remove it on cleanup. */
   readonly ownsStateHome: boolean;
-  /** True when this handle allocated a disposable `workspaceDir` and may remove it on cleanup. */
   readonly ownsWorkspace: boolean;
-  /** Cloned environment pinned to `stateHome` so migration and stores never touch user state. */
   readonly env: NodeJS.ProcessEnv;
-  /** Idempotent synchronous cleanup of directories owned by this handle. */
   cleanup(options?: SessionIsolationCleanupOptions): void;
 }
 
@@ -79,9 +65,7 @@ function realPathOrSelf(dirPath: string): string {
 function removeDirQuiet(dirPath: string): void {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5 });
-  } catch {
-    // Best-effort cleanup of temp directories.
-  }
+  } catch {}
 }
 
 const SCENARIO_MARKER = ".sgy-driver-state";
@@ -112,17 +96,9 @@ function validateExistingStateHome(raw: string): string {
   return real;
 }
 
-/**
- * Allocate an isolated temporary state home (before migration runs) and a separate
- * disposable workspace by default, or validate an explicit `--cwd` via the shared
- * CLI resolver and/or reuse a scenario's own state home.
- *
- * Never inspects agy private storage and never modifies the caller's global state home.
- */
 export function allocateSessionIsolation(options: SessionIsolationOptions = {}): SessionIsolation {
   const platform = options.platform ?? process.platform;
 
-  // Validate explicit `--cwd` first so bad invocations leave no temp directories behind.
   let workspaceDir: string;
   let ownsWorkspace = false;
   if (options.cwd !== undefined) {
@@ -153,9 +129,7 @@ export function allocateSessionIsolation(options: SessionIsolationOptions = {}):
       if (platform !== "win32") {
         try {
           fs.chmodSync(stateHome, 0o700);
-        } catch {
-          // Ignore chmod failures on filesystems that don't support POSIX modes.
-        }
+        } catch {}
       }
     }
   } catch (error) {

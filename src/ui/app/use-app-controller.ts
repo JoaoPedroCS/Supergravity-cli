@@ -1,12 +1,12 @@
+import { type DOMElement, useBoxMetrics } from "ink";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useBoxMetrics, type DOMElement } from "ink";
 import { findPendingAskQuestions } from "../../store/ask-question.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import type { OrchestratorConfig } from "../../store/local-config.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { SessionState } from "../../types/acp.js";
-import type { AppProps } from "../App.js";
 import { activityDockRows } from "../ActivityDock.js";
+import type { AppProps } from "../App.js";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
 import { computeCheckoutSharing, mergeOpenSessionBadges, refLabel } from "../checkout-sharing.js";
 import { bannerRows } from "../ErrorBanner.js";
@@ -14,10 +14,11 @@ import { Header } from "../Header.js";
 import { MASCOT_MIN_COLUMNS } from "../layout-rect.js";
 import { newSessionDefaultsFromConfig } from "../new-session.js";
 import { buildLiveBuilders, buildOrchestratorArtPair, buildOrchestratorFooterStatus } from "../orchestrator-display.js";
-import { buildPermissionDetailLines } from "../permission-details.js";
 import type { PromptInputHandle } from "../PromptInput.js";
+import { buildPermissionDetailLines } from "../permission-details.js";
 import { queuedPromptRows } from "../QueuedPrompts.js";
 import { resolveValidSessionColor } from "../session-colors.js";
+import { useTerminalSize } from "../text-layout.js";
 import {
   mapStatusToMascot,
   resolveColorMode,
@@ -25,7 +26,6 @@ import {
   resolveSemanticPalette,
   type ThemeBackground,
 } from "../theme.js";
-import { useTerminalSize } from "../text-layout.js";
 import { useExternalEditor } from "../use-external-editor.js";
 import type { MainPromptSharedProps } from "./MainPrompt.js";
 import { isBlockingOverlay } from "./overlay.js";
@@ -83,9 +83,6 @@ export function useAppController(props: AppProps) {
   } = props;
   const activeSession = useActiveSession(store);
   const launchFolder = props.launchFolder ?? workspaceRoot;
-  // The folder the active session works in: `@` mentions, pasted relative paths and transcript
-  // path labels resolve from here. The prompt is not keyed by session, so its key says when
-  // the session or folder changed and reads still in flight must be dropped.
   const sessionFolder = activeSession?.cwd || launchFolder;
   const promptSessionKey = `${activeSession?.sessionId ?? ""}\u0000${sessionFolder}`;
   const localMeta = useLocalMeta(store);
@@ -216,8 +213,6 @@ export function useAppController(props: AppProps) {
     activeSession,
   });
 
-  // Keep open and unloaded persisted sessions' checkouts cached for the chat sharing warning
-  // without re-reading folders that already have a result or an active lookup.
   const allOpenBadges = useMemo(
     () => mergeOpenSessionBadges(badges, openSessions.persistedSessions, localMeta, (cwd) => store.getCheckout(cwd)),
     [badges, openSessions.persistedSessions, localMeta, store],
@@ -233,7 +228,6 @@ export function useAppController(props: AppProps) {
   useEffect(() => {
     if (overlay?.kind === "sessions") return;
     store.ensureCheckouts(unloadedCheckoutCwds);
-    // checkoutFolderKey changes only when the set of open/unloaded folders changes.
   }, [store, checkoutFolderKey, overlay?.kind]);
 
   const sharedCheckoutWarning = useMemo(() => {
@@ -338,7 +332,6 @@ export function useAppController(props: AppProps) {
         }
       : {}),
   });
-  // Queued prompts keep their rows first; the activity dock gives up rows before them.
   const queueRows = Math.min(queuedPromptRows(activeQueue.length), layout.dockMaxRows);
 
   let queuedPromptCount = 0;
@@ -347,7 +340,6 @@ export function useAppController(props: AppProps) {
   const activeBackgroundTaskCount = countActiveBackgroundTasks(store, client.orchestrator);
   const { exitNotice } = useCtrlCExit({
     exitWindowMs: ctrlCExitWindowMs,
-    // The too-small screen hides the prompt and picker, so Ctrl+C never clears them unseen.
     overlayOpen: hasOverlay || searching || layout.tooSmall,
     askOpen: !layout.tooSmall && pendingAskQuestions !== null,
     queuedPromptCount,

@@ -12,11 +12,6 @@ function entryState(entry: string): InputState {
   return { ...EMPTY_STATE, value: entry, cursor: entry.length };
 }
 
-/**
- * ↑/↓ once the caret cannot move to another visual row: walk the history (↑ first jumps
- * to the start of a non-empty draft), or collapse to the draft's boundary. Returns null
- * when nothing changes.
- */
 export function stepHistory(
   current: InputState,
   direction: -1 | 1,

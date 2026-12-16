@@ -23,11 +23,6 @@ function hasPersistableContent(session: SessionState): boolean {
   return session.entries.length > 0 || session.firstPrompt !== undefined || session.activeTurn !== null;
 }
 
-/**
- * Tracks workspace open sessions in `open-sessions.json` so they can be lazily
- * restored in the Agents view on a fresh launch without calling `session/list`
- * or `session/load`.
- */
 export function useOpenSessions({
   store,
   openSessionsStore: providedStore,

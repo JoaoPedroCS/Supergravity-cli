@@ -11,10 +11,6 @@ function stopRgb(color: string | undefined): readonly [number, number, number] {
   return (color ? parseHexRgb(color) : null) ?? DEFAULT_RGB;
 }
 
-/**
- * Gradient for quota usage percentages derived from the active semantic palette
- * (working → success → usageLow → usageHigh).
- */
 export function usageColor(percent: number, colorMode: ColorMode, palette?: SemanticPalette): string | undefined {
   if (colorMode === "none") return undefined;
   const pct = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
@@ -42,7 +38,6 @@ export function usageColor(percent: number, colorMode: ColorMode, palette?: Sema
 
 export type ContextLevel = 0 | 1 | 2 | 3;
 
-/** Context usage step as a percent of the auto-compact window: 0 calm (also NaN), 3 at or past 90%. */
 export function contextLevel(percent: number): ContextLevel {
   if (!(percent > 25)) return 0;
   if (percent <= 50) return 1;
@@ -50,7 +45,6 @@ export function contextLevel(percent: number): ContextLevel {
   return 3;
 }
 
-/** Color for a context level; level 0 has no color so the text stays at normal brightness. */
 export function contextLevelColor(
   level: ContextLevel,
   colorMode: ColorMode,

@@ -53,12 +53,10 @@ export interface ToolCallDiff {
   path: string;
   oldText: string | null;
   newText: string;
-  /** Precomputed collapsed diff & counts when raw texts exceeded the memory cap. */
   precomputed?: {
     added: number;
     removed: number;
     ops: readonly CollapsedDiffOp[];
-    /** Collapsed ops past the stored ones: dropped on arrival, never shown anywhere. */
     omittedOps?: number;
   };
 }
@@ -79,20 +77,10 @@ export interface ToolCallRecord {
   diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };
-  /**
-   * Text content blocks of the call (errors, results), control codes stripped, at most 4096
-   * UTF-16 units. A longer text keeps its first and last 2048 units; `resultTextCut` is then
-   * the offset in `resultText` where the dropped middle was.
-   */
   resultText?: string;
   resultTextCut?: number;
-  /** The shell command, from the newest input that carried one (`args` or `rawInput`). */
   command?: string;
   local?: true;
-  /**
-   * Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished.
-   * Kept when a later update settles the call; the settled status then wins.
-   */
   interrupted?: boolean;
 }
 
@@ -102,41 +90,31 @@ export interface PermissionOption {
   kind: string;
 }
 
-/** An image attached to a prompt, sent as an ACP `image` content block. */
 export interface PromptImage {
-  /** Base64-encoded image bytes. */
   data: string;
   mimeType: string;
 }
 
-/** Extra prompt content beyond the plain text. */
 export interface PromptAttachments {
   images?: PromptImage[];
-  /** What the transcript shows for the user turn (the input with its `[Image #N]` chips). */
   displayText?: string;
-  /** Send the image blocks before the text block (the user put the image first). */
   imagesFirst?: boolean;
-  /** Internal planner cache keepalive turn; hidden from the rendered transcript. */
   internalKeepalive?: boolean;
 }
 
-/** Tool-call content shown in the permission modal (ACP `toolCall.content`). */
 export type PermissionContent =
   { kind: "text"; text: string } | { kind: "diff"; path: string; oldText: string | null; newText: string };
 
 export interface PendingPermission {
   sessionId: string;
   toolCallId: string;
-  /** Unique per-request identity assigned by `PermissionBroker` (disambiguates queued requests). */
   requestId?: string;
   title?: string;
   name?: string;
   rawInput?: unknown;
   content?: PermissionContent[];
   options: PermissionOption[];
-  /** 1-based position of this request in the session's pending queue. */
   queuePosition?: number;
-  /** Total pending permission requests queued for this session. */
   queueLength?: number;
 }
 
@@ -151,23 +129,11 @@ export interface TranscriptEntry {
   role: "user" | "assistant" | "system";
   text: string;
   toolCalls: ToolCallRecord[];
-  /**
-   * Timeline of assistant turn events in arrival order (merges consecutive text/thought
-   * chunks). Always `[]` for user and system entries. For assistant entries, `text` is the
-   * concatenation of the `text` blocks.
-   */
   blocks: TurnBlock[];
   hideNumberedChoices?: boolean;
-  /** Epoch milliseconds when the message was sent (user) or completed (assistant). */
   timestamp?: number;
-  /** When true, omit from the rendered chat transcript (e.g. internal cache keepalive turns). */
   hidden?: boolean;
-  /** System entries only: render as a failure instead of a muted notice. */
   tone?: "error";
-  /**
-   * A `!` command sgy ran itself: a system entry holding one execute call. Never sent to agy,
-   * never matched by agy's tool updates, dropped when the transcript is rebuilt.
-   */
   local?: true;
 }
 
@@ -204,53 +170,37 @@ export interface SessionMetadata {
   availableModes: AvailableMode[];
   thoughtLevel: string;
   availableThoughtLevels: AvailableThoughtLevel[];
-  /** Per-model supported thought levels derived from ACP `models` and `configOptions`. */
   modelThoughtLevels?: Record<string, string[]>;
 }
 
-/**
- * How far a Planner's `delegate_task` bridge got with agy: the session request carried the
- * shim (attached), the shim authenticated (connected), agy called `tools/list` (listed).
- */
 export type OrchestratorLink = "attached" | "connected" | "listed";
 
 export type BackgroundTaskStatus = "queued" | "running" | "completed" | "error" | "cancelled" | "escalated";
 
-/**
- * Runtime-only summary of a background Builder task owned by a Planner session.
- * Published to `SessionState.backgroundTasks` so UI components can display active work
- * and completion state without polling the orchestrator.
- */
 export interface BackgroundTaskSummary {
   taskId: string;
   parentSessionId: string;
   status: BackgroundTaskStatus;
-  /** Short sanitized preview of the delegated task. */
   taskPreview: string;
   childSessionId?: string;
   createdAt: number;
   startedAt?: number;
   completedAt?: number;
-  /** Short sanitized terminal error or last_error, when present. */
   error?: string;
 }
 
 export interface SessionState extends SessionMetadata {
   sessionId: string;
   cwd: string;
-  /** Extra folders attached with `/add-dir`; passed on load, resume, fork and recovery. */
   additionalDirectories: string[];
   title?: string;
-  /** Cached text of the first non-whitespace user prompt in `entries`. */
   firstPrompt?: string;
   status: SessionStatus;
   availableCommands: AvailableCommand[];
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;
-  /** Live task checklist (agy `update_steps` / ACP `plan`); replaced on every update. */
   taskSteps: TaskStep[] | null;
   pendingPermission: PendingPermission | null;
-  /** Normalized stopReason of the most recently completed turn (`undefined` while running or after interrupt/error). */
   lastStopReason?: string;
   turnUsage: TurnUsage | null;
   sessionUsage?: SessionUsageTotals;
@@ -259,11 +209,8 @@ export interface SessionState extends SessionMetadata {
   role?: "planner" | "builder";
   parentSessionId?: string;
   lastActivityAt?: number;
-  /** Runtime only, never persisted: set by the orchestrator for attached Planners. */
   orchestratorLink?: OrchestratorLink;
-  /** Runtime only, never persisted: background Builder tasks owned by this Planner. */
   backgroundTasks?: readonly BackgroundTaskSummary[];
-  /** Runtime only, never persisted: an unfinished escape held back from the active turn's last chunk. */
   heldEscape?: HeldEscape;
 }
 
@@ -281,7 +228,6 @@ export interface BadgeSummary {
   overrideTitle?: string;
   firstPrompt?: string;
   cwd: string;
-  /** The folder's checkout, once looked up (Agents view only; never persisted). */
   checkout?: CheckoutInfo;
   status: SessionStatus;
   badge: SessionBadge;

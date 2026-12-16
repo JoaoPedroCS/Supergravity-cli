@@ -9,29 +9,22 @@ import { resolveSessionColorInk, resolveValidSessionColor } from "./session-colo
 
 export interface TaskChecklistProps {
   steps: TaskStep[];
-  /** Total rows available, header and overflow marker included. */
   maxRows: number;
-  /** Turn still running: header reads `n/m steps · Working...`. */
   running?: boolean;
   accentColor?: string;
   clock?: AnimationClock;
 }
 
-/** Visible slice `[start, end)` of the steps; the rest collapse into markers. */
 export function checklistWindow(steps: TaskStep[], maxRows: number): { start: number; end: number } {
   const n = steps.length;
   if (n + 1 <= maxRows) return { start: 0, end: n };
   let active = steps.findIndex((s) => s.status === "in_progress");
   if (active < 0) active = steps.findIndex((s) => s.status === "pending");
   if (active < 0) active = n - 1;
-  // Degenerate: only header + the active row fit (no markers).
   if (maxRows <= 2) return maxRows === 2 ? { start: active, end: active + 1 } : { start: 0, end: 0 };
-  // Collapse the earliest steps first (one marker).
   const hidden = n - (maxRows - 2);
   if (hidden >= 1 && hidden <= active) return { start: hidden, end: n };
-  // Otherwise collapse trailing steps too, keeping the active step visible.
   if (active === 0) return { start: 0, end: maxRows - 2 };
-  // Three rows: header + earlier marker + the active row.
   if (maxRows === 3) return { start: active, end: active + 1 };
   const visible = Math.max(1, maxRows - 3);
   return { start: active, end: Math.min(n, active + visible) };
@@ -53,17 +46,14 @@ const STEP_STATUS_GLYPHS: Record<Exclude<TaskStep["status"], "in_progress">, str
   cancelled: "⊘",
   pending: "○",
 };
-/** Shown for an in-progress step once its turn has ended and the list is frozen. */
 const FROZEN_STEP_GLYPH = "◌";
 
-/** One line for a finished checklist: `Tasks 2/3 · 1 failed`. */
 export function formatChecklistSummary(steps: TaskStep[]): string {
   const { done, total } = stepProgress(steps);
   const failed = steps.filter((step) => step.status === "failed").length;
   return `Tasks ${done}/${total}${failed > 0 ? ` · ${failed} failed` : ""}`;
 }
 
-/** Resolve step glyph/title colors so completed steps stay subtle while active steps stand out. */
 export function resolveTaskStepStyle(
   status: TaskStep["status"],
   accentOverride: string | undefined,

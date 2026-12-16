@@ -3,9 +3,6 @@ import { resolveColorMode } from "./theme.js";
 
 export const DEFAULT_ANIMATION_INTERVAL_MS = 120;
 
-/**
- * Determine whether terminal animations should run for the given environment and TTY state.
- */
 export function animationsEnabled(
   env: NodeJS.ProcessEnv = process.env,
   isTTY: boolean = Boolean(process.stdout.isTTY),
@@ -19,9 +16,6 @@ export interface AnimationClockOptions {
   enabled?: boolean | (() => boolean);
 }
 
-/**
- * Shared auto-stopping animation clock that runs a single interval only while subscribed and enabled.
- */
 export class AnimationClock {
   private readonly intervalMs: number;
   private readonly enabled: boolean | (() => boolean);
@@ -50,7 +44,6 @@ export class AnimationClock {
     return this.timer !== null;
   }
 
-  /** Start or stop the timer after `enabled` changed, and let subscribers re-read the tick. */
   sync(): void {
     const wasRunning = this.timer !== null;
     if (this.listeners.size > 0 && this.isEnabled()) {
@@ -112,17 +105,11 @@ export const sharedAnimationClock = new AnimationClock({
   enabled: () => !reducedMotionPreferred && animationsEnabled(process.env, Boolean(process.stdout.isTTY)),
 });
 
-/** Apply the `reducedMotion` setting to the shared clock. */
 export function setReducedMotion(reduced: boolean): void {
   reducedMotionPreferred = reduced;
   sharedAnimationClock.sync();
 }
 
-/**
- * Subscribe to the animation clock while `active`. The clock's timer runs only while it is
- * enabled, so a disabled clock costs nothing, and turning it back on resumes every subscriber.
- * Returns `0` when inactive or disabled.
- */
 export function useAnimationTick(active: boolean, clock: AnimationClock = sharedAnimationClock): number {
   const subscribe = useCallback(
     (onStoreChange: () => void) => {

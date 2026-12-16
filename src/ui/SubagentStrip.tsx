@@ -12,7 +12,6 @@ export interface LiveBuilderItem {
   active: boolean;
   cold: boolean;
   remainingSeconds: number;
-  /** Sanitized short preview of the active background task assigned to this Builder. */
   taskPreview?: string;
 }
 
@@ -22,7 +21,6 @@ export interface PendingBackgroundTaskItem {
   taskPreview: string;
 }
 
-/** Active background tasks not already represented by a `LiveBuilderItem` (queued or starting). */
 export function pendingBackgroundTasks(
   backgroundTasks: readonly BackgroundTaskSummary[] | undefined,
   liveBuilders: readonly LiveBuilderItem[] = [],
@@ -48,7 +46,6 @@ export function formatRemainingTtl(remainingSeconds: number, cold = false): stri
   return `${Math.ceil(remainingSeconds)}s left`;
 }
 
-/** Non-swarm subagent calls still running (pending or in progress). */
 export function runningSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRecord[] {
   return toolCalls.filter(
     (tc) =>
@@ -56,12 +53,10 @@ export function runningSubagents(toolCalls: readonly ToolCallRecord[]): ToolCall
   );
 }
 
-/** Swarm agent calls (all statuses kept visible while the turn is active). */
 export function swarmSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRecord[] {
   return toolCalls.filter((tc) => tc.subagent !== undefined && tc.name === "swarm");
 }
 
-/** Total rows the SubagentStrip wants (live builders + pending background tasks + running subagents + swarm header/rows). */
 export function subagentStripRows(
   toolCalls: readonly ToolCallRecord[],
   liveBuilders: readonly LiveBuilderItem[] = [],
@@ -153,7 +148,6 @@ function renderSwarmAgent(tc: ToolCallRecord, semantic: SemanticPalette): React.
   );
 }
 
-/** Live builders + pending background tasks + swarm checklist section + running subagent rows; hidden when empty. */
 export const SubagentStrip = React.memo(function SubagentStrip({
   toolCalls,
   running: runningProp,

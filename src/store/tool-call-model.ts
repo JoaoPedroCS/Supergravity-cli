@@ -30,10 +30,6 @@ export function isUnfinishedToolCall(tc: ToolCallRecord): boolean {
 
 export type ToolCallOutcome = "running" | "pending" | "succeeded" | "failed" | "interrupted";
 
-/**
- * What a call amounts to for display: a completed command with a non-zero exit failed, and a
- * late completing update overrides `interrupted`.
- */
 export function toolCallOutcome(tc: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">): ToolCallOutcome {
   switch (tc.status) {
     case "in_progress":
@@ -49,7 +45,6 @@ export function toolCallOutcome(tc: Pick<ToolCallRecord, "status" | "interrupted
   }
 }
 
-/** Return candidate input objects (`update.args`, `update.rawInput`, `record.rawInput`) in priority order. */
 export function toolInputRecords(
   record: Pick<ToolCallRecord, "rawInput"> | undefined,
   update?: Record<string, unknown>,
@@ -65,10 +60,8 @@ export function toolInputRecords(
   return out;
 }
 
-/** Input keys that hold a shell command; agy 1.5 sends `CommandLine`. */
 const COMMAND_INPUT_KEYS = ["CommandLine", "command", "cmd"] as const;
 
-/** The command this update carries, in `toolInputRecords` priority order (not the record's own). */
 function parseCommand(u: Record<string, unknown>): string | undefined {
   for (const src of toolInputRecords(undefined, u)) {
     for (const key of COMMAND_INPUT_KEYS) {
@@ -110,9 +103,7 @@ const MAX_PRECOMPUTED_DIFF_OPS = 250;
 
 const MAX_RESULT_TEXT_CHARS = 4096;
 const RESULT_TEXT_HALF = MAX_RESULT_TEXT_CHARS / 2;
-/** Room past the cap for a sequence cut at the scan window's edge. */
 const STRIP_MARGIN = 64;
-/** Bound the work on output that is almost all escapes (spinners, progress bars). */
 const MAX_STRIP_WINDOW = MAX_RESULT_TEXT_CHARS * 64;
 
 interface ResultText {
@@ -138,11 +129,6 @@ function parseResultText(content: unknown): ResultText | undefined {
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
-/**
- * Strip escapes from the start of `raw`. Escapes can be most of a coloured output, so the
- * window doubles until the stripped text runs past `cap` (with room for a sequence cut at
- * the window's edge), covers it all, or reaches the bound.
- */
 function stripHead(raw: string, cap: number): { text: string; whole: boolean } {
   let end = cap * 2;
   for (;;) {
@@ -176,11 +162,6 @@ function stripTail(raw: string, cap: number): string {
   }
 }
 
-/**
- * Keep the whole text when it fits, else its first and last halves (never a lone surrogate).
- * The cap counts source characters; hidden format characters are spelled out after the cut,
- * in each half on its own, so `cut` stays at the real cut and never splits a `\uXXXX`.
- */
 function boundResultText(raw: string): ResultText {
   const head = stripHead(raw, MAX_RESULT_TEXT_CHARS);
   if (head.whole && head.text.length <= MAX_RESULT_TEXT_CHARS) return { text: revealHiddenFormat(head.text, "all") };
@@ -236,13 +217,8 @@ function parseToolDiffs(content: unknown): {
   };
 }
 
-/** Tool names agy uses to start subagents (`invoke_subagent` observed on 1.5.25). */
 const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set(["invoke_subagent", "run_workflow", "swarm"]);
 
-/**
- * Subagent info for a subagent-starting tool call, else null. The role is the
- * first non-empty of args.Role, args.TypeName, args.toolSummary and the title.
- */
 export function extractSubagent(
   toolCall: Pick<ToolCallRecord, "name" | "title" | "rawInput">,
   raw: Record<string, unknown>,
@@ -262,10 +238,6 @@ export function extractSubagent(
   return { role };
 }
 
-/**
- * Pure parse of an ACP `tool_call` / `tool_call_update` payload, merged over any
- * existing record. Malformed fields are ignored; it never throws.
- */
 export function parseToolCall(update: Record<string, unknown>, existing?: ToolCallRecord): ToolCallRecord {
   const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : (existing?.toolCallId ?? "");
   const name = typeof update.name === "string" ? update.name : (existing?.name ?? "");

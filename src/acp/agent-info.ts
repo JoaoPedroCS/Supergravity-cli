@@ -12,7 +12,6 @@ export interface AgentInfo {
   sessionCapabilities: { fork: boolean; resume: boolean; additionalDirectories: boolean };
 }
 
-/** A capability is advertised when its key is present and neither null nor false. */
 function advertised(record: unknown, key: string): boolean {
   if (!isRecord(record)) {
     return false;
@@ -21,7 +20,6 @@ function advertised(record: unknown, key: string): boolean {
   return value !== undefined && value !== null && value !== false;
 }
 
-/** Parse the `initialize` response into the facts the client gates features on. Never throws. */
 export function parseInitializeResponse(raw: unknown): AgentInfo {
   const root = isRecord(raw) ? raw : {};
   const caps = isRecord(root.agentCapabilities) ? root.agentCapabilities : {};
@@ -54,11 +52,6 @@ export interface AccountTier {
   id?: string;
 }
 
-/**
- * Read `_meta.antigravity.tier` from a session response. The `initialize` response only
- * carries `tier: true`, so a tier counts only when it is an object with a string `name`.
- * `upgradeUri` is deliberately ignored: it is never stored or opened.
- */
 export function parseAccountTier(meta: unknown): AccountTier | null {
   if (!isRecord(meta) || !isRecord(meta.antigravity)) {
     return null;
@@ -72,5 +65,4 @@ export function parseAccountTier(meta: unknown): AccountTier | null {
 
 export const LOGOUT_UNSUPPORTED_MESSAGE = "This agy version doesn't support logout over ACP";
 export const LOGGED_OUT_MESSAGE = "Logged out of agy. Run agy to log in again, then restart sgy.";
-/** Shown when the user tries to attach an image but agy did not advertise image prompts. */
 export const IMAGES_UNSUPPORTED_MESSAGE = "Images aren't supported by this agy version";
