@@ -200,5 +200,18 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - A handwritten layer scanner missed regexes after `=>`, parenthesized or asserted dynamic specifiers, inherited `Object.prototype` names, and implicit JSX `react/jsx-runtime` imports; parsing with `@babel/parser` and `@babel/types` before type erasure closed those gaps.
   - Cold isolated runs exposed OSC 11 split-reply ordering races in the alternate-screen test and late exits in preflight signal tests; fixtures now synchronize on OSC 11 fallback or the rendered exit notice and await `main` before restoring spies.
 
+### 0.8.2 — internal headless session driver ([PR #15](https://github.com/JoaoPedroCS/Supergravity-cli/pull/15), `e6c8efa`, 15 December 2026)
+
+- `npm --silent run headless -- -p "ping" --json` runs one prompt through the shared engine from a source checkout. The scripts stay outside the npm package. Both installed CLI names remain TTY-only at 0.8.0.
+- The driver creates a private state home before migration and a disposable workspace unless given `--cwd`. It supports parallel sessions, restart, resume, cancellation, named event waits and a Planner follow-up while a Builder runs.
+- Unattended runs default to `default` or `plan`. The driver verifies requested settings and checks the effective mode before sending. Builders must match the Planner's mode. Only a direct supervisor callback can approve an unambiguous `allow_once` option for the current request.
+- The internal v1 NDJSON stream ends with one result. Exit 0 requires a clean turn with no outstanding work or input. Runtime failures exit 1, invocation or preflight failures exit 2, and blocked permissions or questions exit 3.
+- **Difficulties**
+  - Settings RPCs can stall after engine startup. Keep the deadline through verification and reserve each session during prompt preparation.
+  - A bridge token can span multiple output updates. Combine bounded text per session before redaction and keep a UTF-8 prefix when truncating.
+  - Resolving a permission request only queues the SDK reply. Cancel the turn after dispatch and await its bounded result before teardown. Preserve the original blocked input, including questions from unfocused Builders.
+  - A Git process refreshing the Agents view could hold a temporary folder open on Windows. Headless sessions skip those lookups.
+  - A single event-loop yield cannot establish that a delegation reached the queue. Cancellation tests wait for a subsequent response on the same MCP socket.
+
 ## Next
 Planned versions live in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
