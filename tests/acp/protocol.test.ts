@@ -2766,6 +2766,7 @@ interface McpTestClient {
   callTaskStatus(args: Record<string, unknown>): Promise<Record<string, unknown>>;
   callTaskCancel(args: Record<string, unknown>): Promise<Record<string, unknown>>;
   listTools(): Promise<unknown>;
+  waitForDispatch(): Promise<void>;
   close(): void;
 }
 
@@ -2850,6 +2851,10 @@ async function connectMcpClientFromNewSession(newSessionParams: Record<string, u
   return {
     async listTools() {
       return (await request("tools/list")).result;
+    },
+    async waitForDispatch() {
+      // The bridge dispatches frames in socket order, even while earlier calls await a slot.
+      await request("tools/list");
     },
     callTool,
     callDelegateTask(args) {
@@ -4069,6 +4074,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
 
     const activeCall = mcp.callDelegateTask({ task: "long task" });
     const queuedCall = mcp.callDelegateTask({ task: "queued task" });
+    await mcp.waitForDispatch();
 
     await vi.waitFor(() => {
       expect(activePrompts.size).toBe(1);
@@ -4898,7 +4904,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       expect(childPromptCount).toBeGreaterThan(promptsBefore3);
     });
     const queuedP = mcp.callDelegateTask({ task: "queued task" });
-    await new Promise((r) => setTimeout(r, 20));
+    await mcp.waitForDispatch();
     client.orchestrator.cancelAllDelegations();
     const queuedRes = await queuedP;
     expect(queuedRes.status).toBe("cancelled");
@@ -4970,8 +4976,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const runningP = ctx.mcp.callDelegateTask({ task: "running before disable" });
     await vi.waitFor(() => expect(heldPrompts).toHaveLength(1));
     const queuedP = ctx.mcp.callDelegateTask({ task: "queued before disable" });
-    // Yield a microtask so the queued call enters OrchestratorManager's FIFO queue.
-    await new Promise((r) => setImmediate(r));
+    await ctx.mcp.waitForDispatch();
 
     // Disable orchestrator while running + queued work exist on a live Planner.
     ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 1 });
