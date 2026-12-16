@@ -4730,11 +4730,20 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(listed).toEqual([{ sessionId: "  opaque:valid/1  ", cwd: "/repo/sub", title: "valid" }]);
   });
 
-  it("frees the orchestrator slot when session/new is rejected", async () => {
+  it.each<{ name: string; respond: FakeAgyHandlers["onSessionNew"]; error: RegExp }>([
+    {
+      name: "is rejected",
+      respond: (msg, child) => child.respondError(msg.id!, -32603, "new failed"),
+      error: /new failed/,
+    },
+    {
+      name: "returns an invalid session ID",
+      respond: (msg, child) => child.respond(msg.id!, { sessionId: "__proto__" }),
+      error: /Invalid session\/new sessionId/,
+    },
+  ])("frees the orchestrator slot when session/new $name", async ({ respond, error }) => {
     const { server, client } = createConnectedClient(
-      {
-        onSessionNew: (msg, child) => child.respondError(msg.id!, -32603, "new failed"),
-      },
+      { onSessionNew: respond },
       { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
     );
     cleanups.push(async () => {
@@ -4743,7 +4752,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     });
     await client.start();
     const unbind = vi.spyOn(client.orchestrator, "unbindSlot");
-    await expect(client.createSession(absPath("/repo"))).rejects.toThrow("new failed");
+    await expect(client.createSession(absPath("/repo"))).rejects.toThrow(error);
     const env = (server.requests[1]!.params.mcpServers as Array<{ env: Array<{ name: string; value: string }> }>)[0]!
       .env;
     expect(unbind).toHaveBeenCalledWith(env.find((e) => e.name === "SUPERGRAVITY_PARENT_SESSION_ID")!.value);

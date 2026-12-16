@@ -306,15 +306,16 @@ export class AcpClient {
       ? await this.orchestrator.getMcpServersForNewSession()
       : { slotId: undefined, mcpServers: [] };
     let response: RawNewSessionResponse;
+    let sessionId: SessionId;
     try {
       response = await conn.agent.request<RawNewSessionResponse>(methods.agent.session.new, { cwd, mcpServers });
+      sessionId = requireSessionId(response?.sessionId, "session/new sessionId");
     } catch (error) {
       if (slotId) {
         this.orchestrator.unbindSlot(slotId);
       }
       throw error;
     }
-    const sessionId = requireSessionId(response?.sessionId, "session/new sessionId");
     const metadata = extractSessionMetadata(response);
     this.store.upsertSession(createSessionState(sessionId, cwd, metadata));
     this.noteAccountTier(response);
