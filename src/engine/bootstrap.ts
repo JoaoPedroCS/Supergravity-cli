@@ -20,6 +20,7 @@ import { createLocalHistoryStore, type LocalHistoryStore } from "../store/local-
 import { createLocalOpenSessionsStore, type LocalOpenSessionsStore } from "../store/local-open-sessions.js";
 import { createLocalSessionMetaStore, type LocalSessionMetaStore } from "../store/local-session-meta.js";
 import { createLocalStatsStore, type LocalStatsStore } from "../store/local-stats.js";
+import type { SessionDiagnostics } from "../store/session-invariants.js";
 import { SessionStore } from "../store/session-store.js";
 import { migrateLegacyStateDir, resolveStateDir } from "../store/state-dir.js";
 import { DEFAULT_STATE_FLUSH_TIMEOUT_MS } from "../store/state-file.js";
@@ -64,7 +65,8 @@ export interface EngineTeardown {
   hasAsyncWork?(): boolean;
 }
 
-export interface EngineBootstrapDiagnostics {
+export interface EngineBootstrapDiagnostics extends SessionDiagnostics {
+  onInternalError?: (message: string) => void;
   onDebugLogger?: (logger: DebugLogFile) => void;
   onRedact?: (secret: string) => void;
   onBridgeEvent?: (event: McpBridgeEvent) => void;
@@ -130,6 +132,18 @@ interface InternalEngineTeardown extends EngineTeardown {
 }
 
 let cachedPackageVersion: string | undefined;
+
+function sessionDiagnostics(logger: DebugLogFile, diagnostics?: EngineBootstrapDiagnostics): SessionDiagnostics {
+  const notify = diagnostics?.onInternalError;
+  if (diagnostics?.onInvariantViolation || !notify) return { onInvariantViolation: diagnostics?.onInvariantViolation };
+  if (!logger.filePath) return { onInvariantViolation: null };
+  return {
+    onInvariantViolation(message) {
+      logger.log("app", { event: "invariant_violation", message });
+      notify(message);
+    },
+  };
+}
 
 function readPackageVersion(): string {
   if (!cachedPackageVersion) {
@@ -588,6 +602,7 @@ export async function bootstrapEngine(
     resources.statsStore = statsStore;
 
     const store = new SessionStore({
+      ...sessionDiagnostics(debugLogger, deps.diagnostics),
       localMetaStore,
       onTurnCompleted: (event) => statsStore.recordTurn(event),
       readCheckout: deps.trackCheckouts === false ? undefined : readCheckout,

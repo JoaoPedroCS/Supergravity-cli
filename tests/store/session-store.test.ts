@@ -9,6 +9,7 @@ import { createInMemorySessionMetaStore, createLocalSessionMetaStore } from "../
 import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/ask-question.js";
 import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
+import { sessionViolation } from "../../src/store/session-invariants.js";
 import { SESSION_UPDATE_HANDLERS } from "../../src/store/session-updates.js";
 import {
   FORBIDDEN_CONTROL_RE,
@@ -88,6 +89,82 @@ const userChunk = (content: unknown) => ({ sessionUpdate: "user_message_chunk", 
 const agentChunk = (t: string) => ({ sessionUpdate: "agent_message_chunk", content: text(t) });
 
 describe("SessionStore", () => {
+  it.fails("attributes a violation in a completed async callback to the owning test", async () => {
+    const store = new SessionStore();
+    await Promise.resolve()
+      .then(() => {
+        store.upsertSession(
+          makeSession("s", {
+            pendingPermission: {
+              sessionId: sid("other"),
+              toolCallId: "t",
+              title: "Run",
+              options: [],
+            },
+          }),
+        );
+      })
+      .catch(() => {});
+  });
+
+  it("checks the active ID after removal and permits selecting a Builder for approval", () => {
+    const report = vi.fn();
+    const store = new SessionStore({ onInvariantViolation: report });
+    const builder = makeSession("builder", { role: "builder", parentSessionId: sid("planner") });
+    store.upsertSession(makeSession("planner", { role: "planner" }));
+    store.upsertSession(builder);
+    store.setPendingPermission(builder.sessionId, {
+      sessionId: builder.sessionId,
+      toolCallId: "t",
+      title: "Run",
+      options: [],
+    });
+    store.setActiveSession(builder.sessionId);
+    store.assertInvariants();
+    store.removeSession(builder.sessionId);
+    expect(store.getActiveSessionId()).toBe("planner");
+    expect(report).not.toHaveBeenCalled();
+    Object.assign(store, { activeSessionId: sid("missing") });
+    store.removeSession(sid("planner"));
+    expect(report).toHaveBeenCalledOnce();
+    expect(() => store.assertInvariants()).toThrow(/active/i);
+  });
+
+  it("reports an invalid snapshot once even when the diagnostic listener updates the store", () => {
+    const report = vi.fn(() => store.appendSystemMessage(sid("s"), "notice"));
+    const store = new SessionStore({ onInvariantViolation: report });
+    store.upsertSession(
+      makeSession("s", {
+        pendingPermission: {
+          sessionId: sid("other"),
+          toolCallId: "t",
+          title: "Run",
+          options: [],
+        },
+      }),
+    );
+    expect(report).toHaveBeenCalledOnce();
+    expect(() => store.assertInvariants()).toThrow(/permission/i);
+  });
+
+  it("checks a completed batch once and leaves historical tools untouched while streaming", () => {
+    const report = vi.fn(() => store.listSessions().map((session) => session.status));
+    const store = new SessionStore({ onInvariantViolation: report });
+    const readTools = vi.fn(() => []);
+    const history = assistantEntry();
+    Object.defineProperty(history, "toolCalls", { get: readTools });
+    for (const id of ["first", "second"]) {
+      store.upsertSession(makeSession(id, { entries: [history] }));
+      store.beginTurn(sid(id), "go");
+      store.applySessionUpdate(sid(id), agentChunk("chunk"));
+    }
+    expect(readTools).not.toHaveBeenCalled();
+    Object.assign(store, { activeSessionId: sid("missing") });
+    store.markAllInFlightInterrupted("crash");
+    expect(report).toHaveBeenCalledOnce();
+    expect(report).toHaveReturnedWith(["interrupted", "interrupted"]);
+  });
+
   it("isolates background chunk updates from subscribeActive and throttles subscribeBadges by 150ms", () => {
     vi.useFakeTimers();
 
@@ -232,6 +309,7 @@ describe("SessionStore", () => {
     });
     store1.completeTurn(sid("s1"), "end_turn");
 
+    store1.assertInvariants();
     const waitingSession = store1.getActiveSession()!;
     expect(waitingSession.status).toBe("waiting_input");
     expect(waitingSession.activeTurn).toBeNull();
@@ -1060,9 +1138,11 @@ describe("session updates through the store", () => {
     store.beginTurn(sid("s1"), "go");
     store.setPendingPermission(sid("s1"), {
       requestId: "p1",
-      toolCall: { toolCallId: "t1", title: "Run" },
+      sessionId: sid("s1"),
+      toolCallId: "t1",
+      title: "Run",
       options: [],
-    } as unknown as PendingPermission);
+    });
     store.applySessionUpdate(sid("s1"), {
       sessionUpdate: "agent_thought_chunk",
       content: { text: "hmm" },
@@ -1612,12 +1692,16 @@ describe("SessionStore local config and load helpers", () => {
       }),
     );
     store.finishLoad(sid("s1"), META, { replayed: false });
-    const calls = store.getSession(sid("s1"))!.entries.flatMap((e) => e.toolCalls);
+    const replay = store.getSession(sid("s1"))!;
+    const calls = replay.entries.flatMap((e) => e.toolCalls);
     expect(Object.fromEntries(calls.map((tc) => [tc.toolCallId, tc.interrupted ?? false]))).toEqual({
       cancelled: true,
       done: false,
       cut: true,
     });
+    expect(sessionViolation(replay, "replay")).toBeUndefined();
+    delete calls[0]!.interrupted;
+    expect(sessionViolation(replay, "replay")).toMatch(/tool/i);
   });
 });
 
@@ -1667,6 +1751,25 @@ describe("turn end state", () => {
     });
     return store;
   }
+
+  it.each(["cancelled", "error", "max_tokens", "max_turn_requests", "refusal"])(
+    "detects an unsettled %s snapshot while accepting local work and late completion",
+    (reason) => {
+      const store = storeWithRunningTool("s");
+      store.appendLocalCommand(sid("s"), "pwd");
+      store.completeTurn(sid("s"), reason);
+      store.assertInvariants();
+      const call = store.getSession(sid("s"))!.entries.find((e) => e.role === "assistant")!.toolCalls[0]!;
+      delete call.interrupted;
+      expect(() => store.assertInvariants()).toThrow(/tool/i);
+      store.applySessionUpdate(sid("s"), {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-run",
+        status: "completed",
+      });
+      store.assertInvariants();
+    },
+  );
 
   it("marks unfinished tool calls interrupted when agy goes away mid-turn", () => {
     const store = storeWithRunningTool("s-crash");
@@ -1718,6 +1821,8 @@ describe("turn end state", () => {
     const store = storeWithRunningTool("s-ok");
     store.completeTurn(sid("s-ok"), "end_turn");
     store.setSessionError(sid("s-ok"), "session/load failed");
+    store.assertInvariants();
+    store.markAllLoggedOut("logged out");
     const entries = store.getSession(sid("s-ok"))!.entries;
     expect(entries.some((e) => e.role === "system")).toBe(false);
     expect(entries.at(-1)!.toolCalls[0]!.interrupted).toBeUndefined();

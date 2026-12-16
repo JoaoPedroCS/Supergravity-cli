@@ -6397,6 +6397,44 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     return { events, result: results[0]! };
   }
 
+  it("stops a held prompt on an asynchronous store violation and emits only a sanitized diagnostic", async () => {
+    let store: SessionStore;
+    const harness = makeHeadlessHarness({
+      onSessionPrompt: () => {
+        setImmediate(() =>
+          store.setPendingPermission(store.getActiveSessionId()!, {
+            sessionId: sid("private-other-id"),
+            toolCallId: "private-tool",
+            title: "private-title",
+            options: [],
+          }),
+        );
+      },
+    });
+    const create = harness.bootstrapDeps.createClient!;
+    harness.bootstrapDeps.createClient = (options) => {
+      store = options.store;
+      return create(options);
+    };
+    const code = await runHeadless(["-p", "ping", "--json", "--timeout", "2000"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+    });
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+    expect(code).toBe(1);
+    const { events, result } = assertStrictNdjson(harness.readStdout());
+    const started = events.find((event) => event.type === "startup")!;
+    expect(fs.existsSync(started.stateHome)).toBe(false);
+    expect(fs.existsSync(started.launchFolder)).toBe(false);
+    expect(events.filter((event) => event.type === "invariant_violation")).toHaveLength(1);
+    expect(events.some((event) => event.type === "stopped")).toBe(true);
+    expect(result).toMatchObject({ ok: false, exitCode: 1, outcome: "invariant_failure" });
+    expect(harness.readStdout() + harness.readStderr()).not.toContain("private-");
+    expect(harness.servers[0]!.children[0]!.killed).toBe(true);
+  });
+
   it("emits ordered v1 NDJSON covering startup, settings RPCs, Planner bridge, tool/usage/output, child lifecycle, redaction, and final result", async () => {
     let parentId = "";
     let bridgeToken = "";
