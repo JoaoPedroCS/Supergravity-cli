@@ -60,7 +60,6 @@ export interface LayoutBudgetInput {
   mascotFitsWidth: boolean;
   pendingPermission: SessionState["pendingPermission"];
   bannerRows: number;
-  promptWarningRows?: number;
   headerScrollsWithChat: boolean;
   headerSize?: HeaderSize;
   chrome?: Chrome;
@@ -92,7 +91,6 @@ export function computeLayoutBudget({
   mascotFitsWidth,
   pendingPermission,
   bannerRows,
-  promptWarningRows = 0,
   headerScrollsWithChat,
   headerSize = "full",
   chrome = "standard",
@@ -103,7 +101,7 @@ export function computeLayoutBudget({
 }: LayoutBudgetInput): LayoutBudget {
   const restRows = searching ? 1 : promptRestRows(chrome);
   const promptRows = searching ? 1 : (measuredPromptRows ?? restRows);
-  const fixedBottomRows = FOOTER_ROWS + Math.max(0, promptWarningRows);
+  const fixedBottomRows = FOOTER_ROWS;
   const wantsHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
   const modalFixedRows = pendingPermission !== null ? permissionModalRows(pendingPermission, 0, 0, columns) : 0;

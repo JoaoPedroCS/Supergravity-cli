@@ -819,22 +819,20 @@ describe("useLayoutBudget", () => {
                   for (const pendingPermission of [null, permission(2), permission(4, "x ".repeat(120))])
                     for (const dockWantedRows of [0, 30])
                       for (const bannerRows of [0, 3, 5])
-                        for (const promptWarningRows of [0, 1])
-                          yield {
-                            chrome,
-                            rows,
-                            columns,
-                            hasMessages,
-                            hasOverlay: hasOverlay || pendingPermission !== null,
-                            hasError,
-                            mascotFitsWidth: columns >= 70,
-                            pendingPermission,
-                            bannerRows,
-                            promptWarningRows,
-                            headerScrollsWithChat,
-                            dockWantedRows,
-                            ...(pendingPermission && !hasOverlay ? { permissionDetailLineCount: 12 } : {}),
-                          };
+                        yield {
+                          chrome,
+                          rows,
+                          columns,
+                          hasMessages,
+                          hasOverlay: hasOverlay || pendingPermission !== null,
+                          hasError,
+                          mascotFitsWidth: columns >= 70,
+                          pendingPermission,
+                          bannerRows,
+                          headerScrollsWithChat,
+                          dockWantedRows,
+                          ...(pendingPermission && !hasOverlay ? { permissionDetailLineCount: 12 } : {}),
+                        };
   };
 
   it("never overcommits rows, starves the chat, or hides the permission details", () => {
@@ -844,19 +842,18 @@ describe("useLayoutBudget", () => {
       cases += 1;
       const b = computeLayoutBudget(input);
       const restRows = promptRestRows(input.chrome);
-      const warningRows = input.promptWarningRows ?? 0;
       const modalShown = input.pendingPermission !== null && input.permissionDetailLineCount !== undefined;
-      if (input.rows < restRows + FOOTER_ROWS + warningRows + 1 || !modalShown) {
-        expect(b.tooSmall).toBe(input.rows < restRows + FOOTER_ROWS + warningRows + 1);
+      if (input.rows < restRows + FOOTER_ROWS + 1 || !modalShown) {
+        expect(b.tooSmall).toBe(input.rows < restRows + FOOTER_ROWS + 1);
       }
       if (b.tooSmall) continue;
       const bannerRows = input.bannerRows === 0 ? 0 : b.bannerForm === "full" ? input.bannerRows : 1;
-      const free = input.rows - b.headerRows - bannerRows - restRows - FOOTER_ROWS - warningRows;
+      const free = input.rows - b.headerRows - bannerRows - restRows - FOOTER_ROWS;
 
       expect(free).toBeGreaterThanOrEqual(0);
       expect(b.promptMaxRows).toBeGreaterThanOrEqual(restRows);
       if (input.chrome === "compact") expect(["line", "hidden"]).toContain(b.headerMode);
-      expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS + warningRows).toBeLessThanOrEqual(input.rows);
+      expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS).toBeLessThanOrEqual(input.rows);
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
       expect(b.permissionDetailRows).toBeGreaterThanOrEqual(0);
       if (modalShown && input.permissionDetailLineCount! > 0) {
