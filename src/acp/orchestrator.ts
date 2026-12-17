@@ -119,6 +119,7 @@ export class OrchestratorManager {
   private readonly keepaliveStates = new Map<PlannerSessionId, PlannerKeepaliveState>();
   private readonly activeDelegations = new Set<ActiveDelegation>();
   private readonly activeGrants = new Set<SlotGrant>();
+  private readonly grantSettlers = new Map<SlotGrant, { promise: Promise<void>; resolve: () => void }>();
   private readonly activeRuns = new Set<Promise<unknown>>();
   private readonly bridgeListeners = new Set<(event: McpBridgeEvent) => void>();
   private readonly limits: OrchestratorTaskLimits;
@@ -211,8 +212,12 @@ export class OrchestratorManager {
   }
 
   async waitForSettled(): Promise<void> {
-    while (this.activeRuns.size > 0) {
-      await Promise.allSettled([...this.activeRuns]);
+    while (this.activeRuns.size > 0 || this.grantSettlers.size > 0) {
+      const pending: Promise<unknown>[] = [...this.activeRuns];
+      for (const { promise } of this.grantSettlers.values()) {
+        pending.push(promise);
+      }
+      await Promise.allSettled(pending);
     }
   }
 
@@ -632,8 +637,13 @@ export class OrchestratorManager {
       delegation,
       released: false,
     };
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => {
+      resolve = res;
+    });
     delegation.grant = grant;
     this.activeGrants.add(grant);
+    this.grantSettlers.set(grant, { promise, resolve });
     this.activeSlots += 1;
     return grant;
   }
@@ -651,6 +661,9 @@ export class OrchestratorManager {
       delete grant.delegation.grant;
     }
     this.activeGrants.delete(grant);
+    const settler = this.grantSettlers.get(grant);
+    this.grantSettlers.delete(grant);
+    settler?.resolve();
     this.activeSlots = Math.max(0, this.activeSlots - 1);
   }
 

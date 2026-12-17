@@ -104,10 +104,20 @@ interface MutableTask {
   childSessionId?: BuilderSessionId;
   status: BackgroundTaskStatus;
   transitions: BackgroundTaskEvent["type"][];
+  lastSeq: number;
   createdAt: number;
   startedAt?: number;
   completedAt?: number;
   error?: string;
+}
+
+interface TaskChildBinding {
+  parentSessionId: PlannerSessionId;
+  childSessionId: SessionId;
+}
+
+function isTerminalTaskStatus(status: string): boolean {
+  return status === "completed" || status === "error" || status === "cancelled" || status === "escalated";
 }
 
 function clampMaxEvents(value: number | undefined): number {
@@ -117,36 +127,43 @@ function clampMaxEvents(value: number | undefined): number {
   return Math.floor(value);
 }
 
-function pushBounded<T>(items: T[], item: T, limit: number): void {
+function pushBounded<T>(items: T[], item: T, limit: number): boolean {
   items.push(item);
   if (items.length > limit) {
     items.splice(0, items.length - limit);
+    return true;
   }
+  return false;
 }
 
 export class OrchestratorObserver {
   private readonly maxEvents: number;
-  private resolveParentSession: ((slotId: SlotId) => PlannerSessionId | undefined) | undefined;
+  private baseResolveParentSession: ((slotId: SlotId) => PlannerSessionId | undefined) | undefined;
+  private readonly sourceResolvers: Array<(slotId: SlotId) => PlannerSessionId | undefined> = [];
   private readonly listeners = new Set<(event: OrchestratorObservationEvent) => void>();
   private readonly attachedUnsubs: Array<() => void> = [];
   private readonly slotToParent = new Map<SlotId, PlannerSessionId>();
-  private readonly taskToChild = new Map<TaskId, SessionId>();
+  private readonly taskToChild = new Map<TaskId, TaskChildBinding>();
   private readonly slots = new Map<SlotId, MutableSlot>();
   private readonly tasks = new Map<TaskId, MutableTask>();
+  private readonly terminalTaskOrder: TaskId[] = [];
+  private readonly disconnectedSlotOrder: SlotId[] = [];
   private readonly bridgeEvents: CorrelatedBridgeEvent[] = [];
   private readonly bridgeCalls: CorrelatedBridgeCall[] = [];
   private readonly taskEvents: BackgroundTaskEvent[] = [];
+  private readonly emitQueue: OrchestratorObservationEvent[] = [];
+  private emitting = false;
   private seq = 0;
 
   constructor(options: OrchestratorObserverOptions = {}) {
     this.maxEvents = clampMaxEvents(options.maxEvents);
-    this.resolveParentSession = options.resolveParentSession;
+    this.baseResolveParentSession = options.resolveParentSession;
   }
 
   attach(source: OrchestratorObservationSource): () => void {
-    if (source.getSessionForSlot) {
-      const priorResolver = this.resolveParentSession;
-      this.resolveParentSession = (slotId) => source.getSessionForSlot!(slotId) ?? priorResolver?.(slotId);
+    const sourceResolver = source.getSessionForSlot ? (slotId: SlotId) => source.getSessionForSlot!(slotId) : undefined;
+    if (sourceResolver) {
+      this.sourceResolvers.push(sourceResolver);
     }
     const offBridge = source.onBridgeEvent((event) => {
       this.recordBridgeEvent(event);
@@ -159,6 +176,12 @@ export class OrchestratorObserver {
       if (detached) return;
       detached = true;
       this.syncSlotBindings();
+      if (sourceResolver) {
+        const resolverIdx = this.sourceResolvers.indexOf(sourceResolver);
+        if (resolverIdx !== -1) this.sourceResolvers.splice(resolverIdx, 1);
+      }
+      const unsubIdx = this.attachedUnsubs.indexOf(detach);
+      if (unsubIdx !== -1) this.attachedUnsubs.splice(unsubIdx, 1);
       offBridge();
       offTask();
     };
@@ -174,9 +197,9 @@ export class OrchestratorObserver {
   }
 
   syncSlotBindings(): void {
-    if (!this.resolveParentSession) return;
+    if (this.sourceResolvers.length === 0 && !this.baseResolveParentSession) return;
     for (const slotId of this.slots.keys()) {
-      const resolved = this.resolveParentSession(slotId);
+      const resolved = this.resolveParentForSlot(slotId);
       if (resolved) this.slotToParent.set(slotId, resolved);
     }
   }
@@ -186,27 +209,43 @@ export class OrchestratorObserver {
     const slotId = "id" in event ? event.id : undefined;
     const directParent = "parentSessionId" in event ? event.parentSessionId : undefined;
     const parentSessionId =
-      directParent ?? (slotId ? (this.slotToParent.get(slotId) ?? this.resolveParentSession?.(slotId)) : undefined);
+      directParent ?? (slotId ? (this.slotToParent.get(slotId) ?? this.resolveParentForSlot(slotId)) : undefined);
     if (slotId && parentSessionId) {
       this.slotToParent.set(slotId, parentSessionId);
     }
 
+    let evicted = false;
     if (slotId) {
       const slot = this.ensureSlot(slotId);
-      if (event.event === "connect" && event.status === "ok") slot.connected = true;
-      else if (event.event === "initialize") slot.initialized = true;
+      if (event.event === "connect" && event.status === "ok") {
+        slot.connected = true;
+        if (slot.disconnected) {
+          slot.disconnected = false;
+          const idx = this.disconnectedSlotOrder.indexOf(slotId);
+          if (idx !== -1) this.disconnectedSlotOrder.splice(idx, 1);
+        }
+      } else if (event.event === "initialize") slot.initialized = true;
       else if (event.event === "tools/list") slot.listedTools = true;
       else if (event.event === "tools/call") slot.toolCalls += 1;
-      else if (event.event === "disconnect") slot.disconnected = true;
+      else if (event.event === "disconnect") {
+        if (!slot.disconnected) {
+          slot.disconnected = true;
+          this.disconnectedSlotOrder.push(slotId);
+          if (this.evictDisconnectedSlots()) evicted = true;
+        }
+      }
     }
 
     const taskId = event.event === "tools/call" ? event.taskId : undefined;
     const childSessionId =
       event.event === "tools/call"
-        ? (event.childSessionId ?? (taskId ? this.taskToChild.get(taskId) : undefined))
+        ? (event.childSessionId ?? this.resolveChildForTask(taskId, parentSessionId))
         : undefined;
-    if (taskId && childSessionId) {
-      this.taskToChild.set(taskId, childSessionId);
+    if (taskId && childSessionId && parentSessionId) {
+      const knownOwner = this.tasks.get(taskId)?.parentSessionId ?? this.taskToChild.get(taskId)?.parentSessionId;
+      if (knownOwner === undefined || knownOwner === parentSessionId) {
+        this.taskToChild.set(taskId, { parentSessionId, childSessionId });
+      }
     }
 
     const correlated: CorrelatedBridgeEvent = {
@@ -216,7 +255,7 @@ export class OrchestratorObserver {
       ...(taskId ? { taskId } : {}),
       ...(childSessionId ? { childSessionId } : {}),
     };
-    pushBounded(this.bridgeEvents, correlated, this.maxEvents);
+    if (pushBounded(this.bridgeEvents, correlated, this.maxEvents)) evicted = true;
 
     if (event.event === "tools/call") {
       const call: CorrelatedBridgeCall = {
@@ -232,7 +271,11 @@ export class OrchestratorObserver {
         ...(taskId ? { taskId } : {}),
         ...(childSessionId ? { childSessionId } : {}),
       };
-      pushBounded(this.bridgeCalls, call, this.maxEvents);
+      if (pushBounded(this.bridgeCalls, call, this.maxEvents)) evicted = true;
+    }
+
+    if (evicted) {
+      this.pruneCorrelationMaps();
     }
 
     this.emit({ kind: "bridge", seq, event: correlated });
@@ -243,9 +286,20 @@ export class OrchestratorObserver {
     const seq = ++this.seq;
     const { task } = event;
     const existing = this.tasks.get(task.taskId);
+    let becameTerminal = false;
     if (existing) {
-      existing.status = task.status;
-      existing.transitions.push(event.type);
+      const alreadyTerminal = isTerminalTaskStatus(existing.status);
+      if (!alreadyTerminal) {
+        const regressedToQueued = existing.status === "running" && task.status === "queued";
+        if (!regressedToQueued) {
+          existing.status = task.status;
+          existing.transitions.push(event.type);
+          existing.lastSeq = seq;
+        }
+        if (isTerminalTaskStatus(existing.status)) {
+          becameTerminal = true;
+        }
+      }
       if (task.childSessionId) existing.childSessionId = task.childSessionId;
       if (task.startedAt !== undefined) existing.startedAt = task.startedAt;
       if (task.completedAt !== undefined) existing.completedAt = task.completedAt;
@@ -257,16 +311,28 @@ export class OrchestratorObserver {
         ...(task.childSessionId ? { childSessionId: task.childSessionId } : {}),
         status: task.status,
         transitions: [event.type],
+        lastSeq: seq,
         createdAt: task.createdAt,
         ...(task.startedAt !== undefined ? { startedAt: task.startedAt } : {}),
         ...(task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
         ...(task.error !== undefined ? { error: task.error } : {}),
       });
+      becameTerminal = isTerminalTaskStatus(task.status);
     }
     if (task.childSessionId) {
-      this.taskToChild.set(task.taskId, task.childSessionId);
+      this.taskToChild.set(task.taskId, {
+        parentSessionId: task.parentSessionId,
+        childSessionId: task.childSessionId,
+      });
     }
-    pushBounded(this.taskEvents, { type: event.type, task: { ...task } }, this.maxEvents);
+    let evicted = pushBounded(this.taskEvents, { type: event.type, task: { ...task } }, this.maxEvents);
+    if (becameTerminal) {
+      this.terminalTaskOrder.push(task.taskId);
+      if (this.evictTerminalTasks()) evicted = true;
+    }
+    if (evicted) {
+      this.pruneCorrelationMaps();
+    }
     this.emit({ kind: "task", seq, event: { type: event.type, task: { ...task } } });
   }
 
@@ -286,7 +352,9 @@ export class OrchestratorObserver {
     this.syncSlotBindings();
     const task = this.tasks.get(taskId);
     if (!task) return undefined;
-    const calls = this.resolveBridgeCalls().filter((call) => call.taskId === taskId);
+    const calls = this.resolveBridgeCalls().filter(
+      (call) => call.taskId === taskId && call.parentSessionId === task.parentSessionId,
+    );
     return this.buildTaskObservation(task, calls);
   }
 
@@ -303,7 +371,7 @@ export class OrchestratorObserver {
     const bridgeEvents = this.bridgeEvents.map((event) => {
       const slotId = "id" in event ? event.id : undefined;
       const parentSessionId = event.parentSessionId ?? (slotId ? this.slotToParent.get(slotId) : undefined);
-      const childSessionId = event.childSessionId ?? (event.taskId ? this.taskToChild.get(event.taskId) : undefined);
+      const childSessionId = event.childSessionId ?? this.resolveChildForTask(event.taskId, parentSessionId);
       return {
         ...event,
         ...(parentSessionId ? { parentSessionId } : {}),
@@ -321,6 +389,7 @@ export class OrchestratorObserver {
     const callsByTask = new Map<TaskId, CorrelatedBridgeCall[]>();
     for (const call of bridgeCalls) {
       if (!call.taskId) continue;
+      if (!this.getOwnedTask(call.taskId, call.parentSessionId)) continue;
       const list = callsByTask.get(call.taskId);
       if (list) list.push(call);
       else callsByTask.set(call.taskId, [call]);
@@ -344,9 +413,12 @@ export class OrchestratorObserver {
     this.taskToChild.clear();
     this.slots.clear();
     this.tasks.clear();
+    this.terminalTaskOrder.length = 0;
+    this.disconnectedSlotOrder.length = 0;
     this.bridgeEvents.length = 0;
     this.bridgeCalls.length = 0;
     this.taskEvents.length = 0;
+    this.emitQueue.length = 0;
     this.seq = 0;
   }
 
@@ -354,7 +426,87 @@ export class OrchestratorObserver {
     while (this.attachedUnsubs.length > 0) {
       this.attachedUnsubs.pop()!();
     }
+    this.sourceResolvers.length = 0;
+    this.baseResolveParentSession = undefined;
     this.listeners.clear();
+  }
+
+  private resolveParentForSlot(slotId: SlotId): PlannerSessionId | undefined {
+    for (let i = this.sourceResolvers.length - 1; i >= 0; i -= 1) {
+      const resolved = this.sourceResolvers[i]!(slotId);
+      if (resolved !== undefined) return resolved;
+    }
+    return this.baseResolveParentSession?.(slotId);
+  }
+
+  private getOwnedTask(taskId: TaskId, parentSessionId: PlannerSessionId | undefined): MutableTask | undefined {
+    if (!parentSessionId) return undefined;
+    const task = this.tasks.get(taskId);
+    return task && task.parentSessionId === parentSessionId ? task : undefined;
+  }
+
+  private resolveChildForTask(
+    taskId: TaskId | undefined,
+    parentSessionId: PlannerSessionId | undefined,
+  ): SessionId | undefined {
+    if (!taskId || !parentSessionId) return undefined;
+    const task = this.tasks.get(taskId);
+    if (task) {
+      if (task.parentSessionId !== parentSessionId) return undefined;
+      if (task.childSessionId) return task.childSessionId;
+    }
+    const mapped = this.taskToChild.get(taskId);
+    if (!mapped || mapped.parentSessionId !== parentSessionId) return undefined;
+    return mapped.childSessionId;
+  }
+
+  private evictTerminalTasks(): boolean {
+    let evicted = false;
+    while (this.terminalTaskOrder.length > this.maxEvents) {
+      const oldest = this.terminalTaskOrder.shift()!;
+      const task = this.tasks.get(oldest);
+      if (task && isTerminalTaskStatus(task.status)) {
+        this.tasks.delete(oldest);
+        evicted = true;
+      }
+    }
+    return evicted;
+  }
+
+  private evictDisconnectedSlots(): boolean {
+    let evicted = false;
+    while (this.disconnectedSlotOrder.length > this.maxEvents) {
+      const oldest = this.disconnectedSlotOrder.shift()!;
+      const slot = this.slots.get(oldest);
+      if (slot?.disconnected) {
+        this.slots.delete(oldest);
+        evicted = true;
+      }
+    }
+    return evicted;
+  }
+
+  private pruneCorrelationMaps(): void {
+    const referencedTasks = new Set<TaskId>();
+    const referencedSlots = new Set<SlotId>();
+    for (const event of this.bridgeEvents) {
+      if (event.taskId) referencedTasks.add(event.taskId);
+      if ("id" in event && event.id) referencedSlots.add(event.id);
+    }
+    for (const call of this.bridgeCalls) {
+      if (call.taskId) referencedTasks.add(call.taskId);
+      referencedSlots.add(call.slotId);
+    }
+    for (const taskId of this.taskToChild.keys()) {
+      if (!this.tasks.has(taskId) && !referencedTasks.has(taskId)) {
+        this.taskToChild.delete(taskId);
+      }
+    }
+    for (const slotId of this.slotToParent.keys()) {
+      if (!this.slots.has(slotId) && !referencedSlots.has(slotId)) {
+        this.slotToParent.delete(slotId);
+      }
+    }
   }
 
   private ensureSlot(slotId: SlotId): MutableSlot {
@@ -376,7 +528,7 @@ export class OrchestratorObserver {
   private resolveBridgeCalls(): CorrelatedBridgeCall[] {
     return this.bridgeCalls.map((call) => {
       const parentSessionId = call.parentSessionId ?? this.slotToParent.get(call.slotId);
-      const childSessionId = call.childSessionId ?? (call.taskId ? this.taskToChild.get(call.taskId) : undefined);
+      const childSessionId = call.childSessionId ?? this.resolveChildForTask(call.taskId, parentSessionId);
       return {
         ...call,
         argumentKeys: [...call.argumentKeys],
@@ -410,13 +562,14 @@ export class OrchestratorObserver {
         taskIds: Set<TaskId>;
         bridgeCalls: CorrelatedBridgeCall[];
         lastStatus?: string;
+        lastStatusSeq: number;
         lastOutcome?: McpToolCallOutcome;
       }
     >();
     const ensureChild = (childSessionId: SessionId) => {
       let entry = byChild.get(childSessionId);
       if (!entry) {
-        entry = { childSessionId, taskIds: new Set(), bridgeCalls: [] };
+        entry = { childSessionId, taskIds: new Set(), bridgeCalls: [], lastStatusSeq: -1 };
         byChild.set(childSessionId, entry);
       }
       return entry;
@@ -427,7 +580,10 @@ export class OrchestratorObserver {
       const entry = ensureChild(task.childSessionId);
       entry.parentSessionId ??= task.parentSessionId;
       entry.taskIds.add(task.taskId);
-      entry.lastStatus = task.status;
+      if (task.lastSeq >= entry.lastStatusSeq) {
+        entry.lastStatus = task.status;
+        entry.lastStatusSeq = task.lastSeq;
+      }
     }
 
     for (const call of bridgeCalls) {
@@ -436,7 +592,19 @@ export class OrchestratorObserver {
       if (call.parentSessionId) entry.parentSessionId ??= call.parentSessionId;
       if (call.taskId) entry.taskIds.add(call.taskId);
       entry.bridgeCalls.push(call);
-      if (call.status) entry.lastStatus = call.status;
+      if (call.status && call.seq >= entry.lastStatusSeq) {
+        const ownedTask = call.taskId ? this.getOwnedTask(call.taskId, call.parentSessionId) : undefined;
+        const staleBgSubmission =
+          call.tool === "delegate_task" &&
+          call.mode === "background" &&
+          ownedTask !== undefined &&
+          isTerminalTaskStatus(ownedTask.status) &&
+          !isTerminalTaskStatus(call.status);
+        if (!staleBgSubmission) {
+          entry.lastStatus = call.status;
+          entry.lastStatusSeq = call.seq;
+        }
+      }
       entry.lastOutcome = call.outcome;
     }
 
@@ -451,10 +619,21 @@ export class OrchestratorObserver {
   }
 
   private emit(event: OrchestratorObservationEvent): void {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(event);
-      } catch {}
+    this.emitQueue.push(event);
+    if (this.emitting) return;
+    this.emitting = true;
+    try {
+      while (this.emitQueue.length > 0) {
+        const next = this.emitQueue.shift()!;
+        for (const listener of [...this.listeners]) {
+          if (!this.listeners.has(listener)) continue;
+          try {
+            listener(next);
+          } catch {}
+        }
+      }
+    } finally {
+      this.emitting = false;
     }
   }
 }

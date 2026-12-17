@@ -850,23 +850,18 @@ async function waitForPromotedGrants(
   }
 }
 
-function startGrantInModel(
-  model: OrchestratorStateModel,
-  harness: OrchestratorModelHarness,
-  spec: {
-    kind: "blocking" | "background";
-    parentIdx: ParentIdx;
-    parentSessionId: PlannerSessionId;
-    reqTag: string;
-    taskText: string;
-    requestedBuilderId?: BuilderSessionId;
-    taskId?: TaskId;
-    blockingPromise?: Promise<SettledCallOutcome>;
-  },
-): ModelGrant {
-  const now = harness.clock.now();
-  const reusable = canModelReuseBuilder(model, spec.requestedBuilderId, spec.parentIdx, now, true);
-  const recycled = spec.requestedBuilderId !== undefined && !reusable;
+interface GrantSpec {
+  kind: "blocking" | "background";
+  parentIdx: ParentIdx;
+  parentSessionId: PlannerSessionId;
+  reqTag: string;
+  taskText: string;
+  requestedBuilderId?: BuilderSessionId;
+  taskId?: TaskId;
+  blockingPromise?: Promise<SettledCallOutcome>;
+}
+
+function reserveGrantInModel(model: OrchestratorStateModel, spec: GrantSpec): ModelGrant {
   const grant: ModelGrant = {
     kind: spec.kind,
     parentIdx: spec.parentIdx,
@@ -875,31 +870,55 @@ function startGrantInModel(
     taskText: spec.taskText,
     ...(spec.taskId ? { taskId: spec.taskId } : {}),
     ...(spec.blockingPromise ? { blockingPromise: spec.blockingPromise } : {}),
-    phase: reusable || !harness.holdCreates ? "running" : "creating",
+    phase: "creating",
     cancelled: false,
     stale: false,
-    reused: reusable !== undefined,
-    recycled,
+    reused: false,
+    recycled: false,
     ...(spec.requestedBuilderId ? { expectedReuse: spec.requestedBuilderId } : {}),
   };
+  model.activeGrants.push(grant);
+  return grant;
+}
+
+function startReservedGrantInModel(
+  model: OrchestratorStateModel,
+  harness: OrchestratorModelHarness,
+  grant: ModelGrant,
+  requestedBuilderId: BuilderSessionId | undefined,
+): void {
+  const now = harness.clock.now();
+  const reusable = canModelReuseBuilder(model, requestedBuilderId, grant.parentIdx, now, true);
+  grant.reused = reusable !== undefined;
+  grant.recycled = requestedBuilderId !== undefined && !reusable;
+  grant.phase = reusable || !harness.holdCreates ? "running" : "creating";
   if (reusable) {
     reusable.active = true;
     grant.childSessionId = reusable.sessionId;
   }
-  model.activeGrants.push(grant);
-  if (spec.taskId) {
-    const task = model.tasks.get(spec.taskId);
+  if (grant.taskId) {
+    const task = model.tasks.get(grant.taskId);
     if (task && !task.settled) {
       task.status = "running";
       task.startedAt ??= now;
       if (reusable) task.childSessionId = reusable.sessionId;
     }
   }
+}
+
+function startGrantInModel(
+  model: OrchestratorStateModel,
+  harness: OrchestratorModelHarness,
+  spec: GrantSpec,
+): ModelGrant {
+  const grant = reserveGrantInModel(model, spec);
+  startReservedGrantInModel(model, harness, grant, spec.requestedBuilderId);
   return grant;
 }
 
 async function drainModelQueue(model: OrchestratorStateModel, harness: OrchestratorModelHarness): Promise<void> {
   const promoted: ModelGrant[] = [];
+  const deferredBlocking: Array<{ grant: ModelGrant; requestedBuilderId?: BuilderSessionId }> = [];
   const now = harness.clock.now();
   while (!model.stopped && model.config.enabled && model.activeGrants.length < model.config.maxParallel) {
     const next = dequeueModelItem(model);
@@ -912,19 +931,36 @@ async function drainModelQueue(model: OrchestratorStateModel, harness: Orchestra
         settleModelTask(model, task.taskId, "cancelled", now);
         continue;
       }
+      promoted.push(
+        startGrantInModel(model, harness, {
+          kind: next.kind,
+          parentIdx: next.parentIdx,
+          parentSessionId: next.parentSessionId,
+          reqTag: next.reqTag,
+          taskText: next.taskText,
+          ...(next.requestedBuilderId ? { requestedBuilderId: next.requestedBuilderId } : {}),
+          ...(next.taskId ? { taskId: next.taskId } : {}),
+        }),
+      );
+      continue;
     }
-    promoted.push(
-      startGrantInModel(model, harness, {
-        kind: next.kind,
-        parentIdx: next.parentIdx,
-        parentSessionId: next.parentSessionId,
-        reqTag: next.reqTag,
-        taskText: next.taskText,
-        ...(next.requestedBuilderId ? { requestedBuilderId: next.requestedBuilderId } : {}),
-        ...(next.taskId ? { taskId: next.taskId } : {}),
-        ...(next.blockingPromise ? { blockingPromise: next.blockingPromise } : {}),
-      }),
-    );
+    const grant = reserveGrantInModel(model, {
+      kind: next.kind,
+      parentIdx: next.parentIdx,
+      parentSessionId: next.parentSessionId,
+      reqTag: next.reqTag,
+      taskText: next.taskText,
+      ...(next.requestedBuilderId ? { requestedBuilderId: next.requestedBuilderId } : {}),
+      ...(next.blockingPromise ? { blockingPromise: next.blockingPromise } : {}),
+    });
+    deferredBlocking.push({
+      grant,
+      ...(next.requestedBuilderId ? { requestedBuilderId: next.requestedBuilderId } : {}),
+    });
+    promoted.push(grant);
+  }
+  for (const { grant, requestedBuilderId } of deferredBlocking) {
+    startReservedGrantInModel(model, harness, grant, requestedBuilderId);
   }
   if (promoted.length > 0) {
     await waitForPromotedGrants(model, harness, promoted);
@@ -934,16 +970,22 @@ async function drainModelQueue(model: OrchestratorStateModel, harness: Orchestra
 async function flushPendingBlockingChecks(model: OrchestratorStateModel): Promise<void> {
   while (model.pendingBlockingChecks.length > 0) {
     const check = model.pendingBlockingChecks.shift()!;
-    const settled = await Promise.race([
-      check.promise,
-      new Promise<never>((_, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error(`Stranded blocking waiter ${check.reqTag} (expected ${check.expected})`)),
-          1000,
-        );
-        timer.unref();
-      }),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled: SettledCallOutcome;
+    try {
+      settled = await Promise.race([
+        check.promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Stranded blocking waiter ${check.reqTag} (expected ${check.expected})`)),
+            1000,
+          );
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     if (check.expected === "cancelled_or_closed") {
       if (settled.ok) {
         assert.equal(settled.value?.status, "cancelled", `Blocking ${check.reqTag} expected cancelled`);

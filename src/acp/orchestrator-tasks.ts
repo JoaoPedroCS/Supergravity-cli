@@ -358,6 +358,8 @@ export class BackgroundTaskRegistry {
   private readonly terminalOrder: TaskId[] = [];
   private readonly terminalByParent = new Map<SessionId, TaskId[]>();
   private readonly listeners = new Set<(event: BackgroundTaskEvent) => void>();
+  private readonly eventQueue: BackgroundTaskEvent[] = [];
+  private emitting = false;
 
   constructor(
     private readonly limits: OrchestratorTaskLimits,
@@ -617,10 +619,21 @@ export class BackgroundTaskRegistry {
   }
 
   private emit(event: BackgroundTaskEvent): void {
-    for (const listener of this.listeners) {
-      try {
-        listener(event);
-      } catch {}
+    this.eventQueue.push(event);
+    if (this.emitting) return;
+    this.emitting = true;
+    try {
+      while (this.eventQueue.length > 0) {
+        const next = this.eventQueue.shift()!;
+        for (const listener of [...this.listeners]) {
+          if (!this.listeners.has(listener)) continue;
+          try {
+            listener(next);
+          } catch {}
+        }
+      }
+    } finally {
+      this.emitting = false;
     }
   }
 }
