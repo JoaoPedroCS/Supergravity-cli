@@ -23,6 +23,7 @@ import {
   createInMemoryConfigStore,
   createLocalConfigStore,
   DEFAULT_ORCHESTRATOR_CONFIG,
+  loadLocalConfig,
   type OrchestratorConfig,
 } from "../../src/store/local-config.js";
 import { getModelBigArtLines } from "../../src/mascot/model-art.generated.js";
@@ -4648,6 +4649,87 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           expect(idleAgents).toContain("main");
           expect(idleAgents).not.toContain("⚠ shared");
           expect(idleAgents).not.toContain("⚠ Shares");
+        } finally {
+          heldPrompts.get(s1)?.();
+          heldPrompts.get(s2)?.();
+          await tty.unmount();
+        }
+      });
+
+      it("persists /config set sharedCheckoutWarning off, reflects it in Settings > Config, and suppresses Agents warnings while preserving branch ref", async () => {
+        const configPath = path.join(mkTemp("sgy-e2e-shared-warn-"), "config.json");
+        const localConfigStore = createLocalConfigStore(configPath);
+        const readCheckout = vi.fn(async (cwd: string) => gitCheckout(cwd, "/workspace/repo"));
+        const heldPrompts = new Map<string, () => void>();
+        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+        const { server, client } = createConnectedClient(
+          {
+            onSessionPrompt: (msg, child) => {
+              const sessionId = String(msg.params?.sessionId ?? "");
+              heldPrompts.set(sessionId, () => child.respond(msg.id!, { stopReason: "end_turn" }));
+            },
+          },
+          { store },
+        );
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+
+        const s1 = await client.createSession(absPath("/workspace/repo/a"));
+        const s2 = await client.createSession(absPath("/workspace/repo/b"));
+        store.setSessionLocalTitle(s1, "Session A");
+        store.setSessionLocalTitle(s2, "Session B");
+        store.setActiveSession(s1);
+
+        const tty = await renderTty(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: wsRoot("/workspace/repo"),
+            localConfigStore,
+          }),
+          { columns: 100, rows: 24 },
+        );
+        try {
+          await act(async () => {
+            tty.stdin.write("/config set sharedCheckoutWarning off\r");
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("Set sharedCheckoutWarning = false"));
+          expect(loadLocalConfig(configPath).sharedCheckoutWarning).toBe(false);
+
+          await act(async () => {
+            tty.stdin.write("/config\r");
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("Config"));
+          await act(async () => {
+            tty.stdin.write("shared checkout");
+          });
+          await waitForFrame(tty.getLastFrame, (f) => /Shared checkout warning:\s*off/.test(f));
+          await pressEsc(tty.stdin);
+          await pressEsc(tty.stdin);
+
+          const p1 = client.sendPrompt(s1, "work A").catch(() => {});
+          const p2 = client.sendPrompt(s2, "work B").catch(() => {});
+          await vi.waitFor(() => expect(heldPrompts.has(s1) && heldPrompts.has(s2)).toBe(true));
+
+          await act(async () => {
+            tty.stdin.write("\u001b[D");
+          });
+          const agentsFrame = await waitForFrame(
+            tty.getLastFrame,
+            (f) => f.includes("Supergravity · Agents") && f.includes("Session A") && f.includes("main"),
+          );
+          expect(agentsFrame).toContain("Session B");
+          expect(agentsFrame).not.toContain("⚠ shared");
+          expect(agentsFrame).not.toContain("⚠ Shares");
+
+          await act(async () => {
+            heldPrompts.get(s1)?.();
+            heldPrompts.get(s2)?.();
+          });
+          await Promise.all([p1, p2]);
         } finally {
           heldPrompts.get(s1)?.();
           heldPrompts.get(s2)?.();

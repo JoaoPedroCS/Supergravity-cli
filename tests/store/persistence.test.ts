@@ -82,6 +82,7 @@ const CONFIG_DEFAULTS: LocalConfig = {
   theme: "auto",
   colorblind: false,
   showHints: true,
+  sharedCheckoutWarning: true,
   fileIcons: "unicode",
   chatDetail: "detailed",
   defaultMode: "auto",
@@ -347,6 +348,14 @@ describe("local-config", () => {
     },
     {
       field: "showHints",
+      setter: "update",
+      def: true,
+      valid: false,
+      stored: false,
+      invalid: ["false", 0, null],
+    },
+    {
+      field: "sharedCheckoutWarning",
       setter: "update",
       def: true,
       valid: false,

@@ -58,7 +58,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 
 ## 3. Sessions (owners: P, A)
 - Newest-first resume, retry and grapheme-safe IDs → A "orders the full scoped /resume"; A "distinguishes loading, later-page failure"; PM "computes distinguishing IDs"
-- Shared checkout warning in chat → A "shared-checkout warning above the prompt"
+- Shared checkout warning in Agents view only (active peers, configurable toggle, no in-chat banner) → A "shared-checkout warning in Agents view only"
 - New-session defaults `defaultModel`/`defaultEffort`/`defaultMode` (`auto`) via `session/set_model` + `session/set_config_option` → PM "new-session settings"; A "/new applies the saved default model"; A "an unadvertised default mode sends nothing"; P "default mode for new sessions"
 - `/resume`: `session/list` filtered by project root, builders excluded → SP "session filtering by root"; WU "filterSessionsByRoot"; A "filters /resume to the current workspace"; P "paginates session/list"; P "rejects session/load for a missing session"
 - Resume restores saved model/effort/mode, skips missing models, one warning banner → A "resume restores the saved model, effort and mode"; P "restores saved model, effort, and mode even when"
@@ -144,7 +144,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Menu: grouped Supergravity/agy/Skills, ranked, one row per command with aliases → SR "classifyAgentCommand and buildSlashSuggestions"; SR "slash menu ranking and aliases"; PI "PromptInput slash menu"; PI "PromptDropdown"
 - Bare `/` does nothing; destructive commands need the full name → PI "never runs a slash command on a bare"; SR "never puts a destructive command in the first row"
 - Local commands (`/model`, `/effort`, `/permissions-mode`, `/color`, `/plan`, `/rename`, `/focus`, `/init`, `/fork`, `/add-dir`, `/reload`, `/logout`, `/remote-control`, `/quota`) → SR "dispatchSlash"; A "applies every picker through the App"
-- `/config get|set` (`orchestrator.*`, `subagents.maxParallel`) → SR "/config get|set"
+- `/config get|set` (`theme`, `colorblind`, `sharedCheckoutWarning`, `orchestrator.*`, `subagents.maxParallel`) → SR "/config get|set"
 - `/compact` forwarded with a context-delta line → SR "formatCompactFeedback"; A "shows next-turn context update on /compact"
 - `/restart` (confirm if a turn runs) → A "/restart respawns agy acp"
 - `/add-dir` with escaped shell characters → A "adds a folder dropped with escaped shell characters"
@@ -229,7 +229,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `open-sessions.json` rows restored as Idle, lazy load, `Loading "<title>"…` → SW "lists unloaded persisted sessions under Idle"; SW "with a Loading"; A "persists non-closed Agents sessions across restart"
 - Close with 2×`Ctrl+X` in 2 s (never deletes history) → SW "Ctrl+X cancels first"; SW "asks to close an idle session"; A "retries closing a session with double Ctrl+X"
 - `↑ N more · ↓ M more` → SW "shows how many sessions are above and below"
-- Shared checkouts: branch, `⚠ shared`, header warning, bounded git lookups → SW "Agents rows that share a checkout"; WU "readCheckout"; SS "checkout lookups"
+- Shared checkouts: branch, active-only `⚠ shared`, header warning, `sharedCheckoutWarning` toggle, bounded git lookups → SW "Agents rows that share a checkout"; WU "readCheckout"; SS "checkout lookups"
 - Full scenario → SW "Agents view scenario"
 
 ## 14. Orchestrator (owner: P)
@@ -332,5 +332,5 @@ Format: what → why untestable → how to check. Also do the per-release list i
 - Real agy advertising `/view` → needs real `available_commands_update` → type `/`: `/view` listed once.
 - Last line of a long failing run in chat → real output shapes come from agy → a 500-line command exiting 1: row ends with the real last line; `/view` shows head, marker, tail.
 - `@` past 10,000 files and typing speed → needs a big repo and a person → type `@` + the exact name of a file sorting last: offered first; exact deep path in a big non-git folder appears after `Indexing files…`.
-- Shared checkouts on real folders → real Git layouts, Windows paths, narrow terminals → sessions in main checkout, subfolder, linked worktree: first two `⚠ shared` with branch, worktree not; repeat on Windows and at 40 columns.
+- Shared checkouts on real folders → real Git layouts, Windows paths, narrow terminals → active sessions in main checkout and subfolder, plus linked worktree: active peers show `⚠ shared` with branch (idle pairs do not warn), worktree not; repeat on Windows and at 40 columns.
 - Platform-gated tests skip elsewhere (`runIf`/`skipIf`): PTY (`python3`, POSIX), file modes (POSIX), fake clipboard binaries (POSIX), git tests (`git`) → a green Windows run doesn't prove these → run the suite on Linux too.

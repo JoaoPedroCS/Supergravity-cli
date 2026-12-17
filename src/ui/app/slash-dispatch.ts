@@ -378,11 +378,12 @@ type OrchestratorConfigKey =
   | "orchestrator.builderIdleTtlSeconds"
   | "orchestrator.plannerCacheKeepalive.enabled";
 
-type ConfigKey = "theme" | "colorblind" | OrchestratorConfigKey;
+type ConfigKey = "theme" | "colorblind" | "sharedCheckoutWarning" | OrchestratorConfigKey;
 
 const CONFIG_KEY_ALIASES: Readonly<Record<string, ConfigKey>> = {
   theme: "theme",
   colorblind: "colorblind",
+  sharedCheckoutWarning: "sharedCheckoutWarning",
   "orchestrator.enabled": "orchestrator.enabled",
   "orchestrator.maxParallel": "orchestrator.maxParallel",
   "subagents.maxParallel": "orchestrator.maxParallel",
@@ -421,6 +422,7 @@ function isClearToken(raw: string): boolean {
 function formatConfigValue(localConfig: LocalConfig | undefined, key: ConfigKey): string {
   if (key === "theme") return localConfig?.theme ?? "auto";
   if (key === "colorblind") return String(localConfig?.colorblind ?? false);
+  if (key === "sharedCheckoutWarning") return String(localConfig?.sharedCheckoutWarning ?? true);
   const orch = resolveOrchestratorConfig(localConfig ?? {});
   switch (key) {
     case "orchestrator.enabled":
@@ -536,6 +538,11 @@ function parseConfigSetPatch(
     const val = parseConfigBoolean(rawValue);
     if (val === undefined) return { error: "colorblind expects true|false|on|off" };
     return { patch: { colorblind: val }, formatted: String(val) };
+  }
+  if (key === "sharedCheckoutWarning") {
+    const val = parseConfigBoolean(rawValue);
+    if (val === undefined) return { error: "sharedCheckoutWarning expects true|false|on|off" };
+    return { patch: { sharedCheckoutWarning: val }, formatted: String(val) };
   }
   const orch = parseOrchestratorSetPatch(key, rawValue, availableModelIds);
   if ("error" in orch) return orch;

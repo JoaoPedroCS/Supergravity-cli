@@ -432,6 +432,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     theme: "auto",
     colorblind: false,
     showHints: true,
+    sharedCheckoutWarning: true,
   };
   return {
     initialTab: "status",
@@ -1868,6 +1869,7 @@ describe("<SettingsModal />", () => {
     theme: "auto",
     colorblind: false,
     showHints: true,
+    sharedCheckoutWarning: true,
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
@@ -2046,6 +2048,7 @@ describe("<SettingsModal />", () => {
     ["Theme dark -> light", { theme: "dark" }, ["theme", ENTER], [{ theme: "light" }]],
     ["Theme light -> auto", { theme: "light" }, ["theme", ENTER], [{ theme: "auto" }]],
     ["Show hints toggle", {}, ["show hints", ENTER], [{ showHints: false }]],
+    ["Shared checkout warning toggle", {}, ["shared checkout", ENTER], [{ sharedCheckoutWarning: false }]],
     ["Colorblind palette toggle", {}, ["colorblind", ENTER], [{ colorblind: true }]],
     ["File icons cycle", {}, ["file icons", ENTER], [{ fileIcons: "nerd" }]],
     ["Chat view cycles", {}, ["chat view", ENTER], [{ chatDetail: "balanced" }]],
@@ -3691,6 +3694,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
           theme: "auto",
           colorblind: false,
           showHints: true,
+          sharedCheckoutWarning: true,
         },
       });
       let instance!: ReturnType<typeof render>;

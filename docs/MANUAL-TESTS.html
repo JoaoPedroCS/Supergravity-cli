@@ -159,9 +159,8 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <pre>Search for the word linked</pre></li>
 <li><label><input type="checkbox"> <b>Main unchanged:</b> prints <code>main</code>.</label>
 <pre>cat /tmp/sgy-wt/marker.txt</pre></li>
-<li><label><input type="checkbox"> <b>Shared tag:</b> two sessions in one checkout (main, then <code>/tmp/sgy-wt/.sgy</code>) → both rows <code>⚠ shared</code>; a session in <code>.sgy/worktrees/w1</code> → not shared.</label></li>
-<li><label><input type="checkbox"> <b>In-chat shared warning:</b> in either shared session above, check that <code>⚠ Shares</code> appears above the prompt before sending (even with <b>Show hints</b> off) and clears after closing the other session.</label></li>
-<li><label><input type="checkbox"> <b>Narrow Agents view:</b> at 40 columns the branch drops first, the tag shortens to <code>⚠</code>, never disappears.</label></li>
+<li><label><input type="checkbox"> <b>Shared tag (active-only &amp; toggle):</b> open two sessions in one checkout (main, then <code>/tmp/sgy-wt/.sgy</code>) and one in <code>.sgy/worktrees/w1</code> → while idle, none warns; while a turn runs in main, the subfolder row shows <code>⚠ shared</code> and <code>⚠ Shares … other active session</code> in Agents view (never above the main chat prompt) while <code>w1</code> does not; run <code>/config set sharedCheckoutWarning off</code> (or toggle <b>Shared checkout warning</b> in <code>/config</code>) → warnings hide while branch labels stay.</label></li>
+<li><label><input type="checkbox"> <b>Narrow Agents view:</b> with an active shared peer at 40 columns, the branch drops first and the tag shortens to <code>⚠</code> without disappearing.</label></li>
 </ul>
 
 <h2 id="diff">Review Git changes</h2>

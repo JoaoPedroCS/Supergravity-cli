@@ -1977,4 +1977,28 @@ describe("Agents rows that share a checkout", () => {
     expect(suppressed.describe("saved-1")).toBeNull();
     expect(suppressed.describe("saved-2")).toBeNull();
   });
+
+  it("hides row tags and header warning when sharedCheckoutWarning is false while keeping branch refs", async () => {
+    const badges = [
+      row("a", "Alpha work", onGit("/repo", "main"), active()),
+      row("b", "Beta work", onGit("/repo", "main"), active()),
+    ];
+    const { props } = switcherProps({
+      badges,
+      activeSessionId: null,
+      sharedCheckoutWarning: false,
+      columns: 100,
+      rows: 30,
+    });
+    const sw = await mountSwitcher(props);
+    const frame = sw.frame();
+    expect(lineOf(frame, "Alpha work")).toContain("main");
+    expect(lineOf(frame, "Beta work")).toContain("main");
+    expect(frame).not.toContain("⚠");
+    expect(frame).not.toContain("shared");
+    expect(frame).not.toContain("Shares ");
+
+    await sw.rerender({ ...props, columns: 26 });
+    expect(sw.frame()).not.toContain("⚠");
+  });
 });

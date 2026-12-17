@@ -176,6 +176,7 @@ function OverlayHostContent({
       return (
         <LazySessionsOverlay
           chrome={localConfig.chrome}
+          sharedCheckoutWarning={localConfig.sharedCheckoutWarning}
           store={store}
           client={client}
           workspaceRoot={workspaceRoot}
