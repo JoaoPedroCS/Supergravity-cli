@@ -1157,12 +1157,15 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
     const planner = await client.createSession(absPath(workspaceRoot));
     const builder = await client.createSession(absPath(workspaceRoot));
     const other = await client.createSession(absPath(workspaceRoot));
+    const peer = await client.createSession(absPath(workspaceRoot));
     store.setActiveSession(planner);
     store.setSessionRole(planner, "planner");
     store.setSessionRole(builder, "builder", planner);
     store.setSessionLocalTitle(planner, "Route plan");
     store.setSessionLocalTitle(builder, "Routes");
     store.setSessionLocalTitle(other, "Docs");
+    store.setSessionLocalTitle(peer, "Peer");
+    store.beginTurn(peer, "Active peer");
     store.beginTurn(other, "Read docs");
     store.applySessionUpdate(other, {
       sessionUpdate: "agent_message_chunk",
@@ -1740,47 +1743,94 @@ describe("Agents rows that share a checkout", () => {
     isActive: false,
     ...extra,
   });
+  const active = (status: "working" | "thinking" | "waiting_approval" = "working"): Partial<BadgeSummary> => ({
+    status,
+    badge: status === "waiting_approval" ? "Needs Approval" : "Working",
+  });
   const lineOf = (frame: string, title: string) => frame.split("\n").find((l) => l.includes(title)) ?? "";
 
   it.each<[string, BadgeSummary[], Record<string, boolean>]>([
     [
-      "two unrelated sessions in one checkout",
+      "two idle sessions in one checkout",
       [row("a", "Alpha", onGit("/repo")), row("b", "Beta", onGit("/repo"))],
+      { Alpha: false, Beta: false },
+    ],
+    [
+      "one working and one idle session in one checkout",
+      [row("a", "Alpha", onGit("/repo"), active("working")), row("b", "Beta", onGit("/repo"))],
+      { Alpha: false, Beta: true },
+    ],
+    [
+      "one thinking and one idle session in one checkout",
+      [row("a", "Alpha", onGit("/repo"), active("thinking")), row("b", "Beta", onGit("/repo"))],
+      { Alpha: false, Beta: true },
+    ],
+    [
+      "one waiting_approval and one idle session in one checkout",
+      [row("a", "Alpha", onGit("/repo"), active("waiting_approval")), row("b", "Beta", onGit("/repo"))],
+      { Alpha: false, Beta: true },
+    ],
+    [
+      "two active unrelated sessions in one checkout",
+      [row("a", "Alpha", onGit("/repo"), active()), row("b", "Beta", onGit("/repo"), active())],
       { Alpha: true, Beta: true },
     ],
     [
-      "a Planner and its Builder",
+      "a waiting_input peer does not count as active",
+      [
+        row("a", "Alpha", onGit("/repo"), { status: "waiting_input", badge: "Needs Input" }),
+        row("b", "Beta", onGit("/repo")),
+      ],
+      { Alpha: false, Beta: false },
+    ],
+    [
+      "a Planner and its active Builder",
       [
         row("p", "Plan", onGit("/repo"), { role: "planner" }),
-        row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: sid("p") }),
+        row("k", "Kid", onGit("/repo"), { ...active(), role: "builder", parentSessionId: sid("p") }),
       ],
       { Plan: false, Kid: false },
     ],
     [
-      "a team and an unrelated session",
+      "a team with an active Builder and an idle unrelated session",
       [
         row("p", "Plan", onGit("/repo"), { role: "planner" }),
-        row("k", "Kid", onGit("/repo"), { role: "builder", parentSessionId: sid("p") }),
+        row("k", "Kid", onGit("/repo"), { ...active(), role: "builder", parentSessionId: sid("p") }),
         row("o", "Other", onGit("/repo")),
+      ],
+      { Plan: false, Kid: false, Other: true },
+    ],
+    [
+      "a team with an active Builder and an active unrelated session",
+      [
+        row("p", "Plan", onGit("/repo"), { role: "planner" }),
+        row("k", "Kid", onGit("/repo"), { ...active(), role: "builder", parentSessionId: sid("p") }),
+        row("o", "Other", onGit("/repo"), active()),
       ],
       { Plan: true, Kid: true, Other: true },
     ],
     [
-      "two linked worktrees of one repository",
-      [row("a", "Alpha", onGit("/repo")), row("b", "Beta", onGit("/repo/.sgy/worktrees/w", "sgy/w"))],
+      "two active peers in linked worktrees of one repository",
+      [
+        row("a", "Alpha", onGit("/repo"), active()),
+        row("b", "Beta", onGit("/repo/.sgy/worktrees/w", "sgy/w"), active()),
+      ],
       { Alpha: false, Beta: false },
     ],
     [
-      "one folder outside Git",
-      [row("a", "Alpha", { kind: "folder", cwd: "/notes" }), row("b", "Beta", { kind: "folder", cwd: "/notes" })],
+      "two active peers in one folder outside Git",
+      [
+        row("a", "Alpha", { kind: "folder", cwd: "/notes" }, active()),
+        row("b", "Beta", { kind: "folder", cwd: "/notes" }, active()),
+      ],
       { Alpha: true, Beta: true },
     ],
     [
-      "unavailable or unknown checkouts",
+      "active peers with unavailable or unknown checkouts",
       [
-        row("a", "Alpha", { kind: "unavailable", cwd: "/gone", reason: "missing" }),
-        row("b", "Beta", { kind: "unavailable", cwd: "/gone", reason: "missing" }),
-        row("c", "Gamma", undefined),
+        row("a", "Alpha", { kind: "unavailable", cwd: "/gone", reason: "missing" }, active()),
+        row("b", "Beta", { kind: "unavailable", cwd: "/gone", reason: "missing" }, active()),
+        row("c", "Gamma", undefined, active()),
       ],
       { Alpha: false, Beta: false, Gamma: false },
     ],
@@ -1792,12 +1842,12 @@ describe("Agents rows that share a checkout", () => {
     }
   });
 
-  it("shows the branch, says which folder is shared with how many others, and drops the branch, then the word, when narrow", async () => {
+  it("shows the branch, says which folder is shared with how many active others, and drops the branch, then the word, when narrow", async () => {
     const badges = [
-      row("a", "Alpha work", onGit("/repo", "main")),
-      row("b", "Beta work", onGit("/repo", "main")),
-      row("c", "Gamma", onGit("/repo", null)),
-      row("d", "Delta", onGit("/elsewhere", "dev", "/elsewhere/.git")),
+      row("a", "Alpha work", onGit("/repo", "main"), active()),
+      row("b", "Beta work", onGit("/repo", "main"), active()),
+      row("c", "Gamma", onGit("/repo", null), active()),
+      row("d", "Delta", onGit("/elsewhere", "dev", "/elsewhere/.git"), active()),
     ];
     const { props } = switcherProps({ badges, activeSessionId: null, columns: 100, rows: 30 });
     const sw = await mountSwitcher(props);
@@ -1805,7 +1855,7 @@ describe("Agents rows that share a checkout", () => {
     expect(lineOf(sw.frame(), "Gamma")).toContain("abc1234");
     expect(lineOf(sw.frame(), "Delta")).toContain("dev");
     await sw.press(DOWN);
-    expect(sw.frame()).toMatch(/Shares repo with 2 other sessions/);
+    expect(sw.frame()).toMatch(/Shares repo with 2 other active sessions/);
     await sw.press(DOWN, DOWN, DOWN);
     expect(sw.frame()).not.toMatch(/Shares /);
 
@@ -1816,9 +1866,21 @@ describe("Agents rows that share a checkout", () => {
     expect(narrow).not.toContain("shared");
   });
 
+  it("describes 1 other active session for an idle row sharing with a lone active peer and does not warn on the active row", async () => {
+    const badges = [
+      row("a", "Active one", onGit("/repo", "main"), active()),
+      row("b", "Idle one", onGit("/repo", "main")),
+    ];
+    const { props } = switcherProps({ badges, activeSessionId: null, columns: 100, rows: 30 });
+    const sw = await mountSwitcher(props);
+    expect(sw.frame()).not.toMatch(/Shares /);
+    await sw.press(DOWN);
+    expect(sw.frame()).toContain("Shares repo with 1 other active session");
+  });
+
   it("drops a wide branch before it crowds out the shared warning", async () => {
     const checkout = onGit("/repo", "改".repeat(15));
-    const badges = [row("a", "Alpha", checkout), row("b", "Beta", checkout)];
+    const badges = [row("a", "Alpha", checkout, active()), row("b", "Beta", checkout, active())];
     const { props } = switcherProps({ badges, activeSessionId: null, columns: 40, rows: 20 });
     const sw = await mountSwitcher(props);
     const line = lineOf(sw.frame(), "Alpha");
@@ -1827,7 +1889,7 @@ describe("Agents rows that share a checkout", () => {
   });
 
   it("keeps the tag, the selected row and the footer inside 9 to 30 rows", async () => {
-    const badges = Array.from({ length: 8 }, (_, i) => row(`s-${i}`, `Agent ${i}`, onGit("/repo")));
+    const badges = Array.from({ length: 8 }, (_, i) => row(`s-${i}`, `Agent ${i}`, onGit("/repo"), active()));
     let prevHeader = false;
     for (let rows = 9; rows <= 30; rows += 1) {
       const { props } = switcherProps({ badges, activeSessionId: null, columns: 100, rows });
@@ -1845,16 +1907,17 @@ describe("Agents rows that share a checkout", () => {
     }
   });
 
-  it("marks a restored row from the same lookups and refreshes them when Agents opens", async () => {
+  it("marks a restored row from the same lookups when a peer is active and refreshes them when Agents opens", async () => {
     const read = vi.fn(
       async (cwd: string): Promise<CheckoutInfo> => onGit(cwd === "/elsewhere" ? "/elsewhere" : "/work/repo"),
     );
     const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: read });
-    const { server, client } = createConnectedClient({}, { store });
+    const { server, client } = createConnectedClient({ onSessionPrompt: () => {} }, { store });
     await client.start();
     const id = await client.createSession(absPath("/work/repo"));
     store.setActiveSession(id);
     store.setSessionLocalTitle(id, "Live one");
+    const promptPromise = client.sendPrompt(id, "work").catch(() => {});
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
@@ -1878,34 +1941,40 @@ describe("Agents rows that share a checkout", () => {
       );
     });
     await vi.waitFor(() => expect(lineOf(instance.lastFrame() ?? "", "Saved one")).toContain("shared"));
+    expect(lineOf(instance.lastFrame() ?? "", "Live one")).not.toContain("shared");
     expect(lineOf(instance.lastFrame() ?? "", "Far one")).not.toContain("shared");
     expect(read.mock.calls.map(([cwd]) => cwd).sort()).toEqual(["/elsewhere", "/launch", "/work/repo"]);
     await act(async () => instance.unmount());
     await client.stop();
+    await promptPromise;
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("produces the same shared-checkout description for live and persisted rows in chat and Agents", async () => {
+  it("suppresses warnings while preserving branch refs when computeCheckoutSharing receives { warn: false }", async () => {
     const { computeCheckoutSharing, mergeOpenSessionBadges } = await import("../../src/ui/checkout-sharing.js");
     const checkouts = new Map<string, CheckoutInfo>([
       ["/work/repo/a", onGit("/work/repo", "main")],
-      ["/work/repo/b", onGit("/work/repo", "main")],
+      ["/work/repo/b", onGit("/work/repo", null)],
       ["/elsewhere", onGit("/elsewhere", "dev", "/elsewhere/.git")],
     ]);
-    const live = [row("live-1", "Live", checkouts.get("/work/repo/a"))];
+    const live = [row("live-1", "Live", checkouts.get("/work/repo/a"), active())];
     const persisted = [
       { sessionId: sid("live-1"), cwd: absPath("/work/repo/a"), title: "Live" },
       { sessionId: sid("saved-1"), cwd: absPath("/work/repo/b"), title: "Saved teammate" },
       { sessionId: sid("saved-2"), cwd: absPath("/elsewhere"), title: "Other worktree" },
     ];
     const merged = mergeOpenSessionBadges(live, persisted, {}, (cwd) => checkouts.get(cwd));
-    const sharing = computeCheckoutSharing(merged, {});
-    expect(sharing.describe("live-1")).toBe("Shares repo with 1 other session");
-    expect(sharing.describe("saved-1")).toBe("Shares repo with 1 other session");
-    expect(sharing.describe("saved-2")).toBeNull();
+    const activeSharing = computeCheckoutSharing(merged, {});
+    expect(activeSharing.describe("live-1")).toBeNull();
+    expect(activeSharing.describe("saved-1")).toBe("Shares repo with 1 other active session");
+    expect(activeSharing.describe("saved-2")).toBeNull();
 
-    const { props } = switcherProps({ badges: merged, activeSessionId: "live-1", columns: 100, rows: 30 });
-    const sw = await mountSwitcher(props);
-    expect(sw.frame()).toContain("Shares repo with 1 other session");
+    const suppressed = computeCheckoutSharing(merged, {}, { warn: false });
+    expect(suppressed.marks.get("live-1")).toEqual({ shared: false, ref: "main" });
+    expect(suppressed.marks.get("saved-1")).toEqual({ shared: false, ref: "abc1234" });
+    expect(suppressed.marks.get("saved-2")).toEqual({ shared: false, ref: "dev" });
+    expect(suppressed.describe("live-1")).toBeNull();
+    expect(suppressed.describe("saved-1")).toBeNull();
+    expect(suppressed.describe("saved-2")).toBeNull();
   });
 });
