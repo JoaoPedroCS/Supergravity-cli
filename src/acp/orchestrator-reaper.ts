@@ -175,7 +175,13 @@ export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void
           .sendKeepalivePrompt(plannerId, ".", { internalKeepalive: true })
           .then(() => {
             const latest = store.getSession(plannerId);
-            if (latest && latest.lastStopReason !== "cancelled" && latest.lastStopReason !== "error") {
+            if (
+              latest &&
+              latest.status !== "interrupted" &&
+              latest.lastStopReason !== undefined &&
+              latest.lastStopReason !== "cancelled" &&
+              latest.lastStopReason !== "error"
+            ) {
               store.touchSessionActivity(plannerId, now());
             }
           })

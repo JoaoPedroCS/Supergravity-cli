@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createSessionDriver,
@@ -60,6 +61,23 @@ import {
   type RpcMessage,
 } from "../helpers/fake-agy.js";
 import { withPlatform } from "../helpers/env.js";
+import { modelRunOptions } from "../helpers/model-runs.js";
+import {
+  assertModelMatchesReal,
+  asyncOrchestratorCommands,
+  createOrchestratorModelHarness,
+  drainAndVerifyShutdown,
+  releaseHeldBuilderPrompt,
+  releaseHeldCreate,
+  runAdvanceTimeCommand,
+  runCloseParentCommand,
+  runDelegateCommand,
+  runRealPlannerPromptCommand,
+  runRestartCommand,
+  runTaskCancelCommand,
+  runTaskStatusCommand,
+  runUpdateConfigCommand,
+} from "../helpers/orchestrator-model.js";
 
 vi.mock(import("node:child_process"), { spy: true });
 
@@ -6526,6 +6544,267 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(client.orchestrator.getActiveBuilderCount()).toBe(0);
     client.orchestrator.assertInvariants();
   });
+
+  it("matches an independent stateful model of fair queueing, grants, task ownership, reuse, keepalive, reap, close, and restart", async () => {
+    const counts: number[] = [];
+    const traces: string[][] = [];
+    const runModel = (options: ReturnType<typeof modelRunOptions>) =>
+      fc.assert(
+        fc.asyncProperty(asyncOrchestratorCommands(20, 40), async (commands) => {
+          const { model, harness } = await createOrchestratorModelHarness();
+          let disposed = false;
+          try {
+            await fc.asyncModelRun(() => ({ model, real: harness }), commands);
+            await drainAndVerifyShutdown(model, harness);
+            disposed = true;
+            counts.push(model.executed);
+            traces.push([...model.trace]);
+          } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            const commandLog = model.trace.join(" -> ");
+            throw new Error(`${detail}\nCommand trace (${model.executed}): ${commandLog}`, { cause: err });
+          } finally {
+            if (!disposed) {
+              await harness.dispose();
+            }
+          }
+        }),
+        options,
+      );
+
+    await runModel(modelRunOptions({ numRuns: process.env.FC_PATH ? 1 : 25 }));
+    if (!process.env.FC_PATH) {
+      expect(Math.min(...counts)).toBeGreaterThanOrEqual(1);
+      expect(Math.max(...counts)).toBeLessThanOrEqual(40);
+      const firstTrace = traces[0];
+      traces.length = 0;
+      await runModel(modelRunOptions({ numRuns: 1 }));
+      expect(traces[0]).toEqual(firstTrace);
+    }
+  });
+
+  it("deterministic narrow-race schedules: lowered cap, round-robin fairness, stalled create cancel, late replies, keepalive/reap, and restart", async () => {
+    const schedule1 = await createOrchestratorModelHarness();
+    try {
+      const { model, harness } = schedule1;
+      await runDelegateCommand(model, harness, "background", 0, "none", true);
+      await runDelegateCommand(model, harness, "blocking", 0, "none", true);
+      assertModelMatchesReal(model, harness);
+
+      await runUpdateConfigCommand(model, harness, true, 1, false, false);
+      assertModelMatchesReal(model, harness);
+
+      await runDelegateCommand(model, harness, "background", 0, "none", false);
+      await runDelegateCommand(model, harness, "background", 0, "none", false);
+      await runDelegateCommand(model, harness, "background", 0, "none", false);
+      await runDelegateCommand(model, harness, "background", 1, "none", false);
+      await runDelegateCommand(model, harness, "background", 1, "none", false);
+      assertModelMatchesReal(model, harness);
+
+      const create0 = harness.heldCreates.find((c) => !c.settled)!;
+      await releaseHeldCreate(model, harness, create0, "ok");
+      const create1 = harness.heldCreates.find((c) => !c.settled)!;
+      await releaseHeldCreate(model, harness, create1, "ok");
+      assertModelMatchesReal(model, harness);
+
+      const prompt0 = harness.heldBuilderPrompts.find((p) => !p.responded)!;
+      await releaseHeldBuilderPrompt(model, harness, prompt0, "ok");
+      expect(harness.client.orchestrator.getActiveBuilderCount()).toBe(1);
+      expect(harness.client.orchestrator.getBackgroundTasks().filter((t) => t.status === "queued")).toHaveLength(3);
+      assertModelMatchesReal(model, harness);
+
+      const prompt1 = harness.heldBuilderPrompts.find((p) => !p.responded)!;
+      await releaseHeldBuilderPrompt(model, harness, prompt1, "ok");
+      const firstDequeued = harness.heldBuilderPrompts.find((p) => !p.responded)!;
+      expect(firstDequeued.taskText).toContain("p0");
+      assertModelMatchesReal(model, harness);
+
+      await releaseHeldBuilderPrompt(model, harness, firstDequeued, "ok");
+      const secondDequeued = harness.heldBuilderPrompts.find((p) => !p.responded)!;
+      expect(secondDequeued.taskText).toContain("p1");
+      assertModelMatchesReal(model, harness);
+
+      await drainAndVerifyShutdown(model, harness);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const schedule2 = await createOrchestratorModelHarness();
+    try {
+      const { model, harness } = schedule2;
+      await runUpdateConfigCommand(model, harness, true, 1, false, false);
+      await runDelegateCommand(model, harness, "background", 0, "none", true);
+      const stalledTask = model.knownTasks[0]!;
+      await runDelegateCommand(model, harness, "background", 1, "none", false);
+      assertModelMatchesReal(model, harness);
+
+      await runTaskCancelCommand(model, harness, 1, stalledTask);
+      await runTaskCancelCommand(model, harness, 0, stalledTask);
+      assertModelMatchesReal(model, harness);
+
+      const lateCreate = harness.heldCreates.find((c) => !c.settled)!;
+      await releaseHeldCreate(model, harness, lateCreate, "ok");
+      assertModelMatchesReal(model, harness);
+
+      const p1Prompt = harness.heldBuilderPrompts.find((p) => !p.responded)!;
+      expect(p1Prompt.taskText).toContain("p1");
+      const p1Task = model.knownTasks[1]!;
+      await runTaskCancelCommand(model, harness, 1, p1Task);
+      await releaseHeldBuilderPrompt(model, harness, p1Prompt, "ok");
+      await runTaskStatusCommand(model, harness, 1, p1Task);
+      assertModelMatchesReal(model, harness);
+
+      await runDelegateCommand(model, harness, "blocking", 1, "own_cold", false);
+      const recycledPrompt = harness.heldBuilderPrompts.find((p) => !p.responded)!;
+      await releaseHeldBuilderPrompt(model, harness, recycledPrompt, "ok");
+      assertModelMatchesReal(model, harness);
+
+      await drainAndVerifyShutdown(model, harness);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const schedule3 = await createOrchestratorModelHarness();
+    try {
+      const { model, harness } = schedule3;
+      await runUpdateConfigCommand(model, harness, true, 1, true, true);
+      await runDelegateCommand(model, harness, "background", 0, "none", false);
+      const activePrompt = harness.heldBuilderPrompts.find((p) => !p.responded)!;
+      await runAdvanceTimeCommand(model, harness, 4);
+      expect(harness.heldKeepalives.filter((k) => !k.responded)).toHaveLength(1);
+      expect(harness.client.orchestrator.getBuilders()[0]?.cold).toBe(false);
+      assertModelMatchesReal(model, harness);
+
+      await runRealPlannerPromptCommand(model, harness, 0);
+      expect(harness.client.orchestrator.getActiveBuilderCount()).toBe(1);
+      assertModelMatchesReal(model, harness);
+
+      await releaseHeldBuilderPrompt(model, harness, activePrompt, "ok");
+      await runAdvanceTimeCommand(model, harness, 4);
+      expect(harness.client.orchestrator.getBuilders()[0]?.cold).toBe(true);
+      await runAdvanceTimeCommand(model, harness, 2);
+      expect(harness.client.orchestrator.getBuilders()).toEqual([]);
+      assertModelMatchesReal(model, harness);
+
+      await runDelegateCommand(model, harness, "background", 0, "none", true);
+      await runCloseParentCommand(model, harness, 0);
+      const closedCreate = harness.heldCreates.find((c) => !c.settled)!;
+      await releaseHeldCreate(model, harness, closedCreate, "ok");
+      assertModelMatchesReal(model, harness);
+
+      await runDelegateCommand(model, harness, "background", 1, "none", false);
+      await runAdvanceTimeCommand(model, harness, 4);
+      const p1ActivityBeforeRestart = model.parents[1].lastActivityAt;
+      expect(
+        harness.heldKeepalives.filter((k) => !k.responded && k.parentSessionId === model.parents[1].sessionId),
+      ).toHaveLength(1);
+      await runRestartCommand(model, harness);
+      expect(harness.store.getSession(model.parents[1].sessionId!)?.lastActivityAt).toBe(p1ActivityBeforeRestart);
+      await runUpdateConfigCommand(model, harness, true, 1, true, false);
+      await runAdvanceTimeCommand(model, harness, 2);
+      expect(
+        harness.heldKeepalives.filter((k) => !k.responded && k.parentSessionId === model.parents[1].sessionId),
+      ).toHaveLength(1);
+      assertModelMatchesReal(model, harness);
+
+      await drainAndVerifyShutdown(model, harness);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each<["disable" | "close"]>([["disable"], ["close"]])(
+    "deterministic narrow race: dequeued blocking grant interrupted by %s before continuation starts",
+    async (interruption) => {
+      const heldPrompts: Array<{ sid: string; text: string; respond: (stopReason?: string) => void }> = [];
+      let seq = 0;
+      const { server, store, client } = createConnectedClient(
+        {
+          onSessionNew: (msg, child) => {
+            seq += 1;
+            const id = `s-narrow-${seq}`;
+            child.respond(msg.id!, defaultSessionNewPayload(id));
+          },
+          onSessionPrompt: (msg, child) => {
+            const sid = String(msg.params?.sessionId ?? "");
+            const text = ((msg.params?.prompt as Array<{ text?: string }>) ?? []).map((b) => b.text ?? "").join("");
+            heldPrompts.push({
+              sid,
+              text,
+              respond: (stopReason = "end_turn") => child.respond(msg.id!, { stopReason }),
+            });
+          },
+        },
+        {
+          orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 1 },
+        },
+      );
+      cleanups.push(async () => {
+        await client.stop();
+        expect(server.invariantErrors).toEqual([]);
+      });
+
+      await client.start();
+      const parent1 = await client.createSession(absPath("/repo/p1"));
+      const mcp1 = await connectMcpClientFromNewSession(
+        server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
+      );
+      cleanups.push(() => mcp1.close());
+
+      await client.createSession(absPath("/repo/p2"));
+      const mcp2 = await connectMcpClientFromNewSession(
+        server.requests.filter((r) => r.method === "session/new").at(-1)!.params,
+      );
+      cleanups.push(() => mcp2.close());
+
+      const first = await mcp1.callDelegateTask({ task: "hold-1", mode: "background" });
+      await vi.waitFor(() => expect(heldPrompts).toHaveLength(1));
+
+      const dequeuedBlocking = mcp1.callDelegateTask({ task: "dequeued-blocking" }).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      await mcp1.waitForDispatch();
+      const secondParentBg = await mcp2.callDelegateTask({ task: "p2-after-interrupt", mode: "background" });
+      expect(secondParentBg.status).toBe("queued");
+
+      const firstTaskId = String(first.task_id);
+      const unsub = client.orchestrator.onBackgroundTaskEvent((ev) => {
+        if (ev.type === "terminal" && ev.task.taskId === firstTaskId) {
+          if (interruption === "disable") {
+            client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false, maxParallel: 1 });
+          } else {
+            client.orchestrator.unbindSession(parent1);
+            store.removeSession(parent1);
+          }
+        }
+      });
+      cleanups.push(unsub);
+
+      heldPrompts.shift()!.respond("end_turn");
+
+      const blockingOutcome = await dequeuedBlocking;
+      if (blockingOutcome.ok) {
+        expect(blockingOutcome.value.status).toBe("cancelled");
+      } else {
+        expect(String(blockingOutcome.error)).toMatch(/socket closed/i);
+      }
+
+      if (interruption === "disable") {
+        await vi.waitFor(() => expect(client.orchestrator.getActiveBuilderCount()).toBe(0));
+        expect((await mcp2.callTaskStatus({ task_id: String(secondParentBg.task_id) })).status).toBe("cancelled");
+      } else {
+        await vi.waitFor(() => expect(heldPrompts).toHaveLength(1));
+        expect(heldPrompts[0]!.text).toBe("p2-after-interrupt");
+        heldPrompts.shift()!.respond("end_turn");
+        await vi.waitFor(async () =>
+          expect((await mcp2.callTaskStatus({ task_id: String(secondParentBg.task_id) })).status).toBe("completed"),
+        );
+        await vi.waitFor(() => expect(client.orchestrator.getActiveBuilderCount()).toBe(0));
+      }
+      client.orchestrator.assertInvariants();
+    },
+  );
 });
 
 describe("default mode for new sessions (ST-020)", () => {
