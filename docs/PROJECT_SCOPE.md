@@ -224,5 +224,13 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
   - A normal `end_turn` can leave an outstanding call for a late update or a pending `ask_question` for `waiting_input`, so full-history tool checks run only on applied replay (`replayed: false`) and streaming updates skip historical scans.
   - Reading generated `fast-check` command lists through a cloning accessor during length checks dropped execution flags; length checks now inspect the original iterable and each command clones its own label to preserve shrink traces.
 
+### 0.8.4 Orchestrator concurrency and shared checkouts ([PR #17](https://github.com/JoaoPedroCS/Supergravity-cli/pull/17), `8572197`, 17 December 2026)
+
+- The Orchestrator tracks slot grants through Builder startup and cleanup. Lowering the parallel limit lets existing work finish before queued tasks can use the freed slots.
+- The headless runner correlates bridge calls with tasks and child sessions without enabling raw debug logs. Offline tests exercise competing parents, cancellation, restart and late replies.
+- Agents warns when a session outside the team has an active turn on the same checkout. Chat no longer shows the warning. Settings > Config and `/config set sharedCheckoutWarning off` hide the warning and keep Git branch labels visible.
+- **Difficulties**
+  - Cancellation can finish a task before its Builder stops. A late reply must preserve the cancelled result, and shutdown must wait for the grant to return.
+
 ## Next
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.

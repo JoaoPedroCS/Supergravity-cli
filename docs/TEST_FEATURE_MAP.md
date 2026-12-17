@@ -233,6 +233,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Full scenario → SW "Agents view scenario"
 
 ## 14. Orchestrator (owner: P)
+- Slot grants, fairness, cancellation and restart → P "deterministic narrow-race schedules"
+- Bridge calls correlated with tasks and child sessions without debug logging → P "exercises background start, parent follow-up, status, cancel, and shutdown"
 - Planner attachment replacement, reset, close and cancellation during slot grants → P "attachment facts through the client"
 - Background task status, cancellation, notices and parent follow-ups → A "shows queued and running background Builders"; A "clears background work"; P "background work is cancellable"
 - Opt-in `orchestrator.enabled`; MCP bridge + stdio shim with `delegate_task`, `tools/list_changed`, per-session HMAC token auth, concurrent delegation to distinct parents, revocation & socket invalidation → P "per-session MCP auth"; P "round-trips initialize, ping, tools/list, and tools/call over the real stdio shim"; P "pushes notifications/tools/list_changed"; P "invalidates connected shims on unbindSession and clearSessionBindings"; P "OrchestratorMcpServer & stdio MCP shim"; SP "mcp probe"
