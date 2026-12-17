@@ -6980,6 +6980,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
 
   it("deterministic race model: mixed queued blocking then background targeting a warm builder lets background reuse first on cap increase", async () => {
     const { model, harness } = await createOrchestratorModelHarness();
+    let drained = false;
     try {
       await runUpdateConfigCommand(model, harness, true, 1, false, false);
 
@@ -7009,8 +7010,9 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       expect(blockingGrant.childSessionId).not.toBe(warmBuilderId);
 
       await drainAndVerifyShutdown(model, harness);
+      drained = true;
     } finally {
-      vi.useRealTimers();
+      if (!drained) await harness.dispose();
     }
   });
 });
