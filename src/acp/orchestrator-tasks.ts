@@ -273,7 +273,7 @@ export interface BackgroundTaskRecord {
 }
 
 export interface BackgroundTaskEvent {
-  type: "queued" | "running" | "child_attached" | "terminal";
+  type: "queued" | "running" | "child_attached" | "terminal" | "disposed";
   task: BackgroundTaskSummary;
 }
 
@@ -536,12 +536,18 @@ export class BackgroundTaskRegistry {
   disposeParent(parentSessionId: SessionId): void {
     this.parentGenerations.delete(parentSessionId);
 
+    const disposedActive: BackgroundTaskSummary[] = [];
     const ids = this.tasksByParent.get(parentSessionId);
     if (ids) {
       const removed = new Set(ids);
       for (const id of ids) {
         const record = this.tasks.get(id);
-        if (record) record.disposed = true;
+        if (record) {
+          record.disposed = true;
+          if (!record.settled) {
+            disposedActive.push(toSummary(record));
+          }
+        }
         this.tasks.delete(id);
       }
       this.tasksByParent.delete(parentSessionId);
@@ -553,14 +559,21 @@ export class BackgroundTaskRegistry {
       }
     }
     this.publishParent(parentSessionId, undefined);
+    for (const task of disposedActive) {
+      this.emit({ type: "disposed", task });
+    }
   }
 
   disposeAll(): void {
     this.globalEpoch += 1;
     this.parentGenerations.clear();
     const affectedParents = new Set<SessionId>(this.tasksByParent.keys());
+    const disposedActive: BackgroundTaskSummary[] = [];
     for (const record of this.tasks.values()) {
       record.disposed = true;
+      if (!record.settled) {
+        disposedActive.push(toSummary(record));
+      }
     }
     this.tasks.clear();
     this.tasksByParent.clear();
@@ -568,6 +581,9 @@ export class BackgroundTaskRegistry {
     this.terminalByParent.clear();
     for (const parentId of affectedParents) {
       this.publishParent(parentId, undefined);
+    }
+    for (const task of disposedActive) {
+      this.emit({ type: "disposed", task });
     }
   }
 

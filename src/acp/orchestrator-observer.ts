@@ -288,7 +288,10 @@ export class OrchestratorObserver {
     const { task } = event;
     const existing = this.tasks.get(task.taskId);
     let becameTerminal = false;
-    if (existing) {
+    if (event.type === "disposed") {
+      this.tasks.delete(task.taskId);
+      this.taskToChild.delete(task.taskId);
+    } else if (existing) {
       const alreadyTerminal = isTerminalTaskStatus(existing.status);
       if (!alreadyTerminal) {
         const regressedToQueued = existing.status === "running" && task.status === "queued";
@@ -320,7 +323,7 @@ export class OrchestratorObserver {
       });
       becameTerminal = isTerminalTaskStatus(task.status);
     }
-    if (task.childSessionId) {
+    if (event.type !== "disposed" && task.childSessionId) {
       this.taskToChild.set(task.taskId, {
         parentSessionId: task.parentSessionId,
         childSessionId: task.childSessionId,

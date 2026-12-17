@@ -768,10 +768,11 @@ export class SessionDriver {
       }
       return;
     }
-    if (event.type !== "terminal") return;
     const set = this.outstandingChildTasks.get(parentId);
     const hadOutstanding = (set?.size ?? 0) > 0;
     set?.delete(task.taskId);
+    if (set?.size === 0) this.outstandingChildTasks.delete(parentId);
+    if (event.type === "disposed") return;
     this.emit({
       type: "child_completed",
       sessionId: parentId,
@@ -781,7 +782,6 @@ export class SessionDriver {
       ...(task.error ? { error: task.error } : {}),
     });
     if (hadOutstanding && (set?.size ?? 0) === 0) {
-      this.outstandingChildTasks.delete(parentId);
       this.emit({ type: "children_settled", sessionId: parentId });
     }
     this.syncAllSessions();

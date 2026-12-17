@@ -9946,4 +9946,26 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
       bridgeCalls: [{ taskId: second, status: "running" }],
     });
   });
+
+  it.each(["parent", "all"])("OrchestratorObserver removes active records on %s disposal", (scope) => {
+    const observer = createOrchestratorObserver(undefined, { maxEvents: 2 });
+    const registry = new BackgroundTaskRegistry(DEFAULT_ORCHESTRATOR_TASK_LIMITS, () => {});
+    registry.subscribe((event) => observer.recordTaskEvent(event));
+    const survivor = registry.allocateTaskId();
+    registry.createTask(survivor, plannerSid("other"), "other", "queued", 0);
+    for (let i = 1; i <= 10; i += 1) {
+      const parent = plannerSid(`p-disp-${i}`);
+      const taskId = registry.allocateTaskId();
+      registry.createTask(taskId, parent, "active", "queued", i);
+      registry.markRunning(taskId, i);
+      registry.attachChildSession(taskId, builderSid(`b-disp-${i}`));
+      registry.createTask(registry.allocateTaskId(), parent, "waiting", "queued", i);
+      if (scope === "parent") registry.disposeParent(parent);
+    }
+    if (scope === "all") registry.disposeAll();
+    const snapshot = observer.snapshot();
+    expect(snapshot.tasks.map((task) => task.taskId)).toEqual(scope === "parent" ? [survivor] : []);
+    expect(snapshot.children).toHaveLength(0);
+    expect(snapshot.taskEvents).toHaveLength(2);
+  });
 });
