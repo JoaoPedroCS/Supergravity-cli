@@ -440,6 +440,7 @@ export function createConnectedClient(
     ...(options.orchestratorConfig !== undefined ? { orchestratorConfig: options.orchestratorConfig } : {}),
     ...(options.orchestratorTaskLimits !== undefined ? { orchestratorTaskLimits: options.orchestratorTaskLimits } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.onInvariantViolation !== undefined ? { onInvariantViolation: options.onInvariantViolation } : {}),
   });
   return { server, store, client };
 }

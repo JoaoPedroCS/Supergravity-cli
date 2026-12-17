@@ -601,8 +601,9 @@ export async function bootstrapEngine(
     const statsStore = deps.statsStore ?? createLocalStatsStore(path.join(stateDir, "stats.jsonl"));
     resources.statsStore = statsStore;
 
+    const storeDiagnostics = sessionDiagnostics(debugLogger, deps.diagnostics);
     const store = new SessionStore({
-      ...sessionDiagnostics(debugLogger, deps.diagnostics),
+      ...storeDiagnostics,
       localMetaStore,
       onTurnCompleted: (event) => statsStore.recordTurn(event),
       readCheckout: deps.trackCheckouts === false ? undefined : readCheckout,
@@ -650,6 +651,7 @@ export async function bootstrapEngine(
     const client = createClient({
       store,
       debugLogger: clientDebugLogger,
+      ...storeDiagnostics,
       isolated: flags.isolated,
       appVersion,
       orchestratorConfig: resolveOrchestratorConfig(config),
