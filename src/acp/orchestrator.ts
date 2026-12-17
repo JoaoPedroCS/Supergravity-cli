@@ -47,14 +47,17 @@ import {
 } from "./orchestrator-runner.js";
 import {
   BackgroundTaskRegistry,
+  cancelledTaskResult,
   DEFAULT_ORCHESTRATOR_TASK_LIMITS,
   FairBoundedQueue,
+  formatTaskStatusResult,
   resolveTaskLimits,
+  taskNotFoundResult,
+  toTerminalTaskStatus,
   type BackgroundTaskEvent,
   type BackgroundTaskRecord,
   type OrchestratorTaskLimits,
   type QueuedItem,
-  type TerminalTaskStatus,
 } from "./orchestrator-tasks.js";
 import type { SessionSettingsClient } from "./session-settings.js";
 
@@ -116,13 +119,15 @@ export class OrchestratorManager {
   private readonly keepaliveStates = new Map<PlannerSessionId, PlannerKeepaliveState>();
   private readonly activeDelegations = new Set<ActiveDelegation>();
   private readonly activeGrants = new Set<SlotGrant>();
+  private readonly activeRuns = new Set<Promise<unknown>>();
+  private readonly bridgeListeners = new Set<(event: McpBridgeEvent) => void>();
   private readonly limits: OrchestratorTaskLimits;
   private readonly queue: FairBoundedQueue<QueuedSlotPayload>;
   private readonly tasks: BackgroundTaskRegistry;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private activeSlots = 0;
   private readonly links: OrchestratorLinkTracker;
-  private readonly onBridgeEvent: ((event: McpBridgeEvent) => void) | undefined;
+  private readonly bridgeEventSink: ((event: McpBridgeEvent) => void) | undefined;
   private readonly onBridgeSecret: ((secret: string) => void) | undefined;
 
   constructor(options: OrchestratorManagerOptions) {
@@ -131,7 +136,7 @@ export class OrchestratorManager {
     this.store = options.store;
     this.client = options.client;
     this.now = options.now ?? Date.now;
-    this.onBridgeEvent = options.onBridgeEvent;
+    this.bridgeEventSink = options.onBridgeEvent;
     this.onBridgeSecret = options.onBridgeSecret;
     this.limits = resolveTaskLimits(options.taskLimits);
     this.queue = new FairBoundedQueue<QueuedSlotPayload>(this.limits);
@@ -192,6 +197,23 @@ export class OrchestratorManager {
 
   onBackgroundTaskEvent(listener: (event: BackgroundTaskEvent) => void): () => void {
     return this.tasks.subscribe(listener);
+  }
+
+  onBridgeEvent(listener: (event: McpBridgeEvent) => void): () => void {
+    this.bridgeListeners.add(listener);
+    return () => {
+      this.bridgeListeners.delete(listener);
+    };
+  }
+
+  getSessionForSlot(slotId: SlotId): PlannerSessionId | undefined {
+    return this.links.getSessionForSlot(slotId);
+  }
+
+  async waitForSettled(): Promise<void> {
+    while (this.activeRuns.size > 0) {
+      await Promise.allSettled([...this.activeRuns]);
+    }
   }
 
   getBuilders(): BuilderRecord[] {
@@ -411,14 +433,7 @@ export class OrchestratorManager {
         this.tasks.settleTask(
           delegation.taskId,
           "cancelled",
-          {
-            status: "cancelled",
-            task_id: delegation.taskId,
-            ...(delegation.childSessionId ? { session_id: delegation.childSessionId } : {}),
-            reusable_for_seconds: 0,
-            summary: "",
-            files_changed: [],
-          },
+          cancelledTaskResult(delegation.taskId, delegation.childSessionId),
           this.now(),
         );
       }
@@ -564,8 +579,13 @@ export class OrchestratorManager {
       onEvent: (event) => {
         if (this.mcpServer === server) this.links.onBridgeEvent(event);
         try {
-          this.onBridgeEvent?.(event);
+          this.bridgeEventSink?.(event);
         } catch {}
+        for (const listener of [...this.bridgeListeners]) {
+          try {
+            listener(event);
+          } catch {}
+        }
       },
       onTokenIssued: (token) => {
         try {
@@ -826,88 +846,43 @@ export class OrchestratorManager {
   ): Promise<void> {
     try {
       await this.runDelegation(delegation, args, grant, (result) => {
-        const terminalStatus: TerminalTaskStatus =
-          result.status === "completed" ||
-          result.status === "cancelled" ||
-          result.status === "escalated" ||
-          result.status === "error"
-            ? result.status
-            : "error";
-        this.tasks.settleTask(task.taskId, terminalStatus, result, this.now());
+        this.tasks.settleTask(task.taskId, toTerminalTaskStatus(result.status), result, this.now());
       });
     } catch {}
   }
 
-  private handleTaskStatus(rawParentSessionId: PlannerSessionId, args: TaskStatusArgs): DelegateTaskResult {
+  private lookupParentTask(
+    rawParentSessionId: PlannerSessionId,
+    taskId: TaskId,
+  ): { parentSessionId: PlannerSessionId; task: BackgroundTaskRecord } | null {
     const parentSession = this.store.getSession(rawParentSessionId);
     const parentSessionId = parentSession ? asPlannerSessionId(parentSession.sessionId, parentSession.role) : null;
-    const task = parentSessionId ? this.tasks.getTaskForParent(parentSessionId, args.task_id) : undefined;
-    if (!parentSessionId || !task) {
-      return {
-        status: "error",
-        code: "task_not_found",
-        task_id: args.task_id,
-        error: "Task not found or no longer available",
-      };
-    }
-    if (task.status === "queued") {
-      return {
-        status: "queued",
-        task_id: task.taskId,
-        created_at: task.createdAt,
-      };
-    }
-    if (task.status === "running") {
-      return {
-        status: "running",
-        task_id: task.taskId,
-        ...(task.childSessionId ? { session_id: task.childSessionId } : {}),
-        started_at: task.startedAt,
-      };
-    }
-    const base = task.terminalResult ?? { status: task.status, task_id: task.taskId };
-    let reusableSeconds = 0;
-    const parsedBaseSession = parseSessionId(base.session_id);
-    const baseSession = parsedBaseSession ? this.store.getSession(parsedBaseSession) : undefined;
-    const baseBuilderId = baseSession ? asBuilderSessionId(baseSession.sessionId, baseSession.role) : null;
-    if (
-      baseBuilderId !== null &&
-      task.status !== "cancelled" &&
-      task.status !== "escalated" &&
-      this.canReuseBuilder(this.builders.get(baseBuilderId), parentSessionId)
-    ) {
-      reusableSeconds = this.getBuilderWarmRemainingSeconds(baseBuilderId);
-    }
-    return {
-      ...base,
-      task_id: task.taskId,
-      reusable_for_seconds: reusableSeconds,
-      completed_at: task.completedAt,
-    };
+    const task = parentSessionId ? this.tasks.getTaskForParent(parentSessionId, taskId) : undefined;
+    return parentSessionId && task ? { parentSessionId, task } : null;
+  }
+
+  private handleTaskStatus(rawParentSessionId: PlannerSessionId, args: TaskStatusArgs): DelegateTaskResult {
+    const found = this.lookupParentTask(rawParentSessionId, args.task_id);
+    if (!found) return taskNotFoundResult(args.task_id);
+    return formatTaskStatusResult(found.task, (rawSessionId) => {
+      const parsed = parseSessionId(rawSessionId);
+      const session = parsed ? this.store.getSession(parsed) : undefined;
+      const builderId = session ? asBuilderSessionId(session.sessionId, session.role) : null;
+      return builderId !== null && this.canReuseBuilder(this.builders.get(builderId), found.parentSessionId)
+        ? this.getBuilderWarmRemainingSeconds(builderId)
+        : 0;
+    });
   }
 
   private async handleTaskCancel(
     rawParentSessionId: PlannerSessionId,
     args: TaskCancelArgs,
   ): Promise<DelegateTaskResult> {
-    const parentSession = this.store.getSession(rawParentSessionId);
-    const parentSessionId = parentSession ? asPlannerSessionId(parentSession.sessionId, parentSession.role) : null;
-    const task = parentSessionId ? this.tasks.getTaskForParent(parentSessionId, args.task_id) : undefined;
-    if (!parentSessionId || !task) {
-      return {
-        status: "error",
-        code: "task_not_found",
-        task_id: args.task_id,
-        error: "Task not found or no longer available",
-      };
-    }
+    const found = this.lookupParentTask(rawParentSessionId, args.task_id);
+    if (!found) return taskNotFoundResult(args.task_id);
+    const { task } = found;
     if (task.settled) {
-      return {
-        status: task.status,
-        task_id: task.taskId,
-        cancelled: false,
-        already_finished: true,
-      };
+      return { status: task.status, task_id: task.taskId, cancelled: false, already_finished: true };
     }
     if (task.status === "queued") {
       this.queue.removeByTaskId(task.taskId);
@@ -918,11 +893,7 @@ export class OrchestratorManager {
         this.now(),
       );
       this.checkInvariants();
-      return {
-        status: "cancelled",
-        task_id: task.taskId,
-        cancelled: true,
-      };
+      return { status: "cancelled", task_id: task.taskId, cancelled: true };
     }
 
     let childId = task.childSessionId;
@@ -931,19 +902,7 @@ export class OrchestratorManager {
       delegation.cancelled = true;
       childId ??= delegation.childSessionId;
     }
-    this.tasks.settleTask(
-      task.taskId,
-      "cancelled",
-      {
-        status: "cancelled",
-        task_id: task.taskId,
-        ...(childId ? { session_id: childId } : {}),
-        reusable_for_seconds: 0,
-        summary: "",
-        files_changed: [],
-      },
-      this.now(),
-    );
+    this.tasks.settleTask(task.taskId, "cancelled", cancelledTaskResult(task.taskId, childId), this.now());
     this.checkInvariants();
     if (childId) {
       await this.client.cancelTurn(childId).catch(() => {});
@@ -956,15 +915,14 @@ export class OrchestratorManager {
     };
   }
 
-  private async runDelegation(
+  private runDelegation(
     delegation: ActiveDelegation,
     args: DelegateTaskArgs,
     grant: SlotGrant,
     onSettled?: (result: DelegateTaskResult) => void,
   ): Promise<DelegateTaskResult> {
     const { parentSessionId } = delegation;
-
-    return executeBuilderDelegation(parentSessionId, args, delegation, {
+    const run = executeBuilderDelegation(parentSessionId, args, delegation, {
       store: this.store,
       client: this.client,
       builders: this.builders,
@@ -991,5 +949,11 @@ export class OrchestratorManager {
         this.checkInvariants();
       },
     });
+    const tracked = run.finally(() => {
+      this.activeRuns.delete(tracked);
+    });
+    tracked.catch(() => {});
+    this.activeRuns.add(tracked);
+    return run;
   }
 }

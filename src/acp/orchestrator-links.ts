@@ -20,6 +20,10 @@ export class OrchestratorLinkTracker {
     return this.published.get(sessionId);
   }
 
+  getSessionForSlot(slot: SlotId): PlannerSessionId | undefined {
+    return this.slots.get(slot);
+  }
+
   hasLiveSlots(): boolean {
     return this.slots.size > 0;
   }

@@ -439,6 +439,7 @@ export function createConnectedClient(
     ...(options.autoCompactOverride !== undefined ? { autoCompactOverride: options.autoCompactOverride } : {}),
     ...(options.orchestratorConfig !== undefined ? { orchestratorConfig: options.orchestratorConfig } : {}),
     ...(options.orchestratorTaskLimits !== undefined ? { orchestratorTaskLimits: options.orchestratorTaskLimits } : {}),
+    ...(options.onBridgeEvent !== undefined ? { onBridgeEvent: options.onBridgeEvent } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.onInvariantViolation !== undefined ? { onInvariantViolation: options.onInvariantViolation } : {}),
   });

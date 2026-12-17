@@ -1,6 +1,11 @@
 import { parseSessionId, requireAbsolutePath, requireSessionId, type SessionId } from "../../src/domain/ids.js";
 import type { McpBridgeEvent } from "../../src/acp/mcp-server.js";
 import type { BackgroundTaskEvent } from "../../src/acp/orchestrator.js";
+import {
+  createOrchestratorObserver,
+  type OrchestratorObservationSnapshot,
+  type OrchestratorObserver,
+} from "../../src/acp/orchestrator-observer.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
 import { bootstrapEngine, type BootstrappedEngine, type EngineTeardown } from "../../src/engine/bootstrap.js";
 import type { BackgroundTaskSummary, SessionState } from "../../src/types/acp.js";
@@ -90,6 +95,7 @@ export class SessionDriver {
   private readonly expectedModes = new Map<string, string | undefined>();
   private readonly handledPermissions = new Set<string>();
   private readonly permissionTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly orchestratorObserver: OrchestratorObserver;
 
   private _isolation: SessionIsolation | null = null;
   private _engine: BootstrappedEngine | null = null;
@@ -111,6 +117,10 @@ export class SessionDriver {
   constructor(options: SessionDriverOptions = {}) {
     this.options = options;
     this.bounds = resolveBounds(options.bounds);
+    this.orchestratorObserver = createOrchestratorObserver(undefined, {
+      maxEvents: this.bounds.maxEvents,
+      resolveParentSession: (slotId) => this._engine?.client.orchestrator?.getSessionForSlot(slotId),
+    });
     if (options.onEvent) {
       this.listeners.add(options.onEvent);
     }
@@ -149,6 +159,10 @@ export class SessionDriver {
 
   getEvents(): readonly DriverEvent[] {
     return this.events;
+  }
+
+  getOrchestratorObservations(): OrchestratorObservationSnapshot {
+    return this.orchestratorObserver.snapshot();
   }
 
   getSession(sessionId?: string): SessionState | undefined {
@@ -221,6 +235,7 @@ export class SessionDriver {
     this.outstandingChildTasks.clear();
     this.expectedModes.clear();
     this.handledPermissions.clear();
+    this.orchestratorObserver.reset();
     this._blockedInput = null;
     this.starting = true;
     this._stopReason = null;
@@ -666,12 +681,16 @@ export class SessionDriver {
   }
 
   private handleBridgeEvent(bridgeEvent: McpBridgeEvent): void {
+    const correlated = this.orchestratorObserver.recordBridgeEvent(bridgeEvent);
     const id = "id" in bridgeEvent && typeof bridgeEvent.id === "string" ? bridgeEvent.id : undefined;
     const sessionId =
-      id && this._engine?.store.listSessions().some((session) => String(session.sessionId) === id) ? id : undefined;
+      correlated.parentSessionId ??
+      (id && this._engine?.store.listSessions().some((session) => String(session.sessionId) === id) ? id : undefined);
     this.emit({
       type: "bridge",
       ...(sessionId ? { sessionId } : {}),
+      ...(correlated.taskId ? { taskId: correlated.taskId } : {}),
+      ...(correlated.childSessionId ? { childSessionId: correlated.childSessionId } : {}),
       bridgeEvent,
     });
   }
@@ -685,6 +704,7 @@ export class SessionDriver {
     );
     const orchestrator = engine.client.orchestrator;
     if (orchestrator) {
+      this.orchestratorObserver.syncSlotBindings();
       for (const task of orchestrator.getBackgroundTasks()) {
         if (isOutstandingChildStatus(task.status)) {
           this.trackOutstandingChild(task.parentSessionId, task.taskId);
@@ -710,6 +730,7 @@ export class SessionDriver {
   }
 
   private handleBackgroundTaskEvent(event: BackgroundTaskEvent): void {
+    this.orchestratorObserver.recordTaskEvent(event);
     const { task } = event;
     const parentId = task.parentSessionId;
     if (event.type === "queued") {
@@ -734,6 +755,20 @@ export class SessionDriver {
       });
       return;
     }
+    if (event.type === "child_attached") {
+      this.trackOutstandingChild(parentId, task.taskId);
+      if (task.childSessionId) {
+        this.emit({
+          type: "child_attached",
+          sessionId: parentId,
+          taskId: task.taskId,
+          status: task.status,
+          childSessionId: task.childSessionId,
+        });
+      }
+      return;
+    }
+    if (event.type !== "terminal") return;
     const set = this.outstandingChildTasks.get(parentId);
     const hadOutstanding = (set?.size ?? 0) > 0;
     set?.delete(task.taskId);
@@ -828,6 +863,7 @@ export class SessionDriver {
     if (this.startupAbort && !this.startupAbort.signal.aborted) {
       this.startupAbort.abort(new SessionDriverError("STOPPED", "SessionDriver stopping"));
     }
+    this.orchestratorObserver.syncSlotBindings();
     this.detachEngineSubscriptions();
     const teardown = this.activeTeardown ?? this._engine;
     this.activeTeardown = null;

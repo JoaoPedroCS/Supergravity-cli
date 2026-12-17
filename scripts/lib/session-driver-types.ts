@@ -183,6 +183,8 @@ export type DriverEvent =
   | (DriverEventBase & {
       type: "bridge";
       sessionId?: string;
+      taskId?: string;
+      childSessionId?: string;
       bridgeEvent: McpBridgeEvent;
     })
   | (DriverEventBase & {
@@ -210,6 +212,13 @@ export type DriverEvent =
       taskId: string;
       status: BackgroundTaskStatus;
       childSessionId?: string;
+    })
+  | (DriverEventBase & {
+      type: "child_attached";
+      sessionId: string;
+      taskId: string;
+      status: BackgroundTaskStatus;
+      childSessionId: string;
     })
   | (DriverEventBase & {
       type: "child_completed";

@@ -35,6 +35,7 @@ import {
   type DelegateTaskArgs,
   type DelegateTaskResult,
 } from "../../src/acp/mcp-server.js";
+import { createOrchestratorObserver } from "../../src/acp/orchestrator-observer.js";
 import { runMcpShim } from "../../src/acp/mcp-shim.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { formatCliStartupError } from "../../src/cli.js";
@@ -2540,17 +2541,27 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           { id: 3, method: "tools/call", params: { name: "delegate_task", arguments: { task: "go", effort: "low" } } },
         ],
         events: [
-          { event: "connect", status: "ok", id: "slot-7" },
+          { event: "connect", status: "ok", id: "slot-7", parentSessionId: "slot-7" },
           {
             event: "initialize",
             id: "slot-7",
+            parentSessionId: "slot-7",
             protocolVersion: "2025-06-18",
             clientInfo: { name: "agy", version: "1" },
             capabilities: { roots: {} },
           },
-          { event: "tools/list", id: "slot-7" },
-          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task", "effort"], outcome: "ok" },
-          { event: "disconnect", id: "slot-7" },
+          { event: "tools/list", id: "slot-7", parentSessionId: "slot-7" },
+          {
+            event: "tools/call",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            tool: "delegate_task",
+            argumentKeys: ["task", "effort"],
+            outcome: "ok",
+            status: "ok",
+            mode: "blocking",
+          },
+          { event: "disconnect", id: "slot-7", parentSessionId: "slot-7" },
         ],
       },
     ],
@@ -2572,10 +2583,11 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           { id: 8, method: "tools/call", params: { name: "delegate_task", arguments: { task: "complete-clean" } } },
         ],
         events: [
-          { event: "connect", status: "ok", id: "slot-7" },
+          { event: "connect", status: "ok", id: "slot-7", parentSessionId: "slot-7" },
           {
             event: "tools/call",
             id: "slot-7",
+            parentSessionId: "slot-7",
             tool: "invoke_subagent",
             argumentKeys: ["task"],
             outcome: "unknown-tool",
@@ -2583,29 +2595,126 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           {
             event: "tools/call",
             id: "slot-7",
+            parentSessionId: "slot-7",
             tool: "delegate_task",
             argumentKeys: ["task", "bogus"],
             outcome: "invalid-arguments",
           },
-          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "error" },
           {
             event: "tools/call",
             id: "slot-7",
+            parentSessionId: "slot-7",
+            tool: "delegate_task",
+            argumentKeys: ["task"],
+            outcome: "error",
+            status: "error",
+            mode: "blocking",
+          },
+          {
+            event: "tools/call",
+            id: "slot-7",
+            parentSessionId: "slot-7",
             tool: "delegate_task",
             argumentKeys: ["task"],
             outcome: "handler-threw",
+            mode: "blocking",
           },
-          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "cancelled" },
-          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "escalated" },
           {
             event: "tools/call",
             id: "slot-7",
+            parentSessionId: "slot-7",
+            tool: "delegate_task",
+            argumentKeys: ["task"],
+            outcome: "cancelled",
+            status: "cancelled",
+            mode: "blocking",
+            childSessionId: "b-1",
+          },
+          {
+            event: "tools/call",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            tool: "delegate_task",
+            argumentKeys: ["task"],
+            outcome: "escalated",
+            status: "escalated",
+            mode: "blocking",
+            childSessionId: "b-1",
+          },
+          {
+            event: "tools/call",
+            id: "slot-7",
+            parentSessionId: "slot-7",
             tool: "delegate_task",
             argumentKeys: ["task"],
             outcome: "completed-with-error",
+            status: "completed",
+            mode: "blocking",
+            childSessionId: "b-1",
           },
-          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "ok" },
-          { event: "disconnect", id: "slot-7" },
+          {
+            event: "tools/call",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            tool: "delegate_task",
+            argumentKeys: ["task"],
+            outcome: "ok",
+            status: "completed",
+            mode: "blocking",
+            childSessionId: "b-1",
+          },
+          { event: "disconnect", id: "slot-7", parentSessionId: "slot-7" },
+        ],
+      },
+    ],
+    [
+      "background delegate_task, task_status, and task_cancel correlation",
+      {
+        frames: [
+          {
+            id: 1,
+            method: "tools/call",
+            params: { name: "delegate_task", arguments: { task: "bg-start", mode: "background" } },
+          },
+          { id: 2, method: "tools/call", params: { name: "task_status", arguments: { task_id: "task-bg-1" } } },
+          { id: 3, method: "tools/call", params: { name: "task_cancel", arguments: { task_id: "task-bg-1" } } },
+        ],
+        events: [
+          { event: "connect", status: "ok", id: "slot-7", parentSessionId: "slot-7" },
+          {
+            event: "tools/call",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            tool: "delegate_task",
+            argumentKeys: ["task", "mode"],
+            outcome: "ok",
+            status: "running",
+            mode: "background",
+            taskId: "task-bg-1",
+          },
+          {
+            event: "tools/call",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            tool: "task_status",
+            argumentKeys: ["task_id"],
+            outcome: "ok",
+            status: "running",
+            taskId: "task-bg-1",
+            childSessionId: "b-bg-1",
+          },
+          {
+            event: "tools/call",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            tool: "task_cancel",
+            argumentKeys: ["task_id"],
+            outcome: "cancelled",
+            status: "cancelled",
+            taskId: "task-bg-1",
+            childSessionId: "b-bg-1",
+          },
+          { event: "disconnect", id: "slot-7", parentSessionId: "slot-7" },
         ],
       },
     ],
@@ -2623,8 +2732,8 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           { id: 9, method: "ping" },
         ],
         events: [
-          { event: "connect", status: "ok", id: "slot-7" },
-          { event: "disconnect", id: "slot-7" },
+          { event: "connect", status: "ok", id: "slot-7", parentSessionId: "slot-7" },
+          { event: "disconnect", id: "slot-7", parentSessionId: "slot-7" },
         ],
       },
     ],
@@ -2637,11 +2746,12 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           { id: 3, method: "tools/call", params: { name: "delegate_task", arguments: { task: "throw-token" } } },
         ],
         events: [
-          { event: "connect", status: "ok", id: "slot-7" },
-          { event: "initialize", id: "slot-7", clientInfo: { name: "[redacted]" } },
+          { event: "connect", status: "ok", id: "slot-7", parentSessionId: "slot-7" },
+          { event: "initialize", id: "slot-7", parentSessionId: "slot-7", clientInfo: { name: "[redacted]" } },
           {
             event: "tools/call",
             id: "slot-7",
+            parentSessionId: "slot-7",
             tool: "[redacted]",
             argumentKeys: ["[redacted]"],
             outcome: "unknown-tool",
@@ -2649,11 +2759,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           {
             event: "tools/call",
             id: "slot-7",
+            parentSessionId: "slot-7",
             tool: "delegate_task",
             argumentKeys: ["task"],
             outcome: "handler-threw",
+            mode: "blocking",
           },
-          { event: "disconnect", id: "slot-7" },
+          { event: "disconnect", id: "slot-7", parentSessionId: "slot-7" },
         ],
       },
     ],
@@ -2672,9 +2784,17 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           "escalate-me": { status: "escalated", session_id: "b-1", last_error: "tool failed" },
           "complete-with-error": { status: "completed", session_id: "b-1", last_error: "tool failed" },
           "complete-clean": { status: "completed", session_id: "b-1" },
+          "bg-start": { status: "running", task_id: "task-bg-1" },
         };
         return results[args.task] ?? { status: "ok" };
       },
+      onTaskStatus: (_parent, args) => ({ status: "running", task_id: args.task_id, session_id: "b-bg-1" }),
+      onTaskCancel: (_parent, args) => ({
+        status: "cancelled",
+        task_id: args.task_id,
+        session_id: "b-bg-1",
+        cancelled: true,
+      }),
       onEvent: (event) => {
         events.push(event as unknown as Record<string, unknown>);
         throw new Error("a throwing sink is ignored");
@@ -6578,6 +6698,7 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
           isolated: options.isolated,
           orchestratorConfig: options.orchestratorConfig,
           autoCompactOverride: options.autoCompactOverride,
+          onInvariantViolation: options.onInvariantViolation,
           killGraceMs: 30,
         });
         servers.push(server);
@@ -6995,6 +7116,301 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     expect(ctx5.servers).toHaveLength(1);
     assertNoInvariantsOrLiveChildren(ctx5.servers);
   });
+
+  it("exercises background start, parent follow-up, status, cancel, and shutdown through the runner and real shim with correlated debug-off observations", async () => {
+    const heldBuilders = new Map<string, { finish: (stopReason?: string, text?: string) => void }>();
+    const cancelledOnWire: string[] = [];
+    let parentId = "";
+    let childSeq = 0;
+
+    const { servers, bootstrapDeps } = makeInProcessDeps({
+      onSessionNew: (msg, child) => {
+        const nextId = parentId ? `s-runner-child-${++childSeq}` : "s-runner-parent";
+        if (!parentId) parentId = nextId;
+        child.respond(msg.id!, defaultSessionNewPayload(nextId));
+      },
+      onSessionPrompt: (msg, child) => {
+        const target = String(msg.params?.sessionId ?? "");
+        if (target !== parentId) {
+          heldBuilders.set(target, {
+            finish: (stopReason = "end_turn", text = `done:${target}`) => {
+              if (stopReason === "end_turn") {
+                child.notify("session/update", {
+                  sessionId: target,
+                  update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+                });
+              }
+              child.respond(msg.id!, { stopReason });
+            },
+          });
+          return;
+        }
+        const promptText = String((msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "");
+        child.notify("session/update", {
+          sessionId: target,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `parent:${promptText}` } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+      onSessionCancel: (msg) => {
+        const target = String(msg.params?.sessionId ?? "");
+        cancelledOnWire.push(target);
+        const held = heldBuilders.get(target);
+        if (held) {
+          heldBuilders.delete(target);
+          held.finish("cancelled");
+        }
+      },
+    });
+
+    const driver = createSessionDriver({
+      debug: false,
+      settings: { role: "planner", orchestrator: { enabled: true } },
+      signals: false,
+      bootstrapDeps,
+    });
+    cleanups.push(() => driver.stop());
+
+    const started = await driver.start();
+    const engine = driver.engine!;
+    const orchestrator = engine.client.orchestrator!;
+    expect(engine.debugLogger.filePath).toBeNull();
+    const debugFilesBefore = fs.existsSync(started.stateDir)
+      ? fs.readdirSync(started.stateDir).filter((name) => name.startsWith("debug-"))
+      : [];
+    expect(debugFilesBefore).toEqual([]);
+
+    const newReq = servers[0]!.requests.find((r) => r.method === "session/new")!;
+    const mcpServers = newReq.params.mcpServers as Array<{
+      name: string;
+      command: string;
+      args: string[];
+      env: Array<{ name: string; value: string }>;
+    }>;
+    expect(mcpServers).toHaveLength(1);
+    const entry = mcpServers[0]!;
+    const shimEnv: NodeJS.ProcessEnv = { ...process.env };
+    for (const item of entry.env) shimEnv[item.name] = item.value;
+    const shim = nodeSpawn(entry.command, entry.args, { env: shimEnv, stdio: ["pipe", "pipe", "pipe"] });
+    const shimExited = new Promise<number | null>((resolve) => shim.once("exit", (code) => resolve(code)));
+    cleanups.push(() => {
+      if (shim.exitCode === null && !shim.killed) shim.kill("SIGKILL");
+    });
+
+    let shimSeq = 1;
+    let shimBuf = "";
+    const shimPending = new Map<
+      number,
+      { resolve: (msg: Record<string, unknown>) => void; reject: (err: Error) => void }
+    >();
+    shim.stdout!.setEncoding("utf8");
+    shim.stdout!.on("data", (chunk: string) => {
+      shimBuf += chunk;
+      for (let idx = shimBuf.indexOf("\n"); idx !== -1; idx = shimBuf.indexOf("\n")) {
+        const line = shimBuf.slice(0, idx).trim();
+        shimBuf = shimBuf.slice(idx + 1);
+        if (!line) continue;
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        if (typeof parsed.id === "number") {
+          const waiter = shimPending.get(parsed.id);
+          if (waiter) {
+            shimPending.delete(parsed.id);
+            waiter.resolve(parsed);
+          }
+        }
+      }
+    });
+    const shimRequest = (method: string, params?: unknown) => {
+      const id = shimSeq++;
+      return new Promise<Record<string, unknown>>((resolve, reject) => {
+        shimPending.set(id, { resolve, reject });
+        shim.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) })}\n`);
+      });
+    };
+    const shimCallTool = async (name: string, args: Record<string, unknown>) => {
+      const response = await shimRequest("tools/call", { name, arguments: args });
+      expect(response.error).toBeUndefined();
+      const content = (response.result as { content: Array<{ text: string }> }).content;
+      return JSON.parse(content[0]!.text) as Record<string, unknown>;
+    };
+
+    const initReply = await shimRequest("initialize", {
+      protocolVersion: "2025-06-18",
+      clientInfo: { name: "runner-shim-check", version: "1" },
+      capabilities: {},
+    });
+    expect(initReply.error).toBeUndefined();
+    shim.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+
+    const listReply = await shimRequest("tools/list");
+    const listedToolNames = ((listReply.result as { tools: Array<{ name: string }> }).tools ?? []).map((t) => t.name);
+    expect(listedToolNames).toEqual(["delegate_task", "task_status", "task_cancel"]);
+
+    const bg1 = await shimCallTool("delegate_task", { task: "background build 1", mode: "background" });
+    expect(bg1.status).toBe("running");
+    const taskId1 = String(bg1.task_id);
+    const attached1 = await driver.waitFor("child_attached", { taskId: taskId1 });
+    expect(attached1.sessionId).toBe(parentId);
+    const childId1 = attached1.childSessionId;
+    await vi.waitFor(() => expect(heldBuilders.has(childId1)).toBe(true));
+
+    const status1Running = await shimCallTool("task_status", { task_id: taskId1 });
+    expect(status1Running).toMatchObject({ status: "running", task_id: taskId1, session_id: childId1 });
+
+    const followUp = await driver.send("follow-up while task 1 runs");
+    expect(followUp.parentReleased).toBe(true);
+    expect(followUp.output).toBe("parent:follow-up while task 1 runs");
+    expect(followUp.outstandingChildTaskIds).toEqual([taskId1]);
+    expect(heldBuilders.has(childId1)).toBe(true);
+
+    const completed1Wait = driver.waitFor("child_completed", { taskId: taskId1 });
+    const settled1Wait = driver.waitFor("children_settled", { sessionId: parentId });
+    heldBuilders.get(childId1)!.finish("end_turn", "build 1 ok");
+    heldBuilders.delete(childId1);
+    const completed1 = await completed1Wait;
+    expect(completed1).toMatchObject({
+      sessionId: parentId,
+      taskId: taskId1,
+      childSessionId: childId1,
+      status: "completed",
+    });
+    await settled1Wait;
+
+    const status1Done = await shimCallTool("task_status", { task_id: taskId1 });
+    expect(status1Done).toMatchObject({
+      status: "completed",
+      task_id: taskId1,
+      session_id: childId1,
+      summary: "build 1 ok",
+    });
+
+    const bg2 = await shimCallTool("delegate_task", { task: "background cancel 2", mode: "background" });
+    const taskId2 = String(bg2.task_id);
+    const attached2 = await driver.waitFor("child_attached", { taskId: taskId2 });
+    const childId2 = attached2.childSessionId;
+    await vi.waitFor(() => expect(heldBuilders.has(childId2)).toBe(true));
+
+    const completed2Wait = driver.waitFor("child_completed", { taskId: taskId2 });
+    const cancel2 = await shimCallTool("task_cancel", { task_id: taskId2 });
+    expect(cancel2).toMatchObject({ status: "cancelled", task_id: taskId2, session_id: childId2, cancelled: true });
+    const completed2 = await completed2Wait;
+    expect(completed2).toMatchObject({
+      sessionId: parentId,
+      taskId: taskId2,
+      childSessionId: childId2,
+      status: "cancelled",
+    });
+    expect(cancelledOnWire).toContain(childId2);
+    expect(await shimCallTool("task_status", { task_id: taskId2 })).toMatchObject({
+      status: "cancelled",
+      task_id: taskId2,
+      session_id: childId2,
+    });
+
+    const bg3 = await shimCallTool("delegate_task", { task: "background shutdown 3", mode: "background" });
+    const taskId3 = String(bg3.task_id);
+    const attached3 = await driver.waitFor("child_attached", { taskId: taskId3 });
+    const childId3 = attached3.childSessionId;
+    await vi.waitFor(() => expect(heldBuilders.has(childId3)).toBe(true));
+
+    const debugFilesDuring = fs.existsSync(started.stateDir)
+      ? fs.readdirSync(started.stateDir).filter((name) => name.startsWith("debug-"))
+      : [];
+    expect(debugFilesDuring).toEqual([]);
+
+    await driver.stop();
+    await shimExited;
+
+    expect(orchestrator.getActiveBuilderCount()).toBe(0);
+    expect(orchestrator.getBackgroundTasks()).toEqual([]);
+    expect(() => orchestrator.assertInvariants()).not.toThrow();
+    expect(cancelledOnWire).toContain(childId3);
+
+    const obs = driver.getOrchestratorObservations();
+    expect(obs.slots).toHaveLength(1);
+    expect(obs.slots[0]).toMatchObject({
+      parentSessionId: parentId,
+      connected: true,
+      initialized: true,
+      listedTools: true,
+      disconnected: true,
+    });
+
+    const obsTask1 = obs.tasks.find((t) => t.taskId === taskId1);
+    expect(obsTask1).toMatchObject({
+      taskId: taskId1,
+      parentSessionId: parentId,
+      childSessionId: childId1,
+      status: "completed",
+      transitions: ["running", "child_attached", "terminal"],
+    });
+    expect(obsTask1!.bridgeCalls.map((c) => `${c.tool}:${c.status}`)).toEqual([
+      "delegate_task:running",
+      "task_status:running",
+      "task_status:completed",
+    ]);
+
+    const obsTask2 = obs.tasks.find((t) => t.taskId === taskId2);
+    expect(obsTask2).toMatchObject({
+      taskId: taskId2,
+      parentSessionId: parentId,
+      childSessionId: childId2,
+      status: "cancelled",
+      transitions: ["running", "child_attached", "terminal"],
+    });
+    expect(obsTask2!.bridgeCalls.map((c) => `${c.tool}:${c.status}`)).toEqual([
+      "delegate_task:running",
+      "task_cancel:cancelled",
+      "task_status:cancelled",
+    ]);
+
+    const obsTask3 = obs.tasks.find((t) => t.taskId === taskId3);
+    expect(obsTask3).toMatchObject({
+      taskId: taskId3,
+      parentSessionId: parentId,
+      childSessionId: childId3,
+      transitions: ["running", "child_attached"],
+    });
+    expect(obsTask3!.bridgeCalls.map((c) => `${c.tool}:${c.status}`)).toEqual(["delegate_task:running"]);
+
+    expect(obs.children.map((c) => c.childSessionId)).toEqual(expect.arrayContaining([childId1, childId2, childId3]));
+    for (const childObs of obs.children) {
+      expect(childObs.parentSessionId).toBe(parentId);
+      expect(childObs.taskIds.length).toBe(1);
+    }
+
+    const driverEvents = driver.getEvents();
+    expect(driverEvents.filter((e) => e.type === "invariant_violation" || e.type === "invariant_failure")).toEqual([]);
+    const bridgeToolEvents = driverEvents.filter(
+      (e): e is Extract<(typeof driverEvents)[number], { type: "bridge" }> =>
+        e.type === "bridge" && e.bridgeEvent.event === "tools/call",
+    );
+    expect(bridgeToolEvents.every((e) => e.sessionId === parentId)).toBe(true);
+    expect(
+      bridgeToolEvents.some(
+        (e) =>
+          e.taskId === taskId1 &&
+          e.childSessionId === childId1 &&
+          e.bridgeEvent.event === "tools/call" &&
+          e.bridgeEvent.tool === "task_status",
+      ),
+    ).toBe(true);
+    expect(
+      bridgeToolEvents.some(
+        (e) =>
+          e.taskId === taskId2 &&
+          e.childSessionId === childId2 &&
+          e.bridgeEvent.event === "tools/call" &&
+          e.bridgeEvent.tool === "task_cancel",
+      ),
+    ).toBe(true);
+
+    const builderNewsOnWire = servers[0]!.requests.filter(
+      (r) => r.method === "session/new" && Array.isArray(r.params.mcpServers) && r.params.mcpServers.length === 0,
+    );
+    expect(builderNewsOnWire).toHaveLength(3);
+    assertNoInvariantsOrLiveChildren(servers);
+  });
 });
 
 describe("headless runner and NDJSON events (in-process over createConnectedClient)", () => {
@@ -7045,6 +7461,7 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
           isolated: options.isolated,
           orchestratorConfig: options.orchestratorConfig,
           autoCompactOverride: options.autoCompactOverride,
+          onInvariantViolation: options.onInvariantViolation,
           killGraceMs: 30,
         });
         servers.push(server);
@@ -8492,5 +8909,177 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     expect(parentPrompts[1]?.prompt).toEqual([{ type: "text", text: "summarize child result" }]);
     await followDriver.stop();
     expect(followHarness.servers[0]!.invariantErrors).toEqual([]);
+  });
+
+  it("emits correlated bridge and child_attached NDJSON events and supports direct OrchestratorObserver with debug logging off", async () => {
+    let parentId = "";
+    let childSeq = 0;
+    const mcps: Array<() => void> = [];
+    cleanups.push(() => {
+      while (mcps.length > 0) mcps.pop()!();
+    });
+
+    const harness = makeHeadlessHarness({
+      onSessionNew: (msg, child) => {
+        const nextId = parentId ? `s-ndjson-child-${++childSeq}` : "s-ndjson-parent";
+        if (!parentId) parentId = nextId;
+        child.respond(msg.id!, defaultSessionNewPayload(nextId));
+      },
+      onSessionPrompt: (msg, child) => {
+        const target = String(msg.params?.sessionId ?? "");
+        if (target !== parentId) {
+          child.notify("session/update", {
+            sessionId: target,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `ok:${target}` } },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
+        const newReq = harness.servers[0]!.requests.find((r) => r.method === "session/new")!;
+        void connectMcpClientFromNewSession(newReq.params).then(async (mcp) => {
+          mcps.push(() => mcp.close());
+          await mcp.listTools();
+          const blockingRes = await mcp.callDelegateTask({ task: "blocking work" });
+          expect(blockingRes.status).toBe("completed");
+          const bgRes = await mcp.callDelegateTask({ task: "bg work", mode: "background" });
+          const bgTaskId = String(bgRes.task_id);
+          await vi.waitFor(async () => {
+            const st = await mcp.callTaskStatus({ task_id: bgTaskId });
+            expect(st.status).toBe("completed");
+          });
+          child.notify("session/update", {
+            sessionId: target,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "all correlated" } },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        });
+      },
+    });
+
+    const exitCode = await runHeadless(["-p", "run correlated delegation", "--json", "--orchestrator"], {
+      bootstrapDeps: harness.bootstrapDeps,
+      stdout: harness.stdout,
+      stderr: harness.stderr,
+      signals: false,
+    });
+    expect(exitCode).toBe(0);
+    expect(harness.servers[0]!.invariantErrors).toEqual([]);
+
+    const { events, result } = assertStrictNdjson(harness.readStdout());
+    expect(result).toMatchObject({ ok: true, exitCode: 0, outcome: "success", output: "all correlated" });
+
+    const bridgeList = events.find((e) => e.type === "bridge" && e.event === "tools/list");
+    expect(bridgeList).toMatchObject({ type: "bridge", sessionId: parentId, event: "tools/list" });
+
+    const blockingCall = events.find(
+      (e) => e.type === "bridge" && e.event === "tools/call" && e.tool === "delegate_task" && e.mode === "blocking",
+    );
+    expect(blockingCall).toMatchObject({
+      sessionId: parentId,
+      tool: "delegate_task",
+      mode: "blocking",
+      status: "completed",
+      outcome: "ok",
+      childSessionId: "s-ndjson-child-1",
+    });
+
+    const bgCall = events.find(
+      (e) => e.type === "bridge" && e.event === "tools/call" && e.tool === "delegate_task" && e.mode === "background",
+    );
+    expect(bgCall).toMatchObject({
+      sessionId: parentId,
+      tool: "delegate_task",
+      mode: "background",
+      status: "running",
+      outcome: "ok",
+    });
+    const bgTaskId = bgCall && bgCall.type === "bridge" ? bgCall.taskId : undefined;
+    expect(bgTaskId).toBeTruthy();
+
+    expect(
+      events.some(
+        (e) =>
+          e.type === "child_attached" &&
+          e.sessionId === parentId &&
+          e.taskId === bgTaskId &&
+          e.childSessionId === "s-ndjson-child-2",
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "bridge" &&
+          e.event === "tools/call" &&
+          e.tool === "task_status" &&
+          e.sessionId === parentId &&
+          e.taskId === bgTaskId &&
+          e.childSessionId === "s-ndjson-child-2" &&
+          e.status === "completed",
+      ),
+    ).toBe(true);
+
+    const directDebug = createDebugLogger({ enabled: false });
+    expect(directDebug.filePath).toBeNull();
+    let directParent = "";
+    let directChildSeq = 0;
+    const { server: directServer, client: directClient } = createConnectedClient(
+      {
+        onSessionNew: (msg, child) => {
+          const nextId = directParent ? `s-direct-child-${++directChildSeq}` : "s-direct-parent";
+          if (!directParent) directParent = nextId;
+          child.respond(msg.id!, defaultSessionNewPayload(nextId));
+        },
+        onSessionPrompt: (msg, child) => {
+          child.notify("session/update", {
+            sessionId: String(msg.params?.sessionId ?? ""),
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "direct done" } },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        debugLogger: directDebug,
+        orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true },
+      },
+    );
+    cleanups.push(() => directClient.stop());
+    const observer = createOrchestratorObserver(directClient.orchestrator);
+    cleanups.push(() => observer.dispose());
+
+    await directClient.start();
+    const createdParent = await directClient.createSession(absPath("/repo"));
+    const directNewReq = directServer.requests.find((r) => r.method === "session/new")!;
+    const directMcp = await connectMcpClientFromNewSession(directNewReq.params);
+    cleanups.push(() => directMcp.close());
+
+    await directMcp.listTools();
+    const directBlocking = await directMcp.callDelegateTask({ task: "direct blocking" });
+    expect(directBlocking.status).toBe("completed");
+    const directBg = await directMcp.callDelegateTask({ task: "direct bg", mode: "background" });
+    const directTaskId = String(directBg.task_id);
+    await vi.waitFor(async () => {
+      const st = await directMcp.callTaskStatus({ task_id: directTaskId });
+      expect(st.status).toBe("completed");
+    });
+
+    const snap = observer.snapshot();
+    expect(snap.slots).toHaveLength(1);
+    expect(snap.slots[0]).toMatchObject({ parentSessionId: createdParent, connected: true, listedTools: true });
+    expect(observer.getBridgeCalls({ parentSessionId: createdParent, tool: "delegate_task" })).toHaveLength(2);
+    expect(observer.getChild(sid("s-direct-child-1"))).toMatchObject({
+      childSessionId: "s-direct-child-1",
+      parentSessionId: createdParent,
+      taskIds: [],
+      lastStatus: "completed",
+    });
+    expect(observer.getTask(directTaskId as never)).toMatchObject({
+      taskId: directTaskId,
+      parentSessionId: createdParent,
+      childSessionId: "s-direct-child-2",
+      status: "completed",
+      transitions: ["running", "child_attached", "terminal"],
+    });
+    await directClient.stop();
+    expect(directServer.invariantErrors).toEqual([]);
   });
 });

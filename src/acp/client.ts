@@ -20,6 +20,7 @@ import { checkAgyAvailability, type AgyAvailabilityResult } from "./agy-command.
 import { parseAccountTier, parseInitializeResponse, type AccountTier, type AgentInfo } from "./agent-info.js";
 import type { DebugLogger } from "./debug-log.js";
 import { OrchestratorManager, type OrchestratorTaskLimits } from "./orchestrator.js";
+import type { McpBridgeEvent } from "./mcp-server.js";
 import { PermissionBroker } from "./permissions.js";
 import { extractSessionMetadata, normalizePermissionContent, type RawNewSessionResponse } from "./session-config.js";
 import {
@@ -59,6 +60,7 @@ export interface AcpClientOptions extends SessionDiagnostics {
   appVersion?: string;
   orchestratorConfig?: OrchestratorConfig;
   orchestratorTaskLimits?: Partial<OrchestratorTaskLimits>;
+  onBridgeEvent?: (event: McpBridgeEvent) => void;
   now?: () => number;
   env?: NodeJS.ProcessEnv;
 }
@@ -145,7 +147,12 @@ export class AcpClient {
       ...(options.orchestratorTaskLimits ? { taskLimits: options.orchestratorTaskLimits } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.onInvariantViolation !== undefined ? { onInvariantViolation: options.onInvariantViolation } : {}),
-      onBridgeEvent: (event) => this.debugLogger.log("mcp", event),
+      onBridgeEvent: (event) => {
+        this.debugLogger.log("mcp", event);
+        try {
+          options.onBridgeEvent?.(event);
+        } catch {}
+      },
       onBridgeSecret: (secret) => {
         this.transport.registerBridgeSecret(secret);
         this.debugLogger.redact(secret);
@@ -195,6 +202,7 @@ export class AcpClient {
         () => this.clearInFlightState(),
         this.recoveryPromise,
       );
+      await this.orchestrator.waitForSettled();
       await Promise.allSettled([starting, restarting]);
     })().finally(() => {
       this.stopPromise = null;

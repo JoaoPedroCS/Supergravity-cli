@@ -3,7 +3,15 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
-import { parseSlotId, type PlannerSessionId, type SessionId, type SlotId } from "../domain/ids.js";
+import {
+  parseSessionId,
+  parseSlotId,
+  parseTaskId,
+  type PlannerSessionId,
+  type SessionId,
+  type SlotId,
+  type TaskId,
+} from "../domain/ids.js";
 import { scrubBridgePayload } from "./debug-log.js";
 import { errorMessage, isRecord, nonEmptyString } from "../util/guards.js";
 import {
@@ -55,27 +63,33 @@ const MAX_UNAUTH_BUFFER_BYTES = 64 * 1024;
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 export type McpBridgeEvent =
-  | { event: "connect"; connection: number; status: "ok"; id: SlotId }
+  | { event: "connect"; connection: number; status: "ok"; id: SlotId; parentSessionId?: PlannerSessionId }
   | { event: "connect"; connection: number; status: "rejected" }
   | {
       event: "initialize";
       connection: number;
       id: SlotId;
+      parentSessionId?: PlannerSessionId;
       protocolVersion?: unknown;
       clientInfo?: unknown;
       capabilities?: unknown;
     }
-  | { event: "tools/list"; connection: number; id: SlotId }
+  | { event: "tools/list"; connection: number; id: SlotId; parentSessionId?: PlannerSessionId }
   | {
       event: "tools/call";
       connection: number;
       id: SlotId;
+      parentSessionId?: PlannerSessionId;
       tool: string;
       argumentKeys: string[];
       outcome: McpToolCallOutcome;
+      status?: string;
+      mode?: DelegateTaskMode;
+      taskId?: TaskId;
+      childSessionId?: SessionId;
     }
   | { event: "list_changed"; clients: number }
-  | { event: "disconnect"; connection: number; id?: SlotId };
+  | { event: "disconnect"; connection: number; id?: SlotId; parentSessionId?: PlannerSessionId };
 
 export interface OrchestratorMcpServerOptions {
   toolOptions: DelegateTaskToolOptions;
@@ -388,10 +402,13 @@ export class OrchestratorMcpServer {
 
     const cleanup = () => {
       this.clients.delete(state);
+      const parentSessionId =
+        state.authenticated && state.slotId !== null ? this.sessionAliases.get(state.slotId) : undefined;
       this.emit({
         event: "disconnect",
         connection: state.connection,
         ...(state.authenticated && state.slotId !== null ? { id: state.slotId } : {}),
+        ...(parentSessionId ? { parentSessionId } : {}),
       });
     };
     socket.once("close", cleanup);
@@ -434,7 +451,14 @@ export class OrchestratorMcpServer {
             socket.destroy();
             return;
           }
-          this.emit({ event: "connect", connection: state.connection, status: "ok", id: state.slotId });
+          const parentSessionId = this.sessionAliases.get(state.slotId);
+          this.emit({
+            event: "connect",
+            connection: state.connection,
+            status: "ok",
+            id: state.slotId,
+            ...(parentSessionId ? { parentSessionId } : {}),
+          });
           continue;
         }
 
@@ -514,10 +538,12 @@ export class OrchestratorMcpServer {
 
     if (message.method === "initialize") {
       const params = isRecord(message.params) ? message.params : {};
+      const parentSessionId = this.sessionAliases.get(slotId);
       this.emit({
         event: "initialize",
         connection: state.connection,
         id: slotId,
+        ...(parentSessionId ? { parentSessionId } : {}),
         ...("protocolVersion" in params ? { protocolVersion: params.protocolVersion } : {}),
         ...("clientInfo" in params ? { clientInfo: params.clientInfo } : {}),
         ...("capabilities" in params ? { capabilities: params.capabilities } : {}),
@@ -556,21 +582,41 @@ export class OrchestratorMcpServer {
         return;
       }
       this.sendResult(state.socket, id, { tools: buildOrchestratorTools(this.toolOptions) });
-      this.emit({ event: "tools/list", connection: state.connection, id: slotId });
+      const parentSessionId = this.sessionAliases.get(slotId);
+      this.emit({
+        event: "tools/list",
+        connection: state.connection,
+        id: slotId,
+        ...(parentSessionId ? { parentSessionId } : {}),
+      });
       return;
     }
 
     if (message.method === "tools/call") {
       const params = isRecord(message.params) ? message.params : null;
       const toolName = params ? nonEmptyString(params.name) : undefined;
-      const callEvent = (outcome: McpToolCallOutcome) =>
+      const parentSessionId = this.sessionAliases.get(slotId);
+      const callEvent = (
+        outcome: McpToolCallOutcome,
+        extra?: {
+          status?: string;
+          mode?: DelegateTaskMode;
+          taskId?: TaskId;
+          childSessionId?: SessionId;
+        },
+      ) =>
         this.emit({
           event: "tools/call",
           connection: state.connection,
           id: slotId,
+          ...(parentSessionId ? { parentSessionId } : {}),
           tool: toolName ?? "",
           argumentKeys: isRecord(params?.arguments) ? Object.keys(params.arguments) : [],
           outcome,
+          ...(extra?.status ? { status: extra.status } : {}),
+          ...(extra?.mode ? { mode: extra.mode } : {}),
+          ...(extra?.taskId ? { taskId: extra.taskId } : {}),
+          ...(extra?.childSessionId ? { childSessionId: extra.childSessionId } : {}),
         });
       if (toolName !== "delegate_task" && toolName !== "task_status" && toolName !== "task_cancel") {
         callEvent("unknown-tool");
@@ -590,9 +636,16 @@ export class OrchestratorMcpServer {
         return;
       }
 
-      const parentSessionId = this.sessionAliases.get(slotId);
+      const callMode: DelegateTaskMode | undefined =
+        toolName === "delegate_task" ? ((validated.value as DelegateTaskArgs).mode ?? "blocking") : undefined;
+      const argTaskId: TaskId | undefined =
+        toolName === "delegate_task" ? undefined : (validated.value as TaskStatusArgs).task_id;
+
       if (!parentSessionId) {
-        callEvent("handler-threw");
+        callEvent("handler-threw", {
+          ...(callMode ? { mode: callMode } : {}),
+          ...(argTaskId ? { taskId: argTaskId } : {}),
+        });
         if (hasId) {
           this.sendError(state.socket, id, -32000, "Session is not bound");
         }
@@ -612,7 +665,19 @@ export class OrchestratorMcpServer {
             ? await this.onTaskCancel(parentSessionId, validated.value as TaskCancelArgs)
             : { status: "error", code: "task_not_found", error: "Task not found or no longer available" };
         }
-        callEvent(delegateResultOutcome(result));
+        const scrubbed = scrubBridgePayload(result, this.secrets);
+        const resultStatus =
+          isRecord(scrubbed) && typeof scrubbed.status === "string" && scrubbed.status.length > 0
+            ? scrubbed.status
+            : undefined;
+        const resultTaskId = (isRecord(scrubbed) ? parseTaskId(scrubbed.task_id) : null) ?? argTaskId;
+        const resultChildSessionId = (isRecord(scrubbed) ? parseSessionId(scrubbed.session_id) : null) ?? undefined;
+        callEvent(delegateResultOutcome(result), {
+          ...(resultStatus ? { status: resultStatus } : {}),
+          ...(callMode ? { mode: callMode } : {}),
+          ...(resultTaskId ? { taskId: resultTaskId } : {}),
+          ...(resultChildSessionId ? { childSessionId: resultChildSessionId } : {}),
+        });
         if (hasId) {
           this.sendResult(state.socket, id, {
             content: [{ type: "text", text: JSON.stringify(result) }],
@@ -620,7 +685,10 @@ export class OrchestratorMcpServer {
           });
         }
       } catch (err) {
-        callEvent("handler-threw");
+        callEvent("handler-threw", {
+          ...(callMode ? { mode: callMode } : {}),
+          ...(argTaskId ? { taskId: argTaskId } : {}),
+        });
         if (hasId) {
           this.sendResult(state.socket, id, {
             content: [

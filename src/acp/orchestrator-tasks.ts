@@ -273,8 +273,65 @@ export interface BackgroundTaskRecord {
 }
 
 export interface BackgroundTaskEvent {
-  type: "queued" | "running" | "terminal";
+  type: "queued" | "running" | "child_attached" | "terminal";
   task: BackgroundTaskSummary;
+}
+
+export function toTerminalTaskStatus(status: string): TerminalTaskStatus {
+  if (status === "completed" || status === "cancelled" || status === "escalated" || status === "error") {
+    return status;
+  }
+  return "error";
+}
+
+export function taskNotFoundResult(taskId: TaskId): DelegateTaskResult {
+  return {
+    status: "error",
+    code: "task_not_found",
+    task_id: taskId,
+    error: "Task not found or no longer available",
+  };
+}
+
+export function cancelledTaskResult(taskId: TaskId, childSessionId?: BuilderSessionId): DelegateTaskResult {
+  return {
+    status: "cancelled",
+    task_id: taskId,
+    ...(childSessionId ? { session_id: childSessionId } : {}),
+    reusable_for_seconds: 0,
+    summary: "",
+    files_changed: [],
+  };
+}
+
+export function formatTaskStatusResult(
+  task: BackgroundTaskRecord,
+  resolveReusableSeconds: (sessionId: unknown) => number,
+): DelegateTaskResult {
+  if (task.status === "queued") {
+    return {
+      status: "queued",
+      task_id: task.taskId,
+      created_at: task.createdAt,
+    };
+  }
+  if (task.status === "running") {
+    return {
+      status: "running",
+      task_id: task.taskId,
+      ...(task.childSessionId ? { session_id: task.childSessionId } : {}),
+      started_at: task.startedAt,
+    };
+  }
+  const base = task.terminalResult ?? { status: task.status, task_id: task.taskId };
+  const reusableSeconds =
+    task.status !== "cancelled" && task.status !== "escalated" ? resolveReusableSeconds(base.session_id) : 0;
+  return {
+    ...base,
+    task_id: task.taskId,
+    reusable_for_seconds: reusableSeconds,
+    completed_at: task.completedAt,
+  };
 }
 
 function toSummary(record: BackgroundTaskRecord): BackgroundTaskSummary {
@@ -389,6 +446,7 @@ export class BackgroundTaskRegistry {
     if (!record || record.childSessionId === childSessionId) return;
     record.childSessionId = childSessionId;
     this.publish(record.parentSessionId);
+    if (this.getActiveTask(taskId)) this.emit({ type: "child_attached", task: toSummary(record) });
   }
 
   settleTask(taskId: TaskId, status: TerminalTaskStatus, result: DelegateTaskResult, now: number): boolean {
