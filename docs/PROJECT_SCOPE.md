@@ -1,6 +1,6 @@
 # Supergravity — Scope, Decisions and History
 
-What sgy is, what it refuses to be and why, then what each version shipped and what bit us. Invariants are in `AGENTS.md`; the per-feature checklist with its tests is in [TEST_FEATURE_MAP.md](./TEST_FEATURE_MAP.md); fix commits are in `git log`; open work is in [PDCA/1-Pre-Plan/PENDING.md](./PDCA/1-Pre-Plan/PENDING.md) and future versions in `PDCA/2-Plan/`. The full behavior spec this file replaced is at `git show 6ea57f7:docs/PROJECT_SCOPE.md`.
+What sgy is, what it refuses to be and why, then what each version shipped and what bit us. Invariants are in `AGENTS.md`; the per-feature checklist with its tests is in [TEST_FEATURE_MAP.md](./TEST_FEATURE_MAP.md); fix commits are in `git log`; open work is in [workflow/define/PENDING.md](./workflow/define/PENDING.md) and future versions in `workflow/plans/`. The full behavior spec this file replaced is at `git show 6ea57f7:docs/PROJECT_SCOPE.md`.
 
 ## Scope
 
@@ -62,7 +62,7 @@ What sgy is, what it refuses to be and why, then what each version shipped and w
 - "Show all projects" and a custom-directory picker; an inventory of native agy commands.
 
 ## Unsupported Commands and Excluded Features
-Left out on purpose because of ACP limits or policy. Re-check the ACP-blocked rows on each agy update ("Blocked on agy" in [PENDING.md](./PDCA/1-Pre-Plan/PENDING.md#7-blocked-on-agy)).
+Left out on purpose because of ACP limits or policy. Re-check the ACP-blocked rows on each agy update ("Blocked on agy" in [PENDING.md](./workflow/define/PENDING.md#7-blocked-on-agy)).
 
 | Command or feature | Why not | Unblocked by |
 |---|---|---|
@@ -225,4 +225,4 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
   - Reading generated `fast-check` command lists through a cloning accessor during length checks dropped execution flags; length checks now inspect the original iterable and each command clones its own label to preserve shrink traces.
 
 ## Next
-Planned versions live in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
+Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.

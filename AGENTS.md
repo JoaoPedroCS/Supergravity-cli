@@ -6,12 +6,12 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 | File | Read when |
 |---|---|
 | `PROJECT_SCOPE.md` | You change behavior or need history. Scope and why, the verified agy baseline and its traps, rulings, the commands and features excluded by ACP or by policy, and per-version history (features, decisions, difficulties). When a version ships, add its entry here. |
-| `PDCA/1-Pre-Plan/PENDING.md` | You pick up or plan work: every open item in one place (bugs, owner decisions, improvements, polish, manual checks, the agy watch list and ideas). |
+| `workflow/define/PENDING.md` | You pick up or plan work: every open item in one place (bugs, owner decisions, improvements, polish, manual checks, the agy watch list and ideas). |
 | `MANUAL-TESTS.html` | You need, or suggest, a check that a person must do with real agy or a real terminal. Joao opens it in Firefox, ticks boxes, saves and commits. |
-| `PDCA/` | Work in progress, by stage. See "PDCA workflow" below. |
+| `workflow/` | Work in progress (specs, plans, reviews). See "Workflow Docs" below. |
 | `TEST_FEATURE_MAP.md` | You add or change a behavior, or need the list of shipped features to preserve: every feature by category with its test(s). |
 
-When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could come back or explains a decision, add one line to its version's Difficulties in `PROJECT_SCOPE.md`. When you change a behavior, update its line in `TEST_FEATURE_MAP.md`; record a decision or difficulty in `PROJECT_SCOPE.md`.
+When you fix a bug, remove it from `workflow/define/PENDING.md` and, if it could come back or explains a decision, add one line to its version's Difficulties in `PROJECT_SCOPE.md`. When you change a behavior, update its line in `TEST_FEATURE_MAP.md`; record a decision or difficulty in `PROJECT_SCOPE.md`.
 
 ## Commands
 - `npm test`: runs the vitest suite.
@@ -133,18 +133,17 @@ Same-level and downward imports are allowed; upward imports, unknown `src/` dire
 - `tests/helpers/setup.ts` clears an inherited `NO_COLOR`, `FORCE_COLOR=0` and `TERM=dumb`, so tests render in color on any shell; CI runs the suite once more with `NO_COLOR=1`.
 
 ## Working rules
+- Default branch: `master`.
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
 - Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.
 - After making and pushing changes, rebuild and update whatever is needed (e.g. `npm run build` so `dist/` and the linked `sgy` binary are up to date, plus `npm run generate:mascot` if mascot assets changed) so the user can `/restart` to have the changes applied.
-- Plans: follow the PDCA workflow below.
 
-## PDCA workflow (`docs/PDCA/`)
-Work moves through five flat stage folders. One plan's files share one name in Plan, Do, Check and Act (for example `v0.4.0.md`).
-- **`1-Pre-Plan/`:** ideas for features and fixes that aren't structured yet. `PENDING.md` is the backlog; reviews that feed it can sit here too.
-- **`2-Plan/`:** a concrete plan, with tasks and milestones or checkpoints, usually built from Pre-Plan items.
-- **`3-Do/`:** implement a plan from `2-Plan/`, and log anything unforeseen (surprises, deviations, decisions) in `3-Do/<name>.md` as you go.
-- **`4-Check/`:** review the implementation against the plan and the Do log, in `4-Check/<name>.md`.
-- **`5-Act/`:** fix what Check flagged, note the fixes in `5-Act/<name>.md`, and send the work as a PR.
-- **After the PR is merged:** update the permanent docs (`PROJECT_SCOPE.md`, `TEST_FEATURE_MAP.md`), then delete the plan's files in Plan, Do, Check and Act and remove the ideas it came from in Pre-Plan. Move anything left undone into `1-Pre-Plan/PENDING.md` with enough context to act on later.
+## Workflow Docs (`docs/workflow/`)
+Workflow: Uses the 6-stage Define -> Plan -> Build -> Verify -> Review -> Ship loop.
+- `docs/workflow/define/` - Specs (`YYYY-MM-DD-<slug>.md`) and the open backlog (`PENDING.md`).
+- `docs/workflow/plans/` - Active and queued plans (`YYYY-MM-DD-<slug>-v1.md` or version milestones like `0.8.4.md`).
+- `docs/workflow/reviews/` - Final diff, PR, or release review reports.
+- Do not preload these folders; open only the specific file relevant to the current task or area.
+- For plans, check the `Status` line and ignore `superseded` plans unless asked.
+- **After the PR is merged:** update permanent docs (`PROJECT_SCOPE.md`, `TEST_FEATURE_MAP.md`), then delete the merged plan and review files and remove completed ideas from `docs/workflow/define/`. Move anything left undone into `docs/workflow/define/PENDING.md` with enough context to act on later.
 - **Manual tests:** whenever you suggest a test that a person must do before a merge or an npm release (real agy, a real terminal, another OS), add it to `docs/MANUAL-TESTS.html` as one short checkbox `<li>` under the workflow that shares its setup. Keep prompts that can use one session together and avoid release headings. Include what to do and what to look for. When the person must send a prompt or run a command, put the exact text in its own `<pre>` right under the check, ready to copy (no placeholders to fill in). Edit the raw HTML; keep `&`, `<`, `>` escaped. Remove a check once it passes and nothing depends on it.
-- **`6-HR/` (disagreements between agents):** if you can't confirm a finding another agent reported (couldn't reproduce it, or you disagree), don't drop it. Add an `open` entry to `6-HR/<name>.md` in the format of `6-HR/README.md`. Only Joao closes an entry.
