@@ -9968,4 +9968,27 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     expect(snapshot.children).toHaveLength(0);
     expect(snapshot.taskEvents).toHaveLength(2);
   });
+
+  it("OrchestratorObserver records late tool results without reopening evicted slots", () => {
+    const observer = createOrchestratorObserver(undefined, { maxEvents: 1 });
+    const parentSessionId = plannerSid("p-late");
+    for (const connection of [1, 2]) {
+      const id = slotId(`slot-late-${connection}`);
+      observer.recordBridgeEvent({ event: "connect", connection, status: "ok", id, parentSessionId });
+      observer.recordBridgeEvent({ event: "disconnect", connection, id, parentSessionId });
+    }
+    observer.recordBridgeEvent({
+      event: "tools/call",
+      connection: 1,
+      id: slotId("slot-late-1"),
+      parentSessionId,
+      tool: "delegate_task",
+      argumentKeys: ["task"],
+      outcome: "ok",
+      status: "completed",
+    });
+    const snapshot = observer.snapshot();
+    expect(snapshot.slots).toMatchObject([{ slotId: "slot-late-2", disconnected: true }]);
+    expect(snapshot.bridgeCalls).toMatchObject([{ slotId: "slot-late-1", status: "completed" }]);
+  });
 });

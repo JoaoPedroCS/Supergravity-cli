@@ -216,13 +216,13 @@ export class OrchestratorObserver {
     }
 
     let evicted = false;
-    if (slotId) {
-      const slot = this.ensureSlot(slotId);
+    const slot = slotId && (event.event === "connect" ? this.ensureSlot(slotId) : this.slots.get(slotId));
+    if (slot) {
       if (event.event === "connect" && event.status === "ok") {
         slot.connected = true;
         if (slot.disconnected) {
           slot.disconnected = false;
-          const idx = this.disconnectedSlotOrder.indexOf(slotId);
+          const idx = this.disconnectedSlotOrder.indexOf(slot.slotId);
           if (idx !== -1) this.disconnectedSlotOrder.splice(idx, 1);
         }
       } else if (event.event === "initialize") slot.initialized = true;
@@ -231,7 +231,7 @@ export class OrchestratorObserver {
       else if (event.event === "disconnect") {
         if (!slot.disconnected) {
           slot.disconnected = true;
-          this.disconnectedSlotOrder.push(slotId);
+          this.disconnectedSlotOrder.push(slot.slotId);
           if (this.evictDisconnectedSlots()) evicted = true;
         }
       }
