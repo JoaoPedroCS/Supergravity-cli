@@ -190,6 +190,9 @@ export function useConfigTab({
       case "showHints":
         onUpdateConfig({ showHints: !localConfig.showHints });
         break;
+      case "sharedCheckoutWarning":
+        onUpdateConfig({ sharedCheckoutWarning: !localConfig.sharedCheckoutWarning });
+        break;
       case "colorblind":
         onUpdateConfig({ colorblind: !localConfig.colorblind });
         break;

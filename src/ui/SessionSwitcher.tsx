@@ -39,6 +39,7 @@ export {
 
 export interface SessionSwitcherProps {
   chrome?: Chrome;
+  sharedCheckoutWarning?: boolean;
   badges: BadgeSummary[];
   activeSessionId: string | null;
   localMeta?: SessionLocalMetaMap;
@@ -88,6 +89,7 @@ const MIN_COMFORT_LIST_ROWS = 4;
 
 export function SessionSwitcher({
   chrome = "standard",
+  sharedCheckoutWarning = true,
   badges,
   activeSessionId,
   localMeta,
@@ -204,7 +206,10 @@ export function SessionSwitcher({
     return list;
   }, [badges, groups, localMeta, pendingRemoveSessionId, pendingRemoveWasBusy]);
 
-  const sharing = useMemo(() => computeCheckoutSharing(badges, localMeta), [badges, localMeta]);
+  const sharing = useMemo(
+    () => computeCheckoutSharing(badges, localMeta, { warn: sharedCheckoutWarning }),
+    [badges, localMeta, sharedCheckoutWarning],
+  );
   const sharedLine = sharing.describe(resolvedKey);
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
   const pendingLine = lines.findIndex((line) => line.kind === "pending");

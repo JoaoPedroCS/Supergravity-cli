@@ -7,10 +7,13 @@ import {
 } from "../domain/ids.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
+import { isSessionBusy } from "../store/session-transitions.js";
 import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import { HYDROGEN_MODEL_RE, type DelegateTaskArgs, type DelegateTaskResult } from "./mcp-server.js";
 import type { BuilderRecord, OrchestratorClientBridge } from "./orchestrator.js";
+import type { SlotGrant } from "./orchestrator-invariants.js";
+import { computeSoftCutoffMs } from "./orchestrator-reaper.js";
 import { boundText } from "./orchestrator-tasks.js";
 import { applySessionSettings } from "./session-settings.js";
 
@@ -20,6 +23,7 @@ export interface ActiveDelegation {
   parentEpoch: number;
   parentGeneration: number;
   childSessionId?: BuilderSessionId;
+  grant?: SlotGrant;
   cancelled: boolean;
 }
 
@@ -104,6 +108,54 @@ export function resolveBuilderEffort(
   return raw;
 }
 
+export function canReuseBuilderRecord(
+  record: BuilderRecord | undefined,
+  parentSessionId: PlannerSessionId,
+  store: SessionStore,
+  config: OrchestratorConfig,
+  now: () => number,
+): record is BuilderRecord {
+  if (!record) return false;
+  if (record.parentSessionId !== parentSessionId) return false;
+  if (record.cold || record.active) return false;
+  const parent = store.getSession(parentSessionId);
+  if (!parent || asPlannerSessionId(parent.sessionId, parent.role) === null) return false;
+  const session = store.getSession(record.sessionId);
+  if (!session || isSessionBusy(session.status) || session.pendingPermission !== null) return false;
+  if (asBuilderSessionId(session.sessionId, session.role) === null || session.parentSessionId !== parentSessionId) {
+    return false;
+  }
+  if (record.turns >= config.maxBuilderTurnsBeforeRecycle) {
+    record.cold = true;
+    return false;
+  }
+  const idleMs = now() - record.lastActivityAt;
+  if (idleMs >= computeSoftCutoffMs(config)) {
+    record.cold = true;
+    return false;
+  }
+  return true;
+}
+
+export function resolveKnownBuilderTargetModel(
+  parentSessionId: PlannerSessionId,
+  args: DelegateTaskArgs,
+  builders: ReadonlyMap<BuilderSessionId, BuilderRecord>,
+  store: SessionStore,
+  config: OrchestratorConfig,
+  now: () => number,
+): string | undefined {
+  const candidateSession = args.session_id ? store.getSession(args.session_id) : undefined;
+  const candidateBuilderId = candidateSession
+    ? asBuilderSessionId(candidateSession.sessionId, candidateSession.role)
+    : null;
+  const candidate = candidateBuilderId !== null ? builders.get(candidateBuilderId) : undefined;
+  const reusable = canReuseBuilderRecord(candidate, parentSessionId, store, config, now) ? candidate : undefined;
+  const childSession = reusable ? store.getSession(reusable.sessionId) : undefined;
+  const currentModel = childSession?.modelId || reusable?.modelId || undefined;
+  return args.model ?? currentModel ?? config.builder.model;
+}
+
 export interface RunDelegationEnv {
   store: SessionStore;
   client: OrchestratorClientBridge;
@@ -117,7 +169,7 @@ export interface RunDelegationEnv {
   isStaleParent: () => boolean;
   onAttachChildSession: (childSessionId: BuilderSessionId) => void;
   closeBuilderSession: (sessionId: BuilderSessionId) => Promise<void>;
-  onFinally: () => void;
+  onFinally: (result: DelegateTaskResult | undefined) => void;
 }
 
 export async function executeBuilderDelegation(
@@ -130,6 +182,11 @@ export async function executeBuilderDelegation(
   let record: BuilderRecord | null = null;
   let unregisteredBuilderId: BuilderSessionId | undefined;
   let setupError = "";
+  let settledResult: DelegateTaskResult | undefined;
+  const finish = (result: DelegateTaskResult): DelegateTaskResult => {
+    settledResult = result;
+    return result;
+  };
   const isAborted = () => {
     const parent = env.store.getSession(parentSessionId);
     return (
@@ -155,11 +212,11 @@ export async function executeBuilderDelegation(
   try {
     const config = env.getConfig();
     if (env.isStopped() || !config.enabled || env.isStaleParent()) {
-      return { status: "cancelled", error: "Delegation cancelled while queued" };
+      return finish({ status: "cancelled", error: "Delegation cancelled while queued" });
     }
     const parent = env.store.getSession(parentSessionId);
     if (!parent || asPlannerSessionId(parent.sessionId, parent.role) === null || delegation.cancelled) {
-      return { status: "cancelled", error: "Parent session is no longer active" };
+      return finish({ status: "cancelled", error: "Parent session is no longer active" });
     }
 
     let recycled = false;
@@ -185,7 +242,7 @@ export async function executeBuilderDelegation(
       const childId = await env.client.createBuilderSession(parent.cwd);
       unregisteredBuilderId = childId;
       if (isAborted()) {
-        return cancelledResult(childId);
+        return finish(cancelledResult(childId));
       }
       const now = env.now();
       const effectiveModel = targetModel ?? env.store.getSession(childId)?.modelId;
@@ -206,7 +263,7 @@ export async function executeBuilderDelegation(
       );
 
       if (isAborted()) {
-        return cancelledResult(childId);
+        return finish(cancelledResult(childId));
       }
       setupError = warnings.join(" · ");
 
@@ -226,6 +283,8 @@ export async function executeBuilderDelegation(
     } else {
       record.active = true;
       record.activeRunToken = runToken;
+      delegation.childSessionId = record.sessionId;
+      env.onAttachChildSession(record.sessionId);
       const updates: { modelId?: string; effort?: string; modeId?: string } = {};
       const currentEffort = childSession?.thoughtLevel || record.effort;
       if (args.model && args.model !== currentModel) {
@@ -255,7 +314,7 @@ export async function executeBuilderDelegation(
     env.onAttachChildSession(record.sessionId);
     if (delegation.cancelled || env.isStaleParent()) {
       record.cold = true;
-      return cancelledResult(record.sessionId);
+      return finish(cancelledResult(record.sessionId));
     }
 
     const childBeforePrompt = env.store.getSession(record.sessionId);
@@ -271,12 +330,12 @@ export async function executeBuilderDelegation(
     }
     if (setupError) {
       record.cold = true;
-      return {
+      return finish({
         status: "error",
         session_id: record.sessionId,
         reusable_for_seconds: 0,
         error: setupError,
-      };
+      });
     }
 
     if (unregisteredBuilderId !== undefined) {
@@ -317,7 +376,7 @@ export async function executeBuilderDelegation(
       if (stillOwnsBuilder) {
         record.cold = true;
       }
-      return cancelledResult(record.sessionId, summary, filesChanged);
+      return finish(cancelledResult(record.sessionId, summary, filesChanged));
     }
 
     const turnFailure = promptError ?? inspectTurnFailure(assistantEntry?.toolCalls ?? []);
@@ -327,7 +386,7 @@ export async function executeBuilderDelegation(
       record.consecutiveFailures += 1;
       if (record.consecutiveFailures >= liveConfig.maxConsecutiveBuilderFailures) {
         record.cold = true;
-        return {
+        return finish({
           status: "escalated",
           session_id: record.sessionId,
           reusable_for_seconds: 0,
@@ -335,9 +394,9 @@ export async function executeBuilderDelegation(
           files_changed: filesChanged,
           last_error: turnFailure,
           ...(recycled ? { recycled: true } : {}),
-        };
+        });
       }
-      return {
+      return finish({
         status: promptError ? "error" : "completed",
         session_id: record.sessionId,
         reusable_for_seconds: env.reusableForSeconds(),
@@ -345,33 +404,39 @@ export async function executeBuilderDelegation(
         files_changed: filesChanged,
         last_error: turnFailure,
         ...(recycled ? { recycled: true } : {}),
-      };
+      });
     }
 
     record.consecutiveFailures = 0;
-    return {
+    return finish({
       status: "completed",
       session_id: record.sessionId,
       reusable_for_seconds: env.reusableForSeconds(),
       summary,
       files_changed: filesChanged,
       ...(recycled ? { recycled: true } : {}),
-    };
+    });
+  } catch (err) {
+    settledResult ??= { status: "error", error: errorMessage(err) };
+    throw err;
   } finally {
     if (record && record.activeRunToken === runToken) {
       record.active = false;
       delete record.activeRunToken;
     }
-    env.onFinally();
-    if (unregisteredBuilderId !== undefined) {
-      await env.closeBuilderSession(unregisteredBuilderId).catch(() => {});
-      env.store.setSessionMetaBatch(unregisteredBuilderId, {
-        modelId: undefined,
-        thoughtLevel: undefined,
-        modeId: undefined,
-        role: undefined,
-        parentSessionId: undefined,
-      });
+    try {
+      if (unregisteredBuilderId !== undefined) {
+        await env.closeBuilderSession(unregisteredBuilderId).catch(() => {});
+        env.store.setSessionMetaBatch(unregisteredBuilderId, {
+          modelId: undefined,
+          thoughtLevel: undefined,
+          modeId: undefined,
+          role: undefined,
+          parentSessionId: undefined,
+        });
+      }
+    } finally {
+      env.onFinally(settledResult);
     }
   }
 }

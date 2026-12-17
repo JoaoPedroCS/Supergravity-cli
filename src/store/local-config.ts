@@ -91,6 +91,7 @@ export interface LocalConfig {
   theme: ThemePreference;
   colorblind: boolean;
   showHints: boolean;
+  sharedCheckoutWarning: boolean;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   defaultModel?: string;
@@ -231,6 +232,7 @@ const FIELDS = {
     parse: oneOf<ThemePreference>(["auto", "dark", "light"]),
   },
   showHints: { default: true, parse: bool },
+  sharedCheckoutWarning: { default: true, parse: bool },
   colorblind: { default: false, parse: bool },
   fileIcons: {
     default: "unicode" as FileIconMode,
@@ -290,6 +292,8 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     chrome: FIELDS.chrome.parse(raw.chrome) ?? FIELDS.chrome.default,
     theme: FIELDS.theme.parse(raw.theme) ?? FIELDS.theme.default,
     showHints: FIELDS.showHints.parse(raw.showHints) ?? FIELDS.showHints.default,
+    sharedCheckoutWarning:
+      FIELDS.sharedCheckoutWarning.parse(raw.sharedCheckoutWarning) ?? FIELDS.sharedCheckoutWarning.default,
     colorblind: FIELDS.colorblind.parse(raw.colorblind) ?? FIELDS.colorblind.default,
     fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
@@ -314,6 +318,7 @@ function resolveRequiredField<
     | "theme"
     | "colorblind"
     | "showHints"
+    | "sharedCheckoutWarning"
     | "fileIcons"
     | "chatDetail"
     | "defaultMode",
@@ -368,6 +373,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     chrome: resolveRequiredField("chrome", base, patch),
     theme: resolveRequiredField("theme", base, patch),
     showHints: resolveRequiredField("showHints", base, patch),
+    sharedCheckoutWarning: resolveRequiredField("sharedCheckoutWarning", base, patch),
     colorblind: resolveRequiredField("colorblind", base, patch),
     fileIcons: resolveRequiredField("fileIcons", base, patch),
     chatDetail: resolveRequiredField("chatDetail", base, patch),

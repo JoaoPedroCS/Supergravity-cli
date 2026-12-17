@@ -23,6 +23,7 @@ import {
   createInMemoryConfigStore,
   createLocalConfigStore,
   DEFAULT_ORCHESTRATOR_CONFIG,
+  loadLocalConfig,
   type OrchestratorConfig,
 } from "../../src/store/local-config.js";
 import { getModelBigArtLines } from "../../src/mascot/model-art.generated.js";
@@ -4521,7 +4522,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(server.invariantErrors).toEqual([]);
     });
 
-    describe("shared-checkout warning above the prompt", () => {
+    describe("shared-checkout warning in Agents view only", () => {
       const gitCheckout = (cwd: string, toplevel: string, commonDir = `${toplevel}/.git`): CheckoutInfo => ({
         kind: "git",
         cwd,
@@ -4531,95 +4532,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         branch: "main",
       });
 
-      it.each([
-        {
-          row: "two teams in the same checkout",
-          otherCwd: "/workspace/repo",
-          otherRole: undefined as "builder" | undefined,
-          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
-          expected: "⚠ Shares repo with 1 other session",
-        },
-        {
-          row: "two teams in subdirectories of the same git worktree",
-          otherCwd: "/workspace/repo/pkg-b",
-          otherRole: undefined as "builder" | undefined,
-          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
-          expected: "⚠ Shares repo with 1 other session",
-        },
-        {
-          row: "a Planner with only its own Builder in the same checkout",
-          otherCwd: "/workspace/repo",
-          otherRole: "builder" as const,
-          checkoutFor: (cwd: string) => gitCheckout(cwd, "/workspace/repo"),
-          expected: null,
-        },
-        {
-          row: "two teams in distinct git worktrees",
-          otherCwd: "/workspace/repo-wt",
-          otherRole: undefined as "builder" | undefined,
-          checkoutFor: (cwd: string) =>
-            cwd === "/workspace/repo-wt"
-              ? gitCheckout(cwd, "/workspace/repo-wt", "/workspace/repo/.git")
-              : gitCheckout(cwd, "/workspace/repo", "/workspace/repo/.git"),
-          expected: null,
-        },
-        {
-          row: "unavailable checkout metadata",
-          otherCwd: "/workspace/repo",
-          otherRole: undefined as "builder" | undefined,
-          checkoutFor: (cwd: string): CheckoutInfo => ({ kind: "unavailable", cwd, reason: "failed" }),
-          expected: null,
-        },
-      ])("$row", async ({ otherCwd, otherRole, checkoutFor, expected }) => {
-        const readCheckout = vi.fn(async (cwd: string) => checkoutFor(cwd));
-        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
-        const { server, client } = createConnectedClient({}, { store });
-        stopClients.push(async () => {
-          await client.stop();
-          expect(server.invariantErrors).toEqual([]);
-        });
-        await client.start();
-
-        const firstId = await client.createSession(absPath("/workspace/repo"));
-        const secondId = await client.createSession(absPath(otherCwd));
-        if (otherRole === "builder") {
-          store.setSessionRole(firstId, "planner");
-          store.setSessionRole(secondId, "builder", firstId);
-        }
-        store.setActiveSession(firstId);
-
-        const tty = await renderTty(
-          React.createElement(App, {
-            store,
-            client,
-            workspaceRoot: wsRoot("/workspace/repo"),
-            localConfigStore: createInMemoryConfigStore({ showHints: false }),
-          }),
-          {
-            columns: 80,
-            rows: 24,
-          },
-        );
-        try {
-          await vi.waitFor(() => {
-            expect(store.getCheckout("/workspace/repo")).toBeDefined();
-            expect(store.getCheckout(otherCwd)).toBeDefined();
-          });
-          if (expected) {
-            await waitForFrame(tty.getLastFrame, (f) => f.includes(expected));
-            const frame = tty.getLastFrame();
-            expect(frame.indexOf(expected)).toBeLessThan(frame.lastIndexOf("╭"));
-          } else {
-            await flushMicrotasks();
-            expect(tty.getLastFrame()).not.toContain("Shares ");
-          }
-          expect(server.prompts).toHaveLength(0);
-        } finally {
-          await tty.unmount();
-        }
-      });
-
-      it("never delays a prompt for Git, updates on late lookup, switch, close, and avoids lookup churn", async () => {
+      it("never warns above the main chat prompt or delays prompts, keeps Header branch, and warns in Agents only while a peer turn runs", async () => {
         const resolvers = new Map<string, Array<(info: CheckoutInfo) => void>>();
         const readCheckout = vi.fn(
           (cwd: string) =>
@@ -4635,79 +4548,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           for (const resolve of list) resolve(info);
         };
 
+        const heldPrompts = new Map<string, () => void>();
         const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
-        const { server, client } = createConnectedClient({}, { store });
-        stopClients.push(async () => {
-          await client.stop();
-          expect(server.invariantErrors).toEqual([]);
-        });
-        await client.start();
-
-        const s1 = await client.createSession(absPath("/workspace/repo/a"));
-        const s2 = await client.createSession(absPath("/workspace/repo/b"));
-        const s3 = await client.createSession(absPath("/workspace/other-wt"));
-        store.setActiveSession(s1);
-
-        const tty = await renderTty(
-          React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/repo") }),
+        const { server, client } = createConnectedClient(
           {
-            columns: 80,
-            rows: 24,
+            onSessionPrompt: (msg, child) => {
+              const sessionId = String(msg.params?.sessionId ?? "");
+              heldPrompts.set(sessionId, () => child.respond(msg.id!, { stopReason: "end_turn" }));
+            },
           },
+          { store },
         );
-        try {
-          await vi.waitFor(() => {
-            expect(resolvers.get("/workspace/repo/a")?.length).toBe(1);
-            expect(resolvers.get("/workspace/repo/b")?.length).toBe(1);
-          });
-          expect(readCheckout).toHaveBeenCalledTimes(2);
-          expect(tty.getLastFrame()).not.toContain("Shares ");
-
-          await act(async () => {
-            tty.stdin.write("hello without git wait\r");
-          });
-          await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
-          expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "hello without git wait" }]);
-          await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
-
-          await act(async () => {
-            resolveAll("/workspace/repo/a", gitCheckout("/workspace/repo/a", "/workspace/repo"));
-            resolveAll("/workspace/repo/b", gitCheckout("/workspace/repo/b", "/workspace/repo"));
-          });
-          await vi.waitFor(() => expect(resolvers.get("/workspace/other-wt")?.length).toBe(1));
-          await act(async () => {
-            resolveAll(
-              "/workspace/other-wt",
-              gitCheckout("/workspace/other-wt", "/workspace/other-wt", "/workspace/repo/.git"),
-            );
-          });
-          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1 other session"));
-
-          await act(async () => {
-            store.setActiveSession(s3);
-          });
-          await waitForFrame(tty.getLastFrame, (f) => !f.includes("Shares repo"));
-
-          await act(async () => {
-            store.setActiveSession(s1);
-          });
-          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1 other session"));
-
-          const callsBeforeClose = readCheckout.mock.calls.length;
-          await act(async () => {
-            store.removeSession(s2);
-          });
-          await waitForFrame(tty.getLastFrame, (f) => !f.includes("Shares repo"));
-          expect(readCheckout).toHaveBeenCalledTimes(callsBeforeClose);
-        } finally {
-          await tty.unmount();
-        }
-      });
-
-      it("matches Agents for persisted unloaded rows, budgets its row, and stays visible when footer hints are hidden", async () => {
-        const readCheckout = vi.fn(async (cwd: string) => gitCheckout(cwd, "/workspace/repo"));
-        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
-        const { server, client } = createConnectedClient({}, { store });
         stopClients.push(async () => {
           await client.stop();
           expect(server.invariantErrors).toEqual([]);
@@ -4717,11 +4568,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         const openSessionsStore = createInMemoryOpenSessionsStore();
         openSessionsStore.upsert(wsRoot("/workspace/repo"), {
           sessionId: sid("persisted-unloaded-1"),
-          cwd: absPath("/workspace/repo/sub"),
+          cwd: absPath("/workspace/repo/saved"),
           title: "Saved teammate",
         });
 
-        const s1 = await client.createSession(absPath("/workspace/repo"));
+        const s1 = await client.createSession(absPath("/workspace/repo/a"));
+        const s2 = await client.createSession(absPath("/workspace/repo/b"));
+        store.setSessionLocalTitle(s1, "Session A");
+        store.setSessionLocalTitle(s2, "Session B");
         store.setActiveSession(s1);
 
         const tty = await renderTty(
@@ -4730,27 +4584,155 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             client,
             workspaceRoot: wsRoot("/workspace/repo"),
             openSessionsStore,
+            localConfigStore: createInMemoryConfigStore({ showHints: false }),
           }),
-          { columns: 30, rows: 12 },
+          { columns: 100, rows: 24 },
         );
         try {
-          await waitForFrame(tty.getLastFrame, (f) => f.includes("⚠ Shares repo with 1"));
-          const chatFrame = tty.getLastFrame();
-          expect(chatFrame.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(12);
-          expect(chatFrame).not.toContain("? for shortcuts");
+          await vi.waitFor(() => {
+            expect(resolvers.get("/workspace/repo/a")?.length).toBeGreaterThanOrEqual(1);
+          });
 
           await act(async () => {
-            tty.stdin.write("ship it\r");
+            tty.stdin.write("hello without git wait\r");
           });
-          await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
-          expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "ship it" }]);
-          await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
+          await vi.waitFor(() => expect(heldPrompts.has(s1)).toBe(true));
+          expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "hello without git wait" }]);
+
+          const s2Prompt = client.sendPrompt(s2, "peer work").catch(() => {});
+          await vi.waitFor(() => expect(heldPrompts.has(s2)).toBe(true));
+
+          await act(async () => {
+            resolveAll("/workspace/repo/a", gitCheckout("/workspace/repo/a", "/workspace/repo"));
+            resolveAll("/workspace/repo/b", gitCheckout("/workspace/repo/b", "/workspace/repo"));
+            resolveAll("/workspace/repo/saved", gitCheckout("/workspace/repo/saved", "/workspace/repo"));
+          });
+
+          const chatFrame = await waitForFrame(tty.getLastFrame, (f) => f.includes("main"));
+          expect(chatFrame).not.toContain("⚠ Shares");
+          expect(chatFrame).not.toContain("Shares repo");
+          expect(readCheckout).not.toHaveBeenCalledWith("/workspace/repo/saved");
 
           await act(async () => {
             tty.stdin.write("\u001b[D");
           });
-          await waitForFrame(tty.getLastFrame, (f) => f.includes("Saved teammate") && f.includes("⚠"));
+          await vi.waitFor(() => {
+            if ((resolvers.get("/workspace/repo/b")?.length ?? 0) > 0) {
+              resolveAll("/workspace/repo/b", gitCheckout("/workspace/repo/b", "/workspace/repo"));
+            }
+            if ((resolvers.get("/workspace/repo/saved")?.length ?? 0) > 0) {
+              resolveAll("/workspace/repo/saved", gitCheckout("/workspace/repo/saved", "/workspace/repo"));
+            }
+            if ((resolvers.get("/workspace/repo/a")?.length ?? 0) > 0) {
+              resolveAll("/workspace/repo/a", gitCheckout("/workspace/repo/a", "/workspace/repo"));
+            }
+            const frame = tty.getLastFrame();
+            expect(frame).toContain("⚠ shared");
+            expect(frame).toContain("⚠ Shares repo with 1 other active session");
+          });
+
+          await act(async () => {
+            heldPrompts.get(s2)?.();
+          });
+          await s2Prompt;
+          await vi.waitFor(() => expect(store.getSession(s2)?.status).toBe("done"));
+          await waitForFrame(tty.getLastFrame, (f) => !f.includes("⚠ Shares repo with 1 other active session"));
+
+          await act(async () => {
+            heldPrompts.get(s1)?.();
+          });
+          await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
+          const idleAgents = await waitForFrame(
+            tty.getLastFrame,
+            (f) => f.includes("Saved teammate") && !f.includes("⚠ shared") && !f.includes("⚠ Shares"),
+          );
+          expect(idleAgents).toContain("main");
+          expect(idleAgents).not.toContain("⚠ shared");
+          expect(idleAgents).not.toContain("⚠ Shares");
         } finally {
+          heldPrompts.get(s1)?.();
+          heldPrompts.get(s2)?.();
+          await tty.unmount();
+        }
+      });
+
+      it("persists /config set sharedCheckoutWarning off, reflects it in Settings > Config, and suppresses Agents warnings while preserving branch ref", async () => {
+        const configPath = path.join(mkTemp("sgy-e2e-shared-warn-"), "config.json");
+        const localConfigStore = createLocalConfigStore(configPath);
+        const readCheckout = vi.fn(async (cwd: string) => gitCheckout(cwd, "/workspace/repo"));
+        const heldPrompts = new Map<string, () => void>();
+        const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+        const { server, client } = createConnectedClient(
+          {
+            onSessionPrompt: (msg, child) => {
+              const sessionId = String(msg.params?.sessionId ?? "");
+              heldPrompts.set(sessionId, () => child.respond(msg.id!, { stopReason: "end_turn" }));
+            },
+          },
+          { store },
+        );
+        stopClients.push(async () => {
+          await client.stop();
+          expect(server.invariantErrors).toEqual([]);
+        });
+        await client.start();
+
+        const s1 = await client.createSession(absPath("/workspace/repo/a"));
+        const s2 = await client.createSession(absPath("/workspace/repo/b"));
+        store.setSessionLocalTitle(s1, "Session A");
+        store.setSessionLocalTitle(s2, "Session B");
+        store.setActiveSession(s1);
+
+        const tty = await renderTty(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: wsRoot("/workspace/repo"),
+            localConfigStore,
+          }),
+          { columns: 100, rows: 24 },
+        );
+        try {
+          await act(async () => {
+            tty.stdin.write("/config set sharedCheckoutWarning off\r");
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("Set sharedCheckoutWarning = false"));
+          expect(loadLocalConfig(configPath).sharedCheckoutWarning).toBe(false);
+
+          await act(async () => {
+            tty.stdin.write("/config\r");
+          });
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("Config"));
+          await act(async () => {
+            tty.stdin.write("shared checkout");
+          });
+          await waitForFrame(tty.getLastFrame, (f) => /Shared checkout warning:\s*off/.test(f));
+          await pressEsc(tty.stdin);
+          await pressEsc(tty.stdin);
+
+          const p1 = client.sendPrompt(s1, "work A").catch(() => {});
+          const p2 = client.sendPrompt(s2, "work B").catch(() => {});
+          await vi.waitFor(() => expect(heldPrompts.has(s1) && heldPrompts.has(s2)).toBe(true));
+
+          await act(async () => {
+            tty.stdin.write("\u001b[D");
+          });
+          const agentsFrame = await waitForFrame(
+            tty.getLastFrame,
+            (f) => f.includes("Supergravity · Agents") && f.includes("Session A") && f.includes("main"),
+          );
+          expect(agentsFrame).toContain("Session B");
+          expect(agentsFrame).not.toContain("⚠ shared");
+          expect(agentsFrame).not.toContain("⚠ Shares");
+
+          await act(async () => {
+            heldPrompts.get(s1)?.();
+            heldPrompts.get(s2)?.();
+          });
+          await Promise.all([p1, p2]);
+        } finally {
+          heldPrompts.get(s1)?.();
+          heldPrompts.get(s2)?.();
           await tty.unmount();
         }
       });

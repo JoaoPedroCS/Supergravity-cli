@@ -75,6 +75,7 @@ export interface ConfigSettingRow {
     | "theme"
     | "colorblind"
     | "showHints"
+    | "sharedCheckoutWarning"
     | "fileicons"
     | "chatdetail"
     | "autocompact"
@@ -224,6 +225,13 @@ export function buildConfigRows(
       value: localConfig.showHints ? "on" : "off",
       note: "Show keyboard shortcuts in prompts and menus",
       searchText: "show hints shortcuts keyboard",
+    },
+    {
+      id: "sharedCheckoutWarning",
+      label: "Shared checkout warning",
+      value: localConfig.sharedCheckoutWarning ? "on" : "off",
+      note: "Warn in Agents view when another session runs in the same checkout",
+      searchText: "shared checkout warning agents worktree",
     },
     {
       id: "orchestrator",

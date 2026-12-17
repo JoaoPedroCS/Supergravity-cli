@@ -37,6 +37,7 @@ import { useAgentsDraft } from "./use-agents-draft.js";
 
 export interface SessionsOverlayProps {
   chrome?: Chrome;
+  sharedCheckoutWarning?: boolean;
   store: SessionStore;
   client: AcpClientLike;
   workspaceRoot: WorkspaceRoot;
@@ -69,6 +70,7 @@ export interface SessionsOverlayProps {
 
 export function SessionsOverlay({
   chrome = "standard",
+  sharedCheckoutWarning = true,
   store,
   client,
   workspaceRoot,
@@ -539,6 +541,7 @@ export function SessionsOverlay({
   return (
     <SessionSwitcher
       chrome={chrome}
+      sharedCheckoutWarning={sharedCheckoutWarning}
       badges={allBadges}
       stepProgress={stepProgressMap}
       builderTtl={builderTtl}

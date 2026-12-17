@@ -70,6 +70,20 @@ export class FairBoundedQueue<T> {
 
   constructor(private readonly limits: Pick<OrchestratorTaskLimits, "maxQueuedPerParent" | "maxQueuedGlobal">) {}
 
+  snapshot(): {
+    readonly total: number;
+    readonly parentOrder: readonly PlannerSessionId[];
+    readonly queuesByParent: ReadonlyMap<PlannerSessionId, readonly QueuedItem<T>[]>;
+    readonly limits: Pick<OrchestratorTaskLimits, "maxQueuedPerParent" | "maxQueuedGlobal">;
+  } {
+    return {
+      total: this.total,
+      parentOrder: this.parentOrder,
+      queuesByParent: this.queuesByParent,
+      limits: this.limits,
+    };
+  }
+
   size(): number {
     return this.total;
   }
@@ -253,13 +267,71 @@ export interface BackgroundTaskRecord {
   completedAt?: number;
   settled: boolean;
   disposed: boolean;
+  terminalNotifications: number;
   terminalResult?: DelegateTaskResult;
   error?: string;
 }
 
 export interface BackgroundTaskEvent {
-  type: "queued" | "running" | "terminal";
+  type: "queued" | "running" | "child_attached" | "terminal" | "disposed";
   task: BackgroundTaskSummary;
+}
+
+export function toTerminalTaskStatus(status: string): TerminalTaskStatus {
+  if (status === "completed" || status === "cancelled" || status === "escalated" || status === "error") {
+    return status;
+  }
+  return "error";
+}
+
+export function taskNotFoundResult(taskId: TaskId): DelegateTaskResult {
+  return {
+    status: "error",
+    code: "task_not_found",
+    task_id: taskId,
+    error: "Task not found or no longer available",
+  };
+}
+
+export function cancelledTaskResult(taskId: TaskId, childSessionId?: BuilderSessionId): DelegateTaskResult {
+  return {
+    status: "cancelled",
+    task_id: taskId,
+    ...(childSessionId ? { session_id: childSessionId } : {}),
+    reusable_for_seconds: 0,
+    summary: "",
+    files_changed: [],
+  };
+}
+
+export function formatTaskStatusResult(
+  task: BackgroundTaskRecord,
+  resolveReusableSeconds: (sessionId: unknown) => number,
+): DelegateTaskResult {
+  if (task.status === "queued") {
+    return {
+      status: "queued",
+      task_id: task.taskId,
+      created_at: task.createdAt,
+    };
+  }
+  if (task.status === "running") {
+    return {
+      status: "running",
+      task_id: task.taskId,
+      ...(task.childSessionId ? { session_id: task.childSessionId } : {}),
+      started_at: task.startedAt,
+    };
+  }
+  const base = task.terminalResult ?? { status: task.status, task_id: task.taskId };
+  const reusableSeconds =
+    task.status !== "cancelled" && task.status !== "escalated" ? resolveReusableSeconds(base.session_id) : 0;
+  return {
+    ...base,
+    task_id: task.taskId,
+    reusable_for_seconds: reusableSeconds,
+    completed_at: task.completedAt,
+  };
 }
 
 function toSummary(record: BackgroundTaskRecord): BackgroundTaskSummary {
@@ -286,6 +358,8 @@ export class BackgroundTaskRegistry {
   private readonly terminalOrder: TaskId[] = [];
   private readonly terminalByParent = new Map<SessionId, TaskId[]>();
   private readonly listeners = new Set<(event: BackgroundTaskEvent) => void>();
+  private readonly eventQueue: BackgroundTaskEvent[] = [];
+  private emitting = false;
 
   constructor(
     private readonly limits: OrchestratorTaskLimits,
@@ -332,6 +406,7 @@ export class BackgroundTaskRegistry {
       ...(initialStatus === "running" ? { startedAt: now } : {}),
       settled: false,
       disposed: false,
+      terminalNotifications: 0,
     };
     this.tasks.set(taskId, record);
     const parentList = this.tasksByParent.get(parentSessionId);
@@ -373,6 +448,7 @@ export class BackgroundTaskRegistry {
     if (!record || record.childSessionId === childSessionId) return;
     record.childSessionId = childSessionId;
     this.publish(record.parentSessionId);
+    if (this.getActiveTask(taskId)) this.emit({ type: "child_attached", task: toSummary(record) });
   }
 
   settleTask(taskId: TaskId, status: TerminalTaskStatus, result: DelegateTaskResult, now: number): boolean {
@@ -384,6 +460,7 @@ export class BackgroundTaskRegistry {
     record.status = status;
     record.completedAt = now;
     record.terminalResult = bounded;
+    record.terminalNotifications += 1;
     const rawErr =
       typeof bounded.error === "string"
         ? bounded.error
@@ -405,8 +482,29 @@ export class BackgroundTaskRegistry {
     for (const parentId of affectedParents) {
       this.publish(parentId);
     }
-    this.emit({ type: "terminal", task: toSummary(record) });
+    if (!record.disposed) {
+      this.emit({ type: "terminal", task: toSummary(record) });
+    }
     return true;
+  }
+
+  snapshot(): {
+    readonly tasks: ReadonlyMap<TaskId, BackgroundTaskRecord>;
+    readonly tasksByParent: ReadonlyMap<SessionId, readonly TaskId[]>;
+    readonly terminalOrder: readonly TaskId[];
+    readonly terminalByParent: ReadonlyMap<SessionId, readonly TaskId[]>;
+    readonly limits: Pick<OrchestratorTaskLimits, "maxTerminalPerParent" | "maxTerminalGlobal">;
+    readonly isCurrentGeneration: (parentSessionId: SessionId, epoch: number, generation: number) => boolean;
+  } {
+    return {
+      tasks: this.tasks,
+      tasksByParent: this.tasksByParent,
+      terminalOrder: this.terminalOrder,
+      terminalByParent: this.terminalByParent,
+      limits: this.limits,
+      isCurrentGeneration: (parentSessionId, epoch, generation) =>
+        this.isCurrentGeneration(parentSessionId, epoch, generation),
+    };
   }
 
   getTaskForParent(parentSessionId: PlannerSessionId, taskId: TaskId): BackgroundTaskRecord | undefined {
@@ -438,12 +536,18 @@ export class BackgroundTaskRegistry {
   disposeParent(parentSessionId: SessionId): void {
     this.parentGenerations.delete(parentSessionId);
 
+    const disposedActive: BackgroundTaskSummary[] = [];
     const ids = this.tasksByParent.get(parentSessionId);
     if (ids) {
       const removed = new Set(ids);
       for (const id of ids) {
         const record = this.tasks.get(id);
-        if (record) record.disposed = true;
+        if (record) {
+          record.disposed = true;
+          if (!record.settled) {
+            disposedActive.push(toSummary(record));
+          }
+        }
         this.tasks.delete(id);
       }
       this.tasksByParent.delete(parentSessionId);
@@ -455,14 +559,21 @@ export class BackgroundTaskRegistry {
       }
     }
     this.publishParent(parentSessionId, undefined);
+    for (const task of disposedActive) {
+      this.emit({ type: "disposed", task });
+    }
   }
 
   disposeAll(): void {
     this.globalEpoch += 1;
     this.parentGenerations.clear();
     const affectedParents = new Set<SessionId>(this.tasksByParent.keys());
+    const disposedActive: BackgroundTaskSummary[] = [];
     for (const record of this.tasks.values()) {
       record.disposed = true;
+      if (!record.settled) {
+        disposedActive.push(toSummary(record));
+      }
     }
     this.tasks.clear();
     this.tasksByParent.clear();
@@ -470,6 +581,9 @@ export class BackgroundTaskRegistry {
     this.terminalByParent.clear();
     for (const parentId of affectedParents) {
       this.publishParent(parentId, undefined);
+    }
+    for (const task of disposedActive) {
+      this.emit({ type: "disposed", task });
     }
   }
 
@@ -521,10 +635,21 @@ export class BackgroundTaskRegistry {
   }
 
   private emit(event: BackgroundTaskEvent): void {
-    for (const listener of this.listeners) {
-      try {
-        listener(event);
-      } catch {}
+    this.eventQueue.push(event);
+    if (this.emitting) return;
+    this.emitting = true;
+    try {
+      while (this.eventQueue.length > 0) {
+        const next = this.eventQueue.shift()!;
+        for (const listener of [...this.listeners]) {
+          if (!this.listeners.has(listener)) continue;
+          try {
+            listener(next);
+          } catch {}
+        }
+      }
+    } finally {
+      this.emitting = false;
     }
   }
 }

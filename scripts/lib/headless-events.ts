@@ -1,4 +1,4 @@
-import type { McpBridgeEvent } from "../../src/acp/mcp-server.js";
+import type { DelegateTaskMode, McpBridgeEvent } from "../../src/acp/mcp-server.js";
 import type {
   AskQuestionItem,
   BackgroundTaskStatus,
@@ -193,6 +193,9 @@ export type HeadlessEvent =
       tool?: string;
       argumentKeys?: string[];
       outcome?: string;
+      mode?: DelegateTaskMode;
+      taskId?: string;
+      childSessionId?: string;
       clients?: number;
     })
   | (HeadlessEventBase & {
@@ -220,6 +223,13 @@ export type HeadlessEvent =
       taskId: string;
       status: BackgroundTaskStatus;
       childSessionId?: string;
+    })
+  | (HeadlessEventBase & {
+      type: "child_attached";
+      sessionId: string;
+      taskId: string;
+      status: BackgroundTaskStatus;
+      childSessionId: string;
     })
   | (HeadlessEventBase & {
       type: "child_completed";
@@ -384,16 +394,21 @@ export function mapDriverEventToHeadless(event: DriverEvent): HeadlessEventPaylo
       };
     case "bridge": {
       const b = event.bridgeEvent;
+      const taskId = event.taskId ?? ("taskId" in b ? b.taskId : undefined);
+      const childSessionId = event.childSessionId ?? ("childSessionId" in b ? b.childSessionId : undefined);
       return {
         type: "bridge",
         ...(event.sessionId ? { sessionId: event.sessionId } : {}),
         event: b.event,
         ...("connection" in b ? { connection: b.connection } : {}),
         ...("id" in b && b.id !== undefined ? { id: b.id } : {}),
-        ...("status" in b ? { status: b.status } : {}),
+        ...("status" in b && b.status !== undefined ? { status: b.status } : {}),
         ...("tool" in b ? { tool: b.tool } : {}),
         ...("argumentKeys" in b ? { argumentKeys: b.argumentKeys } : {}),
         ...("outcome" in b ? { outcome: b.outcome } : {}),
+        ...("mode" in b && b.mode !== undefined ? { mode: b.mode } : {}),
+        ...(taskId ? { taskId } : {}),
+        ...(childSessionId ? { childSessionId } : {}),
         ...("clients" in b ? { clients: b.clients } : {}),
       };
     }
@@ -418,6 +433,14 @@ export function mapDriverEventToHeadless(event: DriverEvent): HeadlessEventPaylo
         taskId: event.taskId,
         status: event.status,
         ...(event.childSessionId ? { childSessionId: event.childSessionId } : {}),
+      };
+    case "child_attached":
+      return {
+        type: "child_attached",
+        sessionId: event.sessionId,
+        taskId: event.taskId,
+        status: event.status,
+        childSessionId: event.childSessionId,
       };
     case "child_completed":
       return {

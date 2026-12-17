@@ -550,10 +550,39 @@ describe("/config get|set", () => {
   } as const;
   type ConfigRow = [
     input: string,
-    expected: { feedback?: RegExp; banner?: RegExp; stored?: Record<string, unknown> },
+    expected: {
+      feedback?: RegExp;
+      banner?: RegExp;
+      stored?: Record<string, unknown>;
+      config?: Record<string, unknown>;
+    },
     opts?: { mode?: Mode; models?: string[]; noUpdate?: boolean },
   ];
   const ROWS: ConfigRow[] = [
+    ["/config get sharedCheckoutWarning", { feedback: /^sharedCheckoutWarning = true$/ }],
+    ["/config get sharedCheckoutWarning", { feedback: /^sharedCheckoutWarning = true$/ }, { mode: "none" }],
+    [
+      "/config set sharedCheckoutWarning false",
+      { feedback: /^Set sharedCheckoutWarning = false$/, config: { sharedCheckoutWarning: false } },
+    ],
+    [
+      "/config set sharedCheckoutWarning off",
+      { feedback: /^Set sharedCheckoutWarning = false$/, config: { sharedCheckoutWarning: false } },
+    ],
+    [
+      "/config set sharedCheckoutWarning true",
+      { feedback: /^Set sharedCheckoutWarning = true$/, config: { sharedCheckoutWarning: true } },
+    ],
+    [
+      "/config set sharedCheckoutWarning on",
+      { feedback: /^Set sharedCheckoutWarning = true$/, config: { sharedCheckoutWarning: true } },
+    ],
+    [
+      "/config set sharedCheckoutWarning off",
+      { feedback: /^Set sharedCheckoutWarning = false$/, config: { sharedCheckoutWarning: false } },
+      { mode: "none" },
+    ],
+    ["/config set sharedCheckoutWarning maybe", { banner: /sharedCheckoutWarning expects true\|false\|on\|off/ }],
     ["/config get orchestrator.enabled", { feedback: /^orchestrator\.enabled = false$/ }],
     ["/config get subagents.maxParallel", { feedback: /^subagents\.maxParallel = 4$/ }],
     ["/config get orchestrator.builder.model", { feedback: /= seed-builder$/ }],
@@ -644,6 +673,7 @@ describe("/config get|set", () => {
       expect(feedback).toHaveLength(1);
       if (expected.feedback) expect(feedback[0]).toMatch(expected.feedback);
     }
+    if (expected.config) expect(configStore.get()).toMatchObject(expected.config);
     const stored = configStore.get().orchestrator;
     if (expected.stored) expect(stored).toMatchObject(expected.stored);
     for (const role of ["planner", "builder"] as const) {

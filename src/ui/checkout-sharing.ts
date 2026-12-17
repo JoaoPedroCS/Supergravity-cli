@@ -2,6 +2,7 @@ import path from "node:path";
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 import type { PersistedOpenSession } from "../store/local-open-sessions.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
+import { isSessionTurnRunning } from "../store/session-transitions.js";
 import type { BadgeSummary } from "../types/acp.js";
 import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 import { resolveBadgeParentId, resolveBadgeRole } from "./AgentsSessionList.js";
@@ -67,28 +68,38 @@ function folderLabel(checkout: CheckoutInfo): string {
   return stripTerminalControls(path.basename(folder) || folder);
 }
 
+export interface CheckoutSharingOptions {
+  warn?: boolean;
+}
+
 export function computeCheckoutSharing(
   badges: readonly BadgeSummary[],
   localMeta?: SessionLocalMetaMap,
+  options?: CheckoutSharingOptions,
 ): CheckoutSharing {
+  const warn = options?.warn ?? true;
   const teamOf = (badge: BadgeSummary): string => {
     const parent = resolveBadgeParentId(badge, localMeta);
     return resolveBadgeRole(badge, localMeta) === "builder" && parent ? parent : badge.sessionId;
   };
-  const rowsByKey = new Map<string, BadgeSummary[]>();
-  for (const badge of badges) {
-    const key = checkoutKey(badge.checkout);
-    if (key === null) continue;
-    const rows = rowsByKey.get(key);
-    if (rows) rows.push(badge);
-    else rowsByKey.set(key, [badge]);
+  const activeRowsByKey = new Map<string, BadgeSummary[]>();
+  if (warn) {
+    for (const badge of badges) {
+      if (!isSessionTurnRunning(badge.status)) continue;
+      const key = checkoutKey(badge.checkout);
+      if (key === null) continue;
+      const rows = activeRowsByKey.get(key);
+      if (rows) rows.push(badge);
+      else activeRowsByKey.set(key, [badge]);
+    }
   }
   const marks = new Map<string, CheckoutMark>();
   const others = new Map<string, { count: number; folder: string }>();
   for (const badge of badges) {
     const key = checkoutKey(badge.checkout);
     const team = teamOf(badge);
-    const outside = key === null ? 0 : rowsByKey.get(key)!.filter((row) => teamOf(row) !== team).length;
+    const outside =
+      !warn || key === null ? 0 : (activeRowsByKey.get(key)?.filter((row) => teamOf(row) !== team).length ?? 0);
     const ref = refLabel(badge.checkout);
     marks.set(badge.sessionId, { shared: outside > 0, ...(ref ? { ref } : {}) });
     if (outside > 0) others.set(badge.sessionId, { count: outside, folder: folderLabel(badge.checkout!) });
@@ -98,7 +109,7 @@ export function computeCheckoutSharing(
     describe(sessionId) {
       const shared = others.get(sessionId);
       if (!shared) return null;
-      return `Shares ${shared.folder} with ${shared.count} other ${shared.count === 1 ? "session" : "sessions"}`;
+      return `Shares ${shared.folder} with ${shared.count} other active ${shared.count === 1 ? "session" : "sessions"}`;
     },
   };
 }
