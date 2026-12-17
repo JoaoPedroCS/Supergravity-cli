@@ -4371,31 +4371,186 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
   });
 
   it("a real prompt pre-empts a held Planner ping with one cancel, then sends once, and the Builder keeps running", async () => {
-    const { server, store, client, parentId, builderId, cancels, answer, finishBuilder } = await plannerWithBuilder();
-    const ping = client.sendPrompt(parentId, ".", { internalKeepalive: true });
+    const completedTurns: Array<{ sessionId: string; totalTokens?: number }> = [];
+    const held = new Map<
+      string,
+      (result: { stopReason?: string; error?: string; chunk?: string; usage?: Record<string, number> }) => void
+    >();
+    const store = new SessionStore({
+      badgeThrottleMs: 0,
+      onTurnCompleted: (event) => {
+        completedTurns.push({ sessionId: event.sessionId, totalTokens: event.usage.totalTokens });
+      },
+    });
+    const ctx = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          const text = (msg.params?.prompt as Array<{ text?: string }>)[0]?.text ?? "";
+          held.set(text === "long-builder-task" ? "builder" : text, ({ stopReason, error, chunk, usage }) => {
+            if (chunk) {
+              child.notify("session/update", {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } },
+              });
+            }
+            if (error) child.respondError(msg.id!, -32603, error);
+            else child.respond(msg.id!, { stopReason, ...(usage ? { usage } : {}) });
+          });
+        },
+      },
+      { store, orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
+    );
+    cleanups.push(() => ctx.client.stop());
+    await ctx.client.start();
+    const parentId = asPlannerSessionId(await ctx.client.createSession(absPath("/repo")), "planner");
+    const mcp = await connectMcpClientFromNewSession(
+      ctx.server.requests.find((r) => r.method === "session/new")!.params,
+    );
+    cleanups.push(() => mcp.close());
+    const builderCall = mcp.callDelegateTask({ task: "long-builder-task" });
+    await vi.waitFor(() => expect(held.has("builder")).toBe(true));
+    const builderId = ctx.server.prompts.find((p) => p.sessionId !== parentId)!.sessionId;
+    const cancels = () =>
+      ctx.server.notifications.filter((n) => n.method === "session/cancel").map((n) => n.params.sessionId);
+    const answer = async (
+      key: string,
+      result: { stopReason?: string; error?: string; chunk?: string; usage?: Record<string, number> },
+    ) => {
+      await vi.waitFor(() => expect(held.has(key)).toBe(true));
+      const respond = held.get(key)!;
+      held.delete(key);
+      respond(result);
+    };
+
+    const userMessage = "  real work\nwith exact spacing  ";
+    const ping = ctx.client.sendPrompt(parentId, ".", { internalKeepalive: true });
     ping.catch(() => {});
     await vi.waitFor(() => expect(store.getSession(parentId)?.activeTurn?.hidden).toBe(true));
-    const real = client.sendPrompt(parentId, "real work");
+    const real = ctx.client.sendPrompt(parentId, userMessage);
     await vi.waitFor(() => expect(cancels()).toEqual([parentId]));
-    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(1);
-    await answer(".", { stopReason: "cancelled" });
+    expect(ctx.server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(1);
+    await answer(".", {
+      stopReason: "cancelled",
+      chunk: "hidden-ping-ack",
+      usage: { inputTokens: 5, outputTokens: 1, totalTokens: 6 },
+    });
     await expect(ping).rejects.toThrow(/pre-empted/);
-    await answer("real work", { stopReason: "end_turn" });
+    await answer(userMessage, {
+      stopReason: "end_turn",
+      chunk: "visible reply",
+      usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+    });
     await real;
-    expect(server.prompts.filter((p) => p.sessionId === parentId).map((p) => p.prompt[0]?.text)).toEqual([
-      ".",
-      "real work",
+
+    expect(ctx.server.prompts.filter((p) => p.sessionId === parentId).map((p) => p.prompt)).toEqual([
+      [{ type: "text", text: "." }],
+      [{ type: "text", text: userMessage }],
     ]);
     expect(cancels()).toEqual([parentId]);
     expect(store.getSession(sid(builderId))?.status).not.toBe("interrupted");
-    expect(
-      store
-        .getSession(parentId)
-        ?.entries.filter((e) => !e.hidden)
-        .map((e) => e.text),
-    ).toContain("real work");
-    await finishBuilder();
-    expect(server.invariantErrors).toEqual([]);
+    const visibleEntries = store.getSession(parentId)!.entries.filter((e) => !e.hidden);
+    expect(visibleEntries.map((e) => [e.role, e.text])).toEqual([
+      ["user", userMessage],
+      ["assistant", "visible reply"],
+    ]);
+    expect(completedTurns).toEqual([{ sessionId: parentId, totalTokens: 30 }]);
+
+    await answer("builder", { stopReason: "end_turn" });
+    await expect(builderCall).resolves.toMatchObject({ status: "completed" });
+    expect(ctx.server.invariantErrors).toEqual([]);
+  });
+
+  it("distinguishes cache activity from real prompt activity on wire-failed and hidden keepalive turns", async () => {
+    let nowMs = 5_000_000;
+    let pingMode: "reject" | "error-stop" | "ok" = "reject";
+    const { server, store, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const text = (msg.params?.prompt as Array<{ text?: string }>)[0]?.text ?? "";
+          if (text === ".") {
+            if (pingMode === "reject") {
+              child.respondError(msg.id!, -32603, "keepalive refused");
+              return;
+            }
+            if (pingMode === "error-stop") {
+              child.respond(msg.id!, { stopReason: "error" });
+              return;
+            }
+          }
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        now: () => nowMs,
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          plannerCacheKeepalive: {
+            enabled: true,
+            onlyWhileBuildersActive: false,
+            intervalSeconds: 240,
+            maxPings: 2,
+            minContextTokens: 20_000,
+          },
+        },
+      },
+    );
+    cleanups.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    await client.start();
+    const parentId = await client.createSession(absPath("/repo"));
+    store.applySessionUpdate(parentId, { sessionUpdate: "usage_update", used: 25_000, size: 200_000 });
+    const initialActivity = store.getSession(parentId)?.lastActivityAt;
+    const parentPings = () =>
+      server.prompts.filter((p) => p.sessionId === parentId && p.prompt[0]?.text === ".").length;
+
+    nowMs += 240_000;
+    await client.orchestrator.sweep();
+    expect(parentPings()).toBe(1);
+    expect(store.getSession(parentId)?.lastActivityAt).toBe(initialActivity);
+
+    nowMs += 15_000;
+    await client.orchestrator.sweep();
+    expect(parentPings()).toBe(1);
+
+    pingMode = "ok";
+    nowMs += 10_000;
+    await client.sendPrompt(parentId, ".", { internalKeepalive: true });
+    expect(parentPings()).toBe(2);
+    expect(store.getSession(parentId)?.lastActivityAt).toBe(nowMs);
+
+    nowMs += 215_000;
+    await client.orchestrator.sweep();
+    expect(parentPings()).toBe(2);
+
+    nowMs += 25_000;
+    await client.orchestrator.sweep();
+    expect(parentPings()).toBe(3);
+
+    nowMs += 240_000;
+    await client.orchestrator.sweep();
+    expect(parentPings()).toBe(3);
+
+    await client.sendPrompt(parentId, ".", { internalKeepalive: true });
+    expect(parentPings()).toBe(4);
+    nowMs += 240_000;
+    await client.orchestrator.sweep();
+    expect(parentPings()).toBe(4);
+
+    await client.sendPrompt(parentId, "real prompt resets budget");
+    const afterRealActivity = store.getSession(parentId)?.lastActivityAt;
+    pingMode = "error-stop";
+    nowMs += 240_000;
+    await client.orchestrator.sweep();
+    expect(parentPings()).toBe(5);
+    expect(store.getSession(parentId)?.lastActivityAt).toBe(afterRealActivity);
+    nowMs += 15_000;
+    await client.orchestrator.sweep();
+    expect(parentPings()).toBe(5);
   });
 
   it("a visible Planner cancellation still stops its Builders", async () => {
@@ -4408,6 +4563,9 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     await answer("builder", { stopReason: "cancelled" });
     await turn;
     expect(store.getSession(parentId)?.status).toBe("interrupted");
+    expect(
+      store.getSession(parentId)?.entries.filter((e) => !e.hidden && e.role === "system" && e.text === "Interrupted"),
+    ).toHaveLength(1);
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -4593,6 +4751,73 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           await client.loadSession(sid("builder-7"), absPath("/repo"));
           await client.addDirectory(sid("builder-7"), absPath("/extra-dir-2"));
           return { sessionId: "builder-7", frames: [request("session/resume", "builder-7")] };
+        },
+      },
+    ],
+    [
+      "createBuilderSession directly sends empty mcpServers even with orchestrator enabled",
+      {
+        mcp: false,
+        act: async ({ client, server }) => {
+          await client.createSession(absPath("/repo"));
+          const builderId = await client.createBuilderSession(absPath("/repo"));
+          const builderNew = server.requests.filter((r) => r.method === "session/new").at(-1)!.params;
+          return { sessionId: builderId, frames: [builderNew] };
+        },
+      },
+    ],
+    [
+      "reloadSession of a live builder sends empty mcpServers",
+      {
+        mcp: false,
+        role: "builder",
+        act: async ({ client, request, delegateFrom }) => {
+          await client.createSession(absPath("/repo"));
+          const sessionId = await delegateFrom(request("session/new", ""));
+          await client.reloadSession(sid(sessionId));
+          return { sessionId, frames: [request("session/load", sessionId)] };
+        },
+      },
+    ],
+    [
+      "crash recovery keeps a live builder bridge-free while reattaching its planner",
+      {
+        mcp: false,
+        role: "builder",
+        act: async ({ client, server, store, request, delegateFrom }) => {
+          const plannerId = await client.createSession(absPath("/repo"));
+          const builderId = await delegateFrom(request("session/new", ""));
+          const loadsBefore = server.requests.filter((r) => r.method === "session/load").length;
+          server.children.at(-1)!.crash(1);
+          await vi.waitFor(() => {
+            expect(server.requests.filter((r) => r.method === "session/load").length).toBeGreaterThanOrEqual(
+              loadsBefore + 2,
+            );
+            expect(store.getSession(plannerId)?.orchestratorLink).toBe("attached");
+          });
+          const recoveryLoads = server.requests.filter((r) => r.method === "session/load").slice(loadsBefore);
+          const plannerLoad = recoveryLoads.find((r) => r.params.sessionId === plannerId)!;
+          const builderLoad = recoveryLoads.find((r) => r.params.sessionId === builderId)!;
+          expect(plannerLoad.params.mcpServers).toEqual(ORCHESTRATOR_MCP);
+          return { sessionId: builderId, frames: [builderLoad.params] };
+        },
+      },
+    ],
+    [
+      "restart keeps a live builder bridge-free while reattaching its planner",
+      {
+        mcp: false,
+        role: "builder",
+        act: async ({ client, server, request, delegateFrom }) => {
+          const plannerId = await client.createSession(absPath("/repo"));
+          const builderId = await delegateFrom(request("session/new", ""));
+          const loadsBefore = server.requests.filter((r) => r.method === "session/load").length;
+          await client.restart();
+          const restartLoads = server.requests.filter((r) => r.method === "session/load").slice(loadsBefore);
+          const plannerLoad = restartLoads.find((r) => r.params.sessionId === plannerId)!;
+          const builderLoad = restartLoads.find((r) => r.params.sessionId === builderId)!;
+          expect(plannerLoad.params.mcpServers).toEqual(ORCHESTRATOR_MCP);
+          return { sessionId: builderId, frames: [builderLoad.params] };
         },
       },
     ],
@@ -5297,21 +5522,41 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(started.status).toBe("running");
     const taskId = String(started.task_id);
     await vi.waitFor(() => expect(held).toHaveLength(1));
+    ctx.client.updateOrchestratorConfig({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 1 });
+    const queued = await ctx.mcp.callDelegateTask({ task: "parent A queued task", mode: "background" });
+    expect(queued.status).toBe("queued");
+    const queuedId = String(queued.task_id);
 
     const foreignStatus = await mcpB.callTaskStatus({ task_id: taskId });
     const unknownStatus = await mcpB.callTaskStatus({ task_id: "task-does-not-exist" });
     expect(foreignStatus).toMatchObject({ status: "error", code: "task_not_found" });
     expect(foreignStatus.error).toBe(unknownStatus.error);
+    expect(await mcpB.callTaskStatus({ task_id: queuedId })).toMatchObject({ status: "error", code: "task_not_found" });
 
     const foreignCancel = await mcpB.callTaskCancel({ task_id: taskId });
     expect(foreignCancel).toMatchObject({ status: "error", code: "task_not_found" });
+    expect(await mcpB.callTaskCancel({ task_id: queuedId })).toMatchObject({ status: "error", code: "task_not_found" });
 
     expect((await ctx.mcp.callTaskStatus({ task_id: taskId })).status).toBe("running");
+    expect((await ctx.mcp.callTaskStatus({ task_id: queuedId })).status).toBe("queued");
     held.shift()!.finish();
     await vi.waitFor(async () => {
       expect((await ctx.mcp.callTaskStatus({ task_id: taskId })).status).toBe("completed");
     });
+    const completedStatus = await ctx.mcp.callTaskStatus({ task_id: taskId });
+    const parentABuilder = String(completedStatus.session_id);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    held.shift()!.finish();
+    await vi.waitFor(async () => {
+      expect((await ctx.mcp.callTaskStatus({ task_id: queuedId })).status).toBe("completed");
+    });
     expect(await mcpB.callTaskStatus({ task_id: taskId })).toMatchObject({ status: "error", code: "task_not_found" });
+    const crossReuse = mcpB.callDelegateTask({ task: "parent B tries parent A builder", session_id: parentABuilder });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    held.shift()!.finish();
+    const crossReuseResult = await crossReuse;
+    expect(crossReuseResult).toMatchObject({ status: "completed", recycled: true });
+    expect(crossReuseResult.session_id).not.toBe(parentABuilder);
     expect(ctx.server.invariantErrors).toEqual([]);
   });
 
