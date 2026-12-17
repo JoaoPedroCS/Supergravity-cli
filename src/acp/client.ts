@@ -41,6 +41,7 @@ import {
 import { AgyTransport } from "./transport.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
+import type { SessionDiagnostics } from "../store/session-invariants.js";
 import { createSessionState, type SessionStore } from "../store/session-store.js";
 import type { AvailableModel, PromptAttachments } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
@@ -48,7 +49,7 @@ import { errorMessage, isRecord } from "../util/guards.js";
 export { checkAgyAvailability, normalizePermissionContent };
 export type { AgyAvailabilityResult, ListedSession };
 
-export interface AcpClientOptions {
+export interface AcpClientOptions extends SessionDiagnostics {
   store: SessionStore;
   debugLogger: DebugLogger;
   isolated?: boolean;
@@ -143,6 +144,7 @@ export class AcpClient {
       ...(options.orchestratorConfig ? { config: options.orchestratorConfig } : {}),
       ...(options.orchestratorTaskLimits ? { taskLimits: options.orchestratorTaskLimits } : {}),
       ...(options.now ? { now: options.now } : {}),
+      ...(options.onInvariantViolation !== undefined ? { onInvariantViolation: options.onInvariantViolation } : {}),
       onBridgeEvent: (event) => this.debugLogger.log("mcp", event),
       onBridgeSecret: (secret) => {
         this.transport.registerBridgeSecret(secret);

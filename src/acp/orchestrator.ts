@@ -17,9 +17,8 @@ import {
   type OrchestratorConfig,
 } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
-import { isSessionBusy } from "../store/session-transitions.js";
+import { defaultSessionDiagnostics, type SessionDiagnostics } from "../store/session-invariants.js";
 import type { AvailableModel, BackgroundTaskSummary, PromptAttachments } from "../types/acp.js";
-import { errorMessage } from "../util/guards.js";
 import {
   OrchestratorMcpServer,
   type DelegateTaskArgs,
@@ -30,6 +29,7 @@ import {
   type TaskStatusArgs,
 } from "./mcp-server.js";
 import { OrchestratorLinkTracker, type OrchestratorLink } from "./orchestrator-links.js";
+import { orchestratorViolation, type SlotGrant } from "./orchestrator-invariants.js";
 import {
   computeSoftCutoffMs,
   getBuilderWarmRemainingSeconds as computeBuilderWarmRemainingSeconds,
@@ -38,7 +38,13 @@ import {
   type PlannerCacheStatus,
   type PlannerKeepaliveState,
 } from "./orchestrator-reaper.js";
-import { executeBuilderDelegation, requireValidBuilderEffort, type ActiveDelegation } from "./orchestrator-runner.js";
+import {
+  canReuseBuilderRecord,
+  executeBuilderDelegation,
+  requireValidBuilderEffort,
+  resolveKnownBuilderTargetModel,
+  type ActiveDelegation,
+} from "./orchestrator-runner.js";
 import {
   BackgroundTaskRegistry,
   DEFAULT_ORCHESTRATOR_TASK_LIMITS,
@@ -77,7 +83,7 @@ export interface OrchestratorClientBridge extends SessionSettingsClient {
   closeSession(sessionId: SessionId): Promise<void>;
 }
 
-export interface OrchestratorManagerOptions {
+export interface OrchestratorManagerOptions extends SessionDiagnostics {
   store: SessionStore;
   client: OrchestratorClientBridge;
   config?: OrchestratorConfig;
@@ -88,10 +94,12 @@ export interface OrchestratorManagerOptions {
 }
 
 type QueuedSlotPayload =
-  | { kind: "blocking"; resolve: (acquired: boolean) => void }
+  | { kind: "blocking"; delegation: ActiveDelegation; resolve: (grant: SlotGrant | null) => void }
   | { kind: "background"; taskId: TaskId; args: DelegateTaskArgs };
 
 export class OrchestratorManager {
+  private readonly reportViolation: SessionDiagnostics["onInvariantViolation"];
+  private reporting = false;
   private readonly store: SessionStore;
   private readonly client: OrchestratorClientBridge;
   private readonly now: () => number;
@@ -101,11 +109,13 @@ export class OrchestratorManager {
   private readonly closingServers = new Set<Promise<void>>();
   private availableModelIds: string[] = [];
   private slotSeq = 0;
+  private grantSeq = 0;
   private stopped = false;
 
   private readonly builders = new Map<BuilderSessionId, BuilderRecord>();
   private readonly keepaliveStates = new Map<PlannerSessionId, PlannerKeepaliveState>();
   private readonly activeDelegations = new Set<ActiveDelegation>();
+  private readonly activeGrants = new Set<SlotGrant>();
   private readonly limits: OrchestratorTaskLimits;
   private readonly queue: FairBoundedQueue<QueuedSlotPayload>;
   private readonly tasks: BackgroundTaskRegistry;
@@ -116,6 +126,8 @@ export class OrchestratorManager {
   private readonly onBridgeSecret: ((secret: string) => void) | undefined;
 
   constructor(options: OrchestratorManagerOptions) {
+    const { onInvariantViolation = defaultSessionDiagnostics.onInvariantViolation } = options;
+    this.reportViolation = onInvariantViolation;
     this.store = options.store;
     this.client = options.client;
     this.now = options.now ?? Date.now;
@@ -131,6 +143,39 @@ export class OrchestratorManager {
     if (this.config.enabled) {
       this.ensureSweepTimer();
     }
+  }
+
+  assertInvariants(): void {
+    const message = this.findViolation();
+    if (message) throw new Error(message);
+  }
+
+  private findViolation(): string | undefined {
+    return orchestratorViolation({
+      activeSlots: this.activeSlots,
+      activeGrants: this.activeGrants,
+      activeDelegations: this.activeDelegations,
+      builders: this.builders,
+      queue: this.queue.snapshot(),
+      tasks: this.tasks.snapshot(),
+      stopped: this.stopped,
+    });
+  }
+
+  private reportViolationMessage(message: string): void {
+    if (!this.reportViolation || this.reporting) return;
+    this.reporting = true;
+    try {
+      this.reportViolation(message);
+    } finally {
+      this.reporting = false;
+    }
+  }
+
+  private checkInvariants(): void {
+    if (!this.reportViolation || this.reporting) return;
+    const message = this.findViolation();
+    if (message) this.reportViolationMessage(message);
   }
 
   getConfig(): OrchestratorConfig {
@@ -280,12 +325,14 @@ export class OrchestratorManager {
       }
     }
     this.tasks.disposeParent(sessionId);
+    this.cancelQueuedForParent(sessionId);
     for (const delegation of this.activeDelegations) {
-      if (delegation.childSessionId === sessionId) {
+      if (delegation.childSessionId === sessionId || delegation.parentSessionId === sessionId) {
         delegation.cancelled = true;
       }
     }
     this.maybeReleaseIdleServer();
+    this.checkInvariants();
   }
 
   async resetParentSession(parentSessionId: SessionId): Promise<void> {
@@ -332,6 +379,7 @@ export class OrchestratorManager {
       this.clearSweepTimer();
       this.settleCancelledQueuedItems(this.queue.removeAll(), "Delegation cancelled while queued");
       this.maybeReleaseIdleServer();
+      this.checkInvariants();
       return;
     }
 
@@ -381,6 +429,7 @@ export class OrchestratorManager {
     if (cancels.length > 0) {
       await Promise.allSettled(cancels);
     }
+    this.checkInvariants();
   }
 
   async closeChildrenOf(parentSessionId: SessionId): Promise<void> {
@@ -415,6 +464,7 @@ export class OrchestratorManager {
     for (const delegation of this.activeDelegations) {
       delegation.cancelled = true;
     }
+    this.checkInvariants();
   }
 
   resume(): void {
@@ -543,10 +593,53 @@ export class OrchestratorManager {
     }
   }
 
+  private issueGrant(
+    parentSessionId: PlannerSessionId,
+    kind: "blocking" | "background",
+    delegation: ActiveDelegation,
+    taskId?: TaskId,
+  ): SlotGrant {
+    if (this.stopped || !this.config.enabled) {
+      this.reportViolationMessage("Cannot issue a slot grant while stopped or disabled");
+    } else if (this.activeSlots >= this.config.maxParallel) {
+      this.reportViolationMessage("Cannot issue a slot grant at or above maxParallel");
+    }
+    const grant: SlotGrant = {
+      id: ++this.grantSeq,
+      parentSessionId,
+      kind,
+      ...(taskId ? { taskId } : {}),
+      delegation,
+      released: false,
+    };
+    delegation.grant = grant;
+    this.activeGrants.add(grant);
+    this.activeSlots += 1;
+    return grant;
+  }
+
+  private releaseGrantWithoutDrain(grant: SlotGrant): void {
+    if (grant.released || !this.activeGrants.has(grant)) {
+      this.reportViolationMessage("Slot grant released more than once");
+      return;
+    }
+    if (this.activeSlots <= 0) {
+      this.reportViolationMessage("Active slot count cannot be negative");
+    }
+    grant.released = true;
+    if (grant.delegation?.grant === grant) {
+      delete grant.delegation.grant;
+    }
+    this.activeGrants.delete(grant);
+    this.activeSlots = Math.max(0, this.activeSlots - 1);
+  }
+
   private settleCancelledQueuedItems(items: QueuedItem<QueuedSlotPayload>[], reason: string): void {
     for (const item of items) {
       if (item.payload.kind === "blocking") {
-        item.payload.resolve(false);
+        item.payload.delegation.cancelled = true;
+        this.activeDelegations.delete(item.payload.delegation);
+        item.payload.resolve(null);
       } else {
         this.tasks.settleTask(
           item.payload.taskId,
@@ -560,7 +653,8 @@ export class OrchestratorManager {
 
   private acquireBlockingSlot(
     parentSessionId: PlannerSessionId,
-  ): Promise<{ ok: true } | { ok: false; result: DelegateTaskResult }> {
+    delegation: ActiveDelegation,
+  ): Promise<{ ok: true; grant: SlotGrant } | { ok: false; result: DelegateTaskResult }> {
     if (this.stopped || !this.config.enabled) {
       return Promise.resolve({
         ok: false,
@@ -568,30 +662,29 @@ export class OrchestratorManager {
       });
     }
     if (this.activeSlots < this.config.maxParallel) {
-      this.activeSlots += 1;
-      return Promise.resolve({ ok: true });
+      this.activeDelegations.add(delegation);
+      const grant = this.issueGrant(parentSessionId, "blocking", delegation);
+      this.checkInvariants();
+      return Promise.resolve({ ok: true, grant });
     }
-    let resolveWaiter!: (acquired: boolean) => void;
-    const waitPromise = new Promise<boolean>((resolve) => {
+    let resolveWaiter!: (grant: SlotGrant | null) => void;
+    const waitPromise = new Promise<SlotGrant | null>((resolve) => {
       resolveWaiter = resolve;
     });
     const enqueued = this.queue.enqueue({
       parentSessionId,
-      payload: { kind: "blocking", resolve: resolveWaiter },
+      payload: { kind: "blocking", delegation, resolve: resolveWaiter },
     });
     if (!enqueued.ok) {
       return Promise.resolve({ ok: false, result: enqueued.error });
     }
-    return waitPromise.then((acquired) =>
-      acquired
-        ? { ok: true }
+    this.activeDelegations.add(delegation);
+    this.checkInvariants();
+    return waitPromise.then((grant) =>
+      grant
+        ? { ok: true, grant }
         : { ok: false, result: { status: "cancelled", error: "Delegation cancelled while queued" } },
     );
-  }
-
-  private releaseSlot(): void {
-    this.activeSlots = Math.max(0, this.activeSlots - 1);
-    this.drainQueue();
   }
 
   private drainQueue(): void {
@@ -599,17 +692,37 @@ export class OrchestratorManager {
       const next = this.queue.dequeue();
       if (!next) break;
       if (next.payload.kind === "blocking") {
-        this.activeSlots += 1;
-        next.payload.resolve(true);
+        const grant = this.issueGrant(next.parentSessionId, "blocking", next.payload.delegation);
+        next.payload.resolve(grant);
         continue;
       }
       const task = this.tasks.getTaskForParent(next.parentSessionId, next.payload.taskId);
-      if (!task || task.settled || task.disposed || !this.store.getSession(next.parentSessionId)) {
+      if (!task || task.settled || task.disposed) {
         continue;
       }
-      this.activeSlots += 1;
-      void this.runBackgroundDelegation(task, next.payload.args);
+      const parent = this.store.getSession(next.parentSessionId);
+      if (!parent || asPlannerSessionId(parent.sessionId, parent.role) === null) {
+        this.tasks.settleTask(
+          task.taskId,
+          "cancelled",
+          { status: "cancelled", task_id: task.taskId, error: "Parent session is no longer active" },
+          this.now(),
+        );
+        continue;
+      }
+      const delegation: ActiveDelegation = {
+        parentSessionId: task.parentSessionId,
+        cancelled: false,
+        taskId: task.taskId,
+        parentEpoch: task.parentEpoch,
+        parentGeneration: task.parentGeneration,
+      };
+      const grant = this.issueGrant(task.parentSessionId, "background", delegation, task.taskId);
+      this.activeDelegations.add(delegation);
+      this.tasks.markRunning(task.taskId, this.now());
+      void this.runBackgroundDelegation(task, next.payload.args, delegation, grant);
     }
+    this.checkInvariants();
   }
 
   private cancelQueuedForParent(parentSessionId: SessionId): void {
@@ -624,38 +737,11 @@ export class OrchestratorManager {
     record: BuilderRecord | undefined,
     parentSessionId: PlannerSessionId,
   ): record is BuilderRecord {
-    if (!record) return false;
-    if (record.parentSessionId !== parentSessionId) return false;
-    if (record.cold || record.active) return false;
-    const parent = this.store.getSession(parentSessionId);
-    if (!parent || asPlannerSessionId(parent.sessionId, parent.role) === null) return false;
-    const session = this.store.getSession(record.sessionId);
-    if (!session || isSessionBusy(session.status) || session.pendingPermission !== null) return false;
-    if (asBuilderSessionId(session.sessionId, session.role) === null || session.parentSessionId !== parentSessionId) {
-      return false;
-    }
-    if (record.turns >= this.config.maxBuilderTurnsBeforeRecycle) {
-      record.cold = true;
-      return false;
-    }
-    const idleMs = this.now() - record.lastActivityAt;
-    if (idleMs >= computeSoftCutoffMs(this.config)) {
-      record.cold = true;
-      return false;
-    }
-    return true;
+    return canReuseBuilderRecord(record, parentSessionId, this.store, this.config, this.now);
   }
 
   private resolveKnownTargetModel(parentSessionId: PlannerSessionId, args: DelegateTaskArgs): string | undefined {
-    const candidateSession = args.session_id ? this.store.getSession(args.session_id) : undefined;
-    const candidateBuilderId = candidateSession
-      ? asBuilderSessionId(candidateSession.sessionId, candidateSession.role)
-      : null;
-    const candidate = candidateBuilderId !== null ? this.builders.get(candidateBuilderId) : undefined;
-    const reusable = this.canReuseBuilder(candidate, parentSessionId) ? candidate : undefined;
-    const childSession = reusable ? this.store.getSession(reusable.sessionId) : undefined;
-    const currentModel = childSession?.modelId || reusable?.modelId || undefined;
-    return args.model ?? currentModel ?? this.config.builder.model;
+    return resolveKnownBuilderTargetModel(parentSessionId, args, this.builders, this.store, this.config, this.now);
   }
 
   private async handleDelegateTask(
@@ -680,7 +766,6 @@ export class OrchestratorManager {
       return this.startBackgroundDelegation(parentSessionId, args);
     }
 
-    // Keep the grant cancellable even after dequeue and before the await resumes.
     const { epoch, generation } = this.tasks.getParentGeneration(parentSessionId);
     const delegation: ActiveDelegation = {
       parentSessionId,
@@ -688,24 +773,34 @@ export class OrchestratorManager {
       parentGeneration: generation,
       cancelled: false,
     };
-    this.activeDelegations.add(delegation);
-    const slot = await this.acquireBlockingSlot(parentSessionId);
+    const slot = await this.acquireBlockingSlot(parentSessionId, delegation);
     if (!slot.ok) {
       this.activeDelegations.delete(delegation);
       this.maybeReleaseIdleServer();
+      this.checkInvariants();
       return slot.result;
     }
 
-    return this.runDelegation(delegation, args);
+    return this.runDelegation(delegation, args, slot.grant);
   }
 
   private startBackgroundDelegation(parentSessionId: PlannerSessionId, args: DelegateTaskArgs): DelegateTaskResult {
     const now = this.now();
     const taskId = this.tasks.allocateTaskId();
     if (this.activeSlots < this.config.maxParallel) {
-      this.activeSlots += 1;
       const task = this.tasks.createTask(taskId, parentSessionId, args.task, "running", now);
-      void this.runBackgroundDelegation(task, args);
+      const delegation: ActiveDelegation = {
+        parentSessionId: task.parentSessionId,
+        cancelled: false,
+        taskId: task.taskId,
+        parentEpoch: task.parentEpoch,
+        parentGeneration: task.parentGeneration,
+      };
+      const grant = this.issueGrant(parentSessionId, "background", delegation, task.taskId);
+      this.activeDelegations.add(delegation);
+      this.tasks.markRunning(task.taskId, now);
+      void this.runBackgroundDelegation(task, args, delegation, grant);
+      this.checkInvariants();
       return {
         status: "running",
         task_id: task.taskId,
@@ -719,33 +814,28 @@ export class OrchestratorManager {
     });
     if (!enqueued.ok) return enqueued.error;
     this.tasks.createTask(taskId, parentSessionId, args.task, "queued", now);
+    this.checkInvariants();
     return { status: "queued", task_id: taskId };
   }
 
-  private async runBackgroundDelegation(task: BackgroundTaskRecord, args: DelegateTaskArgs): Promise<void> {
-    let result: DelegateTaskResult;
+  private async runBackgroundDelegation(
+    task: BackgroundTaskRecord,
+    args: DelegateTaskArgs,
+    delegation: ActiveDelegation,
+    grant: SlotGrant,
+  ): Promise<void> {
     try {
-      const delegation: ActiveDelegation = {
-        parentSessionId: task.parentSessionId,
-        cancelled: false,
-        taskId: task.taskId,
-        parentEpoch: task.parentEpoch,
-        parentGeneration: task.parentGeneration,
-      };
-      this.activeDelegations.add(delegation);
-      this.tasks.markRunning(task.taskId, this.now());
-      result = await this.runDelegation(delegation, args);
-    } catch (err) {
-      result = { status: "error", error: errorMessage(err) };
-    }
-    const terminalStatus: TerminalTaskStatus =
-      result.status === "completed" ||
-      result.status === "cancelled" ||
-      result.status === "escalated" ||
-      result.status === "error"
-        ? result.status
-        : "error";
-    this.tasks.settleTask(task.taskId, terminalStatus, result, this.now());
+      await this.runDelegation(delegation, args, grant, (result) => {
+        const terminalStatus: TerminalTaskStatus =
+          result.status === "completed" ||
+          result.status === "cancelled" ||
+          result.status === "escalated" ||
+          result.status === "error"
+            ? result.status
+            : "error";
+        this.tasks.settleTask(task.taskId, terminalStatus, result, this.now());
+      });
+    } catch {}
   }
 
   private handleTaskStatus(rawParentSessionId: PlannerSessionId, args: TaskStatusArgs): DelegateTaskResult {
@@ -827,6 +917,7 @@ export class OrchestratorManager {
         { status: "cancelled", task_id: task.taskId, error: "Task cancelled while queued" },
         this.now(),
       );
+      this.checkInvariants();
       return {
         status: "cancelled",
         task_id: task.taskId,
@@ -853,24 +944,25 @@ export class OrchestratorManager {
       },
       this.now(),
     );
+    this.checkInvariants();
     if (childId) {
       await this.client.cancelTurn(childId).catch(() => {});
     }
     return {
       status: "cancelled",
       task_id: task.taskId,
+      ...(childId ? { session_id: childId } : {}),
       cancelled: true,
     };
   }
 
-  private async runDelegation(delegation: ActiveDelegation, args: DelegateTaskArgs): Promise<DelegateTaskResult> {
+  private async runDelegation(
+    delegation: ActiveDelegation,
+    args: DelegateTaskArgs,
+    grant: SlotGrant,
+    onSettled?: (result: DelegateTaskResult) => void,
+  ): Promise<DelegateTaskResult> {
     const { parentSessionId } = delegation;
-    let slotReleased = false;
-    const releaseSlotOnce = () => {
-      if (slotReleased) return;
-      slotReleased = true;
-      this.releaseSlot();
-    };
 
     return executeBuilderDelegation(parentSessionId, args, delegation, {
       store: this.store,
@@ -890,10 +982,13 @@ export class OrchestratorManager {
         }
       },
       closeBuilderSession: (sessionId) => this.closeBuilderSession(sessionId),
-      onFinally: () => {
+      onFinally: (result) => {
         this.activeDelegations.delete(delegation);
-        releaseSlotOnce();
+        this.releaseGrantWithoutDrain(grant);
+        onSettled?.(result ?? { status: "error", error: "Delegation ended without a result" });
+        this.drainQueue();
         this.maybeReleaseIdleServer();
+        this.checkInvariants();
       },
     });
   }

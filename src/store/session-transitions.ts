@@ -165,7 +165,7 @@ export function applyBeginTurn(
     activeTurn: makeEntry(nextEntryId(), "assistant", "", undefined, hidden),
     lastStopReason: undefined,
     errorMessage: undefined,
-    lastActivityAt: now,
+    ...(hidden ? {} : { lastActivityAt: now }),
   };
 }
 
@@ -230,7 +230,7 @@ export function applyCompleteTurn(
     pendingPermission: isCancelled || isError ? null : session.pendingPermission,
     turnUsage: usage !== undefined ? usage : session.turnUsage,
     ...(nextSessionUsage !== undefined ? { sessionUsage: nextSessionUsage } : {}),
-    lastActivityAt: now,
+    ...(quiet && (isCancelled || isError) ? {} : { lastActivityAt: now }),
   };
 }
 

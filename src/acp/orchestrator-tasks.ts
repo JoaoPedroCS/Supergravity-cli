@@ -70,6 +70,20 @@ export class FairBoundedQueue<T> {
 
   constructor(private readonly limits: Pick<OrchestratorTaskLimits, "maxQueuedPerParent" | "maxQueuedGlobal">) {}
 
+  snapshot(): {
+    readonly total: number;
+    readonly parentOrder: readonly PlannerSessionId[];
+    readonly queuesByParent: ReadonlyMap<PlannerSessionId, readonly QueuedItem<T>[]>;
+    readonly limits: Pick<OrchestratorTaskLimits, "maxQueuedPerParent" | "maxQueuedGlobal">;
+  } {
+    return {
+      total: this.total,
+      parentOrder: this.parentOrder,
+      queuesByParent: this.queuesByParent,
+      limits: this.limits,
+    };
+  }
+
   size(): number {
     return this.total;
   }
@@ -253,6 +267,7 @@ export interface BackgroundTaskRecord {
   completedAt?: number;
   settled: boolean;
   disposed: boolean;
+  terminalNotifications: number;
   terminalResult?: DelegateTaskResult;
   error?: string;
 }
@@ -332,6 +347,7 @@ export class BackgroundTaskRegistry {
       ...(initialStatus === "running" ? { startedAt: now } : {}),
       settled: false,
       disposed: false,
+      terminalNotifications: 0,
     };
     this.tasks.set(taskId, record);
     const parentList = this.tasksByParent.get(parentSessionId);
@@ -384,6 +400,7 @@ export class BackgroundTaskRegistry {
     record.status = status;
     record.completedAt = now;
     record.terminalResult = bounded;
+    record.terminalNotifications += 1;
     const rawErr =
       typeof bounded.error === "string"
         ? bounded.error
@@ -405,8 +422,29 @@ export class BackgroundTaskRegistry {
     for (const parentId of affectedParents) {
       this.publish(parentId);
     }
-    this.emit({ type: "terminal", task: toSummary(record) });
+    if (!record.disposed) {
+      this.emit({ type: "terminal", task: toSummary(record) });
+    }
     return true;
+  }
+
+  snapshot(): {
+    readonly tasks: ReadonlyMap<TaskId, BackgroundTaskRecord>;
+    readonly tasksByParent: ReadonlyMap<SessionId, readonly TaskId[]>;
+    readonly terminalOrder: readonly TaskId[];
+    readonly terminalByParent: ReadonlyMap<SessionId, readonly TaskId[]>;
+    readonly limits: Pick<OrchestratorTaskLimits, "maxTerminalPerParent" | "maxTerminalGlobal">;
+    readonly isCurrentGeneration: (parentSessionId: SessionId, epoch: number, generation: number) => boolean;
+  } {
+    return {
+      tasks: this.tasks,
+      tasksByParent: this.tasksByParent,
+      terminalOrder: this.terminalOrder,
+      terminalByParent: this.terminalByParent,
+      limits: this.limits,
+      isCurrentGeneration: (parentSessionId, epoch, generation) =>
+        this.isCurrentGeneration(parentSessionId, epoch, generation),
+    };
   }
 
   getTaskForParent(parentSessionId: PlannerSessionId, taskId: TaskId): BackgroundTaskRecord | undefined {
