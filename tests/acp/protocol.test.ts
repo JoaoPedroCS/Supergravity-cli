@@ -37,6 +37,7 @@ import {
   type DelegateTaskResult,
 } from "../../src/acp/mcp-server.js";
 import { createOrchestratorObserver } from "../../src/acp/orchestrator-observer.js";
+import { BackgroundTaskRegistry, DEFAULT_ORCHESTRATOR_TASK_LIMITS } from "../../src/acp/orchestrator-tasks.js";
 import { runMcpShim } from "../../src/acp/mcp-shim.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { formatCliStartupError } from "../../src/cli.js";
@@ -9908,5 +9909,41 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     obs2.snapshot();
     expect(sourceResolver).toHaveBeenCalledTimes(0);
     expect(optionsResolver).toHaveBeenCalledTimes(0);
+  });
+
+  it("OrchestratorObserver keeps a completed child status when its bridge call outlives the task", () => {
+    const observer = createOrchestratorObserver(undefined, { maxEvents: 1 });
+    const registry = new BackgroundTaskRegistry(DEFAULT_ORCHESTRATOR_TASK_LIMITS, () => {});
+    registry.subscribe((event) => observer.recordTaskEvent(event));
+    const parent = plannerSid("p-evict");
+    const start = (name: string) => {
+      const taskId = registry.allocateTaskId();
+      registry.createTask(taskId, parent, name, "running", 1);
+      registry.markRunning(taskId, 1);
+      observer.recordBridgeEvent({
+        event: "tools/call",
+        connection: 1,
+        id: slotId("slot-evict"),
+        parentSessionId: parent,
+        tool: "delegate_task",
+        argumentKeys: ["task", "mode"],
+        outcome: "ok",
+        status: "running",
+        mode: "background",
+        taskId,
+      });
+      registry.attachChildSession(taskId, builderSid(name));
+      return taskId;
+    };
+    const first = start("child-a");
+    const second = start("child-b");
+    registry.settleTask(second, "completed", { status: "completed" }, 2);
+    expect(observer.getChild(builderSid("child-b"))?.lastStatus).toBe("completed");
+    registry.settleTask(first, "completed", { status: "completed" }, 3);
+    expect(observer.getTask(second)).toBeUndefined();
+    expect(observer.getChild(builderSid("child-b"))).toMatchObject({
+      lastStatus: "completed",
+      bridgeCalls: [{ taskId: second, status: "running" }],
+    });
   });
 });

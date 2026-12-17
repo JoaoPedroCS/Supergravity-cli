@@ -114,6 +114,7 @@ interface MutableTask {
 interface TaskChildBinding {
   parentSessionId: PlannerSessionId;
   childSessionId: SessionId;
+  terminal?: { status: BackgroundTaskStatus; seq: number };
 }
 
 function isTerminalTaskStatus(status: string): boolean {
@@ -242,8 +243,8 @@ export class OrchestratorObserver {
         ? (event.childSessionId ?? this.resolveChildForTask(taskId, parentSessionId))
         : undefined;
     if (taskId && childSessionId && parentSessionId) {
-      const knownOwner = this.tasks.get(taskId)?.parentSessionId ?? this.taskToChild.get(taskId)?.parentSessionId;
-      if (knownOwner === undefined || knownOwner === parentSessionId) {
+      const owner = this.tasks.get(taskId)?.parentSessionId;
+      if (!this.taskToChild.has(taskId) && (owner === undefined || owner === parentSessionId)) {
         this.taskToChild.set(taskId, { parentSessionId, childSessionId });
       }
     }
@@ -466,6 +467,8 @@ export class OrchestratorObserver {
       const oldest = this.terminalTaskOrder.shift()!;
       const task = this.tasks.get(oldest);
       if (task && isTerminalTaskStatus(task.status)) {
+        const binding = this.taskToChild.get(oldest);
+        if (binding) binding.terminal = { status: task.status, seq: task.lastSeq };
         this.tasks.delete(oldest);
         evicted = true;
       }
@@ -592,13 +595,18 @@ export class OrchestratorObserver {
       if (call.parentSessionId) entry.parentSessionId ??= call.parentSessionId;
       if (call.taskId) entry.taskIds.add(call.taskId);
       entry.bridgeCalls.push(call);
+      const binding = call.taskId ? this.taskToChild.get(call.taskId) : undefined;
+      const terminal = binding?.parentSessionId === call.parentSessionId ? binding?.terminal : undefined;
+      if (terminal && terminal.seq > entry.lastStatusSeq) {
+        entry.lastStatus = terminal.status;
+        entry.lastStatusSeq = terminal.seq;
+      }
       if (call.status && call.seq >= entry.lastStatusSeq) {
         const ownedTask = call.taskId ? this.getOwnedTask(call.taskId, call.parentSessionId) : undefined;
         const staleBgSubmission =
           call.tool === "delegate_task" &&
           call.mode === "background" &&
-          ownedTask !== undefined &&
-          isTerminalTaskStatus(ownedTask.status) &&
+          (terminal || (ownedTask && isTerminalTaskStatus(ownedTask.status))) &&
           !isTerminalTaskStatus(call.status);
         if (!staleBgSubmission) {
           entry.lastStatus = call.status;
