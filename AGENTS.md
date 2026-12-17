@@ -136,6 +136,7 @@ Same-level and downward imports are allowed; upward imports, unknown `src/` dire
 - Default branch: `master`.
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
 - Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.
+- Before merging a version milestone PR, bump `"version"` in `package.json` and `package-lock.json` to match the version being shipped (so `sgy --version`, Status, and npm publish stay in sync).
 - After making and pushing changes, rebuild and update whatever is needed (e.g. `npm run build` so `dist/` and the linked `sgy` binary are up to date, plus `npm run generate:mascot` if mascot assets changed) so the user can `/restart` to have the changes applied.
 
 ## Workflow Docs (`docs/workflow/`)
