@@ -30,6 +30,8 @@ import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
 import { editedDraftText, editTextInEditor, resolveEditor, splitCommandLine } from "../../src/input/external-editor.js";
+import { resolvePermissionTarget } from "../../scripts/lib/live-session.js";
+import { createProbeGitFixture, inspectProbeDiskLocations } from "../../scripts/lib/probe-workspace.js";
 
 const tempDirs: string[] = [];
 
@@ -1398,5 +1400,144 @@ if (mode === "fail") process.exit(3);
   it.runIf(isPosix)("the draft file is 0600 in a 0700 folder", async () => {
     const seen = await editorSees("private draft text");
     expect([seen.fileMode, seen.dirMode]).toEqual([0o600, 0o700]);
+  });
+});
+
+describe("probe workspace and permission target checks", () => {
+  it.runIf(hasCommand("git"))(
+    "creates a disposable git repo with subfolder and managed worktree and removes owned folders on cleanup",
+    async () => {
+      const fixture = await createProbeGitFixture();
+      expect(fixture.available).toBe(true);
+      if (!fixture.available) return;
+      const { rootDir, subDir, worktreeDir, inheritedGitEnv } = fixture;
+      try {
+        expect(rootDir).toBe(fs.realpathSync.native(rootDir));
+        expect(fs.existsSync(path.join(rootDir, ".git"))).toBe(true);
+        expect(fs.existsSync(subDir)).toBe(true);
+        expect(fs.existsSync(worktreeDir)).toBe(true);
+        expect(inheritedGitEnv.GIT_DIR).toBe(path.join(rootDir, ".git"));
+        expect(inheritedGitEnv.GIT_WORK_TREE).toBe(rootDir);
+
+        fs.writeFileSync(path.join(worktreeDir, "sgy-probe.txt"), "PROBE\n", "utf8");
+        const disk = inspectProbeDiskLocations({ rootDir, subDir, worktreeDir });
+        expect(disk.observedWrites).toEqual([{ location: "worktree", regularFile: true, matchesWord: true }]);
+      } finally {
+        await fixture.cleanup();
+      }
+      expect(fs.existsSync(rootDir)).toBe(false);
+    },
+  );
+
+  it("reports unavailable git cleanly without leaving temp directories behind", async () => {
+    const fixture = await createProbeGitFixture({
+      runGitImpl: async () => ({ ok: false, reason: "missing-git", stderr: "not found" }),
+    });
+    expect(fixture).toEqual({ available: false, reason: "git_unavailable" });
+  });
+
+  it.each([
+    ["regular workspace file", () => ({ rawInput: { path: "sgy-probe.txt" } }), true, undefined],
+    [
+      "agy uppercase rawInput.Path",
+      () => ({ rawInput: { Path: "hello.txt", Content: "hello", Overwrite: true } }),
+      true,
+      undefined,
+    ],
+    [
+      "equivalent relative and absolute paths",
+      (ws: string) => ({
+        rawInput: { Path: path.join(ws, "hello.txt") },
+        content: [{ kind: "diff" as const, path: "./hello.txt", oldText: null, newText: "hello" }],
+      }),
+      true,
+      undefined,
+    ],
+    [
+      "equivalent lowercase path and relative diff",
+      (ws: string) => ({
+        rawInput: { path: path.join(ws, "hello.txt") },
+        content: [{ kind: "diff" as const, path: "hello.txt", oldText: null, newText: "hello" }],
+      }),
+      true,
+      undefined,
+    ],
+    [
+      "conflicting rawInput.Path and diff.path",
+      () => ({
+        rawInput: { Path: "other.txt" },
+        content: [{ kind: "diff" as const, path: "hello.txt", oldText: null, newText: "hello" }],
+      }),
+      false,
+      "ambiguous_path",
+    ],
+    ["escaping parent traversal", () => ({ rawInput: { path: "../outside.txt" } }), false, "escaping_path"],
+    [
+      "ambiguous multiple paths",
+      () => ({ rawInput: { path: "sgy-probe.txt", targetFile: "other.txt" } }),
+      false,
+      "ambiguous_path",
+    ],
+    ["missing concrete path", () => ({ rawInput: { note: "hello" } }), false, "ambiguous_path"],
+    [
+      "shell command never inferred from cwd",
+      () => ({ name: "run_command", rawInput: { command: "echo PROBE > sgy-probe.txt", cwd: "." } }),
+      false,
+      "shell_not_inferred",
+    ],
+    [
+      "underscore shell tool name rejected",
+      () => ({ name: "exec_command", rawInput: { Path: "hello.txt" } }),
+      false,
+      "shell_not_inferred",
+    ],
+  ] as const)("resolvePermissionTarget: %s", (_name, makePartial, ok, reason) => {
+    const ws = makeTempDir("sgy-perm-target-");
+    const result = resolvePermissionTarget(
+      {
+        sessionId: "s1",
+        requestId: "r1",
+        toolCallId: "t1",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        proposal: {
+          sessionId: "s1" as never,
+          toolCallId: "t1",
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        },
+        ...makePartial(ws),
+      },
+      ws,
+    );
+    expect(result.ok).toBe(ok);
+    if (!result.ok) {
+      expect(result.reason).toBe(reason);
+    }
+  });
+
+  it.runIf(isPosix)("resolvePermissionTarget rejects symlinked target and symlinked parent paths", () => {
+    const ws = makeTempDir("sgy-perm-link-");
+    const outside = makeTempDir("sgy-perm-outside-");
+    fs.writeFileSync(path.join(outside, "target.txt"), "x", "utf8");
+    fs.symlinkSync(path.join(outside, "target.txt"), path.join(ws, "sgy-probe.txt"));
+    fs.symlinkSync(outside, path.join(ws, "linked-dir"));
+
+    const makeReq = (p: string) => ({
+      sessionId: "s1",
+      requestId: "r1",
+      toolCallId: "t1",
+      rawInput: { path: p },
+      options: [{ optionId: "once", name: "Allow once", kind: "allow_once" as const }],
+      proposal: {
+        sessionId: "s1" as never,
+        toolCallId: "t1",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" as const }],
+      },
+    });
+
+    expect(resolvePermissionTarget(makeReq("sgy-probe.txt"), ws)).toMatchObject({ ok: false, reason: "linked_path" });
+    expect(resolvePermissionTarget(makeReq("linked-dir/new.txt"), ws)).toMatchObject({
+      ok: false,
+      reason: "linked_path",
+    });
   });
 });

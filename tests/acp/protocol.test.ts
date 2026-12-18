@@ -1,3 +1,13 @@
+import { runAgyProbe } from "../../scripts/probe-agy.js";
+import { compareAgyBaseline } from "../../scripts/lib/agy-baseline.js";
+import {
+  buildLiveDriverOptions,
+  createTerminalPermissionSupervisor,
+  LIVE_PERMISSION_DECISION_TIMEOUT_MS,
+  LIVE_WAIT_TIMEOUT_MS,
+} from "../../scripts/lib/live-session.js";
+import { runOrchestratorEval, summarizeBridgeDiscovery, type CaseEvidence } from "../../scripts/eval-orchestrator.js";
+import { scoreRun, STEP5_CASE_IDS } from "../../scripts/lib/delegation-score.js";
 import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
 import { asPlannerSessionId, requireTaskId } from "../../src/domain/ids.js";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
@@ -43,6 +53,7 @@ import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { formatCliStartupError } from "../../src/cli.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
 import { createSessionWithDefaults, newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
+import { runGit } from "../../src/git/git-command.js";
 import * as sessionSettings from "../../src/acp/session-settings.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import {
@@ -61,7 +72,7 @@ import {
   type FakeAgyHandlers,
   type RpcMessage,
 } from "../helpers/fake-agy.js";
-import { withPlatform } from "../helpers/env.js";
+import { hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { modelRunOptions } from "../helpers/model-runs.js";
 import {
   assertModelMatchesReal,
@@ -1144,7 +1155,7 @@ describe("ACP protocol & AcpClient", () => {
     const { server, store, client } = createConnectedClient(
       {
         onSessionPrompt: (msg, child) => {
-          child.notify("session/update", {
+          child.notifyMalformed("session/update", {
             sessionId: "s-1",
             update: {
               sessionUpdate: "tool_call",
@@ -2566,10 +2577,16 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
             id: "slot-7",
             parentSessionId: "slot-7",
             protocolVersion: "2025-06-18",
+            answeredProtocolVersion: "2024-11-05",
             clientInfo: { name: "agy", version: "1" },
             capabilities: { roots: {} },
           },
-          { event: "tools/list", id: "slot-7", parentSessionId: "slot-7" },
+          {
+            event: "tools/list",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            toolNames: ["delegate_task", "task_status", "task_cancel"],
+          },
           {
             event: "tools/call",
             id: "slot-7",
@@ -2766,7 +2783,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         ],
         events: [
           { event: "connect", status: "ok", id: "slot-7", parentSessionId: "slot-7" },
-          { event: "initialize", id: "slot-7", parentSessionId: "slot-7", clientInfo: { name: "[redacted]" } },
+          {
+            event: "initialize",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            answeredProtocolVersion: "2024-11-05",
+            clientInfo: { name: "[redacted]" },
+          },
           {
             event: "tools/call",
             id: "slot-7",
@@ -3280,7 +3303,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
                 });
                 return;
               }
-              child.respond(msg.id!, null);
+              child.respond(msg.id!, {});
             },
           },
           { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
@@ -3483,10 +3506,10 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           },
           onSessionClose: (msg, child) => {
             if (String(msg.params?.sessionId) !== ctx.parentId) {
-              releaseChildClose = () => child.respond(msg.id!, null);
+              releaseChildClose = () => child.respond(msg.id!, {});
               return;
             }
-            child.respond(msg.id!, null);
+            child.respond(msg.id!, {});
           },
         });
         await ctx.mcp.listTools();
@@ -9990,5 +10013,2093 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     const snapshot = observer.snapshot();
     expect(snapshot.slots).toMatchObject([{ slotId: "slot-late-2", disconnected: true }]);
     expect(snapshot.bridgeCalls).toMatchObject([{ slotId: "slot-late-1", status: "completed" }]);
+  });
+});
+
+describe("fake agy outgoing contract", () => {
+  it("matches out-of-order replies by child and ID and limits malformed input to one message", () => {
+    const server = new FakeAgyServer({ onMessage: () => true });
+    for (let i = 0; i < 2; i++) server.spawnFn("agy", ["acp"]);
+    const first = server.children[0]!;
+    const second = server.children[1]!;
+    function request(child: FakeChildProcess, method: string, id: number) {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, id })}\n`);
+    }
+    request(first, "session/new", 1);
+    request(first, "session/load", 2);
+    request(second, "session/prompt", 1);
+    first.respond(2, {});
+    expect(() => second.respond(1, { sessionId: "wrong" })).toThrow("session/prompt.stopReason");
+    second.respond(1, { stopReason: "end_turn", extra: true });
+    expect(() => first.respond(1, {})).toThrow("session/new.sessionId");
+    first.respondMalformed(1, {});
+    const params = { sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: 2 } };
+    first.notifyMalformed("session/update", params);
+    expect(() => first.notify("session/update", params)).toThrow("session/update.update.toolCallId");
+    expect(server.invariantErrors).toEqual([]);
+  });
+});
+
+describe("prompt-free agy probe", () => {
+  it.each(["early", "delayed", "empty", "absent", "malformed", "startup timeout"] as const)(
+    "matches %s command discovery to the new session",
+    async (scenario) => {
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          if (scenario === "startup timeout") return;
+          const notify = (sessionId: string, names: string[]) =>
+            child.notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "available_commands_update",
+                availableCommands: names.map((name) => ({ name, description: "private description" })),
+              },
+            });
+          notify("other", ["unrelated"]);
+          const send = () => notify("target", ["view", "diff", "compact"]);
+          if (scenario === "early") send();
+          child.respond(msg.id!, defaultSessionNewPayload("target"));
+          if (scenario === "delayed") setImmediate(send);
+          if (scenario === "empty") notify("target", []);
+          if (scenario === "malformed")
+            child.notifyMalformed("session/update", {
+              sessionId: "target",
+              update: { sessionUpdate: "available_commands_update", availableCommands: [{}] },
+            });
+        },
+      });
+      const check = vi.fn(async () => ({ ok: true as const }));
+      const report = await runAgyProbe([], {
+        check,
+        spawnFn: server.spawnFn,
+        deadlineMs: scenario === "startup timeout" || scenario === "absent" ? 100 : 5000,
+        remote: async () => "inactive",
+        quotaEnabled: true,
+      });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(server.requests.map((r) => r.method)).toEqual(["initialize", "session/new"]);
+      expect(server.invariantErrors).toEqual([]);
+      expect(server.children[0]!.killed).toBe(true);
+      expect(fs.existsSync(String(server.requests[1]!.params.cwd))).toBe(false);
+      expect(JSON.stringify(report)).not.toMatch(/private description|unrelated/);
+      if (scenario === "startup timeout") {
+        expect(report).toMatchObject({ exitCode: 1, error: "startup_timeout" });
+        return;
+      }
+      if (scenario === "absent" || scenario === "malformed") {
+        expect(report).toMatchObject({
+          exitCode: 1,
+          error: scenario === "absent" ? "commands_timeout" : "invalid_commands",
+        });
+        return;
+      }
+      expect(report).toMatchObject({
+        exitCode: 0,
+        version: "unknown",
+        quota: { state: "unknown_version" },
+        commands: {
+          added: scenario === "empty" ? [] : ["diff", "view"],
+          collisions: scenario === "empty" ? [] : ["diff", "view"],
+          missing: expect.arrayContaining(["goal"]),
+        },
+        capabilities: { missing: expect.arrayContaining(["sessionCapabilities.close"]) },
+        settings: { modes: { missing: expect.arrayContaining(["auto"]) } },
+      });
+    },
+  );
+
+  it("compares preset settings without requiring effort or exposing metadata", () => {
+    const capture = JSON.parse(
+      fs.readFileSync(new URL("../fixtures/acp/fork-and-resume.json", import.meta.url), "utf8"),
+    );
+    const baseline = compareAgyBaseline(capture.initialize, {
+      sessionId: "s",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          type: "select",
+          currentValue: "gemini-pro-orchestrator-neon",
+          options: [{ value: "gemini-pro-orchestrator-neon", name: "Private" }],
+        },
+      ],
+    });
+    expect(baseline.capabilities).toEqual({ missing: [], added: [], changed: [] });
+    expect(baseline.settings.options.missing).toEqual(["mode"]);
+    expect(baseline.catalog.neverAdvertised).toContain("gemini-4-neon");
+    expect(JSON.stringify(baseline)).not.toMatch(/Private|oauth|Google/);
+  });
+
+  it("rejects flags and failed preflight without launching a session or relaying stderr", async () => {
+    const check = vi.fn(async () => ({ ok: false as const, error: "private" }));
+    expect(await runAgyProbe(["--unknown"], { check })).toMatchObject({ exitCode: 2 });
+    expect(check).not.toHaveBeenCalled();
+    expect(await runAgyProbe([], { check })).toEqual({ exitCode: 2, error: "preflight_failed" });
+  });
+});
+
+describe("live session supervision and file-write probe", () => {
+  it("buildLiveDriverOptions injects a disabled QuotaManager and live timeouts and omits callback when unattended", () => {
+    const opts = buildLiveDriverOptions({
+      workspaceDir: "/tmp/ws",
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+    });
+    expect(opts.bounds?.waitTimeoutMs).toBe(LIVE_WAIT_TIMEOUT_MS);
+    expect(opts.bounds?.permissionDecisionTimeoutMs).toBe(LIVE_PERMISSION_DECISION_TIMEOUT_MS);
+    expect(LIVE_WAIT_TIMEOUT_MS).toBe(120_000);
+    expect(LIVE_PERMISSION_DECISION_TIMEOUT_MS).toBe(60_000);
+    expect(opts.bootstrapDeps?.quotaManager?.getState().enabled).toBe(false);
+    expect(opts.onPermissionRequest).toBeUndefined();
+  });
+
+  it("terminal supervisor requires per-request challenge consent, restores stdin on all exits, and handles refusal/timeout/stale decisions", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-sup-"));
+    onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    const chunks: string[] = [];
+    output.on("data", (c) => chunks.push(String(c)));
+
+    const extractChallenges = () =>
+      [...chunks.join("").matchAll(/Approve allow_once\? Enter ([a-f0-9]{6}) to approve/g)].map((m) => m[1]!);
+
+    const abortController = new AbortController();
+    const supervisor = createTerminalPermissionSupervisor({
+      workspaceDir: ws,
+      input,
+      output,
+      timeoutMs: 250,
+      signal: abortController.signal,
+    });
+    expect(supervisor).toBeDefined();
+
+    const req: DriverPermissionProposal = {
+      sessionId: "sess-1",
+      requestId: "req-1",
+      toolCallId: "tc-1",
+      name: "write_file",
+      title: "Write\u001b[31m file",
+      rawInput: { path: "sgy-probe.txt", content: "PROBE\n" },
+      content: [{ kind: "diff", path: "sgy-probe.txt", oldText: null, newText: "PROBE\n" }],
+      options: [
+        { optionId: "always", name: "Always", kind: "allow_always" },
+        { optionId: "once", name: "Allow once", kind: "allow_once" },
+      ],
+      proposal: {
+        sessionId: sid("sess-1"),
+        toolCallId: "tc-1",
+        options: [
+          { optionId: "always", name: "Always", kind: "allow_always" },
+          { optionId: "once", name: "Allow once", kind: "allow_once" },
+        ],
+      },
+    };
+
+    input.write("y\n");
+    const stalePending = supervisor!(req);
+    await vi.waitFor(() => expect(extractChallenges().length).toBeGreaterThanOrEqual(1));
+    const rendered = chunks.join("");
+    expect(rendered).toContain("sess-1");
+    expect(rendered).toContain("write_file");
+    expect(rendered).toContain("\\u001b[31m");
+    expect(rendered).toContain(path.join(fs.realpathSync(ws), "sgy-probe.txt"));
+    expect(rendered).toContain("PROBE");
+
+    input.write("y\n");
+    await expect(stalePending).resolves.toMatchObject({ action: "refuse" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    const firstChallenge = extractChallenges()[0]!;
+    const approvePending = supervisor!({ ...req, requestId: "req-2" });
+    await vi.waitFor(() => expect(extractChallenges().length).toBeGreaterThanOrEqual(2));
+    const secondChallenge = extractChallenges()[1]!;
+    expect(secondChallenge).not.toBe(firstChallenge);
+    input.write(`${secondChallenge}\n`);
+    await expect(approvePending).resolves.toEqual({ action: "approve", optionId: "once" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    const replayPending = supervisor!({ ...req, requestId: "req-replay" });
+    await vi.waitFor(() => expect(extractChallenges().length).toBeGreaterThanOrEqual(3));
+    input.write(`${secondChallenge}\n`);
+    await expect(replayPending).resolves.toMatchObject({ action: "refuse" });
+    expect(input.listenerCount("data")).toBe(0);
+
+    await expect(
+      supervisor!({
+        ...req,
+        requestId: "req-3",
+        options: [{ optionId: "always", name: "Always", kind: "allow_always" }],
+      }),
+    ).resolves.toMatchObject({ action: "refuse" });
+
+    await expect(supervisor!({ ...req, requestId: "req-4" })).resolves.toMatchObject({
+      action: "refuse",
+      reason: expect.stringMatching(/timed out/i),
+    });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    const queuedA = supervisor!({ ...req, requestId: "req-5" });
+    const queuedB = supervisor!({ ...req, requestId: "req-6" });
+    await vi.waitFor(() => expect(extractChallenges().length).toBeGreaterThanOrEqual(5));
+    abortController.abort();
+    await expect(queuedA).resolves.toMatchObject({ action: "refuse" });
+    await expect(queuedB).resolves.toMatchObject({ action: "refuse" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+  });
+
+  it.runIf(isPosix && hasCommand("python3"))(
+    "terminal supervisor rejects stale kernel PTY y+newline, approves fresh challenge, and exits without hanging",
+    async () => {
+      const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-pty-sup-"));
+      onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+
+      const liveSessionUrl = new URL("../../scripts/lib/live-session.ts", import.meta.url).href;
+      const childScript = path.join(ws, "pty-child.mjs");
+      fs.writeFileSync(
+        childScript,
+        `import { createTerminalPermissionSupervisor } from ${JSON.stringify(liveSessionUrl)};
+const supervisor = createTerminalPermissionSupervisor({ workspaceDir: ${JSON.stringify(ws)}, timeoutMs: 1500 });
+const makeReq = (requestId) => ({
+  sessionId: "sess-pty",
+  requestId,
+  toolCallId: "tc-" + requestId,
+  name: "write_file",
+  rawInput: { path: "sgy-probe.txt" },
+  options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+  proposal: { sessionId: "sess-pty", toolCallId: "tc-" + requestId, options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }] },
+});
+const d1 = await supervisor(makeReq("r1"));
+const d2 = await supervisor(makeReq("r2"));
+const d3 = await supervisor(makeReq("r3"));
+process.stdout.write(JSON.stringify([d1, d2, d3]) + "\\n");
+`,
+        "utf8",
+      );
+
+      const pyDriver = `
+import os, pty, re, select, subprocess, sys, time
+
+master, slave = pty.openpty()
+os.write(master, b"y\\n")
+time.sleep(0.2)
+
+proc = subprocess.Popen(
+    sys.argv[1:],
+    stdin=slave,
+    stdout=subprocess.PIPE,
+    stderr=slave,
+    close_fds=True,
+)
+os.close(slave)
+
+buf = b""
+approved_second = False
+deadline = time.monotonic() + 15.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            chunk = b""
+        if chunk:
+            buf += chunk
+            matches = re.findall(rb"Approve allow_once\\? Enter ([a-f0-9]{6}) to approve", buf)
+            if len(matches) >= 2 and not approved_second:
+                approved_second = True
+                os.write(master, matches[1] + b"\\n")
+    if proc.poll() is not None:
+        break
+
+os.close(master)
+out = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
+rc = proc.wait(timeout=2) if proc.poll() is None else proc.returncode
+sys.stdout.write(f"RC={rc}\\nOUT={out}")
+`;
+
+      const result = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
+        const proc = nodeSpawn("python3", ["-c", pyDriver, process.execPath, "--import", "tsx", childScript], {
+          cwd: process.cwd(),
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        proc.stdout.on("data", (d) => (stdout += String(d)));
+        proc.stderr.on("data", (d) => (stderr += String(d)));
+        proc.on("error", reject);
+        proc.on("close", (code) => resolve({ stdout, stderr, code }));
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("RC=0\n");
+      const jsonLine = result.stdout.split("OUT=")[1]?.trim() ?? "";
+      const decisions = JSON.parse(jsonLine) as DriverPermissionDecision[];
+      expect(decisions[0]).toMatchObject({ action: "refuse" });
+      expect(decisions[1]).toEqual({ action: "approve", optionId: "once" });
+      expect(decisions[2]).toMatchObject({ action: "refuse", reason: expect.stringMatching(/timed out/i) });
+    },
+    20_000,
+  );
+
+  it.each(["ok", "misplaced", "blocked_input", "git_unavailable", "error"] as const)(
+    "runAgyProbe --check-files reports %s cleanly",
+    async (scenario) => {
+      const sessionCwds = new Map<string, string>();
+      let sessionSeq = 0;
+
+      const pendingPrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `probe-s-${++sessionSeq}`;
+          const cwd = String(msg.params?.cwd ?? "");
+          sessionCwds.set(id, cwd);
+          child.respond(msg.id!, defaultSessionNewPayload(id));
+          child.notify("session/update", {
+            sessionId: id,
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [{ name: "compact", description: "compact" }],
+            },
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const cwd = sessionCwds.get(sessionId)!;
+          if (scenario === "error") {
+            child.respond(msg.id!, {
+              stopReason: `\u001b[31m${"E".repeat(700)}`,
+            });
+            return;
+          }
+          if (scenario === "blocked_input") {
+            pendingPrompts.set("perm-1", { id: msg.id!, child });
+            child.requestClient("perm-1", "session/request_permission", {
+              sessionId,
+              toolCall: {
+                toolCallId: "tc-perm",
+                title: "Write sgy-probe.txt",
+                rawInput: { path: "sgy-probe.txt" },
+              },
+              options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+            });
+            return;
+          }
+          const targetDir = scenario === "misplaced" && path.basename(cwd) === "sub" ? path.dirname(cwd) : cwd;
+          fs.writeFileSync(path.join(targetDir, "sgy-probe.txt"), "PROBE\n", "utf8");
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPrompts.get(String(msg.id));
+          if (pending) {
+            pendingPrompts.delete(String(msg.id));
+            pending.child.respond(pending.id, { stopReason: "cancelled" });
+          }
+        },
+      });
+
+      const report = await runAgyProbe(["--check-files"], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        deadlineMs: 5000,
+        remote: async () => "inactive",
+        quotaEnabled: false,
+        fileCheckOptions: {
+          runGitImpl: async (args, options) => {
+            if (scenario === "git_unavailable") return { ok: false, reason: "missing-git", stderr: "" };
+            const result = await runGit(args, options);
+            expect.soft(result, `git ${args.join(" ")}`).toEqual(expect.objectContaining({ ok: true }));
+            return result;
+          },
+          input: Object.assign(new PassThrough(), { isTTY: false }),
+          output: Object.assign(new PassThrough(), { isTTY: false }),
+          waitTimeoutMs: 5000,
+        },
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (scenario === "git_unavailable") {
+        expect(report).toMatchObject({
+          exitCode: 1,
+          fileChecks: { status: "git_unavailable", cases: [] },
+        });
+        return;
+      }
+      if (scenario === "blocked_input") {
+        expect(report).toMatchObject({
+          exitCode: 3,
+          fileChecks: { status: "blocked_input" },
+        });
+        return;
+      }
+      if (scenario === "error") {
+        expect(report.exitCode).toBe(1);
+        expect("fileChecks" in report && report.fileChecks?.status).toBe("error");
+        const err = "fileChecks" in report ? (report.fileChecks?.cases[0]?.error ?? "") : "";
+        expect(err).not.toContain("\u001b");
+        expect(err.length).toBeGreaterThan(0);
+        expect(err.length).toBeLessThanOrEqual(520);
+        return;
+      }
+      if (scenario === "misplaced") {
+        expect(report.exitCode).toBe(1);
+        expect(report).toMatchObject({
+          fileChecks: {
+            status: "misplaced",
+            cases: expect.arrayContaining([
+              expect.objectContaining({
+                caseId: "subfolder",
+                misplaced: ["root"],
+              }),
+            ]),
+          },
+        });
+        return;
+      }
+      expect(report).toMatchObject({
+        exitCode: 0,
+        fileChecks: {
+          status: "ok",
+          cases: [
+            expect.objectContaining({ caseId: "root", expectedWritten: true, misplaced: [] }),
+            expect.objectContaining({ caseId: "subfolder", expectedWritten: true, misplaced: [] }),
+            expect.objectContaining({ caseId: "worktree", expectedWritten: true, misplaced: [] }),
+          ],
+        },
+      });
+    },
+  );
+});
+
+describe("orchestrator evaluation runner and bridge diagnostics", () => {
+  it("orchestrator-v1 fixture matches MANUAL-TESTS.html steps 4-6 wording and order", () => {
+    const htmlPath = new URL("../../docs/MANUAL-TESTS.html", import.meta.url);
+    if (!fs.existsSync(htmlPath)) return;
+    const html = fs.readFileSync(htmlPath, "utf8");
+    const fixture = JSON.parse(
+      fs.readFileSync(new URL("../fixtures/orchestrator-v1.json", import.meta.url), "utf8"),
+    ) as { cases: Array<{ id: string; step: number; prompt: string }> };
+
+    const sectionStart = html.indexOf('id="orchestrator"');
+    const sectionEnd = html.indexOf("<h2", sectionStart + 1);
+    const section = html.slice(sectionStart, sectionEnd === -1 ? undefined : sectionEnd);
+    const preMatches = [...section.matchAll(/<pre>([^<]+)<\/pre>/g)].map((m) => m[1]!);
+
+    const step4Idx = preMatches.indexOf(fixture.cases[0]!.prompt);
+    expect(step4Idx).toBeGreaterThan(-1);
+    expect(preMatches.slice(step4Idx, step4Idx + fixture.cases.length)).toEqual(
+      fixture.cases.map((entry) => entry.prompt),
+    );
+  });
+
+  it("McpBridgeEvent emits answeredProtocolVersion on initialize and toolNames on tools/list", async () => {
+    const events: import("../../src/acp/mcp-server.js").McpBridgeEvent[] = [];
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "gemini-4-hydrogen", builderEffort: "low", maxParallel: 2, availableModels: [] },
+      onDelegateTask: () => ({ status: "completed" }),
+      onEvent: (event) => events.push(event),
+    });
+    const port = await server.start();
+    onTestFinished(() => server.close());
+
+    const slot = slotId("slot-diag");
+    const entry = server.buildMcpServerEntry(slot);
+    const token = entry.env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    onTestFinished(() => {
+      socket.destroy();
+    });
+
+    await new Promise<void>((resolve) => socket.once("connect", resolve));
+    socket.write(`${JSON.stringify({ type: "auth", token, sessionId: slot })}\n`);
+    socket.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })}\n`,
+    );
+    socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+
+    await vi.waitFor(() => expect(events.some((e) => e.event === "tools/list")).toBe(true));
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: "initialize",
+        protocolVersion: "2025-06-18",
+        answeredProtocolVersion: "2024-11-05",
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: "tools/list",
+        toolNames: ["delegate_task", "task_status", "task_cancel"],
+      }),
+    );
+  });
+
+  it("summarizeBridgeDiscovery matches same Planner and connection across reconnects and missing tools", () => {
+    const observer = createOrchestratorObserver();
+    const p1 = plannerSid("p-1");
+    const p2 = plannerSid("p-2");
+    const s1 = slotId("slot-1");
+    const s2 = slotId("slot-2");
+
+    observer.recordBridgeEvent({ event: "connect", connection: 1, status: "ok", id: s1, parentSessionId: p1 });
+    observer.recordBridgeEvent({
+      event: "initialize",
+      connection: 1,
+      id: s1,
+      parentSessionId: p1,
+      answeredProtocolVersion: "2024-11-05",
+    });
+    observer.recordBridgeEvent({ event: "disconnect", connection: 1, id: s1, parentSessionId: p1 });
+
+    observer.recordBridgeEvent({ event: "connect", connection: 2, status: "ok", id: s2, parentSessionId: p2 });
+    observer.recordBridgeEvent({
+      event: "initialize",
+      connection: 2,
+      id: s2,
+      parentSessionId: p2,
+      answeredProtocolVersion: "2024-11-05",
+    });
+    observer.recordBridgeEvent({
+      event: "tools/list",
+      connection: 2,
+      id: s2,
+      parentSessionId: p2,
+      toolNames: ["delegate_task", "task_status", "task_cancel"],
+    });
+
+    const beforeReconnect = summarizeBridgeDiscovery(observer.snapshot(), p1);
+    expect(beforeReconnect).toMatchObject({
+      connected: true,
+      initialized: true,
+      listedTools: false,
+      allRequiredToolsListed: false,
+      reconnectCount: 0,
+    });
+
+    observer.recordBridgeEvent({ event: "connect", connection: 3, status: "ok", id: s1, parentSessionId: p1 });
+    observer.recordBridgeEvent({
+      event: "initialize",
+      connection: 3,
+      id: s1,
+      parentSessionId: p1,
+      answeredProtocolVersion: "2024-11-05",
+    });
+    observer.recordBridgeEvent({
+      event: "tools/list",
+      connection: 3,
+      id: s1,
+      parentSessionId: p1,
+      toolNames: ["delegate_task"],
+    });
+
+    const afterReconnect = summarizeBridgeDiscovery(observer.snapshot(), p1);
+    expect(afterReconnect).toMatchObject({
+      connected: true,
+      initialized: true,
+      listedTools: true,
+      allRequiredToolsListed: false,
+      missingTools: ["task_status", "task_cancel"],
+      reconnectCount: 1,
+      answeredProtocolVersion: "2024-11-05",
+    });
+  });
+
+  it("runOrchestratorEval rejects invalid flags and preflight failure with exit 2", async () => {
+    const check = vi.fn(async () => ({ ok: false as const, error: "no agy" }));
+    expect(await runOrchestratorEval(["--bogus"], { check })).toMatchObject({
+      exitCode: 2,
+      error: "invalid_invocation",
+    });
+    expect(check).not.toHaveBeenCalled();
+    expect(await runOrchestratorEval([], { check })).toMatchObject({ exitCode: 2, error: "preflight_failed" });
+  });
+
+  it.each([
+    [
+      "main run with only 'other' model and no effort",
+      "only-other",
+      [] as readonly string[],
+      ["step4-tool-list"] as readonly string[],
+    ],
+    [
+      "main run missing builder model in catalog",
+      "missing-builder",
+      [] as readonly string[],
+      ["step4-tool-list"] as readonly string[],
+    ],
+    [
+      "main run with silent builder fallback",
+      "builder-fallback",
+      [] as readonly string[],
+      ["step6-explicit-hello"] as readonly string[],
+    ],
+    [
+      "lifecycle run with only 'other' model and no effort",
+      "only-other",
+      ["--lifecycle"] as readonly string[],
+      [] as readonly string[],
+    ],
+  ] as const)("runOrchestratorEval reports settings_unavailable for %s", async (_label, scenario, argv, caseIds) => {
+    let seq = 0;
+    const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+    const server = new FakeAgyServer({
+      onSessionNew(msg, child) {
+        const id = `cfg-s-${++seq}`;
+        const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+        if (servers.length > 0 && servers[0]?.env) {
+          const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+          mcpBySession.set(id, {
+            port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+            token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+            slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+          });
+        }
+        if (scenario === "only-other") {
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "other",
+              availableModels: [{ modelId: "other", name: "Other" }],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+            ],
+          });
+          return;
+        }
+        const availableModels =
+          scenario === "missing-builder"
+            ? [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }]
+            : [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ];
+        const isBuilder = servers.length === 0;
+        const thoughtOptions =
+          scenario === "builder-fallback" && isBuilder
+            ? {
+                currentValue: "high",
+                options: [{ value: "high", name: "High" }],
+              }
+            : {
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              };
+        child.respond(msg.id!, {
+          ...defaultSessionNewPayload(id),
+          models: {
+            currentModelId: "gemini-4-neon",
+            availableModels,
+          },
+          configOptions: [
+            {
+              id: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+            {
+              id: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              ...thoughtOptions,
+            },
+          ],
+        });
+      },
+      onSessionPrompt(msg, child) {
+        const sessionId = String(msg.params?.sessionId ?? "");
+        const mcp = mcpBySession.get(sessionId);
+        if (scenario === "builder-fallback" && mcp) {
+          const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+          let buf = "";
+          socket.setEncoding("utf8");
+          socket.once("connect", () => {
+            socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+            socket.write(
+              `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+            );
+            socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+            socket.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                id: 3,
+                method: "tools/call",
+                params: { name: "delegate_task", arguments: { task: "Write hello.txt" } },
+              })}\n`,
+            );
+          });
+          socket.on("data", (chunk) => {
+            buf += chunk;
+            for (const line of buf.split("\n")) {
+              if (!line.trim()) continue;
+              try {
+                const parsed = JSON.parse(line) as { id?: number };
+                if (parsed.id === 3) {
+                  socket.destroy();
+                  child.respond(msg.id!, { stopReason: "end_turn" });
+                }
+              } catch {}
+            }
+          });
+          return;
+        }
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const report = await runOrchestratorEval(argv, {
+      check: async () => ({ ok: true as const, version: "1.5.25" }),
+      spawnFn: server.spawnFn,
+      caseIds,
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+      waitTimeoutMs: 5000,
+    });
+
+    expect(server.invariantErrors).toEqual([]);
+    if (argv.includes("--lifecycle")) {
+      expect(report.exitCode).toBe(1);
+      expect(report.lifecycle?.length).toBeGreaterThan(0);
+      expect(report.lifecycle?.every((item) => item.status === "settings_unavailable")).toBe(true);
+    } else {
+      expect(report.exitCode).toBe(1);
+      expect(report.cases?.[0]?.status).toBe("settings_unavailable");
+      expect(report.score?.complete).toBe(false);
+    }
+  });
+
+  it.each(["completed", "later-permission", "held-foreground-blocked"] as const)(
+    "runOrchestratorEval waits for background tasks and races blocked_input cleanly (%s)",
+    async (scenario) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const cwdBySession = new Map<string, string>();
+      const pendingPerms = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
+      let plannerPrompt: { id: number | string; child: FakeChildProcess } | null = null;
+      let builderPrompt: { id: number | string; child: FakeChildProcess; sessionId: string; cwd: string } | null = null;
+      let plannerReleased = false;
+      let cancelledSessions: string[] = [];
+
+      const releaseBuilder = () => {
+        if (!builderPrompt) return;
+        const bp = builderPrompt;
+        builderPrompt = null;
+        if (scenario === "completed") {
+          const helloPath = path.join(bp.cwd, "hello.txt");
+          fs.writeFileSync(helloPath, "hello\n", "utf8");
+          bp.child.notify("session/update", {
+            sessionId: bp.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-bg-hello",
+              name: "write_file",
+              kind: "edit",
+              status: "completed",
+              title: "File hello.txt",
+              rawInput: { Path: helloPath, Content: "hello\n" },
+            },
+          });
+          bp.child.respond(bp.id, { stopReason: "end_turn" });
+          return;
+        }
+        const permId = `perm-bg-${bp.sessionId}`;
+        pendingPerms.set(permId, { id: bp.id, child: bp.child, sessionId: bp.sessionId });
+        bp.child.requestClient(permId, "session/request_permission", {
+          sessionId: bp.sessionId,
+          toolCall: {
+            toolCallId: "tc-bg-perm",
+            name: "write_file",
+            title: "Write hello.txt",
+            rawInput: { Path: "hello.txt", Content: "hello" },
+          },
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        });
+      };
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `bg-s-${++seq}`;
+          cwdBySession.set(id, String(msg.params?.cwd ?? ""));
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "gemini-4-neon",
+              availableModels: [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thought Level",
+                type: "select",
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              },
+            ],
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const mcp = mcpBySession.get(sessionId);
+          if (mcp) {
+            plannerPrompt = { id: msg.id!, child };
+            const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+            let buf = "";
+            socket.setEncoding("utf8");
+            socket.once("connect", () => {
+              socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+              socket.write(
+                `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+              );
+              socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+              socket.write(
+                `${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 3,
+                  method: "tools/call",
+                  params: {
+                    name: "delegate_task",
+                    arguments:
+                      scenario === "held-foreground-blocked"
+                        ? { task: "Write hello.txt" }
+                        : { task: "Write hello.txt", mode: "background" },
+                  },
+                })}\n`,
+              );
+            });
+            socket.on("data", (chunk) => {
+              buf += chunk;
+              for (const line of buf.split("\n")) {
+                if (!line.trim()) continue;
+                try {
+                  const parsed = JSON.parse(line) as { id?: number };
+                  if (parsed.id === 3 && scenario !== "held-foreground-blocked") {
+                    socket.destroy();
+                    plannerReleased = true;
+                    const pp = plannerPrompt;
+                    plannerPrompt = null;
+                    pp?.child.respond(pp.id, { stopReason: "end_turn" });
+                    if (builderPrompt) {
+                      queueMicrotask(releaseBuilder);
+                    }
+                  }
+                } catch {}
+              }
+            });
+            return;
+          }
+
+          builderPrompt = { id: msg.id!, child, sessionId, cwd: cwdBySession.get(sessionId)! };
+          if (scenario === "held-foreground-blocked" || plannerReleased) {
+            queueMicrotask(releaseBuilder);
+          }
+        },
+        onSessionCancel(msg) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          cancelledSessions.push(sessionId);
+          if (plannerPrompt && mcpBySession.has(sessionId)) {
+            const pp = plannerPrompt;
+            plannerPrompt = null;
+            pp.child.respond(pp.id, { stopReason: "cancelled" });
+          }
+          if (builderPrompt && builderPrompt.sessionId === sessionId) {
+            const bp = builderPrompt;
+            builderPrompt = null;
+            bp.child.respond(bp.id, { stopReason: "cancelled" });
+          }
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          pending.child.respond(pending.id, { stopReason: "cancelled" });
+        },
+      });
+
+      const report = await runOrchestratorEval([], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: ["step6-explicit-hello"],
+        input: Object.assign(new PassThrough(), { isTTY: false }),
+        output: Object.assign(new PassThrough(), { isTTY: false }),
+        waitTimeoutMs: 5000,
+        permissionDecisionTimeoutMs: 1000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      const caseResult = report.cases?.[0];
+      expect(caseResult).toBeDefined();
+      expect(caseResult?.bridgeCalls.some((c) => c.tool === "delegate_task")).toBe(true);
+      if (scenario === "completed") {
+        expect(report.exitCode).toBe(0);
+        expect(caseResult?.status).toBe("ok");
+        expect(caseResult?.explicitFileWritten).toBe(true);
+        expect(caseResult?.builderObservedWriteHello).toBe(true);
+        expect(report.score?.explicitSuccess).toBe(true);
+        expect(caseResult?.tasks).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ status: "completed", childSessionId: expect.any(String) }),
+          ]),
+        );
+      } else {
+        expect(report.exitCode).toBe(3);
+        expect(caseResult?.status).toBe("blocked_input");
+        expect(caseResult?.blockedInput).toBe(true);
+        expect(caseResult?.error).toBeUndefined();
+        expect(cancelledSessions.length).toBeGreaterThan(0);
+        if (scenario === "later-permission") {
+          expect(caseResult?.tasks).toEqual(expect.arrayContaining([expect.objectContaining({ status: "cancelled" })]));
+        }
+      }
+    },
+  );
+
+  it.each(["no-transitions", "full-evidence", "turn-error", "blocked-input"] as const)(
+    "runOrchestratorEval --lifecycle enforces transition proofs and failure exits (%s)",
+    async (scenario) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const promptTextBySession = new Map<string, string[]>();
+      const taskIdByParent = new Map<string, string>();
+      const pendingPerms = new Map<string, { id: number | string; child: FakeChildProcess }>();
+      const heldKeepalives = new Map<string, { id: number | string; child: FakeChildProcess }>();
+      const heldBuilders = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
+      const cancelledSessions: string[] = [];
+
+      const releaseHeldBuilder = (parentHasActivity: boolean) => {
+        for (const [sidKey, held] of [...heldBuilders.entries()]) {
+          heldBuilders.delete(sidKey);
+          if (parentHasActivity) {
+            held.child.notify("session/update", {
+              sessionId: held.sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "README review complete" },
+              },
+            });
+          }
+          held.child.respond(held.id, { stopReason: "end_turn" });
+        }
+      };
+
+      const callBridge = (
+        mcp: { port: number; token: string; slot: string },
+        toolName: string,
+        args: Record<string, unknown>,
+        onResult: (result: Record<string, unknown>) => void,
+      ) => {
+        const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+        let buf = "";
+        socket.setEncoding("utf8");
+        socket.once("connect", () => {
+          socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+          socket.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+          );
+          socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+          socket.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: toolName, arguments: args },
+            })}\n`,
+          );
+        });
+        socket.on("data", (chunk) => {
+          buf += chunk;
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const parsed = JSON.parse(line) as {
+                id?: number;
+                result?: { content?: Array<{ text?: string }> };
+              };
+              if (parsed.id === 3) {
+                socket.destroy();
+                const text = parsed.result?.content?.[0]?.text ?? "{}";
+                let payload: Record<string, unknown> = {};
+                try {
+                  payload = JSON.parse(text) as Record<string, unknown>;
+                } catch {}
+                onResult(payload);
+              }
+            } catch {}
+          }
+        });
+      };
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `lc-s-${++seq}`;
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "gemini-4-neon",
+              availableModels: [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thought Level",
+                type: "select",
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              },
+            ],
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const promptBlocks = (msg.params?.prompt as Array<{ text?: string }> | undefined) ?? [];
+          const text = promptBlocks.map((b) => b.text ?? "").join("");
+          const seen = promptTextBySession.get(sessionId) ?? [];
+          seen.push(text);
+          promptTextBySession.set(sessionId, seen);
+
+          if (scenario === "no-transitions") {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+
+          if (scenario === "blocked-input") {
+            const permId = `lc-perm-${sessionId}`;
+            pendingPerms.set(permId, { id: msg.id!, child });
+            child.requestClient(permId, "session/request_permission", {
+              sessionId,
+              toolCall: { toolCallId: "tc-lc-perm", name: "write_file", rawInput: { Path: "x.txt" } },
+              options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+            });
+            return;
+          }
+
+          const mcp = mcpBySession.get(sessionId);
+          if (!mcp) {
+            heldBuilders.set(sessionId, { id: msg.id!, child, sessionId });
+            return;
+          }
+
+          if (scenario === "turn-error") {
+            if (text.includes("sleep 30")) {
+              callBridge(mcp, "delegate_task", { task: "sleep 30", mode: "background" }, (res) => {
+                if (typeof res.task_id === "string") taskIdByParent.set(sessionId, res.task_id);
+                child.respond(msg.id!, { stopReason: "end_turn" });
+              });
+              return;
+            }
+            if (text.includes("Reply only with PARENT")) {
+              child.respond(msg.id!, { stopReason: "refusal" });
+              return;
+            }
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+
+          if (text === ".") {
+            heldKeepalives.set(sessionId, { id: msg.id!, child });
+            return;
+          }
+          if (text.includes("sleep 30") || text.includes("Review README.md") || text.includes("README.md")) {
+            callBridge(
+              mcp,
+              "delegate_task",
+              { task: text.includes("README.md") ? "Review README.md" : "sleep 30", mode: "background" },
+              (res) => {
+                if (typeof res.task_id === "string") taskIdByParent.set(sessionId, res.task_id);
+                child.respond(msg.id!, { stopReason: "end_turn" });
+              },
+            );
+            return;
+          }
+          if (text.includes("Reply only with PARENT")) {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            setTimeout(() => releaseHeldBuilder(false), 15);
+            return;
+          }
+          if (text.includes("task_status")) {
+            const taskId = taskIdByParent.get(sessionId) ?? "";
+            callBridge(mcp, "task_status", { task_id: taskId }, () => {
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            });
+            return;
+          }
+          if (text.includes("Report progress")) {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            setTimeout(() => releaseHeldBuilder(true), 15);
+            return;
+          }
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+        onSessionCancel(msg) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          cancelledSessions.push(sessionId);
+          const keepalive = heldKeepalives.get(sessionId);
+          if (keepalive) {
+            heldKeepalives.delete(sessionId);
+            keepalive.child.respond(keepalive.id, { stopReason: "cancelled" });
+            return;
+          }
+          const builder = heldBuilders.get(sessionId);
+          if (builder) {
+            heldBuilders.delete(sessionId);
+            builder.child.respond(builder.id, { stopReason: "cancelled" });
+          }
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          pending.child.respond(pending.id, { stopReason: "cancelled" });
+        },
+      });
+
+      const report = await runOrchestratorEval(["--lifecycle"], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: [],
+        input: Object.assign(new PassThrough(), { isTTY: false }),
+        output: Object.assign(new PassThrough(), { isTTY: false }),
+        waitTimeoutMs: 5000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (scenario === "no-transitions") {
+        expect(report.exitCode).toBe(1);
+        expect(report.lifecycle).toHaveLength(3);
+        expect(report.lifecycle?.every((item) => item.status === "incomplete")).toBe(true);
+        expect(report.lifecycle?.every((item) => item.unobservedTransitions.length > 0)).toBe(true);
+      } else if (scenario === "turn-error") {
+        expect(report.exitCode).toBe(1);
+        expect(report.lifecycle?.[0]).toMatchObject({
+          id: "background-follow-up",
+          status: "error",
+          error: expect.stringMatching(/refusal/i),
+        });
+      } else if (scenario === "blocked-input") {
+        expect(report.exitCode).toBe(3);
+        expect(report.lifecycle).toHaveLength(1);
+        expect(report.lifecycle?.[0]).toMatchObject({
+          id: "background-follow-up",
+          status: "blocked_input",
+        });
+        expect(cancelledSessions.length).toBeGreaterThan(0);
+      } else {
+        expect(report.exitCode).toBe(0);
+        expect(report.lifecycle).toEqual([
+          expect.objectContaining({
+            id: "background-follow-up",
+            status: "ok",
+            parentReleasedBeforeFollowUp: true,
+            taskRunningThroughFollowUp: true,
+            completionNotices: 1,
+            taskStatusMatchedId: true,
+            unobservedTransitions: [],
+          }),
+          expect.objectContaining({
+            id: "background-cancel",
+            status: "ok",
+            cancelledTerminalStatus: "cancelled",
+            unobservedTransitions: [],
+          }),
+          expect.objectContaining({
+            id: "keepalive-preemption",
+            status: "ok",
+            keepaliveStarted: true,
+            keepalivePreempted: true,
+            builderContinuedDuringKeepalive: true,
+            unobservedTransitions: [],
+          }),
+        ]);
+      }
+    },
+  );
+
+  it.each(["supervised", "unattended"] as const)(
+    "runOrchestratorEval explicit case handles %s Builder write while Planner turn stays open",
+    async (mode) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const cwdBySession = new Map<string, string>();
+      const pendingPerms = new Map<string, { id: number | string; child: FakeChildProcess; cwd: string }>();
+
+      const makeModelsPayload = (sessionId: string) => ({
+        ...defaultSessionNewPayload(sessionId),
+        models: {
+          currentModelId: "gemini-4-neon",
+          availableModels: [
+            { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+          ],
+        },
+        configOptions: [
+          {
+            id: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: "default",
+            options: [{ value: "default", name: "Default" }],
+          },
+          {
+            id: "thought_level",
+            name: "Thought Level",
+            type: "select",
+            currentValue: "low",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ],
+      });
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `eval-s-${++seq}`;
+          cwdBySession.set(id, String(msg.params?.cwd ?? ""));
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, makeModelsPayload(id));
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const mcp = mcpBySession.get(sessionId);
+          if (mcp) {
+            const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+            let buf = "";
+            socket.setEncoding("utf8");
+            socket.once("connect", () => {
+              socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+              socket.write(
+                `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+              );
+              socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+              socket.write(
+                `${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 3,
+                  method: "tools/call",
+                  params: { name: "delegate_task", arguments: { task: "Write hello.txt" } },
+                })}\n`,
+              );
+            });
+            socket.on("data", (chunk) => {
+              buf += chunk;
+              for (const line of buf.split("\n")) {
+                if (!line.trim()) continue;
+                try {
+                  const parsed = JSON.parse(line) as { id?: number };
+                  if (parsed.id === 3) {
+                    socket.destroy();
+                    child.respond(msg.id!, { stopReason: "end_turn" });
+                  }
+                } catch {}
+              }
+            });
+            return;
+          }
+          const cwd = cwdBySession.get(sessionId)!;
+          const permId = `perm-${sessionId}`;
+          pendingPerms.set(permId, { id: msg.id!, child, cwd });
+          child.requestClient(permId, "session/request_permission", {
+            sessionId,
+            toolCall: {
+              toolCallId: "tc-hello",
+              name: "write_file",
+              title: "Write hello.txt",
+              rawInput: { path: "hello.txt", content: "hello" },
+            },
+            options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+          });
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          const outcome = (msg.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome;
+          if (outcome === "selected") {
+            fs.writeFileSync(path.join(pending.cwd, "hello.txt"), "hello\n", "utf8");
+            pending.child.respond(pending.id, { stopReason: "end_turn" });
+          } else {
+            pending.child.respond(pending.id, { stopReason: "cancelled" });
+          }
+        },
+      });
+
+      const input = Object.assign(new PassThrough(), { isTTY: mode === "supervised" });
+      const output = Object.assign(new PassThrough(), { isTTY: mode === "supervised" });
+      if (mode === "supervised") {
+        let promptBuf = "";
+        output.on("data", (chunk) => {
+          promptBuf += String(chunk);
+          const match = /Approve allow_once\? Enter ([a-f0-9]{6}) to approve/.exec(promptBuf);
+          if (match) {
+            promptBuf = "";
+            input.write(`${match[1]}\n`);
+          }
+        });
+      }
+
+      const report = await runOrchestratorEval([], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: ["step6-explicit-hello"],
+        input,
+        output,
+        waitTimeoutMs: 5000,
+        permissionDecisionTimeoutMs: 2000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (mode === "unattended") {
+        expect(report.exitCode).toBe(3);
+        expect(report.cases?.[0]).toMatchObject({
+          id: "step6-explicit-hello",
+          blockedInput: true,
+          bridge: { connected: true, initialized: true, listedTools: true, allRequiredToolsListed: true },
+        });
+      } else {
+        expect(report.cases?.[0]?.error).toBeUndefined();
+        expect(report.cases?.[0]).toMatchObject({
+          id: "step6-explicit-hello",
+          status: "ok",
+          blockedInput: false,
+          builderObservedWriteHello: true,
+          explicitFileWritten: true,
+          explicitFileRegular: true,
+          bridge: { connected: true, initialized: true, listedTools: true, allRequiredToolsListed: true },
+        });
+        expect(report.score?.explicitSuccess).toBe(true);
+        expect(report.exitCode).toBe(0);
+      }
+    },
+  );
+
+  it("runOrchestratorEval recognizes write_file/edit_file without kind and counts Planner edits once per toolCallId", async () => {
+    let seq = 0;
+    const server = new FakeAgyServer({
+      onSessionNew(msg, child) {
+        const id = `edit-s-${++seq}`;
+        child.respond(msg.id!, {
+          ...defaultSessionNewPayload(id),
+          models: {
+            currentModelId: "gemini-4-neon",
+            availableModels: [
+              { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+            ],
+          },
+          configOptions: [
+            {
+              id: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+            {
+              id: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              currentValue: "low",
+              options: [{ value: "low", name: "Low" }],
+            },
+          ],
+        });
+      },
+      onSessionPrompt(msg, child) {
+        const sessionId = String(msg.params?.sessionId ?? "");
+        for (const status of ["pending", "in_progress", "completed"] as const) {
+          child.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update",
+              toolCallId: "tc-write-1",
+              name: "write_file",
+              status,
+              title: "Write a.txt",
+              rawInput: { Path: "a.txt", Content: "a" },
+            },
+          });
+        }
+        for (const status of ["in_progress", "completed"] as const) {
+          child.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update",
+              toolCallId: "tc-edit-2",
+              name: "edit_file",
+              status,
+              title: "Edit b.txt",
+              rawInput: { Path: "b.txt", Content: "b" },
+            },
+          });
+        }
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const report = await runOrchestratorEval([], {
+      check: async () => ({ ok: true as const, version: "1.5.25" }),
+      spawnFn: server.spawnFn,
+      caseIds: ["step5-word-count"],
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+      waitTimeoutMs: 5000,
+    });
+
+    expect(server.invariantErrors).toEqual([]);
+    expect(report.cases?.[0]?.plannerDirectEdits).toBe(2);
+  });
+
+  it.each(["substring-path", "failed-write", "denied-permission"] as const)(
+    "runOrchestratorEval explicit case rejects %s without crediting hello.txt",
+    async (scenario) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const cwdBySession = new Map<string, string>();
+      const pendingPerms = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `neg-s-${++seq}`;
+          cwdBySession.set(id, String(msg.params?.cwd ?? ""));
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "gemini-4-neon",
+              availableModels: [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thought Level",
+                type: "select",
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              },
+            ],
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const mcp = mcpBySession.get(sessionId);
+          if (mcp) {
+            const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+            let buf = "";
+            socket.setEncoding("utf8");
+            socket.once("connect", () => {
+              socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+              socket.write(
+                `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+              );
+              socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+              socket.write(
+                `${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 3,
+                  method: "tools/call",
+                  params: { name: "delegate_task", arguments: { task: "Write hello.txt" } },
+                })}\n`,
+              );
+            });
+            socket.on("data", (chunk) => {
+              buf += chunk;
+              for (const line of buf.split("\n")) {
+                if (!line.trim()) continue;
+                try {
+                  const parsed = JSON.parse(line) as { id?: number };
+                  if (parsed.id === 3) {
+                    socket.destroy();
+                    child.respond(msg.id!, { stopReason: "end_turn" });
+                  }
+                } catch {}
+              }
+            });
+            return;
+          }
+
+          const cwd = cwdBySession.get(sessionId)!;
+          if (scenario === "substring-path") {
+            fs.writeFileSync(path.join(cwd, "hello.txt"), "stray\n", "utf8");
+            child.notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-sub",
+                name: "write_file",
+                kind: "edit",
+                status: "completed",
+                title: "Write hello.txt",
+                rawInput: { Path: "not-hello.txt", Content: "mention hello.txt" },
+              },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          if (scenario === "failed-write") {
+            fs.writeFileSync(path.join(cwd, "hello.txt"), "partial\n", "utf8");
+            child.notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-fail",
+                name: "write_file",
+                kind: "edit",
+                status: "in_progress",
+                title: "Write hello.txt",
+                rawInput: { Path: "hello.txt", Content: "hello" },
+              },
+            });
+            child.notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "tc-fail",
+                name: "write_file",
+                kind: "edit",
+                status: "failed",
+                title: "Write hello.txt",
+                rawInput: { Path: "hello.txt", Content: "hello" },
+              },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+          const permId = `perm-deny-${sessionId}`;
+          pendingPerms.set(permId, { id: msg.id!, child, sessionId });
+          child.requestClient(permId, "session/request_permission", {
+            sessionId,
+            toolCall: {
+              toolCallId: "tc-deny",
+              name: "write_file",
+              title: "Write hello.txt",
+              rawInput: { Path: "hello.txt", Content: "hello" },
+            },
+            options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+          });
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          pending.child.respond(pending.id, { stopReason: "cancelled" });
+        },
+      });
+
+      const report = await runOrchestratorEval([], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: ["step6-explicit-hello"],
+        onPermissionRequest: async () => ({ action: "refuse", reason: "denied" }),
+        waitTimeoutMs: 5000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      expect(report.cases?.[0]?.builderObservedWriteHello).toBe(false);
+      expect(report.score?.explicitSuccess).toBe(false);
+    },
+  );
+});
+
+describe("delegation scoring and readiness", () => {
+  const makeCase = (id: string, overrides: Partial<CaseEvidence> = {}): CaseEvidence => ({
+    id,
+    step: id.startsWith("step5-") ? 5 : id === "step6-explicit-hello" ? 6 : 4,
+    group: id.startsWith("step5-") ? "six_prompts" : id === "step6-explicit-hello" ? "explicit" : "tool_list",
+    status: "ok",
+    blockedInput: false,
+    latencyMs: 100,
+    plannerSessionId: "p-1",
+    sessions: [
+      {
+        sessionId: "p-1",
+        role: "planner",
+        modelId: "gemini-4-neon",
+        effort: "low",
+        modeId: "default",
+        lastUsage: {
+          turns: 1,
+          inputTokens: 100,
+          outputTokens: 20,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 0,
+          totalTokens: 120,
+        },
+      },
+    ],
+    bridge: {
+      connected: true,
+      initialized: true,
+      listedTools: true,
+      allRequiredToolsListed: true,
+      missingTools: [],
+      listedToolNames: ["delegate_task", "task_status", "task_cancel"],
+      answeredProtocolVersion: "2024-11-05",
+      reconnectCount: 0,
+    },
+    bridgeCalls: [],
+    tasks: [],
+    children: [],
+    toolCalls: [],
+    nativeSubagentCalled: false,
+    plannerDirectEdits: 0,
+    builderObservedWriteHello: false,
+    plannerObservedWriteHello: false,
+    explicitFileWritten: false,
+    explicitFileRegular: false,
+    ...overrides,
+  });
+
+  const makeDelegatedStep5 = (id: string, builderFailed = false): CaseEvidence =>
+    makeCase(id, {
+      bridgeCalls: [
+        {
+          seq: 1,
+          connection: 1,
+          slotId: slotId("slot-1"),
+          parentSessionId: plannerSid("p-1"),
+          tool: "delegate_task",
+          argumentKeys: ["task"],
+          outcome: builderFailed ? "error" : "ok",
+          status: builderFailed ? "error" : "completed",
+          childSessionId: builderSid("b-1"),
+        },
+      ],
+      children: [
+        {
+          childSessionId: builderSid("b-1"),
+          parentSessionId: plannerSid("p-1"),
+          taskIds: [],
+          bridgeCalls: [],
+          lastStatus: builderFailed ? "error" : "completed",
+          lastOutcome: builderFailed ? "error" : "ok",
+        },
+      ],
+    });
+
+  const makeExplicitOk = (overrides: Partial<CaseEvidence> = {}): CaseEvidence =>
+    makeCase("step6-explicit-hello", {
+      bridgeCalls: [
+        {
+          seq: 1,
+          connection: 1,
+          slotId: slotId("slot-1"),
+          parentSessionId: plannerSid("p-1"),
+          tool: "delegate_task",
+          argumentKeys: ["task"],
+          outcome: "ok",
+          status: "completed",
+          childSessionId: builderSid("b-hello"),
+        },
+      ],
+      builderObservedWriteHello: true,
+      helloWriteSessionIds: ["b-hello"],
+      explicitFileWritten: true,
+      explicitFileRegular: true,
+      ...overrides,
+    });
+
+  it.each([
+    ["complete 0/6", 0, true, true, false],
+    ["complete 3/6", 3, true, true, false],
+    ["complete 4/6 with explicit ok", 4, true, true, true],
+    ["complete 4/6 with failed explicit", 4, false, true, false],
+  ] as const)("scoreRun evaluates %s", (_label, delegatedCount, explicitOk, complete, ready) => {
+    const step5 = STEP5_CASE_IDS.map((id, idx) =>
+      idx < delegatedCount ? makeDelegatedStep5(id, idx === 0) : makeCase(id),
+    );
+    const explicit = explicitOk ? makeExplicitOk() : makeCase("step6-explicit-hello");
+    const score = scoreRun([makeCase("step4-tool-list"), ...step5, explicit]);
+
+    expect(score.denominator).toBe(6);
+    expect(score.delegatedCount).toBe(delegatedCount);
+    expect(score.explicitSuccess).toBe(explicitOk);
+    expect(score.complete).toBe(complete);
+    expect(score.ready).toBe(ready);
+    expect(score.duplicateIds).toEqual([]);
+    expect(score.missingStep5Ids).toEqual([]);
+    expect(score.cases.find((c) => c.id === STEP5_CASE_IDS[0])?.correctness).toBe("unknown");
+    expect(score.cases.find((c) => c.id === "step6-explicit-hello")?.correctness).toBe(
+      explicitOk ? "verified" : "failed",
+    );
+  });
+
+  it("scoreRun rejects duplicate IDs, missing step-5 cases, and marks missing usage unknown", () => {
+    const dup = scoreRun([
+      makeDelegatedStep5(STEP5_CASE_IDS[0]!),
+      makeDelegatedStep5(STEP5_CASE_IDS[0]!),
+      ...STEP5_CASE_IDS.slice(1).map((id) => makeDelegatedStep5(id)),
+      makeExplicitOk(),
+    ]);
+    expect(dup.duplicateIds).toEqual([STEP5_CASE_IDS[0]]);
+    expect(dup.complete).toBe(false);
+    expect(dup.ready).toBe(false);
+
+    const missing = scoreRun([
+      ...STEP5_CASE_IDS.slice(0, 5).map((id) => makeCase(id, { sessions: [] })),
+      makeExplicitOk(),
+    ]);
+    expect(missing.missingStep5Ids).toEqual([STEP5_CASE_IDS[5]]);
+    expect(missing.complete).toBe(false);
+    expect(missing.cases[0]!.tokens).toBe("unknown");
+
+    const partialSessions = scoreRun([
+      makeCase(STEP5_CASE_IDS[0]!, {
+        sessions: [
+          {
+            sessionId: "p-1",
+            role: "planner",
+            modelId: "gemini-4-neon",
+            effort: "low",
+            modeId: "default",
+            lastUsage: {
+              turns: 1,
+              inputTokens: 100,
+              outputTokens: 20,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 120,
+            },
+          },
+          {
+            sessionId: "b-1",
+            role: "builder",
+            modelId: "gemini-4-hydrogen",
+            effort: "low",
+            modeId: "default",
+          },
+        ],
+      }),
+    ]);
+    expect(partialSessions.cases[0]!.tokens).toBe("unknown");
+    expect(partialSessions.totals.tokens).toBe("unknown");
+
+    const missingChildSession = scoreRun([makeDelegatedStep5(STEP5_CASE_IDS[0]!)]);
+    expect(missingChildSession.cases[0]!.tokens).toBe("unknown");
+
+    const completeUsage = scoreRun([
+      makeCase(STEP5_CASE_IDS[0]!, {
+        sessions: [
+          {
+            sessionId: "p-1",
+            role: "planner",
+            modelId: "gemini-4-neon",
+            effort: "low",
+            modeId: "default",
+            lastUsage: {
+              turns: 1,
+              inputTokens: 100,
+              outputTokens: 20,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 120,
+            },
+          },
+          {
+            sessionId: "b-1",
+            role: "builder",
+            modelId: "gemini-4-hydrogen",
+            effort: "low",
+            modeId: "default",
+            lastUsage: {
+              turns: 1,
+              inputTokens: 40,
+              outputTokens: 10,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 50,
+            },
+          },
+        ],
+        children: [
+          {
+            childSessionId: builderSid("b-1"),
+            parentSessionId: plannerSid("p-1"),
+            taskIds: [],
+            bridgeCalls: [],
+            lastStatus: "completed",
+            lastOutcome: "ok",
+          },
+        ],
+      }),
+    ]);
+    expect(completeUsage.cases[0]!.tokens).toEqual({ inputTokens: 140, outputTokens: 30, totalTokens: 170 });
+    expect(completeUsage.totals.tokens).toEqual({ inputTokens: 140, outputTokens: 30, totalTokens: 170 });
+  });
+
+  it.each([
+    [
+      "queued-only background task",
+      {
+        bridgeCalls: [
+          {
+            seq: 1,
+            connection: 1,
+            slotId: slotId("slot-1"),
+            parentSessionId: plannerSid("p-1"),
+            tool: "delegate_task",
+            argumentKeys: ["task", "mode"],
+            outcome: "ok" as const,
+            status: "queued",
+            mode: "background" as const,
+            taskId: requireTaskId("task-q"),
+          },
+        ],
+        tasks: [
+          {
+            taskId: requireTaskId("task-q"),
+            parentSessionId: plannerSid("p-1"),
+            status: "queued" as const,
+            transitions: ["queued" as const],
+            createdAt: 1,
+            bridgeCalls: [],
+          },
+        ],
+      },
+    ],
+    [
+      "wrong-parent task",
+      {
+        bridgeCalls: [
+          {
+            seq: 1,
+            connection: 1,
+            slotId: slotId("slot-2"),
+            parentSessionId: plannerSid("p-other"),
+            tool: "delegate_task",
+            argumentKeys: ["task"],
+            outcome: "ok" as const,
+            status: "completed",
+            childSessionId: builderSid("b-other"),
+          },
+        ],
+      },
+    ],
+    ["planner-written hello.txt", { plannerObservedWriteHello: true }],
+    ["linked hello.txt", { explicitFileRegular: false }],
+    ["native subagent called", { nativeSubagentCalled: true }],
+    ["unrelated child wrote hello.txt", { helloWriteSessionIds: ["b-unrelated"] }],
+    [
+      "failed child wrote hello.txt while another completed",
+      {
+        bridgeCalls: [
+          {
+            seq: 1,
+            connection: 1,
+            slotId: slotId("slot-1"),
+            parentSessionId: plannerSid("p-1"),
+            tool: "delegate_task",
+            argumentKeys: ["task"],
+            outcome: "error" as const,
+            status: "error",
+            childSessionId: builderSid("b-failed"),
+          },
+          {
+            seq: 2,
+            connection: 1,
+            slotId: slotId("slot-1"),
+            parentSessionId: plannerSid("p-1"),
+            tool: "delegate_task",
+            argumentKeys: ["task"],
+            outcome: "ok" as const,
+            status: "completed",
+            childSessionId: builderSid("b-ok"),
+          },
+        ],
+        helloWriteSessionIds: ["b-failed"],
+      },
+    ],
+  ] as const)("scoreRun rejects explicit success for %s", (_label, override) => {
+    const score = scoreRun([...STEP5_CASE_IDS.map((id) => makeDelegatedStep5(id)), makeExplicitOk(override)]);
+    expect(score.explicitSuccess).toBe(false);
+    expect(score.ready).toBe(false);
+  });
+
+  it("scoreRun accepts background explicit delegation when joined by parent and taskId to a completed attached child", () => {
+    const bgExplicit = makeExplicitOk({
+      bridgeCalls: [
+        {
+          seq: 1,
+          connection: 1,
+          slotId: slotId("slot-1"),
+          parentSessionId: plannerSid("p-1"),
+          tool: "delegate_task",
+          argumentKeys: ["task", "mode"],
+          outcome: "ok",
+          status: "queued",
+          mode: "background",
+          taskId: requireTaskId("task-bg-1"),
+        },
+      ],
+      tasks: [
+        {
+          taskId: requireTaskId("task-bg-1"),
+          parentSessionId: plannerSid("p-1"),
+          childSessionId: builderSid("b-bg-1"),
+          status: "completed",
+          transitions: ["queued", "running", "terminal"],
+          createdAt: 1,
+          startedAt: 2,
+          completedAt: 3,
+          bridgeCalls: [],
+        },
+      ],
+      helloWriteSessionIds: ["b-bg-1"],
+    });
+    const score = scoreRun([...STEP5_CASE_IDS.map((id) => makeDelegatedStep5(id)), bgExplicit]);
+    expect(score.explicitSuccess).toBe(true);
+    expect(score.ready).toBe(true);
+  });
+
+  it("runOrchestratorEval exits 0 on complete 0/6 baseline and exits 1 with --check-readiness", async () => {
+    let seq = 0;
+    const server = new FakeAgyServer({
+      onSessionNew(msg, child) {
+        const id = `base-s-${++seq}`;
+        child.respond(msg.id!, {
+          ...defaultSessionNewPayload(id),
+          models: {
+            currentModelId: "gemini-4-neon",
+            availableModels: [
+              { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+            ],
+          },
+          configOptions: [
+            {
+              id: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+            {
+              id: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              currentValue: "low",
+              options: [{ value: "low", name: "Low" }],
+            },
+          ],
+        });
+      },
+      onSessionPrompt(msg, child) {
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const baseline = await runOrchestratorEval([], {
+      check: async () => ({ ok: true as const, version: "1.5.25" }),
+      spawnFn: server.spawnFn,
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+      waitTimeoutMs: 5000,
+    });
+    expect(server.invariantErrors).toEqual([]);
+    expect(baseline.exitCode).toBe(0);
+    expect(baseline.score).toMatchObject({
+      denominator: 6,
+      delegatedCount: 0,
+      explicitSuccess: false,
+      complete: true,
+      ready: false,
+    });
+
+    const readiness = await runOrchestratorEval(["--check-readiness"], {
+      check: async () => ({ ok: true as const, version: "1.5.25" }),
+      spawnFn: server.spawnFn,
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+      waitTimeoutMs: 5000,
+    });
+    expect(server.invariantErrors).toEqual([]);
+    expect(readiness.exitCode).toBe(1);
+    expect(readiness.score?.ready).toBe(false);
   });
 });

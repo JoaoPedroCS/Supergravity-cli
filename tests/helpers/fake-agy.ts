@@ -5,6 +5,7 @@ import { AcpClient, type AcpClientOptions } from "../../src/acp/client.js";
 import { createDebugLogger, type DebugLogger } from "../../src/acp/debug-log.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { AvailableCommand } from "../../src/types/acp.js";
+import { checkAgyPayload } from "./agy-contract.js";
 
 export interface RpcMessage {
   jsonrpc: "2.0";
@@ -25,6 +26,7 @@ export class FakeChildProcess extends EventEmitter {
   readonly killCalls: Array<NodeJS.Signals | number | undefined> = [];
   ignoreSigterm = false;
   private buffer = "";
+  private readonly methodsById = new Map<number | string, string>();
   private readonly handlers = new Set<(msg: RpcMessage) => void>();
 
   constructor() {
@@ -38,6 +40,7 @@ export class FakeChildProcess extends EventEmitter {
         this.buffer = this.buffer.slice(idx + 1);
         if (line.length > 0) {
           const parsed = JSON.parse(line) as RpcMessage;
+          if (parsed.id != null && parsed.method) this.methodsById.set(parsed.id, parsed.method);
           for (const handler of this.handlers) {
             handler(parsed);
           }
@@ -51,11 +54,18 @@ export class FakeChildProcess extends EventEmitter {
     this.handlers.add(handler);
   }
 
-  sendToClient(msg: Record<string, unknown>): void {
+  private sendToClient(msg: Record<string, unknown>): void {
     this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
   }
 
   respond(id: number | string, result: unknown): void {
+    const method = this.methodsById.get(id);
+    if (!method) throw new Error(`No request for response ${id}`);
+    checkAgyPayload(method, result);
+    this.sendToClient({ id, result });
+  }
+
+  respondMalformed(id: number | string, result: unknown): void {
     this.sendToClient({ id, result });
   }
 
@@ -64,6 +74,11 @@ export class FakeChildProcess extends EventEmitter {
   }
 
   notify(method: string, params: unknown): void {
+    if (method === "session/update") checkAgyPayload(method, params);
+    this.sendToClient({ method, params });
+  }
+
+  notifyMalformed(method: string, params: unknown): void {
     this.sendToClient({ method, params });
   }
 

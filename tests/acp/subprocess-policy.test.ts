@@ -1,3 +1,4 @@
+import { probeRemoteSummary } from "../../scripts/probe-agy.js";
 import { type ChildProcess, type spawn, execFile, execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -2344,5 +2345,21 @@ describe("local ! commands (local-shell)", () => {
     const { output, result } = await run('echo "a b" | findstr "a"');
     await expect(result).resolves.toMatchObject({ exitCode: 0 });
     expect(output.read().head).toContain('"a b"');
+  });
+});
+
+describe("agy probe remote summary", () => {
+  it.each([
+    [exit(ACTIVE), "active"],
+    [exit("private unrecognized response"), "unknown"],
+    [exit("", 1, "private error"), "unavailable"],
+    [{ kind: "timeout" } as const, "timeout"],
+  ] as const)("only requests status and reports %j as %s", async (response, state) => {
+    const { run, calls } = fakeRun([response]);
+    const runner = createRemoteControl({ run });
+    const dispose = vi.spyOn(runner, "dispose");
+    expect(await probeRemoteSummary(runner)).toBe(state);
+    expect(calls.map((c) => c.args)).toEqual([["remote-control", "status"]]);
+    expect(dispose).toHaveBeenCalledOnce();
   });
 });

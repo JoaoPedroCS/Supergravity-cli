@@ -71,10 +71,11 @@ export type McpBridgeEvent =
       id: SlotId;
       parentSessionId?: PlannerSessionId;
       protocolVersion?: unknown;
+      answeredProtocolVersion?: string;
       clientInfo?: unknown;
       capabilities?: unknown;
     }
-  | { event: "tools/list"; connection: number; id: SlotId; parentSessionId?: PlannerSessionId }
+  | { event: "tools/list"; connection: number; id: SlotId; parentSessionId?: PlannerSessionId; toolNames?: string[] }
   | {
       event: "tools/call";
       connection: number;
@@ -539,15 +540,6 @@ export class OrchestratorMcpServer {
     if (message.method === "initialize") {
       const params = isRecord(message.params) ? message.params : {};
       const parentSessionId = this.sessionAliases.get(slotId);
-      this.emit({
-        event: "initialize",
-        connection: state.connection,
-        id: slotId,
-        ...(parentSessionId ? { parentSessionId } : {}),
-        ...("protocolVersion" in params ? { protocolVersion: params.protocolVersion } : {}),
-        ...("clientInfo" in params ? { clientInfo: params.clientInfo } : {}),
-        ...("capabilities" in params ? { capabilities: params.capabilities } : {}),
-      });
       if (hasId) {
         this.sendResult(state.socket, id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
@@ -555,6 +547,16 @@ export class OrchestratorMcpServer {
           serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
         });
       }
+      this.emit({
+        event: "initialize",
+        connection: state.connection,
+        id: slotId,
+        ...(parentSessionId ? { parentSessionId } : {}),
+        ...("protocolVersion" in params ? { protocolVersion: params.protocolVersion } : {}),
+        ...(hasId ? { answeredProtocolVersion: MCP_PROTOCOL_VERSION } : {}),
+        ...("clientInfo" in params ? { clientInfo: params.clientInfo } : {}),
+        ...("capabilities" in params ? { capabilities: params.capabilities } : {}),
+      });
       return;
     }
 
@@ -581,13 +583,15 @@ export class OrchestratorMcpServer {
         this.sendError(state.socket, id, -32602, "Invalid tools/list parameters");
         return;
       }
-      this.sendResult(state.socket, id, { tools: buildOrchestratorTools(this.toolOptions) });
+      const tools = buildOrchestratorTools(this.toolOptions);
+      this.sendResult(state.socket, id, { tools });
       const parentSessionId = this.sessionAliases.get(slotId);
       this.emit({
         event: "tools/list",
         connection: state.connection,
         id: slotId,
         ...(parentSessionId ? { parentSessionId } : {}),
+        toolNames: tools.map((tool) => tool.name),
       });
       return;
     }

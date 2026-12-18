@@ -1,3 +1,4 @@
+import { probeQuotaSummary } from "../../scripts/probe-agy.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -601,5 +602,26 @@ describe("quota cache", () => {
       expect(m.getState().snapshot).toEqual(valid);
       m.dispose();
     });
+  });
+});
+
+describe("agy probe quota summary", () => {
+  it.each([
+    [false, "1.5.25", "disabled"],
+    [true, undefined, "unknown_version"],
+    [true, "1.5.21", "too_old"],
+  ] as const)("skips usage for enabled=%s version=%s", async (enabled, version, state) => {
+    const f = fakeSpawn();
+    expect(await probeQuotaSummary(enabled, version, f.spawnImpl)).toEqual({ state });
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("retains quota fields without the account, buckets or reset times", async () => {
+    const f = fakeSpawn();
+    const result = probeQuotaSummary(true, "1.5.22", f.spawnImpl);
+    expect(f.calls.map((call) => call.args)).toEqual([["usage", "--json"]]);
+    f.children[0]!.stdout.write(fixture);
+    f.children[0]!.exit(0);
+    expect(await result).toEqual({ state: "available", hasGroups: true, hasBuckets: true, hasResetTime: true });
   });
 });

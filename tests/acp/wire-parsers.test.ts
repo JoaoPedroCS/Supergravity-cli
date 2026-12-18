@@ -1,3 +1,4 @@
+import { agyFixtures, checkAgyPayload } from "../helpers/agy-contract.js";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -479,7 +480,10 @@ describe("effort-catalog", () => {
           child.respond(msg.id!, {
             sessionId: "copy",
             ...catalog("gemini-4-neon-preview"),
-            models: { availableModels: [{ modelId: "gemini-4-neon-preview-low", name: "Preview (low)" }] },
+            models: {
+              currentModelId: "gemini-4-neon-preview-low",
+              availableModels: [{ modelId: "gemini-4-neon-preview-low", name: "Preview (low)" }],
+            },
           }),
         onSessionLoad: (msg, child) =>
           child.respond(msg.id!, msg.params?.sessionId === "copy" ? {} : catalog("gemini-4-carbon")),
@@ -711,5 +715,47 @@ describe("domain/ids opaque types and constructors", () => {
       expect(typeof checkInterfaces).toBe("function");
     };
     expect(typeof checkNegativeTypes).toBe("function");
+  });
+});
+
+describe("recorded agy contract", () => {
+  const directory = path.join(__dirname, "../fixtures/acp");
+  it("classifies every ACP capture and validates it before replay", () => {
+    const files = fs.readdirSync(directory).filter((name) => name.endsWith(".json"));
+    expect(files.sort()).toEqual(Object.keys(agyFixtures).sort());
+    for (const [name, check] of Object.entries(agyFixtures)) {
+      check(JSON.parse(fs.readFileSync(path.join(directory, name), "utf8")), name);
+    }
+  });
+
+  it.each([
+    ["initialize", { protocolVersion: "1" }, "protocolVersion"],
+    [
+      "session/new",
+      { sessionId: "s", models: { currentModelId: "m", availableModels: [{}] } },
+      "models.availableModels[0].modelId",
+    ],
+    ["session/fork", {}, "sessionId"],
+    ["session/update", { sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: "t" } }, "update.title"],
+    ["session/list", { sessions: {} }, "sessions"],
+    [
+      "session/update",
+      { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text" } } },
+      "update.content.text",
+    ],
+    [
+      "session/update",
+      { sessionId: "s", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: 1 }] } },
+      "update.availableCommands[0].name",
+    ],
+  ] as const)("checks %s against %j at %s", (method, payload, field) => {
+    expect(() => checkAgyPayload(method, payload)).toThrow(`${method}.${field}`);
+  });
+
+  it("requires an RPC envelope only for captured notifications", () => {
+    const validate = agyFixtures["load-after-external-turn.json"];
+    expect(() => validate({ updates: [{ sessionUpdate: "tool_call" }] }, "capture")).toThrow(
+      "capture.updates[0].jsonrpc",
+    );
   });
 });

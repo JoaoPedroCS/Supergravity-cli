@@ -1,0 +1,159 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { methods } from "@agentclientprotocol/sdk/unstable";
+import manifest from "../package.json" with { type: "json" };
+import { checkAgyAvailability } from "../src/acp/agy-command.js";
+import { createDebugLogger } from "../src/acp/debug-log.js";
+import { MINIMUM_AGY_QUOTA_VERSION, probeAgyQuota } from "../src/acp/quota.js";
+import { createDefaultRemoteControl } from "../src/acp/remote-control.js";
+import type { RawNewSessionResponse } from "../src/acp/session-config.js";
+import { AgyTransport } from "../src/acp/transport.js";
+import { requireSessionId } from "../src/domain/ids.js";
+import { loadLocalConfig } from "../src/store/local-config.js";
+import { compareSemver } from "../src/util/semver.js";
+import { compareAgyBaseline, compareCommands } from "./lib/agy-baseline.js";
+import { runFileWriteChecks, type FileWriteCheckOptions } from "./lib/probe-workspace.js";
+
+export async function probeQuotaSummary(enabled: boolean, version?: string, spawnImpl = spawn) {
+  if (!enabled) return { state: "disabled" };
+  const comparison = version ? compareSemver(version, MINIMUM_AGY_QUOTA_VERSION) : null;
+  if (comparison === null) return { state: "unknown_version" };
+  if (comparison < 0) return { state: "too_old" };
+  const probe = probeAgyQuota({ agyVersion: version, spawnImpl });
+  const result = await probe.promise;
+  if (!result.ok) return { state: result.error };
+  const groups = result.snapshot.groups;
+  return {
+    state: "available",
+    hasGroups: groups.length > 0,
+    hasBuckets: groups.some((group) => group.buckets.length > 0),
+    hasResetTime: groups.some((group) => group.buckets.some((bucket) => bucket.resetTime !== null)),
+  };
+}
+
+export async function probeRemoteSummary(runner = createDefaultRemoteControl()) {
+  try {
+    return (await runner.status()).state;
+  } catch (error) {
+    return error instanceof Error && error.message === "agy remote-control timed out" ? "timeout" : "unavailable";
+  } finally {
+    runner.dispose();
+  }
+}
+
+interface ProbeOptions {
+  check?: typeof checkAgyAvailability;
+  spawnFn?: typeof spawn;
+  deadlineMs?: number;
+  quotaEnabled?: boolean;
+  remote?: typeof probeRemoteSummary;
+  fileCheckOptions?: FileWriteCheckOptions;
+}
+
+class ProbeFailure extends Error {}
+
+async function probeSession(cwd: string, { spawnFn = spawn, deadlineMs = 15_000 }: ProbeOptions) {
+  const transport = new AgyTransport();
+  const failure = Promise.withResolvers<never>();
+  const received = Promise.withResolvers<void>();
+  const commands = new Map<string, unknown>();
+  let target: string | undefined;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function deadline(reason: string) {
+    clearTimeout(timer);
+    timer = setTimeout(() => failure.reject(new ProbeFailure(reason)), deadlineMs);
+  }
+  try {
+    deadline("startup_timeout");
+    const init = await Promise.race([
+      failure.promise,
+      transport.spawnAndInitialize({
+        spawnFn,
+        isolated: false,
+        debugLogger: createDebugLogger({ enabled: false }),
+        appVersion: manifest.version,
+        isStopped: () => stopped,
+        onUnexpectedExit: () => failure.reject(new ProbeFailure("transport_lost")),
+        onRequestPermission: async () => {
+          failure.reject(new ProbeFailure("blocked_input"));
+          return { outcome: { outcome: "cancelled" } };
+        },
+        onSessionUpdate: ({ sessionId, update }) => {
+          if (update?.sessionUpdate !== "available_commands_update" || (target && sessionId !== target)) return;
+          commands.set(sessionId, update.availableCommands);
+          if (sessionId === target) received.resolve();
+        },
+      }),
+    ]);
+    const session = await Promise.race([
+      failure.promise,
+      transport
+        .requireConnection()
+        .agent.request<RawNewSessionResponse>(methods.agent.session.new, { cwd, mcpServers: [] }),
+    ]);
+    target = requireSessionId(session.sessionId);
+    deadline("commands_timeout");
+    if (!commands.has(target)) await Promise.race([received.promise, failure.promise]);
+    const comparison = compareCommands(commands.get(target));
+    if (!comparison) throw new ProbeFailure("invalid_commands");
+    return { ...compareAgyBaseline(init, session), commands: comparison };
+  } finally {
+    clearTimeout(timer);
+    stopped = true;
+    await transport.cancelInFlightAndStop(new Set(), 2000, () => {}, null);
+  }
+}
+
+export async function runAgyProbe(argv: readonly string[], options: ProbeOptions = {}) {
+  let checkFiles = false;
+  for (const arg of argv) {
+    if (arg === "--check-files" && !checkFiles) {
+      checkFiles = true;
+    } else {
+      return { exitCode: 2, error: "invalid_invocation" };
+    }
+  }
+  const quotaEnabled = options.quotaEnabled ?? loadLocalConfig().quotaEnabled;
+  const availability = await (options.check ?? checkAgyAvailability)();
+  if (!availability.ok) return { exitCode: 2, error: "preflight_failed" };
+  const version = availability.version;
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "sgy-probe-"));
+  try {
+    const acp = await probeSession(cwd, options);
+    const quota = await probeQuotaSummary(quotaEnabled, version, options.spawnFn);
+    const remote = await (options.remote ?? probeRemoteSummary)();
+    const fileChecks = checkFiles
+      ? await runFileWriteChecks({
+          ...(options.spawnFn ? { spawnFn: options.spawnFn } : {}),
+          ...(version ? { agyVersion: version } : {}),
+          ...options.fileCheckOptions,
+        })
+      : undefined;
+    const failed = ["error", "auth", "timeout"].includes(quota.state) || remote === "timeout";
+    const exitCode =
+      fileChecks?.status === "blocked_input" ? 3 : failed || (fileChecks && fileChecks.status !== "ok") ? 1 : 0;
+    return {
+      exitCode,
+      version: version ?? "unknown",
+      ...acp,
+      quota,
+      remote,
+      ...(fileChecks ? { fileChecks } : {}),
+    };
+  } catch (error) {
+    const reason = error instanceof ProbeFailure ? error.message : "probe_failed";
+    return { exitCode: reason === "blocked_input" ? 3 : 1, version: version ?? "unknown", error: reason };
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const report = await runAgyProbe(process.argv.slice(2)).catch(() => ({ exitCode: 1, error: "probe_failed" }));
+  process.exitCode = report.exitCode;
+  process.stdout.write(`${JSON.stringify(report)}\n`);
+}
