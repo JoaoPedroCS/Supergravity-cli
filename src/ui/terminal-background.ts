@@ -159,9 +159,16 @@ export function detectTerminalBackground(options: DetectTerminalBackgroundOption
     const fallbackWithInput = (input: Buffer, overflow?: Buffer): void => {
       if (!wasFlowing && stdin.read && stdin.unshift && options.beforeInk) {
         options.beforeInk(() => {
-          const queued = stdin.read?.();
-          if (Buffer.isBuffer(queued) || typeof queued === "string") {
-            const keys = stripPendingReply(Buffer.isBuffer(queued) ? queued : Buffer.from(queued));
+          const pending: Buffer[] = [];
+          for (
+            let chunk = stdin.read?.();
+            (Buffer.isBuffer(chunk) || typeof chunk === "string") && chunk.length > 0;
+            chunk = stdin.read?.()
+          ) {
+            pending.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          if (pending.length > 0) {
+            const keys = stripPendingReply(Buffer.concat(pending));
             if (keys.length) stdin.unshift?.(keys);
           }
         });
