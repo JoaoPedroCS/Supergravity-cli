@@ -1,5 +1,11 @@
 import { runAgyProbe } from "../../scripts/probe-agy.js";
 import { compareAgyBaseline } from "../../scripts/lib/agy-baseline.js";
+import {
+  buildLiveDriverOptions,
+  createTerminalPermissionSupervisor,
+  LIVE_PERMISSION_DECISION_TIMEOUT_MS,
+  LIVE_WAIT_TIMEOUT_MS,
+} from "../../scripts/lib/live-session.js";
 import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
 import { asPlannerSessionId, requireTaskId } from "../../src/domain/ids.js";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
@@ -10115,4 +10121,207 @@ describe("prompt-free agy probe", () => {
     expect(check).not.toHaveBeenCalled();
     expect(await runAgyProbe([], { check })).toEqual({ exitCode: 2, error: "preflight_failed" });
   });
+});
+
+describe("live session supervision and file-write probe", () => {
+  it("buildLiveDriverOptions injects a disabled QuotaManager and live timeouts and omits callback when unattended", () => {
+    const opts = buildLiveDriverOptions({
+      workspaceDir: "/tmp/ws",
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+    });
+    expect(opts.bounds?.waitTimeoutMs).toBe(LIVE_WAIT_TIMEOUT_MS);
+    expect(opts.bounds?.permissionDecisionTimeoutMs).toBe(LIVE_PERMISSION_DECISION_TIMEOUT_MS);
+    expect(LIVE_WAIT_TIMEOUT_MS).toBe(120_000);
+    expect(LIVE_PERMISSION_DECISION_TIMEOUT_MS).toBe(60_000);
+    expect(opts.bootstrapDeps?.quotaManager?.getState().enabled).toBe(false);
+    expect(opts.onPermissionRequest).toBeUndefined();
+  });
+
+  it("terminal supervisor escapes controls, ignores stale input, requires allow_once, and handles refusal/timeout", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-sup-"));
+    onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    const chunks: string[] = [];
+    output.on("data", (c) => chunks.push(String(c)));
+
+    const supervisor = createTerminalPermissionSupervisor({
+      workspaceDir: ws,
+      input,
+      output,
+      timeoutMs: 200,
+    });
+    expect(supervisor).toBeDefined();
+
+    // Stale pre-buffered "y\n" before prompt must be ignored
+    input.write("y\n");
+    const req: DriverPermissionProposal = {
+      sessionId: "sess-1",
+      requestId: "req-1",
+      toolCallId: "tc-1",
+      name: "write_file",
+      title: "Write\u001b[31m file",
+      rawInput: { path: "sgy-probe.txt", content: "PROBE\n" },
+      content: [{ kind: "diff", path: "sgy-probe.txt", oldText: null, newText: "PROBE\n" }],
+      options: [
+        { optionId: "always", name: "Always", kind: "allow_always" },
+        { optionId: "once", name: "Allow once", kind: "allow_once" },
+      ],
+      proposal: {
+        sessionId: sid("sess-1"),
+        toolCallId: "tc-1",
+        options: [
+          { optionId: "always", name: "Always", kind: "allow_always" },
+          { optionId: "once", name: "Allow once", kind: "allow_once" },
+        ],
+      },
+    };
+
+    const pending = supervisor!(req);
+    await vi.waitFor(() => expect(chunks.join("")).toContain("Approve allow_once?"));
+    const rendered = chunks.join("");
+    expect(rendered).toContain("sess-1");
+    expect(rendered).toContain("write_file");
+    expect(rendered).toContain("\\u001b[31m");
+    expect(rendered).toContain(path.join(fs.realpathSync(ws), "sgy-probe.txt"));
+    expect(rendered).toContain("PROBE");
+
+    // Fresh refusal after stale "y\n" was drained
+    input.write("n\n");
+    await expect(pending).resolves.toMatchObject({ action: "refuse" });
+
+    // Fresh approval selects allow_once
+    const approvePending = supervisor!({ ...req, requestId: "req-2" });
+    await vi.waitFor(() => expect(chunks.join("").split("Approve allow_once?").length).toBeGreaterThanOrEqual(3));
+    input.write("y\n");
+    await expect(approvePending).resolves.toEqual({ action: "approve", optionId: "once" });
+
+    // Missing allow_once option refuses immediately
+    await expect(
+      supervisor!({
+        ...req,
+        requestId: "req-3",
+        options: [{ optionId: "always", name: "Always", kind: "allow_always" }],
+      }),
+    ).resolves.toMatchObject({ action: "refuse" });
+
+    // Timeout when no fresh answer arrives
+    await expect(supervisor!({ ...req, requestId: "req-4" })).resolves.toMatchObject({
+      action: "refuse",
+      reason: expect.stringMatching(/timed out/i),
+    });
+  });
+
+  it.each(["ok", "misplaced", "blocked_input", "git_unavailable"] as const)(
+    "runAgyProbe --check-files reports %s cleanly",
+    async (scenario) => {
+      const sessionCwds = new Map<string, string>();
+      let sessionSeq = 0;
+
+      const pendingPrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `probe-s-${++sessionSeq}`;
+          const cwd = String(msg.params?.cwd ?? "");
+          sessionCwds.set(id, cwd);
+          child.respond(msg.id!, defaultSessionNewPayload(id));
+          child.notify("session/update", {
+            sessionId: id,
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [{ name: "compact", description: "compact" }],
+            },
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const cwd = sessionCwds.get(sessionId)!;
+          if (scenario === "blocked_input") {
+            pendingPrompts.set("perm-1", { id: msg.id!, child });
+            child.requestClient("perm-1", "session/request_permission", {
+              sessionId,
+              toolCall: {
+                toolCallId: "tc-perm",
+                title: "Write sgy-probe.txt",
+                rawInput: { path: "sgy-probe.txt" },
+              },
+              options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+            });
+            return;
+          }
+          const targetDir = scenario === "misplaced" && path.basename(cwd) === "sub" ? path.dirname(cwd) : cwd;
+          fs.writeFileSync(path.join(targetDir, "sgy-probe.txt"), "PROBE\n", "utf8");
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPrompts.get(String(msg.id));
+          if (pending) {
+            pendingPrompts.delete(String(msg.id));
+            pending.child.respond(pending.id, { stopReason: "cancelled" });
+          }
+        },
+      });
+
+      const report = await runAgyProbe(["--check-files"], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        deadlineMs: 5000,
+        remote: async () => "inactive",
+        quotaEnabled: false,
+        fileCheckOptions: {
+          ...(scenario === "git_unavailable"
+            ? { runGitImpl: async () => ({ ok: false as const, reason: "missing-git" as const, stderr: "" }) }
+            : {}),
+          input: Object.assign(new PassThrough(), { isTTY: false }),
+          output: Object.assign(new PassThrough(), { isTTY: false }),
+          waitTimeoutMs: 5000,
+        },
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (scenario === "git_unavailable") {
+        expect(report).toMatchObject({
+          exitCode: 1,
+          fileChecks: { status: "git_unavailable", cases: [] },
+        });
+        return;
+      }
+      if (scenario === "blocked_input") {
+        expect(report).toMatchObject({
+          exitCode: 3,
+          fileChecks: { status: "blocked_input" },
+        });
+        return;
+      }
+      if (scenario === "misplaced") {
+        expect(report.exitCode).toBe(1);
+        expect(report).toMatchObject({
+          fileChecks: {
+            status: "misplaced",
+            cases: expect.arrayContaining([
+              expect.objectContaining({
+                caseId: "subfolder",
+                misplaced: ["root"],
+              }),
+            ]),
+          },
+        });
+        return;
+      }
+      expect(report.exitCode).toBe(0);
+      expect(report).toMatchObject({
+        fileChecks: {
+          status: "ok",
+          cases: [
+            expect.objectContaining({ caseId: "root", expectedWritten: true, misplaced: [] }),
+            expect.objectContaining({ caseId: "subfolder", expectedWritten: true, misplaced: [] }),
+            expect.objectContaining({ caseId: "worktree", expectedWritten: true, misplaced: [] }),
+          ],
+        },
+      });
+    },
+  );
 });

@@ -15,6 +15,7 @@ import { requireSessionId } from "../src/domain/ids.js";
 import { loadLocalConfig } from "../src/store/local-config.js";
 import { compareSemver } from "../src/util/semver.js";
 import { compareAgyBaseline, compareCommands } from "./lib/agy-baseline.js";
+import { runFileWriteChecks, type FileWriteCheckOptions } from "./lib/probe-workspace.js";
 
 export async function probeQuotaSummary(enabled: boolean, version?: string, spawnImpl = spawn) {
   if (!enabled) return { state: "disabled" };
@@ -49,6 +50,7 @@ interface ProbeOptions {
   deadlineMs?: number;
   quotaEnabled?: boolean;
   remote?: typeof probeRemoteSummary;
+  fileCheckOptions?: FileWriteCheckOptions;
 }
 
 class ProbeFailure extends Error {}
@@ -107,7 +109,14 @@ async function probeSession(cwd: string, { spawnFn = spawn, deadlineMs = 15_000 
 }
 
 export async function runAgyProbe(argv: readonly string[], options: ProbeOptions = {}) {
-  if (argv.length) return { exitCode: 2, error: "invalid_invocation" };
+  let checkFiles = false;
+  for (const arg of argv) {
+    if (arg === "--check-files" && !checkFiles) {
+      checkFiles = true;
+    } else {
+      return { exitCode: 2, error: "invalid_invocation" };
+    }
+  }
   const quotaEnabled = options.quotaEnabled ?? loadLocalConfig().quotaEnabled;
   const availability = await (options.check ?? checkAgyAvailability)();
   if (!availability.ok) return { exitCode: 2, error: "preflight_failed" };
@@ -117,8 +126,24 @@ export async function runAgyProbe(argv: readonly string[], options: ProbeOptions
     const acp = await probeSession(cwd, options);
     const quota = await probeQuotaSummary(quotaEnabled, version, options.spawnFn);
     const remote = await (options.remote ?? probeRemoteSummary)();
+    const fileChecks = checkFiles
+      ? await runFileWriteChecks({
+          ...(options.spawnFn ? { spawnFn: options.spawnFn } : {}),
+          ...(version ? { agyVersion: version } : {}),
+          ...options.fileCheckOptions,
+        })
+      : undefined;
     const failed = ["error", "auth", "timeout"].includes(quota.state) || remote === "timeout";
-    return { exitCode: failed ? 1 : 0, version: version ?? "unknown", ...acp, quota, remote };
+    const exitCode =
+      fileChecks?.status === "blocked_input" ? 3 : failed || (fileChecks && fileChecks.status !== "ok") ? 1 : 0;
+    return {
+      exitCode,
+      version: version ?? "unknown",
+      ...acp,
+      quota,
+      remote,
+      ...(fileChecks ? { fileChecks } : {}),
+    };
   } catch (error) {
     const reason = error instanceof ProbeFailure ? error.message : "probe_failed";
     return { exitCode: reason === "blocked_input" ? 3 : 1, version: version ?? "unknown", error: reason };

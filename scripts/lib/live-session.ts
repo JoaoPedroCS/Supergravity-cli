@@ -1,0 +1,357 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Readable, Writable } from "node:stream";
+import { QuotaManager } from "../../src/acp/quota.js";
+import { isResolvedPathUnderRoot } from "../../src/acp/workspace.js";
+import { createInMemoryConfigStore } from "../../src/store/local-config.js";
+import { isRecord } from "../../src/util/guards.js";
+import { showControls } from "../../src/util/terminal-text.js";
+import {
+  createSessionDriver,
+  type DriverPermissionDecision,
+  type DriverPermissionDecisionCallback,
+  type DriverPermissionProposal,
+  type DriverStartResult,
+  type SessionDriver,
+  type SessionDriverOptions,
+} from "./session-driver.js";
+import { selectAllowOnceOption } from "./session-permission-policy.js";
+
+export const LIVE_WAIT_TIMEOUT_MS = 120_000;
+export const LIVE_PERMISSION_DECISION_TIMEOUT_MS = 60_000;
+
+export type TtyReadable = Readable & { isTTY?: boolean };
+export type TtyWritable = Writable & { isTTY?: boolean };
+
+const PATH_INPUT_KEYS = [
+  "path",
+  "filePath",
+  "file_path",
+  "targetFile",
+  "TargetFile",
+  "filename",
+  "file",
+  "destination",
+  "uri",
+] as const;
+
+const SHELL_INPUT_KEYS = ["command", "cmd", "commandLine", "CommandLine", "script"] as const;
+const SHELL_TOOL_RE = /\b(run_command|shell|bash|sh|zsh|powershell|cmd|exec|terminal)\b/i;
+
+export type PermissionTargetResult =
+  | { ok: true; resolvedPath: string; relativePath: string }
+  | {
+      ok: false;
+      reason: "shell_not_inferred" | "ambiguous_path" | "escaping_path" | "linked_path" | "disallowed_path";
+    };
+
+function extractCandidatePaths(request: DriverPermissionProposal): { paths: string[]; isShell: boolean } {
+  const found = new Set<string>();
+  let isShell = false;
+
+  const toolLabel = `${request.name ?? ""} ${request.title ?? ""}`;
+  if (SHELL_TOOL_RE.test(toolLabel)) {
+    isShell = true;
+  }
+
+  if (request.content) {
+    for (const item of request.content) {
+      if (item.kind === "diff" && item.path.trim()) {
+        found.add(item.path.trim());
+      }
+    }
+  }
+
+  if (isRecord(request.rawInput)) {
+    for (const key of SHELL_INPUT_KEYS) {
+      const value = request.rawInput[key];
+      if (typeof value === "string" && value.trim()) {
+        isShell = true;
+      }
+    }
+    for (const key of PATH_INPUT_KEYS) {
+      const value = request.rawInput[key];
+      if (typeof value === "string" && value.trim()) {
+        found.add(value.trim());
+      }
+    }
+  }
+
+  return { paths: [...found], isShell };
+}
+
+function hasSymlinkComponent(targetPath: string, rootDir: string): boolean {
+  const relative = path.relative(rootDir, targetPath);
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+    return false;
+  }
+  const parts = relative.split(path.sep).filter(Boolean);
+  let cursor = rootDir;
+  for (const part of parts) {
+    cursor = path.join(cursor, part);
+    const stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+export function resolvePermissionTarget(
+  request: DriverPermissionProposal,
+  workspaceDir: string,
+  options?: { allowedRelativePaths?: readonly string[] },
+): PermissionTargetResult {
+  const { paths, isShell } = extractCandidatePaths(request);
+  if (isShell) {
+    return { ok: false, reason: "shell_not_inferred" };
+  }
+  if (paths.length !== 1) {
+    return { ok: false, reason: "ambiguous_path" };
+  }
+
+  const realWorkspace = fs.realpathSync(workspaceDir);
+  const rawPath = paths[0]!;
+  const resolvedPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(realWorkspace, rawPath);
+
+  if (!isResolvedPathUnderRoot(resolvedPath, realWorkspace)) {
+    return { ok: false, reason: "escaping_path" };
+  }
+
+  if (hasSymlinkComponent(resolvedPath, realWorkspace)) {
+    return { ok: false, reason: "linked_path" };
+  }
+
+  let existingParent = path.dirname(resolvedPath);
+  while (existingParent !== path.dirname(existingParent) && !fs.existsSync(existingParent)) {
+    existingParent = path.dirname(existingParent);
+  }
+  try {
+    const realParent = fs.realpathSync(existingParent);
+    if (!isResolvedPathUnderRoot(realParent, realWorkspace)) {
+      return { ok: false, reason: "escaping_path" };
+    }
+  } catch {
+    return { ok: false, reason: "escaping_path" };
+  }
+
+  const relativePath = path.relative(realWorkspace, resolvedPath);
+  if (options?.allowedRelativePaths && !options.allowedRelativePaths.includes(relativePath)) {
+    return { ok: false, reason: "disallowed_path" };
+  }
+
+  return { ok: true, resolvedPath, relativePath };
+}
+
+function escapeMultiline(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => showControls(line))
+    .join("\n");
+}
+
+function formatPermissionPrompt(request: DriverPermissionProposal, target: PermissionTargetResult): string {
+  const lines: string[] = [
+    "",
+    `[permission] session=${showControls(request.sessionId)} tool=${showControls(request.name ?? "unknown")} id=${showControls(request.toolCallId)}`,
+  ];
+  if (request.title) {
+    lines.push(`title: ${showControls(request.title)}`);
+  }
+  lines.push(target.ok ? `target: ${showControls(target.resolvedPath)}` : `target: REJECTED (${target.reason})`);
+  if (request.content && request.content.length > 0) {
+    for (const item of request.content) {
+      if (item.kind === "text") {
+        lines.push(`content[text]:\n${escapeMultiline(item.text)}`);
+      } else {
+        lines.push(`content[diff] path=${showControls(item.path)}`);
+        if (item.oldText !== null) {
+          lines.push(`--- old ---\n${escapeMultiline(item.oldText)}`);
+        }
+        lines.push(`+++ new +++\n${escapeMultiline(item.newText)}`);
+      }
+    }
+  }
+  if (request.rawInput !== undefined) {
+    lines.push(`rawInput:\n${escapeMultiline(JSON.stringify(request.rawInput, null, 2))}`);
+  }
+  lines.push("Approve allow_once? [y/N]: ");
+  return lines.join("\n");
+}
+
+function drainBufferedInput(input: Readable): void {
+  if (typeof input.read === "function") {
+    while (input.read() !== null) {
+      // discard pre-buffered bytes so stale answers cannot approve a fresh request
+    }
+  }
+}
+
+export interface TerminalPermissionSupervisorOptions {
+  workspaceDir: string | ((request: DriverPermissionProposal) => string | null);
+  allowedRelativePaths?: readonly string[];
+  isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
+  input?: TtyReadable;
+  output?: TtyWritable;
+  timeoutMs?: number;
+}
+
+export function createTerminalPermissionSupervisor(
+  options: TerminalPermissionSupervisorOptions,
+): DriverPermissionDecisionCallback | undefined {
+  const input: TtyReadable = options.input ?? process.stdin;
+  const output: TtyWritable = options.output ?? process.stderr;
+  if (!input.isTTY || !output.isTTY) {
+    return undefined;
+  }
+
+  const timeoutMs = options.timeoutMs ?? LIVE_PERMISSION_DECISION_TIMEOUT_MS;
+  let queue: Promise<void> = Promise.resolve();
+
+  const evaluate = async (request: DriverPermissionProposal): Promise<DriverPermissionDecision> => {
+    if (options.isSessionAllowed && !options.isSessionAllowed(request)) {
+      return { action: "refuse", reason: "Session is not permitted to approve this request" };
+    }
+
+    const allowOnce = selectAllowOnceOption(request.options);
+    if (!allowOnce) {
+      return { action: "refuse", reason: "No allow_once permission option available" };
+    }
+
+    const workspaceDir =
+      typeof options.workspaceDir === "function" ? options.workspaceDir(request) : options.workspaceDir;
+    if (!workspaceDir) {
+      return { action: "refuse", reason: "No workspace directory available for permission target" };
+    }
+
+    const target = resolvePermissionTarget(
+      request,
+      workspaceDir,
+      options.allowedRelativePaths ? { allowedRelativePaths: options.allowedRelativePaths } : undefined,
+    );
+    if (!target.ok) {
+      return { action: "refuse", reason: `Rejected permission target: ${target.reason}` };
+    }
+
+    drainBufferedInput(input);
+    output.write(formatPermissionPrompt(request, target));
+
+    return await new Promise<DriverPermissionDecision>((resolve) => {
+      let buffer = "";
+      let settled = false;
+
+      const finish = (decision: DriverPermissionDecision) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        input.removeListener("data", onData);
+        input.removeListener("end", onClose);
+        input.removeListener("close", onClose);
+        resolve(decision);
+      };
+
+      const onData = (chunk: Buffer | string) => {
+        buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+        const nl = buffer.indexOf("\n");
+        if (nl === -1) return;
+        const answer = buffer.slice(0, nl).trim().toLowerCase();
+        if (answer === "y" || answer === "yes") {
+          finish({ action: "approve", optionId: allowOnce.optionId });
+        } else {
+          finish({ action: "refuse", reason: "Permission request refused by terminal supervisor" });
+        }
+      };
+
+      const onClose = () => {
+        finish({ action: "refuse", reason: "Terminal input closed before permission decision" });
+      };
+
+      const timer = setTimeout(() => {
+        finish({ action: "refuse", reason: `Terminal permission prompt timed out after ${timeoutMs}ms` });
+      }, timeoutMs);
+      timer.unref?.();
+
+      input.on("data", onData);
+      input.once("end", onClose);
+      input.once("close", onClose);
+      input.resume?.();
+    });
+  };
+
+  return (request) => {
+    const run = queue.then(() => evaluate(request));
+    queue = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  };
+}
+
+export interface LiveDriverBuildOptions extends SessionDriverOptions {
+  workspaceDir?: string | ((request: DriverPermissionProposal) => string | null);
+  allowedRelativePaths?: readonly string[];
+  isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
+  input?: TtyReadable;
+  output?: TtyWritable;
+}
+
+export function createDisabledQuotaManager(): QuotaManager {
+  return new QuotaManager({
+    configStore: createInMemoryConfigStore({ quotaEnabled: false }),
+  });
+}
+
+export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): SessionDriverOptions {
+  const {
+    workspaceDir,
+    allowedRelativePaths,
+    isSessionAllowed,
+    input,
+    output,
+    bounds,
+    bootstrapDeps,
+    onPermissionRequest,
+    ...rest
+  } = options;
+
+  const resolvedWorkspace = workspaceDir ?? rest.cwd;
+  const supervisor =
+    onPermissionRequest ??
+    (resolvedWorkspace
+      ? createTerminalPermissionSupervisor({
+          workspaceDir: resolvedWorkspace,
+          ...(allowedRelativePaths ? { allowedRelativePaths } : {}),
+          ...(isSessionAllowed ? { isSessionAllowed } : {}),
+          ...(input ? { input } : {}),
+          ...(output ? { output } : {}),
+          timeoutMs: bounds?.permissionDecisionTimeoutMs ?? LIVE_PERMISSION_DECISION_TIMEOUT_MS,
+        })
+      : undefined);
+
+  return {
+    ...rest,
+    bounds: {
+      waitTimeoutMs: LIVE_WAIT_TIMEOUT_MS,
+      permissionDecisionTimeoutMs: LIVE_PERMISSION_DECISION_TIMEOUT_MS,
+      ...bounds,
+    },
+    bootstrapDeps: {
+      ...bootstrapDeps,
+      quotaManager: bootstrapDeps?.quotaManager ?? createDisabledQuotaManager(),
+    },
+    ...(supervisor ? { onPermissionRequest: supervisor } : {}),
+  };
+}
+
+export async function withLiveDriver<T>(
+  options: LiveDriverBuildOptions,
+  fn: (driver: SessionDriver, started: DriverStartResult) => Promise<T>,
+): Promise<T> {
+  const driver = createSessionDriver(buildLiveDriverOptions(options));
+  try {
+    const started = await driver.start();
+    return await fn(driver, started);
+  } finally {
+    await driver.stop({ reason: "stop" }).catch(() => {});
+  }
+}
