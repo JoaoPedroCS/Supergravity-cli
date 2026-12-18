@@ -71,7 +71,7 @@ import {
   type FakeAgyHandlers,
   type RpcMessage,
 } from "../helpers/fake-agy.js";
-import { withPlatform } from "../helpers/env.js";
+import { hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { modelRunOptions } from "../helpers/model-runs.js";
 import {
   assertModelMatchesReal,
@@ -10152,7 +10152,7 @@ describe("live session supervision and file-write probe", () => {
     expect(opts.onPermissionRequest).toBeUndefined();
   });
 
-  it("terminal supervisor escapes controls, ignores stale input, requires allow_once, and handles refusal/timeout", async () => {
+  it("terminal supervisor requires per-request challenge consent, restores stdin on all exits, and handles refusal/timeout/stale decisions", async () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-sup-"));
     onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
 
@@ -10161,16 +10161,19 @@ describe("live session supervision and file-write probe", () => {
     const chunks: string[] = [];
     output.on("data", (c) => chunks.push(String(c)));
 
+    const extractChallenges = () =>
+      [...chunks.join("").matchAll(/Approve allow_once\? Enter ([a-f0-9]{6}) to approve/g)].map((m) => m[1]!);
+
+    const abortController = new AbortController();
     const supervisor = createTerminalPermissionSupervisor({
       workspaceDir: ws,
       input,
       output,
-      timeoutMs: 200,
+      timeoutMs: 250,
+      signal: abortController.signal,
     });
     expect(supervisor).toBeDefined();
 
-    // Stale pre-buffered "y\n" before prompt must be ignored
-    input.write("y\n");
     const req: DriverPermissionProposal = {
       sessionId: "sess-1",
       requestId: "req-1",
@@ -10193,8 +10196,9 @@ describe("live session supervision and file-write probe", () => {
       },
     };
 
-    const pending = supervisor!(req);
-    await vi.waitFor(() => expect(chunks.join("")).toContain("Approve allow_once?"));
+    input.write("y\n");
+    const stalePending = supervisor!(req);
+    await vi.waitFor(() => expect(extractChallenges().length).toBeGreaterThanOrEqual(1));
     const rendered = chunks.join("");
     expect(rendered).toContain("sess-1");
     expect(rendered).toContain("write_file");
@@ -10202,17 +10206,27 @@ describe("live session supervision and file-write probe", () => {
     expect(rendered).toContain(path.join(fs.realpathSync(ws), "sgy-probe.txt"));
     expect(rendered).toContain("PROBE");
 
-    // Fresh refusal after stale "y\n" was drained
-    input.write("n\n");
-    await expect(pending).resolves.toMatchObject({ action: "refuse" });
-
-    // Fresh approval selects allow_once
-    const approvePending = supervisor!({ ...req, requestId: "req-2" });
-    await vi.waitFor(() => expect(chunks.join("").split("Approve allow_once?").length).toBeGreaterThanOrEqual(3));
     input.write("y\n");
-    await expect(approvePending).resolves.toEqual({ action: "approve", optionId: "once" });
+    await expect(stalePending).resolves.toMatchObject({ action: "refuse" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
 
-    // Missing allow_once option refuses immediately
+    const firstChallenge = extractChallenges()[0]!;
+    const approvePending = supervisor!({ ...req, requestId: "req-2" });
+    await vi.waitFor(() => expect(extractChallenges().length).toBeGreaterThanOrEqual(2));
+    const secondChallenge = extractChallenges()[1]!;
+    expect(secondChallenge).not.toBe(firstChallenge);
+    input.write(`${secondChallenge}\n`);
+    await expect(approvePending).resolves.toEqual({ action: "approve", optionId: "once" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    const replayPending = supervisor!({ ...req, requestId: "req-replay" });
+    await vi.waitFor(() => expect(extractChallenges().length).toBeGreaterThanOrEqual(3));
+    input.write(`${secondChallenge}\n`);
+    await expect(replayPending).resolves.toMatchObject({ action: "refuse" });
+    expect(input.listenerCount("data")).toBe(0);
+
     await expect(
       supervisor!({
         ...req,
@@ -10221,12 +10235,117 @@ describe("live session supervision and file-write probe", () => {
       }),
     ).resolves.toMatchObject({ action: "refuse" });
 
-    // Timeout when no fresh answer arrives
     await expect(supervisor!({ ...req, requestId: "req-4" })).resolves.toMatchObject({
       action: "refuse",
       reason: expect.stringMatching(/timed out/i),
     });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    const queuedA = supervisor!({ ...req, requestId: "req-5" });
+    const queuedB = supervisor!({ ...req, requestId: "req-6" });
+    await vi.waitFor(() => expect(extractChallenges().length).toBeGreaterThanOrEqual(5));
+    abortController.abort();
+    await expect(queuedA).resolves.toMatchObject({ action: "refuse" });
+    await expect(queuedB).resolves.toMatchObject({ action: "refuse" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
   });
+
+  it.runIf(isPosix && hasCommand("python3"))(
+    "terminal supervisor rejects stale kernel PTY y+newline, approves fresh challenge, and exits without hanging",
+    async () => {
+      const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-pty-sup-"));
+      onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+
+      const liveSessionUrl = new URL("../../scripts/lib/live-session.ts", import.meta.url).href;
+      const childScript = path.join(ws, "pty-child.mjs");
+      fs.writeFileSync(
+        childScript,
+        `import { createTerminalPermissionSupervisor } from ${JSON.stringify(liveSessionUrl)};
+const supervisor = createTerminalPermissionSupervisor({ workspaceDir: ${JSON.stringify(ws)}, timeoutMs: 1500 });
+const makeReq = (requestId) => ({
+  sessionId: "sess-pty",
+  requestId,
+  toolCallId: "tc-" + requestId,
+  name: "write_file",
+  rawInput: { path: "sgy-probe.txt" },
+  options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+  proposal: { sessionId: "sess-pty", toolCallId: "tc-" + requestId, options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }] },
+});
+const d1 = await supervisor(makeReq("r1"));
+const d2 = await supervisor(makeReq("r2"));
+const d3 = await supervisor(makeReq("r3"));
+process.stdout.write(JSON.stringify([d1, d2, d3]) + "\\n");
+`,
+        "utf8",
+      );
+
+      const pyDriver = `
+import os, pty, re, select, subprocess, sys, time
+
+master, slave = pty.openpty()
+# Pre-load kernel TTY buffer BEFORE child starts prompting
+os.write(master, b"y\\n")
+time.sleep(0.2)
+
+proc = subprocess.Popen(
+    sys.argv[1:],
+    stdin=slave,
+    stdout=subprocess.PIPE,
+    stderr=slave,
+    close_fds=True,
+)
+os.close(slave)
+
+buf = b""
+approved_second = False
+deadline = time.monotonic() + 15.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            chunk = b""
+        if chunk:
+            buf += chunk
+            matches = re.findall(rb"Approve allow_once\\? Enter ([a-f0-9]{6}) to approve", buf)
+            if len(matches) >= 2 and not approved_second:
+                approved_second = True
+                os.write(master, matches[1] + b"\\n")
+    if proc.poll() is not None:
+        break
+
+os.close(master)
+out = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
+rc = proc.wait(timeout=2) if proc.poll() is None else proc.returncode
+sys.stdout.write(f"RC={rc}\\nOUT={out}")
+`;
+
+      const result = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
+        const proc = nodeSpawn("python3", ["-c", pyDriver, process.execPath, "--import", "tsx", childScript], {
+          cwd: process.cwd(),
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        proc.stdout.on("data", (d) => (stdout += String(d)));
+        proc.stderr.on("data", (d) => (stderr += String(d)));
+        proc.on("error", reject);
+        proc.on("close", (code) => resolve({ stdout, stderr, code }));
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("RC=0\n");
+      const jsonLine = result.stdout.split("OUT=")[1]?.trim() ?? "";
+      const decisions = JSON.parse(jsonLine) as DriverPermissionDecision[];
+      expect(decisions[0]).toMatchObject({ action: "refuse" });
+      expect(decisions[1]).toEqual({ action: "approve", optionId: "once" });
+      expect(decisions[2]).toMatchObject({ action: "refuse", reason: expect.stringMatching(/timed out/i) });
+    },
+    20_000,
+  );
 
   it.each(["ok", "misplaced", "blocked_input", "git_unavailable"] as const)(
     "runAgyProbe --check-files reports %s cleanly",
@@ -10609,9 +10728,13 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
       const input = Object.assign(new PassThrough(), { isTTY: mode === "supervised" });
       const output = Object.assign(new PassThrough(), { isTTY: mode === "supervised" });
       if (mode === "supervised") {
+        let promptBuf = "";
         output.on("data", (chunk) => {
-          if (String(chunk).includes("Approve allow_once?")) {
-            input.write("y\n");
+          promptBuf += String(chunk);
+          const match = /Approve allow_once\? Enter ([a-f0-9]{6}) to approve/.exec(promptBuf);
+          if (match) {
+            promptBuf = "";
+            input.write(`${match[1]}\n`);
           }
         });
       }

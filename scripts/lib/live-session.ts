@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -20,7 +21,7 @@ import { selectAllowOnceOption } from "./session-permission-policy.js";
 export const LIVE_WAIT_TIMEOUT_MS = 120_000;
 export const LIVE_PERMISSION_DECISION_TIMEOUT_MS = 60_000;
 
-export type TtyReadable = Readable & { isTTY?: boolean };
+export type TtyReadable = Readable & { isTTY?: boolean; ref?: () => void; unref?: () => void };
 export type TtyWritable = Writable & { isTTY?: boolean };
 
 const PATH_INPUT_KEYS = [
@@ -149,7 +150,11 @@ function escapeMultiline(text: string): string {
     .join("\n");
 }
 
-function formatPermissionPrompt(request: DriverPermissionProposal, target: PermissionTargetResult): string {
+function formatPermissionPrompt(
+  request: DriverPermissionProposal,
+  target: PermissionTargetResult,
+  challenge: string,
+): string {
   const lines: string[] = [
     "",
     `[permission] session=${showControls(request.sessionId)} tool=${showControls(request.name ?? "unknown")} id=${showControls(request.toolCallId)}`,
@@ -174,15 +179,13 @@ function formatPermissionPrompt(request: DriverPermissionProposal, target: Permi
   if (request.rawInput !== undefined) {
     lines.push(`rawInput:\n${escapeMultiline(JSON.stringify(request.rawInput, null, 2))}`);
   }
-  lines.push("Approve allow_once? [y/N]: ");
+  lines.push(`Approve allow_once? Enter ${challenge} to approve (anything else refuses): `);
   return lines.join("\n");
 }
 
 function drainBufferedInput(input: Readable): void {
   if (typeof input.read === "function") {
-    while (input.read() !== null) {
-      // discard pre-buffered bytes so stale answers cannot approve a fresh request
-    }
+    while (input.read() !== null) {}
   }
 }
 
@@ -193,6 +196,7 @@ export interface TerminalPermissionSupervisorOptions {
   input?: TtyReadable;
   output?: TtyWritable;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export function createTerminalPermissionSupervisor(
@@ -208,6 +212,10 @@ export function createTerminalPermissionSupervisor(
   let queue: Promise<void> = Promise.resolve();
 
   const evaluate = async (request: DriverPermissionProposal): Promise<DriverPermissionDecision> => {
+    if (options.signal?.aborted) {
+      return { action: "refuse", reason: "Permission supervisor aborted" };
+    }
+
     if (options.isSessionAllowed && !options.isSessionAllowed(request)) {
       return { action: "refuse", reason: "Session is not permitted to approve this request" };
     }
@@ -232,7 +240,13 @@ export function createTerminalPermissionSupervisor(
       return { action: "refuse", reason: `Rejected permission target: ${target.reason}` };
     }
 
+    if (input.destroyed || input.readableEnded) {
+      return { action: "refuse", reason: "Terminal input closed before permission decision" };
+    }
+
     drainBufferedInput(input);
+    const challenge = crypto.randomBytes(3).toString("hex");
+    const wasFlowing = input.readableFlowing === true;
 
     return await new Promise<DriverPermissionDecision>((resolve) => {
       let buffer = "";
@@ -245,6 +259,12 @@ export function createTerminalPermissionSupervisor(
         input.removeListener("data", onData);
         input.removeListener("end", onClose);
         input.removeListener("close", onClose);
+        input.removeListener("error", onClose);
+        options.signal?.removeEventListener("abort", onAbort);
+        if (!wasFlowing) {
+          input.pause?.();
+          input.unref?.();
+        }
         resolve(decision);
       };
 
@@ -252,8 +272,8 @@ export function createTerminalPermissionSupervisor(
         buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
         const nl = buffer.indexOf("\n");
         if (nl === -1) return;
-        const answer = buffer.slice(0, nl).trim().toLowerCase();
-        if (answer === "y" || answer === "yes") {
+        const answer = buffer.slice(0, nl).replace(/\r$/, "").trim().toLowerCase();
+        if (answer === challenge) {
           finish({ action: "approve", optionId: allowOnce.optionId });
         } else {
           finish({ action: "refuse", reason: "Permission request refused by terminal supervisor" });
@@ -264,6 +284,10 @@ export function createTerminalPermissionSupervisor(
         finish({ action: "refuse", reason: "Terminal input closed before permission decision" });
       };
 
+      const onAbort = () => {
+        finish({ action: "refuse", reason: "Permission supervisor aborted" });
+      };
+
       const timer = setTimeout(() => {
         finish({ action: "refuse", reason: `Terminal permission prompt timed out after ${timeoutMs}ms` });
       }, timeoutMs);
@@ -272,8 +296,17 @@ export function createTerminalPermissionSupervisor(
       input.on("data", onData);
       input.once("end", onClose);
       input.once("close", onClose);
+      input.once("error", onClose);
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (!wasFlowing) {
+        input.ref?.();
+      }
       input.resume?.();
-      output.write(formatPermissionPrompt(request, target));
+      try {
+        output.write(formatPermissionPrompt(request, target, challenge));
+      } catch {
+        finish({ action: "refuse", reason: "Terminal output closed before permission decision" });
+      }
     });
   };
 
@@ -293,6 +326,7 @@ export interface LiveDriverBuildOptions extends SessionDriverOptions {
   isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
   input?: TtyReadable;
   output?: TtyWritable;
+  supervisorSignal?: AbortSignal;
 }
 
 export function createDisabledQuotaManager(): QuotaManager {
@@ -308,6 +342,7 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
     isSessionAllowed,
     input,
     output,
+    supervisorSignal,
     bounds,
     bootstrapDeps,
     onPermissionRequest,
@@ -324,6 +359,7 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
           ...(isSessionAllowed ? { isSessionAllowed } : {}),
           ...(input ? { input } : {}),
           ...(output ? { output } : {}),
+          ...(supervisorSignal ? { signal: supervisorSignal } : {}),
           timeoutMs: bounds?.permissionDecisionTimeoutMs ?? LIVE_PERMISSION_DECISION_TIMEOUT_MS,
         })
       : undefined);
@@ -347,11 +383,16 @@ export async function withLiveDriver<T>(
   options: LiveDriverBuildOptions,
   fn: (driver: SessionDriver, started: DriverStartResult) => Promise<T>,
 ): Promise<T> {
-  const driver = createSessionDriver(buildLiveDriverOptions(options));
+  const supervisorAbort = new AbortController();
+  const signal = options.supervisorSignal
+    ? AbortSignal.any([options.supervisorSignal, supervisorAbort.signal])
+    : supervisorAbort.signal;
+  const driver = createSessionDriver(buildLiveDriverOptions({ ...options, supervisorSignal: signal }));
   try {
     const started = await driver.start();
     return await fn(driver, started);
   } finally {
+    supervisorAbort.abort();
     await driver.stop({ reason: "stop" }).catch(() => {});
   }
 }
