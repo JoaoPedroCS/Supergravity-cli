@@ -10604,6 +10604,167 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
     expect(await runOrchestratorEval([], { check })).toMatchObject({ exitCode: 2, error: "preflight_failed" });
   });
 
+  it.each([
+    [
+      "main run with only 'other' model and no effort",
+      "only-other",
+      [] as readonly string[],
+      ["step4-tool-list"] as readonly string[],
+    ],
+    [
+      "main run missing builder model in catalog",
+      "missing-builder",
+      [] as readonly string[],
+      ["step4-tool-list"] as readonly string[],
+    ],
+    [
+      "main run with silent builder fallback",
+      "builder-fallback",
+      [] as readonly string[],
+      ["step6-explicit-hello"] as readonly string[],
+    ],
+    [
+      "lifecycle run with only 'other' model and no effort",
+      "only-other",
+      ["--lifecycle"] as readonly string[],
+      [] as readonly string[],
+    ],
+  ] as const)("runOrchestratorEval reports settings_unavailable for %s", async (_label, scenario, argv, caseIds) => {
+    let seq = 0;
+    const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+    const server = new FakeAgyServer({
+      onSessionNew(msg, child) {
+        const id = `cfg-s-${++seq}`;
+        const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+        if (servers.length > 0 && servers[0]?.env) {
+          const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+          mcpBySession.set(id, {
+            port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+            token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+            slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+          });
+        }
+        if (scenario === "only-other") {
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "other",
+              availableModels: [{ modelId: "other", name: "Other" }],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+            ],
+          });
+          return;
+        }
+        const availableModels =
+          scenario === "missing-builder"
+            ? [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }]
+            : [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ];
+        const isBuilder = servers.length === 0;
+        const thoughtOptions =
+          scenario === "builder-fallback" && isBuilder
+            ? {
+                currentValue: "high",
+                options: [{ value: "high", name: "High" }],
+              }
+            : {
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              };
+        child.respond(msg.id!, {
+          ...defaultSessionNewPayload(id),
+          models: {
+            currentModelId: "gemini-4-neon",
+            availableModels,
+          },
+          configOptions: [
+            {
+              id: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+            {
+              id: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              ...thoughtOptions,
+            },
+          ],
+        });
+      },
+      onSessionPrompt(msg, child) {
+        const sessionId = String(msg.params?.sessionId ?? "");
+        const mcp = mcpBySession.get(sessionId);
+        if (scenario === "builder-fallback" && mcp) {
+          const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+          let buf = "";
+          socket.setEncoding("utf8");
+          socket.once("connect", () => {
+            socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+            socket.write(
+              `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+            );
+            socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+            socket.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                id: 3,
+                method: "tools/call",
+                params: { name: "delegate_task", arguments: { task: "Write hello.txt" } },
+              })}\n`,
+            );
+          });
+          socket.on("data", (chunk) => {
+            buf += chunk;
+            for (const line of buf.split("\n")) {
+              if (!line.trim()) continue;
+              try {
+                const parsed = JSON.parse(line) as { id?: number };
+                if (parsed.id === 3) {
+                  socket.destroy();
+                  child.respond(msg.id!, { stopReason: "end_turn" });
+                }
+              } catch {}
+            }
+          });
+          return;
+        }
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const report = await runOrchestratorEval(argv, {
+      check: async () => ({ ok: true as const, version: "1.5.25" }),
+      spawnFn: server.spawnFn,
+      caseIds,
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+      waitTimeoutMs: 5000,
+    });
+
+    expect(server.invariantErrors).toEqual([]);
+    if (argv.includes("--lifecycle")) {
+      expect(report.lifecycle?.length).toBeGreaterThan(0);
+      expect(report.lifecycle?.every((item) => item.status === "settings_unavailable")).toBe(true);
+    } else {
+      expect(report.exitCode).toBe(1);
+      expect(report.cases?.[0]?.status).toBe("settings_unavailable");
+      expect(report.score?.complete).toBe(false);
+    }
+  });
+
   it.each(["supervised", "unattended"] as const)(
     "runOrchestratorEval explicit case handles %s Builder write while Planner turn stays open",
     async (mode) => {

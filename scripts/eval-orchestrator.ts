@@ -12,8 +12,8 @@ import type {
   CorrelatedTaskObservation,
   OrchestratorObservationSnapshot,
 } from "../src/acp/orchestrator-observer.js";
-import type { EffortLevel } from "../src/domain/models.js";
-import type { SessionUsageTotals, ToolCallKind, ToolCallStatus } from "../src/types/acp.js";
+import { baseModelId, type EffortLevel } from "../src/domain/models.js";
+import type { SessionState, SessionUsageTotals, ToolCallKind, ToolCallStatus } from "../src/types/acp.js";
 import { errorMessage, isRecord } from "../src/util/guards.js";
 import { stripTerminalControls } from "../src/util/terminal-text.js";
 import fixtureData from "../tests/fixtures/orchestrator-v1.json" with { type: "json" };
@@ -225,9 +225,98 @@ function isWriteTool(name: string | undefined, kind: ToolCallKind | undefined): 
   return Boolean(name && /\b(write|edit|create|patch|save)\b/i.test(name));
 }
 
+interface EvalProfile {
+  plannerModel: string;
+  plannerEffort: EffortLevel;
+  builderModel: string;
+  builderEffort: EffortLevel;
+}
+
+function verifyBuilderCatalogAvailable(session: SessionState | undefined, profile: EvalProfile): string[] {
+  if (!session) {
+    return ["Planner session not found in store"];
+  }
+  const reasons: string[] = [];
+  const builderBase = baseModelId(profile.builderModel);
+  const modelListed =
+    session.availableModels.length === 0
+      ? baseModelId(session.modelId) === builderBase
+      : session.availableModels.some(
+          (m) => m.modelId === profile.builderModel || baseModelId(m.modelId) === builderBase,
+        );
+  if (!modelListed) {
+    reasons.push(`Builder model '${profile.builderModel}' is not advertised by agy`);
+  }
+
+  const levels =
+    session.modelThoughtLevels?.[profile.builderModel] ?? session.modelThoughtLevels?.[builderBase] ?? null;
+  const hasCatalog = levels !== null || session.availableThoughtLevels.length > 0;
+  const effortListed = !hasCatalog
+    ? session.thoughtLevel === profile.builderEffort
+    : levels !== null
+      ? levels.includes(profile.builderEffort)
+      : session.availableThoughtLevels.some((l) => l.value === profile.builderEffort);
+  if (!effortListed) {
+    reasons.push(`Builder effort '${profile.builderEffort}' is not advertised for model '${profile.builderModel}'`);
+  }
+  return reasons;
+}
+
+function verifyObservedSessionSettings(sessions: readonly SessionEvidence[], profile: EvalProfile): string[] {
+  const reasons: string[] = [];
+  const plannerBase = baseModelId(profile.plannerModel);
+  const builderBase = baseModelId(profile.builderModel);
+  for (const session of sessions) {
+    if (session.role === "planner") {
+      if (!session.modelId || baseModelId(session.modelId) !== plannerBase) {
+        reasons.push(
+          `Planner session '${session.sessionId}' effective model '${session.modelId ?? ""}' does not match '${profile.plannerModel}'`,
+        );
+      }
+      if (session.effort !== profile.plannerEffort) {
+        reasons.push(
+          `Planner session '${session.sessionId}' effective effort '${session.effort ?? ""}' does not match '${profile.plannerEffort}'`,
+        );
+      }
+    } else if (session.role === "builder") {
+      if (!session.modelId || baseModelId(session.modelId) !== builderBase) {
+        reasons.push(
+          `Builder session '${session.sessionId}' effective model '${session.modelId ?? ""}' does not match '${profile.builderModel}'`,
+        );
+      }
+      if (session.effort !== profile.builderEffort) {
+        reasons.push(
+          `Builder session '${session.sessionId}' effective effort '${session.effort ?? ""}' does not match '${profile.builderEffort}'`,
+        );
+      }
+    }
+  }
+  return reasons;
+}
+
+function collectSessionEvidence(
+  allSessions: readonly SessionState[],
+  plannerSessionId: string | undefined,
+  lastUsageBySession: ReadonlyMap<string, SessionUsageTotals>,
+): SessionEvidence[] {
+  const sessions: SessionEvidence[] = [];
+  for (const session of allSessions) {
+    const lastUsage = lastUsageBySession.get(session.sessionId);
+    sessions.push({
+      sessionId: session.sessionId,
+      role: session.role ?? (session.sessionId === plannerSessionId ? "planner" : "unknown"),
+      modelId: session.modelId,
+      effort: session.thoughtLevel,
+      modeId: session.modeId,
+      ...(lastUsage ? { lastUsage } : {}),
+    });
+  }
+  return sessions;
+}
+
 async function runSingleCase(
   entry: FixtureCase,
-  profile: { plannerModel: string; plannerEffort: EffortLevel; builderModel: string; builderEffort: EffortLevel },
+  profile: EvalProfile,
   agyVersion: string | undefined,
   options: OrchestratorEvalOptions,
 ): Promise<CaseEvidence> {
@@ -272,6 +361,8 @@ async function runSingleCase(
         ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
         settings: {
           role: "planner",
+          modelId: profile.plannerModel,
+          effort: profile.plannerEffort,
           orchestrator: {
             enabled: true,
             planner: { model: profile.plannerModel, effort: profile.plannerEffort },
@@ -296,6 +387,10 @@ async function runSingleCase(
       },
       async (driver, started) => {
         plannerSessionId = started.sessionId;
+        const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(plannerSessionId), profile);
+        if (catalogReasons.length > 0) {
+          throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
+        }
         const unsubscribe = driver.subscribe((event) => {
           if (event.type === "tool_call") {
             toolCalls.push({
@@ -347,17 +442,15 @@ async function runSingleCase(
           }
         } finally {
           observations = driver.getOrchestratorObservations();
-          const allSessions = driver.engine?.store.listSessions() ?? [];
-          for (const session of allSessions) {
-            const lastUsage = lastUsageBySession.get(session.sessionId);
-            sessions.push({
-              sessionId: session.sessionId,
-              role: session.role ?? (session.sessionId === plannerSessionId ? "planner" : "unknown"),
-              modelId: session.modelId,
-              effort: session.thoughtLevel,
-              modeId: session.modeId,
-              ...(lastUsage ? { lastUsage } : {}),
-            });
+          sessions.push(
+            ...collectSessionEvidence(driver.engine?.store.listSessions() ?? [], plannerSessionId, lastUsageBySession),
+          );
+          if (status === "ok") {
+            const effectiveReasons = verifyObservedSessionSettings(sessions, profile);
+            if (effectiveReasons.length > 0) {
+              status = "settings_unavailable";
+              errorText = sanitizeSnippet(effectiveReasons.join("; "));
+            }
           }
           unsubscribe();
         }
@@ -410,7 +503,7 @@ async function runSingleCase(
 }
 
 async function runLifecycleCases(
-  profile: { plannerModel: string; plannerEffort: EffortLevel; builderModel: string; builderEffort: EffortLevel },
+  profile: EvalProfile,
   agyVersion: string | undefined,
   options: OrchestratorEvalOptions,
 ): Promise<LifecycleCaseResult[]> {
@@ -425,6 +518,8 @@ async function runLifecycleCases(
     ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
     settings: {
       role: "planner" as const,
+      modelId: profile.plannerModel,
+      effort: profile.plannerEffort,
       orchestrator: {
         enabled: true,
         planner: { model: profile.plannerModel, effort: profile.plannerEffort },
@@ -461,7 +556,12 @@ async function runLifecycleCases(
       let completionNotices = 0;
       let taskStatusMatchedId = false;
       let blocked = false;
+      let settingsError: string | undefined;
       await withLiveDriver(makeDriverOpts(caseDir, false), async (driver, started) => {
+        const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
+        if (catalogReasons.length > 0) {
+          throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
+        }
         const unsub = driver.subscribe((event) => {
           if (event.type === "child_completed" && event.sessionId === started.sessionId) {
             completionNotices += 1;
@@ -496,16 +596,24 @@ async function runLifecycleCases(
           );
           if (!taskStatusMatchedId) unobserved.push("task_status_matching_id");
         } finally {
+          const effectiveReasons = verifyObservedSessionSettings(
+            collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
+            profile,
+          );
+          if (effectiveReasons.length > 0) {
+            settingsError = sanitizeSnippet(effectiveReasons.join("; "));
+          }
           unsub();
         }
       });
       results.push({
         id: "background-follow-up",
-        status: blocked ? "blocked_input" : "ok",
+        status: blocked ? "blocked_input" : settingsError ? "settings_unavailable" : "ok",
         parentReleasedBeforeFollowUp,
         completionNotices,
         taskStatusMatchedId,
         unobservedTransitions: unobserved,
+        ...(settingsError ? { error: settingsError } : {}),
       });
     } catch (error) {
       results.push({
@@ -527,7 +635,12 @@ async function runLifecycleCases(
     try {
       let cancelledTerminalStatus: string | null = null;
       let blocked = false;
+      let settingsError: string | undefined;
       await withLiveDriver(makeDriverOpts(caseDir, false), async (driver, started) => {
+        const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
+        if (catalogReasons.length > 0) {
+          throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
+        }
         const unsub = driver.subscribe((event) => {
           if (event.type === "blocked_input") blocked = true;
         });
@@ -545,14 +658,22 @@ async function runLifecycleCases(
             }
           }
         } finally {
+          const effectiveReasons = verifyObservedSessionSettings(
+            collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
+            profile,
+          );
+          if (effectiveReasons.length > 0) {
+            settingsError = sanitizeSnippet(effectiveReasons.join("; "));
+          }
           unsub();
         }
       });
       results.push({
         id: "background-cancel",
-        status: blocked ? "blocked_input" : "ok",
+        status: blocked ? "blocked_input" : settingsError ? "settings_unavailable" : "ok",
         cancelledTerminalStatus,
         unobservedTransitions: unobserved,
+        ...(settingsError ? { error: settingsError } : {}),
       });
     } catch (error) {
       results.push({
@@ -575,7 +696,12 @@ async function runLifecycleCases(
     try {
       let builderContinuedDuringKeepalive = false;
       let blocked = false;
+      let settingsError: string | undefined;
       await withLiveDriver(makeDriverOpts(caseDir, true), async (driver, started) => {
+        const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
+        if (catalogReasons.length > 0) {
+          throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
+        }
         const unsub = driver.subscribe((event) => {
           if (event.type === "blocked_input") blocked = true;
         });
@@ -588,14 +714,22 @@ async function runLifecycleCases(
             obs.children.some((c) => c.parentSessionId === started.sessionId && c.lastStatus !== "cancelled");
           if (!builderContinuedDuringKeepalive) unobserved.push("builder_continued_during_keepalive");
         } finally {
+          const effectiveReasons = verifyObservedSessionSettings(
+            collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
+            profile,
+          );
+          if (effectiveReasons.length > 0) {
+            settingsError = sanitizeSnippet(effectiveReasons.join("; "));
+          }
           unsub();
         }
       });
       results.push({
         id: "keepalive-preemption",
-        status: blocked ? "blocked_input" : "ok",
+        status: blocked ? "blocked_input" : settingsError ? "settings_unavailable" : "ok",
         builderContinuedDuringKeepalive,
         unobservedTransitions: unobserved,
+        ...(settingsError ? { error: settingsError } : {}),
       });
     } catch (error) {
       results.push({
