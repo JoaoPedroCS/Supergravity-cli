@@ -1144,7 +1144,7 @@ describe("ACP protocol & AcpClient", () => {
     const { server, store, client } = createConnectedClient(
       {
         onSessionPrompt: (msg, child) => {
-          child.notify("session/update", {
+          child.notifyMalformed("session/update", {
             sessionId: "s-1",
             update: {
               sessionUpdate: "tool_call",
@@ -3280,7 +3280,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
                 });
                 return;
               }
-              child.respond(msg.id!, null);
+              child.respond(msg.id!, {});
             },
           },
           { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
@@ -3483,10 +3483,10 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           },
           onSessionClose: (msg, child) => {
             if (String(msg.params?.sessionId) !== ctx.parentId) {
-              releaseChildClose = () => child.respond(msg.id!, null);
+              releaseChildClose = () => child.respond(msg.id!, {});
               return;
             }
-            child.respond(msg.id!, null);
+            child.respond(msg.id!, {});
           },
         });
         await ctx.mcp.listTools();
@@ -9990,5 +9990,29 @@ describe("headless runner and NDJSON events (in-process over createConnectedClie
     const snapshot = observer.snapshot();
     expect(snapshot.slots).toMatchObject([{ slotId: "slot-late-2", disconnected: true }]);
     expect(snapshot.bridgeCalls).toMatchObject([{ slotId: "slot-late-1", status: "completed" }]);
+  });
+});
+
+describe("fake agy outgoing contract", () => {
+  it("matches out-of-order replies by child and ID and limits malformed input to one message", () => {
+    const server = new FakeAgyServer({ onMessage: () => true });
+    for (let i = 0; i < 2; i++) server.spawnFn("agy", ["acp"]);
+    const first = server.children[0]!;
+    const second = server.children[1]!;
+    function request(child: FakeChildProcess, method: string, id: number) {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, id })}\n`);
+    }
+    request(first, "session/new", 1);
+    request(first, "session/load", 2);
+    request(second, "session/prompt", 1);
+    first.respond(2, {});
+    expect(() => second.respond(1, { sessionId: "wrong" })).toThrow("session/prompt.stopReason");
+    second.respond(1, { stopReason: "end_turn", extra: true });
+    expect(() => first.respond(1, {})).toThrow("session/new.sessionId");
+    first.respondMalformed(1, {});
+    const params = { sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: 2 } };
+    first.notifyMalformed("session/update", params);
+    expect(() => first.notify("session/update", params)).toThrow("session/update.update.toolCallId");
+    expect(server.invariantErrors).toEqual([]);
   });
 });

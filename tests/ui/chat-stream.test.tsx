@@ -3964,6 +3964,7 @@ describe("tool call viewer (/view) over the real App", () => {
     await update({
       sessionUpdate: "tool_call",
       toolCallId: "ask",
+      title: "Ask",
       name: "ask_question",
       status: "pending",
       args: { questions: [{ question: "Which color?", options: ["Red", "Blue"] }] },
