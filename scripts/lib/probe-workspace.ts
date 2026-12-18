@@ -58,7 +58,7 @@ export async function createProbeGitFixture(options: ProbeGitFixtureOptions = {}
   const cleanEnv = cleanGitEnv(baseEnv);
 
   const rawDir = await mkdtemp(path.join(os.tmpdir(), "sgy-probe-git-"));
-  const rootDir = fs.realpathSync(rawDir);
+  const rootDir = fs.realpathSync.native(rawDir);
   const cleanup = async () => {
     await rm(rootDir, { recursive: true, force: true });
   };

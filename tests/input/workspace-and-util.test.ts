@@ -1412,6 +1412,7 @@ describe("probe workspace and permission target checks", () => {
       if (!fixture.available) return;
       const { rootDir, subDir, worktreeDir, inheritedGitEnv } = fixture;
       try {
+        expect(rootDir).toBe(fs.realpathSync.native(rootDir));
         expect(fs.existsSync(path.join(rootDir, ".git"))).toBe(true);
         expect(fs.existsSync(subDir)).toBe(true);
         expect(fs.existsSync(worktreeDir)).toBe(true);

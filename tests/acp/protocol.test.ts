@@ -53,6 +53,7 @@ import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { formatCliStartupError } from "../../src/cli.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
 import { createSessionWithDefaults, newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
+import { runGit } from "../../src/git/git-command.js";
 import * as sessionSettings from "../../src/acp/session-settings.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import {
@@ -10410,9 +10411,12 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}")
         remote: async () => "inactive",
         quotaEnabled: false,
         fileCheckOptions: {
-          ...(scenario === "git_unavailable"
-            ? { runGitImpl: async () => ({ ok: false as const, reason: "missing-git" as const, stderr: "" }) }
-            : {}),
+          runGitImpl: async (args, options) => {
+            if (scenario === "git_unavailable") return { ok: false, reason: "missing-git", stderr: "" };
+            const result = await runGit(args, options);
+            expect.soft(result, `git ${args.join(" ")}`).toEqual(expect.objectContaining({ ok: true }));
+            return result;
+          },
           input: Object.assign(new PassThrough(), { isTTY: false }),
           output: Object.assign(new PassThrough(), { isTTY: false }),
           waitTimeoutMs: 5000,
@@ -10458,8 +10462,8 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}")
         });
         return;
       }
-      expect(report.exitCode).toBe(0);
       expect(report).toMatchObject({
+        exitCode: 0,
         fileChecks: {
           status: "ok",
           cases: [
