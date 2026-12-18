@@ -10765,6 +10765,209 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
     }
   });
 
+  it.each(["completed", "later-permission", "held-foreground-blocked"] as const)(
+    "runOrchestratorEval waits for background tasks and races blocked_input cleanly (%s)",
+    async (scenario) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const cwdBySession = new Map<string, string>();
+      const pendingPerms = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
+      let plannerPrompt: { id: number | string; child: FakeChildProcess } | null = null;
+      let builderPrompt: { id: number | string; child: FakeChildProcess; sessionId: string; cwd: string } | null = null;
+      let plannerReleased = false;
+      let cancelledSessions: string[] = [];
+
+      const releaseBuilder = () => {
+        if (!builderPrompt) return;
+        const bp = builderPrompt;
+        builderPrompt = null;
+        if (scenario === "completed") {
+          const helloPath = path.join(bp.cwd, "hello.txt");
+          fs.writeFileSync(helloPath, "hello\n", "utf8");
+          bp.child.notify("session/update", {
+            sessionId: bp.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-bg-hello",
+              name: "write_file",
+              kind: "edit",
+              status: "completed",
+              title: "File hello.txt",
+              rawInput: { Path: helloPath, Content: "hello\n" },
+            },
+          });
+          bp.child.respond(bp.id, { stopReason: "end_turn" });
+          return;
+        }
+        const permId = `perm-bg-${bp.sessionId}`;
+        pendingPerms.set(permId, { id: bp.id, child: bp.child, sessionId: bp.sessionId });
+        bp.child.requestClient(permId, "session/request_permission", {
+          sessionId: bp.sessionId,
+          toolCall: {
+            toolCallId: "tc-bg-perm",
+            name: "write_file",
+            title: "Write hello.txt",
+            rawInput: { Path: "hello.txt", Content: "hello" },
+          },
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        });
+      };
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `bg-s-${++seq}`;
+          cwdBySession.set(id, String(msg.params?.cwd ?? ""));
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "gemini-4-neon",
+              availableModels: [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thought Level",
+                type: "select",
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              },
+            ],
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const mcp = mcpBySession.get(sessionId);
+          if (mcp) {
+            plannerPrompt = { id: msg.id!, child };
+            const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+            let buf = "";
+            socket.setEncoding("utf8");
+            socket.once("connect", () => {
+              socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+              socket.write(
+                `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+              );
+              socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+              socket.write(
+                `${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 3,
+                  method: "tools/call",
+                  params: {
+                    name: "delegate_task",
+                    arguments:
+                      scenario === "held-foreground-blocked"
+                        ? { task: "Write hello.txt" }
+                        : { task: "Write hello.txt", mode: "background" },
+                  },
+                })}\n`,
+              );
+            });
+            socket.on("data", (chunk) => {
+              buf += chunk;
+              for (const line of buf.split("\n")) {
+                if (!line.trim()) continue;
+                try {
+                  const parsed = JSON.parse(line) as { id?: number };
+                  if (parsed.id === 3 && scenario !== "held-foreground-blocked") {
+                    socket.destroy();
+                    plannerReleased = true;
+                    const pp = plannerPrompt;
+                    plannerPrompt = null;
+                    pp?.child.respond(pp.id, { stopReason: "end_turn" });
+                    if (builderPrompt) {
+                      queueMicrotask(releaseBuilder);
+                    }
+                  }
+                } catch {}
+              }
+            });
+            return;
+          }
+
+          builderPrompt = { id: msg.id!, child, sessionId, cwd: cwdBySession.get(sessionId)! };
+          if (scenario === "held-foreground-blocked" || plannerReleased) {
+            queueMicrotask(releaseBuilder);
+          }
+        },
+        onSessionCancel(msg) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          cancelledSessions.push(sessionId);
+          if (plannerPrompt && mcpBySession.has(sessionId)) {
+            const pp = plannerPrompt;
+            plannerPrompt = null;
+            pp.child.respond(pp.id, { stopReason: "cancelled" });
+          }
+          if (builderPrompt && builderPrompt.sessionId === sessionId) {
+            const bp = builderPrompt;
+            builderPrompt = null;
+            bp.child.respond(bp.id, { stopReason: "cancelled" });
+          }
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          pending.child.respond(pending.id, { stopReason: "cancelled" });
+        },
+      });
+
+      const report = await runOrchestratorEval([], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: ["step6-explicit-hello"],
+        input: Object.assign(new PassThrough(), { isTTY: false }),
+        output: Object.assign(new PassThrough(), { isTTY: false }),
+        waitTimeoutMs: 5000,
+        permissionDecisionTimeoutMs: 1000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      const caseResult = report.cases?.[0];
+      expect(caseResult).toBeDefined();
+      expect(caseResult?.bridgeCalls.some((c) => c.tool === "delegate_task")).toBe(true);
+      if (scenario === "completed") {
+        expect(report.exitCode).toBe(0);
+        expect(caseResult?.status).toBe("ok");
+        expect(caseResult?.explicitFileWritten).toBe(true);
+        expect(caseResult?.tasks).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ status: "completed", childSessionId: expect.any(String) }),
+          ]),
+        );
+      } else {
+        expect(report.exitCode).toBe(3);
+        expect(caseResult?.status).toBe("blocked_input");
+        expect(caseResult?.blockedInput).toBe(true);
+        expect(caseResult?.error).toBeUndefined();
+        expect(cancelledSessions.length).toBeGreaterThan(0);
+        if (scenario === "later-permission") {
+          expect(caseResult?.tasks).toEqual(expect.arrayContaining([expect.objectContaining({ status: "cancelled" })]));
+        }
+      }
+    },
+  );
+
   it.each(["supervised", "unattended"] as const)(
     "runOrchestratorEval explicit case handles %s Builder write while Planner turn stays open",
     async (mode) => {

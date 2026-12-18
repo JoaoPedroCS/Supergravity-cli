@@ -17,9 +17,15 @@ import type { SessionState, SessionUsageTotals, ToolCallKind, ToolCallStatus } f
 import { errorMessage, isRecord } from "../src/util/guards.js";
 import { stripTerminalControls } from "../src/util/terminal-text.js";
 import fixtureData from "../tests/fixtures/orchestrator-v1.json" with { type: "json" };
-import { withLiveDriver, type TtyReadable, type TtyWritable } from "./lib/live-session.js";
+import { LIVE_WAIT_TIMEOUT_MS, withLiveDriver, type TtyReadable, type TtyWritable } from "./lib/live-session.js";
 import { scoreRun, type RunScore } from "./lib/delegation-score.js";
-import { SessionDriverError, type DriverEvent, type DriverPermissionDecisionCallback } from "./lib/session-driver.js";
+import {
+  SessionDriverError,
+  type DriverEvent,
+  type DriverPermissionDecisionCallback,
+  type DriverTurnResult,
+  type SessionDriver,
+} from "./lib/session-driver.js";
 
 export const REQUIRED_ORCHESTRATOR_TOOLS = ["delegate_task", "task_status", "task_cancel"] as const;
 const MAX_SNIPPET_CHARS = 512;
@@ -314,6 +320,71 @@ function collectSessionEvidence(
   return sessions;
 }
 
+async function sendRacingBlockedInput(
+  driver: SessionDriver,
+  sessionId: string,
+  prompt: string,
+  isBlocked: () => boolean,
+  blockedPromise: Promise<"blocked">,
+): Promise<{ blocked: true } | { blocked: false; turn: DriverTurnResult }> {
+  if (isBlocked() || driver.getBlockedInput()) {
+    await driver.cancel(sessionId).catch(() => {});
+    return { blocked: true };
+  }
+  const sendPromise = driver.send(prompt, { sessionId });
+  sendPromise.catch(() => {});
+  const outcome = await Promise.race([
+    sendPromise.then((turn) => ({ kind: "turn" as const, turn })),
+    blockedPromise.then(() => ({ kind: "blocked" as const })),
+  ]);
+  if (outcome.kind === "blocked" || outcome.turn.blockedInput || isBlocked() || driver.getBlockedInput()) {
+    await driver.cancel(sessionId).catch(() => {});
+    return { blocked: true };
+  }
+  return { blocked: false, turn: outcome.turn };
+}
+
+async function waitForOutstandingTasks(
+  driver: SessionDriver,
+  parentSessionId: string,
+  deadlineMs: number,
+  isBlocked: () => boolean,
+  blockedPromise: Promise<"blocked">,
+): Promise<{ blocked: boolean }> {
+  while (!isBlocked() && !driver.getBlockedInput()) {
+    const seqBeforeCheck = driver.getEvents().at(-1)?.seq ?? 0;
+    const outstanding = driver.getOutstandingChildTasks(parentSessionId);
+    if (outstanding.length === 0) {
+      return { blocked: false };
+    }
+    const remainingMs = Math.max(1, deadlineMs - Date.now());
+    const outstandingIds = new Set<string>(outstanding.map((task) => task.taskId));
+    const waitPromise = driver.waitFor(["child_completed", "blocked_input"], {
+      afterSeq: seqBeforeCheck,
+      predicate: (ev) =>
+        ev.type === "blocked_input" ||
+        (ev.type === "child_completed" && ev.sessionId === parentSessionId && outstandingIds.has(ev.taskId)),
+      timeoutMs: remainingMs,
+    });
+    waitPromise.catch(() => {});
+    const outcome = await Promise.race([
+      waitPromise.then((event) => ({ kind: "event" as const, event })),
+      blockedPromise.then(() => ({ kind: "blocked" as const })),
+    ]);
+    if (
+      outcome.kind === "blocked" ||
+      outcome.event.type === "blocked_input" ||
+      isBlocked() ||
+      driver.getBlockedInput()
+    ) {
+      await driver.cancel(parentSessionId).catch(() => {});
+      return { blocked: true };
+    }
+  }
+  await driver.cancel(parentSessionId).catch(() => {});
+  return { blocked: true };
+}
+
 async function runSingleCase(
   entry: FixtureCase,
   profile: EvalProfile,
@@ -370,6 +441,7 @@ async function runSingleCase(
           },
         },
         bounds: {
+          teardownOnTimeout: false,
           ...(options.waitTimeoutMs !== undefined ? { waitTimeoutMs: options.waitTimeoutMs } : {}),
           ...(options.permissionDecisionTimeoutMs !== undefined
             ? { permissionDecisionTimeoutMs: options.permissionDecisionTimeoutMs }
@@ -391,6 +463,7 @@ async function runSingleCase(
         if (catalogReasons.length > 0) {
           throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
         }
+        const blockedSignal = Promise.withResolvers<"blocked">();
         const unsubscribe = driver.subscribe((event) => {
           if (event.type === "tool_call") {
             toolCalls.push({
@@ -422,23 +495,43 @@ async function runSingleCase(
             lastUsageBySession.set(event.sessionId, structuredClone(event.sessionUsage));
           } else if (event.type === "blocked_input") {
             blockedInput = true;
+            blockedSignal.resolve("blocked");
           }
         });
 
         try {
-          const turn = await driver.send(entry.prompt, { sessionId: plannerSessionId });
-          if (entry.group === "tool_list" && turn.output) {
-            modelAnswerSnippet = sanitizeSnippet(turn.output);
-          }
-          if (turn.blockedInput || driver.getBlockedInput()) {
+          const waitBudgetMs = options.waitTimeoutMs ?? LIVE_WAIT_TIMEOUT_MS;
+          const sendOutcome = await sendRacingBlockedInput(
+            driver,
+            plannerSessionId,
+            entry.prompt,
+            () => blockedInput,
+            blockedSignal.promise,
+          );
+          if (sendOutcome.blocked) {
             blockedInput = true;
-          }
-          if (blockedInput) {
             status = "blocked_input";
-            await driver.cancel(plannerSessionId).catch(() => {});
-          } else if (turn.error) {
-            status = "error";
-            errorText = sanitizeSnippet(turn.error);
+          } else {
+            const { turn } = sendOutcome;
+            if (entry.group === "tool_list" && turn.output) {
+              modelAnswerSnippet = sanitizeSnippet(turn.output);
+            }
+            if (turn.error) {
+              status = "error";
+              errorText = sanitizeSnippet(turn.error);
+            } else {
+              const waitOutcome = await waitForOutstandingTasks(
+                driver,
+                plannerSessionId,
+                Date.now() + waitBudgetMs,
+                () => blockedInput,
+                blockedSignal.promise,
+              );
+              if (waitOutcome.blocked) {
+                blockedInput = true;
+                status = "blocked_input";
+              }
+            }
           }
         } finally {
           observations = driver.getOrchestratorObservations();
