@@ -24,20 +24,20 @@ export const LIVE_PERMISSION_DECISION_TIMEOUT_MS = 60_000;
 export type TtyReadable = Readable & { isTTY?: boolean; ref?: () => void; unref?: () => void };
 export type TtyWritable = Writable & { isTTY?: boolean };
 
-const PATH_INPUT_KEYS = [
+const PATH_INPUT_KEYS = new Set([
   "path",
-  "filePath",
+  "filepath",
   "file_path",
-  "targetFile",
-  "TargetFile",
+  "targetfile",
+  "target_file",
   "filename",
   "file",
   "destination",
   "uri",
-] as const;
+]);
 
-const SHELL_INPUT_KEYS = ["command", "cmd", "commandLine", "CommandLine", "script"] as const;
-const SHELL_TOOL_RE = /\b(run_command|shell|bash|sh|zsh|powershell|cmd|exec|terminal)\b/i;
+const SHELL_INPUT_KEYS = new Set(["command", "cmd", "commandline", "command_line", "script"]);
+const SHELL_TOOL_RE = /(?:^|[^a-z0-9])(run_command|shell|bash|sh|zsh|powershell|cmd|exec|terminal)(?:$|[^a-z0-9])/i;
 
 export type PermissionTargetResult =
   | { ok: true; resolvedPath: string; relativePath: string }
@@ -47,7 +47,7 @@ export type PermissionTargetResult =
     };
 
 function extractCandidatePaths(request: DriverPermissionProposal): { paths: string[]; isShell: boolean } {
-  const found = new Set<string>();
+  const found: string[] = [];
   let isShell = false;
 
   const toolLabel = `${request.name ?? ""} ${request.title ?? ""}`;
@@ -58,27 +58,39 @@ function extractCandidatePaths(request: DriverPermissionProposal): { paths: stri
   if (request.content) {
     for (const item of request.content) {
       if (item.kind === "diff" && item.path.trim()) {
-        found.add(item.path.trim());
+        found.push(item.path.trim());
       }
     }
   }
 
   if (isRecord(request.rawInput)) {
-    for (const key of SHELL_INPUT_KEYS) {
-      const value = request.rawInput[key];
-      if (typeof value === "string" && value.trim()) {
+    for (const [key, value] of Object.entries(request.rawInput)) {
+      if (typeof value !== "string" || !value.trim()) continue;
+      const lower = key.toLowerCase();
+      if (SHELL_INPUT_KEYS.has(lower)) {
         isShell = true;
       }
-    }
-    for (const key of PATH_INPUT_KEYS) {
-      const value = request.rawInput[key];
-      if (typeof value === "string" && value.trim()) {
-        found.add(value.trim());
+      if (PATH_INPUT_KEYS.has(lower)) {
+        found.push(value.trim());
       }
     }
   }
 
-  return { paths: [...found], isShell };
+  return { paths: found, isShell };
+}
+
+function normalizeCandidatePath(rawPath: string, unresolvedWorkspace: string, realWorkspace: string): string {
+  if (path.isAbsolute(rawPath)) {
+    const abs = path.resolve(rawPath);
+    if (isResolvedPathUnderRoot(abs, realWorkspace)) {
+      return abs;
+    }
+    if (unresolvedWorkspace !== realWorkspace && isResolvedPathUnderRoot(abs, unresolvedWorkspace)) {
+      return path.resolve(realWorkspace, path.relative(unresolvedWorkspace, abs));
+    }
+    return abs;
+  }
+  return path.resolve(realWorkspace, rawPath);
 }
 
 function hasSymlinkComponent(targetPath: string, rootDir: string): boolean {
@@ -106,16 +118,27 @@ export function resolvePermissionTarget(
   if (isShell) {
     return { ok: false, reason: "shell_not_inferred" };
   }
-  if (paths.length !== 1) {
+  if (paths.length === 0) {
     return { ok: false, reason: "ambiguous_path" };
   }
 
-  const realWorkspace = fs.realpathSync(workspaceDir);
-  const rawPath = paths[0]!;
-  const resolvedPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(realWorkspace, rawPath);
+  const unresolvedWorkspace = path.resolve(workspaceDir);
+  const realWorkspace = fs.realpathSync(unresolvedWorkspace);
+  const uniqueResolved = new Set(
+    paths.map((rawPath) => normalizeCandidatePath(rawPath, unresolvedWorkspace, realWorkspace)),
+  );
+  if (uniqueResolved.size !== 1) {
+    return { ok: false, reason: "ambiguous_path" };
+  }
+
+  const resolvedPath = [...uniqueResolved][0]!;
 
   if (!isResolvedPathUnderRoot(resolvedPath, realWorkspace)) {
     return { ok: false, reason: "escaping_path" };
+  }
+
+  if (resolvedPath === realWorkspace) {
+    return { ok: false, reason: "ambiguous_path" };
   }
 
   if (hasSymlinkComponent(resolvedPath, realWorkspace)) {

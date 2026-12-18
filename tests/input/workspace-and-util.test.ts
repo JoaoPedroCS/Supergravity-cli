@@ -1436,22 +1436,61 @@ describe("probe workspace and permission target checks", () => {
   });
 
   it.each([
-    ["regular workspace file", { rawInput: { path: "sgy-probe.txt" } }, true, undefined],
-    ["escaping parent traversal", { rawInput: { path: "../outside.txt" } }, false, "escaping_path"],
+    ["regular workspace file", () => ({ rawInput: { path: "sgy-probe.txt" } }), true, undefined],
     [
-      "ambiguous multiple paths",
-      { rawInput: { path: "sgy-probe.txt", targetFile: "other.txt" } },
+      "agy uppercase rawInput.Path",
+      () => ({ rawInput: { Path: "hello.txt", Content: "hello", Overwrite: true } }),
+      true,
+      undefined,
+    ],
+    [
+      "equivalent relative and absolute paths",
+      (ws: string) => ({
+        rawInput: { Path: path.join(ws, "hello.txt") },
+        content: [{ kind: "diff" as const, path: "./hello.txt", oldText: null, newText: "hello" }],
+      }),
+      true,
+      undefined,
+    ],
+    [
+      "equivalent lowercase path and relative diff",
+      (ws: string) => ({
+        rawInput: { path: path.join(ws, "hello.txt") },
+        content: [{ kind: "diff" as const, path: "hello.txt", oldText: null, newText: "hello" }],
+      }),
+      true,
+      undefined,
+    ],
+    [
+      "conflicting rawInput.Path and diff.path",
+      () => ({
+        rawInput: { Path: "other.txt" },
+        content: [{ kind: "diff" as const, path: "hello.txt", oldText: null, newText: "hello" }],
+      }),
       false,
       "ambiguous_path",
     ],
-    ["missing concrete path", { rawInput: { note: "hello" } }, false, "ambiguous_path"],
+    ["escaping parent traversal", () => ({ rawInput: { path: "../outside.txt" } }), false, "escaping_path"],
+    [
+      "ambiguous multiple paths",
+      () => ({ rawInput: { path: "sgy-probe.txt", targetFile: "other.txt" } }),
+      false,
+      "ambiguous_path",
+    ],
+    ["missing concrete path", () => ({ rawInput: { note: "hello" } }), false, "ambiguous_path"],
     [
       "shell command never inferred from cwd",
-      { name: "run_command", rawInput: { command: "echo PROBE > sgy-probe.txt", cwd: "." } },
+      () => ({ name: "run_command", rawInput: { command: "echo PROBE > sgy-probe.txt", cwd: "." } }),
       false,
       "shell_not_inferred",
     ],
-  ] as const)("resolvePermissionTarget: %s", (_name, partial, ok, reason) => {
+    [
+      "underscore shell tool name rejected",
+      () => ({ name: "exec_command", rawInput: { Path: "hello.txt" } }),
+      false,
+      "shell_not_inferred",
+    ],
+  ] as const)("resolvePermissionTarget: %s", (_name, makePartial, ok, reason) => {
     const ws = makeTempDir("sgy-perm-target-");
     const result = resolvePermissionTarget(
       {
@@ -1464,7 +1503,7 @@ describe("probe workspace and permission target checks", () => {
           toolCallId: "t1",
           options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
         },
-        ...partial,
+        ...makePartial(ws),
       },
       ws,
     );
