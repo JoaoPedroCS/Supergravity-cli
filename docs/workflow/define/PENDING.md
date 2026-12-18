@@ -4,7 +4,7 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 
 ## 1. Custom Orchestrator
 
-- **Measure delegation first.** In 0.2.0, Neon delegated 0 of 6 small tasks to Hydrogen. Use the [delegation checks](../../MANUAL-TESTS.html#orchestrator) to check tool discovery, MCP handshake/version negotiation, invocation and routing. Label Custom Orchestrator experimental until at least 4 of 6 tasks and the explicit request reach a Builder, before adding README instructions.
+- **Complete the delegation baseline before changing routing.** In 0.8.5 Neon low discovered all three MCP tools. The word-count case stopped on `run_command` and the separate explicit case stopped on the Planner's `call_mcp_tool` before delegation. Investigate how to supervise those requests while preserving fresh consent and Builder-only writes to `hello.txt`. Repeat the [delegation checks](../../MANUAL-TESTS.html#orchestrator). Keep Custom Orchestrator experimental until at least 4 of 6 tasks and the explicit request reach a Builder.
 - **Follow Joao’s routing rule.** After recording the baseline, remove the one-file exception from `delegate_task`. Builders edit files and run commands, even for small tasks. The Planner answers, plans and reviews. Track native `invoke_subagent` calls separately.
 
 ## 2. Reliability and release
@@ -47,7 +47,7 @@ After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new 
 
 **Native subagents.** In the [timing check](../../MANUAL-TESTS.html#orchestrator) on agy 1.5.25, `invoke_subagent` reported completion before the parent returned `end_turn`. Recheck whether a native child can outlive that turn and whether ACP supports steering a busy parent. Keep follow-ups queued until release in the meantime.
 
-Add `npm run probe` to compare advertised models, commands and capabilities against the 1.5.25 baseline. Watch for cross-process conversation updates, automatic compaction notices, accurate post-compact usage and [ACP exclusions](../../PROJECT_SCOPE.md#unsupported-commands-and-excluded-features).
+Use `npm run probe` to compare advertised models, commands and capabilities against the 1.5.25 baseline. Watch for cross-process conversation updates, automatic compaction notices, accurate post-compact usage and [ACP exclusions](../../PROJECT_SCOPE.md#unsupported-commands-and-excluded-features).
 
 [launch]: https://github.com/JoaoPedroCS/Supergravity-cli/blob/894e027dfb73cdf8285d8bdc535fbc78e474cbcb/docs/PDCA/1-Pre-Plan/PENDING.md?plain=1#L76-L82
 [worktrees]: https://github.com/JoaoPedroCS/Supergravity-cli/blob/894e027dfb73cdf8285d8bdc535fbc78e474cbcb/docs/PDCA/1-Pre-Plan/PENDING.md?plain=1#L94-L100

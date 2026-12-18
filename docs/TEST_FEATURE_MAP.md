@@ -19,7 +19,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Shared non-UI engine lifecycle (`bootstrapEngine`): launch-folder fallback, idempotent async/sync teardown, isolated cleanup failures, terminal abort across callbacks/awaits, and preflight sibling cancellation → C "bootstrapEngine lifecycle"
 - Partial startup disposal and preflight/quota signal termination (including stubborn children ignoring SIGTERM and double SIGINT) → C "disposes partial initialization"; C "during startup ($stage)"; C "stops a stubborn $probe probe on SIGINT"; SP "aborts a held git lookup"
 - Engine modules load without React, Ink or UI (with positive UI control) → C "Node import probe for"
-- OSC 11 startup probe preserves early keystrokes and releases stdin if the agy check fails → C "wires TTY alternate-screen"; C "releases startup stdin when the agy check rejects during OSC 11"
+- OSC 11 startup probe drains buffered chunks, preserves early keystrokes and releases stdin if the agy check fails → C "wires TTY alternate-screen"; C "releases startup stdin when the agy check rejects during OSC 11"
 - Saved default model/effort at startup; refused ones joined into a `Warning:` banner → C "overlaps startup checks"; A "a default model agy no longer offers warns once"
 - Launch folder vs project root; `--cwd`; deleted current folder → exit 1 → C "gives the App the project root and the launch folder separately"; C "a current folder that no longer exists"; SP "resolveLaunchFolders"; A "launch folder vs project root"; `--cwd` on a denied Windows ACL: manual
 - React production build unless `NODE_ENV` set; failed load rolls back → C "a load failure rolls back"; Windows children: manual
@@ -38,6 +38,14 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Mode verification on reused Builders, one-time approvals, stale FIFO replies and blocked input outside the focused session → P "separates agent mode", P "permission policy", P "drops a stale permission reply", P "observes a blocked Builder"
 - Independent sessions, crash recovery, parent release and follow-up while child work continues → P "exercises two independent sessions", P "tracks parent turn release"
 - Explicit question answers, unsuccessful stops, outstanding work, exit codes 0–3 and process parity → P "handles waiting_input explicitly", C "exit criteria at command boundary", C "captures the same clean-turn scenario result"
+
+### Internal agy probes and delegation evaluation
+
+- Recorded ACP payloads, fake replies by child and request ID, and malformed messages → W "recorded agy contract", P "fake agy outgoing contract"
+- Prompt-free capability, model, settings and command comparisons, quota opt-out and remote status → P "prompt-free agy probe", Q "agy probe quota summary", SP "agy probe remote summary"
+- Supervised one-time consent, path checks and write placement across Git folders → P "live session supervision and file-write probe", WU "probe workspace and permission target checks"
+- MCP discovery by connection, effective models, background tasks, blocked input, keepalive and Builder write attribution → P "orchestrator evaluation runner and bridge diagnostics"
+- Six-prompt denominator, explicit delegation, token totals and readiness threshold → P "delegation scoring and readiness"
 
 ## 2. agy process and ACP (owners: P, SP, W)
 - One shared `agy acp` multiplexed by `sessionId`; parallel turns, no global lock → P "multiplexes concurrent sendPrompt turns"

@@ -232,5 +232,14 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
 - **Difficulties**
   - Cancellation can finish a task before its Builder stops. A late reply must preserve the cancelled result, and shutdown must wait for the grant to return.
 
+### 0.8.5 ACP compatibility and delegation evaluation ([PR #18](https://github.com/JoaoPedroCS/Supergravity-cli/pull/18), `541a984`, 18 December 2026)
+
+- Offline checks validate recorded ACP payloads and fake agy replies. `npm run probe` compares the installed agent with the 1.5.25 baseline without sending a prompt. The live `--check-files` run placed each write in the expected repository root, subfolder or linked worktree.
+- `npm run eval:orchestrator` tracks tool discovery, delegation and completion separately. Neon low discovered all three bridge tools. The supervisor blocked a shell request in the first scored case and a Planner MCP request in a separate explicit case. Both runs exited 3. The delegation baseline remains incomplete and routing is unchanged.
+- The OSC 11 handoff drains buffered input before Ink starts so a split terminal reply does not enter the prompt.
+- **Difficulties**
+  - A real terminal can retain input outside Node's buffer. Each supervised approval requires a fresh challenge and restores stdin afterward.
+  - Git can expand a Windows short path. The file probe resolves the temporary root with `realpathSync.native` before creating the checkout.
+
 ## Next
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.

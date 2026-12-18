@@ -178,6 +178,8 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <ul>
 <li><label><input type="checkbox"> <b>Probe (no agy):</b> prints <code>PASS</code>; on <code>FAIL</code> copy the output.</label>
 <pre>npm run probe:mcp</pre></li>
+<li><label><input type="checkbox"> In a signed-in terminal, review each permission request. Record the six-prompt count and explicit Builder result only if <code>score.complete</code> is true. If input blocks the run, record the case ID instead.</label>
+<pre>npm --silent run eval:orchestrator</pre></li>
 </ul>
 <pre>cd "$(mktemp -d)" &amp;&amp; sgy --debug</pre>
 <pre>ls -t ~/.local/state/supergravity/debug-*.jsonl | head -1</pre>
