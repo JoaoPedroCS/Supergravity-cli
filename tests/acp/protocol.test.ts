@@ -10756,6 +10756,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
 
     expect(server.invariantErrors).toEqual([]);
     if (argv.includes("--lifecycle")) {
+      expect(report.exitCode).toBe(1);
       expect(report.lifecycle?.length).toBeGreaterThan(0);
       expect(report.lifecycle?.every((item) => item.status === "settings_unavailable")).toBe(true);
     } else {
@@ -10966,6 +10967,288 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
         if (scenario === "later-permission") {
           expect(caseResult?.tasks).toEqual(expect.arrayContaining([expect.objectContaining({ status: "cancelled" })]));
         }
+      }
+    },
+  );
+
+  it.each(["no-transitions", "full-evidence", "turn-error", "blocked-input"] as const)(
+    "runOrchestratorEval --lifecycle enforces transition proofs and failure exits (%s)",
+    async (scenario) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const promptTextBySession = new Map<string, string[]>();
+      const taskIdByParent = new Map<string, string>();
+      const pendingPerms = new Map<string, { id: number | string; child: FakeChildProcess }>();
+      const heldKeepalives = new Map<string, { id: number | string; child: FakeChildProcess }>();
+      const heldBuilders = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
+      const cancelledSessions: string[] = [];
+
+      const releaseHeldBuilder = (parentHasActivity: boolean) => {
+        for (const [sidKey, held] of [...heldBuilders.entries()]) {
+          heldBuilders.delete(sidKey);
+          if (parentHasActivity) {
+            held.child.notify("session/update", {
+              sessionId: held.sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "README review complete" },
+              },
+            });
+          }
+          held.child.respond(held.id, { stopReason: "end_turn" });
+        }
+      };
+
+      const callBridge = (
+        mcp: { port: number; token: string; slot: string },
+        toolName: string,
+        args: Record<string, unknown>,
+        onResult: (result: Record<string, unknown>) => void,
+      ) => {
+        const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+        let buf = "";
+        socket.setEncoding("utf8");
+        socket.once("connect", () => {
+          socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+          socket.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+          );
+          socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+          socket.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: toolName, arguments: args },
+            })}\n`,
+          );
+        });
+        socket.on("data", (chunk) => {
+          buf += chunk;
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const parsed = JSON.parse(line) as {
+                id?: number;
+                result?: { content?: Array<{ text?: string }> };
+              };
+              if (parsed.id === 3) {
+                socket.destroy();
+                const text = parsed.result?.content?.[0]?.text ?? "{}";
+                let payload: Record<string, unknown> = {};
+                try {
+                  payload = JSON.parse(text) as Record<string, unknown>;
+                } catch {}
+                onResult(payload);
+              }
+            } catch {}
+          }
+        });
+      };
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `lc-s-${++seq}`;
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "gemini-4-neon",
+              availableModels: [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thought Level",
+                type: "select",
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              },
+            ],
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const promptBlocks = (msg.params?.prompt as Array<{ text?: string }> | undefined) ?? [];
+          const text = promptBlocks.map((b) => b.text ?? "").join("");
+          const seen = promptTextBySession.get(sessionId) ?? [];
+          seen.push(text);
+          promptTextBySession.set(sessionId, seen);
+
+          if (scenario === "no-transitions") {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+
+          if (scenario === "blocked-input") {
+            const permId = `lc-perm-${sessionId}`;
+            pendingPerms.set(permId, { id: msg.id!, child });
+            child.requestClient(permId, "session/request_permission", {
+              sessionId,
+              toolCall: { toolCallId: "tc-lc-perm", name: "write_file", rawInput: { Path: "x.txt" } },
+              options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+            });
+            return;
+          }
+
+          const mcp = mcpBySession.get(sessionId);
+          if (!mcp) {
+            heldBuilders.set(sessionId, { id: msg.id!, child, sessionId });
+            return;
+          }
+
+          if (scenario === "turn-error") {
+            if (text.includes("sleep 30")) {
+              callBridge(mcp, "delegate_task", { task: "sleep 30", mode: "background" }, (res) => {
+                if (typeof res.task_id === "string") taskIdByParent.set(sessionId, res.task_id);
+                child.respond(msg.id!, { stopReason: "end_turn" });
+              });
+              return;
+            }
+            if (text.includes("Reply only with PARENT")) {
+              child.respond(msg.id!, { stopReason: "refusal" });
+              return;
+            }
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            return;
+          }
+
+          if (text === ".") {
+            heldKeepalives.set(sessionId, { id: msg.id!, child });
+            return;
+          }
+          if (text.includes("sleep 30") || text.includes("Review README.md") || text.includes("README.md")) {
+            callBridge(
+              mcp,
+              "delegate_task",
+              { task: text.includes("README.md") ? "Review README.md" : "sleep 30", mode: "background" },
+              (res) => {
+                if (typeof res.task_id === "string") taskIdByParent.set(sessionId, res.task_id);
+                child.respond(msg.id!, { stopReason: "end_turn" });
+              },
+            );
+            return;
+          }
+          if (text.includes("Reply only with PARENT")) {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            setTimeout(() => releaseHeldBuilder(false), 15);
+            return;
+          }
+          if (text.includes("task_status")) {
+            const taskId = taskIdByParent.get(sessionId) ?? "";
+            callBridge(mcp, "task_status", { task_id: taskId }, () => {
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            });
+            return;
+          }
+          if (text.includes("Report progress")) {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+            setTimeout(() => releaseHeldBuilder(true), 15);
+            return;
+          }
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+        onSessionCancel(msg) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          cancelledSessions.push(sessionId);
+          const keepalive = heldKeepalives.get(sessionId);
+          if (keepalive) {
+            heldKeepalives.delete(sessionId);
+            keepalive.child.respond(keepalive.id, { stopReason: "cancelled" });
+            return;
+          }
+          const builder = heldBuilders.get(sessionId);
+          if (builder) {
+            heldBuilders.delete(sessionId);
+            builder.child.respond(builder.id, { stopReason: "cancelled" });
+          }
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          pending.child.respond(pending.id, { stopReason: "cancelled" });
+        },
+      });
+
+      const report = await runOrchestratorEval(["--lifecycle"], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: [],
+        input: Object.assign(new PassThrough(), { isTTY: false }),
+        output: Object.assign(new PassThrough(), { isTTY: false }),
+        waitTimeoutMs: 5000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (scenario === "no-transitions") {
+        expect(report.exitCode).toBe(1);
+        expect(report.lifecycle).toHaveLength(3);
+        expect(report.lifecycle?.every((item) => item.status === "incomplete")).toBe(true);
+        expect(report.lifecycle?.every((item) => item.unobservedTransitions.length > 0)).toBe(true);
+      } else if (scenario === "turn-error") {
+        expect(report.exitCode).toBe(1);
+        expect(report.lifecycle?.[0]).toMatchObject({
+          id: "background-follow-up",
+          status: "error",
+          error: expect.stringMatching(/refusal/i),
+        });
+      } else if (scenario === "blocked-input") {
+        expect(report.exitCode).toBe(3);
+        expect(report.lifecycle).toHaveLength(1);
+        expect(report.lifecycle?.[0]).toMatchObject({
+          id: "background-follow-up",
+          status: "blocked_input",
+        });
+        expect(cancelledSessions.length).toBeGreaterThan(0);
+      } else {
+        expect(report.exitCode).toBe(0);
+        expect(report.lifecycle).toEqual([
+          expect.objectContaining({
+            id: "background-follow-up",
+            status: "ok",
+            parentReleasedBeforeFollowUp: true,
+            taskRunningThroughFollowUp: true,
+            completionNotices: 1,
+            taskStatusMatchedId: true,
+            unobservedTransitions: [],
+          }),
+          expect.objectContaining({
+            id: "background-cancel",
+            status: "ok",
+            cancelledTerminalStatus: "cancelled",
+            unobservedTransitions: [],
+          }),
+          expect.objectContaining({
+            id: "keepalive-preemption",
+            status: "ok",
+            keepaliveStarted: true,
+            keepalivePreempted: true,
+            builderContinuedDuringKeepalive: true,
+            unobservedTransitions: [],
+          }),
+        ]);
       }
     },
   );
