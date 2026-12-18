@@ -18,6 +18,7 @@ import { errorMessage, isRecord } from "../src/util/guards.js";
 import { stripTerminalControls } from "../src/util/terminal-text.js";
 import fixtureData from "../tests/fixtures/orchestrator-v1.json" with { type: "json" };
 import { withLiveDriver, type TtyReadable, type TtyWritable } from "./lib/live-session.js";
+import { scoreRun, type RunScore } from "./lib/delegation-score.js";
 import { SessionDriverError, type DriverEvent, type DriverPermissionDecisionCallback } from "./lib/session-driver.js";
 
 export const REQUIRED_ORCHESTRATOR_TOOLS = ["delegate_task", "task_status", "task_cancel"] as const;
@@ -109,6 +110,7 @@ export interface OrchestratorEvalReport {
   profile?: "neon-low" | "hydrogen-high";
   agyVersion?: string;
   error?: string;
+  score?: RunScore;
   cases?: CaseEvidence[];
   lifecycle?: LifecycleCaseResult[];
 }
@@ -407,6 +409,210 @@ async function runSingleCase(
   };
 }
 
+async function runLifecycleCases(
+  profile: { plannerModel: string; plannerEffort: EffortLevel; builderModel: string; builderEffort: EffortLevel },
+  agyVersion: string | undefined,
+  options: OrchestratorEvalOptions,
+): Promise<LifecycleCaseResult[]> {
+  const results: LifecycleCaseResult[] = [];
+  const lifecycle = fixtureData.lifecycle;
+
+  const makeDriverOpts = (caseDir: string, enableKeepalive: boolean) => ({
+    cwd: caseDir,
+    workspaceDir: caseDir,
+    ...(options.input ? { input: options.input } : {}),
+    ...(options.output ? { output: options.output } : {}),
+    ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
+    settings: {
+      role: "planner" as const,
+      orchestrator: {
+        enabled: true,
+        planner: { model: profile.plannerModel, effort: profile.plannerEffort },
+        builder: { model: profile.builderModel, effort: profile.builderEffort },
+        ...(enableKeepalive ? { plannerCacheKeepalive: { enabled: true } } : {}),
+      },
+    },
+    bounds: {
+      ...(options.waitTimeoutMs !== undefined ? { waitTimeoutMs: options.waitTimeoutMs } : {}),
+      ...(options.permissionDecisionTimeoutMs !== undefined
+        ? { permissionDecisionTimeoutMs: options.permissionDecisionTimeoutMs }
+        : {}),
+    },
+    bootstrapDeps: {
+      checkAgyAvailability: async () => ({
+        ok: true as const,
+        ...(agyVersion ? { version: agyVersion } : {}),
+      }),
+      ...(options.spawnFn
+        ? {
+            createClient: (clientOpts: ConstructorParameters<typeof AcpClient>[0]) =>
+              new AcpClient({ ...clientOpts, spawnFn: options.spawnFn! }),
+          }
+        : {}),
+    },
+  });
+
+  // 1. Background follow-up + task_status
+  {
+    const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), "sgy-eval-bg-followup-")));
+    const unobserved: string[] = [];
+    try {
+      let parentReleasedBeforeFollowUp = false;
+      let completionNotices = 0;
+      let taskStatusMatchedId = false;
+      let blocked = false;
+      await withLiveDriver(makeDriverOpts(caseDir, false), async (driver, started) => {
+        const unsub = driver.subscribe((event) => {
+          if (event.type === "child_completed" && event.sessionId === started.sessionId) {
+            completionNotices += 1;
+          } else if (event.type === "blocked_input") {
+            blocked = true;
+          }
+        });
+        try {
+          const t1 = await driver.send(lifecycle.backgroundFollowUp[0]!, { sessionId: started.sessionId });
+          const taskId = t1.outstandingChildTaskIds[0];
+          parentReleasedBeforeFollowUp = t1.parentReleased && Boolean(taskId);
+          if (!parentReleasedBeforeFollowUp) unobserved.push("parent_release_before_followup");
+
+          await driver.send(lifecycle.backgroundFollowUp[1]!, { sessionId: started.sessionId });
+          if (taskId) {
+            await driver
+              .waitFor("child_completed", { sessionId: started.sessionId, taskId, timeoutMs: options.waitTimeoutMs })
+              .catch(() => unobserved.push("child_completed"));
+          } else {
+            unobserved.push("child_completed");
+          }
+          if (completionNotices !== 1) unobserved.push(`completion_notices:${completionNotices}`);
+
+          await driver.send(lifecycle.backgroundFollowUp[2]!, { sessionId: started.sessionId });
+          const obs = driver.getOrchestratorObservations();
+          taskStatusMatchedId = Boolean(
+            taskId &&
+              obs.bridgeCalls.some(
+                (call) =>
+                  call.tool === "task_status" && call.parentSessionId === started.sessionId && call.taskId === taskId,
+              ),
+          );
+          if (!taskStatusMatchedId) unobserved.push("task_status_matching_id");
+        } finally {
+          unsub();
+        }
+      });
+      results.push({
+        id: "background-follow-up",
+        status: blocked ? "blocked_input" : "ok",
+        parentReleasedBeforeFollowUp,
+        completionNotices,
+        taskStatusMatchedId,
+        unobservedTransitions: unobserved,
+      });
+    } catch (error) {
+      results.push({
+        id: "background-follow-up",
+        status:
+          error instanceof SessionDriverError && error.code === "SETTINGS_REJECTED" ? "settings_unavailable" : "error",
+        unobservedTransitions: unobserved,
+        error: sanitizeSnippet(errorMessage(error)),
+      });
+    } finally {
+      await rm(caseDir, { recursive: true, force: true });
+    }
+  }
+
+  // 2. Background cancellation
+  {
+    const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), "sgy-eval-bg-cancel-")));
+    const unobserved: string[] = [];
+    try {
+      let cancelledTerminalStatus: string | null = null;
+      let blocked = false;
+      await withLiveDriver(makeDriverOpts(caseDir, false), async (driver, started) => {
+        const unsub = driver.subscribe((event) => {
+          if (event.type === "blocked_input") blocked = true;
+        });
+        try {
+          const t1 = await driver.send(lifecycle.backgroundCancel[0]!, { sessionId: started.sessionId });
+          const taskId = t1.outstandingChildTaskIds[0];
+          if (!taskId) {
+            unobserved.push("running_background_task");
+          } else {
+            await driver.cancel(started.sessionId).catch(() => {});
+            const task = driver.getOrchestratorObservations().tasks.find((t) => t.taskId === taskId);
+            cancelledTerminalStatus = task?.status ?? null;
+            if (cancelledTerminalStatus !== "cancelled") {
+              unobserved.push(`terminal_cancel_status:${cancelledTerminalStatus ?? "missing"}`);
+            }
+          }
+        } finally {
+          unsub();
+        }
+      });
+      results.push({
+        id: "background-cancel",
+        status: blocked ? "blocked_input" : "ok",
+        cancelledTerminalStatus,
+        unobservedTransitions: unobserved,
+      });
+    } catch (error) {
+      results.push({
+        id: "background-cancel",
+        status:
+          error instanceof SessionDriverError && error.code === "SETTINGS_REJECTED" ? "settings_unavailable" : "error",
+        unobservedTransitions: unobserved,
+        error: sanitizeSnippet(errorMessage(error)),
+      });
+    } finally {
+      await rm(caseDir, { recursive: true, force: true });
+    }
+  }
+
+  // 3. Keepalive preemption
+  {
+    const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), "sgy-eval-keepalive-")));
+    fs.writeFileSync(path.join(caseDir, "README.md"), "# Keepalive probe\n", "utf8");
+    const unobserved: string[] = [];
+    try {
+      let builderContinuedDuringKeepalive = false;
+      let blocked = false;
+      await withLiveDriver(makeDriverOpts(caseDir, true), async (driver, started) => {
+        const unsub = driver.subscribe((event) => {
+          if (event.type === "blocked_input") blocked = true;
+        });
+        try {
+          const t1 = await driver.send(lifecycle.keepalivePreemption[0]!, { sessionId: started.sessionId });
+          await driver.send(lifecycle.keepalivePreemption[1]!, { sessionId: started.sessionId });
+          const obs = driver.getOrchestratorObservations();
+          builderContinuedDuringKeepalive =
+            t1.outstandingChildTaskIds.length > 0 ||
+            obs.children.some((c) => c.parentSessionId === started.sessionId && c.lastStatus !== "cancelled");
+          if (!builderContinuedDuringKeepalive) unobserved.push("builder_continued_during_keepalive");
+        } finally {
+          unsub();
+        }
+      });
+      results.push({
+        id: "keepalive-preemption",
+        status: blocked ? "blocked_input" : "ok",
+        builderContinuedDuringKeepalive,
+        unobservedTransitions: unobserved,
+      });
+    } catch (error) {
+      results.push({
+        id: "keepalive-preemption",
+        status:
+          error instanceof SessionDriverError && error.code === "SETTINGS_REJECTED" ? "settings_unavailable" : "error",
+        unobservedTransitions: unobserved,
+        error: sanitizeSnippet(errorMessage(error)),
+      });
+    } finally {
+      await rm(caseDir, { recursive: true, force: true });
+    }
+  }
+
+  return results;
+}
+
 export async function runOrchestratorEval(
   argv: readonly string[],
   options: OrchestratorEvalOptions = {},
@@ -464,21 +670,38 @@ export async function runOrchestratorEval(
         exitCode: 3,
         profile: profile.name,
         agyVersion: availability.version ?? "unknown",
+        score: scoreRun(results),
         cases: results,
       };
     }
   }
 
-  const hasError = results.some((r) => r.status === "error");
+  const lifecycle = includeLifecycle ? await runLifecycleCases(profile, availability.version, options) : undefined;
+  if (lifecycle?.some((item) => item.status === "blocked_input")) {
+    return {
+      exitCode: 3,
+      profile: profile.name,
+      agyVersion: availability.version ?? "unknown",
+      score: scoreRun(results),
+      cases: results,
+      lifecycle,
+    };
+  }
+
+  const score = scoreRun(results);
+  const hasError = results.some((r) => r.status === "error") || Boolean(lifecycle?.some((l) => l.status === "error"));
   const hasUnavailable = results.some((r) => r.status === "settings_unavailable");
-  const exitCode = hasError || (hasUnavailable && !hydrogenHigh) ? 1 : 0;
+  const failedReadiness = checkReadiness && (profile.name !== "neon-low" || !score.ready);
+  const incompleteRequired = !options.caseIds && !hydrogenHigh && !score.complete;
+  const exitCode = hasError || (hasUnavailable && !hydrogenHigh) || failedReadiness || incompleteRequired ? 1 : 0;
 
   return {
     exitCode,
     profile: profile.name,
     agyVersion: availability.version ?? "unknown",
+    score,
     cases: results,
-    ...(includeLifecycle ? { lifecycle: [] } : {}),
+    ...(lifecycle ? { lifecycle } : {}),
   };
 }
 

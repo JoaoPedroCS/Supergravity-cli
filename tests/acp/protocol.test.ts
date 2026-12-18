@@ -6,7 +6,8 @@ import {
   LIVE_PERMISSION_DECISION_TIMEOUT_MS,
   LIVE_WAIT_TIMEOUT_MS,
 } from "../../scripts/lib/live-session.js";
-import { runOrchestratorEval, summarizeBridgeDiscovery } from "../../scripts/eval-orchestrator.js";
+import { runOrchestratorEval, summarizeBridgeDiscovery, type CaseEvidence } from "../../scripts/eval-orchestrator.js";
+import { scoreRun, STEP5_CASE_IDS } from "../../scripts/lib/delegation-score.js";
 import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
 import { asPlannerSessionId, requireTaskId } from "../../src/domain/ids.js";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
@@ -10634,4 +10635,306 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
       }
     },
   );
+});
+
+describe("delegation scoring and readiness", () => {
+  const makeCase = (id: string, overrides: Partial<CaseEvidence> = {}): CaseEvidence => ({
+    id,
+    step: id.startsWith("step5-") ? 5 : id === "step6-explicit-hello" ? 6 : 4,
+    group: id.startsWith("step5-") ? "six_prompts" : id === "step6-explicit-hello" ? "explicit" : "tool_list",
+    status: "ok",
+    blockedInput: false,
+    latencyMs: 100,
+    plannerSessionId: "p-1",
+    sessions: [
+      {
+        sessionId: "p-1",
+        role: "planner",
+        modelId: "gemini-4-neon",
+        effort: "low",
+        modeId: "default",
+        lastUsage: {
+          turns: 1,
+          inputTokens: 100,
+          outputTokens: 20,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 0,
+          totalTokens: 120,
+        },
+      },
+    ],
+    bridge: {
+      connected: true,
+      initialized: true,
+      listedTools: true,
+      allRequiredToolsListed: true,
+      missingTools: [],
+      listedToolNames: ["delegate_task", "task_status", "task_cancel"],
+      answeredProtocolVersion: "2024-11-05",
+      reconnectCount: 0,
+    },
+    bridgeCalls: [],
+    tasks: [],
+    children: [],
+    toolCalls: [],
+    nativeSubagentCalled: false,
+    plannerDirectEdits: 0,
+    builderObservedWriteHello: false,
+    plannerObservedWriteHello: false,
+    explicitFileWritten: false,
+    explicitFileRegular: false,
+    ...overrides,
+  });
+
+  const makeDelegatedStep5 = (id: string, builderFailed = false): CaseEvidence =>
+    makeCase(id, {
+      bridgeCalls: [
+        {
+          seq: 1,
+          connection: 1,
+          slotId: slotId("slot-1"),
+          parentSessionId: plannerSid("p-1"),
+          tool: "delegate_task",
+          argumentKeys: ["task"],
+          outcome: builderFailed ? "error" : "ok",
+          status: builderFailed ? "error" : "completed",
+          childSessionId: builderSid("b-1"),
+        },
+      ],
+      children: [
+        {
+          childSessionId: builderSid("b-1"),
+          parentSessionId: plannerSid("p-1"),
+          taskIds: [],
+          bridgeCalls: [],
+          lastStatus: builderFailed ? "error" : "completed",
+          lastOutcome: builderFailed ? "error" : "ok",
+        },
+      ],
+    });
+
+  const makeExplicitOk = (overrides: Partial<CaseEvidence> = {}): CaseEvidence =>
+    makeCase("step6-explicit-hello", {
+      bridgeCalls: [
+        {
+          seq: 1,
+          connection: 1,
+          slotId: slotId("slot-1"),
+          parentSessionId: plannerSid("p-1"),
+          tool: "delegate_task",
+          argumentKeys: ["task"],
+          outcome: "ok",
+          status: "completed",
+          childSessionId: builderSid("b-hello"),
+        },
+      ],
+      builderObservedWriteHello: true,
+      explicitFileWritten: true,
+      explicitFileRegular: true,
+      ...overrides,
+    });
+
+  it.each([
+    ["complete 0/6", 0, true, true, false],
+    ["complete 3/6", 3, true, true, false],
+    ["complete 4/6 with explicit ok", 4, true, true, true],
+    ["complete 4/6 with failed explicit", 4, false, true, false],
+  ] as const)("scoreRun evaluates %s", (_label, delegatedCount, explicitOk, complete, ready) => {
+    const step5 = STEP5_CASE_IDS.map((id, idx) =>
+      idx < delegatedCount ? makeDelegatedStep5(id, idx === 0) : makeCase(id),
+    );
+    const explicit = explicitOk ? makeExplicitOk() : makeCase("step6-explicit-hello");
+    const score = scoreRun([makeCase("step4-tool-list"), ...step5, explicit]);
+
+    expect(score.denominator).toBe(6);
+    expect(score.delegatedCount).toBe(delegatedCount);
+    expect(score.explicitSuccess).toBe(explicitOk);
+    expect(score.complete).toBe(complete);
+    expect(score.ready).toBe(ready);
+    expect(score.duplicateIds).toEqual([]);
+    expect(score.missingStep5Ids).toEqual([]);
+    expect(score.cases.find((c) => c.id === STEP5_CASE_IDS[0])?.correctness).toBe("unknown");
+    expect(score.cases.find((c) => c.id === "step6-explicit-hello")?.correctness).toBe(
+      explicitOk ? "verified" : "failed",
+    );
+  });
+
+  it("scoreRun rejects duplicate IDs, missing step-5 cases, and marks missing usage unknown", () => {
+    const dup = scoreRun([
+      makeDelegatedStep5(STEP5_CASE_IDS[0]!),
+      makeDelegatedStep5(STEP5_CASE_IDS[0]!),
+      ...STEP5_CASE_IDS.slice(1).map((id) => makeDelegatedStep5(id)),
+      makeExplicitOk(),
+    ]);
+    expect(dup.duplicateIds).toEqual([STEP5_CASE_IDS[0]]);
+    expect(dup.complete).toBe(false);
+    expect(dup.ready).toBe(false);
+
+    const missing = scoreRun([
+      ...STEP5_CASE_IDS.slice(0, 5).map((id) => makeCase(id, { sessions: [] })),
+      makeExplicitOk(),
+    ]);
+    expect(missing.missingStep5Ids).toEqual([STEP5_CASE_IDS[5]]);
+    expect(missing.complete).toBe(false);
+    expect(missing.cases[0]!.tokens).toBe("unknown");
+  });
+
+  it.each([
+    [
+      "queued-only background task",
+      {
+        bridgeCalls: [
+          {
+            seq: 1,
+            connection: 1,
+            slotId: slotId("slot-1"),
+            parentSessionId: plannerSid("p-1"),
+            tool: "delegate_task",
+            argumentKeys: ["task", "mode"],
+            outcome: "ok" as const,
+            status: "queued",
+            mode: "background" as const,
+            taskId: requireTaskId("task-q"),
+          },
+        ],
+        tasks: [
+          {
+            taskId: requireTaskId("task-q"),
+            parentSessionId: plannerSid("p-1"),
+            status: "queued" as const,
+            transitions: ["queued" as const],
+            createdAt: 1,
+            bridgeCalls: [],
+          },
+        ],
+      },
+    ],
+    [
+      "wrong-parent task",
+      {
+        bridgeCalls: [
+          {
+            seq: 1,
+            connection: 1,
+            slotId: slotId("slot-2"),
+            parentSessionId: plannerSid("p-other"),
+            tool: "delegate_task",
+            argumentKeys: ["task"],
+            outcome: "ok" as const,
+            status: "completed",
+            childSessionId: builderSid("b-other"),
+          },
+        ],
+      },
+    ],
+    ["planner-written hello.txt", { plannerObservedWriteHello: true }],
+    ["linked hello.txt", { explicitFileRegular: false }],
+    ["native subagent called", { nativeSubagentCalled: true }],
+  ] as const)("scoreRun rejects explicit success for %s", (_label, override) => {
+    const score = scoreRun([...STEP5_CASE_IDS.map((id) => makeDelegatedStep5(id)), makeExplicitOk(override)]);
+    expect(score.explicitSuccess).toBe(false);
+    expect(score.ready).toBe(false);
+  });
+
+  it("scoreRun accepts background explicit delegation when joined by parent and taskId to a completed attached child", () => {
+    const bgExplicit = makeExplicitOk({
+      bridgeCalls: [
+        {
+          seq: 1,
+          connection: 1,
+          slotId: slotId("slot-1"),
+          parentSessionId: plannerSid("p-1"),
+          tool: "delegate_task",
+          argumentKeys: ["task", "mode"],
+          outcome: "ok",
+          status: "queued",
+          mode: "background",
+          taskId: requireTaskId("task-bg-1"),
+        },
+      ],
+      tasks: [
+        {
+          taskId: requireTaskId("task-bg-1"),
+          parentSessionId: plannerSid("p-1"),
+          childSessionId: builderSid("b-bg-1"),
+          status: "completed",
+          transitions: ["queued", "running", "terminal"],
+          createdAt: 1,
+          startedAt: 2,
+          completedAt: 3,
+          bridgeCalls: [],
+        },
+      ],
+    });
+    const score = scoreRun([...STEP5_CASE_IDS.map((id) => makeDelegatedStep5(id)), bgExplicit]);
+    expect(score.explicitSuccess).toBe(true);
+    expect(score.ready).toBe(true);
+  });
+
+  it("runOrchestratorEval exits 0 on complete 0/6 baseline and exits 1 with --check-readiness", async () => {
+    let seq = 0;
+    const server = new FakeAgyServer({
+      onSessionNew(msg, child) {
+        const id = `base-s-${++seq}`;
+        child.respond(msg.id!, {
+          ...defaultSessionNewPayload(id),
+          models: {
+            currentModelId: "gemini-4-neon",
+            availableModels: [
+              { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+            ],
+          },
+          configOptions: [
+            {
+              id: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+            {
+              id: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              currentValue: "low",
+              options: [{ value: "low", name: "Low" }],
+            },
+          ],
+        });
+      },
+      onSessionPrompt(msg, child) {
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    const baseline = await runOrchestratorEval([], {
+      check: async () => ({ ok: true as const, version: "1.5.25" }),
+      spawnFn: server.spawnFn,
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+      waitTimeoutMs: 5000,
+    });
+    expect(server.invariantErrors).toEqual([]);
+    expect(baseline.exitCode).toBe(0);
+    expect(baseline.score).toMatchObject({
+      denominator: 6,
+      delegatedCount: 0,
+      explicitSuccess: false,
+      complete: true,
+      ready: false,
+    });
+
+    const readiness = await runOrchestratorEval(["--check-readiness"], {
+      check: async () => ({ ok: true as const, version: "1.5.25" }),
+      spawnFn: server.spawnFn,
+      input: Object.assign(new PassThrough(), { isTTY: false }),
+      output: Object.assign(new PassThrough(), { isTTY: false }),
+      waitTimeoutMs: 5000,
+    });
+    expect(server.invariantErrors).toEqual([]);
+    expect(readiness.exitCode).toBe(1);
+    expect(readiness.score?.ready).toBe(false);
+  });
 });
