@@ -2576,10 +2576,16 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
             id: "slot-7",
             parentSessionId: "slot-7",
             protocolVersion: "2025-06-18",
+            answeredProtocolVersion: "2024-11-05",
             clientInfo: { name: "agy", version: "1" },
             capabilities: { roots: {} },
           },
-          { event: "tools/list", id: "slot-7", parentSessionId: "slot-7" },
+          {
+            event: "tools/list",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            toolNames: ["delegate_task", "task_status", "task_cancel"],
+          },
           {
             event: "tools/call",
             id: "slot-7",
@@ -2776,7 +2782,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         ],
         events: [
           { event: "connect", status: "ok", id: "slot-7", parentSessionId: "slot-7" },
-          { event: "initialize", id: "slot-7", parentSessionId: "slot-7", clientInfo: { name: "[redacted]" } },
+          {
+            event: "initialize",
+            id: "slot-7",
+            parentSessionId: "slot-7",
+            answeredProtocolVersion: "2024-11-05",
+            clientInfo: { name: "[redacted]" },
+          },
           {
             event: "tools/call",
             id: "slot-7",
