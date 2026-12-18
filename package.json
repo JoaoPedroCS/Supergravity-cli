@@ -47,6 +47,8 @@
     "headless": "tsx scripts/headless-runner.ts",
     "bench": "tsx scripts/bench.ts",
     "probe:mcp": "node scripts/mcp-probe.mjs",
+    "probe:agy": "tsx scripts/probe-agy.ts",
+    "probe": "tsx scripts/probe-agy.ts",
     "lint": "biome lint && biome format",
     "format": "biome format --write",
     "coverage": "vitest run --coverage"

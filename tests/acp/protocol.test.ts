@@ -1,3 +1,5 @@
+import { runAgyProbe } from "../../scripts/probe-agy.js";
+import { compareAgyBaseline } from "../../scripts/lib/agy-baseline.js";
 import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
 import { asPlannerSessionId, requireTaskId } from "../../src/domain/ids.js";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
@@ -10014,5 +10016,103 @@ describe("fake agy outgoing contract", () => {
     first.notifyMalformed("session/update", params);
     expect(() => first.notify("session/update", params)).toThrow("session/update.update.toolCallId");
     expect(server.invariantErrors).toEqual([]);
+  });
+});
+
+describe("prompt-free agy probe", () => {
+  it.each(["early", "delayed", "empty", "absent", "malformed", "startup timeout"] as const)(
+    "matches %s command discovery to the new session",
+    async (scenario) => {
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          if (scenario === "startup timeout") return;
+          const notify = (sessionId: string, names: string[]) =>
+            child.notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "available_commands_update",
+                availableCommands: names.map((name) => ({ name, description: "private description" })),
+              },
+            });
+          notify("other", ["unrelated"]);
+          const send = () => notify("target", ["view", "diff", "compact"]);
+          if (scenario === "early") send();
+          child.respond(msg.id!, defaultSessionNewPayload("target"));
+          if (scenario === "delayed") setImmediate(send);
+          if (scenario === "empty") notify("target", []);
+          if (scenario === "malformed")
+            child.notifyMalformed("session/update", {
+              sessionId: "target",
+              update: { sessionUpdate: "available_commands_update", availableCommands: [{}] },
+            });
+        },
+      });
+      const check = vi.fn(async () => ({ ok: true as const }));
+      const report = await runAgyProbe([], {
+        check,
+        spawnFn: server.spawnFn,
+        deadlineMs: scenario === "startup timeout" || scenario === "absent" ? 100 : 5000,
+        remote: async () => "inactive",
+        quotaEnabled: true,
+      });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(server.requests.map((r) => r.method)).toEqual(["initialize", "session/new"]);
+      expect(server.invariantErrors).toEqual([]);
+      expect(server.children[0]!.killed).toBe(true);
+      expect(fs.existsSync(String(server.requests[1]!.params.cwd))).toBe(false);
+      expect(JSON.stringify(report)).not.toMatch(/private description|unrelated/);
+      if (scenario === "startup timeout") {
+        expect(report).toMatchObject({ exitCode: 1, error: "startup_timeout" });
+        return;
+      }
+      if (scenario === "absent" || scenario === "malformed") {
+        expect(report).toMatchObject({
+          exitCode: 1,
+          error: scenario === "absent" ? "commands_timeout" : "invalid_commands",
+        });
+        return;
+      }
+      expect(report).toMatchObject({
+        exitCode: 0,
+        version: "unknown",
+        quota: { state: "unknown_version" },
+        commands: {
+          added: scenario === "empty" ? [] : ["diff", "view"],
+          collisions: scenario === "empty" ? [] : ["diff", "view"],
+          missing: expect.arrayContaining(["goal"]),
+        },
+        capabilities: { missing: expect.arrayContaining(["sessionCapabilities.close"]) },
+        settings: { modes: { missing: expect.arrayContaining(["auto"]) } },
+      });
+    },
+  );
+
+  it("compares preset settings without requiring effort or exposing metadata", () => {
+    const capture = JSON.parse(
+      fs.readFileSync(new URL("../fixtures/acp/fork-and-resume.json", import.meta.url), "utf8"),
+    );
+    const baseline = compareAgyBaseline(capture.initialize, {
+      sessionId: "s",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          type: "select",
+          currentValue: "gemini-pro-orchestrator-neon",
+          options: [{ value: "gemini-pro-orchestrator-neon", name: "Private" }],
+        },
+      ],
+    });
+    expect(baseline.capabilities).toEqual({ missing: [], added: [], changed: [] });
+    expect(baseline.settings.options.missing).toEqual(["mode"]);
+    expect(baseline.catalog.neverAdvertised).toContain("gemini-4-neon");
+    expect(JSON.stringify(baseline)).not.toMatch(/Private|oauth|Google/);
+  });
+
+  it("rejects flags and failed preflight without launching a session or relaying stderr", async () => {
+    const check = vi.fn(async () => ({ ok: false as const, error: "private" }));
+    expect(await runAgyProbe(["--unknown"], { check })).toMatchObject({ exitCode: 2 });
+    expect(check).not.toHaveBeenCalled();
+    expect(await runAgyProbe([], { check })).toEqual({ exitCode: 2, error: "preflight_failed" });
   });
 });
