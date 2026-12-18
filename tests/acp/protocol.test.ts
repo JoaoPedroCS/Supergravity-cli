@@ -6,6 +6,7 @@ import {
   LIVE_PERMISSION_DECISION_TIMEOUT_MS,
   LIVE_WAIT_TIMEOUT_MS,
 } from "../../scripts/lib/live-session.js";
+import { runOrchestratorEval, summarizeBridgeDiscovery } from "../../scripts/eval-orchestrator.js";
 import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
 import { asPlannerSessionId, requireTaskId } from "../../src/domain/ids.js";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
@@ -10322,6 +10323,315 @@ describe("live session supervision and file-write probe", () => {
           ],
         },
       });
+    },
+  );
+});
+
+describe("orchestrator evaluation runner and bridge diagnostics", () => {
+  it("orchestrator-v1 fixture matches MANUAL-TESTS.html steps 4-6 wording and order", () => {
+    const htmlPath = new URL("../../docs/MANUAL-TESTS.html", import.meta.url);
+    if (!fs.existsSync(htmlPath)) return;
+    const html = fs.readFileSync(htmlPath, "utf8");
+    const fixture = JSON.parse(
+      fs.readFileSync(new URL("../fixtures/orchestrator-v1.json", import.meta.url), "utf8"),
+    ) as { cases: Array<{ id: string; step: number; prompt: string }> };
+
+    const sectionStart = html.indexOf('id="orchestrator"');
+    const sectionEnd = html.indexOf("<h2", sectionStart + 1);
+    const section = html.slice(sectionStart, sectionEnd === -1 ? undefined : sectionEnd);
+    const preMatches = [...section.matchAll(/<pre>([^<]+)<\/pre>/g)].map((m) => m[1]!);
+
+    const step4Idx = preMatches.indexOf(fixture.cases[0]!.prompt);
+    expect(step4Idx).toBeGreaterThan(-1);
+    expect(preMatches.slice(step4Idx, step4Idx + fixture.cases.length)).toEqual(
+      fixture.cases.map((entry) => entry.prompt),
+    );
+  });
+
+  it("McpBridgeEvent emits answeredProtocolVersion on initialize and toolNames on tools/list", async () => {
+    const events: import("../../src/acp/mcp-server.js").McpBridgeEvent[] = [];
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "gemini-4-hydrogen", builderEffort: "low", maxParallel: 2, availableModels: [] },
+      onDelegateTask: () => ({ status: "completed" }),
+      onEvent: (event) => events.push(event),
+    });
+    const port = await server.start();
+    onTestFinished(() => server.close());
+
+    const slot = slotId("slot-diag");
+    const entry = server.buildMcpServerEntry(slot);
+    const token = entry.env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    onTestFinished(() => {
+      socket.destroy();
+    });
+
+    await new Promise<void>((resolve) => socket.once("connect", resolve));
+    socket.write(`${JSON.stringify({ type: "auth", token, sessionId: slot })}\n`);
+    socket.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })}\n`,
+    );
+    socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+
+    await vi.waitFor(() => expect(events.some((e) => e.event === "tools/list")).toBe(true));
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: "initialize",
+        protocolVersion: "2025-06-18",
+        answeredProtocolVersion: "2024-11-05",
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: "tools/list",
+        toolNames: ["delegate_task", "task_status", "task_cancel"],
+      }),
+    );
+  });
+
+  it("summarizeBridgeDiscovery matches same Planner and connection across reconnects and missing tools", () => {
+    const observer = createOrchestratorObserver();
+    const p1 = plannerSid("p-1");
+    const p2 = plannerSid("p-2");
+    const s1 = slotId("slot-1");
+    const s2 = slotId("slot-2");
+
+    // Connection 1 connects and disconnects before tools/list
+    observer.recordBridgeEvent({ event: "connect", connection: 1, status: "ok", id: s1, parentSessionId: p1 });
+    observer.recordBridgeEvent({
+      event: "initialize",
+      connection: 1,
+      id: s1,
+      parentSessionId: p1,
+      answeredProtocolVersion: "2024-11-05",
+    });
+    observer.recordBridgeEvent({ event: "disconnect", connection: 1, id: s1, parentSessionId: p1 });
+
+    // Foreign planner lists tools on connection 2 — must not credit p1
+    observer.recordBridgeEvent({ event: "connect", connection: 2, status: "ok", id: s2, parentSessionId: p2 });
+    observer.recordBridgeEvent({
+      event: "initialize",
+      connection: 2,
+      id: s2,
+      parentSessionId: p2,
+      answeredProtocolVersion: "2024-11-05",
+    });
+    observer.recordBridgeEvent({
+      event: "tools/list",
+      connection: 2,
+      id: s2,
+      parentSessionId: p2,
+      toolNames: ["delegate_task", "task_status", "task_cancel"],
+    });
+
+    const beforeReconnect = summarizeBridgeDiscovery(observer.snapshot(), p1);
+    expect(beforeReconnect).toMatchObject({
+      connected: true,
+      initialized: true,
+      listedTools: false,
+      allRequiredToolsListed: false,
+      reconnectCount: 0,
+    });
+
+    // Reconnect on connection 3 with missing tool
+    observer.recordBridgeEvent({ event: "connect", connection: 3, status: "ok", id: s1, parentSessionId: p1 });
+    observer.recordBridgeEvent({
+      event: "initialize",
+      connection: 3,
+      id: s1,
+      parentSessionId: p1,
+      answeredProtocolVersion: "2024-11-05",
+    });
+    observer.recordBridgeEvent({
+      event: "tools/list",
+      connection: 3,
+      id: s1,
+      parentSessionId: p1,
+      toolNames: ["delegate_task"],
+    });
+
+    const afterReconnect = summarizeBridgeDiscovery(observer.snapshot(), p1);
+    expect(afterReconnect).toMatchObject({
+      connected: true,
+      initialized: true,
+      listedTools: true,
+      allRequiredToolsListed: false,
+      missingTools: ["task_status", "task_cancel"],
+      reconnectCount: 1,
+      answeredProtocolVersion: "2024-11-05",
+    });
+  });
+
+  it("runOrchestratorEval rejects invalid flags and preflight failure with exit 2", async () => {
+    const check = vi.fn(async () => ({ ok: false as const, error: "no agy" }));
+    expect(await runOrchestratorEval(["--bogus"], { check })).toMatchObject({
+      exitCode: 2,
+      error: "invalid_invocation",
+    });
+    expect(check).not.toHaveBeenCalled();
+    expect(await runOrchestratorEval([], { check })).toMatchObject({ exitCode: 2, error: "preflight_failed" });
+  });
+
+  it.each(["supervised", "unattended"] as const)(
+    "runOrchestratorEval explicit case handles %s Builder write while Planner turn stays open",
+    async (mode) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const cwdBySession = new Map<string, string>();
+      const pendingPerms = new Map<string, { id: number | string; child: FakeChildProcess; cwd: string }>();
+
+      const makeModelsPayload = (sessionId: string) => ({
+        ...defaultSessionNewPayload(sessionId),
+        models: {
+          currentModelId: "gemini-4-neon",
+          availableModels: [
+            { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+          ],
+        },
+        configOptions: [
+          {
+            id: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: "default",
+            options: [{ value: "default", name: "Default" }],
+          },
+          {
+            id: "thought_level",
+            name: "Thought Level",
+            type: "select",
+            currentValue: "low",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ],
+      });
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `eval-s-${++seq}`;
+          cwdBySession.set(id, String(msg.params?.cwd ?? ""));
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, makeModelsPayload(id));
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const mcp = mcpBySession.get(sessionId);
+          if (mcp) {
+            // Planner session: connect to MCP bridge, list tools, call delegate_task while holding Planner turn open
+            const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+            let buf = "";
+            socket.setEncoding("utf8");
+            socket.once("connect", () => {
+              socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+              socket.write(
+                `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+              );
+              socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+              socket.write(
+                `${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 3,
+                  method: "tools/call",
+                  params: { name: "delegate_task", arguments: { task: "Write hello.txt" } },
+                })}\n`,
+              );
+            });
+            socket.on("data", (chunk) => {
+              buf += chunk;
+              for (const line of buf.split("\n")) {
+                if (!line.trim()) continue;
+                try {
+                  const parsed = JSON.parse(line) as { id?: number };
+                  if (parsed.id === 3) {
+                    socket.destroy();
+                    child.respond(msg.id!, { stopReason: "end_turn" });
+                  }
+                } catch {}
+              }
+            });
+            return;
+          }
+          // Builder session: request permission to write hello.txt
+          const cwd = cwdBySession.get(sessionId)!;
+          const permId = `perm-${sessionId}`;
+          pendingPerms.set(permId, { id: msg.id!, child, cwd });
+          child.requestClient(permId, "session/request_permission", {
+            sessionId,
+            toolCall: {
+              toolCallId: "tc-hello",
+              name: "write_file",
+              title: "Write hello.txt",
+              rawInput: { path: "hello.txt", content: "hello" },
+            },
+            options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+          });
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          const outcome = (msg.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome;
+          if (outcome === "selected") {
+            fs.writeFileSync(path.join(pending.cwd, "hello.txt"), "hello\n", "utf8");
+            pending.child.respond(pending.id, { stopReason: "end_turn" });
+          } else {
+            pending.child.respond(pending.id, { stopReason: "cancelled" });
+          }
+        },
+      });
+
+      const input = Object.assign(new PassThrough(), { isTTY: mode === "supervised" });
+      const output = Object.assign(new PassThrough(), { isTTY: mode === "supervised" });
+      if (mode === "supervised") {
+        output.on("data", (chunk) => {
+          if (String(chunk).includes("Approve allow_once?")) {
+            input.write("y\n");
+          }
+        });
+      }
+
+      const report = await runOrchestratorEval([], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: ["step6-explicit-hello"],
+        input,
+        output,
+        waitTimeoutMs: 5000,
+        permissionDecisionTimeoutMs: 2000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (mode === "unattended") {
+        expect(report.exitCode).toBe(3);
+        expect(report.cases?.[0]).toMatchObject({
+          id: "step6-explicit-hello",
+          blockedInput: true,
+          bridge: { connected: true, initialized: true, listedTools: true, allRequiredToolsListed: true },
+        });
+      } else {
+        expect(report.cases?.[0]?.error).toBeUndefined();
+        expect(report.cases?.[0]).toMatchObject({
+          id: "step6-explicit-hello",
+          status: "ok",
+          blockedInput: false,
+          explicitFileWritten: true,
+          bridge: { connected: true, initialized: true, listedTools: true, allRequiredToolsListed: true },
+        });
+        expect(report.exitCode).toBe(0);
+      }
     },
   );
 });

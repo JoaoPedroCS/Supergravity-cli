@@ -49,6 +49,7 @@
     "probe:mcp": "node scripts/mcp-probe.mjs",
     "probe:agy": "tsx scripts/probe-agy.ts",
     "probe": "tsx scripts/probe-agy.ts",
+    "eval:orchestrator": "tsx scripts/eval-orchestrator.ts",
     "lint": "biome lint && biome format",
     "format": "biome format --write",
     "coverage": "vitest run --coverage"

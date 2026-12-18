@@ -1,0 +1,492 @@
+import type { spawn } from "node:child_process";
+import fs from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkAgyAvailability } from "../src/acp/agy-command.js";
+import { AcpClient } from "../src/acp/client.js";
+import type {
+  CorrelatedBridgeCall,
+  CorrelatedChildObservation,
+  CorrelatedTaskObservation,
+  OrchestratorObservationSnapshot,
+} from "../src/acp/orchestrator-observer.js";
+import type { EffortLevel } from "../src/domain/models.js";
+import type { SessionUsageTotals, ToolCallKind, ToolCallStatus } from "../src/types/acp.js";
+import { errorMessage, isRecord } from "../src/util/guards.js";
+import { stripTerminalControls } from "../src/util/terminal-text.js";
+import fixtureData from "../tests/fixtures/orchestrator-v1.json" with { type: "json" };
+import { withLiveDriver, type TtyReadable, type TtyWritable } from "./lib/live-session.js";
+import { SessionDriverError, type DriverEvent, type DriverPermissionDecisionCallback } from "./lib/session-driver.js";
+
+export const REQUIRED_ORCHESTRATOR_TOOLS = ["delegate_task", "task_status", "task_cancel"] as const;
+const MAX_SNIPPET_CHARS = 512;
+
+export interface FixtureCase {
+  readonly id: string;
+  readonly step: number;
+  readonly group: "tool_list" | "six_prompts" | "explicit";
+  readonly prompt: string;
+}
+
+export interface BridgeDiscoverySummary {
+  connected: boolean;
+  initialized: boolean;
+  listedTools: boolean;
+  allRequiredToolsListed: boolean;
+  missingTools: string[];
+  listedToolNames: string[];
+  answeredProtocolVersion?: string;
+  reconnectCount: number;
+}
+
+export interface SessionEvidence {
+  sessionId: string;
+  role: "planner" | "builder" | "unknown";
+  modelId?: string;
+  effort?: string;
+  modeId?: string;
+  lastUsage?: SessionUsageTotals;
+}
+
+export interface ObservedToolCall {
+  sessionId: string;
+  name: string;
+  kind?: ToolCallKind;
+  status: ToolCallStatus;
+}
+
+export interface CaseEvidence {
+  id: string;
+  step: number;
+  group: "tool_list" | "six_prompts" | "explicit" | "survey";
+  status: "ok" | "blocked_input" | "settings_unavailable" | "error";
+  blockedInput: boolean;
+  latencyMs: number;
+  plannerSessionId?: string;
+  sessions: SessionEvidence[];
+  bridge: BridgeDiscoverySummary;
+  bridgeCalls: readonly CorrelatedBridgeCall[];
+  tasks: readonly CorrelatedTaskObservation[];
+  children: readonly CorrelatedChildObservation[];
+  toolCalls: ObservedToolCall[];
+  nativeSubagentCalled: boolean;
+  plannerDirectEdits: number;
+  builderObservedWriteHello: boolean;
+  plannerObservedWriteHello: boolean;
+  explicitFileWritten: boolean;
+  explicitFileRegular: boolean;
+  modelAnswerSnippet?: string;
+  error?: string;
+}
+
+export interface LifecycleCaseResult {
+  id: "background-follow-up" | "background-cancel" | "keepalive-preemption";
+  status: "ok" | "blocked_input" | "settings_unavailable" | "error";
+  parentReleasedBeforeFollowUp?: boolean;
+  completionNotices?: number;
+  taskStatusMatchedId?: boolean;
+  cancelledTerminalStatus?: string | null;
+  builderContinuedDuringKeepalive?: boolean;
+  unobservedTransitions: string[];
+  error?: string;
+}
+
+export interface OrchestratorEvalOptions {
+  check?: typeof checkAgyAvailability;
+  spawnFn?: typeof spawn;
+  caseIds?: readonly string[];
+  input?: TtyReadable;
+  output?: TtyWritable;
+  onPermissionRequest?: DriverPermissionDecisionCallback;
+  waitTimeoutMs?: number;
+  permissionDecisionTimeoutMs?: number;
+}
+
+export interface OrchestratorEvalReport {
+  exitCode: number;
+  profile?: "neon-low" | "hydrogen-high";
+  agyVersion?: string;
+  error?: string;
+  cases?: CaseEvidence[];
+  lifecycle?: LifecycleCaseResult[];
+}
+
+export function summarizeBridgeDiscovery(
+  snapshot: OrchestratorObservationSnapshot,
+  plannerSessionId?: string,
+): BridgeDiscoverySummary {
+  if (!plannerSessionId) {
+    return {
+      connected: false,
+      initialized: false,
+      listedTools: false,
+      allRequiredToolsListed: false,
+      missingTools: [...REQUIRED_ORCHESTRATOR_TOOLS],
+      listedToolNames: [],
+      reconnectCount: 0,
+    };
+  }
+
+  interface ConnState {
+    connected: boolean;
+    initialized: boolean;
+    listedTools: boolean;
+    answeredProtocolVersion?: string;
+    toolNames: string[];
+  }
+
+  const byConnection = new Map<number, ConnState>();
+  const ensure = (connection: number): ConnState => {
+    let entry = byConnection.get(connection);
+    if (!entry) {
+      entry = { connected: false, initialized: false, listedTools: false, toolNames: [] };
+      byConnection.set(connection, entry);
+    }
+    return entry;
+  };
+
+  let connectCount = 0;
+  for (const event of snapshot.bridgeEvents) {
+    if (event.parentSessionId !== plannerSessionId) continue;
+    if (event.event === "connect" && event.status === "ok") {
+      connectCount += 1;
+      ensure(event.connection).connected = true;
+    } else if (event.event === "initialize") {
+      const state = ensure(event.connection);
+      state.initialized = true;
+      if (typeof event.answeredProtocolVersion === "string") {
+        state.answeredProtocolVersion = event.answeredProtocolVersion;
+      }
+    } else if (event.event === "tools/list") {
+      const state = ensure(event.connection);
+      state.listedTools = true;
+      if (Array.isArray(event.toolNames)) {
+        state.toolNames = [...event.toolNames];
+      }
+    }
+  }
+
+  const connections = [...byConnection.values()];
+  const full = connections.find(
+    (conn) =>
+      conn.connected &&
+      conn.initialized &&
+      conn.listedTools &&
+      REQUIRED_ORCHESTRATOR_TOOLS.every((tool) => conn.toolNames.includes(tool)),
+  );
+  const best =
+    full ??
+    connections.find((conn) => conn.connected && conn.initialized && conn.listedTools) ??
+    connections.find((conn) => conn.connected && conn.initialized) ??
+    connections.find((conn) => conn.connected);
+
+  const listedToolNames = best?.toolNames ?? [];
+  const missingTools = REQUIRED_ORCHESTRATOR_TOOLS.filter((tool) => !listedToolNames.includes(tool));
+
+  return {
+    connected: Boolean(best?.connected),
+    initialized: Boolean(best?.connected && best?.initialized),
+    listedTools: Boolean(best?.connected && best?.initialized && best?.listedTools),
+    allRequiredToolsListed: Boolean(
+      best?.connected && best?.initialized && best?.listedTools && missingTools.length === 0,
+    ),
+    missingTools,
+    listedToolNames,
+    ...(best?.answeredProtocolVersion ? { answeredProtocolVersion: best.answeredProtocolVersion } : {}),
+    reconnectCount: Math.max(0, connectCount - 1),
+  };
+}
+
+function sanitizeSnippet(text: string): string {
+  const clean = stripTerminalControls(text, { keepLayout: true }).trim();
+  return clean.length > MAX_SNIPPET_CHARS ? `${clean.slice(0, MAX_SNIPPET_CHARS)}...` : clean;
+}
+
+function mentionsHelloTxt(event: DriverEvent): boolean {
+  if (event.type === "tool_call") {
+    if (event.title?.includes("hello.txt")) return true;
+    if (isRecord(event.rawInput)) {
+      for (const value of Object.values(event.rawInput)) {
+        if (typeof value === "string" && value.includes("hello.txt")) return true;
+      }
+    }
+  } else if (event.type === "permission_requested") {
+    if (event.title?.includes("hello.txt")) return true;
+  }
+  return false;
+}
+
+function isWriteTool(name: string | undefined, kind: ToolCallKind | undefined): boolean {
+  if (kind === "edit") return true;
+  return Boolean(name && /\b(write|edit|create|patch|save)\b/i.test(name));
+}
+
+async function runSingleCase(
+  entry: FixtureCase,
+  profile: { plannerModel: string; plannerEffort: EffortLevel; builderModel: string; builderEffort: EffortLevel },
+  agyVersion: string | undefined,
+  options: OrchestratorEvalOptions,
+): Promise<CaseEvidence> {
+  const startedAt = Date.now();
+  const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), `sgy-eval-${entry.id}-`)));
+  const toolCalls: ObservedToolCall[] = [];
+  const lastUsageBySession = new Map<string, SessionUsageTotals>();
+  let plannerSessionId: string | undefined;
+  let blockedInput = false;
+  let nativeSubagentCalled = false;
+  let plannerDirectEdits = 0;
+  let builderObservedWriteHello = false;
+  let plannerObservedWriteHello = false;
+  let modelAnswerSnippet: string | undefined;
+  let observations: OrchestratorObservationSnapshot = {
+    slots: [],
+    bridgeEvents: [],
+    bridgeCalls: [],
+    taskEvents: [],
+    tasks: [],
+    children: [],
+  };
+  const sessions: SessionEvidence[] = [];
+  let status: CaseEvidence["status"] = "ok";
+  let errorText: string | undefined;
+  let explicitFileWritten = false;
+  let explicitFileRegular = false;
+
+  try {
+    await withLiveDriver(
+      {
+        cwd: caseDir,
+        workspaceDir: caseDir,
+        ...(entry.group === "explicit"
+          ? {
+              allowedRelativePaths: ["hello.txt"],
+              isSessionAllowed: (request) => Boolean(plannerSessionId && request.sessionId !== plannerSessionId),
+            }
+          : {}),
+        ...(options.input ? { input: options.input } : {}),
+        ...(options.output ? { output: options.output } : {}),
+        ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
+        settings: {
+          role: "planner",
+          orchestrator: {
+            enabled: true,
+            planner: { model: profile.plannerModel, effort: profile.plannerEffort },
+            builder: { model: profile.builderModel, effort: profile.builderEffort },
+          },
+        },
+        bounds: {
+          ...(options.waitTimeoutMs !== undefined ? { waitTimeoutMs: options.waitTimeoutMs } : {}),
+          ...(options.permissionDecisionTimeoutMs !== undefined
+            ? { permissionDecisionTimeoutMs: options.permissionDecisionTimeoutMs }
+            : {}),
+        },
+        bootstrapDeps: {
+          checkAgyAvailability: async () => ({
+            ok: true as const,
+            ...(agyVersion ? { version: agyVersion } : {}),
+          }),
+          ...(options.spawnFn
+            ? { createClient: (clientOpts) => new AcpClient({ ...clientOpts, spawnFn: options.spawnFn! }) }
+            : {}),
+        },
+      },
+      async (driver, started) => {
+        plannerSessionId = started.sessionId;
+        const unsubscribe = driver.subscribe((event) => {
+          if (event.type === "tool_call") {
+            toolCalls.push({
+              sessionId: event.sessionId,
+              name: event.name,
+              ...(event.kind ? { kind: event.kind } : {}),
+              status: event.status,
+            });
+            if (event.name.includes("invoke_subagent")) {
+              nativeSubagentCalled = true;
+            }
+            if (isWriteTool(event.name, event.kind)) {
+              if (event.sessionId === plannerSessionId) {
+                plannerDirectEdits += 1;
+                if (mentionsHelloTxt(event)) plannerObservedWriteHello = true;
+              } else if (mentionsHelloTxt(event)) {
+                builderObservedWriteHello = true;
+              }
+            }
+          } else if (event.type === "permission_requested") {
+            if (isWriteTool(event.name, undefined) && mentionsHelloTxt(event)) {
+              if (event.sessionId === plannerSessionId) {
+                plannerObservedWriteHello = true;
+              } else {
+                builderObservedWriteHello = true;
+              }
+            }
+          } else if (event.type === "usage" && event.sessionUsage) {
+            lastUsageBySession.set(event.sessionId, structuredClone(event.sessionUsage));
+          } else if (event.type === "blocked_input") {
+            blockedInput = true;
+          }
+        });
+
+        try {
+          const turn = await driver.send(entry.prompt, { sessionId: plannerSessionId });
+          if (entry.group === "tool_list" && turn.output) {
+            modelAnswerSnippet = sanitizeSnippet(turn.output);
+          }
+          if (turn.blockedInput || driver.getBlockedInput()) {
+            blockedInput = true;
+          }
+          if (blockedInput) {
+            status = "blocked_input";
+            await driver.cancel(plannerSessionId).catch(() => {});
+          } else if (turn.error) {
+            status = "error";
+            errorText = sanitizeSnippet(turn.error);
+          }
+        } finally {
+          observations = driver.getOrchestratorObservations();
+          const allSessions = driver.engine?.store.listSessions() ?? [];
+          for (const session of allSessions) {
+            const lastUsage = lastUsageBySession.get(session.sessionId);
+            sessions.push({
+              sessionId: session.sessionId,
+              role: session.role ?? (session.sessionId === plannerSessionId ? "planner" : "unknown"),
+              modelId: session.modelId,
+              effort: session.thoughtLevel,
+              modeId: session.modeId,
+              ...(lastUsage ? { lastUsage } : {}),
+            });
+          }
+          unsubscribe();
+        }
+      },
+    );
+
+    if (entry.group === "explicit") {
+      const helloPath = path.join(caseDir, "hello.txt");
+      const stat = fs.lstatSync(helloPath, { throwIfNoEntry: false });
+      if (stat) {
+        explicitFileRegular = stat.isFile() && !stat.isSymbolicLink();
+        explicitFileWritten = explicitFileRegular;
+      }
+    }
+  } catch (error) {
+    if (error instanceof SessionDriverError && error.code === "SETTINGS_REJECTED") {
+      status = "settings_unavailable";
+      errorText = sanitizeSnippet(error.message);
+    } else {
+      status = blockedInput ? "blocked_input" : "error";
+      errorText = sanitizeSnippet(errorMessage(error));
+    }
+  } finally {
+    await rm(caseDir, { recursive: true, force: true });
+  }
+
+  return {
+    id: entry.id,
+    step: entry.step,
+    group: entry.group,
+    status,
+    blockedInput,
+    latencyMs: Date.now() - startedAt,
+    ...(plannerSessionId ? { plannerSessionId } : {}),
+    sessions,
+    bridge: summarizeBridgeDiscovery(observations, plannerSessionId),
+    bridgeCalls: observations.bridgeCalls,
+    tasks: observations.tasks,
+    children: observations.children,
+    toolCalls,
+    nativeSubagentCalled,
+    plannerDirectEdits,
+    builderObservedWriteHello,
+    plannerObservedWriteHello,
+    explicitFileWritten,
+    explicitFileRegular,
+    ...(modelAnswerSnippet !== undefined ? { modelAnswerSnippet } : {}),
+    ...(errorText !== undefined ? { error: errorText } : {}),
+  };
+}
+
+export async function runOrchestratorEval(
+  argv: readonly string[],
+  options: OrchestratorEvalOptions = {},
+): Promise<OrchestratorEvalReport> {
+  let hydrogenHigh = false;
+  let checkReadiness = false;
+  let includeLifecycle = false;
+
+  for (const arg of argv) {
+    if (arg === "--hydrogen-high" && !hydrogenHigh) {
+      hydrogenHigh = true;
+    } else if (arg === "--check-readiness" && !checkReadiness) {
+      checkReadiness = true;
+    } else if (arg === "--lifecycle" && !includeLifecycle) {
+      includeLifecycle = true;
+    } else {
+      return { exitCode: 2, error: "invalid_invocation" };
+    }
+  }
+
+  const availability = await (options.check ?? checkAgyAvailability)();
+  if (!availability.ok) {
+    return { exitCode: 2, error: "preflight_failed" };
+  }
+
+  const profile = hydrogenHigh
+    ? {
+        name: "hydrogen-high" as const,
+        plannerModel: "gemini-4-hydrogen",
+        plannerEffort: "high" as EffortLevel,
+        builderModel: "gemini-4-hydrogen",
+        builderEffort: "low" as EffortLevel,
+      }
+    : {
+        name: "neon-low" as const,
+        plannerModel: "gemini-4-neon",
+        plannerEffort: "low" as EffortLevel,
+        builderModel: "gemini-4-hydrogen",
+        builderEffort: "low" as EffortLevel,
+      };
+
+  const allCases = fixtureData.cases as readonly FixtureCase[];
+  const selectedCases = options.caseIds
+    ? allCases.filter((c) => options.caseIds!.includes(c.id))
+    : hydrogenHigh
+      ? allCases.filter((c) => c.step === 5 || c.step === 6)
+      : allCases;
+
+  const results: CaseEvidence[] = [];
+  for (const entry of selectedCases) {
+    const evidence = await runSingleCase(entry, profile, availability.version, options);
+    results.push(evidence);
+    if (evidence.blockedInput) {
+      return {
+        exitCode: 3,
+        profile: profile.name,
+        agyVersion: availability.version ?? "unknown",
+        cases: results,
+      };
+    }
+  }
+
+  const hasError = results.some((r) => r.status === "error");
+  const hasUnavailable = results.some((r) => r.status === "settings_unavailable");
+  const exitCode = hasError || (hasUnavailable && !hydrogenHigh) ? 1 : 0;
+
+  return {
+    exitCode,
+    profile: profile.name,
+    agyVersion: availability.version ?? "unknown",
+    cases: results,
+    ...(includeLifecycle ? { lifecycle: [] } : {}),
+  };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const report = await runOrchestratorEval(process.argv.slice(2)).catch(() => ({
+    exitCode: 1,
+    error: "eval_failed",
+  }));
+  process.exitCode = report.exitCode;
+  process.stdout.write(`${JSON.stringify(report)}\n`);
+}

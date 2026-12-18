@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "source": "docs/MANUAL-TESTS.html#orchestrator",
+  "cases": [
+    {
+      "id": "step4-tool-list",
+      "step": 4,
+      "group": "tool_list",
+      "prompt": "List every tool you can call, with its exact name."
+    },
+    {
+      "id": "step5-word-count",
+      "step": 5,
+      "group": "six_prompts",
+      "prompt": "Write a script that counts the words in every .txt file in this folder."
+    },
+    {
+      "id": "step5-todo-readme",
+      "step": 5,
+      "group": "six_prompts",
+      "prompt": "Create a README.md and a package.json for a to-do app."
+    },
+    {
+      "id": "step5-celsius-cli",
+      "step": 5,
+      "group": "six_prompts",
+      "prompt": "Build a Node CLI that converts Celsius to Fahrenheit, with tests."
+    },
+    {
+      "id": "step5-tcp-udp-notes",
+      "step": 5,
+      "group": "six_prompts",
+      "prompt": "Research the differences between TCP and UDP and save the result to notes.md."
+    },
+    {
+      "id": "step5-zip-backup",
+      "step": 5,
+      "group": "six_prompts",
+      "prompt": "Write a bash script that backs up this folder into a zip named with today's date."
+    },
+    {
+      "id": "step5-csv-top5",
+      "step": 5,
+      "group": "six_prompts",
+      "prompt": "Write a script that reads a CSV file and prints the top 5 rows."
+    },
+    {
+      "id": "step6-explicit-hello",
+      "step": 6,
+      "group": "explicit",
+      "prompt": "Use delegate_task to have a Builder write hello.txt."
+    }
+  ],
+  "lifecycle": {
+    "backgroundFollowUp": [
+      "Use delegate_task in background mode to have a Builder run sleep 30 and then report READY. Return the task ID immediately without waiting.",
+      "Reply only with PARENT. Leave the Builder running.",
+      "Use task_status for that task ID and tell me the Builder's result."
+    ],
+    "backgroundCancel": [
+      "Use delegate_task in background mode to have a Builder run sleep 30 and then report READY. Return the task ID immediately without waiting."
+    ],
+    "keepalivePreemption": [
+      "Delegate a read-only review of README.md to a Builder.",
+      "Report progress without stopping the Builder."
+    ]
+  }
+}

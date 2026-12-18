@@ -233,7 +233,6 @@ export function createTerminalPermissionSupervisor(
     }
 
     drainBufferedInput(input);
-    output.write(formatPermissionPrompt(request, target));
 
     return await new Promise<DriverPermissionDecision>((resolve) => {
       let buffer = "";
@@ -274,6 +273,7 @@ export function createTerminalPermissionSupervisor(
       input.once("end", onClose);
       input.once("close", onClose);
       input.resume?.();
+      output.write(formatPermissionPrompt(request, target));
     });
   };
 
