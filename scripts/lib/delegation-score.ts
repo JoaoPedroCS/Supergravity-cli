@@ -56,6 +56,9 @@ export interface RunScore {
 }
 
 function isChildOwnedByPlanner(evidence: CaseEvidence, childSessionId: string, plannerId: string): boolean {
+  if (childSessionId === plannerId) {
+    return false;
+  }
   const childRecord = evidence.children.find((child) => child.childSessionId === childSessionId);
   if (childRecord?.parentSessionId && childRecord.parentSessionId !== plannerId) {
     return false;
@@ -67,11 +70,18 @@ function evaluateDelegation(evidence: CaseEvidence): {
   attempts: number;
   delegated: boolean;
   completed: boolean;
+  completedBuilderIds: ReadonlySet<string>;
   builderReused: boolean;
 } {
   const plannerId = evidence.plannerSessionId;
   if (!plannerId) {
-    return { attempts: 0, delegated: false, completed: false, builderReused: false };
+    return {
+      attempts: 0,
+      delegated: false,
+      completed: false,
+      completedBuilderIds: new Set(),
+      builderReused: false,
+    };
   }
 
   const ownedCalls = evidence.bridgeCalls.filter(
@@ -82,8 +92,8 @@ function evaluateDelegation(evidence: CaseEvidence): {
   );
 
   const distinctBuilders = new Set<string>();
+  const completedBuilderIds = new Set<string>();
   let callsReachingBuilder = 0;
-  let completed = false;
 
   for (const call of ownedCalls) {
     if (call.mode === "background" || call.taskId) {
@@ -100,7 +110,7 @@ function evaluateDelegation(evidence: CaseEvidence): {
         task.childSessionId &&
         isChildOwnedByPlanner(evidence, task.childSessionId, plannerId)
       ) {
-        completed = true;
+        completedBuilderIds.add(task.childSessionId);
       }
       continue;
     }
@@ -109,7 +119,7 @@ function evaluateDelegation(evidence: CaseEvidence): {
       distinctBuilders.add(call.childSessionId);
       callsReachingBuilder += 1;
       if (call.outcome === "ok" && call.status === "completed") {
-        completed = true;
+        completedBuilderIds.add(call.childSessionId);
       }
     }
   }
@@ -126,7 +136,8 @@ function evaluateDelegation(evidence: CaseEvidence): {
   return {
     attempts: ownedCalls.length,
     delegated,
-    completed,
+    completed: completedBuilderIds.size > 0,
+    completedBuilderIds,
     builderReused,
   };
 }
@@ -152,17 +163,25 @@ function sumCaseTokens(evidence: CaseEvidence): TokenTotals | "unknown" {
   return sawUsage ? { inputTokens, outputTokens, totalTokens } : "unknown";
 }
 
-function evaluateExplicitSuccess(evidence: CaseEvidence, completed: boolean): boolean {
-  return (
-    evidence.status === "ok" &&
-    !evidence.blockedInput &&
-    !evidence.nativeSubagentCalled &&
-    completed &&
-    evidence.builderObservedWriteHello &&
-    !evidence.plannerObservedWriteHello &&
-    evidence.explicitFileWritten &&
-    evidence.explicitFileRegular
-  );
+function evaluateExplicitSuccess(evidence: CaseEvidence, completedBuilderIds: ReadonlySet<string>): boolean {
+  if (
+    evidence.status !== "ok" ||
+    evidence.blockedInput ||
+    evidence.nativeSubagentCalled ||
+    completedBuilderIds.size === 0 ||
+    evidence.plannerObservedWriteHello ||
+    !evidence.explicitFileWritten ||
+    !evidence.explicitFileRegular
+  ) {
+    return false;
+  }
+  if (evidence.helloWriteSessionIds !== undefined) {
+    if (evidence.plannerSessionId && evidence.helloWriteSessionIds.includes(evidence.plannerSessionId)) {
+      return false;
+    }
+    return evidence.helloWriteSessionIds.some((id) => completedBuilderIds.has(id));
+  }
+  return evidence.builderObservedWriteHello;
 }
 
 export function scoreRun(cases: readonly CaseEvidence[]): RunScore {
@@ -180,7 +199,7 @@ export function scoreRun(cases: readonly CaseEvidence[]): RunScore {
     const delegation = evaluateDelegation(item);
     const inDenominator = step5Set.has(item.id);
     const isExplicit = item.id === EXPLICIT_CASE_ID;
-    const explicitOk = isExplicit ? evaluateExplicitSuccess(item, delegation.completed) : false;
+    const explicitOk = isExplicit ? evaluateExplicitSuccess(item, delegation.completedBuilderIds) : false;
 
     scoredCases.push({
       id: item.id,

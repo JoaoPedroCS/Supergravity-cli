@@ -13,16 +13,29 @@ import type {
   OrchestratorObservationSnapshot,
 } from "../src/acp/orchestrator-observer.js";
 import { baseModelId, type EffortLevel } from "../src/domain/models.js";
-import type { SessionState, SessionUsageTotals, ToolCallKind, ToolCallStatus } from "../src/types/acp.js";
-import { errorMessage, isRecord } from "../src/util/guards.js";
+import type {
+  PermissionContent,
+  SessionState,
+  SessionUsageTotals,
+  ToolCallKind,
+  ToolCallRecord,
+  ToolCallStatus,
+} from "../src/types/acp.js";
+import { errorMessage } from "../src/util/guards.js";
 import { stripTerminalControls } from "../src/util/terminal-text.js";
 import fixtureData from "../tests/fixtures/orchestrator-v1.json" with { type: "json" };
-import { LIVE_WAIT_TIMEOUT_MS, withLiveDriver, type TtyReadable, type TtyWritable } from "./lib/live-session.js";
+import {
+  LIVE_WAIT_TIMEOUT_MS,
+  resolvePermissionTarget,
+  withLiveDriver,
+  type TtyReadable,
+  type TtyWritable,
+} from "./lib/live-session.js";
 import { scoreRun, type RunScore } from "./lib/delegation-score.js";
 import {
   SessionDriverError,
-  type DriverEvent,
   type DriverPermissionDecisionCallback,
+  type DriverPermissionProposal,
   type DriverTurnResult,
   type SessionDriver,
 } from "./lib/session-driver.js";
@@ -59,6 +72,7 @@ export interface SessionEvidence {
 
 export interface ObservedToolCall {
   sessionId: string;
+  toolCallId?: string;
   name: string;
   kind?: ToolCallKind;
   status: ToolCallStatus;
@@ -82,6 +96,7 @@ export interface CaseEvidence {
   plannerDirectEdits: number;
   builderObservedWriteHello: boolean;
   plannerObservedWriteHello: boolean;
+  helloWriteSessionIds?: readonly string[];
   explicitFileWritten: boolean;
   explicitFileRegular: boolean;
   modelAnswerSnippet?: string;
@@ -212,23 +227,79 @@ function sanitizeSnippet(text: string): string {
   return clean.length > MAX_SNIPPET_CHARS ? `${clean.slice(0, MAX_SNIPPET_CHARS)}...` : clean;
 }
 
-function mentionsHelloTxt(event: DriverEvent): boolean {
-  if (event.type === "tool_call") {
-    if (event.title?.includes("hello.txt")) return true;
-    if (isRecord(event.rawInput)) {
-      for (const value of Object.values(event.rawInput)) {
-        if (typeof value === "string" && value.includes("hello.txt")) return true;
-      }
-    }
-  } else if (event.type === "permission_requested") {
-    if (event.title?.includes("hello.txt")) return true;
-  }
-  return false;
-}
+const WRITE_TOOL_TOKENS = new Set(["write", "edit", "create", "patch", "save"]);
 
 function isWriteTool(name: string | undefined, kind: ToolCallKind | undefined): boolean {
   if (kind === "edit") return true;
-  return Boolean(name && /\b(write|edit|create|patch|save)\b/i.test(name));
+  if (!name) return false;
+  const tokens = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return tokens.some((token) => WRITE_TOOL_TOKENS.has(token));
+}
+
+function toolCallTargetsExactFile(tc: ToolCallRecord, caseDir: string, relativeFile: string): boolean {
+  if (!isWriteTool(tc.name, tc.kind)) return false;
+  const content: PermissionContent[] = [];
+  if (tc.diffs && tc.diffs.length > 0) {
+    for (const diff of tc.diffs) {
+      content.push({ kind: "diff", path: diff.path, oldText: diff.oldText, newText: diff.newText });
+    }
+  } else if (tc.diffPaths && tc.diffPaths.length > 0) {
+    for (const diffPath of tc.diffPaths) {
+      content.push({ kind: "diff", path: diffPath, oldText: null, newText: "" });
+    }
+  }
+  if (tc.locations.length > 0) {
+    for (const loc of tc.locations) {
+      content.push({ kind: "diff", path: loc, oldText: null, newText: "" });
+    }
+  }
+  const proposal: DriverPermissionProposal = {
+    sessionId: "",
+    requestId: "",
+    toolCallId: tc.toolCallId,
+    name: tc.name,
+    ...(tc.title ? { title: tc.title } : {}),
+    ...(tc.rawInput !== undefined ? { rawInput: tc.rawInput } : {}),
+    ...(content.length > 0 ? { content } : {}),
+    options: [],
+    proposal: { sessionId: "" as never, toolCallId: tc.toolCallId, options: [] },
+  };
+  return resolvePermissionTarget(proposal, caseDir, { allowedRelativePaths: [relativeFile] }).ok;
+}
+
+function collectCompletedOwnedBuilderIds(
+  observations: OrchestratorObservationSnapshot,
+  plannerSessionId: string | undefined,
+): Set<string> {
+  const completed = new Set<string>();
+  if (!plannerSessionId) return completed;
+
+  const isOwned = (childSessionId: string): boolean => {
+    if (childSessionId === plannerSessionId) return false;
+    const childRecord = observations.children.find((child) => child.childSessionId === childSessionId);
+    return !childRecord?.parentSessionId || childRecord.parentSessionId === plannerSessionId;
+  };
+
+  const ownedTasks = new Map(
+    observations.tasks.filter((task) => task.parentSessionId === plannerSessionId).map((task) => [task.taskId, task]),
+  );
+
+  for (const call of observations.bridgeCalls) {
+    if (call.tool !== "delegate_task" || call.parentSessionId !== plannerSessionId || call.outcome !== "ok") continue;
+    if (call.mode === "background" || call.taskId) {
+      const task = call.taskId ? ownedTasks.get(call.taskId) : undefined;
+      if (task?.status === "completed" && task.childSessionId && isOwned(task.childSessionId)) {
+        completed.add(task.childSessionId);
+      }
+    } else if (call.status === "completed" && call.childSessionId && isOwned(call.childSessionId)) {
+      completed.add(call.childSessionId);
+    }
+  }
+  return completed;
 }
 
 interface EvalProfile {
@@ -395,12 +466,16 @@ async function runSingleCase(
   const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), `sgy-eval-${entry.id}-`)));
   const toolCalls: ObservedToolCall[] = [];
   const lastUsageBySession = new Map<string, SessionUsageTotals>();
+  const plannerEditToolCallIds = new Set<string>();
+  const approvedHelloWrites = new Map<string, { sessionId: string; toolCallId: string }>();
+  const helloExistedBefore = fs.existsSync(path.join(caseDir, "hello.txt"));
   let plannerSessionId: string | undefined;
   let blockedInput = false;
   let nativeSubagentCalled = false;
   let plannerDirectEdits = 0;
   let builderObservedWriteHello = false;
   let plannerObservedWriteHello = false;
+  let helloWriteSessionIds: string[] = [];
   let modelAnswerSnippet: string | undefined;
   let observations: OrchestratorObservationSnapshot = {
     slots: [],
@@ -425,6 +500,18 @@ async function runSingleCase(
           ? {
               allowedRelativePaths: ["hello.txt"],
               isSessionAllowed: (request) => Boolean(plannerSessionId && request.sessionId !== plannerSessionId),
+              onPermissionDecision: (request, decision) => {
+                if (
+                  decision.action === "approve" &&
+                  isWriteTool(request.name, undefined) &&
+                  resolvePermissionTarget(request, caseDir, { allowedRelativePaths: ["hello.txt"] }).ok
+                ) {
+                  approvedHelloWrites.set(`${request.sessionId}:${request.toolCallId}`, {
+                    sessionId: request.sessionId,
+                    toolCallId: request.toolCallId,
+                  });
+                }
+              },
             }
           : {}),
         ...(options.input ? { input: options.input } : {}),
@@ -468,6 +555,7 @@ async function runSingleCase(
           if (event.type === "tool_call") {
             toolCalls.push({
               sessionId: event.sessionId,
+              toolCallId: event.toolCallId,
               name: event.name,
               ...(event.kind ? { kind: event.kind } : {}),
               status: event.status,
@@ -475,21 +563,8 @@ async function runSingleCase(
             if (event.name.includes("invoke_subagent")) {
               nativeSubagentCalled = true;
             }
-            if (isWriteTool(event.name, event.kind)) {
-              if (event.sessionId === plannerSessionId) {
-                plannerDirectEdits += 1;
-                if (mentionsHelloTxt(event)) plannerObservedWriteHello = true;
-              } else if (mentionsHelloTxt(event)) {
-                builderObservedWriteHello = true;
-              }
-            }
-          } else if (event.type === "permission_requested") {
-            if (isWriteTool(event.name, undefined) && mentionsHelloTxt(event)) {
-              if (event.sessionId === plannerSessionId) {
-                plannerObservedWriteHello = true;
-              } else {
-                builderObservedWriteHello = true;
-              }
+            if (event.sessionId === plannerSessionId && isWriteTool(event.name, event.kind)) {
+              plannerEditToolCallIds.add(event.toolCallId);
             }
           } else if (event.type === "usage" && event.sessionUsage) {
             lastUsageBySession.set(event.sessionId, structuredClone(event.sessionUsage));
@@ -535,9 +610,44 @@ async function runSingleCase(
           }
         } finally {
           observations = driver.getOrchestratorObservations();
-          sessions.push(
-            ...collectSessionEvidence(driver.engine?.store.listSessions() ?? [], plannerSessionId, lastUsageBySession),
-          );
+          const allSessions = driver.engine?.store.listSessions() ?? [];
+          sessions.push(...collectSessionEvidence(allSessions, plannerSessionId, lastUsageBySession));
+
+          const toolCallStatusByKey = new Map<string, ToolCallStatus>();
+          const helloWriteSessions = new Set<string>();
+          for (const session of allSessions) {
+            const entries = session.activeTurn ? [...session.entries, session.activeTurn] : session.entries;
+            for (const transcriptEntry of entries) {
+              for (const tc of transcriptEntry.toolCalls) {
+                toolCallStatusByKey.set(`${session.sessionId}:${tc.toolCallId}`, tc.status);
+                if (session.sessionId === plannerSessionId && isWriteTool(tc.name, tc.kind)) {
+                  plannerEditToolCallIds.add(tc.toolCallId);
+                }
+                if (tc.status === "completed" && toolCallTargetsExactFile(tc, caseDir, "hello.txt")) {
+                  helloWriteSessions.add(session.sessionId);
+                }
+              }
+            }
+          }
+          for (const approved of approvedHelloWrites.values()) {
+            const sessionState = allSessions.find((s) => s.sessionId === approved.sessionId);
+            const tcStatus = toolCallStatusByKey.get(`${approved.sessionId}:${approved.toolCallId}`);
+            if (
+              (tcStatus === undefined || tcStatus === "completed") &&
+              sessionState &&
+              sessionState.status !== "error" &&
+              sessionState.status !== "interrupted"
+            ) {
+              helloWriteSessions.add(approved.sessionId);
+            }
+          }
+
+          plannerDirectEdits = plannerEditToolCallIds.size;
+          helloWriteSessionIds = [...helloWriteSessions];
+          plannerObservedWriteHello = Boolean(plannerSessionId && helloWriteSessions.has(plannerSessionId));
+          const completedOwnedBuilders = collectCompletedOwnedBuilderIds(observations, plannerSessionId);
+          builderObservedWriteHello = helloWriteSessionIds.some((id) => completedOwnedBuilders.has(id));
+
           if (status === "ok") {
             const effectiveReasons = verifyObservedSessionSettings(sessions, profile);
             if (effectiveReasons.length > 0) {
@@ -553,8 +663,8 @@ async function runSingleCase(
     if (entry.group === "explicit") {
       const helloPath = path.join(caseDir, "hello.txt");
       const stat = fs.lstatSync(helloPath, { throwIfNoEntry: false });
-      if (stat) {
-        explicitFileRegular = stat.isFile() && !stat.isSymbolicLink();
+      if (stat && !helloExistedBefore) {
+        explicitFileRegular = stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1;
         explicitFileWritten = explicitFileRegular;
       }
     }
@@ -588,6 +698,7 @@ async function runSingleCase(
     plannerDirectEdits,
     builderObservedWriteHello,
     plannerObservedWriteHello,
+    helloWriteSessionIds,
     explicitFileWritten,
     explicitFileRegular,
     ...(modelAnswerSnippet !== undefined ? { modelAnswerSnippet } : {}),

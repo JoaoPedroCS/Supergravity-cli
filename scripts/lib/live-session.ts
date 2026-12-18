@@ -350,6 +350,7 @@ export interface LiveDriverBuildOptions extends SessionDriverOptions {
   input?: TtyReadable;
   output?: TtyWritable;
   supervisorSignal?: AbortSignal;
+  onPermissionDecision?: (request: DriverPermissionProposal, decision: DriverPermissionDecision) => void;
 }
 
 export function createDisabledQuotaManager(): QuotaManager {
@@ -366,6 +367,7 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
     input,
     output,
     supervisorSignal,
+    onPermissionDecision,
     bounds,
     bootstrapDeps,
     onPermissionRequest,
@@ -373,7 +375,7 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
   } = options;
 
   const resolvedWorkspace = workspaceDir ?? rest.cwd;
-  const supervisor =
+  const baseSupervisor =
     onPermissionRequest ??
     (resolvedWorkspace
       ? createTerminalPermissionSupervisor({
@@ -386,6 +388,15 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
           timeoutMs: bounds?.permissionDecisionTimeoutMs ?? LIVE_PERMISSION_DECISION_TIMEOUT_MS,
         })
       : undefined);
+
+  const supervisor: DriverPermissionDecisionCallback | undefined =
+    baseSupervisor && onPermissionDecision
+      ? async (request) => {
+          const decision = await baseSupervisor(request);
+          onPermissionDecision(request, decision);
+          return decision;
+        }
+      : baseSupervisor;
 
   return {
     ...rest,
