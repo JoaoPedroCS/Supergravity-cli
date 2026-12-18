@@ -10285,7 +10285,6 @@ process.stdout.write(JSON.stringify([d1, d2, d3]) + "\\n");
 import os, pty, re, select, subprocess, sys, time
 
 master, slave = pty.openpty()
-# Pre-load kernel TTY buffer BEFORE child starts prompting
 os.write(master, b"y\\n")
 time.sleep(0.2)
 
@@ -10347,7 +10346,7 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}")
     20_000,
   );
 
-  it.each(["ok", "misplaced", "blocked_input", "git_unavailable"] as const)(
+  it.each(["ok", "misplaced", "blocked_input", "git_unavailable", "error"] as const)(
     "runAgyProbe --check-files reports %s cleanly",
     async (scenario) => {
       const sessionCwds = new Map<string, string>();
@@ -10371,6 +10370,12 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}")
         onSessionPrompt(msg, child) {
           const sessionId = String(msg.params?.sessionId ?? "");
           const cwd = sessionCwds.get(sessionId)!;
+          if (scenario === "error") {
+            child.respond(msg.id!, {
+              stopReason: `\u001b[31m${"E".repeat(700)}`,
+            });
+            return;
+          }
           if (scenario === "blocked_input") {
             pendingPrompts.set("perm-1", { id: msg.id!, child });
             child.requestClient("perm-1", "session/request_permission", {
@@ -10427,6 +10432,15 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}")
           exitCode: 3,
           fileChecks: { status: "blocked_input" },
         });
+        return;
+      }
+      if (scenario === "error") {
+        expect(report.exitCode).toBe(1);
+        expect("fileChecks" in report && report.fileChecks?.status).toBe("error");
+        const err = "fileChecks" in report ? (report.fileChecks?.cases[0]?.error ?? "") : "";
+        expect(err).not.toContain("\u001b");
+        expect(err.length).toBeGreaterThan(0);
+        expect(err.length).toBeLessThanOrEqual(520);
         return;
       }
       if (scenario === "misplaced") {
@@ -10528,7 +10542,6 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
     const s1 = slotId("slot-1");
     const s2 = slotId("slot-2");
 
-    // Connection 1 connects and disconnects before tools/list
     observer.recordBridgeEvent({ event: "connect", connection: 1, status: "ok", id: s1, parentSessionId: p1 });
     observer.recordBridgeEvent({
       event: "initialize",
@@ -10539,7 +10552,6 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
     });
     observer.recordBridgeEvent({ event: "disconnect", connection: 1, id: s1, parentSessionId: p1 });
 
-    // Foreign planner lists tools on connection 2 — must not credit p1
     observer.recordBridgeEvent({ event: "connect", connection: 2, status: "ok", id: s2, parentSessionId: p2 });
     observer.recordBridgeEvent({
       event: "initialize",
@@ -10565,7 +10577,6 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
       reconnectCount: 0,
     });
 
-    // Reconnect on connection 3 with missing tool
     observer.recordBridgeEvent({ event: "connect", connection: 3, status: "ok", id: s1, parentSessionId: p1 });
     observer.recordBridgeEvent({
       event: "initialize",
@@ -11310,7 +11321,6 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
           const sessionId = String(msg.params?.sessionId ?? "");
           const mcp = mcpBySession.get(sessionId);
           if (mcp) {
-            // Planner session: connect to MCP bridge, list tools, call delegate_task while holding Planner turn open
             const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
             let buf = "";
             socket.setEncoding("utf8");
@@ -11344,7 +11354,6 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
             });
             return;
           }
-          // Builder session: request permission to write hello.txt
           const cwd = cwdBySession.get(sessionId)!;
           const permId = `perm-${sessionId}`;
           pendingPerms.set(permId, { id: msg.id!, child, cwd });
@@ -11812,6 +11821,92 @@ describe("delegation scoring and readiness", () => {
     expect(missing.missingStep5Ids).toEqual([STEP5_CASE_IDS[5]]);
     expect(missing.complete).toBe(false);
     expect(missing.cases[0]!.tokens).toBe("unknown");
+
+    const partialSessions = scoreRun([
+      makeCase(STEP5_CASE_IDS[0]!, {
+        sessions: [
+          {
+            sessionId: "p-1",
+            role: "planner",
+            modelId: "gemini-4-neon",
+            effort: "low",
+            modeId: "default",
+            lastUsage: {
+              turns: 1,
+              inputTokens: 100,
+              outputTokens: 20,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 120,
+            },
+          },
+          {
+            sessionId: "b-1",
+            role: "builder",
+            modelId: "gemini-4-hydrogen",
+            effort: "low",
+            modeId: "default",
+          },
+        ],
+      }),
+    ]);
+    expect(partialSessions.cases[0]!.tokens).toBe("unknown");
+    expect(partialSessions.totals.tokens).toBe("unknown");
+
+    const missingChildSession = scoreRun([makeDelegatedStep5(STEP5_CASE_IDS[0]!)]);
+    expect(missingChildSession.cases[0]!.tokens).toBe("unknown");
+
+    const completeUsage = scoreRun([
+      makeCase(STEP5_CASE_IDS[0]!, {
+        sessions: [
+          {
+            sessionId: "p-1",
+            role: "planner",
+            modelId: "gemini-4-neon",
+            effort: "low",
+            modeId: "default",
+            lastUsage: {
+              turns: 1,
+              inputTokens: 100,
+              outputTokens: 20,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 120,
+            },
+          },
+          {
+            sessionId: "b-1",
+            role: "builder",
+            modelId: "gemini-4-hydrogen",
+            effort: "low",
+            modeId: "default",
+            lastUsage: {
+              turns: 1,
+              inputTokens: 40,
+              outputTokens: 10,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 50,
+            },
+          },
+        ],
+        children: [
+          {
+            childSessionId: builderSid("b-1"),
+            parentSessionId: plannerSid("p-1"),
+            taskIds: [],
+            bridgeCalls: [],
+            lastStatus: "completed",
+            lastOutcome: "ok",
+          },
+        ],
+      }),
+    ]);
+    expect(completeUsage.cases[0]!.tokens).toEqual({ inputTokens: 140, outputTokens: 30, totalTokens: 170 });
+    expect(completeUsage.totals.tokens).toEqual({ inputTokens: 140, outputTokens: 30, totalTokens: 170 });
   });
 
   it.each([

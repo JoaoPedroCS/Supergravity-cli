@@ -142,25 +142,52 @@ function evaluateDelegation(evidence: CaseEvidence): {
   };
 }
 
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
 function sumCaseTokens(evidence: CaseEvidence): TokenTotals | "unknown" {
+  if (evidence.sessions.length === 0) {
+    return "unknown";
+  }
+
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
-  let sawUsage = false;
   const seenSessions = new Set<string>();
 
   for (const session of evidence.sessions) {
     if (seenSessions.has(session.sessionId)) continue;
     seenSessions.add(session.sessionId);
     const usage = session.lastUsage;
-    if (!usage) continue;
-    sawUsage = true;
-    inputTokens += usage.inputTokens ?? 0;
-    outputTokens += usage.outputTokens ?? 0;
-    totalTokens += usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+    if (
+      !usage ||
+      !isNonNegativeFinite(usage.inputTokens) ||
+      !isNonNegativeFinite(usage.outputTokens) ||
+      !isNonNegativeFinite(usage.totalTokens)
+    ) {
+      return "unknown";
+    }
+    inputTokens += usage.inputTokens;
+    outputTokens += usage.outputTokens;
+    totalTokens += usage.totalTokens;
   }
 
-  return sawUsage ? { inputTokens, outputTokens, totalTokens } : "unknown";
+  if (evidence.plannerSessionId && !seenSessions.has(evidence.plannerSessionId)) {
+    return "unknown";
+  }
+  for (const child of evidence.children) {
+    if (!seenSessions.has(child.childSessionId)) {
+      return "unknown";
+    }
+  }
+  for (const task of evidence.tasks) {
+    if (task.childSessionId && !seenSessions.has(task.childSessionId)) {
+      return "unknown";
+    }
+  }
+
+  return { inputTokens, outputTokens, totalTokens };
 }
 
 function evaluateExplicitSuccess(evidence: CaseEvidence, completedBuilderIds: ReadonlySet<string>): boolean {

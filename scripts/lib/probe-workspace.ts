@@ -6,6 +6,7 @@ import path from "node:path";
 import { AcpClient } from "../../src/acp/client.js";
 import { resolveLaunchFolders } from "../../src/acp/workspace.js";
 import { runGit } from "../../src/git/git-command.js";
+import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { withLiveDriver, type TtyReadable, type TtyWritable } from "./live-session.js";
 import type { DriverPermissionDecisionCallback } from "./session-driver.js";
 
@@ -36,6 +37,12 @@ export interface ProbeGitFixtureOptions {
 
 const GIT_OP_TIMEOUT_MS = 10_000;
 const GIT_OP_MAX_BYTES = 256 * 1024;
+const MAX_ERROR_CHARS = 512;
+
+function sanitizeProbeError(text: string): string {
+  const clean = stripTerminalControls(text, { keepLayout: false }).trim();
+  return clean.length > MAX_ERROR_CHARS ? `${clean.slice(0, MAX_ERROR_CHARS)}...` : clean;
+}
 
 function cleanGitEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...baseEnv };
@@ -255,7 +262,7 @@ export async function runFileWriteChecks(options: FileWriteCheckOptions = {}): P
           if (turn.blockedInput || driver.getBlockedInput()) {
             blockedInput = true;
           } else if (turn.error) {
-            caseError = turn.error;
+            caseError = sanitizeProbeError(turn.error);
           }
         },
       );

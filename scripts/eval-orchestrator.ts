@@ -43,6 +43,7 @@ import {
 
 export const REQUIRED_ORCHESTRATOR_TOOLS = ["delegate_task", "task_status", "task_cancel"] as const;
 const MAX_SNIPPET_CHARS = 512;
+const MAX_REPORT_ITEMS = 256;
 
 export interface FixtureCase {
   readonly id: string;
@@ -229,6 +230,13 @@ export function summarizeBridgeDiscovery(
 function sanitizeSnippet(text: string): string {
   const clean = stripTerminalControls(text, { keepLayout: true }).trim();
   return clean.length > MAX_SNIPPET_CHARS ? `${clean.slice(0, MAX_SNIPPET_CHARS)}...` : clean;
+}
+
+function sanitizeTasks(tasks: readonly CorrelatedTaskObservation[]): CorrelatedTaskObservation[] {
+  return tasks.slice(0, MAX_REPORT_ITEMS).map((task) => ({
+    ...task,
+    ...(task.error !== undefined ? { error: sanitizeSnippet(task.error) } : {}),
+  }));
 }
 
 const WRITE_TOOL_TOKENS = new Set(["write", "edit", "create", "patch", "save"]);
@@ -557,13 +565,15 @@ async function runSingleCase(
         const blockedSignal = Promise.withResolvers<"blocked">();
         const unsubscribe = driver.subscribe((event) => {
           if (event.type === "tool_call") {
-            toolCalls.push({
-              sessionId: event.sessionId,
-              toolCallId: event.toolCallId,
-              name: event.name,
-              ...(event.kind ? { kind: event.kind } : {}),
-              status: event.status,
-            });
+            if (toolCalls.length < MAX_REPORT_ITEMS) {
+              toolCalls.push({
+                sessionId: event.sessionId,
+                toolCallId: event.toolCallId,
+                name: sanitizeSnippet(event.name),
+                ...(event.kind ? { kind: event.kind } : {}),
+                status: event.status,
+              });
+            }
             if (event.name.includes("invoke_subagent")) {
               nativeSubagentCalled = true;
             }
@@ -694,9 +704,9 @@ async function runSingleCase(
     ...(plannerSessionId ? { plannerSessionId } : {}),
     sessions,
     bridge: summarizeBridgeDiscovery(observations, plannerSessionId),
-    bridgeCalls: observations.bridgeCalls,
-    tasks: observations.tasks,
-    children: observations.children,
+    bridgeCalls: observations.bridgeCalls.slice(0, MAX_REPORT_ITEMS),
+    tasks: sanitizeTasks(observations.tasks),
+    children: observations.children.slice(0, MAX_REPORT_ITEMS),
     toolCalls,
     nativeSubagentCalled,
     plannerDirectEdits,
@@ -1336,6 +1346,7 @@ export async function runOrchestratorEval(
       ? allCases.filter((c) => c.step === 5 || c.step === 6)
       : allCases;
 
+  const agyVersion = availability.version ? sanitizeSnippet(availability.version) : "unknown";
   const results: CaseEvidence[] = [];
   for (const entry of selectedCases) {
     const evidence = await runSingleCase(entry, profile, availability.version, options);
@@ -1344,7 +1355,7 @@ export async function runOrchestratorEval(
       return {
         exitCode: 3,
         profile: profile.name,
-        agyVersion: availability.version ?? "unknown",
+        agyVersion,
         score: scoreRun(results),
         cases: results,
       };
@@ -1356,7 +1367,7 @@ export async function runOrchestratorEval(
     return {
       exitCode: 3,
       profile: profile.name,
-      agyVersion: availability.version ?? "unknown",
+      agyVersion,
       score: scoreRun(results),
       cases: results,
       lifecycle,
@@ -1377,7 +1388,7 @@ export async function runOrchestratorEval(
   return {
     exitCode,
     profile: profile.name,
-    agyVersion: availability.version ?? "unknown",
+    agyVersion,
     score,
     cases: results,
     ...(lifecycle ? { lifecycle } : {}),
