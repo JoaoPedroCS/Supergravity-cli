@@ -225,6 +225,7 @@ export async function runPilotCli(argv: readonly string[], deps: PilotCliDeps = 
         driverOptions: {
           ...(deps.repoRoot !== undefined ? { repoRoot: deps.repoRoot } : {}),
           baseEnv: env,
+          ...(idleTimeoutMs !== undefined ? { defaultIdleTimeoutMs: idleTimeoutMs } : {}),
         },
       });
       stdout.write(`${JSON.stringify({ socketPath: daemon.socketPath, pid: process.pid })}\n`);

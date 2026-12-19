@@ -220,6 +220,8 @@ export interface ReadableChunkStream {
   on(event: "error", listener: (error: Error) => void): unknown;
   off?(event: string, listener: (...args: unknown[]) => void): unknown;
   removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+  pause?(): unknown;
+  unref?(): unknown;
 }
 
 export interface WritableOutputStream extends WritableTextStream {
@@ -478,6 +480,8 @@ export function startPilotMcpServer(options: PilotMcpServerOptions = {}): PilotM
     detach(input, "end", onInputEnd as (...args: never[]) => void);
     detach(input, "close", onInputEnd as (...args: never[]) => void);
     detach(input, "error", onInputError as (...args: never[]) => void);
+    input.pause?.();
+    input.unref?.();
     detach(output, "error", onOutputClose as (...args: never[]) => void);
     detach(output, "close", onOutputClose as (...args: never[]) => void);
     for (const { sig, handler } of signalHandlers) {

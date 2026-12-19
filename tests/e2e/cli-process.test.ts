@@ -878,6 +878,19 @@ t.dispose();`,
     } finally {
       term.dispose();
     }
+
+    const transient = createXtermTerminal({ cols: 20, rows: 4 });
+    const consoleErr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const inFlight = transient.write("in-flight-during-dispose");
+      await Promise.resolve();
+      transient.dispose();
+      await expect(inFlight).resolves.toBeUndefined();
+      expect(consoleErr).not.toHaveBeenCalled();
+    } finally {
+      consoleErr.mockRestore();
+      transient.dispose();
+    }
   });
 
   it("resolveProjectCliTarget resolves source and dist entries strictly inside the repository", () => {
@@ -2296,6 +2309,105 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       await shortDaemon.closed;
       expect(fs.existsSync(shortPath)).toBe(false);
       expect(fs.existsSync(shortDir)).toBe(false);
+
+      const shutdownDaemon = await startPilotDaemon({ idleTimeoutMs: 60_000, signals: false });
+      const shutdownPath = shutdownDaemon.socketPath;
+      const shutdownDir = shutdownDaemon.socketDir;
+      try {
+        expect(await callPilotSocket<{ ok: boolean }>(shutdownPath, "shutdown")).toEqual({ ok: true });
+        await shutdownDaemon.closed;
+        expect(fs.existsSync(shutdownPath)).toBe(false);
+        expect(fs.existsSync(shutdownDir)).toBe(false);
+      } finally {
+        await shutdownDaemon.close();
+      }
+    });
+
+    it("relay.dispose kills the owned child process group so no orphan CLI or grandchild survives", {
+      timeout: 15_000,
+    }, async () => {
+      const { tmp } = makeEnv();
+      const pidFile = path.join(tmp, "group-pids.json");
+      const holder = path.join(tmp, "hold-group.mjs");
+      fs.writeFileSync(
+        holder,
+        `import fs from "node:fs";
+import { spawn } from "node:child_process";
+process.on("SIGTERM", () => {});
+const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000);"], {
+  stdio: "ignore",
+});
+fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ childPid: process.pid, grandchildPid: grandchild.pid }));
+process.stdout.write("GROUP_READY\\n");
+setInterval(() => {}, 10000);
+`,
+      );
+      const relay = spawnPtyRelay({ command: process.execPath, args: [holder], cols: 80, rows: 24 });
+      let pids: { childPid: number; grandchildPid: number } | undefined;
+      try {
+        await vi.waitFor(
+          () => {
+            expect(relay.getStdout()).toContain("GROUP_READY");
+            expect(relay.getChildPid()).toBeTypeOf("number");
+            expect(fs.existsSync(pidFile)).toBe(true);
+          },
+          { timeout: 10_000 },
+        );
+        pids = JSON.parse(fs.readFileSync(pidFile, "utf8")) as { childPid: number; grandchildPid: number };
+        expect(relay.getChildPid()).toBe(pids.childPid);
+        expect(isAlive(pids.childPid)).toBe(true);
+        expect(isAlive(pids.grandchildPid)).toBe(true);
+
+        relay.dispose();
+        await relay.exited;
+        await vi.waitFor(
+          () => {
+            expect(isAlive(pids!.childPid)).toBe(false);
+            expect(isAlive(pids!.grandchildPid)).toBe(false);
+          },
+          { timeout: 5_000 },
+        );
+      } finally {
+        relay.dispose();
+        if (pids) {
+          for (const pid of [pids.childPid, pids.grandchildPid]) {
+            if (isAlive(pid)) {
+              try {
+                process.kill(pid, "SIGKILL");
+              } catch {}
+            }
+          }
+        }
+      }
+    });
+
+    it("sgy-pilot mcp exits cleanly on SIGTERM even while stdin remains open", { timeout: 15_000 }, async () => {
+      const pilotEntry = path.resolve(__dirname, "../../scripts/sgy-pilot.ts");
+      const child = spawn(process.execPath, ["--import", TSX_LOADER, pilotEntry, "mcp"], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      children.push(child);
+      let stdout = "";
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+        child.once("exit", (code, signal) => resolve({ code, signal }));
+      });
+
+      child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })}\n`);
+      await vi.waitFor(() => expect(stdout).toContain('"id":1'), { timeout: 10_000 });
+
+      child.kill("SIGTERM");
+      const result = await Promise.race([
+        exited,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("sgy-pilot mcp hung on SIGTERM with open stdin")), 5_000),
+        ),
+      ]);
+      expect(result).toEqual({ code: 0, signal: null });
     });
 
     it("PilotDriver supports direct one-shot usage, per-PTY FIFO serialization, cross-session concurrency, and bounded redacted debug log reads without symlink traversal", {
@@ -2370,7 +2482,10 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         const logFiles = fs.readdirSync(dbg.stateDir).filter((f) => f.startsWith("debug-") && f.endsWith(".jsonl"));
         expect(logFiles.length).toBeGreaterThan(0);
         const targetLog = path.join(dbg.stateDir, logFiles[0]!);
-        fs.appendFileSync(targetLog, `\n{"msg":"\u001b[31mleak ${secret} Bearer abcdef1234567890\u001b[0m"}\n`);
+        fs.appendFileSync(
+          targetLog,
+          `\n{"msg":"\u001b[31mleak ${secret} Bearer abcdef1234567890 Bearer split\u001b[0msecret9876543210\u001b[0m"}\n`,
+        );
 
         const bounded = await driver.readDebugLog({ sessionId: dbg.sessionId, maxBytes: 128 });
         expect(bounded.bytes).toBeLessThanOrEqual(128);
@@ -2379,6 +2494,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         const full = await driver.readDebugLog({ sessionId: dbg.sessionId, maxBytes: 64 * 1024 });
         expect(full.content).not.toContain(secret);
         expect(full.content).not.toContain("abcdef1234567890");
+        expect(full.content).not.toContain("splitsecret9876543210");
         expect(full.content).not.toContain("\u001b");
         expect(full.content).toContain("[redacted]");
 
@@ -2439,7 +2555,45 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
             regex: "> +(?:\\/ *commands|\\? for help)",
             timeoutMs: 10_000,
           });
+          const hungRealCwd = fs.realpathSync(hung.cwd);
+          const hungAgyPids = fs
+            .readdirSync(os.tmpdir())
+            .filter((name) => name.startsWith("sgy-pilot-aux-"))
+            .flatMap((name) => {
+              const rec = path.join(os.tmpdir(), name, "agy-record.jsonl");
+              if (!fs.existsSync(rec)) return [];
+              return fs
+                .readFileSync(rec, "utf8")
+                .split("\n")
+                .filter(Boolean)
+                .map((line) => {
+                  try {
+                    return JSON.parse(line) as { event?: string; pid?: number; cwd?: string };
+                  } catch {
+                    return null;
+                  }
+                })
+                .filter((entry): entry is { event: string; pid: number; cwd: string } =>
+                  Boolean(
+                    entry &&
+                      entry.event === "spawn" &&
+                      typeof entry.pid === "number" &&
+                      typeof entry.cwd === "string" &&
+                      fs.existsSync(entry.cwd) &&
+                      fs.realpathSync(entry.cwd) === hungRealCwd,
+                  ),
+                )
+                .map((entry) => entry.pid);
+            });
+          expect(hungAgyPids.length).toBeGreaterThan(0);
+          for (const pid of hungAgyPids) {
+            expect(isAlive(pid)).toBe(true);
+          }
+
           await driver.closeSession({ sessionId: hung.sessionId });
+          for (const pid of hungAgyPids) {
+            await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+          }
           expect(fs.existsSync(hung.stateDir)).toBe(false);
           expect(fs.existsSync(hung.cwd)).toBe(false);
           expect(isAlive(bystander.pid!)).toBe(true);

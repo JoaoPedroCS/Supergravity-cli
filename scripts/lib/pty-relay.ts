@@ -44,6 +44,7 @@ export interface PtyRelayExit {
 
 export interface PtyRelayProcess {
   readonly child: ChildProcess;
+  getChildPid(): number | null;
   getStdout(): string;
   getStderr(): string;
   getOutputBytes(): number;
@@ -75,7 +76,7 @@ def parse_dim(name, fallback):
         return fallback
 
 master, slave = pty.openpty()
-slave_name = os.ttyname(slave)
+os.set_blocking(master, False)
 init_cols = parse_dim("SGY_PTY_COLS", 80)
 init_rows = parse_dim("SGY_PTY_ROWS", 24)
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", init_rows, init_cols, 0, 0))
@@ -103,7 +104,6 @@ else:
         sys.argv[1:], stdin=slave, stdout=slave, stderr=subprocess.PIPE, close_fds=True,
         start_new_session=True,
     )
-    os.close(slave)
 
 ctl = os.fdopen(3, "wb", buffering=0)
 waiting_raw = False
@@ -124,17 +124,13 @@ def reply(text):
     except OSError:
         pass
 
+reply(f"pid {proc.pid}")
+
 def read_attrs():
     try:
-        fd = os.open(slave_name, os.O_RDONLY | os.O_NOCTTY)
-    except OSError:
+        lflag = termios.tcgetattr(slave)[3]
+    except (termios.error, OSError):
         return None
-    try:
-        lflag = termios.tcgetattr(fd)[3]
-    except termios.error:
-        return None
-    finally:
-        os.close(fd)
     return (
         int(bool(lflag & termios.ECHO)),
         int(bool(lflag & termios.ICANON)),
@@ -170,7 +166,10 @@ def alive():
         if pid == 0:
             break
         if os.WIFSTOPPED(status):
-            os.tcsetpgrp(slave, os.getpgrp())
+            try:
+                os.tcsetpgrp(slave, os.getpgrp())
+            except OSError:
+                pass
             reply("stopped")
         elif os.WIFCONTINUED(status):
             reply("continued")
@@ -195,14 +194,65 @@ stdin_fd = sys.stdin.fileno()
 stderr_fd = proc.stderr.fileno()
 fds = [master, stderr_fd, stdin_fd]
 stdin_buf = b""
-while fds:
+write_buf = bytearray()
+
+def flush_write_buf():
+    if not write_buf or master not in fds:
+        return
     try:
-        r, _, _ = select.select(fds, [], [], 0.2)
+        written = os.write(master, write_buf)
+        if written > 0:
+            del write_buf[:written]
+    except BlockingIOError:
+        pass
+    except OSError:
+        write_buf.clear()
+
+def drain_outputs():
+    while True:
+        watch = [f for f in (master, stderr_fd) if f in fds]
+        if not watch:
+            break
+        try:
+            rr, _, _ = select.select(watch, [], [], 0)
+        except InterruptedError:
+            continue
+        if not rr:
+            break
+        progressed = False
+        for fd in rr:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            except OSError:
+                chunk = b""
+            progressed = True
+            if not chunk:
+                fds.remove(fd)
+                continue
+            if fd == master:
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+            else:
+                sys.stderr.buffer.write(chunk)
+                sys.stderr.buffer.flush()
+        if not progressed:
+            break
+
+while fds:
+    w_fds = [master] if (write_buf and master in fds) else []
+    try:
+        r, w, _ = select.select(fds, w_fds, [], 0.2)
     except InterruptedError:
         continue
+    if master in w and write_buf:
+        flush_write_buf()
     for fd in list(r):
         try:
             chunk = os.read(fd, 4096)
+        except BlockingIOError:
+            continue
         except OSError:
             chunk = b""
         if not chunk:
@@ -217,7 +267,11 @@ while fds:
                 line, stdin_buf = stdin_buf.split(b"\\n", 1)
                 parts = line.decode("utf-8", "ignore").strip().split()
                 if len(parts) == 2 and parts[0] == "send":
-                    os.write(master, bytes.fromhex(parts[1]))
+                    try:
+                        write_buf.extend(bytes.fromhex(parts[1]))
+                    except ValueError:
+                        pass
+                    flush_write_buf()
                 elif parts == ["waitraw"]:
                     waiting_raw = True
                     check_raw()
@@ -242,48 +296,74 @@ while fds:
                                 os.killpg(proc.pid, sig)
                             else:
                                 proc.send_signal(sig)
-                        except ProcessLookupError:
+                        except OSError:
                             pass
                         reply(f"signaled {token}")
                 elif len(parts) == 3 and parts[0] == "resize":
                     cols, rows = max(1, int(parts[1])), max(1, int(parts[2]))
-                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+                    try:
+                        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+                    except OSError:
+                        pass
                     # With job control the kernel signals the terminal's foreground group itself:
                     # a stopped job, which doesn't own the terminal, gets no SIGWINCH.
                     if alive() and not job_control:
                         try:
                             os.killpg(proc.pid, signal.SIGWINCH)
-                        except ProcessLookupError:
+                        except OSError:
                             pass
                     reply(f"resized {cols} {rows}")
                 elif parts == ["fg"] and job_control and alive():
                     # Like a shell's fg: give the job the terminal, then continue the whole group
                     # (agy included) so a stopped backend can't hang the test.
-                    os.tcsetpgrp(slave, proc.pid)
-                    os.killpg(proc.pid, signal.SIGCONT)
+                    try:
+                        os.tcsetpgrp(slave, proc.pid)
+                        os.killpg(proc.pid, signal.SIGCONT)
+                    except OSError:
+                        pass
                 elif parts == ["bg"] and job_control and alive():
                     # Like a shell's bg: continue the job, keeping the terminal.
-                    os.killpg(proc.pid, signal.SIGCONT)
+                    try:
+                        os.killpg(proc.pid, signal.SIGCONT)
+                    except OSError:
+                        pass
         else:
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
     check_raw()
-    if not alive() and (
-        (master not in fds and stderr_fd not in fds)
-        or not [f for f in r if f != stdin_fd]
-    ):
+    if not alive():
+        drain_outputs()
         break
 
-rc = exit_rc if job_control else proc.wait()
+if job_control:
+    while exit_rc is None:
+        try:
+            pid, status = os.waitpid(proc.pid, 0)
+        except InterruptedError:
+            continue
+        except ChildProcessError:
+            exit_rc = 0
+            break
+        if os.WIFSIGNALED(status):
+            exit_rc = -os.WTERMSIG(status)
+        elif os.WIFEXITED(status):
+            exit_rc = os.WEXITSTATUS(status)
+    rc = exit_rc
+else:
+    rc = proc.wait()
+
+drain_outputs()
 exit_code = rc if rc >= 0 else 128 - rc
 reply(format_attrs("exit_attrs"))
 reply(f"exited {exit_code}")
-os.close(master)
-if job_control:
-    try:
-        os.close(slave)
-    except OSError:
-        pass
+try:
+    os.close(master)
+except OSError:
+    pass
+try:
+    os.close(slave)
+except OSError:
+    pass
 sys.exit(exit_code)
 `;
 
@@ -368,6 +448,13 @@ function parseExitedLine(line: string): number | null {
   return Number(match[1]);
 }
 
+function parsePidLine(line: string): number | null {
+  const match = /^pid (\d+)$/.exec(line.trim());
+  if (!match) return null;
+  const pid = Number(match[1]);
+  return Number.isSafeInteger(pid) && pid > 1 ? pid : null;
+}
+
 function validateDim(value: number, label: string): number {
   if (!Number.isInteger(value) || value < 1) {
     throw new RangeError(`${label} must be a positive integer, got ${value}`);
@@ -399,9 +486,12 @@ export function spawnPtyRelay(options: PtyRelayOptions): PtyRelayProcess {
   let stdout = "";
   let stderr = "";
   let outputBytes = 0;
+  let childPid: number | null = null;
   let finalAttrs: TerminalAttrs | null = null;
   let relayExitCode: number | null = null;
   let closed = false;
+
+  child.stdin?.on("error", () => {});
 
   child.stdout?.on("data", (chunk: Buffer) => {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -433,7 +523,9 @@ export function spawnPtyRelay(options: PtyRelayOptions): PtyRelayProcess {
       const line = controlBuf.slice(0, idx);
       controlBuf = controlBuf.slice(idx + 1);
       control.push(line);
-      if (line.startsWith("exit_attrs ")) {
+      if (line.startsWith("pid ")) {
+        childPid = parsePidLine(line);
+      } else if (line.startsWith("exit_attrs ")) {
         finalAttrs = parseAttrsLine(line);
       } else if (line.startsWith("exited ")) {
         relayExitCode = parseExitedLine(line);
@@ -444,10 +536,19 @@ export function spawnPtyRelay(options: PtyRelayOptions): PtyRelayProcess {
   });
 
   const exited = new Promise<PtyRelayExit>((resolve) => {
-    child.once("close", (code, signal) => {
+    let settled = false;
+    const settle = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (settled) return;
+      settled = true;
       closed = true;
       wakeWaiters();
       resolve({ code, signal, relayExitCode, finalAttrs });
+    };
+    child.once("close", (code, signal) => {
+      settle(code, signal);
+    });
+    child.once("error", () => {
+      settle(null, null);
     });
   });
 
@@ -482,8 +583,10 @@ export function spawnPtyRelay(options: PtyRelayOptions): PtyRelayProcess {
     });
 
   const writeControl = (line: string): void => {
-    if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
-      child.stdin.write(`${line}\n`);
+    if (!closed && child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
+      try {
+        child.stdin.write(`${line}\n`);
+      } catch {}
     }
   };
 
@@ -546,6 +649,15 @@ export function spawnPtyRelay(options: PtyRelayOptions): PtyRelayProcess {
     waitForControl(index, (line) => line === what, what, timeoutMs);
 
   const dispose = (): void => {
+    if (!closed && childPid !== null && childPid > 1) {
+      try {
+        process.kill(-childPid, "SIGKILL");
+      } catch {
+        try {
+          process.kill(childPid, "SIGKILL");
+        } catch {}
+      }
+    }
     if (child.exitCode === null && child.signalCode === null) {
       try {
         child.kill("SIGKILL");
@@ -555,6 +667,7 @@ export function spawnPtyRelay(options: PtyRelayOptions): PtyRelayProcess {
 
   return {
     child,
+    getChildPid: () => childPid,
     getStdout: () => stdout,
     getStderr: () => stderr,
     getOutputBytes: () => outputBytes,

@@ -45,7 +45,7 @@ import {
   type PilotWaitForTextParams,
 } from "./pilot-protocol.js";
 import { resolveProjectCliTarget, type TerminalAttrs } from "./pty-relay.js";
-import { createPtySession, type PtySession } from "./pty-session.js";
+import { createPtySession, PtyTimeoutError, type PtySession } from "./pty-session.js";
 import { takeUtf8Bytes } from "./session-driver-types.js";
 import { allocateSessionIsolation, SessionDriverError, type SessionIsolation } from "./session-isolation.js";
 import type { TerminalSnapshot } from "./xterm-terminal.js";
@@ -311,7 +311,7 @@ function readOwnedDebugLogs(
     remainingRaw -= readRes.chunk.byteLength;
   }
 
-  const sanitized = stripTerminalControls(redactor.redactText(rawChunks.join("")), { keepLayout: true });
+  const sanitized = redactor.redactText(stripTerminalControls(rawChunks.join(""), { keepLayout: true }));
   const taken = takeUtf8Bytes(sanitized, maxBytes);
   return {
     sessionId,
@@ -347,6 +347,9 @@ export function createPilotDriver(options: PilotDriverOptions = {}): PilotDriver
 
   const sessions = new Map<string, ManagedSession>();
   const closedSessionIds = new Set<string>();
+  let disposed = false;
+  const activeLaunchControllers = new Set<AbortController>();
+  const activeLaunches = new Set<Promise<unknown>>();
 
   const rememberClosed = (sessionId: string): void => {
     closedSessionIds.add(sessionId);
@@ -450,152 +453,203 @@ export function createPilotDriver(options: PilotDriverOptions = {}): PilotDriver
   };
 
   const launch = async (rawParams: unknown = {}): Promise<PilotLaunchResult> => {
+    if (disposed) {
+      throw new PilotError("SESSION_CLOSED", "Pilot driver has been disposed");
+    }
     const parsed = parseLaunchParams(rawParams, defaultIdleTimeoutMs);
 
-    let resolvedTarget: ReturnType<typeof resolveProjectCliTarget>;
-    try {
-      resolvedTarget = resolveProjectCliTarget(parsed.target, repoRoot);
-    } catch (error) {
-      throw new PilotError("STARTUP_FAILED", errorMessage(error));
-    }
+    const launchAbort = new AbortController();
+    activeLaunchControllers.add(launchAbort);
 
-    let isolation: SessionIsolation;
-    try {
-      isolation = allocateSessionIsolation({
-        ...(parsed.cwd !== undefined ? { cwd: parsed.cwd } : {}),
-        ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
-      });
-    } catch (error) {
-      if (error instanceof SessionDriverError) {
-        throw new PilotError("INVALID_PARAMS", error.message);
-      }
-      throw new PilotError("STARTUP_FAILED", errorMessage(error));
-    }
-
-    const auxDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-pilot-aux-"));
-    if (process.platform !== "win32") {
+    const runLaunch = async (): Promise<PilotLaunchResult> => {
+      let resolvedTarget: ReturnType<typeof resolveProjectCliTarget>;
       try {
-        fs.chmodSync(auxDir, 0o700);
-      } catch {}
-    }
+        resolvedTarget = resolveProjectCliTarget(parsed.target, repoRoot);
+      } catch (error) {
+        throw new PilotError("STARTUP_FAILED", errorMessage(error));
+      }
 
-    let session: PtySession | null = null;
-    let recordFile = path.join(auxDir, "agy-record.jsonl");
-    const redactor = createHeadlessRedactor(initialSecrets);
+      let isolation: SessionIsolation;
+      try {
+        isolation = allocateSessionIsolation({
+          ...(parsed.cwd !== undefined ? { cwd: parsed.cwd } : {}),
+          ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
+        });
+      } catch (error) {
+        if (error instanceof SessionDriverError) {
+          throw new PilotError("INVALID_PARAMS", error.message);
+        }
+        throw new PilotError("STARTUP_FAILED", errorMessage(error));
+      }
 
-    try {
-      const fakeDir = setupFakeAgyDir(auxDir);
-      recordFile = fakeDir.recordFile;
-
-      fs.mkdirSync(isolation.stateDir, { recursive: true, mode: 0o700 });
+      const auxDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-pilot-aux-"));
       if (process.platform !== "win32") {
         try {
-          fs.chmodSync(isolation.stateDir, 0o700);
+          fs.chmodSync(auxDir, 0o700);
         } catch {}
       }
-      if (parsed.writeDefaultConfig) {
-        fs.writeFileSync(path.join(isolation.stateDir, "config.json"), "{}", { mode: 0o600 });
+
+      let session: PtySession | null = null;
+      let recordFile = path.join(auxDir, "agy-record.jsonl");
+      const redactor = createHeadlessRedactor(initialSecrets);
+
+      try {
+        if (disposed || launchAbort.signal.aborted) {
+          throw new PilotError("SESSION_CLOSED", "Pilot driver has been disposed");
+        }
+
+        const fakeDir = setupFakeAgyDir(auxDir);
+        recordFile = fakeDir.recordFile;
+
+        fs.mkdirSync(isolation.stateDir, { recursive: true, mode: 0o700 });
+        if (process.platform !== "win32") {
+          try {
+            fs.chmodSync(isolation.stateDir, 0o700);
+          } catch {}
+        }
+        if (parsed.writeDefaultConfig) {
+          fs.writeFileSync(path.join(isolation.stateDir, "config.json"), "{}", { mode: 0o600 });
+        }
+
+        const env: NodeJS.ProcessEnv = { ...isolation.env };
+        const existingPathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+        env[existingPathKey] = `${fakeDir.binDir}${path.delimiter}${env[existingPathKey] ?? ""}`;
+        delete env.CI;
+        delete env.GITHUB_ACTIONS;
+        env.FAKE_AGY_RECORD_FILE = recordFile;
+        if (!env.TERM || env.TERM === "dumb") env.TERM = "xterm-256color";
+        Object.assign(env, parsed.fakeAgyEnv);
+        if (parsed.term !== undefined) env.TERM = parsed.term;
+
+        const cliArgs: string[] = [];
+        if (parsed.debug) cliArgs.push("--debug");
+        if (parsed.noMouse) cliArgs.push("--no-mouse");
+        if (parsed.isolated) cliArgs.push("--isolated");
+
+        session = createPtySession({
+          command: process.execPath,
+          args: [...resolvedTarget.nodeArgs, resolvedTarget.entry, ...cliArgs],
+          env,
+          cwd: isolation.workspaceDir,
+          cols: parsed.cols,
+          rows: parsed.rows,
+          jobControl: parsed.jobControl,
+          redactor,
+        });
+
+        const startupStart = Date.now();
+        const startupAbort = new AbortController();
+        let onLaunchAbort: (() => void) | undefined;
+        const launchAborted = new Promise<never>((_, reject) => {
+          onLaunchAbort = () => {
+            const reason =
+              launchAbort.signal.reason instanceof Error
+                ? launchAbort.signal.reason
+                : new PilotError("SESSION_CLOSED", "Pilot driver has been disposed");
+            startupAbort.abort(reason);
+            reject(reason);
+          };
+          if (launchAbort.signal.aborted) {
+            onLaunchAbort();
+          } else {
+            launchAbort.signal.addEventListener("abort", onLaunchAbort, { once: true });
+          }
+        });
+        void launchAborted.catch(() => {});
+
+        const waitRendered = session.waitForText("Supergravity", {
+          timeoutMs: parsed.startupTimeoutMs,
+          allowStale: true,
+          signal: startupAbort.signal,
+        });
+        const earlyExit = session.relay.exited.then((res) => {
+          throw new Error(`CLI exited during startup (code=${res.code}, signal=${res.signal ?? "none"})`);
+        });
+        void waitRendered.catch(() => {});
+        void earlyExit.catch(() => {});
+        try {
+          await Promise.race([waitRendered, earlyExit, launchAborted]);
+          if (disposed || launchAbort.signal.aborted) {
+            throw new PilotError("SESSION_CLOSED", "Pilot driver has been disposed");
+          }
+          const remainingStartupMs = Math.max(250, parsed.startupTimeoutMs - (Date.now() - startupStart));
+          const waitRaw = session.waitForRawMode(remainingStartupMs);
+          void waitRaw.catch(() => {});
+          await Promise.race([waitRaw, launchAborted]);
+        } finally {
+          startupAbort.abort();
+          if (onLaunchAbort) {
+            launchAbort.signal.removeEventListener("abort", onLaunchAbort);
+          }
+        }
+
+        if (disposed || launchAbort.signal.aborted) {
+          throw new PilotError("SESSION_CLOSED", "Pilot driver has been disposed");
+        }
+      } catch (error) {
+        let diagnostic = redactor.redactText(errorMessage(error));
+        if (session) {
+          const stderr = cleanTranscriptText(redactor.redactText(session.relay.getStderr())).trim();
+          if (stderr.length > 0) {
+            diagnostic = `${diagnostic} (stderr: ${takeUtf8Bytes(stderr, 1024).slice})`;
+          }
+          try {
+            await session.relay.signal("SIGKILL", 300);
+          } catch {}
+          session.dispose();
+          await waitWithDeadline(session.relay.exited, 500);
+        }
+        reapRecordedFakeAgys(recordFile);
+        removeDirQuiet(auxDir);
+        isolation.cleanup();
+        if (error instanceof PilotError) throw error;
+        throw new PilotError("STARTUP_FAILED", `Failed to launch CLI (${parsed.target}): ${diagnostic}`);
       }
 
-      const env: NodeJS.ProcessEnv = { ...isolation.env };
-      const existingPathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-      env[existingPathKey] = `${fakeDir.binDir}${path.delimiter}${env[existingPathKey] ?? ""}`;
-      delete env.CI;
-      delete env.GITHUB_ACTIONS;
-      env.FAKE_AGY_RECORD_FILE = recordFile;
-      if (!env.TERM || env.TERM === "dumb") env.TERM = "xterm-256color";
-      Object.assign(env, parsed.fakeAgyEnv);
-      if (parsed.term !== undefined) env.TERM = parsed.term;
-
-      const cliArgs: string[] = [];
-      if (parsed.debug) cliArgs.push("--debug");
-      if (parsed.noMouse) cliArgs.push("--no-mouse");
-      if (parsed.isolated) cliArgs.push("--isolated");
-
-      session = createPtySession({
-        command: process.execPath,
-        args: [...resolvedTarget.nodeArgs, resolvedTarget.entry, ...cliArgs],
-        env,
-        cwd: isolation.workspaceDir,
+      const sessionId = `pty_${crypto.randomBytes(12).toString("hex")}`;
+      const now = Date.now();
+      const entry: ManagedSession = {
+        sessionId,
+        target: parsed.target,
+        createdAt: now,
+        lastActivityAt: now,
+        idleTimeoutMs: parsed.idleTimeoutMs,
+        session,
+        isolation,
+        auxDir,
+        recordFile,
+        redactor,
+        abortController: new AbortController(),
         cols: parsed.cols,
         rows: parsed.rows,
-        jobControl: parsed.jobControl,
-        redactor,
-      });
+        inFlight: 0,
+        tail: Promise.resolve(),
+        idleTimer: null,
+        closed: false,
+        teardownPromise: null,
+      };
+      sessions.set(sessionId, entry);
+      armIdleTimer(entry);
 
-      const startupStart = Date.now();
-      const startupAbort = new AbortController();
-      const waitRendered = session.waitForText("Supergravity", {
-        timeoutMs: parsed.startupTimeoutMs,
-        allowStale: true,
-        signal: startupAbort.signal,
-      });
-      const earlyExit = session.relay.exited.then((res) => {
-        throw new Error(`CLI exited during startup (code=${res.code}, signal=${res.signal ?? "none"})`);
-      });
-      void waitRendered.catch(() => {});
-      void earlyExit.catch(() => {});
-      try {
-        await Promise.race([waitRendered, earlyExit]);
-      } finally {
-        startupAbort.abort();
-      }
-      const remainingStartupMs = Math.max(250, parsed.startupTimeoutMs - (Date.now() - startupStart));
-      await session.waitForRawMode(remainingStartupMs);
-    } catch (error) {
-      let diagnostic = redactor.redactText(errorMessage(error));
-      if (session) {
-        const stderr = cleanTranscriptText(redactor.redactText(session.relay.getStderr())).trim();
-        if (stderr.length > 0) {
-          diagnostic = `${diagnostic} (stderr: ${takeUtf8Bytes(stderr, 1024).slice})`;
-        }
-        try {
-          await session.relay.signal("SIGKILL", 300);
-        } catch {}
-        session.dispose();
-        await waitWithDeadline(session.relay.exited, 500);
-      }
-      reapRecordedFakeAgys(recordFile);
-      removeDirQuiet(auxDir);
-      isolation.cleanup();
-      if (error instanceof PilotError) throw error;
-      throw new PilotError("STARTUP_FAILED", `Failed to launch CLI (${parsed.target}): ${diagnostic}`);
+      return {
+        sessionId,
+        target: parsed.target,
+        cols: parsed.cols,
+        rows: parsed.rows,
+        cwd: isolation.workspaceDir,
+        stateDir: isolation.stateDir,
+        createdAt: now,
+      };
+    };
+
+    const promise = runLaunch();
+    activeLaunches.add(promise);
+    try {
+      return await promise;
+    } finally {
+      activeLaunches.delete(promise);
+      activeLaunchControllers.delete(launchAbort);
     }
-
-    const sessionId = `pty_${crypto.randomBytes(12).toString("hex")}`;
-    const now = Date.now();
-    const entry: ManagedSession = {
-      sessionId,
-      target: parsed.target,
-      createdAt: now,
-      lastActivityAt: now,
-      idleTimeoutMs: parsed.idleTimeoutMs,
-      session,
-      isolation,
-      auxDir,
-      recordFile,
-      redactor,
-      abortController: new AbortController(),
-      cols: parsed.cols,
-      rows: parsed.rows,
-      inFlight: 0,
-      tail: Promise.resolve(),
-      idleTimer: null,
-      closed: false,
-      teardownPromise: null,
-    };
-    sessions.set(sessionId, entry);
-    armIdleTimer(entry);
-
-    return {
-      sessionId,
-      target: parsed.target,
-      cols: parsed.cols,
-      rows: parsed.rows,
-      cwd: isolation.workspaceDir,
-      stateDir: isolation.stateDir,
-      createdAt: now,
-    };
   };
 
   const sendKeys = async (rawParams: unknown): Promise<PilotSendKeysResult> => {
@@ -636,7 +690,10 @@ export function createPilotDriver(options: PilotDriverOptions = {}): PilotDriver
         });
       } catch (error) {
         if (error instanceof PilotError) throw error;
-        throw new PilotError("TIMEOUT", entry.redactor.redactText(errorMessage(error)));
+        if (error instanceof PtyTimeoutError) {
+          throw new PilotError("TIMEOUT", entry.redactor.redactText(error.message));
+        }
+        throw new PilotError("INTERNAL_ERROR", entry.redactor.redactText(errorMessage(error)));
       }
     });
   };
@@ -663,7 +720,10 @@ export function createPilotDriver(options: PilotDriverOptions = {}): PilotDriver
         });
       } catch (error) {
         if (error instanceof PilotError) throw error;
-        throw new PilotError("TIMEOUT", entry.redactor.redactText(errorMessage(error)));
+        if (error instanceof PtyTimeoutError) {
+          throw new PilotError("TIMEOUT", entry.redactor.redactText(error.message));
+        }
+        throw new PilotError("INTERNAL_ERROR", entry.redactor.redactText(errorMessage(error)));
       }
     });
   };
@@ -719,8 +779,9 @@ export function createPilotDriver(options: PilotDriverOptions = {}): PilotDriver
           checkPids,
         });
       } catch (error) {
+        if (error instanceof PilotError) throw error;
         const msg = entry.redactor.redactText(errorMessage(error));
-        if (msg.includes("timed out")) {
+        if (error instanceof PtyTimeoutError) {
           throw new PilotError("TIMEOUT", msg);
         }
         throw new PilotError("ASSERTION_FAILED", msg);
@@ -765,6 +826,14 @@ export function createPilotDriver(options: PilotDriverOptions = {}): PilotDriver
       }));
 
   const disposeAll = async (): Promise<void> => {
+    disposed = true;
+    const abortReason = new PilotError("SESSION_CLOSED", "Pilot driver has been disposed");
+    for (const controller of [...activeLaunchControllers]) {
+      controller.abort(abortReason);
+    }
+    if (activeLaunches.size > 0) {
+      await Promise.allSettled([...activeLaunches]);
+    }
     const active = [...sessions.values()];
     await Promise.allSettled(active.map((entry) => teardownSession(entry)));
   };

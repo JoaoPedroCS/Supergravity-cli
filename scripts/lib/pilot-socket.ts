@@ -150,7 +150,15 @@ export async function startPilotDaemon(options: PilotDaemonOptions = {}): Promis
     resolvedSocketPath = validated.socketPath;
     socketDir = validated.socketDir;
   } else {
-    const baseDir = options.baseDir ?? os.tmpdir();
+    let baseDir = options.baseDir ?? os.tmpdir();
+    if (
+      options.baseDir === undefined &&
+      process.platform !== "win32" &&
+      Buffer.byteLength(path.join(baseDir, "sgyp-XXXXXX", "p.sock"), "utf8") >= SUN_PATH_SAFE_MAX_BYTES &&
+      fs.existsSync("/tmp")
+    ) {
+      baseDir = "/tmp";
+    }
     socketDir = fs.mkdtempSync(path.join(baseDir, "sgyp-"));
     ownsSocketDir = true;
     if (process.platform !== "win32") {
@@ -260,10 +268,24 @@ export async function startPilotDaemon(options: PilotDaemonOptions = {}): Promis
       }
 
       if (method === "shutdown") {
-        if (hasId) sendResult(socket, id, { ok: true });
-        queueMicrotask(() => {
+        let triggered = false;
+        const triggerClose = () => {
+          if (triggered) return;
+          triggered = true;
           void close();
-        });
+        };
+        if (hasId && !socket.destroyed && !socket.writableEnded) {
+          const payload = `${JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true } })}\n`;
+          try {
+            socket.once("close", triggerClose);
+            socket.once("error", triggerClose);
+            socket.end(payload, triggerClose);
+          } catch {
+            triggerClose();
+          }
+        } else {
+          queueMicrotask(triggerClose);
+        }
         return;
       }
 
@@ -383,6 +405,9 @@ export async function startPilotDaemon(options: PilotDaemonOptions = {}): Promis
     } catch {}
     if (socketBound) removeFileQuiet(resolvedSocketPath);
     if (ownsSocketDir) removeDirQuiet(socketDir);
+    if ((error as NodeJS.ErrnoException | null)?.code === "EADDRINUSE") {
+      throw new PilotSocketError("SOCKET_PATH_OCCUPIED", `Refused to bind occupied socket path: ${resolvedSocketPath}`);
+    }
     throw new PilotSocketError("SOCKET_FAILED", `Failed to bind Unix socket: ${errorMessage(error)}`);
   }
 
@@ -521,6 +546,12 @@ export function callPilotSocket<T = unknown>(
     });
 
     socket.once("end", () => {
+      if (!settled) {
+        finish(new PilotSocketError("SOCKET_FAILED", `Pilot daemon closed connection before answering "${method}"`));
+      }
+    });
+
+    socket.once("close", () => {
       if (!settled) {
         finish(new PilotSocketError("SOCKET_FAILED", `Pilot daemon closed connection before answering "${method}"`));
       }

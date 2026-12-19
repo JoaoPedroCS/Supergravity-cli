@@ -23,6 +23,15 @@ const DEFAULT_NO_CONDITION_QUIET_MS = 200;
 const DEFAULT_IDLE_STABLE_MS = 150;
 const MAX_DIAGNOSTIC_LINES = 60;
 
+export class PtyTimeoutError extends Error {
+  readonly code = "TIMEOUT" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "PtyTimeoutError";
+  }
+}
+
 export interface PtyMark {
   outputBytes: number;
   syncFrames: number;
@@ -204,7 +213,6 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     rows,
     onStdoutChunk: (chunk) => {
       rawOutputBytes += chunk.byteLength;
-      // Feed raw bytes in exact arrival order into xterm's FIFO queue; errors cannot escape unhandled.
       void terminal.write(chunk).catch(() => {});
       options.onStdoutChunk?.(chunk);
     },
@@ -273,8 +281,8 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     const mark: PtyMark = { outputBytes: rawOutputBytes, syncFrames: snap.syncFrames };
     lastInputMark = mark;
     lastOp = `resize(${nextCols}x${nextRows})`;
-    await relay.resize(nextCols, nextRows);
     await terminal.resize(nextCols, nextRows);
+    await relay.resize(nextCols, nextRows);
     return mark;
   };
 
@@ -312,7 +320,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
         intervalMs,
         signal: waitOptions.signal,
         onTimeout: () =>
-          new Error(
+          new PtyTimeoutError(
             formatSnapshotDiagnostics(
               `Timed out after ${timeoutMs} ms waiting for text ${patternLabel}`,
               terminal.snapshot(),
@@ -333,7 +341,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     const timeoutMs = waitOptions.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
     const intervalMs = waitOptions.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     const quietMs = waitOptions.quietMs ?? (hasCondition ? DEFAULT_IDLE_QUIET_MS : DEFAULT_NO_CONDITION_QUIET_MS);
-    const stableMs = waitOptions.stableMs ?? (hasCondition ? DEFAULT_IDLE_STABLE_MS : undefined);
+    const stableMs = waitOptions.stableMs ?? (hasCondition ? Math.max(DEFAULT_IDLE_STABLE_MS, quietMs) : undefined);
     const effectiveMark = waitOptions.allowStale ? undefined : (waitOptions.afterMark ?? lastInputMark);
     lastOp = "waitForIdle";
 
@@ -389,7 +397,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
         intervalMs,
         signal: waitOptions.signal,
         onTimeout: () =>
-          new Error(
+          new PtyTimeoutError(
             formatSnapshotDiagnostics(`Timed out after ${timeoutMs} ms waiting for terminal idle`, terminal.snapshot()),
           ),
       },
@@ -407,7 +415,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
       exit = await withControlDeadline(relay.exited, timeoutMs, `assertCleanExit (lastStep=${sanitize(stepAtEntry)})`);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(await formatDiagnostics(reason));
+      throw new PtyTimeoutError(await formatDiagnostics(reason));
     }
     await terminal.drain();
     const snap = terminal.snapshot();

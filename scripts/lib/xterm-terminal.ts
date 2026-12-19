@@ -157,6 +157,10 @@ export function createXtermTerminal(options: XtermTerminalOptions = {}): XtermTe
       if (disposed || byteLength === 0) return;
       return new Promise<void>((resolve) => {
         terminal.write(payload, () => {
+          if (disposed) {
+            resolve();
+            return;
+          }
           bytesWritten += byteLength;
           if (terminal.buffer.active.type === "alternate") sawAltScreen = true;
           if (terminal.modes.mouseTrackingMode !== "none") sawMouse = true;
