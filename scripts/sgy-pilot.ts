@@ -80,7 +80,8 @@ async function runSmoke(deps: {
   platform: NodeJS.Platform;
   repoRoot?: string;
 }): Promise<number> {
-  if (deps.platform === "win32") {
+  const isPosix = deps.platform !== "win32";
+  if (!isPosix) {
     deps.stdout.write(
       "SKIP sgy-pilot smoke: native Windows has no POSIX PTY relay; retain the Windows manual checks in docs/MANUAL-TESTS.html\n",
     );
@@ -106,6 +107,7 @@ async function runSmoke(deps: {
       target: "dist",
       cols: 80,
       rows: 24,
+      term: "xterm-256color",
       startupTimeoutMs: 15_000,
     });
     const sessionId = launched.sessionId;
@@ -128,7 +130,14 @@ async function runSmoke(deps: {
       throw new PilotError("ASSERTION_FAILED", "Smoke snapshot missing typed draft");
     }
 
-    const exitPromptMark = await driver.sendKeys({ sessionId, keys: ["Ctrl+C", "Ctrl+C"] });
+    const clearMark = await driver.sendKeys({ sessionId, keys: ["Ctrl+C"] });
+    await driver.waitForText({
+      sessionId,
+      regex: PROMPT_READY_REGEX,
+      afterMark: clearMark.mark,
+      timeoutMs: 5_000,
+    });
+    const exitPromptMark = await driver.sendKeys({ sessionId, keys: ["Ctrl+C"] });
     await driver.waitForText({
       sessionId,
       text: "Press Ctrl+C again",

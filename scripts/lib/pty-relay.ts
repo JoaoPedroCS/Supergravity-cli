@@ -56,6 +56,7 @@ export interface PtyRelayProcess {
   readAttrs(timeoutMs?: number): Promise<TerminalAttrs | null>;
   signal(sig: RelaySignal | number, timeoutMs?: number): Promise<void>;
   controlCount(): number;
+  getControlHistory(): readonly string[];
   report(what: "stopped" | "continued", index: number, timeoutMs?: number): Promise<string>;
   fg(): void;
   bg(): void;
@@ -566,6 +567,7 @@ export function spawnPtyRelay(options: PtyRelayOptions): PtyRelayProcess {
     readAttrs,
     signal: signalChild,
     controlCount: () => control.length,
+    getControlHistory: () => [...control],
     report,
     fg: () => writeControl("fg"),
     bg: () => writeControl("bg"),

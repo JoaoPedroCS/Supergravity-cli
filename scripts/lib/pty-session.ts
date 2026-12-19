@@ -189,8 +189,14 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
 
   let rawOutputBytes = 0;
   let lastInputMark: PtyMark | undefined;
-  let lastStep = "launch";
+  let userStep: string | undefined;
+  let lastOp = "launch";
   let exitState: PtyRelayExit | undefined;
+
+  const formatCurrentStep = (): string => {
+    if (!userStep) return lastOp;
+    return lastOp ? `${userStep} > ${lastOp}` : userStep;
+  };
 
   const relay = spawnPtyRelay({
     ...options,
@@ -213,7 +219,11 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
 
   const formatSnapshotDiagnostics = (reason: string, snap: TerminalSnapshot): string => {
     const safeReason = sanitize(reason, true);
-    const safeStep = sanitize(lastStep);
+    const safeStep = sanitize(formatCurrentStep());
+    const controlTail = relay
+      .getControlHistory()
+      .slice(-12)
+      .map((line) => sanitize(line));
     const screenLines = snap.lines.slice(0, MAX_DIAGNOSTIC_LINES).map((line, index) => {
       const num = String(index).padStart(2, "0");
       return `  ${num}: ${sanitize(line)}`;
@@ -229,6 +239,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
       `  cursor=(x=${snap.cursor.x},y=${snap.cursor.y},visible=${snap.cursor.visible})`,
       `  modes=(wrap=${snap.modes.wraparound},mouse=${snap.modes.mouseTracking},sgrMouse=${snap.modes.sgrMouse},paste=${snap.modes.bracketedPaste},sync=${snap.modes.synchronizedOutput})`,
       `  bytes=(raw=${rawOutputBytes},parsed=${snap.bytesWritten}) syncFrames=${snap.syncFrames} lastStep=${safeStep}`,
+      `  control=[${controlTail.join(", ")}]`,
       "  screen:",
       ...screenLines,
       ...truncatedNote,
@@ -241,7 +252,8 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
   };
 
   const setStep = (step: string): void => {
-    lastStep = step;
+    userStep = step;
+    lastOp = "";
   };
 
   const sendKeys = async (data: string | Uint8Array): Promise<PtyMark> => {
@@ -250,7 +262,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     const mark: PtyMark = { outputBytes: rawOutputBytes, syncFrames: snap.syncFrames };
     lastInputMark = mark;
     const byteLength = typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength;
-    lastStep = `sendKeys(${byteLength}B)`;
+    lastOp = `sendKeys(${byteLength}B)`;
     relay.sendBytes(data);
     return mark;
   };
@@ -260,7 +272,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     const snap = terminal.snapshot();
     const mark: PtyMark = { outputBytes: rawOutputBytes, syncFrames: snap.syncFrames };
     lastInputMark = mark;
-    lastStep = `resize(${nextCols}x${nextRows})`;
+    lastOp = `resize(${nextCols}x${nextRows})`;
     await relay.resize(nextCols, nextRows);
     await terminal.resize(nextCols, nextRows);
     return mark;
@@ -284,7 +296,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     const intervalMs = waitOptions.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     const effectiveMark = waitOptions.allowStale ? undefined : (waitOptions.afterMark ?? lastInputMark);
     const patternLabel = typeof pattern === "string" ? JSON.stringify(pattern) : pattern.toString();
-    lastStep = `waitForText(${patternLabel})`;
+    lastOp = `waitForText(${patternLabel})`;
 
     return pollUntil(
       async () => {
@@ -323,7 +335,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     const quietMs = waitOptions.quietMs ?? (hasCondition ? DEFAULT_IDLE_QUIET_MS : DEFAULT_NO_CONDITION_QUIET_MS);
     const stableMs = waitOptions.stableMs ?? (hasCondition ? DEFAULT_IDLE_STABLE_MS : undefined);
     const effectiveMark = waitOptions.allowStale ? undefined : (waitOptions.afterMark ?? lastInputMark);
-    lastStep = "waitForIdle";
+    lastOp = "waitForIdle";
 
     await terminal.drain();
     const initialSnap = terminal.snapshot();
@@ -387,9 +399,16 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
   const assertCleanExit = async (exitOptions: CleanExitOptions = {}): Promise<CleanExitReport> => {
     const timeoutMs = exitOptions.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
     const deadline = Date.now() + timeoutMs;
-    lastStep = "assertCleanExit";
+    const stepAtEntry = formatCurrentStep();
+    lastOp = "assertCleanExit";
 
-    const exit = await withControlDeadline(relay.exited, timeoutMs, `assertCleanExit (lastStep=${sanitize(lastStep)})`);
+    let exit: PtyRelayExit;
+    try {
+      exit = await withControlDeadline(relay.exited, timeoutMs, `assertCleanExit (lastStep=${sanitize(stepAtEntry)})`);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(await formatDiagnostics(reason));
+    }
     await terminal.drain();
     const snap = terminal.snapshot();
     const attrs = exit.finalAttrs;
@@ -465,7 +484,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
       return rawOutputBytes;
     },
     get lastStep() {
-      return lastStep;
+      return formatCurrentStep();
     },
     get lastInputMark() {
       return lastInputMark;
@@ -476,20 +495,20 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     snapshot,
     readRegion,
     waitForRawMode: (timeoutMs?: number) => {
-      lastStep = "waitForRawMode";
+      lastOp = "waitForRawMode";
       return relay.waitForRawMode(timeoutMs);
     },
     readAttrs: (timeoutMs?: number) => relay.readAttrs(timeoutMs),
     signal: async (sig: RelaySignal | number, timeoutMs?: number) => {
-      lastStep = `signal(${sig})`;
+      lastOp = `signal(${sig})`;
       await relay.signal(sig, timeoutMs);
     },
     fg: () => {
-      lastStep = "fg";
+      lastOp = "fg";
       relay.fg();
     },
     bg: () => {
-      lastStep = "bg";
+      lastOp = "bg";
       relay.bg();
     },
     waitForText,

@@ -56,6 +56,9 @@ jobs:
       - name: Probe built MCP shim
         if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
         run: npm run probe:mcp
+      - name: Smoke compiled pilot
+        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        run: npm run smoke:pilot
       - name: Tests under an inherited NO_COLOR
         if: matrix.os == 'ubuntu-latest' && matrix.node == 24
         run: npm test

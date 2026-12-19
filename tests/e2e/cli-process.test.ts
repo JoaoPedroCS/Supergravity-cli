@@ -18,9 +18,11 @@ import { createSessionDriver, SessionDriverError } from "../../scripts/lib/sessi
 import { parseNdjsonEvents, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
 import { runHeadless } from "../../scripts/headless-runner.js";
 import { resolveProjectCliTarget, spawnPtyRelay } from "../../scripts/lib/pty-relay.js";
-import { checkTerminalRestoration, createPtySession } from "../../scripts/lib/pty-session.js";
+import { checkTerminalRestoration, createPtySession, type PtySession } from "../../scripts/lib/pty-session.js";
 import { paceResizeStep, waitForQuietOutput } from "../../scripts/lib/pty-timing.js";
-import { createXtermTerminal } from "../../scripts/lib/xterm-terminal.js";
+import { createXtermTerminal, type TerminalSnapshot } from "../../scripts/lib/xterm-terminal.js";
+import { cellWidth } from "../../src/ui/text-layout.js";
+import { errorMessage } from "../../src/util/guards.js";
 import { createPilotDriver, PilotError } from "../../scripts/lib/pilot-driver.js";
 import { startPilotMcpServer } from "../../scripts/lib/pilot-mcp.js";
 import { callPilotSocket, PilotSocketError, startPilotDaemon } from "../../scripts/lib/pilot-socket.js";
@@ -174,6 +176,90 @@ describe("CLI real subprocess & terminal contract", () => {
       recordFile: path.join(tmp, "agy-record.jsonl"),
       env,
     };
+  }
+
+  const PROMPT_PLACEHOLDER_RE = /> +(?:\/ *commands|\? for help)/;
+
+  function spawnCliSession(
+    argv: string[],
+    env: NodeJS.ProcessEnv,
+    options: {
+      cols?: number;
+      rows?: number;
+      jobControl?: boolean;
+      cwd?: string;
+      nodeArgs?: string[];
+      entry?: string;
+    } = {},
+  ): PtySession {
+    const entry = options.entry ?? CLI_ENTRY;
+    const nodeArgs = options.nodeArgs ?? [];
+    const session = createPtySession({
+      command: process.execPath,
+      args: [...(entry.endsWith(".ts") ? ["--import", TSX_LOADER] : []), ...nodeArgs, entry, ...argv],
+      env,
+      cols: options.cols ?? 80,
+      rows: options.rows ?? 24,
+      ...(options.jobControl !== undefined ? { jobControl: options.jobControl } : {}),
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    });
+    children.push(session.relay.child);
+    return session;
+  }
+
+  async function waitForCliPrompt(session: PtySession, timeoutMs = 10_000): Promise<TerminalSnapshot> {
+    const snap = await session.waitForText(PROMPT_PLACEHOLDER_RE, { timeoutMs, allowStale: true });
+    await session.waitForRawMode(timeoutMs);
+    return snap;
+  }
+
+  async function assertSemanticLayoutRegions(
+    session: PtySession,
+    snap: TerminalSnapshot,
+    expected: { cols: number; rows: number; draft: string },
+  ): Promise<void> {
+    expect(snap.cols).toBe(expected.cols);
+    expect(snap.rows).toBe(expected.rows);
+    expect(snap.lines).toHaveLength(expected.rows);
+    expect(snap.text).not.toContain("Terminal too small");
+    for (const line of snap.lines) {
+      expect(cellWidth(line)).toBeLessThanOrEqual(expected.cols);
+    }
+    const headerLines = await session.readRegion({
+      top: 0,
+      left: 0,
+      height: Math.min(4, expected.rows),
+      width: expected.cols,
+    });
+    expect(headerLines.join("\n")).toContain("Supergravity");
+
+    const bodyLines = await session.readRegion({
+      top: 1,
+      left: 0,
+      height: Math.max(1, expected.rows - 5),
+      width: expected.cols,
+    });
+    expect(bodyLines.some((line) => line.trim().length > 0)).toBe(true);
+
+    const promptLines = await session.readRegion({
+      top: expected.rows - 4,
+      left: 0,
+      height: 3,
+      width: expected.cols,
+    });
+    const promptText = promptLines.join("\n");
+    expect(promptText).toContain(">");
+    expect(promptText).toContain(expected.draft);
+    expect(promptLines[0]).toContain("─");
+    expect(promptLines[2]).toContain("─");
+
+    const footerLines = await session.readRegion({
+      top: expected.rows - 1,
+      left: 0,
+      height: 1,
+      width: expected.cols,
+    });
+    expect(footerLines[0]).toContain("▸");
   }
 
   function spawnCliTty(
@@ -814,27 +900,64 @@ t.dispose();`,
 
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
     it.each([
-      ["save", "0d"],
-      ["skip", "1b"],
-    ])("opens setup once across a real %s and relaunch", { timeout: 25000 }, async (_, key) => {
+      ["save", "\r"],
+      ["skip", "\u001b"],
+    ])("opens setup once across a real %s and relaunch", { timeout: 25_000 }, async (_, key) => {
       const { stateHome, env } = makeEnv();
       const file = path.join(stateHome, "supergravity", "config.json");
       fs.unlinkSync(file);
-      const first = spawnCliTty([], env);
-      await vi.waitFor(() => expect(stripVTControlCharacters(first.getStdout())).toContain("Esc skip"), {
-        timeout: 8000,
-      });
-      await first.waitForRawMode();
-      first.child.stdin?.write(`send ${key}\n`);
-      await waitForPrompt(first);
-      expect(JSON.parse(fs.readFileSync(file, "utf8")).setupCompleted).toBe(true);
-      first.child.kill("SIGTERM");
-      await first.exited;
-      const next = spawnCliTty([], env);
-      await waitForPrompt(next);
-      expect(stripVTControlCharacters(next.getStdout())).not.toContain("Esc skip");
-      next.child.kill("SIGTERM");
-      await next.exited;
+      const first = spawnCliSession([], env, { cols: 80, rows: 24 });
+      try {
+        const setupSnap = await first.waitForText("Esc skip", { timeoutMs: 10_000 });
+        expect(setupSnap.cols).toBe(80);
+        expect(setupSnap.rows).toBe(24);
+        expect(setupSnap.text).toContain("Welcome to Supergravity");
+        expect(setupSnap.text).toContain("Theme");
+        for (const line of setupSnap.lines) expect(cellWidth(line)).toBeLessThanOrEqual(80);
+        await first.waitForRawMode();
+
+        const finishMark = await first.sendKeys(key);
+        await first.waitForText(PROMPT_PLACEHOLDER_RE, { afterMark: finishMark, timeoutMs: 10_000 });
+        expect(JSON.parse(fs.readFileSync(file, "utf8")).setupCompleted).toBe(true);
+
+        const helpMark = await first.sendKeys("/help\r");
+        const helpSnap = await first.waitForText("Search:", { afterMark: helpMark, timeoutMs: 10_000 });
+        expect(helpSnap.text).toContain("Help");
+        for (const line of helpSnap.lines) expect(cellWidth(line)).toBeLessThanOrEqual(80);
+
+        const closeMark = await first.sendKeys("\u001b");
+        const closedSnap = await first.waitForIdle({
+          afterMark: closeMark,
+          until: (s) => PROMPT_PLACEHOLDER_RE.test(s.text) && !s.text.includes("Search:"),
+          timeoutMs: 10_000,
+        });
+        expect(closedSnap.text).not.toContain("Search:");
+
+        await first.signal("SIGTERM");
+        await first.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+        });
+      } finally {
+        first.dispose();
+      }
+
+      const next = spawnCliSession([], env, { cols: 80, rows: 24 });
+      try {
+        const nextSnap = await waitForCliPrompt(next);
+        expect(nextSnap.text).not.toContain("Esc skip");
+        await next.signal("SIGTERM");
+        await next.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+        });
+      } finally {
+        next.dispose();
+      }
     });
 
     it("the raw-mode gate opens only once the terminal leaves canonical mode", { timeout: 15_000 }, async () => {
@@ -1095,29 +1218,43 @@ t.dispose();`,
       timeout: 15_000,
     }, async () => {
       const { recordFile, env } = makeEnv();
-      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
-      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
-      await vi.waitFor(
-        () => {
-          expect(fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "").toContain("session/new");
-          expect(proc.getStdout()).toContain("\u001b[?1049h");
-          expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
-        },
-        { timeout: 8000 },
-      );
-      await waitForPrompt(proc);
-      typeKeys("zqx");
-      await waitForPrompt(proc, "zqx");
-      typeKeys("\u0003");
-      typeKeys("\u0003");
-      await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), {
-        timeout: 5000,
-      });
-      typeKeys("\u0003");
-      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
-      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
-      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
-        expect(tail).toContain(restore);
+      const session = spawnCliSession([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      try {
+        await waitForCliPrompt(session);
+        await vi.waitFor(
+          () => expect(fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "").toContain("session/new"),
+          { timeout: 8000 },
+        );
+        const readySnap = await session.waitForIdle({
+          allowStale: true,
+          until: (s) => s.bufferType === "alternate" && s.modes.sgrMouse,
+          timeoutMs: 8000,
+        });
+        expect(readySnap.bufferType).toBe("alternate");
+        expect(readySnap.modes.sgrMouse).toBe(true);
+        expect(session.terminal.sawAltScreen).toBe(true);
+        expect(session.terminal.sawMouse).toBe(true);
+
+        const draftMark = await session.sendKeys("zqx");
+        await session.waitForText("zqx", {
+          afterMark: draftMark,
+          region: { top: 20, left: 0, height: 3, width: 80 },
+          timeoutMs: 10_000,
+        });
+        const clearMark = await session.sendKeys("\u0003");
+        await session.waitForText(PROMPT_PLACEHOLDER_RE, { afterMark: clearMark, timeoutMs: 5000 });
+        const armMark = await session.sendKeys("\u0003");
+        await session.waitForText("Press Ctrl+C again", { afterMark: armMark, timeoutMs: 5000 });
+        await session.sendKeys("\u0003");
+        const report = await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGINT,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+        });
+        expect(report.attrs).toEqual({ echo: true, icanon: true, isig: true });
+      } finally {
+        session.dispose();
       }
     });
 
@@ -1136,118 +1273,157 @@ t.dispose();`,
       expect(proc.getStdout()).toContain("\u001b[?1049l");
     });
 
-    it("SIGHUP (terminal closed) exits 129, restores the terminal and stops agy", { timeout: 15_000 }, async () => {
+    it.each([
+      { label: "SIGINT (interrupt)", signal: "SIGINT" as const, code: EXIT_CODE_SIGINT },
+      { label: "SIGTERM (terminate)", signal: "SIGTERM" as const, code: EXIT_CODE_SIGTERM },
+      { label: "SIGHUP (terminal closed)", signal: "SIGHUP" as const, code: EXIT_CODE_SIGHUP },
+    ])("$label exits $code, restores the terminal and stops agy", { timeout: 15_000 }, async ({ signal, code }) => {
       const { recordFile, env } = makeEnv();
-      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
-      await waitForPrompt(proc);
-      proc.child.kill("SIGHUP");
-      expect((await proc.exited).code).toBe(EXIT_CODE_SIGHUP);
-      expect(proc.getStderr()).not.toMatch(/sgy: crashed/);
-      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
-      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
-        expect(tail).toContain(restore);
+      const session = spawnCliSession([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      try {
+        await waitForCliPrompt(session);
+        const spawned = fs
+          .readFileSync(recordFile, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l) as { event: string; pid?: number })
+          .filter((r) => r.event === "spawn" && typeof r.pid === "number")
+          .map((r) => r.pid!);
+        expect(spawned.length).toBeGreaterThan(0);
+
+        await session.signal(signal);
+        const report = await session.assertCleanExit({
+          expectedCode: code,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+          checkPids: spawned,
+        });
+        expect(report.attrs).toEqual({ echo: true, icanon: true, isig: true });
+        expect(session.relay.getStderr()).not.toMatch(/sgy: crashed/);
+      } finally {
+        session.dispose();
       }
-      const spawned = fs
-        .readFileSync(recordFile, "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as { event: string; pid?: number })
-        .filter((r) => r.event === "spawn" && typeof r.pid === "number");
-      expect(spawned.length).toBeGreaterThan(0);
-      await vi.waitFor(() => {
-        for (const r of spawned) expect(isAlive(r.pid!)).toBe(false);
-      });
     });
 
     it("TERM=dumb skips alternate screen and mouse through editor return and job suspension", {
       timeout: 30_000,
     }, async () => {
-      const { tmp, env } = makeEnv({ TERM: "dumb", SGY_PTY_JOB_CONTROL: "1" });
+      const { tmp, env } = makeEnv({ TERM: "dumb" });
       const editor = path.join(tmp, "edit.mjs");
       fs.writeFileSync(editor, 'import fs from "node:fs"; fs.writeFileSync(process.argv.at(-1), "edited draft");');
-      const proc = spawnCliTty([], { ...env, VISUAL: `"${process.execPath}" "${editor}"` });
-      await waitForPrompt(proc);
-      proc.child.stdin?.write("send 07\n");
-      await waitForPrompt(proc, "edited draft");
-      await proc.waitForRawMode();
+      const session = spawnCliSession(
+        [],
+        { ...env, VISUAL: `"${process.execPath}" "${editor}"` },
+        { jobControl: true },
+      );
+      try {
+        await waitForCliPrompt(session);
+        const editMark = await session.sendKeys("\u0007");
+        await session.waitForText("edited draft", { afterMark: editMark, timeoutMs: 10_000 });
+        await session.waitForRawMode();
 
-      const reports = proc.controlCount();
-      proc.child.stdin?.write("send 1a\n");
-      await proc.report("stopped", reports);
-      const mark = proc.getStdout().length;
-      proc.fg();
-      await vi.waitFor(() => expect(stripVTControlCharacters(proc.getStdout().slice(mark))).toContain("edited draft"), {
-        timeout: 8000,
-      });
-      await proc.waitForRawMode();
-      proc.child.kill("SIGTERM");
-      expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
-      const output = proc.getStdout();
-      expect(output.slice(mark)).toContain(ENABLE_AUTOWRAP);
-      expect(output.slice(mark)).toContain("\u001b[?25h");
-      expect(output).not.toMatch(/\x1b\[\?(1049|1000|1002|1006)h/);
+        const reports = session.relay.controlCount();
+        await session.sendKeys("\u001a");
+        await session.relay.report("stopped", reports);
+        const stoppedSnap = await session.snapshot();
+        const stoppedAttrs = await session.readAttrs();
+        expect(checkTerminalRestoration(stoppedSnap, stoppedAttrs, { requireAttrs: true })).toEqual({
+          ok: true,
+          failures: [],
+        });
+
+        const fgMark = { outputBytes: session.outputBytes, syncFrames: stoppedSnap.syncFrames };
+        session.fg();
+        await session.waitForText("edited draft", { afterMark: fgMark, timeoutMs: 8000 });
+        await session.waitForRawMode();
+
+        await session.signal("SIGTERM");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: false,
+          expectMouse: false,
+          requireAttrs: true,
+        });
+        expect(session.relay.getStdout()).not.toMatch(/\x1b\[\?(1049|1000|1002|1006)h/);
+      } finally {
+        session.dispose();
+      }
     });
 
     it("Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; bg changes no terminal mode; fg brings the same screen and draft back at the new size", {
       timeout: 30_000,
     }, async () => {
       const { recordFile, env } = makeEnv();
-      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile, SGY_PTY_JOB_CONTROL: "1" });
-      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
-      await waitForPrompt(proc);
-      typeKeys("kept draft");
-      await waitForPrompt(proc, "kept draft");
-      const agyPid = (
-        JSON.parse(
-          fs
-            .readFileSync(recordFile, "utf8")
-            .split("\n")
-            .find((l) => l.includes('"spawn"'))!,
-        ) as { pid: number }
-      ).pid;
-      const reports = proc.controlCount();
-      const suspendMark = proc.getStdout().length;
-      typeKeys("\u001a");
-      await proc.report("stopped", reports);
-      const suspended = proc.getStdout().slice(suspendMark);
-      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
-        expect(suspended).toContain(restore);
-      }
-      expect(stripVTControlCharacters(suspended)).toMatch(/suspended.*fg/);
-      expect(execFileSync("ps", ["-o", "stat=", "-p", String(agyPid)], { encoding: "utf8" })).toMatch(/^\s*T/);
+      const session = spawnCliSession([], { ...env, FAKE_AGY_RECORD_FILE: recordFile }, { jobControl: true });
+      try {
+        await waitForCliPrompt(session);
+        const draftMark = await session.sendKeys("kept draft");
+        await session.waitForText("kept draft", { afterMark: draftMark, timeoutMs: 10_000 });
+        const agyPid = (
+          JSON.parse(
+            fs
+              .readFileSync(recordFile, "utf8")
+              .split("\n")
+              .find((l) => l.includes('"spawn"'))!,
+          ) as { pid: number }
+        ).pid;
 
-      proc.resize(100, 30);
-      const resumeMark = proc.getStdout().length;
-      const bgReports = proc.controlCount();
-      proc.bg();
-      await proc.report("stopped", bgReports);
-      const fgReports = proc.controlCount();
-      proc.fg();
-      await proc.report("continued", fgReports);
-      await vi.waitFor(
-        () => {
-          const resumed = proc.getStdout().slice(resumeMark);
-          const altScreen = resumed.indexOf("\u001b[?1049h");
-          expect(altScreen).toBeGreaterThanOrEqual(0);
-          expect(resumed.indexOf(ENABLE_SGR_MOUSE)).toBeGreaterThan(altScreen);
-          expect(resumed.indexOf(DISABLE_AUTOWRAP)).toBeGreaterThan(altScreen);
-          expect(stripVTControlCharacters(resumed)).toContain("kept draft");
-          expect(stripVTControlCharacters(resumed)).toMatch(/─{90}/);
-        },
-        { timeout: 8000 },
-      );
-      expect(stripVTControlCharacters(proc.getStdout().slice(resumeMark))).not.toMatch(/job control/);
-      await proc.waitForRawMode();
-      typeKeys("\u0003");
-      typeKeys("\u0003");
-      await vi.waitFor(() => expect(proc.getStdout().slice(resumeMark)).toMatch(/Press Ctrl\+C again/), {
-        timeout: 5000,
-      });
-      typeKeys("\u0003");
-      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
-      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
-      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
-        expect(tail).toContain(restore);
+        const reports = session.relay.controlCount();
+        await session.sendKeys("\u001a");
+        await session.relay.report("stopped", reports);
+        const stoppedSnap = await session.snapshot();
+        const stoppedAttrs = await session.readAttrs();
+        expect(checkTerminalRestoration(stoppedSnap, stoppedAttrs, { requireAttrs: true })).toEqual({
+          ok: true,
+          failures: [],
+        });
+        expect(stoppedSnap.text).toMatch(/suspended.*fg/);
+        expect(execFileSync("ps", ["-o", "stat=", "-p", String(agyPid)], { encoding: "utf8" })).toMatch(/^\s*T/);
+
+        await session.resize(100, 30);
+        const bgReports = session.relay.controlCount();
+        session.bg();
+        await session.relay.report("stopped", bgReports);
+        const bgSnap = await session.snapshot();
+        expect(bgSnap.bufferType).toBe("normal");
+        expect(bgSnap.modes.mouseTracking).toBe("none");
+        expect(bgSnap.modes.sgrMouse).toBe(false);
+        expect(bgSnap.modes.wraparound).toBe(true);
+
+        const resumeMark = { outputBytes: session.outputBytes, syncFrames: bgSnap.syncFrames };
+        const fgReports = session.relay.controlCount();
+        session.fg();
+        await session.relay.report("continued", fgReports);
+        const resumedSnap = await session.waitForIdle({
+          afterMark: resumeMark,
+          until: (s) =>
+            s.cols === 100 &&
+            s.rows === 30 &&
+            s.bufferType === "alternate" &&
+            s.modes.sgrMouse &&
+            !s.modes.wraparound &&
+            s.text.includes("kept draft") &&
+            /─{90}/.test(s.text),
+          timeoutMs: 8000,
+        });
+        expect(resumedSnap.text).not.toMatch(/job control/);
+
+        await session.waitForRawMode();
+        const clearMark = await session.sendKeys("\u0003");
+        await session.waitForText(PROMPT_PLACEHOLDER_RE, { afterMark: clearMark, timeoutMs: 5000 });
+        const armMark = await session.sendKeys("\u0003");
+        await session.waitForText("Press Ctrl+C again", { afterMark: armMark, timeoutMs: 5000 });
+        await session.sendKeys("\u0003");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGINT,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+          checkPids: [agyPid],
+        });
+      } finally {
+        session.dispose();
       }
     });
 
@@ -1261,6 +1437,7 @@ t.dispose();`,
         editor,
         `import fs from "node:fs";
 import { execFileSync } from "node:child_process";
+const report = ${JSON.stringify(report)};
 const file = process.argv.at(-1);
 const stty = execFileSync("stty", ["-a"], { stdio: ["inherit", "pipe", "pipe"], encoding: "utf8" });
 process.stdout.write("EDITOR READY\\n");
@@ -1273,64 +1450,120 @@ process.stdin.on("data", (d) => {
   fs.writeFileSync(file, "edited " + line.replace("\\u0003", "^C"));
   process.exit(0);
 });
-const report = ${JSON.stringify(report)};
 `,
       );
-      const proc = spawnCliTty([], {
-        ...env,
-        FAKE_AGY_RECORD_FILE: recordFile,
-        FAKE_AGY_HOLD_PROMPT: "1",
-        SGY_PTY_JOB_CONTROL: "1",
-        VISUAL: `"${process.execPath}" "${editor}"`,
-      });
-      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
-      await waitForPrompt(proc);
-      typeKeys("hold\r");
-      await vi.waitFor(() => expect(fs.readFileSync(recordFile, "utf8")).toContain('"session/prompt"'));
-      typeKeys("my draft");
-      await waitForPrompt(proc, "my draft");
-      const agyPid = (
-        JSON.parse(
-          fs
-            .readFileSync(recordFile, "utf8")
-            .split("\n")
-            .find((l) => l.includes('"spawn"'))!,
-        ) as { pid: number }
-      ).pid;
-      const mark = proc.getStdout().length;
-      typeKeys("\u0007");
-      await vi.waitFor(() => expect(proc.getStdout().slice(mark)).toContain("EDITOR READY"), { timeout: 10_000 });
-      proc.resize(100, 30);
-      typeKeys("\u0003");
-      process.kill(agyPid, "SIGUSR2");
-      await vi.waitFor(() => expect(fs.readFileSync(recordFile, "utf8")).toContain(`"finished","pid":${agyPid}`));
-      typeKeys("hello\r");
-      await vi.waitFor(
-        () => expect(stripVTControlCharacters(proc.getStdout().slice(mark))).toContain("edited ^Chello"),
-        { timeout: 10_000 },
+      const session = spawnCliSession(
+        [],
+        {
+          ...env,
+          FAKE_AGY_RECORD_FILE: recordFile,
+          FAKE_AGY_HOLD_PROMPT: "1",
+          VISUAL: `"${process.execPath}" "${editor}"`,
+        },
+        { jobControl: true, cols: 80, rows: 24 },
       );
-      const seen = JSON.parse(fs.readFileSync(report, "utf8")) as { stty: string; draft: string; line: string };
-      await waitForPrompt(proc, "held response");
-      expect(stripVTControlCharacters(proc.getStdout().slice(mark))).toMatch(/─{90}/);
-      expect(seen.draft).toBe("my draft");
-      expect(seen.line).toBe("\u0003hello");
-      expect(seen.stty).toMatch(/(^|\s)-isig(\s|$)/);
-      expect(seen.stty).toMatch(/(^|\s)icanon(\s|$)/);
-      expect(() => process.kill(agyPid, 0)).not.toThrow();
-      await proc.waitForRawMode();
-      const exitMark = proc.getStdout().length;
-      typeKeys("\u0003");
-      typeKeys("\u0003");
-      await vi.waitFor(() => expect(proc.getStdout().slice(exitMark)).toMatch(/Press Ctrl\+C again/), {
-        timeout: 5000,
-      });
-      typeKeys("\u0003");
-      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
-      const rpcs = fs
-        .readFileSync(recordFile, "utf8")
-        .split("\n")
-        .filter((l) => l.includes('"session/prompt"'));
-      expect(rpcs).toHaveLength(1);
+      try {
+        session.setStep("wait-initial-prompt");
+        await waitForCliPrompt(session);
+
+        session.setStep("submit-held-prompt");
+        await session.sendKeys("hold\r");
+        await vi.waitFor(() => expect(fs.readFileSync(recordFile, "utf8")).toContain('"session/prompt"'), {
+          timeout: 8000,
+        });
+
+        session.setStep("type-draft");
+        const draftMark = await session.sendKeys("my draft");
+        await session.waitForText("my draft", { afterMark: draftMark, timeoutMs: 8000 });
+        const agyPid = (
+          JSON.parse(
+            fs
+              .readFileSync(recordFile, "utf8")
+              .split("\n")
+              .find((l) => l.includes('"spawn"'))!,
+          ) as { pid: number }
+        ).pid;
+
+        session.setStep("open-editor");
+        const editorMark = await session.sendKeys("\u0007");
+        session.setStep("wait-editor-ready");
+        await session.waitForText("EDITOR READY", { afterMark: editorMark, timeoutMs: 10_000 });
+
+        session.setStep("resize-in-editor");
+        await session.resize(100, 30);
+
+        session.setStep("send-ctrl-c-in-editor");
+        await session.sendKeys("\u0003");
+
+        session.setStep("release-held-agy");
+        process.kill(agyPid, "SIGUSR2");
+        await vi.waitFor(() => expect(fs.readFileSync(recordFile, "utf8")).toContain(`"finished","pid":${agyPid}`), {
+          timeout: 8000,
+        });
+
+        session.setStep("finish-editor");
+        const finishMark = await session.sendKeys("hello\r");
+
+        session.setStep("wait-resized-draft-return");
+        const returnedSnap = await session.waitForIdle({
+          afterMark: finishMark,
+          until: (s) =>
+            s.cols === 100 &&
+            s.rows === 30 &&
+            s.bufferType === "alternate" &&
+            s.text.includes("edited ^Chello") &&
+            s.text.includes("held response") &&
+            /─{90}/.test(s.text),
+          timeoutMs: 10_000,
+        });
+        expect(returnedSnap.cols).toBe(100);
+        expect(returnedSnap.rows).toBe(30);
+
+        const seen = JSON.parse(fs.readFileSync(report, "utf8")) as { stty: string; draft: string; line: string };
+        expect(seen.draft).toBe("my draft");
+        expect(seen.line).toBe("\u0003hello");
+        expect(seen.stty).toMatch(/(^|\s)-isig(\s|$)/);
+        expect(seen.stty).toMatch(/(^|\s)icanon(\s|$)/);
+        expect(() => process.kill(agyPid, 0)).not.toThrow();
+
+        session.setStep("wait-raw-mode-restored");
+        await session.waitForRawMode();
+
+        session.setStep("clear-draft-ctrl-c");
+        const clearMark = await session.sendKeys("\u0003");
+        await session.waitForIdle({
+          afterMark: clearMark,
+          until: (s) => !s.text.includes("edited ^Chello"),
+          timeoutMs: 5000,
+        });
+
+        session.setStep("arm-exit-ctrl-c");
+        const armMark = await session.sendKeys("\u0003");
+        await session.waitForText("Press Ctrl+C again", { afterMark: armMark, timeoutMs: 5000 });
+
+        session.setStep("confirm-exit-ctrl-c");
+        await session.sendKeys("\u0003");
+
+        session.setStep("assert-clean-exit");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGINT,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+          checkPids: [agyPid],
+        });
+        const rpcs = fs
+          .readFileSync(recordFile, "utf8")
+          .split("\n")
+          .filter((l) => l.includes('"session/prompt"'));
+        expect(rpcs).toHaveLength(1);
+      } catch (error) {
+        const msg = errorMessage(error);
+        if (msg.includes("lastStep=")) throw error;
+        throw new Error(await session.formatDiagnostics(`Ctrl+G trace failed: ${msg}`));
+      } finally {
+        session.dispose();
+      }
     });
 
     it.each([
@@ -1454,35 +1687,44 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     });
 
     it("supports --no-mouse and escalates SIGTERM to SIGKILL on a hung agy child during shutdown", {
-      timeout: 10_000,
+      timeout: 15_000,
     }, async () => {
       const { recordFile, env } = makeEnv();
-      const proc = spawnCliTty(["--no-mouse"], {
+      const session = spawnCliSession(["--no-mouse"], {
         ...env,
         FAKE_AGY_RECORD_FILE: recordFile,
         FAKE_AGY_IGNORE_SIGTERM: "1",
       });
-      await vi.waitFor(
-        () => {
-          const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
-          expect(text).toContain("session/new");
-        },
-        { timeout: 5000 },
-      );
+      try {
+        await waitForCliPrompt(session);
+        await vi.waitFor(
+          () => {
+            const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
+            expect(text).toContain("session/new");
+          },
+          { timeout: 5000 },
+        );
+        const spawnRecord = fs
+          .readFileSync(recordFile, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { event: string; pid?: number })
+          .find((entry) => entry.event === "spawn");
+        expect(spawnRecord?.pid).toBeTypeOf("number");
 
-      proc.child.kill("SIGTERM");
-      const res = await proc.exited;
-      expect(res.code).toBe(EXIT_CODE_SIGTERM);
-      expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
-      const records = fs.readFileSync(recordFile, "utf8");
-      expect(records).toContain("sigterm_ignored");
-      const spawnRecord = records
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { event: string; pid?: number })
-        .find((entry) => entry.event === "spawn");
-      expect(spawnRecord?.pid).toBeTypeOf("number");
-      await vi.waitFor(() => expect(isAlive(spawnRecord!.pid!)).toBe(false), { timeout: 3000 });
+        await session.signal("SIGTERM");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: false,
+          requireAttrs: true,
+          checkPids: [spawnRecord!.pid!],
+        });
+        expect(session.relay.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
+        expect(fs.readFileSync(recordFile, "utf8")).toContain("sigterm_ignored");
+      } finally {
+        session.dispose();
+      }
     });
 
     it("handles rapid PTY shrink/grow resizes with balanced synchronized frames and zero unsynchronized clears", {
@@ -2220,6 +2462,366 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       expect(smokeErr.join("")).toBe("");
       expect(smokeCode).toBe(0);
       expect(smokeOut.join("")).toContain("PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)");
+    });
+
+    it("checks semantic xterm cell regions across 80x24, 54x14, 40x12 shrink/grow, Ctrl+X Ctrl+S chord, and /find transcript search", {
+      timeout: 30_000,
+    }, async () => {
+      const { env } = makeEnv({ FAKE_AGY_PROMPT_REPLY: "chord-reply-token-99" });
+      const session = spawnCliSession([], env, { cols: 80, rows: 24 });
+      try {
+        await waitForCliPrompt(session);
+
+        const draft = "resize-draft-xyz";
+        const draftMark = await session.sendKeys(draft);
+        const initialSnap = await session.waitForIdle({
+          afterMark: draftMark,
+          until: (s) => s.cols === 80 && s.rows === 24 && s.text.includes(draft),
+          timeoutMs: 10_000,
+        });
+        await assertSemanticLayoutRegions(session, initialSnap, { cols: 80, rows: 24, draft });
+
+        for (const [cols, rows] of [
+          [54, 14],
+          [40, 12],
+          [80, 24],
+        ] as const) {
+          const resizeMark = await session.resize(cols, rows);
+          const resizedSnap = await session.waitForIdle({
+            afterMark: resizeMark,
+            until: (s) =>
+              s.cols === cols && s.rows === rows && s.syncFrames > resizeMark.syncFrames && s.text.includes(draft),
+            timeoutMs: 10_000,
+          });
+          await assertSemanticLayoutRegions(session, resizedSnap, { cols, rows, draft });
+        }
+
+        const chordMark = await session.sendKeys("\u0018");
+        const chordSnap = await session.waitForText("Ctrl+S sends the draft now", {
+          afterMark: chordMark,
+          region: { top: 20, left: 0, height: 4, width: 80 },
+          timeoutMs: 5_000,
+        });
+        expect(chordSnap.text).toContain("Ctrl+X pressed");
+
+        const sendMark = await session.sendKeys("\u0013");
+        const replySnap = await session.waitForText("chord-reply-token-99", {
+          afterMark: sendMark,
+          region: { top: 1, left: 0, height: 19, width: 80 },
+          timeoutMs: 10_000,
+        });
+        expect(replySnap.text).toContain("chord-reply-token-99");
+        const promptAfterSend = await session.readRegion({ top: 20, left: 0, height: 3, width: 80 });
+        expect(promptAfterSend.join("\n")).not.toContain(draft);
+
+        const findMark = await session.sendKeys("/find chord-reply-token-99\r");
+        const findSnap = await session.waitForText("Find:", {
+          afterMark: findMark,
+          timeoutMs: 10_000,
+        });
+        expect(findSnap.text).toContain("chord-reply-token-99");
+        expect(findSnap.text).toMatch(/Find:\s*chord-reply-token-99\s+1\/1/);
+
+        const dismissMark = await session.sendKeys("\u001b");
+        const dismissedSnap = await session.waitForIdle({
+          afterMark: dismissMark,
+          until: (s) => PROMPT_PLACEHOLDER_RE.test(s.text) && !s.text.includes("Find:"),
+          timeoutMs: 10_000,
+        });
+        expect(dismissedSnap.text).not.toContain("Find:");
+
+        await session.signal("SIGTERM");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+        });
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it("renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells", {
+      timeout: 30_000,
+    }, async () => {
+      const driver = createPilotDriver();
+      try {
+        const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-diff-pty-"));
+        tempDirs.push(repoDir);
+        const gitEnv = {
+          ...gitEnvFor(repoDir),
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.test",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.test",
+        };
+        execFileSync("git", ["init", "-q", repoDir], { env: gitEnv, stdio: "ignore" });
+        const tracked = path.join(repoDir, "hello.txt");
+        fs.writeFileSync(tracked, "line-before-change\n");
+        execFileSync("git", ["-C", repoDir, "add", "hello.txt"], { env: gitEnv, stdio: "ignore" });
+        execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "initial"], { env: gitEnv, stdio: "ignore" });
+        fs.writeFileSync(tracked, "line-after-diff-token\n");
+
+        const diffSession = await driver.launch({ cwd: repoDir, cols: 80, rows: 24 });
+        await driver.waitForText({
+          sessionId: diffSession.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          timeoutMs: 10_000,
+        });
+        const openDiff = await driver.sendKeys({ sessionId: diffSession.sessionId, text: "/diff", keys: ["Enter"] });
+        const diffSnap = await driver.waitForText({
+          sessionId: diffSession.sessionId,
+          text: "line-after-diff-token",
+          afterMark: openDiff.mark,
+          timeoutMs: 10_000,
+        });
+        expect(diffSnap.text).toContain("hello.txt");
+        for (const line of diffSnap.lines) expect(cellWidth(line)).toBeLessThanOrEqual(80);
+
+        const closeDiff = await driver.sendKeys({ sessionId: diffSession.sessionId, keys: ["Escape"] });
+        const afterDiff = await driver.waitForText({
+          sessionId: diffSession.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          afterMark: closeDiff.mark,
+          timeoutMs: 10_000,
+        });
+        expect(afterDiff.text).not.toContain("line-after-diff-token");
+        await driver.signal({ sessionId: diffSession.sessionId, signal: "SIGTERM" });
+        await driver.assertCleanExit({
+          sessionId: diffSession.sessionId,
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          checkAttrs: true,
+          timeoutMs: 10_000,
+        });
+
+        const permSession = await driver.launch({
+          cols: 80,
+          rows: 24,
+          fakeAgyEnv: { FAKE_AGY_REQUEST_PERMISSION: "1" },
+        });
+        await driver.waitForText({
+          sessionId: permSession.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          timeoutMs: 10_000,
+        });
+        const askPerm = await driver.sendKeys({
+          sessionId: permSession.sessionId,
+          text: "run cleanup",
+          keys: ["Enter"],
+        });
+        const permSnap = await driver.waitForIdle({
+          sessionId: permSession.sessionId,
+          text: "Allow once",
+          afterMark: askPerm.mark,
+          quietMs: 300,
+          timeoutMs: 10_000,
+        });
+        expect(permSnap.text).toContain("Run shell command");
+        expect(permSnap.text).toContain("rm -rf /tmp/demo");
+        expect(permSnap.text).toContain("Allow once");
+        expect(permSnap.text).toContain("Allow always");
+        for (const line of permSnap.lines) expect(cellWidth(line)).toBeLessThanOrEqual(80);
+
+        const dismissPerm = await driver.sendKeys({ sessionId: permSession.sessionId, keys: ["Escape"] });
+        const postDismiss = await driver.waitForIdle({
+          sessionId: permSession.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          afterMark: dismissPerm.mark,
+          timeoutMs: 10_000,
+        });
+        expect(postDismiss.text).not.toContain("Allow once");
+        await driver.signal({ sessionId: permSession.sessionId, signal: "SIGTERM" });
+        await driver.assertCleanExit({
+          sessionId: permSession.sessionId,
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          checkAttrs: true,
+          timeoutMs: 10_000,
+        });
+      } finally {
+        await driver.disposeAll();
+      }
+    });
+
+    it("replays a matched fake agy scenario through headless engine (0.8.2) and persistent PTY terminal (0.8.6) with matching RPCs, settings, and reply", {
+      timeout: 35_000,
+    }, async () => {
+      const promptText = "matched-scenario-prompt";
+      const replyText = "matched-scenario-reply-42";
+      const { tmp, env, recordFile } = makeEnv({ FAKE_AGY_PROMPT_REPLY: replyText });
+      const workspace = path.join(tmp, "matched-ws");
+      fs.mkdirSync(workspace);
+
+      const engineStart = performance.now();
+      const headlessDriver = createSessionDriver({
+        cwd: workspace,
+        env: { ...env, FAKE_AGY_RECORD_FILE: recordFile },
+        settings: { effort: "high", modeId: "plan" },
+        signals: false,
+      });
+      let headlessStartupMs: number;
+      let headlessTurnMs: number;
+      let headlessOutput: string;
+      let headlessSettings: { thoughtLevel?: string; modeId?: string };
+      try {
+        await headlessDriver.start();
+        headlessStartupMs = performance.now() - engineStart;
+        const turnStart = performance.now();
+        const turn = await headlessDriver.send(promptText);
+        headlessTurnMs = performance.now() - turnStart;
+        headlessOutput = turn.output;
+        const state = headlessDriver.getSession()!;
+        headlessSettings = { thoughtLevel: state.thoughtLevel, modeId: state.modeId };
+      } finally {
+        await headlessDriver.stop();
+      }
+
+      const engineRpcs = fs
+        .readFileSync(recordFile, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { event?: string; method?: string; params?: Record<string, unknown> })
+        .filter((entry) => entry.event === "rpc");
+
+      const pilot = createPilotDriver();
+      let terminalStartupMs: number;
+      let terminalTurnMs: number;
+      let terminalScreenText: string;
+      let terminalDebugLog: string;
+      try {
+        const termStart = performance.now();
+        const launched = await pilot.launch({
+          cwd: workspace,
+          cols: 80,
+          rows: 24,
+          debug: true,
+          fakeAgyEnv: { FAKE_AGY_PROMPT_REPLY: replyText },
+        });
+        await pilot.waitForText({
+          sessionId: launched.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          timeoutMs: 10_000,
+        });
+        terminalStartupMs = performance.now() - termStart;
+
+        const cycleMode = await pilot.sendKeys({ sessionId: launched.sessionId, keys: ["Shift+Tab"] });
+        await pilot.waitForText({
+          sessionId: launched.sessionId,
+          text: "plan",
+          afterMark: cycleMode.mark,
+          region: { top: 23, left: 0, height: 1, width: 80 },
+          timeoutMs: 5_000,
+        });
+
+        const openEffort = await pilot.sendKeys({
+          sessionId: launched.sessionId,
+          text: "/effort",
+          keys: ["Enter"],
+        });
+        await pilot.waitForText({
+          sessionId: launched.sessionId,
+          text: "Effort",
+          afterMark: openEffort.mark,
+          timeoutMs: 5_000,
+        });
+        const pickHigh = await pilot.sendKeys({
+          sessionId: launched.sessionId,
+          keys: ["Right", "Enter"],
+        });
+        await pilot.waitForText({
+          sessionId: launched.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          afterMark: pickHigh.mark,
+          timeoutMs: 5_000,
+        });
+
+        const termTurnStart = performance.now();
+        const sendPrompt = await pilot.sendKeys({
+          sessionId: launched.sessionId,
+          text: promptText,
+          keys: ["Enter"],
+        });
+        const replySnap = await pilot.waitForText({
+          sessionId: launched.sessionId,
+          text: replyText,
+          afterMark: sendPrompt.mark,
+          timeoutMs: 10_000,
+        });
+        terminalTurnMs = performance.now() - termTurnStart;
+        terminalScreenText = replySnap.text;
+
+        terminalDebugLog = (await pilot.readDebugLog({ sessionId: launched.sessionId, maxBytes: 128 * 1024 })).content;
+        await pilot.signal({ sessionId: launched.sessionId, signal: "SIGTERM" });
+        await pilot.assertCleanExit({
+          sessionId: launched.sessionId,
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          checkAttrs: true,
+          timeoutMs: 10_000,
+        });
+      } finally {
+        await pilot.disposeAll();
+      }
+
+      const terminalRpcs = terminalDebugLog
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          try {
+            return JSON.parse(line) as {
+              direction?: string;
+              payload?: { method?: string; params?: Record<string, unknown> };
+            };
+          } catch {
+            return null;
+          }
+        })
+        .filter((entry): entry is { direction: "out"; payload: { method: string; params?: Record<string, unknown> } } =>
+          Boolean(entry && entry.direction === "out" && typeof entry.payload?.method === "string"),
+        )
+        .map((entry) => ({ method: entry.payload.method, params: entry.payload.params }));
+
+      const summarizeRpcs = (rpcs: Array<{ method?: string; params?: Record<string, unknown> }>) => ({
+        hasInit: rpcs.some((r) => r.method === "initialize"),
+        hasSessionNew: rpcs.some((r) => r.method === "session/new"),
+        setEffortHigh: rpcs.some(
+          (r) =>
+            r.method === "session/set_config_option" &&
+            r.params?.configId === "thought_level" &&
+            r.params?.value === "high",
+        ),
+        setModePlan: rpcs.some(
+          (r) =>
+            r.method === "session/set_config_option" && r.params?.configId === "mode" && r.params?.value === "plan",
+        ),
+        promptSent: rpcs.find((r) => r.method === "session/prompt")?.params?.prompt,
+      });
+
+      const expectedSummary = {
+        hasInit: true,
+        hasSessionNew: true,
+        setEffortHigh: true,
+        setModePlan: true,
+        promptSent: [{ type: "text", text: promptText }],
+      };
+      expect(summarizeRpcs(engineRpcs)).toEqual(expectedSummary);
+      expect(summarizeRpcs(terminalRpcs)).toEqual(expectedSummary);
+
+      expect(headlessSettings).toEqual({ thoughtLevel: "high", modeId: "plan" });
+      expect(headlessOutput).toBe(replyText);
+      expect(terminalScreenText).toContain(replyText);
+      expect(terminalScreenText).toContain("plan");
+
+      const timings = { headlessStartupMs, headlessTurnMs, terminalStartupMs, terminalTurnMs };
+      for (const value of Object.values(timings)) {
+        expect(Number.isFinite(value) && value >= 0).toBe(true);
+      }
     });
   });
 

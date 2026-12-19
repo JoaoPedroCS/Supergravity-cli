@@ -193,7 +193,7 @@ export function createXtermTerminal(options: XtermTerminalOptions = {}): XtermTe
     const lines: string[] = [];
     for (let row = 0; row < terminal.rows; row += 1) {
       const line = active.getLine(active.viewportY + row);
-      lines.push(line ? line.translateToString(true) : "");
+      lines.push(line ? line.translateToString(true, 0, terminal.cols) : "");
     }
     return {
       cols: terminal.cols,

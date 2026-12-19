@@ -503,7 +503,7 @@ export function createPilotDriver(options: PilotDriverOptions = {}): PilotDriver
       delete env.CI;
       delete env.GITHUB_ACTIONS;
       env.FAKE_AGY_RECORD_FILE = recordFile;
-      if (!env.TERM) env.TERM = "xterm-256color";
+      if (!env.TERM || env.TERM === "dumb") env.TERM = "xterm-256color";
       Object.assign(env, parsed.fakeAgyEnv);
       if (parsed.term !== undefined) env.TERM = parsed.term;
 
