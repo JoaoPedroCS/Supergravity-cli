@@ -16,6 +16,10 @@ import { bootstrapEngine } from "../../src/engine/bootstrap.js";
 import { createSessionDriver, SessionDriverError } from "../../scripts/lib/session-driver.js";
 import { parseNdjsonEvents, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
 import { runHeadless } from "../../scripts/headless-runner.js";
+import { resolveProjectCliTarget, spawnPtyRelay } from "../../scripts/lib/pty-relay.js";
+import { checkTerminalRestoration, createPtySession } from "../../scripts/lib/pty-session.js";
+import { paceResizeStep, waitForQuietOutput } from "../../scripts/lib/pty-timing.js";
+import { createXtermTerminal } from "../../scripts/lib/xterm-terminal.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
@@ -50,9 +54,6 @@ const REACT_BUILD_ENTRY =
 const REACT_ROLLBACK_HELPER = path.resolve(__dirname, "../helpers/react-rollback.mjs");
 const TSX_LOADER = pathToFileURL(path.resolve(__dirname, "../../node_modules/tsx/dist/loader.mjs")).href;
 const IMPORT_TRACE = pathToFileURL(path.resolve(__dirname, "../helpers/import-trace.mjs")).href;
-const PYTHON3 = hasCommand("python3")
-  ? execFileSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim()
-  : "python3";
 
 type MainStdout = NonNullable<NonNullable<Parameters<typeof main>[2]>["stdout"]>;
 
@@ -85,21 +86,6 @@ function killRecordedFakeAgys(recordFile: string): void {
       try {
         process.kill(entry.pid, "SIGKILL");
       } catch {}
-    }
-  }
-}
-
-async function waitForQuiet(getText: () => string, quietMs = 200, timeoutMs = 5000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let lastLength = getText().length;
-  let lastChange = Date.now();
-  while (Date.now() - lastChange < quietMs) {
-    if (Date.now() > deadline) throw new Error(`output never went quiet within ${timeoutMs} ms`);
-    await new Promise((r) => setTimeout(r, 25));
-    const length = getText().length;
-    if (length !== lastLength) {
-      lastLength = length;
-      lastChange = Date.now();
     }
   }
 }
@@ -185,161 +171,6 @@ describe("CLI real subprocess & terminal contract", () => {
     };
   }
 
-  const REPLY_FOR: Record<string, string | undefined> = {
-    waitraw: "raw",
-    stopped: "stopped",
-    continued: "continued",
-  };
-
-  const PTY_WRAPPER = `
-import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
-
-master, slave = pty.openpty()
-slave_name = os.ttyname(slave)
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-# Default: the app leads its own session, an orphaned process group, so stop signals are
-# discarded (no job control). SGY_PTY_JOB_CONTROL=1: this wrapper acts as the shell, owning the
-# session and the terminal, and runs the app as a foreground job in its own process group.
-job_control = os.environ.get("SGY_PTY_JOB_CONTROL") == "1"
-exit_rc = None
-
-def foreground_job():
-    os.setpgid(0, 0)
-    os.tcsetpgrp(0, os.getpid())
-    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-
-if job_control:
-    os.setsid()
-    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-    signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-    proc = subprocess.Popen(
-        sys.argv[1:], stdin=slave, stdout=slave, stderr=subprocess.PIPE, close_fds=True,
-        preexec_fn=foreground_job,
-    )
-else:
-    proc = subprocess.Popen(
-        sys.argv[1:], stdin=slave, stdout=slave, stderr=subprocess.PIPE, close_fds=True,
-        start_new_session=True,
-    )
-    os.close(slave)
-# Control replies go to fd 3: "pong" for "ping", "raw" once a pending "waitraw" sees the
-# slave with ECHO and ICANON off. Opening the slave by name works on Linux and macOS.
-ctl = os.fdopen(3, "wb", buffering=0)
-waiting_raw = False
-
-def reply(text):
-    try:
-        ctl.write((text + "\\n").encode())
-    except OSError:
-        pass
-
-def check_raw():
-    global waiting_raw
-    if not waiting_raw:
-        return
-    try:
-        fd = os.open(slave_name, os.O_RDONLY | os.O_NOCTTY)
-    except OSError:
-        return
-    try:
-        lflag = termios.tcgetattr(fd)[3]
-    except termios.error:
-        return
-    finally:
-        os.close(fd)
-    if not (lflag & termios.ECHO) and not (lflag & termios.ICANON):
-        waiting_raw = False
-        reply("raw")
-
-def alive():
-    # With job control, stops and continues are reported to fd 3 as "stopped" / "continued".
-    global exit_rc
-    if not job_control:
-        return proc.poll() is None
-    while exit_rc is None:
-        try:
-            pid, status = os.waitpid(proc.pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
-        except ChildProcessError:
-            break
-        if pid == 0:
-            break
-        if os.WIFSTOPPED(status):
-            os.tcsetpgrp(slave, os.getpgrp())
-            reply("stopped")
-        elif os.WIFCONTINUED(status):
-            reply("continued")
-        elif os.WIFSIGNALED(status):
-            exit_rc = -os.WTERMSIG(status)
-        else:
-            exit_rc = os.WEXITSTATUS(status)
-    return exit_rc is None
-
-def forward_sig(signum, _frame):
-    if alive():
-        proc.send_signal(signum)
-
-signal.signal(signal.SIGTERM, forward_sig)
-signal.signal(signal.SIGINT, forward_sig)
-signal.signal(signal.SIGHUP, forward_sig)
-
-stdin_fd = sys.stdin.fileno()
-fds = [master, proc.stderr.fileno(), stdin_fd]
-stdin_buf = b""
-while fds:
-    try:
-        r, _, _ = select.select(fds, [], [], 0.2)
-    except InterruptedError:
-        continue
-    for fd in list(r):
-        try:
-            chunk = os.read(fd, 4096)
-        except OSError:
-            chunk = b""
-        if not chunk:
-            fds.remove(fd)
-            continue
-        if fd == master:
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-        elif fd == stdin_fd:
-            stdin_buf += chunk
-            while b"\\n" in stdin_buf:
-                line, stdin_buf = stdin_buf.split(b"\\n", 1)
-                parts = line.decode("utf-8", "ignore").strip().split()
-                if len(parts) == 2 and parts[0] == "send":
-                    os.write(master, bytes.fromhex(parts[1]))
-                elif parts == ["waitraw"]:
-                    waiting_raw = True
-                    check_raw()
-                elif parts == ["ping"]:
-                    reply("pong")
-                elif len(parts) == 3 and parts[0] == "resize":
-                    cols, rows = int(parts[1]), int(parts[2])
-                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-                    # With job control the kernel signals the terminal's foreground group itself:
-                    # a stopped job, which doesn't own the terminal, gets no SIGWINCH.
-                    if alive() and not job_control:
-                        os.killpg(proc.pid, signal.SIGWINCH)
-                elif parts == ["fg"] and job_control and alive():
-                    # Like a shell's fg: give the job the terminal, then continue the whole group
-                    # (agy included) so a stopped backend can't hang the test.
-                    os.tcsetpgrp(slave, proc.pid)
-                    os.killpg(proc.pid, signal.SIGCONT)
-                elif parts == ["bg"] and job_control and alive():
-                    # Like a shell's bg: continue the job, keeping the terminal.
-                    os.killpg(proc.pid, signal.SIGCONT)
-        else:
-            sys.stderr.buffer.write(chunk)
-            sys.stderr.buffer.flush()
-    check_raw()
-    if not alive() and not [f for f in r if f != stdin_fd]:
-        break
-
-os.close(master)
-rc = exit_rc if job_control else proc.wait()
-sys.exit(rc if rc >= 0 else 128 - rc)
-`;
-
   function spawnCliTty(
     argv: string[],
     env: NodeJS.ProcessEnv,
@@ -347,84 +178,25 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     entry = CLI_ENTRY,
     cwd?: string,
   ) {
-    const child = spawn(
-      PYTHON3,
-      [
-        "-c",
-        PTY_WRAPPER,
-        process.execPath,
-        ...(entry.endsWith(".ts") ? ["--import", TSX_LOADER] : []),
-        ...nodeArgs,
-        entry,
-        ...argv,
-      ],
-      { env, stdio: ["pipe", "pipe", "pipe", "pipe"], ...(cwd ? { cwd } : {}) },
-    );
-    children.push(child);
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.on("data", (d) => {
-      stdout += String(d);
+    const relay = spawnPtyRelay({
+      command: process.execPath,
+      args: [...(entry.endsWith(".ts") ? ["--import", TSX_LOADER] : []), ...nodeArgs, entry, ...argv],
+      env,
+      cwd,
     });
-    child.stderr?.on("data", (d) => {
-      stderr += String(d);
-    });
-    const control: string[] = [];
-    let controlBuf = "";
-    const controlWaiters = new Set<() => void>();
-    (child.stdio[3] as NodeJS.ReadableStream | null)?.on("data", (d) => {
-      controlBuf += String(d);
-      let idx = controlBuf.indexOf("\n");
-      while (idx !== -1) {
-        control.push(controlBuf.slice(0, idx));
-        controlBuf = controlBuf.slice(idx + 1);
-        idx = controlBuf.indexOf("\n");
-      }
-      for (const wake of controlWaiters) wake();
-    });
-    const controlLineAt = (index: number, what: string) =>
-      new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          controlWaiters.delete(check);
-          reject(new Error(`PTY wrapper never answered ${what}`));
-        }, 10_000);
-        const check = () => {
-          const expected = REPLY_FOR[what];
-          const line = expected ? control.slice(index).find((l) => l === expected) : control[index];
-          if (line === undefined) return;
-          clearTimeout(timer);
-          controlWaiters.delete(check);
-          resolve(line);
-        };
-        controlWaiters.add(check);
-        check();
-      });
-    const command = (what: "waitraw" | "ping") => {
-      const index = control.length;
-      child.stdin?.write(`${what}\n`);
-      return controlLineAt(index, what);
-    };
-    const report = (what: "stopped" | "continued", index: number) => controlLineAt(index, what);
-    const exited = new Promise<{
-      code: number | null;
-      signal: NodeJS.Signals | null;
-    }>((resolve) => {
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-    });
+    children.push(relay.child);
     return {
-      child,
-      getStdout: () => stdout,
-      getStderr: () => stderr,
-      exited,
-      waitForRawMode: async () => {
-        await command("waitraw");
-      },
-      ping: () => command("ping"),
-      controlCount: () => control.length,
-      report,
-      fg: () => child.stdin?.write("fg\n"),
-      bg: () => child.stdin?.write("bg\n"),
-      resize: (columns: number, rows: number) => child.stdin?.write(`resize ${columns} ${rows}\n`),
+      child: relay.child,
+      getStdout: relay.getStdout,
+      getStderr: relay.getStderr,
+      exited: relay.exited,
+      waitForRawMode: relay.waitForRawMode,
+      ping: relay.ping,
+      controlCount: relay.controlCount,
+      report: relay.report,
+      fg: relay.fg,
+      bg: relay.bg,
+      resize: relay.resizeNowait,
     };
   }
 
@@ -926,6 +698,113 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 
   it.runIf(process.env.SGY_REQUIRE_PTY === "1")("the POSIX PTY prerequisites are present", () => {
     expect(isPosix && hasCommand("python3")).toBe(true);
+  });
+
+  it("xterm-terminal loads under plain Node ESM and tracks UTF-8 chunks, DEC 2026 frames, modes, resize and cell regions", async () => {
+    const adapterUrl = pathToFileURL(path.resolve(__dirname, "../../scripts/lib/xterm-terminal.ts")).href;
+    const smokeOut = execFileSync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "--input-type=module",
+        "-e",
+        `import { createXtermTerminal } from ${JSON.stringify(adapterUrl)};
+const t = createXtermTerminal({ cols: 24, rows: 4 });
+await t.write(Buffer.from("\\x1b[?2026hplain node café\\x1b[?2026l", "utf8"));
+const s = t.snapshot();
+console.log(JSON.stringify({ cols: s.cols, rows: s.rows, line0: s.lines[0], syncFrames: s.syncFrames }));
+t.dispose();`,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    expect(JSON.parse(smokeOut)).toEqual({
+      cols: 24,
+      rows: 4,
+      line0: "plain node café",
+      syncFrames: 1,
+    });
+
+    const term = createXtermTerminal({ cols: 20, rows: 4 });
+    try {
+      const splitUtf8 = Buffer.from("header\r\ncafé─🚀\r\n0123456789abcdefghij", "utf8");
+      const p1 = term.write(splitUtf8.subarray(0, 11));
+      const p2 = term.write(splitUtf8.subarray(11, 16));
+      const p3 = term.write(splitUtf8.subarray(16));
+      await Promise.all([p1, p2, p3]);
+      expect(term.readRegion({ top: 1, left: 0, height: 2, width: 10 })).toEqual(["café─🚀", "0123456789"]);
+
+      await term.write(
+        `${BEGIN_SYNC_OUTPUT}\u001b[?1049h\u001b[1;1H\u001b[?25l${DISABLE_AUTOWRAP}${ENABLE_SGR_MOUSE}\u001b[?2004halt-body`,
+      );
+      const mid = term.snapshot();
+      expect(mid.bufferType).toBe("alternate");
+      expect(mid.cursor.visible).toBe(false);
+      expect(mid.modes).toEqual({
+        wraparound: false,
+        mouseTracking: "drag",
+        sgrMouse: true,
+        bracketedPaste: true,
+        synchronizedOutput: true,
+      });
+      expect(mid.syncFrames).toBe(0);
+      expect(mid.lines[0]).toBe("alt-body");
+
+      await term.write(`${END_SYNC_OUTPUT}\u001b[?2004l${DISABLE_SGR_MOUSE}${ENABLE_AUTOWRAP}\u001b[?25h\u001b[?1049l`);
+      await term.resize(30, 6);
+      const after = term.snapshot();
+      expect(after.cols).toBe(30);
+      expect(after.rows).toBe(6);
+      expect(after.bufferType).toBe("normal");
+      expect(after.cursor.visible).toBe(true);
+      expect(after.modes).toEqual({
+        wraparound: true,
+        mouseTracking: "none",
+        sgrMouse: false,
+        bracketedPaste: false,
+        synchronizedOutput: false,
+      });
+      expect(after.syncFrames).toBe(1);
+
+      const broken = checkTerminalRestoration(mid, { echo: false, icanon: false, isig: false });
+      expect(broken.ok).toBe(false);
+      expect(broken.failures).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("alternate"),
+          expect.stringContaining("cursor"),
+          expect.stringContaining("autowrap"),
+          expect.stringContaining("mouse tracking"),
+          expect.stringContaining("SGR mouse"),
+          expect.stringContaining("synchronized output"),
+          expect.stringContaining("ECHO"),
+          expect.stringContaining("ICANON"),
+          expect.stringContaining("ISIG"),
+        ]),
+      );
+      expect(checkTerminalRestoration(after, { echo: true, icanon: true, isig: true })).toEqual({
+        ok: true,
+        failures: [],
+      });
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("resolveProjectCliTarget resolves source and dist entries strictly inside the repository", () => {
+    const source = resolveProjectCliTarget("source");
+    expect(source.entry).toBe(CLI_ENTRY);
+    expect(source.nodeArgs).toEqual(["--import", TSX_LOADER]);
+
+    const fakeRepo = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-target-"));
+    tempDirs.push(fakeRepo);
+    expect(() => resolveProjectCliTarget("dist", fakeRepo)).toThrow(/npm run build/);
+
+    fs.mkdirSync(path.join(fakeRepo, "dist"), { recursive: true });
+    const distFile = path.join(fakeRepo, "dist", "cli.js");
+    fs.writeFileSync(distFile, "");
+    expect(resolveProjectCliTarget("dist", fakeRepo)).toEqual({
+      entry: distFile,
+      nodeArgs: [],
+    });
   });
 
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
@@ -1612,7 +1491,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       await vi.waitFor(() => expect(proc.getStdout()).toContain("Supergravity"), {
         timeout: 8000,
       });
-      await waitForQuiet(proc.getStdout);
+      await waitForQuietOutput(() => proc.getStdout().length);
       const beforeOffset = proc.getStdout().length;
 
       for (const [cols, rows] of [
@@ -1623,7 +1502,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         [96, 28],
       ] as const) {
         proc.child.stdin?.write(`resize ${cols} ${rows}\n`);
-        await new Promise((r) => setTimeout(r, 12));
+        await paceResizeStep();
       }
       await vi.waitFor(
         () => {
@@ -1634,7 +1513,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         },
         { timeout: 4000 },
       );
-      await waitForQuiet(proc.getStdout);
+      await waitForQuietOutput(() => proc.getStdout().length);
 
       const resizeOutput = proc.getStdout().slice(beforeOffset);
       expect(resizeOutput.length).toBeGreaterThan(0);
@@ -1650,6 +1529,218 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       proc.child.kill("SIGTERM");
       const res = await proc.exited;
       expect(res.code).toBe(EXIT_CODE_SIGTERM);
+    });
+
+    it("PtySession waitForText rejects a stale pre-key frame and redacts timeout diagnostics", {
+      timeout: 15_000,
+    }, async () => {
+      const { tmp, env } = makeEnv();
+      const secret = "sgy-super-secret-value-9876543210";
+      const script = path.join(tmp, "stale-frame.mjs");
+      fs.writeFileSync(
+        script,
+        [
+          "process.stdin.setRawMode(true);",
+          `process.stdout.write("READY token=" + ${JSON.stringify(secret)} + " sk-abcdef1234567890\\r\\n");`,
+          'process.stdin.on("data", (chunk) => {',
+          '  const s = chunk.toString("utf8");',
+          '  if (s.includes("g")) process.stdout.write("AFTER_KEY READY\\r\\n");',
+          '  if (s.includes("q")) { process.stdin.setRawMode(false); process.exit(0); }',
+          "});",
+        ].join("\n"),
+      );
+
+      const session = createPtySession({
+        command: process.execPath,
+        args: [script],
+        env,
+        cols: 60,
+        rows: 8,
+        secrets: [secret],
+      });
+      children.push(session.relay.child);
+      try {
+        const initial = await session.waitForText("READY", { timeoutMs: 5000 });
+        expect(initial.lines[0]).toContain("READY");
+        await session.waitForRawMode();
+
+        const mark = await session.sendKeys("x");
+        let staleErr: Error | undefined;
+        try {
+          await session.waitForText("READY", { afterMark: mark, timeoutMs: 250, intervalMs: 20 });
+        } catch (error) {
+          staleErr = error as Error;
+        }
+        expect(staleErr).toBeInstanceOf(Error);
+        expect(staleErr!.message).toContain("size=60x8");
+        expect(staleErr!.message).toContain("lastStep=");
+        expect(staleErr!.message).not.toContain(secret);
+        expect(staleErr!.message).not.toContain("sk-abcdef1234567890");
+        expect(staleErr!.message).toContain("[redacted]");
+
+        const nextMark = await session.sendKeys("g");
+        const updated = await session.waitForText("READY", { afterMark: nextMark, timeoutMs: 5000 });
+        expect(updated.text).toContain("AFTER_KEY READY");
+
+        await session.sendKeys("q");
+        const report = await session.assertCleanExit({ expectedCode: 0, requireAttrs: true });
+        expect(report.attrs).toEqual({ echo: true, icanon: true, isig: true });
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it("PtySession waitForIdle handles DEC 2026 animations, mid-frame blocks, and TERM=dumb output", {
+      timeout: 15_000,
+    }, async () => {
+      const { tmp, env } = makeEnv();
+      const animated = path.join(tmp, "animated-sync.mjs");
+      fs.writeFileSync(
+        animated,
+        [
+          "process.stdin.setRawMode(true);",
+          'process.stdout.write("\\x1b[?2026hMID_FRAME_ONLY");',
+          "let tick = 0;",
+          "let timer;",
+          'process.stdin.on("data", (chunk) => {',
+          '  const s = chunk.toString("utf8");',
+          '  if (s.includes("c")) {',
+          '    process.stdout.write("\\r\\nFRAME_CLOSED\\x1b[?2026l");',
+          "    timer = setInterval(() => {",
+          "      tick += 1;",
+          "      process.stdout.write(`\\x1b[?2026h\\x1b[1;1HSPIN_${tick}\\r\\nTARGET_READY\\x1b[?2026l`);",
+          "    }, 30);",
+          "  }",
+          '  if (s.includes("q")) { clearInterval(timer); process.stdin.setRawMode(false); process.exit(0); }',
+          "});",
+        ].join("\n"),
+      );
+
+      const syncSession = createPtySession({
+        command: process.execPath,
+        args: [animated],
+        env,
+        cols: 40,
+        rows: 6,
+      });
+      children.push(syncSession.relay.child);
+      try {
+        await expect(syncSession.waitForIdle()).rejects.toThrow(/requires a scenario-specific/);
+        await syncSession.waitForRawMode();
+        await expect(
+          syncSession.waitForIdle({ text: "MID_FRAME_ONLY", timeoutMs: 250, intervalMs: 20, allowStale: true }),
+        ).rejects.toThrow(/sync=true/);
+
+        const mark = await syncSession.sendKeys("c");
+        const idle = await syncSession.waitForIdle({
+          text: "TARGET_READY",
+          afterMark: mark,
+          quietMs: 500,
+          timeoutMs: 5000,
+        });
+        expect(idle.modes.synchronizedOutput).toBe(false);
+        expect(idle.syncFrames).toBeGreaterThan(mark.syncFrames);
+        expect(idle.text).toContain("TARGET_READY");
+
+        await syncSession.sendKeys("q");
+        await syncSession.assertCleanExit({ expectedCode: 0, requireAttrs: true });
+      } finally {
+        syncSession.dispose();
+      }
+
+      const dumbScript = path.join(tmp, "dumb-output.mjs");
+      fs.writeFileSync(
+        dumbScript,
+        [
+          "process.stdin.setRawMode(true);",
+          'process.stdout.write("DUMB_READY\\r\\n");',
+          'process.stdin.on("data", (chunk) => {',
+          '  if (chunk.toString("utf8").includes("q")) { process.stdin.setRawMode(false); process.exit(0); }',
+          "});",
+        ].join("\n"),
+      );
+      const dumbSession = createPtySession({
+        command: process.execPath,
+        args: [dumbScript],
+        env: { ...env, TERM: "dumb" },
+        cols: 40,
+        rows: 6,
+      });
+      children.push(dumbSession.relay.child);
+      try {
+        const snap = await dumbSession.waitForIdle({ text: "DUMB_READY", quietMs: 100, timeoutMs: 5000 });
+        expect(snap.syncFrames).toBe(0);
+        expect(snap.text).toContain("DUMB_READY");
+        await dumbSession.waitForRawMode();
+        await dumbSession.sendKeys("q");
+        await dumbSession.assertCleanExit({
+          expectedCode: 0,
+          expectAltScreen: false,
+          expectMouse: false,
+          requireAttrs: true,
+        });
+      } finally {
+        dumbSession.dispose();
+      }
+    });
+
+    it("PtySession synchronizes resize across PTY and xterm and fails assertCleanExit on a broken restore", {
+      timeout: 15_000,
+    }, async () => {
+      const { tmp, env } = makeEnv();
+      const resizeAndLeak = path.join(tmp, "resize-leak.mjs");
+      fs.writeFileSync(
+        resizeAndLeak,
+        [
+          "process.stdin.setRawMode(true);",
+          "const report = () => process.stdout.write(`SIZE=${process.stdout.columns}x${process.stdout.rows}\\r\\n`);",
+          'process.stdout.write("\\x1b[?1049h\\x1b[?25l\\x1b[?7l\\x1b[?1000h\\x1b[?1002h\\x1b[?1006h");',
+          "report();",
+          'process.stdout.on("resize", report);',
+          "process.stdin.resume();",
+        ].join("\n"),
+      );
+
+      const session = createPtySession({
+        command: process.execPath,
+        args: [resizeAndLeak],
+        env,
+        cols: 54,
+        rows: 14,
+      });
+      children.push(session.relay.child);
+      try {
+        const startSnap = await session.waitForText("SIZE=54x14", { timeoutMs: 5000 });
+        expect(startSnap.cols).toBe(54);
+        expect(startSnap.rows).toBe(14);
+        await session.waitForRawMode();
+        expect(await session.readAttrs()).toEqual({ echo: false, icanon: false, isig: false });
+
+        const resizeMark = await session.resize(72, 20);
+        const resizedSnap = await session.waitForText("SIZE=72x20", { afterMark: resizeMark, timeoutMs: 5000 });
+        expect(resizedSnap.cols).toBe(72);
+        expect(resizedSnap.rows).toBe(20);
+
+        await session.signal("SIGKILL");
+        let failure: Error | undefined;
+        try {
+          await session.assertCleanExit({ expectedCode: 0, requireAttrs: true });
+        } catch (error) {
+          failure = error as Error;
+        }
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure!.message).toContain("expected exit code 0");
+        expect(failure!.message).toContain("alternate screen");
+        expect(failure!.message).toContain("cursor left hidden");
+        expect(failure!.message).toContain("autowrap left disabled");
+        expect(failure!.message).toContain("mouse tracking left enabled");
+        expect(failure!.message).toContain("SGR mouse mode left enabled");
+        expect(failure!.message).toContain("ECHO left disabled");
+        expect(failure!.message).toContain("ICANON off");
+        expect(failure!.message).toContain("ISIG off");
+      } finally {
+        session.dispose();
+      }
     });
   });
 

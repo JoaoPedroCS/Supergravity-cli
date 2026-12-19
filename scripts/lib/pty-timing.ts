@@ -1,0 +1,100 @@
+export interface WaitForQuietOutputOptions {
+  quietMs?: number;
+  pollMs?: number;
+  timeoutMs?: number;
+}
+
+export interface PollUntilOptions {
+  timeoutMs: number;
+  intervalMs?: number;
+  onTimeout: () => Error;
+}
+
+const DEFAULT_QUIET_MS = 200;
+const DEFAULT_POLL_MS = 25;
+const DEFAULT_QUIET_TIMEOUT_MS = 5000;
+const DEFAULT_RESIZE_PACE_MS = 12;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, Math.max(0, ms));
+  });
+}
+
+/**
+ * Waits until a monotonically growing byte/character counter stays unchanged for `quietMs`.
+ */
+export async function waitForQuietOutput(
+  getLength: () => number,
+  options: WaitForQuietOutputOptions = {},
+): Promise<void> {
+  const quietMs = options.quietMs ?? DEFAULT_QUIET_MS;
+  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_QUIET_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  let lastLength = getLength();
+  let lastChange = Date.now();
+  while (Date.now() - lastChange < quietMs) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(`output never went quiet within ${timeoutMs} ms`);
+    }
+    await delay(Math.min(pollMs, remaining));
+    const length = getLength();
+    if (length !== lastLength) {
+      lastLength = length;
+      lastChange = Date.now();
+    }
+  }
+}
+
+/**
+ * Deliberate pacing between rapid PTY resize ioctls so intermediate SIGWINCH deliveries are not coalesced.
+ */
+export function paceResizeStep(delayMs: number = DEFAULT_RESIZE_PACE_MS): Promise<void> {
+  return delay(delayMs);
+}
+
+/**
+ * Polls `fn` until it returns a defined value or `timeoutMs` elapses.
+ */
+export async function pollUntil<T>(
+  fn: () => Promise<T | undefined> | T | undefined,
+  options: PollUntilOptions,
+): Promise<T> {
+  const intervalMs = options.intervalMs ?? DEFAULT_POLL_MS;
+  const deadline = Date.now() + options.timeoutMs;
+  while (true) {
+    const result = await fn();
+    if (result !== undefined) {
+      return result;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw options.onTimeout();
+    }
+    await delay(Math.min(intervalMs, remaining));
+  }
+}
+
+/**
+ * Bounds an awaited control-channel promise with a clear deadline error and cleans up its timer.
+ */
+export async function withControlDeadline<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${timeoutMs} ms`));
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
