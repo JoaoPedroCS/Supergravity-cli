@@ -241,5 +241,16 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
   - A real terminal can retain input outside Node's buffer. Each supervised approval requires a fresh challenge and restores stdin afterward.
   - Git can expand a Windows short path. The file probe resolves the temporary root with `realpathSync.native` before creating the checkout.
 
+### 0.8.6 Persistent PTY pilot and screen checks (internal milestone, 19 December 2026)
+
+- Extracted the Python 3 PTY relay into `scripts/lib/pty-relay.ts` with named polling/pacing helpers (`scripts/lib/pty-timing.ts`), isolated `@xterm/headless` under NodeNext in `scripts/lib/xterm-terminal.ts`, and added `scripts/lib/pty-session.ts` for ordered byte feeding, synchronized resize, DEC 2026 and non-sync idle waits, stale pre-key frame rejection, and terminal restoration checks.
+- Built `scripts/lib/pilot-driver.ts` and `scripts/sgy-pilot.ts` to expose one persistent PTY session over both MCP stdio (`scripts/lib/pilot-mcp.ts`) and an owner-only local Unix-socket daemon (`scripts/lib/pilot-socket.ts`), restricted to the project's `src/cli.ts` or `dist/cli.js` with fake agy, 0700 private state, disposable workspaces, per-PTY serialization, allowlisted signals, bounded redacted debug-log reads, idle expiry, and forced teardown. Both remain outside the npm package.
+- Extended `tests/e2e/cli-process.test.ts` with `@xterm/headless` cell-region assertions across `80×24`, `54×14`, and `40×12` shrink/grow, `Ctrl+X Ctrl+S` chord, setup/overlays, `/find`, disposable `/diff`, non-truncated permission approvals, traced `Ctrl+G` editor handoff, full mode/attribute restoration across job control and signals (plus deliberately broken restore failures), and a matched headless-engine vs persistent-PTY replay. Added `npm run smoke:pilot` to `verify` and CI (with `SGY_REQUIRE_PTY=1` on Linux/macOS and a clean skip on native Windows).
+- **Difficulties**
+  - Closing the PTY slave fd in the non-job-control relay left zero open slave descriptors when the child died in raw mode, which lets macOS `ptsopen` reset `termios` back to cooked defaults; keeping the slave open until after `exit_attrs` is read preserves raw-mode failure detection across Linux and macOS.
+  - Exiting the relay `select` loop right after handling a stdin command could drop trailing restore escape sequences or leave `exit_rc` unset under job control; draining `master` and `stderr` before closing and blocking-reaping remaining job-control exits closes the race.
+  - Sending two back-to-back `Ctrl+C` bytes after `Ctrl+G` returned a draft risked coalescing or missing the exit window under load; waiting for the draft to clear after the first `Ctrl+C` and tracing each step with sanitized screen diagnostics eliminated the 30 s timeout flake.
+  - Disposing only the Python relay orphaned the CLI's session/process group, and an in-flight `launch()` during `disposeAll()` could leak children and temp dirs; tracking the child PID for process-group teardown and aborting/awaiting active launches on disposal keeps teardown leak-free.
+
 ## Next
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.
