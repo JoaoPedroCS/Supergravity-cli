@@ -29,6 +29,7 @@ What sgy is, what it refuses to be and why, then what each version shipped and w
 ## Verified agy baseline (1.5.25) and its traps
 - **`initialize`:** `loadSession`; `sessionCapabilities` resume, close, load, list, fork, additionalDirectories; `promptCapabilities` `image: true`, `audio: false`, `embeddedContext: true`; `auth.logout`; `_meta.antigravity.tier` (also on new/load/fork).
 - **`session/new`:** `availableModels` lists expanded (model, effort) pairs; modes `default`, `accept-edits`, `auto`, `plan`; `configOptions` `model` (8 base models incl. Orchestrator presets Neon, Carbon, Argon), `thought_level` (low to xhigh, omitted for presets, no Planner/Executor controls over ACP), `mode`. Then `available_commands_update` (flat `{ name, description }`, no source) and `usage_update`.
+- **Model catalog update (agy 1.5.28).** The [session/new capture](../tests/fixtures/acp/models-1.5.28.json) lists Gemini Helium (`gemini-helium`) with low, medium, high and xhigh effort. Switching models can carry over the previous effort, so Supergravity leaves the default unlabeled. Helium uses the Gemini quota pool and a teal He tile. The capture omits the Argon preset. Keep its older ID recognizable and retain the 1.5.25 source for preset roles.
 - **`session/prompt`** returns `stopReason` and `usage` (input, output, cachedRead, cachedWrite, thought, total).
 - **Traps:**
   - `/compact` reports the summarization call's usage during its turn (often ≥ before); the reduced count arrives only on the next turn. sgy says "context updates on next turn" instead of lying.

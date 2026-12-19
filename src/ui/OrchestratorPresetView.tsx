@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { Box, Text } from "ink";
-import { CATALOG_VERIFIED_AGY, isValidEffortLevel } from "../domain/models.js";
+import { isValidEffortLevel } from "../domain/models.js";
 import type { AvailableModel } from "../types/acp.js";
 import {
   getEffortDescription,
@@ -13,6 +13,8 @@ import { useTheme } from "./theme.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
+
+const PRESET_DOCUMENTATION_AGY = "1.5.25";
 
 export interface OrchestratorPresetEntry {
   model: AvailableModel;
@@ -195,7 +197,7 @@ function PresetBreakdown({
         </Box>
         {documented && (
           <Box flexShrink={0}>
-            <Text dimColor>{` (agy ${CATALOG_VERIFIED_AGY})`}</Text>
+            <Text dimColor>{` (agy ${PRESET_DOCUMENTATION_AGY})`}</Text>
           </Box>
         )}
       </Box>
@@ -205,7 +207,7 @@ function PresetBreakdown({
     <Box flexDirection="column" marginTop={spacer ? 1 : 0}>
       <Text wrap="truncate">
         <RoleSegment label="Planner:  " role={planner} />
-        {documented && <Text dimColor>{` · as documented for agy ${CATALOG_VERIFIED_AGY}`}</Text>}
+        {documented && <Text dimColor>{` · as documented for agy ${PRESET_DOCUMENTATION_AGY}`}</Text>}
       </Text>
       <Text wrap="truncate">
         <RoleSegment label="Executor: " role={executor} />

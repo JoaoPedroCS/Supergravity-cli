@@ -160,6 +160,7 @@ function modelSession(overrides: Partial<SessionState> = {}): SessionState {
     availableModels: [
       { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
       { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      { modelId: "gemini-helium", name: "Gemini Helium" },
       { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
       {
         modelId: "custom-model",
@@ -180,6 +181,7 @@ function modelSession(overrides: Partial<SessionState> = {}): SessionState {
     modelThoughtLevels: {
       "gemini-4-neon": ["low", "medium", "high", "xhigh"],
       "claude-opus-5-5": ["low", "medium", "high"],
+      "gemini-helium": ["low", "medium", "high", "xhigh"],
       "gemini-pro-orchestrator-neon": [],
       "custom-model": ["low", "high"],
     },
@@ -1305,6 +1307,13 @@ describe("ModelPicker", () => {
   }
 
   it.each([
+    [
+      "Helium offers all four levels and selects xhigh",
+      "medium",
+      false,
+      [DOWN, DOWN, { sees: ["[He] Gemini Helium", "low", "medium", "high", "xhigh"] }, RIGHT, RIGHT, RIGHT, ENTER],
+      ["gemini-helium", "xhigh"],
+    ],
     [
       "empty session: a new model is selected at once",
       "high",
@@ -4102,7 +4111,7 @@ describe("/diff overlay", () => {
       />,
     );
     const driftStatusFrame = await waitForFrame(cleanStatus.getLastFrame, (f) => f.includes("Model catalog:"));
-    expect(driftStatusFrame).toContain("verified for agy 1.5.25");
+    expect(driftStatusFrame).toContain("verified for agy 1.5.28");
     expect(driftStatusFrame).toContain("1 model from this agy is unknown and shown with default colors");
     await cleanStatus.unmount();
   });

@@ -10,15 +10,40 @@ export const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")}
 
 export const AGY_DEFAULT_BLUE = "#4285F4";
 
-export const CATALOG_VERIFIED_AGY = "1.5.25";
+export const CATALOG_VERIFIED_AGY = "1.5.28";
 
-export const LEGACY_MODEL_IDS: readonly string[] = ["gemini-4-argon", "claude-fable-5-2", "claude-haiku-5-5"];
+export const LEGACY_MODEL_IDS: readonly string[] = [
+  "gemini-4-argon",
+  "gemini-pro-orchestrator-argon",
+  "claude-fable-5-2",
+  "claude-haiku-5-5",
+];
 
 export type ModelFamily =
-  "neon" | "hydrogen" | "argon" | "carbon" | "orchestrator" | "opus" | "fable" | "sonnet" | "haiku" | "unknown";
+  | "neon"
+  | "helium"
+  | "hydrogen"
+  | "argon"
+  | "carbon"
+  | "orchestrator"
+  | "opus"
+  | "fable"
+  | "sonnet"
+  | "haiku"
+  | "unknown";
 
 export type ModelArtKey =
-  "neon" | "carbon" | "hydrogen" | "argon" | "orch-neon" | "orch-carbon" | "orch-argon" | "opus" | "sonnet" | "default";
+  | "neon"
+  | "carbon"
+  | "helium"
+  | "hydrogen"
+  | "argon"
+  | "orch-neon"
+  | "orch-carbon"
+  | "orch-argon"
+  | "opus"
+  | "sonnet"
+  | "default";
 
 export interface OrchestratorRoleSpec {
   modelName: string;
@@ -217,6 +242,25 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
       tileLabel: "Neon",
       defaultEffort: "medium",
       useCase: "Balanced depth and speed for everyday coding workflows",
+      orchestratorPreset: null,
+    },
+  },
+  {
+    officialModelId: "gemini-helium",
+    spec: {
+      family: "helium",
+      artKey: "helium",
+      accentHex: "#2DD4BF",
+      symbolHex: "#99F6E4",
+      ansi16: "cyanBright",
+      bgHex: "#042F2E",
+      tileSymbol: "He",
+      tileNumber: "2",
+      tileNormalTop: "2",
+      tileAtomicMass: "4.00",
+      tileLabel: "Helium",
+      defaultEffort: null,
+      useCase: null,
       orchestratorPreset: null,
     },
   },

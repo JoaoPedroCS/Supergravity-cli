@@ -129,8 +129,7 @@ export const agyFixtures = {
     resumeResponse: restore,
   }),
   "load-after-external-turn.json": fields({ updates: envelopes }),
-  "models-baseline-1.5.25.synthetic.json": fields({
-    _synthetic: requireType((v) => v === true, "true"),
+  "models-1.5.28.json": fields({
     agyVersion: string,
     models,
     configOptions,

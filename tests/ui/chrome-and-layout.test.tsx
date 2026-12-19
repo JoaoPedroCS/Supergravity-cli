@@ -1362,6 +1362,7 @@ describe("quota-format", () => {
   };
   it.each([
     ["active Gemini pool", makeState(), "gemini-4-neon-high", { text: "5h 2% used", percent: 2, dim: false }],
+    ["Helium uses Gemini even with higher Claude usage", withClaude5h(50), "gemini-helium-xhigh", { percent: 2 }],
     ["orchestrator counts as Gemini", makeState(), "gemini-pro-orchestrator-neon", { text: "5h 2% used" }],
     ["active Claude pool", makeState(), "claude-opus-5-5-medium", { text: "5h 0% used", percent: 0, dim: false }],
     ["no model: highest-used pool", makeState(), undefined, { text: "5h 2% used" }],
@@ -1611,6 +1612,7 @@ describe("model art", () => {
     ["gemini-4-neon-high", "neon"],
     ["gemini-4-carbon", "carbon"],
     ["gemini-4-carbon-xhigh", "carbon"],
+    ["gemini-helium-high", "helium"],
     ["gemini-4-hydrogen", "hydrogen"],
     ["gemini-4-hydrogen-low", "hydrogen"],
     ["gemini-4-argon", "argon"],
@@ -1638,6 +1640,7 @@ describe("model art", () => {
     ["small orchestrator-neon", "gemini-pro-orchestrator-neon", "small", undefined, 2, 5, ["OR", "Ne"]],
     ["small claude-opus-5-5", "claude-opus-5-5", "small", undefined, 2, 5, ["5.5", "Op"]],
     ["normal gemini-4-neon", "gemini-4-neon", "normal", undefined, 3, 11, ["10 20.18", "Ne", "Neon"]],
+    ["normal gemini-helium", "gemini-helium", "normal", undefined, 3, 11, ["2 4.00", "He", "Helium"]],
     ["normal gemini-4-hydrogen", "gemini-4-hydrogen", "normal", undefined, 3, 11, ["1 1.01", "H", "Hydrogen"]],
     ["normal gemini-4-carbon", "gemini-4-carbon", "normal", undefined, 3, 11, ["6 12.01", "C", "Carbon"]],
     ["normal gemini-4-argon", "gemini-4-argon", "normal", undefined, 3, 11, ["18 39.95", "Ar", "Argon"]],
@@ -1662,6 +1665,7 @@ describe("model art", () => {
     const keys: ModelArtKey[] = [
       "neon",
       "carbon",
+      "helium",
       "hydrogen",
       "argon",
       "orch-neon",

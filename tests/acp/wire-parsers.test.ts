@@ -446,6 +446,7 @@ describe("effort-catalog", () => {
 
   it.each([
     "gemini-4-neon-preview-high",
+    "gemini-helium-preview-high",
     "custom-gemini-4-carbon",
     "claude-opus-6-0-medium",
     "claude-sonnet-5-5-preview",
@@ -457,6 +458,7 @@ describe("effort-catalog", () => {
   });
 
   it.each([
+    ["gemini-helium-xhigh", "helium", null],
     [" CLAUDE-OPUS-5-5-MAX ", "opus", "medium"],
     ["claude-opus", "opus", "high"],
     ["claude-haiku-4-5", "haiku", "high"],
@@ -515,20 +517,15 @@ describe("effort-catalog", () => {
 
   const fixtureDir = path.join(__dirname, "../fixtures/acp");
   const captures = fs.readdirSync(fixtureDir).filter((name) => /^models-\d+\.\d+\.\d+\.json$/.test(name));
-  const baseline = `models-baseline-${CATALOG_VERIFIED_AGY}.synthetic.json`;
-  it.each(captures.length ? captures : [baseline])("compares advertised base IDs in %s", (filename) => {
+  it.each(captures)("compares advertised base IDs in %s", (filename) => {
     const fixture = JSON.parse(fs.readFileSync(path.join(fixtureDir, filename), "utf8")) as {
       _synthetic?: boolean;
-      agyVersion?: string;
+      agyVersion: string;
       models: { availableModels: Array<{ modelId: string }> };
       configOptions: Array<{ id: string; options: Array<{ value: string }> }>;
     };
-    if (filename === baseline) {
-      expect(fixture._synthetic).toBe(true);
-      expect(fixture.agyVersion).toBe(CATALOG_VERIFIED_AGY);
-    } else {
-      expect(fixture._synthetic).not.toBe(true);
-    }
+    expect(fixture._synthetic).not.toBe(true);
+    expect(filename).toBe(`models-${fixture.agyVersion}.json`);
 
     const sources = {
       "models.availableModels": fixture.models.availableModels.map((model) => model.modelId),
@@ -722,6 +719,7 @@ describe("recorded agy contract", () => {
   const directory = path.join(__dirname, "../fixtures/acp");
   it("classifies every ACP capture and validates it before replay", () => {
     const files = fs.readdirSync(directory).filter((name) => name.endsWith(".json"));
+    expect(files).toContain(`models-${CATALOG_VERIFIED_AGY}.json`);
     expect(files.sort()).toEqual(Object.keys(agyFixtures).sort());
     for (const [name, check] of Object.entries(agyFixtures)) {
       check(JSON.parse(fs.readFileSync(path.join(directory, name), "utf8")), name);

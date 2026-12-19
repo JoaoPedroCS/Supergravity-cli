@@ -243,6 +243,10 @@ const FONT_5X9: Record<string, string[]> = {
   C: ["01111", "11000", "11000", "11000", "11000", "11000", "11000", "11000", "01111"],
   E: ["11111", "11000", "11000", "11000", "11110", "11000", "11000", "11000", "11111"],
   G: ["01111", "11000", "11000", "11000", "11011", "11011", "11011", "11011", "01111"],
+  H: ["11011", "11011", "11011", "11011", "11111", "11011", "11011", "11011", "11011"],
+  I: ["11111", "00100", "00100", "00100", "00100", "00100", "00100", "00100", "11111"],
+  L: ["11000", "11000", "11000", "11000", "11000", "11000", "11000", "11000", "11111"],
+  M: ["10001", "11011", "11111", "10101", "10101", "10001", "10001", "10001", "10001"],
   N: ["11001", "11101", "11101", "10111", "10111", "10011", "10011", "10011", "10011"],
   O: ["01110", "11011", "11011", "11011", "11011", "11011", "11011", "11011", "01110"],
   P: ["11110", "11011", "11011", "11011", "11110", "11000", "11000", "11000", "11000"],
@@ -423,6 +427,29 @@ function drawCarbonLogo(canvas: PixelCanvas): void {
     canvas.set(x, 14, x % 2 === 0 ? dark : shadow);
   }
   canvas.addOuterGlow(mid, 1, 0.25);
+}
+
+function drawHeliumLogo(canvas: PixelCanvas): void {
+  const mint = hexToRgb("#99F6E4");
+  const teal = hexToRgb("#2DD4BF");
+  const shadow = hexToRgb("#0D9488");
+
+  for (let deg = 0; deg < 360; deg += 4) {
+    const rad = (deg * Math.PI) / 180;
+    canvas.set(10 + 7 * Math.cos(rad), 8 + 7 * Math.sin(rad), shadow);
+  }
+  canvas.fillRect(4, 2, 3, 3, mint);
+  canvas.fillRect(14, 12, 3, 3, mint);
+  canvas.fillRect(8, 6, 2, 2, mint);
+  canvas.fillRect(11, 6, 2, 2, teal);
+  canvas.fillRect(8, 9, 2, 2, teal);
+  canvas.fillRect(11, 9, 2, 2, mint);
+
+  drawWord(canvas, "HELIUM", FONT_5X9, 21, 4, 2, (_gx, gy, h) => {
+    if (gy <= 1) return mint;
+    if (gy >= h - 3) return shadow;
+    return teal;
+  });
 }
 
 function drawHydrogenLogo(canvas: PixelCanvas): void {
@@ -627,6 +654,7 @@ function drawDefaultLogo(canvas: PixelCanvas): void {
 const MODEL_BIG_DRAWERS: Record<ModelArtKey, (canvas: PixelCanvas) => void> = {
   neon: drawNeonWordmark,
   carbon: drawCarbonLogo,
+  helium: drawHeliumLogo,
   hydrogen: drawHydrogenLogo,
   argon: drawArgonLogo,
   "orch-neon": (c) => drawOrchestratorLogo(c, "Ne", "#FF2E54"),
@@ -895,6 +923,7 @@ function makeLazySprites(key: ModelArtKey): ModelBigSprites {
 export const MODEL_BIG_ART: Record<ModelArtKey, ModelBigSprites> = {
   neon: makeLazySprites("neon"),
   carbon: makeLazySprites("carbon"),
+  helium: makeLazySprites("helium"),
   hydrogen: makeLazySprites("hydrogen"),
   argon: makeLazySprites("argon"),
   "orch-neon": makeLazySprites("orch-neon"),
