@@ -2,6 +2,7 @@ import { absPath, sid, wsRoot } from "../helpers/ids.js";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import type { EffortLevel } from "../../src/domain/models.js";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -20,6 +21,10 @@ import { resolveProjectCliTarget, spawnPtyRelay } from "../../scripts/lib/pty-re
 import { checkTerminalRestoration, createPtySession } from "../../scripts/lib/pty-session.js";
 import { paceResizeStep, waitForQuietOutput } from "../../scripts/lib/pty-timing.js";
 import { createXtermTerminal } from "../../scripts/lib/xterm-terminal.js";
+import { createPilotDriver, PilotError } from "../../scripts/lib/pilot-driver.js";
+import { startPilotMcpServer } from "../../scripts/lib/pilot-mcp.js";
+import { callPilotSocket, PilotSocketError, startPilotDaemon } from "../../scripts/lib/pilot-socket.js";
+import { runPilotCli } from "../../scripts/sgy-pilot.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
@@ -1742,6 +1747,556 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         session.dispose();
       }
     });
+
+    it("Pilot MCP stdio reuses one persistent PTY across calls, isolates stdout strictly to JSON-RPC, survives malformed/oversized/stale frames, and tears down on EOF", {
+      timeout: 30_000,
+    }, async () => {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const stderr = new PassThrough();
+      const rawLines: string[] = [];
+      const pendingById = new Map<string | number, (msg: Record<string, unknown>) => void>();
+      const nullIdResponses: Array<Record<string, unknown>> = [];
+      let outBuf = "";
+      let rawStdout = "";
+
+      output.setEncoding("utf8");
+      output.on("data", (chunk: string) => {
+        rawStdout += chunk;
+        outBuf += chunk;
+        let nl = outBuf.indexOf("\n");
+        while (nl !== -1) {
+          const line = outBuf.slice(0, nl).trim();
+          outBuf = outBuf.slice(nl + 1);
+          if (line.length > 0) {
+            rawLines.push(line);
+            const parsed = JSON.parse(line) as Record<string, unknown>;
+            const id = parsed.id as string | number | null | undefined;
+            if (id !== undefined && id !== null && pendingById.has(id)) {
+              const resolve = pendingById.get(id)!;
+              pendingById.delete(id);
+              resolve(parsed);
+            } else {
+              nullIdResponses.push(parsed);
+            }
+          }
+          nl = outBuf.indexOf("\n");
+        }
+      });
+
+      const server = startPilotMcpServer({ input, output, stderr, maxMessageBytes: 4096, signals: false });
+      let nextId = 1;
+      const rpc = (method: string, params?: unknown): Promise<Record<string, unknown>> => {
+        const id = nextId++;
+        return new Promise((resolve) => {
+          pendingById.set(id, resolve);
+          input.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) })}\n`,
+          );
+        });
+      };
+
+      try {
+        const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
+        expect((init.result as { serverInfo?: { name?: string } })?.serverInfo?.name).toBe("supergravity-pilot");
+        input.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+        expect((await rpc("ping")).result).toEqual({});
+
+        const list = await rpc("tools/list");
+        const toolNames = ((list.result as { tools: Array<{ name: string }> }).tools ?? []).map((t) => t.name);
+        expect(toolNames).toEqual(
+          expect.arrayContaining([
+            "launch",
+            "send_keys",
+            "resize",
+            "wait_for_text",
+            "wait_for_idle",
+            "snapshot",
+            "read_debug_log",
+            "signal",
+            "assert_clean_exit",
+            "close_session",
+          ]),
+        );
+
+        const parseToolResult = <T>(resp: Record<string, unknown>): T => {
+          const content = (resp.result as { content: Array<{ text: string }> }).content;
+          return JSON.parse(content[0]!.text) as T;
+        };
+
+        const launchResp = await rpc("tools/call", { name: "launch", arguments: { cols: 80, rows: 24 } });
+        const launched = parseToolResult<{ sessionId: string; stateDir: string; cwd: string }>(launchResp);
+        expect(launched.sessionId).toMatch(/^pty_/);
+        expect(fs.existsSync(launched.stateDir)).toBe(true);
+
+        await rpc("tools/call", {
+          name: "wait_for_text",
+          arguments: { sessionId: launched.sessionId, regex: "> +(?:\\/ *commands|\\? for help)", timeoutMs: 10_000 },
+        });
+
+        const sendResp = await rpc("tools/call", {
+          name: "send_keys",
+          arguments: { sessionId: launched.sessionId, text: "mcp-persistent-draft" },
+        });
+        const sendResult = parseToolResult<{ mark: { outputBytes: number; syncFrames: number } }>(sendResp);
+
+        const waitResp = await rpc("tools/call", {
+          name: "wait_for_text",
+          arguments: {
+            sessionId: launched.sessionId,
+            text: "mcp-persistent-draft",
+            afterMark: sendResult.mark,
+            timeoutMs: 10_000,
+          },
+        });
+        const snap = parseToolResult<{ text: string }>(waitResp);
+        expect(snap.text).toContain("mcp-persistent-draft");
+
+        input.write("{not-valid-json\n");
+        input.write(`${"x".repeat(5000)}\n`);
+        await vi.waitFor(() => expect(nullIdResponses.length).toBeGreaterThanOrEqual(2), { timeout: 3000 });
+        expect((nullIdResponses[0]!.error as { code: number }).code).toBe(-32700);
+        expect((nullIdResponses[1]!.error as { code: number; data?: { code?: string } }).code).toBe(-32600);
+        expect((nullIdResponses[1]!.error as { data?: { code?: string } }).data?.code).toBe("FRAME_TOO_LARGE");
+
+        const unknownMethod = await rpc("unknown/method");
+        expect((unknownMethod.error as { code: number }).code).toBe(-32601);
+
+        const unknownTool = await rpc("tools/call", { name: "exec_shell", arguments: {} });
+        expect((unknownTool.error as { code: number }).code).toBe(-32602);
+
+        const staleUnknown = await rpc("tools/call", { name: "snapshot", arguments: { sessionId: "pty_missing" } });
+        expect((staleUnknown.error as { code: number; data?: { code?: string } }).code).toBe(-32000);
+        expect((staleUnknown.error as { data?: { code?: string } }).data?.code).toBe("UNKNOWN_SESSION");
+
+        await rpc("tools/call", { name: "signal", arguments: { sessionId: launched.sessionId, signal: "SIGTERM" } });
+        const exitResp = await rpc("tools/call", {
+          name: "assert_clean_exit",
+          arguments: { sessionId: launched.sessionId, expectedCode: EXIT_CODE_SIGTERM, timeoutMs: 10_000 },
+        });
+        const exitReport = parseToolResult<{ code: number }>(exitResp);
+        expect(exitReport.code).toBe(EXIT_CODE_SIGTERM);
+        expect(fs.existsSync(launched.stateDir)).toBe(false);
+        expect(fs.existsSync(launched.cwd)).toBe(false);
+
+        const staleClosed = await rpc("tools/call", { name: "snapshot", arguments: { sessionId: launched.sessionId } });
+        expect((staleClosed.error as { data?: { code?: string } }).data?.code).toBe("SESSION_CLOSED");
+
+        const secondLaunch = parseToolResult<{ sessionId: string; stateDir: string; cwd: string }>(
+          await rpc("tools/call", { name: "launch", arguments: { cols: 80, rows: 24 } }),
+        );
+        expect(fs.existsSync(secondLaunch.stateDir)).toBe(true);
+        input.end();
+        await server.closed;
+        expect(fs.existsSync(secondLaunch.stateDir)).toBe(false);
+        expect(fs.existsSync(secondLaunch.cwd)).toBe(false);
+
+        expect(rawStdout).not.toContain("\u001b");
+        expect(rawLines.length).toBeGreaterThan(5);
+        for (const line of rawLines) {
+          const frame = JSON.parse(line) as { jsonrpc?: string };
+          expect(frame.jsonrpc).toBe("2.0");
+        }
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("Pilot Unix-socket daemon shares one persistent PTY across separate connections with 0700/0600 permissions, hardening, and idle expiry", {
+      timeout: 30_000,
+    }, async () => {
+      const daemon = await startPilotDaemon({ maxMessageBytes: 4096, idleTimeoutMs: 60_000, signals: false });
+      try {
+        expect(Buffer.byteLength(daemon.socketPath, "utf8")).toBeLessThan(100);
+        expect(fs.statSync(daemon.socketDir).mode & 0o777).toBe(0o700);
+        expect(fs.statSync(daemon.socketPath).mode & 0o777).toBe(0o600);
+
+        const occupiedDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgyp-occ-"));
+        tempDirs.push(occupiedDir);
+        fs.chmodSync(occupiedDir, 0o700);
+        const occupiedPath = path.join(occupiedDir, "taken.sock");
+        fs.writeFileSync(occupiedPath, "keep-me");
+        await expect(startPilotDaemon({ socketPath: occupiedPath, signals: false })).rejects.toMatchObject({
+          name: "PilotSocketError",
+          code: "SOCKET_PATH_OCCUPIED",
+        });
+        expect(fs.readFileSync(occupiedPath, "utf8")).toBe("keep-me");
+
+        const insecureDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgyp-pub-"));
+        tempDirs.push(insecureDir);
+        fs.chmodSync(insecureDir, 0o755);
+        await expect(
+          startPilotDaemon({ socketPath: path.join(insecureDir, "p.sock"), signals: false }),
+        ).rejects.toMatchObject({
+          name: "PilotSocketError",
+          code: "INSECURE_SOCKET_DIR",
+        });
+
+        const launched = await callPilotSocket<{ sessionId: string; stateDir: string; cwd: string }>(
+          daemon.socketPath,
+          "launch",
+          { cols: 80, rows: 24 },
+        );
+        await callPilotSocket(daemon.socketPath, "wait_for_text", {
+          sessionId: launched.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          timeoutMs: 10_000,
+        });
+        const typed = await callPilotSocket<{ mark: { outputBytes: number; syncFrames: number } }>(
+          daemon.socketPath,
+          "send_keys",
+          { sessionId: launched.sessionId, text: "socket-persisted" },
+        );
+
+        const waited = await callPilotSocket<{ text: string }>(daemon.socketPath, "wait_for_text", {
+          sessionId: launched.sessionId,
+          text: "socket-persisted",
+          afterMark: typed.mark,
+          timeoutMs: 10_000,
+        });
+        expect(waited.text).toContain("socket-persisted");
+
+        const resized = await callPilotSocket<{ cols: number; rows: number }>(daemon.socketPath, "resize", {
+          sessionId: launched.sessionId,
+          cols: 92,
+          rows: 26,
+        });
+        expect(resized).toMatchObject({ cols: 92, rows: 26 });
+
+        const snap = await callPilotSocket<{ cols: number; rows: number; text: string; attrs: unknown }>(
+          daemon.socketPath,
+          "snapshot",
+          { sessionId: launched.sessionId },
+        );
+        expect(snap.cols).toBe(92);
+        expect(snap.rows).toBe(26);
+        expect(snap.text).toContain("socket-persisted");
+        expect(snap.attrs).toEqual({ echo: false, icanon: false, isig: false });
+
+        const rawResponses = await new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
+          const received: Array<Record<string, unknown>> = [];
+          let buf = "";
+          const sock = net.createConnection(daemon.socketPath);
+          sock.setEncoding("utf8");
+          sock.on("error", reject);
+          sock.on("connect", () => {
+            sock.write("not-json\n");
+            sock.write(`${"a".repeat(5000)}\n`);
+            sock.write(`${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" })}\n`);
+          });
+          sock.on("data", (chunk: string) => {
+            buf += chunk;
+            let nl = buf.indexOf("\n");
+            while (nl !== -1) {
+              const line = buf.slice(0, nl).trim();
+              buf = buf.slice(nl + 1);
+              if (line) received.push(JSON.parse(line) as Record<string, unknown>);
+              if (received.length >= 3) {
+                sock.destroy();
+                resolve(received);
+                return;
+              }
+              nl = buf.indexOf("\n");
+            }
+          });
+        });
+        expect((rawResponses[0]!.error as { code: number }).code).toBe(-32700);
+        expect((rawResponses[1]!.error as { code: number }).code).toBe(-32600);
+        expect(rawResponses[2]!.result).toEqual({ ok: true });
+
+        await new Promise<void>((resolve) => {
+          const sock = net.createConnection(daemon.socketPath);
+          sock.on("connect", () => {
+            sock.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "wait_for_text",
+                params: { sessionId: launched.sessionId, text: "NEVER_APPEARS", timeoutMs: 500 },
+              })}\n`,
+            );
+            sock.destroy();
+            resolve();
+          });
+        });
+        expect(await callPilotSocket(daemon.socketPath, "ping")).toEqual({ ok: true });
+
+        const cliCallOut: string[] = [];
+        const cliCallCode = await runPilotCli(["call", "--socket", daemon.socketPath, "--method", "ping"], {
+          stdout: { write: (c) => (cliCallOut.push(String(c)), true) },
+          stderr: { write: () => true },
+          signals: false,
+        });
+        expect(cliCallCode).toBe(0);
+        expect(JSON.parse(cliCallOut.join(""))).toEqual({ ok: true });
+
+        await callPilotSocket(daemon.socketPath, "signal", { sessionId: launched.sessionId, signal: "SIGTERM" });
+        const exited = await callPilotSocket<{ code: number }>(daemon.socketPath, "assert_clean_exit", {
+          sessionId: launched.sessionId,
+          expectedCode: EXIT_CODE_SIGTERM,
+          timeoutMs: 10_000,
+        });
+        expect(exited.code).toBe(EXIT_CODE_SIGTERM);
+        expect(fs.existsSync(launched.stateDir)).toBe(false);
+
+        const socketPath = daemon.socketPath;
+        const socketDir = daemon.socketDir;
+        await daemon.close();
+        expect(fs.existsSync(socketPath)).toBe(false);
+        expect(fs.existsSync(socketDir)).toBe(false);
+      } finally {
+        await daemon.close();
+      }
+
+      const shortDaemon = await startPilotDaemon({ idleTimeoutMs: 120, signals: false });
+      const shortPath = shortDaemon.socketPath;
+      const shortDir = shortDaemon.socketDir;
+      await shortDaemon.closed;
+      expect(fs.existsSync(shortPath)).toBe(false);
+      expect(fs.existsSync(shortDir)).toBe(false);
+    });
+
+    it("PilotDriver supports direct one-shot usage, per-PTY FIFO serialization, cross-session concurrency, and bounded redacted debug log reads without symlink traversal", {
+      timeout: 30_000,
+    }, async () => {
+      const secret = "sgy-pilot-secret-token-1234567890";
+      const driver = createPilotDriver({ secrets: [secret] });
+      try {
+        const [s1, s2] = await Promise.all([
+          driver.launch({ cols: 80, rows: 24, debug: true }),
+          driver.launch({ cols: 80, rows: 24 }),
+        ]);
+
+        expect(s1.stateDir).not.toBe(s2.stateDir);
+        expect(s1.cwd).not.toBe(s2.cwd);
+        expect(fs.statSync(s1.stateDir).mode & 0o777).toBe(0o700);
+        expect(fs.statSync(s2.stateDir).mode & 0o777).toBe(0o700);
+
+        await Promise.all([
+          driver.waitForText({
+            sessionId: s1.sessionId,
+            regex: "> +(?:\\/ *commands|\\? for help)",
+            timeoutMs: 10_000,
+          }),
+          driver.waitForText({
+            sessionId: s2.sessionId,
+            regex: "> +(?:\\/ *commands|\\? for help)",
+            timeoutMs: 10_000,
+          }),
+        ]);
+
+        const [m1, m2] = await Promise.all([
+          driver.sendKeys({ sessionId: s1.sessionId, text: "first-" }),
+          driver.sendKeys({ sessionId: s1.sessionId, text: "second" }),
+        ]);
+        expect(m2.outputBytes).toBeGreaterThanOrEqual(m1.outputBytes);
+        const s1Snap = await driver.waitForText({
+          sessionId: s1.sessionId,
+          text: "first-second",
+          afterMark: m1.mark,
+          timeoutMs: 10_000,
+        });
+        expect(s1Snap.text).toContain("first-second");
+
+        let s1Settled = false;
+        const s1Blocked = driver
+          .waitForText({ sessionId: s1.sessionId, text: "NEVER_WILL_MATCH", timeoutMs: 5_000 })
+          .catch(() => "aborted")
+          .finally(() => {
+            s1Settled = true;
+          });
+
+        const s2Mark = await driver.sendKeys({ sessionId: s2.sessionId, text: "independent-s2" });
+        const s2Snap = await driver.waitForText({
+          sessionId: s2.sessionId,
+          text: "independent-s2",
+          afterMark: s2Mark.mark,
+          timeoutMs: 10_000,
+        });
+        expect(s2Snap.text).toContain("independent-s2");
+        expect(s1Settled).toBe(false);
+
+        await driver.closeSession({ sessionId: s1.sessionId });
+        expect(await s1Blocked).toBe("aborted");
+
+        const dbg = await driver.launch({ cols: 80, rows: 24, debug: true });
+        await driver.waitForText({
+          sessionId: dbg.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          timeoutMs: 10_000,
+        });
+        const logFiles = fs.readdirSync(dbg.stateDir).filter((f) => f.startsWith("debug-") && f.endsWith(".jsonl"));
+        expect(logFiles.length).toBeGreaterThan(0);
+        const targetLog = path.join(dbg.stateDir, logFiles[0]!);
+        fs.appendFileSync(targetLog, `\n{"msg":"\u001b[31mleak ${secret} Bearer abcdef1234567890\u001b[0m"}\n`);
+
+        const bounded = await driver.readDebugLog({ sessionId: dbg.sessionId, maxBytes: 128 });
+        expect(bounded.bytes).toBeLessThanOrEqual(128);
+        expect(bounded.truncated).toBe(true);
+
+        const full = await driver.readDebugLog({ sessionId: dbg.sessionId, maxBytes: 64 * 1024 });
+        expect(full.content).not.toContain(secret);
+        expect(full.content).not.toContain("abcdef1234567890");
+        expect(full.content).not.toContain("\u001b");
+        expect(full.content).toContain("[redacted]");
+
+        const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-outside-"));
+        tempDirs.push(outsideDir);
+        const outsideFile = path.join(outsideDir, "secret.txt");
+        fs.writeFileSync(outsideFile, "OUTSIDE_SECRET_CONTENT");
+        fs.symlinkSync(outsideFile, path.join(dbg.stateDir, "debug-9999.jsonl"));
+        await expect(driver.readDebugLog({ sessionId: dbg.sessionId })).rejects.toMatchObject({
+          name: "PilotError",
+          code: "LOG_READ_FAILED",
+        });
+
+        await driver.closeSession({ sessionId: dbg.sessionId });
+        await driver.closeSession({ sessionId: s2.sessionId });
+        expect(fs.existsSync(s1.stateDir)).toBe(false);
+        expect(fs.existsSync(s2.stateDir)).toBe(false);
+        expect(fs.existsSync(dbg.stateDir)).toBe(false);
+      } finally {
+        await driver.disposeAll();
+      }
+    });
+
+    it("PilotDriver enforces idle expiry, cleans up failed startups, reaps ONLY owned hung processes on forced teardown, and runs compiled smoke", {
+      timeout: 45_000,
+    }, async () => {
+      const expiredIds: string[] = [];
+      const driver = createPilotDriver({ onSessionExpired: (id) => expiredIds.push(id) });
+      try {
+        const expiring = await driver.launch({ cols: 80, rows: 24, idleTimeoutMs: 250 });
+        expect(fs.existsSync(expiring.stateDir)).toBe(true);
+        await vi.waitFor(() => expect(expiredIds).toContain(expiring.sessionId), { timeout: 8_000 });
+        expect(fs.existsSync(expiring.stateDir)).toBe(false);
+        expect(fs.existsSync(expiring.cwd)).toBe(false);
+        await expect(driver.snapshot({ sessionId: expiring.sessionId })).rejects.toMatchObject({
+          name: "PilotError",
+          code: "SESSION_CLOSED",
+        });
+
+        await expect(
+          driver.launch({ fakeAgyEnv: { FAKE_AGY_HELP: "agy 1.4.0\n" }, startupTimeoutMs: 5_000 }),
+        ).rejects.toMatchObject({ name: "PilotError", code: "STARTUP_FAILED" });
+        await expect(
+          driver.launch({ fakeAgyEnv: { FAKE_AGY_HOLD_PROBE: "help" }, startupTimeoutMs: 400 }),
+        ).rejects.toMatchObject({ name: "PilotError", code: "STARTUP_FAILED" });
+        expect(driver.listSessions()).toEqual([]);
+
+        const bystander = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { stdio: "ignore" });
+        children.push(bystander);
+        try {
+          const hung = await driver.launch({
+            cols: 80,
+            rows: 24,
+            fakeAgyEnv: { FAKE_AGY_IGNORE_SIGTERM: "1" },
+          });
+          await driver.waitForText({
+            sessionId: hung.sessionId,
+            regex: "> +(?:\\/ *commands|\\? for help)",
+            timeoutMs: 10_000,
+          });
+          await driver.closeSession({ sessionId: hung.sessionId });
+          expect(fs.existsSync(hung.stateDir)).toBe(false);
+          expect(fs.existsSync(hung.cwd)).toBe(false);
+          expect(isAlive(bystander.pid!)).toBe(true);
+        } finally {
+          bystander.kill("SIGKILL");
+        }
+      } finally {
+        await driver.disposeAll();
+      }
+
+      getBuiltCliEntry();
+      const smokeOut: string[] = [];
+      const smokeErr: string[] = [];
+      const smokeCode = await runPilotCli(["smoke"], {
+        repoRoot: builtCliRoot,
+        stdout: { write: (c) => (smokeOut.push(String(c)), true) },
+        stderr: { write: (c) => (smokeErr.push(String(c)), true) },
+        signals: false,
+      });
+      expect(smokeErr.join("")).toBe("");
+      expect(smokeCode).toBe(0);
+      expect(smokeOut.join("")).toContain("PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)");
+    });
+  });
+
+  it("Pilot harness rejects non-project targets, unsafe env/signals, handles Windows/python3 smoke gates, and stays outside package.json files", async () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../package.json"), "utf8")) as {
+      files: string[];
+    };
+    expect(pkg.files.some((entry) => entry.includes("scripts") || entry.includes("sgy-pilot"))).toBe(false);
+
+    const driver = createPilotDriver();
+    try {
+      await expect(driver.launch({ target: "/bin/sh" as never })).rejects.toMatchObject({
+        name: "PilotError",
+        code: "INVALID_TARGET",
+      });
+      await expect(driver.launch({ command: "/bin/sh" } as never)).rejects.toMatchObject({
+        name: "PilotError",
+        code: "INVALID_TARGET",
+      });
+      await expect(driver.launch({ fakeAgyEnv: { LD_PRELOAD: "/tmp/x.so" } })).rejects.toMatchObject({
+        name: "PilotError",
+        code: "INVALID_ENV",
+      });
+      await expect(driver.launch({ fakeAgyEnv: { NODE_OPTIONS: "--eval=1" } })).rejects.toMatchObject({
+        name: "PilotError",
+        code: "INVALID_ENV",
+      });
+      await expect(driver.launch({ fakeAgyEnv: { FAKE_AGY_RECORD_FILE: "/tmp/hijack" } })).rejects.toMatchObject({
+        name: "PilotError",
+        code: "INVALID_ENV",
+      });
+      await expect(driver.signal({ sessionId: "pty_fake", signal: "SIGSTOP" as never })).rejects.toMatchObject({
+        name: "PilotError",
+        code: "INVALID_SIGNAL",
+      });
+      await expect(driver.readDebugLog({ sessionId: "pty_fake", path: "/etc/passwd" } as never)).rejects.toMatchObject({
+        name: "PilotError",
+        code: "INVALID_PARAMS",
+      });
+      expect(new PilotError("UNKNOWN_SESSION", "x").code).toBe("UNKNOWN_SESSION");
+      expect(new PilotSocketError("SOCKET_PATH_OCCUPIED", "x").code).toBe("SOCKET_PATH_OCCUPIED");
+    } finally {
+      await driver.disposeAll();
+    }
+
+    const winOut: string[] = [];
+    const winCode = await runPilotCli(["smoke"], {
+      platform: "win32",
+      stdout: { write: (c) => (winOut.push(String(c)), true) },
+      stderr: { write: () => true },
+      signals: false,
+    });
+    expect(winCode).toBe(0);
+    expect(winOut.join("")).toContain("SKIP sgy-pilot smoke");
+    expect(winOut.join("")).toContain("Windows");
+
+    const noPyOut: string[] = [];
+    const noPySkip = await runPilotCli(["smoke"], {
+      platform: "linux",
+      env: { PATH: "" },
+      stdout: { write: (c) => (noPyOut.push(String(c)), true) },
+      stderr: { write: () => true },
+      signals: false,
+    });
+    expect(noPySkip).toBe(0);
+    expect(noPyOut.join("")).toContain("SKIP sgy-pilot smoke");
+
+    const reqErr: string[] = [];
+    const noPyFail = await runPilotCli(["smoke"], {
+      platform: "linux",
+      env: { PATH: "", SGY_REQUIRE_PTY: "1" },
+      stdout: { write: () => true },
+      stderr: { write: (c) => (reqErr.push(String(c)), true) },
+      signals: false,
+    });
+    expect(noPyFail).toBe(1);
+    expect(reqErr.join("")).toContain("SGY_REQUIRE_PTY=1");
   });
 
   it("overlaps startup checks, starts quota before agy is ready, and skips a redundant or failing defaultEffort", async () => {

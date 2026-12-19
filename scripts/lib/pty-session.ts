@@ -41,6 +41,7 @@ export interface WaitForTextOptions {
   afterMark?: PtyMark;
   allowStale?: boolean;
   region?: TerminalRegion;
+  signal?: AbortSignal;
 }
 
 export interface WaitForIdleOptions {
@@ -54,6 +55,7 @@ export interface WaitForIdleOptions {
   text?: string | RegExp;
   region?: TerminalRegion;
   allowNoCondition?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface RestorationCheckOptions {
@@ -296,6 +298,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
       {
         timeoutMs,
         intervalMs,
+        signal: waitOptions.signal,
         onTimeout: () =>
           new Error(
             formatSnapshotDiagnostics(
@@ -372,6 +375,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
       {
         timeoutMs,
         intervalMs,
+        signal: waitOptions.signal,
         onTimeout: () =>
           new Error(
             formatSnapshotDiagnostics(`Timed out after ${timeoutMs} ms waiting for terminal idle`, terminal.snapshot()),

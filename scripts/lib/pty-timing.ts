@@ -7,7 +7,9 @@ export interface WaitForQuietOutputOptions {
 export interface PollUntilOptions {
   timeoutMs: number;
   intervalMs?: number;
+  signal?: AbortSignal;
   onTimeout: () => Error;
+  onAbort?: () => Error;
 }
 
 const DEFAULT_QUIET_MS = 200;
@@ -15,9 +17,25 @@ const DEFAULT_POLL_MS = 25;
 const DEFAULT_QUIET_TIMEOUT_MS = 5000;
 const DEFAULT_RESIZE_PACE_MS = 12;
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, Math.max(0, ms));
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(
+      () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      Math.max(0, ms),
+    );
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -64,16 +82,27 @@ export async function pollUntil<T>(
 ): Promise<T> {
   const intervalMs = options.intervalMs ?? DEFAULT_POLL_MS;
   const deadline = Date.now() + options.timeoutMs;
+  const abortError = (): Error => {
+    if (options.onAbort) return options.onAbort();
+    if (options.signal?.reason instanceof Error) return options.signal.reason;
+    return new Error("Polling aborted");
+  };
   while (true) {
+    if (options.signal?.aborted) {
+      throw abortError();
+    }
     const result = await fn();
     if (result !== undefined) {
       return result;
+    }
+    if (options.signal?.aborted) {
+      throw abortError();
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       throw options.onTimeout();
     }
-    await delay(Math.min(intervalMs, remaining));
+    await delay(Math.min(intervalMs, remaining), options.signal);
   }
 }
 
