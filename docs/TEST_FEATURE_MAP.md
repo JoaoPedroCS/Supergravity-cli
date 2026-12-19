@@ -47,6 +47,12 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - MCP discovery by connection, effective models, background tasks, blocked input, keepalive and Builder write attribution → P "orchestrator evaluation runner and bridge diagnostics"
 - Six-prompt denominator, explicit delegation, token totals and readiness threshold → P "delegation scoring and readiness"
 
+### Internal persistent PTY pilot and screen checks (owner C)
+
+- Shared Python 3 PTY relay, `@xterm/headless` NodeNext adapter, plain-Node ESM load, split UTF-8, DEC 2026 frames, cell regions and named timing helpers → C "xterm-terminal loads under plain Node ESM"; C "PtySession waitForText rejects a stale pre-key frame"; C "PtySession waitForIdle handles DEC 2026 animations"
+- Persistent PTY pilot driver, MCP stdio isolation, owner-only 0700/0600 Unix-socket daemon, per-PTY serialization, cross-session concurrency, allowlisted signals, bounded redacted debug logs, idle expiry, forced teardown and compiled `smoke:pilot` → C "Pilot MCP stdio reuses one persistent PTY"; C "Pilot Unix-socket daemon shares one persistent PTY"; C "sgy-pilot mcp exits cleanly on SIGTERM"; C "PilotDriver supports direct one-shot usage"; C "PilotDriver enforces idle expiry"; C "Pilot harness rejects non-project targets"
+- Rendered cell-region layout across `80×24`/`54×14`/`40×12` shrink/grow, `Ctrl+X Ctrl+S` chord, setup/overlays, `/find`, disposable `/diff`, non-truncated permission approvals, traced `Ctrl+G` editor return, full mode/attribute restoration (including broken-restore failure) and matched engine/PTY replay → C "checks semantic xterm cell regions across 80x24, 54x14, 40x12"; C "renders disposable /diff overlay and non-truncated PermissionModal"; C "Ctrl+G hands a cooked terminal"; C "PtySession synchronizes resize across PTY and xterm and fails assertCleanExit"; C "replays a matched fake agy scenario through headless engine"
+
 ## 2. agy process and ACP (owners: P, SP, W)
 - One shared `agy acp` multiplexed by `sessionId`; parallel turns, no global lock → P "multiplexes concurrent sendPrompt turns"
 - `--isolated` per-session workers → C "applies --process-per-session"
