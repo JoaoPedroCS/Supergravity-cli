@@ -2644,7 +2644,14 @@ setInterval(() => {}, 10000);
           const resizedSnap = await session.waitForIdle({
             afterMark: resizeMark,
             until: (s) =>
-              s.cols === cols && s.rows === rows && s.syncFrames > resizeMark.syncFrames && s.text.includes(draft),
+              s.cols === cols &&
+              s.rows === rows &&
+              s.syncFrames > resizeMark.syncFrames &&
+              s.lines.slice(0, Math.min(4, rows)).join("\n").includes("Supergravity") &&
+              s.lines
+                .slice(rows - 4, rows - 1)
+                .join("\n")
+                .includes(draft),
             timeoutMs: 10_000,
           });
           await assertSemanticLayoutRegions(session, resizedSnap, { cols, rows, draft });
@@ -2733,14 +2740,16 @@ setInterval(() => {}, 10000);
         expect(diffSnap.text).toContain("hello.txt");
         for (const line of diffSnap.lines) expect(cellWidth(line)).toBeLessThanOrEqual(80);
 
-        const closeDiff = await driver.sendKeys({ sessionId: diffSession.sessionId, keys: ["Escape"] });
-        const afterDiff = await driver.waitForText({
-          sessionId: diffSession.sessionId,
-          regex: "> +(?:\\/ *commands|\\? for help)",
-          afterMark: closeDiff.mark,
-          timeoutMs: 10_000,
-        });
-        expect(afterDiff.text).not.toContain("line-after-diff-token");
+        await driver.sendKeys({ sessionId: diffSession.sessionId, keys: ["Escape"] });
+        await vi.waitFor(
+          async () => {
+            const afterDiff = await driver.snapshot({ sessionId: diffSession.sessionId });
+            expect(afterDiff.text).not.toContain("line-after-diff-token");
+            expect(afterDiff.text).not.toContain("Working-tree changes");
+            expect(afterDiff.text).toMatch(PROMPT_PLACEHOLDER_RE);
+          },
+          { timeout: 10_000 },
+        );
         await driver.signal({ sessionId: diffSession.sessionId, signal: "SIGTERM" });
         await driver.assertCleanExit({
           sessionId: diffSession.sessionId,
