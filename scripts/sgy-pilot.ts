@@ -8,6 +8,7 @@ import { createPilotDriver, PilotError } from "./lib/pilot-driver.js";
 import { startPilotMcpServer, type ReadableChunkStream, type WritableOutputStream } from "./lib/pilot-mcp.js";
 import { callPilotSocket, PilotSocketError, startPilotDaemon } from "./lib/pilot-socket.js";
 import { hasPython3 } from "./lib/pty-relay.js";
+import { collectReceiptContext, createReceipt } from "./lib/receipts.js";
 
 const PROMPT_READY_REGEX = "> +(?:\\/ *commands|\\? for help)";
 
@@ -79,22 +80,57 @@ async function runSmoke(deps: {
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   repoRoot?: string;
+  receipt?: boolean;
 }): Promise<number> {
+  const writeReceiptOrText = async (
+    status: "pass" | "fail" | "skipped" | "unsupported",
+    exitCode: number | null,
+    summary: string,
+    useStderr = false,
+  ): Promise<number> => {
+    if (deps.receipt) {
+      const context = await collectReceiptContext(deps.repoRoot ?? process.cwd(), deps.env);
+      const receipt = createReceipt({
+        milestone: context.milestone,
+        scenarioId: "pilot-screens",
+        command: "npm run smoke:pilot",
+        platform: `${deps.platform}-${process.arch}`,
+        versions: { sgy: context.sgyVersion, node: process.versions.node },
+        gitHead: context.gitHead,
+        workingTreeHash: context.workingTreeHash,
+        status,
+        exitCode,
+        result: { summary },
+        sanitizeOptions: { repoRoot: context.repoRoot },
+      });
+      deps.stdout.write(`${JSON.stringify(receipt)}\n`);
+    } else if (useStderr) {
+      deps.stderr.write(`${summary}\n`);
+    } else {
+      deps.stdout.write(`${summary}\n`);
+    }
+    return exitCode ?? 1;
+  };
+
   const isPosix = deps.platform !== "win32";
   if (!isPosix) {
-    deps.stdout.write(
-      "SKIP sgy-pilot smoke: native Windows has no POSIX PTY relay; retain the Windows manual checks in docs/MANUAL-TESTS.html\n",
+    return await writeReceiptOrText(
+      "unsupported",
+      deps.receipt ? null : 0,
+      "SKIP sgy-pilot smoke: native Windows has no POSIX PTY relay; retain the Windows manual checks in docs/MANUAL-TESTS.html",
     );
-    return 0;
   }
 
   if (!hasPython3(deps.env)) {
     if (deps.env.SGY_REQUIRE_PTY === "1") {
-      deps.stderr.write("FAIL sgy-pilot smoke: python3 is required when SGY_REQUIRE_PTY=1\n");
-      return 1;
+      return await writeReceiptOrText(
+        "fail",
+        1,
+        "FAIL sgy-pilot smoke: python3 is required when SGY_REQUIRE_PTY=1",
+        true,
+      );
     }
-    deps.stdout.write("SKIP sgy-pilot smoke: python3 is unavailable\n");
-    return 0;
+    return await writeReceiptOrText("skipped", deps.receipt ? null : 0, "SKIP sgy-pilot smoke: python3 is unavailable");
   }
 
   const driver = createPilotDriver({
@@ -159,11 +195,13 @@ async function runSmoke(deps: {
       throw new PilotError("ASSERTION_FAILED", "Temporary smoke state or workspace was not removed after clean exit");
     }
 
-    deps.stdout.write(`PASS sgy-pilot smoke (dist/cli.js, exit=${exitReport.code}, ${snap.cols}x${snap.rows})\n`);
-    return 0;
+    return await writeReceiptOrText(
+      "pass",
+      0,
+      `PASS sgy-pilot smoke (dist/cli.js, exit=${exitReport.code}, ${snap.cols}x${snap.rows})`,
+    );
   } catch (error) {
-    deps.stderr.write(`FAIL sgy-pilot smoke: ${errorMessage(error)}\n`);
-    return 1;
+    return await writeReceiptOrText("fail", 1, `FAIL sgy-pilot smoke: ${errorMessage(error)}`, true);
   } finally {
     await driver.disposeAll();
   }
@@ -260,12 +298,20 @@ export async function runPilotCli(argv: readonly string[], deps: PilotCliDeps = 
     }
 
     if (command === "smoke") {
-      parseFlags(rest, new Set());
+      let receipt = false;
+      for (const arg of rest) {
+        if (arg === "--receipt" && !receipt) {
+          receipt = true;
+        } else {
+          throw new PilotError("INVALID_PARAMS", `Unknown option: ${arg}`);
+        }
+      }
       return await runSmoke({
         stdout,
         stderr,
         env,
         platform,
+        receipt,
         ...(deps.repoRoot !== undefined ? { repoRoot: deps.repoRoot } : {}),
       });
     }

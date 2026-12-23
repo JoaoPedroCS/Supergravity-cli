@@ -16,6 +16,7 @@ import { loadLocalConfig } from "../src/store/local-config.js";
 import { compareSemver } from "../src/util/semver.js";
 import { compareAgyBaseline, compareCommands } from "./lib/agy-baseline.js";
 import { runFileWriteChecks, type FileWriteCheckOptions } from "./lib/probe-workspace.js";
+import { collectReceiptContext, createReceipt, type ReceiptContext, type ReceiptV1 } from "./lib/receipts.js";
 
 export async function probeQuotaSummary(enabled: boolean, version?: string, spawnImpl = spawn) {
   if (!enabled) return { state: "disabled" };
@@ -110,9 +111,12 @@ async function probeSession(cwd: string, { spawnFn = spawn, deadlineMs = 15_000 
 
 export async function runAgyProbe(argv: readonly string[], options: ProbeOptions = {}) {
   let checkFiles = false;
+  let emitReceipt = false;
   for (const arg of argv) {
     if (arg === "--check-files" && !checkFiles) {
       checkFiles = true;
+    } else if (arg === "--receipt" && !emitReceipt) {
+      emitReceipt = true;
     } else {
       return { exitCode: 2, error: "invalid_invocation" };
     }
@@ -152,8 +156,48 @@ export async function runAgyProbe(argv: readonly string[], options: ProbeOptions
   }
 }
 
+export function buildAgyProbeReceipt(
+  report: Awaited<ReturnType<typeof runAgyProbe>>,
+  context: ReceiptContext,
+  checkFiles = false,
+): ReceiptV1 {
+  const status = report.exitCode === 0 ? "pass" : report.exitCode === 3 ? "blocked" : "fail";
+  const version = "version" in report && typeof report.version === "string" ? report.version : undefined;
+  return createReceipt({
+    milestone: context.milestone,
+    scenarioId: "agy-probe",
+    command: checkFiles ? "npm run probe:agy -- --check-files" : "npm run probe:agy",
+    versions: {
+      sgy: context.sgyVersion,
+      node: process.versions.node,
+      ...(version ? { agy: version } : {}),
+    },
+    gitHead: context.gitHead,
+    workingTreeHash: context.workingTreeHash,
+    status,
+    exitCode: report.exitCode,
+    result: {
+      version: version ?? "unknown",
+      ...("quota" in report ? { quota: report.quota } : {}),
+      ...("remote" in report ? { remote: report.remote } : {}),
+      ...("commands" in report ? { commands: report.commands } : {}),
+      ...("fileChecks" in report && report.fileChecks ? { fileChecks: { status: report.fileChecks.status } } : {}),
+      ...("error" in report && report.error ? { error: report.error } : {}),
+    },
+    sanitizeOptions: { repoRoot: context.repoRoot },
+  });
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const report = await runAgyProbe(process.argv.slice(2)).catch(() => ({ exitCode: 1, error: "probe_failed" }));
+  const cliArgs = process.argv.slice(2);
+  const wantReceipt = cliArgs.includes("--receipt");
+  const report = await runAgyProbe(cliArgs).catch(() => ({ exitCode: 1, error: "probe_failed" }));
   process.exitCode = report.exitCode;
-  process.stdout.write(`${JSON.stringify(report)}\n`);
+  if (wantReceipt) {
+    const context = await collectReceiptContext();
+    const receipt = buildAgyProbeReceipt(report, context, cliArgs.includes("--check-files"));
+    process.stdout.write(`${JSON.stringify(receipt)}\n`);
+  } else {
+    process.stdout.write(`${JSON.stringify(report)}\n`);
+  }
 }

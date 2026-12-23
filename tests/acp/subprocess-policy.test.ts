@@ -1,4 +1,23 @@
-import { probeRemoteSummary } from "../../scripts/probe-agy.js";
+import { buildAgyProbeReceipt, probeRemoteSummary } from "../../scripts/probe-agy.js";
+import { buildOrchestratorEvalReceipt } from "../../scripts/eval-orchestrator.js";
+import { runCheckGuardrailsCli } from "../../scripts/check-guardrails-diff.js";
+import { runGuardrailsDiffCheck } from "../../scripts/lib/guardrails-diff.js";
+import {
+  createReceipt,
+  formatReceiptBlock,
+  parseReviewReceipts,
+  upsertReviewReceipts,
+} from "../../scripts/lib/receipts.js";
+import { evaluateRouteSatisfaction, planVerificationRoutes } from "../../scripts/lib/verify-routes.js";
+import {
+  computeCanonicalInputHash,
+  computeCommittedTreeHash,
+  computeWorkingTreeHash,
+  sha256Hex,
+  WorkingTreeHashError,
+} from "../../scripts/lib/working-tree-hash.js";
+import { runVerifyLive, type CommandExecutionResult } from "../../scripts/verify-live.js";
+import { runPilotCli } from "../../scripts/sgy-pilot.js";
 import { type ChildProcess, type spawn, execFile, execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -2361,5 +2380,797 @@ describe("agy probe remote summary", () => {
     expect(await probeRemoteSummary(runner)).toBe(state);
     expect(calls.map((c) => c.args)).toEqual([["remote-control", "status"]]);
     expect(dispose).toHaveBeenCalledOnce();
+  });
+});
+
+describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0.8.7)", () => {
+  const BASE_BIOME = JSON.stringify(
+    {
+      files: { includes: ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "!!src/mascot/model-art.generated.ts"] },
+      linter: {
+        rules: {
+          preset: "none",
+          correctness: { noUnusedVariables: "error", useHookAtTopLevel: "error" },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const BASE_VITEST = [
+    'import { defineConfig } from "vitest/config";',
+    "export default defineConfig({",
+    "  test: {",
+    '    environment: "node",',
+    "    coverage: {",
+    '      include: ["src/**/*.{ts,tsx}"],',
+    '      exclude: ["src/mascot/model-art.generated.ts"],',
+    "      thresholds: { lines: 94.56, branches: 87.64, functions: 94.76, statements: 93.64 },",
+    "    },",
+    '    setupFiles: ["tests/helpers/setup.ts"],',
+    '    include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],',
+    "  },",
+    "});",
+    "",
+  ].join("\n");
+
+  const BASE_PACKAGE = JSON.stringify(
+    {
+      name: "supergravity-cli",
+      version: "0.8.7",
+      scripts: {
+        lint: "biome lint && biome format",
+        typecheck: "tsc --noEmit -p tsconfig.test.json",
+        build: "tsc",
+        test: "vitest run",
+        "probe:mcp": "node scripts/mcp-probe.mjs",
+        "smoke:pilot": "tsx scripts/sgy-pilot.ts smoke",
+        "check:guardrails": "tsx scripts/check-guardrails-diff.ts",
+        verify:
+          "npm run check:guardrails && npm run lint && npm run typecheck && npm run build && npm test && npm run probe:mcp && npm run smoke:pilot",
+      },
+    },
+    null,
+    2,
+  );
+
+  const BASE_CI = [
+    "jobs:",
+    "  check:",
+    "    strategy:",
+    "      matrix:",
+    "        os: [ubuntu-latest, macos-latest, windows-latest]",
+    "    env:",
+    "      SGY_REQUIRE_PTY: 1",
+    "    steps:",
+    "      - uses: actions/checkout@v4",
+    "        with:",
+    "          fetch-depth: 0",
+    "      - run: npm run verify",
+    "      - run: npm run check:guardrails",
+    "      - run: npm run lint",
+    "      - run: npm run typecheck",
+    "      - run: npm run build",
+    "      - run: npm test",
+    "      - run: npm run coverage",
+    "      - run: npm run probe:mcp",
+    "      - run: npm run smoke:pilot",
+    '      - env: { NO_COLOR: "1" }',
+    "",
+  ].join("\n");
+
+  const BASE_POLICY_TEST = [
+    'import { describe, it, expect } from "vitest";',
+    'describe("policy", () => {',
+    '  it("keeps every src file under 1000 lines, keeps the layering, and never names ~/.gemini or a keyring", () => {',
+    "    const tooLong = [].filter(({ lines }: { lines: number }) => lines >= 1000);",
+    "    expect(tooLong).toEqual([]);",
+    "  });",
+    '  it("layer checker: enforces levels", () => expect(true).toBe(true));',
+    '  it("keeps overlay key hints in KeyHints.tsx and shortcuts.ts", () => expect(true).toBe(true));',
+    '  it("rejects unchecked brand casts outside src/domain/ids.ts", () => expect(true).toBe(true));',
+    '  it("rejects a deliberately bad ID in a negative typecheck fixture", () => expect(true).toBe(true));',
+    "});",
+    "",
+  ].join("\n");
+
+  const BASE_FAKE_TEST = [
+    'import { it, expect } from "vitest";',
+    'it("checks fake server", () => {',
+    "  const server = createConnectedClient();",
+    "  expect(server.invariantErrors).toEqual([]);",
+    "});",
+    "",
+  ].join("\n");
+
+  function createDisposableRepo(extraFiles: Record<string, string | Buffer> = {}) {
+    const root = tmpDir("sgy-guardrails-repo-");
+    const env = gitEnvFor(root);
+    const git = (...args: string[]) => {
+      const res = spawnSync("git", args, { cwd: root, env, encoding: "utf8", windowsHide: true });
+      if (res.status !== 0) {
+        throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+      }
+      return res.stdout.trim();
+    };
+    const write = (rel: string, content: string | Buffer) => {
+      const full = path.join(root, ...rel.split("/"));
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+
+    git("init", "-b", "master");
+    write(".gitignore", "dist/\ncoverage/\nnode_modules/\n");
+    write("biome.json", BASE_BIOME);
+    write("vitest.config.ts", BASE_VITEST);
+    write("package.json", BASE_PACKAGE);
+    write(".github/workflows/ci.yml", BASE_CI);
+    write("src/app.ts", "export const ok = 1;\n");
+    write(
+      "src/store/session-invariants.ts",
+      "export function check() { const violations: string[] = []; violations.push('x'); }\n",
+    );
+    write(
+      "tests/helpers/setup.ts",
+      "defaultSessionDiagnostics.onInvariantViolation = (m) => expect.soft(m).toBeUndefined();\n",
+    );
+    write(
+      "tests/helpers/fake-agy.ts",
+      "export class FakeAgyServer { invariantErrors: string[] = []; record() { this.invariantErrors.push('bad'); } }\n",
+    );
+    write("tests/acp/subprocess-policy.test.ts", BASE_POLICY_TEST);
+    write("tests/e2e/sample.test.ts", BASE_FAKE_TEST);
+    write("scripts/check-guardrails-diff.ts", "export const checkerVersion = 1;\n");
+    for (const [rel, content] of Object.entries(extraFiles)) write(rel, content);
+
+    git("add", "-A");
+    git("commit", "-m", "initial");
+    const baseSha = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/master", baseSha);
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+    return { root, env, git, write, baseSha };
+  }
+
+  function makeBufferStream() {
+    let text = "";
+    return {
+      write(chunk: string | Uint8Array) {
+        text += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        return true;
+      },
+      read() {
+        return text;
+      },
+    };
+  }
+
+  it("computes identical workingTreeHash for local and committed trees and detects binary, unusual-name, delete, untracked, mode, symlink, and changing-input mutations", async () => {
+    const repo = createDisposableRepo({
+      "assets/pic.bin": Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0d, 0x0a, 0x1a]),
+      "src/space name (1) é.ts": "export const name = 'ok';\n",
+      "docs/workflow/reviews/0.8.7.md": "# initial prose\n",
+    });
+
+    // Unambiguous length-prefixed framing distinguishes paths containing newlines, tabs, and colons on every OS.
+    const digest = sha256Hex("payload");
+    const framedA = computeCanonicalInputHash([
+      { path: "a\nb:1\tc", kind: "file", mode: "100644", encoding: "text", contentSize: 7, contentSha256: digest },
+    ]);
+    const framedB = computeCanonicalInputHash([
+      { path: "a", kind: "file", mode: "100644", encoding: "text", contentSize: 7, contentSha256: digest },
+      { path: "b:1\tc", kind: "file", mode: "100644", encoding: "text", contentSize: 7, contentSha256: digest },
+    ]);
+    expect(framedA).not.toBe(framedB);
+
+    const committed0 = await computeCommittedTreeHash(repo.root, "HEAD", { env: repo.env });
+    const working0 = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    expect(working0.hash).toBe(committed0.hash);
+
+    // Editing docs/workflow/ or ignored build artifacts does not change workingTreeHash.
+    repo.write("docs/workflow/reviews/0.8.7.md", "# updated prose\n");
+    repo.write("dist/ignored-artifact.js", "console.log('ignored');\n");
+    expect((await computeWorkingTreeHash(repo.root, { env: repo.env })).hash).toBe(working0.hash);
+
+    // Text CRLF normalization matches committed LF.
+    repo.write("src/app.ts", "export const ok = 1;\r\n");
+    expect((await computeWorkingTreeHash(repo.root, { env: repo.env })).hash).toBe(working0.hash);
+    repo.write("src/app.ts", "export const ok = 1;\n");
+
+    // Binary CRLF->LF edit DOES change the hash.
+    repo.write("assets/pic.bin", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a, 0x1a]));
+    const afterBinary = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    expect(afterBinary.hash).not.toBe(working0.hash);
+    repo.git("checkout", "--", "assets/pic.bin");
+
+    // Unusual filename addition changes hash and matches once committed.
+    repo.write("src/weird quote's [a] (1).ts", "export const w = 2;\n");
+    const afterUnusual = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    expect(afterUnusual.hash).not.toBe(working0.hash);
+    repo.git("add", "-A");
+    repo.git("commit", "-m", "add unusual filename");
+    expect((await computeCommittedTreeHash(repo.root, "HEAD", { env: repo.env })).hash).toBe(afterUnusual.hash);
+
+    // Nonignored untracked content change changes hash.
+    repo.write("src/untracked.ts", "export const u = 1;\n");
+    const u1 = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    repo.write("src/untracked.ts", "export const u = 2;\n");
+    const u2 = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    expect(u1.hash).not.toBe(afterUnusual.hash);
+    expect(u2.hash).not.toBe(u1.hash);
+    fs.unlinkSync(path.join(repo.root, "src/untracked.ts"));
+
+    // Deletion changes hash.
+    fs.unlinkSync(path.join(repo.root, "src/app.ts"));
+    const afterDelete = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    expect(afterDelete.hash).not.toBe(afterUnusual.hash);
+    repo.git("checkout", "--", "src/app.ts");
+
+    // Mode change (100644 -> 100755) changes hash across platforms.
+    repo.git("update-index", "--chmod=+x", "src/app.ts");
+    if (isPosix) fs.chmodSync(path.join(repo.root, "src/app.ts"), 0o755);
+    const afterChmod = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    expect(afterChmod.hash).not.toBe(afterUnusual.hash);
+    repo.git("commit", "-m", "chmod +x");
+    expect((await computeCommittedTreeHash(repo.root, "HEAD", { env: repo.env })).hash).toBe(afterChmod.hash);
+
+    // Committed symlink (120000) hashes its target bytes without following.
+    const blobTargetA = spawnSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: repo.root,
+      env: repo.env,
+      input: "nonexistent-target-a",
+      encoding: "utf8",
+    }).stdout.trim();
+    const blobTargetB = spawnSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: repo.root,
+      env: repo.env,
+      input: "nonexistent-target-b",
+      encoding: "utf8",
+    }).stdout.trim();
+    repo.git("update-index", "--add", "--cacheinfo", `120000,${blobTargetA},src/dangling-link`);
+    const treeA = repo.git("write-tree");
+    repo.git("update-index", "--add", "--cacheinfo", `120000,${blobTargetB},src/dangling-link`);
+    const treeB = repo.git("write-tree");
+    const hashLinkA = await computeCommittedTreeHash(repo.root, treeA, { env: repo.env });
+    const hashLinkB = await computeCommittedTreeHash(repo.root, treeB, { env: repo.env });
+    expect(hashLinkA.hash).not.toBe(hashLinkB.hash);
+    repo.git("reset", "--hard", "HEAD");
+
+    // Changing input mid-hash fails closed.
+    await expect(
+      computeWorkingTreeHash(repo.root, {
+        env: repo.env,
+        afterRead: (rel) => {
+          if (rel === "src/app.ts") repo.write("src/app.ts", "export const mutated = 999;\n");
+        },
+      }),
+    ).rejects.toThrow(WorkingTreeHashError);
+    repo.git("checkout", "--", "src/app.ts");
+  });
+
+  it.runIf(isPosix)("hashes real POSIX symlinks without following targets and fails on unreadable inputs", async () => {
+    const repo = createDisposableRepo();
+    const linkPath = path.join(repo.root, "src/sym");
+    fs.symlinkSync("missing-target-1", linkPath);
+    const h1 = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    fs.unlinkSync(linkPath);
+    fs.symlinkSync("missing-target-2", linkPath);
+    const h2 = await computeWorkingTreeHash(repo.root, { env: repo.env });
+    expect(h1.hash).not.toBe(h2.hash);
+    repo.git("add", "src/sym");
+    repo.git("commit", "-m", "commit symlink");
+    expect((await computeCommittedTreeHash(repo.root, "HEAD", { env: repo.env })).hash).toBe(h2.hash);
+
+    const unreadable = path.join(repo.root, "src/app.ts");
+    fs.chmodSync(unreadable, 0o000);
+    try {
+      await expect(computeWorkingTreeHash(repo.root, { env: repo.env })).rejects.toThrow(WorkingTreeHashError);
+    } finally {
+      fs.chmodSync(unreadable, 0o644);
+    }
+  });
+
+  it("resolves CI synthetic merge PR heads, multi-commit push ranges, local working-tree states, and fails closed when no base is available", async () => {
+    const repo = createDisposableRepo();
+    repo.git("checkout", "-b", "feature/multi");
+
+    // Commit 1 weakens coverage; commit 2 only touches README.md (multi-commit weakening!).
+    repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 80.0"));
+    repo.git("add", "vitest.config.ts");
+    repo.git("commit", "-m", "weaken branches");
+    repo.write("README.md", "# benign change\n");
+    repo.git("add", "README.md");
+    repo.git("commit", "-m", "docs commit");
+    const prHeadSha = repo.git("rev-parse", "HEAD");
+
+    // Advance master with an unrelated commit, then build a synthetic merge checkout like GitHub Actions.
+    repo.git("checkout", "master");
+    repo.write("src/other.ts", "export const other = 1;\n");
+    repo.git("add", "src/other.ts");
+    repo.git("commit", "-m", "master advances");
+    const prBaseSha = repo.git("rev-parse", "HEAD");
+    repo.git("checkout", "--detach", prBaseSha);
+    repo.git("merge", "--no-ff", prHeadSha, "-m", "synthetic merge");
+
+    const prEventPath = path.join(tmpDir("sgy-pr-event-"), "event.json");
+    fs.writeFileSync(
+      prEventPath,
+      JSON.stringify({ pull_request: { base: { sha: prBaseSha }, head: { sha: prHeadSha } } }),
+    );
+    const prReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: prEventPath },
+    });
+    expect(prReport.ok).toBe(false);
+    expect(prReport.comparison.ok).toBe(true);
+    if (prReport.comparison.ok) {
+      expect(prReport.comparison.target.kind).toBe("commit");
+      if (prReport.comparison.target.kind === "commit") {
+        expect(prReport.comparison.target.headSha).toBe(prHeadSha);
+        expect(prReport.comparison.target.isSyntheticMerge).toBe(true);
+      }
+    }
+    expect(prReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
+
+    // Push event spanning multiple commits (baseSha..prHeadSha) also catches commit 1's weakening.
+    const pushEventPath = path.join(tmpDir("sgy-push-event-"), "push.json");
+    fs.writeFileSync(pushEventPath, JSON.stringify({ before: repo.baseSha, after: prHeadSha }));
+    const pushReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: pushEventPath },
+    });
+    expect(pushReport.ok).toBe(false);
+    expect(pushReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
+
+    // Missing base SHA in push event reports incomplete comparison (exit 2) instead of reducing to HEAD~1.
+    const missingEventPath = path.join(tmpDir("sgy-missing-event-"), "missing.json");
+    fs.writeFileSync(missingEventPath, JSON.stringify({ before: "f".repeat(40), after: prHeadSha }));
+    const missingReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: missingEventPath },
+    });
+    expect(missingReport.ok).toBe(false);
+    expect(missingReport.exitCode).toBe(2);
+    expect(missingReport.comparison.ok).toBe(false);
+
+    // Local repo with no origin/HEAD, no origin/master, and on master with no upstream reports incomplete comparison.
+    const orphanRoot = tmpDir("sgy-orphan-repo-");
+    const orphanEnv = gitEnvFor(orphanRoot);
+    const og = (...a: string[]) => spawnSync("git", a, { cwd: orphanRoot, env: orphanEnv, encoding: "utf8" });
+    og("init", "-b", "master");
+    fs.writeFileSync(path.join(orphanRoot, "a.ts"), "export const a = 1;\n");
+    og("add", "-A");
+    og("commit", "-m", "c1");
+    fs.writeFileSync(path.join(orphanRoot, "a.ts"), "export const a = 2;\n");
+    og("add", "-A");
+    og("commit", "-m", "c2");
+    const noBase = await runGuardrailsDiffCheck({ repoRoot: orphanRoot, env: orphanEnv });
+    expect(noBase.ok).toBe(false);
+    expect(noBase.exitCode).toBe(2);
+    expect(noBase.error).toMatch(/--base/);
+  });
+
+  it("distinguishes strengthenings from weakenings, ambiguous edits, renames, and checker self-edits, and enforces scoped Guardrail-Override rules", async () => {
+    const repo = createDisposableRepo();
+
+    // 1. Strengthening (raising threshold, adding Biome error rule, adding verify step) passes cleanly.
+    repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 89.0"));
+    repo.write(
+      "biome.json",
+      BASE_BIOME.replace('"useHookAtTopLevel": "error"', '"useHookAtTopLevel": "error", "noUnreachable": "error"'),
+    );
+    repo.write("package.json", BASE_PACKAGE.replace("npm run smoke:pilot", "npm run smoke:pilot && npm run extra"));
+    const strong = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(strong.ok).toBe(true);
+    expect(strong.findings).toEqual([]);
+    repo.git("checkout", "--", ".");
+
+    // 2. Weakening (disabling lint rule + inline suppression + .skip + removing invariantErrors) fails.
+    repo.write("biome.json", BASE_BIOME.replace('"noUnusedVariables": "error"', '"noUnusedVariables": "off"'));
+    repo.write("src/app.ts", "// biome-ignore lint/correctness/noUnusedVariables: skip\nexport const ok = 1;\n");
+    repo.write(
+      "tests/e2e/sample.test.ts",
+      'import { it } from "vitest";\nit.skip("checks fake server", () => { createConnectedClient(); });\n',
+    );
+    const weak = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(weak.ok).toBe(false);
+    const weakRules = weak.unapprovedFindings.map((f) => f.ruleId);
+    expect(weakRules).toContain("biome.rule.correctness.noUnusedVariables");
+    expect(weakRules).toContain("lint.inline-suppression");
+    expect(weakRules).toContain("test.skip-or-only");
+    expect(weakRules).toContain("fake-agy.assertion-removed");
+    repo.git("checkout", "--", ".");
+
+    // 3. Ambiguous dynamic vitest config fails for review.
+    repo.write(
+      "vitest.config.ts",
+      BASE_VITEST.replace("branches: 87.64", "branches: Number(process.env.FLOOR ?? 87.64)"),
+    );
+    const ambiguous = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(ambiguous.ok).toBe(false);
+    expect(ambiguous.unapprovedFindings.map((f) => f.ruleId)).toContain("vitest.ambiguous");
+    repo.git("checkout", "--", ".");
+
+    // 4. Rename out of test suite and checker self-edit are both caught.
+    repo.git("mv", "tests/e2e/sample.test.ts", "tests/e2e/sample.disabled.txt");
+    repo.write("scripts/check-guardrails-diff.ts", "export const checkerVersion = 2;\n");
+    const renameAndSelfEdit = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(renameAndSelfEdit.ok).toBe(false);
+    expect(renameAndSelfEdit.unapprovedFindings.map((f) => f.ruleId)).toContain("test.renamed-out-of-suite");
+    expect(renameAndSelfEdit.unapprovedFindings.map((f) => f.ruleId)).toContain("checker.self-edit");
+    repo.git("reset", "--hard", "HEAD");
+
+    // 5. Scoped Guardrail-Override validation: reject blank, wildcard, nonexistent compensating test, and unrelated/stale overrides.
+    repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 85.0"));
+    repo.write(
+      "docs/workflow/reviews/0.8.7.md",
+      [
+        "# 0.8.7 Check",
+        "",
+        "Guardrail-Override:",
+        "- rule: coverage.threshold.branches",
+        "- change: vitest.config.ts",
+        "- reason: TBD",
+        "- compensating-test: tests/missing.test.ts",
+        "",
+      ].join("\n"),
+    );
+    const badOverride = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(badOverride.ok).toBe(false);
+    expect(badOverride.overrideErrors.length).toBeGreaterThan(0);
+
+    // Valid scoped override passes and still reports overriddenFindings for human review.
+    repo.write(
+      "docs/workflow/reviews/0.8.7.md",
+      [
+        "# 0.8.7 Check",
+        "",
+        "Guardrail-Override:",
+        "- rule: coverage.threshold.branches",
+        "- change: vitest.config.ts",
+        "- reason: Temporarily lowering branches during verified module extraction in 0.8.7.",
+        '- compensating-test: tests/acp/subprocess-policy.test.ts "layer checker:"',
+        "",
+      ].join("\n"),
+    );
+    const approvedOverride = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(approvedOverride.ok).toBe(true);
+    expect(approvedOverride.overriddenFindings).toHaveLength(1);
+
+    // Unrelated/stale override (when vitest.config.ts is reverted) is rejected!
+    repo.git("checkout", "--", "vitest.config.ts");
+    const staleOverride = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(staleOverride.ok).toBe(false);
+    expect(staleOverride.overrideErrors.some((e) => /Stale or unrelated/.test(e.message))).toBe(true);
+  });
+
+  it("makes receipts survive receipt-only and combined commits, keeps unchanged historical receipts valid in later PRs, and rejects amended output, leaks, duplicates, and unrefreshed edits", async () => {
+    const repo = createDisposableRepo();
+    repo.git("checkout", "-b", "feature/receipt-test");
+    repo.write("src/app.ts", "export const ok = 2;\n");
+
+    const hashBeforeCommit = (await computeWorkingTreeHash(repo.root, { env: repo.env })).hash;
+    const headBeforeCommit = repo.git("rev-parse", "HEAD");
+    const receipt = createReceipt({
+      milestone: "0.8.7",
+      scenarioId: "mcp-probe",
+      command: "npm run probe:mcp",
+      platform: "linux-x64",
+      versions: { sgy: "0.8.7", node: "24.0.0" },
+      gitHead: headBeforeCommit,
+      workingTreeHash: hashBeforeCommit,
+      status: "pass",
+      exitCode: 0,
+      result: { lines: ["ok   connect", "PASS"] },
+    });
+
+    const reviewPath = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
+    upsertReviewReceipts(reviewPath, "0.8.7", [receipt]);
+
+    // Untracked local review file is discovered and validated.
+    const localUntracked = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(localUntracked.ok).toBe(true);
+    expect(localUntracked.receiptValidation?.freshReceipts).toHaveLength(1);
+
+    // Commit source first, then make a receipt-only commit: gitHead changes, workingTreeHash still validates!
+    repo.git("add", "src/app.ts");
+    repo.git("commit", "-m", "source change");
+    repo.git("add", "docs/workflow/reviews/0.8.7.md");
+    repo.git("commit", "-m", "record receipt");
+    const afterReceiptCommit = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(afterReceiptCommit.ok).toBe(true);
+    expect(afterReceiptCommit.receiptValidation?.freshReceipts).toHaveLength(1);
+
+    // Merge into master (simulate next PR starting from this base).
+    const mergedSha = repo.git("rev-parse", "HEAD");
+    repo.git("update-ref", "refs/remotes/origin/master", mergedSha);
+
+    // Later PR: change source AND edit Check prose beside the old receipt -> offline verification PASSES.
+    repo.write("src/app.ts", "export const ok = 3;\n");
+    const existingMd = fs.readFileSync(reviewPath, "utf8");
+    fs.writeFileSync(reviewPath, `${existingMd}\nAdditional review note beside old receipt.\n`);
+    const laterProseEdit = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(laterProseEdit.ok).toBe(true);
+    expect(laterProseEdit.receiptValidation?.historicalReceipts).toHaveLength(1);
+    expect(laterProseEdit.receiptValidation?.freshReceipts).toHaveLength(0);
+
+    // Unchanged historical receipt CANNOT satisfy a fresh live route!
+    const sat = evaluateRouteSatisfaction({
+      requiredScenarios: ["mcp-probe"],
+      freshReceipts: (laterProseEdit.receiptValidation?.freshReceipts ?? []).map((r) => r.receipt),
+      historicalReceipts: (laterProseEdit.receiptValidation?.historicalReceipts ?? []).map((r) => r.receipt),
+      currentWorkingTreeHash: laterProseEdit.workingTreeHash!,
+    });
+    expect(sat.ok).toBe(false);
+    expect(sat.entries[0]?.state).toBe("historical");
+
+    // Editing the old receipt's result (even with updated outputSha256) WITHOUT refreshing workingTreeHash MUST FAIL.
+    const editedOldReceipt = createReceipt({
+      milestone: "0.8.7",
+      scenarioId: "mcp-probe",
+      command: "npm run probe:mcp",
+      platform: "linux-x64",
+      versions: { sgy: "0.8.7", node: "24.0.0" },
+      gitHead: headBeforeCommit,
+      workingTreeHash: hashBeforeCommit,
+      status: "pass",
+      exitCode: 0,
+      result: { lines: ["ok   connect", "PASS edited"] },
+    });
+    upsertReviewReceipts(reviewPath, "0.8.7", [editedOldReceipt]);
+    const staleEdit = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(staleEdit.ok).toBe(false);
+    expect(staleEdit.receiptValidation?.findings.some((f) => f.code === "stale_working_tree_hash")).toBe(true);
+
+    // Amending recorded output without updating outputSha256 MUST FAIL.
+    const freshHash = (await computeWorkingTreeHash(repo.root, { env: repo.env })).hash;
+    const validFresh = createReceipt({
+      milestone: "0.8.7",
+      scenarioId: "mcp-probe",
+      command: "npm run probe:mcp",
+      platform: "linux-x64",
+      versions: { sgy: "0.8.7", node: "24.0.0" },
+      gitHead: mergedSha,
+      workingTreeHash: freshHash,
+      status: "pass",
+      exitCode: 0,
+      result: { lines: ["PASS original"] },
+    });
+    const tamperedMd = `# 0.8.7 Check\n\n${formatReceiptBlock(validFresh).replace("PASS original", "PASS tampered")}\n`;
+    fs.writeFileSync(reviewPath, tamperedMd);
+    const tamperedCheck = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(tamperedCheck.ok).toBe(false);
+    expect(tamperedCheck.receiptValidation?.findings.some((f) => f.code === "output_digest_mismatch")).toBe(true);
+
+    // Duplicate IDs and raw machine-path / token leaks MUST FAIL.
+    const leakyRaw = formatReceiptBlock({
+      ...validFresh,
+      result: { summary: "ran in C:\\Users\\alice\\secret" },
+    });
+    fs.writeFileSync(
+      reviewPath,
+      `# 0.8.7 Check\n\n${formatReceiptBlock(validFresh)}\n\n${formatReceiptBlock(validFresh)}\n`,
+    );
+    const dupCheck = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(dupCheck.ok).toBe(false);
+    expect(dupCheck.receiptValidation?.findings.some((f) => f.code === "duplicate_id")).toBe(true);
+
+    fs.writeFileSync(reviewPath, `# 0.8.7 Check\n\n${leakyRaw}\n`);
+    const leakCheck = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(leakCheck.ok).toBe(false);
+    expect(leakCheck.receiptValidation?.findings.some((f) => f.code === "leak_detected")).toBe(true);
+
+    // Removing the review file (post-merge retirement) is allowed.
+    fs.unlinkSync(reviewPath);
+    const retired = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(retired.ok).toBe(true);
+  });
+
+  it("routes mixed UI/store changes, docs-only changes, and unmatched executable paths accurately, and runs verify:live with shim reuse, stale regeneration, Windows visibility, and separated baseline/readiness scores", async () => {
+    // 1. Route selection checks
+    const mixed = planVerificationRoutes([
+      { status: "M", path: "src/ui/Footer.tsx" },
+      { status: "M", path: "src/store/session-store.ts" },
+    ]);
+    expect(mixed.areas).toEqual(expect.arrayContaining(["ui-cli", "store"]));
+    expect(mixed.scenarios).toEqual(
+      expect.arrayContaining(["store-models", "headless-persistence", "pilot-screens", "pilot-screens-compact"]),
+    );
+
+    const nonLayoutUi = planVerificationRoutes([{ status: "M", path: "src/ui/shortcuts.ts" }]);
+    expect(nonLayoutUi.scenarios).toEqual(["pilot-screens"]);
+
+    const docsOnly = planVerificationRoutes([
+      { status: "M", path: "README.md" },
+      { status: "M", path: "docs/PROJECT_SCOPE.md" },
+    ]);
+    expect(docsOnly.scenarios).toEqual([]);
+    expect(docsOnly.unmatchedExecutablePaths).toEqual([]);
+
+    const unmatched = planVerificationRoutes([{ status: "A", path: "tools/new-runner.ts" }]);
+    expect(unmatched.unmatchedExecutablePaths).toEqual(["tools/new-runner.ts"]);
+
+    // 2. Docs-only verify:live needs zero command invocations.
+    const repo = createDisposableRepo();
+    repo.write("README.md", "# updated docs\n");
+    const docsCalls: string[] = [];
+    const docsStdout = makeBufferStream();
+    const docsStderr = makeBufferStream();
+    const docsCode = await runVerifyLive([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      stdout: docsStdout,
+      stderr: docsStderr,
+      runCommand: (cmd, args) => {
+        docsCalls.push(`${cmd} ${args.join(" ")}`);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(docsCode).toBe(0);
+    expect(docsCalls).toEqual([]);
+
+    // 3. Stale receipt regeneration works while reusing offline probe:mcp and keeping baseline/readiness separate;
+    //    on Windows, missing POSIX routes remain visibly unsupported and fail satisfaction.
+    repo.write("src/acp/orchestrator-runner.ts", "export const r = 1;\n");
+    repo.write("src/ui/Footer.tsx", "export const f = 1;\n");
+    const reviewFile = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
+    const staleReceipt = createReceipt({
+      milestone: "0.8.7",
+      scenarioId: "mcp-probe",
+      command: "npm run probe:mcp",
+      platform: "linux-x64",
+      versions: { sgy: "0.8.7", node: "24.0.0" },
+      gitHead: repo.baseSha,
+      workingTreeHash: "a".repeat(64),
+      status: "pass",
+      exitCode: 0,
+      result: { lines: ["PASS old"] },
+    });
+    upsertReviewReceipts(reviewFile, "0.8.7", [staleReceipt]);
+
+    const invocations: string[] = [];
+    const fakeRunner = (cmd: string, args: readonly string[]): CommandExecutionResult => {
+      const full = `${cmd} ${args.join(" ")}`;
+      invocations.push(full);
+      if (full === "npm run probe:mcp") {
+        return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+      }
+      if (full.includes("eval-orchestrator.ts")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            exitCode: 0,
+            profile: "neon-low",
+            agyVersion: "1.5.28",
+            score: {
+              denominator: 6,
+              delegatedCount: 3,
+              explicitSuccess: false,
+              complete: true,
+              ready: false,
+              totals: { completedDelegations: 3, nativeSubagentCases: 0, directEditCases: 1 },
+            },
+            cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+            lifecycle: [{ id: "background-follow-up", status: "ok" }],
+          }),
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "Test Files  1 passed (1)\n", stderr: "" };
+    };
+
+    const winOut = makeBufferStream();
+    const winErr = makeBufferStream();
+    const winCode = await runVerifyLive([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "win32",
+      arch: "x64",
+      stdout: winOut,
+      stderr: winErr,
+      runCommand: fakeRunner,
+    });
+    // Windows cannot satisfy POSIX pilot-screens / pilot-screens-compact, so it stays visible and fails!
+    expect(winCode).toBe(1);
+    expect(invocations.filter((c) => c === "npm run probe:mcp")).toHaveLength(1);
+    const writtenMd = fs.readFileSync(reviewFile, "utf8");
+    const parsedReceipts = parseReviewReceipts(writtenMd, "docs/workflow/reviews/0.8.7.md");
+    const byId = new Map(parsedReceipts.map((b) => [b.receipt?.scenarioId, b.receipt] as const));
+    expect(byId.get("mcp-probe")?.result).toMatchObject({ reusedFromOfflineVerify: true });
+    expect(byId.get("pilot-screens")?.status).toBe("unsupported");
+    expect(byId.get("orchestrator-eval")?.result).toMatchObject({
+      baseline: expect.objectContaining({ complete: true, denominator: 6, delegatedCount: 3 }),
+      readiness: expect.objectContaining({ ready: false, minDelegated: 4 }),
+    });
+
+    // Offline verification still passes on the freshly written receipts (schema, digest, and workingTreeHash valid).
+    const cliOut = makeBufferStream();
+    const cliErr = makeBufferStream();
+    const cliExit = await runCheckGuardrailsCli([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      stdout: cliOut,
+      stderr: cliErr,
+    });
+    expect(cliExit).toBe(0);
+
+    // Stale regeneration NEVER bypasses a guardrail weakening!
+    repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 50.0"));
+    const blockedByWeakening = await runVerifyLive([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommand: fakeRunner,
+    });
+    expect(blockedByWeakening).toBe(1);
+  });
+
+  it("emits shared v1 receipts from probe-agy, eval-orchestrator, and sgy-pilot smoke --receipt", async () => {
+    const context = {
+      milestone: "0.8.7",
+      sgyVersion: "0.8.7",
+      gitHead: "a".repeat(40),
+      workingTreeHash: "b".repeat(64),
+      repoRoot: REPO_ROOT,
+    };
+    const probeReceipt = buildAgyProbeReceipt(
+      { exitCode: 0, version: "1.5.28", quota: { state: "disabled" }, remote: "inactive" } as never,
+      context,
+      false,
+    );
+    expect(probeReceipt.schemaVersion).toBe(1);
+    expect(probeReceipt.scenarioId).toBe("agy-probe");
+    expect(probeReceipt.status).toBe("pass");
+
+    const evalReceipt = buildOrchestratorEvalReceipt(
+      {
+        exitCode: 0,
+        profile: "neon-low",
+        agyVersion: "1.5.28",
+        score: {
+          denominator: 6,
+          delegatedCount: 4,
+          explicitSuccess: true,
+          complete: true,
+          ready: true,
+          duplicateIds: [],
+          missingStep5Ids: [],
+          missingExplicit: false,
+          totals: {
+            attempts: 5,
+            nativeSubagentCases: 0,
+            directEditCases: 0,
+            completedDelegations: 4,
+            builderReuseCases: 1,
+            tokens: "unknown",
+            latencyMs: "unknown",
+          },
+          cases: [],
+        },
+      },
+      context,
+      true,
+    );
+    expect(evalReceipt.schemaVersion).toBe(1);
+    expect(evalReceipt.result).toMatchObject({
+      baseline: expect.objectContaining({ delegatedCount: 4, complete: true }),
+      readiness: expect.objectContaining({ ready: true }),
+    });
+
+    const pilotOut = makeBufferStream();
+    const pilotErr = makeBufferStream();
+    const pilotCode = await runPilotCli(["smoke", "--receipt"], {
+      platform: "win32",
+      stdout: pilotOut,
+      stderr: pilotErr,
+      repoRoot: REPO_ROOT,
+    });
+    expect(pilotCode).toBe(1);
+    const pilotReceipt = JSON.parse(pilotOut.read().trim()) as { schemaVersion: number; status: string };
+    expect(pilotReceipt.schemaVersion).toBe(1);
+    expect(pilotReceipt.status).toBe("unsupported");
   });
 });

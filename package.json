@@ -1,6 +1,6 @@
 {
   "name": "supergravity-cli",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "description": "An improved, keyboard-first terminal UI for Google's Antigravity CLI (agy acp)",
   "license": "MIT",
   "author": "JoaoPedroCS",
@@ -39,7 +39,9 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
-    "verify": "npm run lint && npm run typecheck && npm run build && npm test && npm run probe:mcp && npm run smoke:pilot",
+    "check:guardrails": "tsx scripts/check-guardrails-diff.ts",
+    "verify": "npm run check:guardrails && npm run lint && npm run typecheck && npm run build && npm test && npm run probe:mcp && npm run smoke:pilot",
+    "verify:live": "tsx scripts/verify-live.ts",
     "prepublishOnly": "npm run typecheck && npm run build && npm test",
     "generate:mascot": "tsx scripts/generate-mascot.ts",
     "start": "node dist/cli.js",

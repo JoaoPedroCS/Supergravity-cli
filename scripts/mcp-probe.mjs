@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -8,39 +10,65 @@ const REQUIRED_TOOLS = ["delegate_task", "task_status", "task_cancel"];
 
 function parseArgs(argv) {
   let useSrc = false;
+  let emitReceipt = false;
   let rootArg = null;
+  let workingTreeHash = null;
+  let gitHead = null;
+  let milestone = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--src") {
       useSrc = true;
-    } else if (arg === "--root") {
-      const next = argv[i + 1];
-      if (!next || next.startsWith("--")) {
-        console.log("FAIL args: --root requires a directory path");
-        process.exit(2);
-      }
-      rootArg = next;
-      i += 1;
-    } else if (arg.startsWith("--root=")) {
-      const value = arg.slice("--root=".length);
-      if (!value) {
+    } else if (arg === "--receipt") {
+      emitReceipt = true;
+    } else if (arg === "--root" || arg.startsWith("--root=")) {
+      const value = arg === "--root" ? argv[++i] : arg.slice("--root=".length);
+      if (!value || value.startsWith("--")) {
         console.log("FAIL args: --root requires a directory path");
         process.exit(2);
       }
       rootArg = value;
+    } else if (arg === "--working-tree-hash" || arg.startsWith("--working-tree-hash=")) {
+      workingTreeHash = arg === "--working-tree-hash" ? argv[++i] : arg.slice("--working-tree-hash=".length);
+    } else if (arg === "--git-head" || arg.startsWith("--git-head=")) {
+      gitHead = arg === "--git-head" ? argv[++i] : arg.slice("--git-head=".length);
+    } else if (arg === "--milestone" || arg.startsWith("--milestone=")) {
+      milestone = arg === "--milestone" ? argv[++i] : arg.slice("--milestone=".length);
     } else {
       console.log(`FAIL args: unknown option ${arg}`);
       process.exit(2);
     }
   }
-  return { useSrc, rootArg };
+  return { useSrc, emitReceipt, rootArg, workingTreeHash, gitHead, milestone };
 }
 
-const { useSrc, rootArg } = parseArgs(process.argv.slice(2));
+const { useSrc, emitReceipt, rootArg, workingTreeHash, gitHead, milestone } = parseArgs(process.argv.slice(2));
 const root = rootArg ? path.resolve(rootArg) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourceRoot = path.join(root, useSrc ? "src" : "dist");
 const ext = useSrc ? "ts" : "js";
 const modulePath = path.join(sourceRoot, "acp", `mcp-server.${ext}`);
+const receiptLines = [];
+function logLine(line) {
+  if (emitReceipt) {
+    if (/^(?:ok|PASS|FAIL)\b/.test(line)) receiptLines.push(line);
+  } else {
+    console.log(line);
+  }
+}
+
+function canonicalJson(value) {
+  if (value === null) return "null";
+  if (typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : "null";
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  if (typeof value === "object") {
+    const keys = Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort((a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")));
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+  }
+  return "null";
+}
 
 if (process.env.NODE_DEBUG) {
   // Node reads NODE_DEBUG at startup, so it cannot be turned off from here.
@@ -57,7 +85,7 @@ function clean(value) {
 }
 
 function fail(stage, detail) {
-  console.log(`FAIL ${stage}: ${clean(detail)}`);
+  logLine(`FAIL ${stage}: ${clean(detail)}`);
   process.exitCode = 1;
 }
 
@@ -80,8 +108,8 @@ const server = new mod.OrchestratorMcpServer({
 await server.start();
 const entry = server.buildMcpServerEntry("probe");
 token = entry.env.find((item) => item.name === "SUPERGRAVITY_MCP_TOKEN")?.value ?? "";
-console.log(clean(`shim: ${entry.command} ${entry.args.join(" ")}`));
-console.log(`env:  ${entry.env.map((item) => item.name).join(", ")} (values not shown)`);
+logLine(clean(`shim: ${entry.command} ${entry.args.join(" ")}`));
+logLine(`env:  ${entry.env.map((item) => item.name).join(", ")} (values not shown)`);
 
 const env = { ...process.env };
 for (const item of entry.env) env[item.name] = item.value;
@@ -139,7 +167,7 @@ async function run() {
   const connected = await until(() => events.find((event) => event.event === "connect"));
   if (!connected) return fail("connect", "the shim never authenticated to the bridge");
   if (connected.status !== "ok") return fail("connect", "the bridge rejected the shim's token");
-  console.log("ok   connect");
+  logLine("ok   connect");
 
   send({
     id: 1,
@@ -149,7 +177,7 @@ async function run() {
   const init = await until(() => responses.get(1));
   if (!init) return fail("initialize", "no answer");
   if (init.error) return fail("initialize", JSON.stringify(init.error));
-  console.log(clean(`ok   initialize (asked 2025-06-18, server answered ${init.result?.protocolVersion})`));
+  logLine(clean(`ok   initialize (asked 2025-06-18, server answered ${init.result?.protocolVersion})`));
 
   send({ method: "notifications/initialized" });
   send({ id: 2, method: "tools/list" });
@@ -161,18 +189,42 @@ async function run() {
   if (missing.length > 0) {
     return fail("tools/list", `missing ${missing.join(", ")} (got: ${names.join(", ") || "none"})`);
   }
-  console.log(clean(`ok   tools/list (${names.join(", ")})`));
-  console.log(`PASS the shim reaches the bridge and lists ${REQUIRED_TOOLS.join(", ")}`);
+  logLine(clean(`ok   tools/list (${names.join(", ")})`));
+  logLine(`PASS the shim reaches the bridge and lists ${REQUIRED_TOOLS.join(", ")}`);
 }
 
 try {
   await run();
 } finally {
   if (process.exitCode === 1) {
-    if (exitInfo) console.log(clean(`shim ${exitInfo}`));
-    if (stderr.trim()) console.log(`shim stderr:\n${clean(stderr.trim())}`);
+    if (exitInfo) logLine(clean(`shim ${exitInfo}`));
+    if (stderr.trim()) logLine(`shim stderr:\n${clean(stderr.trim())}`);
   }
   shim.stdin.end();
   if (shim.exitCode === null) shim.kill();
   await server.close();
+  if (emitReceipt) {
+    let pkgVersion = "0.0.0";
+    try {
+      pkgVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version ?? pkgVersion;
+    } catch {}
+    const code = process.exitCode ?? 0;
+    const result = { lines: receiptLines, reusedFromOfflineVerify: false };
+    const receipt = {
+      schemaVersion: 1,
+      milestone: milestone || pkgVersion,
+      scenarioId: "mcp-probe",
+      command: useSrc ? "node --import tsx scripts/mcp-probe.mjs --src" : "npm run probe:mcp",
+      platform: `${process.platform}-${process.arch}`,
+      versions: { sgy: pkgVersion, node: process.versions.node },
+      gitHead: gitHead && /^[0-9a-f]{40}$/i.test(gitHead) ? gitHead.toLowerCase() : "0".repeat(40),
+      workingTreeHash:
+        workingTreeHash && /^[0-9a-f]{64}$/i.test(workingTreeHash) ? workingTreeHash.toLowerCase() : "0".repeat(64),
+      status: code === 0 ? "pass" : "fail",
+      exitCode: code,
+      outputSha256: crypto.createHash("sha256").update(Buffer.from(canonicalJson(result), "utf8")).digest("hex"),
+      result,
+    };
+    console.log(JSON.stringify(receipt));
+  }
 }
