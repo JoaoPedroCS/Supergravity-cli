@@ -256,6 +256,8 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
 ### 0.8.7 Verification guardrails and receipts ([PR #20](https://github.com/JoaoPedroCS/Supergravity-cli/pull/20), `e30a668`, 24 December 2026)
 
 - `npm run verify` checks changes to verification rules and validates new or edited receipts. `npm run verify:live` selects scenarios by changed path and records results in the milestone review. CI runs offline.
+- [PR #21](https://github.com/JoaoPedroCS/Supergravity-cli/pull/21) (`bd09824`) checks the Node floor flag in each CI job and requires evidence for every part of a verification scenario. The standalone MCP probe measures its own commit and input hash. A source probe cannot satisfy the built probe check.
+- Nine of ten [live scenarios](https://github.com/JoaoPedroCS/Supergravity-cli/blob/bd09824dd632ccc0db0a1fc4a0967b09d10cac3b/docs/workflow/reviews/0.8.7.md#verification-of-the-follow-up) passed. The Orchestrator listed its tools, then stopped at `step5-word-count` with `blocked_input` (exit 3). Its delegation baseline and lifecycle checks remain incomplete.
 - Receipts record the commit for provenance and a separate hash of verification inputs. Excluding `docs/workflow/` lets a receipt survive its own commit. An unchanged receipt stays historical.
 - **Difficulties**
   - Vitest counts tests excluded by a name filter as skipped. The aggregate skip count cannot determine whether the selected PTY test ran.

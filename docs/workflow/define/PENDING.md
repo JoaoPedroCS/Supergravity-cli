@@ -4,7 +4,7 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 
 ## 1. Custom Orchestrator
 
-- **Complete the delegation baseline before changing routing.** In 0.8.5 Neon low discovered all three MCP tools. The word-count case stopped on `run_command` and the separate explicit case stopped on the Planner's `call_mcp_tool` before delegation. Investigate how to supervise those requests while preserving fresh consent and Builder-only writes to `hello.txt`. Repeat the [delegation checks](../../MANUAL-TESTS.html#orchestrator). Keep Custom Orchestrator experimental until at least 4 of 6 tasks and the explicit request reach a Builder.
+- **Complete the delegation baseline before changing routing.** In 0.8.5 Neon low discovered all three MCP tools. The word-count case stopped on `run_command` and the separate explicit case stopped on the Planner's `call_mcp_tool` before delegation. In 0.8.7 the live run and a terminal retry both stopped at `step5-word-count` with `blocked_input` (exit 3). The retry showed no approval prompt. Investigate how to supervise those requests while preserving fresh consent and Builder-only writes to `hello.txt`. Repeat the [delegation checks](../../MANUAL-TESTS.html#orchestrator). Keep Custom Orchestrator experimental until at least 4 of 6 tasks and the explicit request reach a Builder.
 - **Follow Joao’s routing rule.** After recording the baseline, remove the one-file exception from `delegate_task`. Builders edit files and run commands, even for small tasks. The Planner answers, plans and reviews. Track native `invoke_subagent` calls separately.
 
 ## 2. Reliability and release
