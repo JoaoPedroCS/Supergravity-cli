@@ -10142,6 +10142,7 @@ describe("live session supervision and file-write probe", () => {
   it("buildLiveDriverOptions injects a disabled QuotaManager and live timeouts and omits callback when unattended", () => {
     const opts = buildLiveDriverOptions({
       workspaceDir: "/tmp/ws",
+      permissionPolicy: { allowFiles: true, allowShell: true, mcp: { servers: { neon: ["run_sql"] } } },
       input: Object.assign(new PassThrough(), { isTTY: false }),
       output: Object.assign(new PassThrough(), { isTTY: false }),
     });
@@ -10151,6 +10152,7 @@ describe("live session supervision and file-write probe", () => {
     expect(LIVE_PERMISSION_DECISION_TIMEOUT_MS).toBe(60_000);
     expect(opts.bootstrapDeps?.quotaManager?.getState().enabled).toBe(false);
     expect(opts.onPermissionRequest).toBeUndefined();
+    expect("permissionPolicy" in opts).toBe(false);
   });
 
   it("terminal supervisor requires per-request challenge consent, restores stdin on all exits, and handles refusal/timeout/stale decisions", async () => {
@@ -10343,6 +10345,282 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}")
       expect(decisions[0]).toMatchObject({ action: "refuse" });
       expect(decisions[1]).toEqual({ action: "approve", optionId: "once" });
       expect(decisions[2]).toMatchObject({ action: "refuse", reason: expect.stringMatching(/timed out/i) });
+    },
+    20_000,
+  );
+
+  it("terminal supervisor enforces supervised permission policies for file/shell/MCP/tool, emits sanitized auto-refusal notices, and cleans up stdin", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-sup-policy-"));
+    onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(ws, "sub"), { recursive: true });
+
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    const chunks: string[] = [];
+    output.on("data", (c) => chunks.push(String(c)));
+
+    const extractChallenges = () =>
+      [...chunks.join("").matchAll(/Approve allow_once\? Enter ([a-f0-9]{6}) to approve/g)].map((m) => m[1]!);
+
+    const abortController = new AbortController();
+    const supervisor = createTerminalPermissionSupervisor({
+      workspaceDir: ws,
+      allowedRelativePaths: ["allowed.txt"],
+      permissionPolicy: (req) => {
+        if (req.requestId === "deny-by-callback") return null;
+        return {
+          allowFiles: true,
+          allowShell: true,
+          mcp: {
+            servers: { "t3-code": ["delegate_task"] },
+            directTools: ["task_status"],
+          },
+          allowedTools: ["search_web"],
+        };
+      },
+      input,
+      output,
+      timeoutMs: 500,
+      signal: abortController.signal,
+    });
+    expect(supervisor).toBeDefined();
+
+    const makeReq = (overrides: Partial<DriverPermissionProposal>): DriverPermissionProposal => ({
+      sessionId: "sess-p",
+      requestId: "req-1",
+      toolCallId: "tc-1",
+      options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      proposal: {
+        sessionId: sid("sess-p"),
+        toolCallId: overrides.toolCallId ?? "tc-1",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      },
+      ...overrides,
+    });
+
+    const filePending = supervisor!(
+      makeReq({ requestId: "req-file", name: "write_file", rawInput: { path: "allowed.txt" } }),
+    );
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    expect(chunks.join("")).toContain("[permission] kind=file session=sess-p tool=write_file");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(filePending).resolves.toEqual({ action: "approve", optionId: "once" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    chunks.length = 0;
+    await expect(
+      supervisor!(makeReq({ requestId: "req-disallowed-file", name: "write_file", rawInput: { path: "other.txt" } })),
+    ).resolves.toMatchObject({ action: "refuse", reason: expect.stringContaining("disallowed_path") });
+    expect(chunks.join("")).toBe(
+      "[permission] auto-refused session=sess-p tool=write_file id=tc-1 reason=disallowed_path\n",
+    );
+
+    chunks.length = 0;
+    const shellPending = supervisor!(
+      makeReq({
+        requestId: "req-shell",
+        name: "run_command",
+        rawInput: { command: ["echo", "hello\u001b[31m world"], cwd: "sub" },
+      }),
+    );
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    const shellPrompt = chunks.join("");
+    expect(shellPrompt).toContain("[permission] kind=shell session=sess-p tool=run_command");
+    expect(shellPrompt).toContain("warning: UNCONFINED SHELL EXECUTION");
+    expect(shellPrompt).toContain("argv:");
+    expect(shellPrompt).toContain(`cwd: ${path.join(fs.realpathSync(ws), "sub")}`);
+    expect(shellPrompt).toContain("\\u001b[31m");
+    expect(shellPrompt).not.toContain("\u001b");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(shellPending).resolves.toEqual({ action: "approve", optionId: "once" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    chunks.length = 0;
+    const mcpPending = supervisor!(
+      makeReq({
+        requestId: "req-mcp",
+        name: "call_mcp_tool",
+        rawInput: { serverName: "t3-code", toolName: "delegate_task", arguments: { task: "x" } },
+      }),
+    );
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    const mcpPrompt = chunks.join("");
+    expect(mcpPrompt).toContain("[permission] kind=mcp session=sess-p tool=call_mcp_tool");
+    expect(mcpPrompt).toContain("mcp: server=t3-code tool=delegate_task via=wrapper");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(mcpPending).resolves.toEqual({ action: "approve", optionId: "once" });
+    expect(input.listenerCount("data")).toBe(0);
+
+    chunks.length = 0;
+    const directPending = supervisor!(makeReq({ requestId: "req-direct", name: "task_status", rawInput: { id: "1" } }));
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    expect(chunks.join("")).toContain("mcp: server=(unqualified) tool=task_status via=direct");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(directPending).resolves.toEqual({ action: "approve", optionId: "once" });
+
+    chunks.length = 0;
+    const toolPending = supervisor!(
+      makeReq({ requestId: "req-tool", name: "search_web", rawInput: { query: "vitest" } }),
+    );
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    expect(chunks.join("")).toContain("[permission] kind=tool session=sess-p tool=search_web");
+    expect(chunks.join("")).toContain("allowedTool: search_web");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(toolPending).resolves.toEqual({ action: "approve", optionId: "once" });
+
+    chunks.length = 0;
+    await expect(
+      supervisor!(
+        makeReq({
+          requestId: "deny-by-callback",
+          sessionId: "sess\u001b[31m\ninject",
+          toolCallId: "tc\r\n2",
+          name: "bad\ntool",
+        }),
+      ),
+    ).resolves.toEqual({ action: "refuse", reason: "Permission request rejected by supervisor policy" });
+    const notice = chunks.join("");
+    expect(notice).toBe(
+      "[permission] auto-refused session=sess\\u001b[31m\\ninject tool=bad\\ntool id=tc\\r\\n2 reason=policy_denied\n",
+    );
+    expect(notice.split("\n")).toHaveLength(2);
+    expect(notice).not.toContain("\u001b");
+
+    chunks.length = 0;
+    abortController.abort();
+    await expect(
+      supervisor!(makeReq({ requestId: "req-aborted", name: "write_file", rawInput: { path: "allowed.txt" } })),
+    ).resolves.toMatchObject({ action: "refuse", reason: "Permission supervisor aborted" });
+    expect(chunks.join("")).toBe("");
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+  });
+
+  it.runIf(isPosix && hasCommand("python3"))(
+    "terminal supervisor rejects stale kernel PTY input on shell prompt, approves fresh shell and MCP challenges, and auto-refuses unallowlisted MCP",
+    async () => {
+      const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-pty-policy-"));
+      onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+
+      const liveSessionUrl = new URL("../../scripts/lib/live-session.ts", import.meta.url).href;
+      const childScript = path.join(ws, "pty-policy-child.mjs");
+      fs.writeFileSync(
+        childScript,
+        `import { createTerminalPermissionSupervisor } from ${JSON.stringify(liveSessionUrl)};
+const supervisor = createTerminalPermissionSupervisor({
+  workspaceDir: ${JSON.stringify(ws)},
+  permissionPolicy: {
+    allowShell: true,
+    mcp: { servers: { "t3-code": ["delegate_task"] } },
+  },
+  timeoutMs: 2500,
+});
+const makeReq = (requestId, name, rawInput) => ({
+  sessionId: "sess-pty-pol",
+  requestId,
+  toolCallId: "tc-" + requestId,
+  name,
+  rawInput,
+  options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+  proposal: {
+    sessionId: "sess-pty-pol",
+    toolCallId: "tc-" + requestId,
+    options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+  },
+});
+const d1 = await supervisor(makeReq("sh1", "run_command", { command: "echo stale" }));
+const d2 = await supervisor(makeReq("sh2", "run_command", { command: "echo approved" }));
+const d3 = await supervisor(makeReq("mcp1", "call_mcp_tool", { serverName: "t3-code", toolName: "delegate_task", arguments: { task: "ok" } }));
+const d4 = await supervisor(makeReq("mcp2", "call_mcp_tool", { serverName: "other", toolName: "evil" }));
+process.stdout.write(JSON.stringify([d1, d2, d3, d4]) + "\\n");
+`,
+        "utf8",
+      );
+
+      const pyDriver = `
+import os, pty, re, select, subprocess, sys, time
+
+master, slave = pty.openpty()
+os.write(master, b"y\\n")
+time.sleep(0.2)
+
+proc = subprocess.Popen(
+    sys.argv[1:],
+    stdin=slave,
+    stdout=subprocess.PIPE,
+    stderr=slave,
+    close_fds=True,
+)
+os.close(slave)
+
+buf = b""
+approved = set()
+deadline = time.monotonic() + 15.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            chunk = b""
+        if chunk:
+            buf += chunk
+            matches = re.findall(rb"Approve allow_once\\? Enter ([a-f0-9]{6}) to approve", buf)
+            for idx in (1, 2):
+                if len(matches) > idx and idx not in approved:
+                    approved.add(idx)
+                    os.write(master, matches[idx] + b"\\n")
+    if proc.poll() is not None:
+        break
+
+while True:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if not r:
+        break
+    try:
+        chunk = os.read(master, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+
+os.close(master)
+out = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
+rc = proc.wait(timeout=2) if proc.poll() is None else proc.returncode
+pty_text = buf.decode("utf-8", "replace")
+sys.stdout.write(f"RC={rc}\\nOUT={out}---PTY---\\n{pty_text}")
+`;
+
+      const result = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
+        const proc = nodeSpawn("python3", ["-c", pyDriver, process.execPath, "--import", "tsx", childScript], {
+          cwd: process.cwd(),
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        proc.stdout.on("data", (d) => (stdout += String(d)));
+        proc.stderr.on("data", (d) => (stderr += String(d)));
+        proc.on("error", reject);
+        proc.on("close", (code) => resolve({ stdout, stderr, code }));
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("RC=0\n");
+      const [beforePty = "", ptyText = ""] = result.stdout.split("---PTY---\n");
+      const jsonLine = beforePty.split("OUT=")[1]?.trim() ?? "";
+      const decisions = JSON.parse(jsonLine) as DriverPermissionDecision[];
+      expect(decisions[0]).toMatchObject({ action: "refuse" });
+      expect(decisions[1]).toEqual({ action: "approve", optionId: "once" });
+      expect(decisions[2]).toEqual({ action: "approve", optionId: "once" });
+      expect(decisions[3]).toMatchObject({ action: "refuse", reason: expect.stringContaining("mcp_not_allowed") });
+      expect(ptyText).toContain("warning: UNCONFINED SHELL EXECUTION");
+      expect(ptyText).toContain("mcp: server=t3-code tool=delegate_task via=wrapper");
+      expect(ptyText).toContain(
+        "[permission] auto-refused session=sess-pty-pol tool=call_mcp_tool id=tc-mcp2 reason=mcp_not_allowed",
+      );
     },
     20_000,
   );

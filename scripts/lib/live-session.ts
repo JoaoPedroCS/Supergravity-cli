@@ -37,46 +37,258 @@ const PATH_INPUT_KEYS = new Set([
 ]);
 
 const SHELL_INPUT_KEYS = new Set(["command", "cmd", "commandline", "command_line", "script"]);
-const SHELL_TOOL_RE = /(?:^|[^a-z0-9])(run_command|shell|bash|sh|zsh|powershell|cmd|exec|terminal)(?:$|[^a-z0-9])/i;
+const CWD_INPUT_KEYS = new Set([
+  "cwd",
+  "workdir",
+  "workingdir",
+  "working_dir",
+  "workingdirectory",
+  "working_directory",
+]);
+const MCP_SERVER_KEYS = new Set(["servername", "server_name", "server"]);
+const MCP_TOOL_KEYS = new Set(["toolname", "tool_name", "tool"]);
+const MCP_ARG_KEYS = new Set(["arguments", "args"]);
+
+const SHELL_NAME_RE = /(?:^|[^a-z0-9])(run_command|shell|bash|sh|zsh|powershell|cmd|exec|terminal)(?:$|[^a-z0-9])/i;
+const SHELL_TITLE_RE =
+  /(?:^|[^a-z0-9._/-])(run_command|shell|bash|sh|zsh|powershell|cmd|exec|terminal)(?:$|[^a-z0-9._/-])/i;
+const MCP_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$/;
 
 export type PermissionTargetResult =
   | { ok: true; resolvedPath: string; relativePath: string }
   | {
       ok: false;
-      reason: "shell_not_inferred" | "ambiguous_path" | "escaping_path" | "linked_path" | "disallowed_path";
+      reason:
+        | "shell_not_inferred"
+        | "mcp_not_inferred"
+        | "ambiguous_path"
+        | "escaping_path"
+        | "linked_path"
+        | "disallowed_path";
     };
 
-function extractCandidatePaths(request: DriverPermissionProposal): { paths: string[]; isShell: boolean } {
-  const found: string[] = [];
-  let isShell = false;
+export interface McpPermissionAllowlist {
+  servers?: Readonly<Record<string, readonly string[]>>;
+  directTools?: readonly string[];
+}
 
-  const toolLabel = `${request.name ?? ""} ${request.title ?? ""}`;
-  if (SHELL_TOOL_RE.test(toolLabel)) {
-    isShell = true;
-  }
+export interface SupervisedPermissionPolicy {
+  allowFiles?: boolean;
+  allowedRelativePaths?: readonly string[];
+  allowShell?: boolean;
+  mcp?: McpPermissionAllowlist;
+  allowedTools?: readonly string[];
+}
 
-  if (request.content) {
-    for (const item of request.content) {
-      if (item.kind === "diff" && item.path.trim()) {
-        found.push(item.path.trim());
-      }
+export type SupervisedPermissionPolicyResolver =
+  SupervisedPermissionPolicy | ((request: DriverPermissionProposal) => SupervisedPermissionPolicy | null);
+
+export type SupervisedPermissionSubject =
+  | { kind: "file"; resolvedPath: string; relativePath: string }
+  | { kind: "shell"; command: string; argv?: readonly string[]; cwd?: string; relativeCwd?: string }
+  | { kind: "mcp"; server?: string; tool: string; via: "wrapper" | "prefixed" | "direct" }
+  | { kind: "tool"; toolName: string; cwd?: string; relativeCwd?: string };
+
+export type SupervisedPermissionRejectionReason =
+  | "invalid_workspace"
+  | "files_not_allowed"
+  | "ambiguous_path"
+  | "escaping_path"
+  | "linked_path"
+  | "disallowed_path"
+  | "shell_not_allowed"
+  | "shell_missing_command"
+  | "shell_conflicting_command"
+  | "shell_conflicting_input"
+  | "ambiguous_cwd"
+  | "escaping_cwd"
+  | "linked_cwd"
+  | "mcp_not_allowed"
+  | "mcp_invalid"
+  | "mcp_conflicting_input"
+  | "tool_not_allowed";
+
+export type SupervisedPermissionResolution =
+  { ok: true; subject: SupervisedPermissionSubject } | { ok: false; reason: SupervisedPermissionRejectionReason };
+
+function isValidMcpIdentifier(value: string): boolean {
+  return MCP_IDENTIFIER_RE.test(value);
+}
+
+function hasDefinedKeyInSet(rawInput: unknown, keys: ReadonlySet<string>): boolean {
+  if (!isRecord(rawInput)) return false;
+  for (const [key, value] of Object.entries(rawInput)) {
+    if (value !== undefined && keys.has(key.toLowerCase())) {
+      return true;
     }
   }
+  return false;
+}
 
-  if (isRecord(request.rawInput)) {
+function hasExplicitMcpKey(rawInput: unknown): boolean {
+  return hasDefinedKeyInSet(rawInput, MCP_SERVER_KEYS) || hasDefinedKeyInSet(rawInput, MCP_TOOL_KEYS);
+}
+
+function hasDiffContent(request: DriverPermissionProposal): boolean {
+  return Boolean(request.content?.some((item) => item.kind === "diff"));
+}
+
+function isShellToolName(name: string | undefined): boolean {
+  return Boolean(name && SHELL_NAME_RE.test(name));
+}
+
+function isShellRequest(request: DriverPermissionProposal): boolean {
+  if (isShellToolName(request.name)) return true;
+  if (!request.name?.trim() && request.title && SHELL_TITLE_RE.test(request.title)) return true;
+  return hasDefinedKeyInSet(request.rawInput, SHELL_INPUT_KEYS);
+}
+
+function hasFileSignal(request: DriverPermissionProposal): boolean {
+  return hasDiffContent(request) || hasDefinedKeyInSet(request.rawInput, PATH_INPUT_KEYS);
+}
+
+function isMcpServerToolAllowed(mcp: McpPermissionAllowlist, server: string, tool: string): boolean {
+  if (!mcp.servers || !Object.hasOwn(mcp.servers, server)) {
+    return false;
+  }
+  const allowedTools = mcp.servers[server];
+  return Array.isArray(allowedTools) && allowedTools.includes(tool);
+}
+
+function isDirectMcpToolMatch(mcp: McpPermissionAllowlist | undefined, name: string | undefined): boolean {
+  if (!mcp?.directTools || !name || !isValidMcpIdentifier(name)) {
+    return false;
+  }
+  return mcp.directTools.includes(name);
+}
+
+function isMcpSignal(request: DriverPermissionProposal): boolean {
+  const name = request.name;
+  if (name === "call_mcp_tool") return true;
+  if (typeof name === "string" && (name.startsWith("mcp__") || name.includes(":"))) return true;
+  return hasExplicitMcpKey(request.rawInput);
+}
+
+function resolveMcpSubject(
+  request: DriverPermissionProposal,
+  policy: SupervisedPermissionPolicy,
+): SupervisedPermissionResolution | null {
+  const name = request.name;
+  const mcp = policy.mcp;
+  const explicitSignal = isMcpSignal(request);
+  const directMatch = !explicitSignal && isDirectMcpToolMatch(mcp, name);
+
+  if (!explicitSignal && !directMatch) {
+    return null;
+  }
+  if (!mcp) {
+    return { ok: false, reason: "mcp_not_allowed" };
+  }
+
+  if (name === "call_mcp_tool") {
+    if (!isRecord(request.rawInput)) {
+      return { ok: false, reason: "mcp_invalid" };
+    }
+    if (hasDiffContent(request)) {
+      return { ok: false, reason: "mcp_conflicting_input" };
+    }
+
+    const serverValues: unknown[] = [];
+    const toolValues: unknown[] = [];
+    let argKeyCount = 0;
+
     for (const [key, value] of Object.entries(request.rawInput)) {
-      if (typeof value !== "string" || !value.trim()) continue;
+      if (value === undefined) continue;
       const lower = key.toLowerCase();
-      if (SHELL_INPUT_KEYS.has(lower)) {
-        isShell = true;
-      }
-      if (PATH_INPUT_KEYS.has(lower)) {
-        found.push(value.trim());
+      if (MCP_SERVER_KEYS.has(lower)) {
+        serverValues.push(value);
+      } else if (MCP_TOOL_KEYS.has(lower)) {
+        toolValues.push(value);
+      } else if (MCP_ARG_KEYS.has(lower)) {
+        argKeyCount += 1;
+      } else {
+        return { ok: false, reason: "mcp_conflicting_input" };
       }
     }
+
+    if (serverValues.length > 1 || toolValues.length > 1 || argKeyCount > 1) {
+      return { ok: false, reason: "mcp_conflicting_input" };
+    }
+    if (serverValues.length !== 1 || toolValues.length !== 1) {
+      return { ok: false, reason: "mcp_invalid" };
+    }
+
+    const [server] = serverValues;
+    const [tool] = toolValues;
+    if (
+      typeof server !== "string" ||
+      typeof tool !== "string" ||
+      !isValidMcpIdentifier(server) ||
+      !isValidMcpIdentifier(tool)
+    ) {
+      return { ok: false, reason: "mcp_invalid" };
+    }
+    if (!isMcpServerToolAllowed(mcp, server, tool)) {
+      return { ok: false, reason: "mcp_not_allowed" };
+    }
+    return { ok: true, subject: { kind: "mcp", server, tool, via: "wrapper" } };
   }
 
-  return { paths: found, isShell };
+  if (typeof name === "string" && (name.startsWith("mcp__") || name.includes(":"))) {
+    const isDoubleUnderscore = name.startsWith("mcp__");
+    const parts = name.split(isDoubleUnderscore ? "__" : ":");
+    const server = isDoubleUnderscore
+      ? parts.length === 3
+        ? parts[1]
+        : undefined
+      : parts.length === 2
+        ? parts[0]
+        : undefined;
+    const tool = isDoubleUnderscore
+      ? parts.length === 3
+        ? parts[2]
+        : undefined
+      : parts.length === 2
+        ? parts[1]
+        : undefined;
+
+    if (!server || !tool || !isValidMcpIdentifier(server) || !isValidMcpIdentifier(tool)) {
+      return { ok: false, reason: "mcp_invalid" };
+    }
+    if (
+      hasDefinedKeyInSet(request.rawInput, SHELL_INPUT_KEYS) ||
+      hasExplicitMcpKey(request.rawInput) ||
+      hasDiffContent(request)
+    ) {
+      return { ok: false, reason: "mcp_conflicting_input" };
+    }
+    if (!isMcpServerToolAllowed(mcp, server, tool)) {
+      return { ok: false, reason: "mcp_not_allowed" };
+    }
+    return { ok: true, subject: { kind: "mcp", server, tool, via: "prefixed" } };
+  }
+
+  if (explicitSignal) {
+    return { ok: false, reason: name?.trim() ? "mcp_conflicting_input" : "mcp_invalid" };
+  }
+
+  const directTool = name!;
+  if (
+    isShellToolName(directTool) ||
+    hasDefinedKeyInSet(request.rawInput, SHELL_INPUT_KEYS) ||
+    hasExplicitMcpKey(request.rawInput) ||
+    hasDiffContent(request)
+  ) {
+    return { ok: false, reason: "mcp_conflicting_input" };
+  }
+  return { ok: true, subject: { kind: "mcp", tool: directTool, via: "direct" } };
+}
+
+function formatShellArg(arg: string): string {
+  if (arg.length === 0 || /[\s"\\]/.test(arg)) {
+    return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  }
+  return arg;
 }
 
 function normalizeCandidatePath(rawPath: string, unresolvedWorkspace: string, realWorkspace: string): string {
@@ -109,23 +321,225 @@ function hasSymlinkComponent(targetPath: string, rootDir: string): boolean {
   return false;
 }
 
-export function resolvePermissionTarget(
+function resolveRealWorkspace(workspaceDir: string): { unresolved: string; real: string } | null {
+  try {
+    const unresolved = path.resolve(workspaceDir);
+    const real = fs.realpathSync(unresolved);
+    if (!fs.statSync(real).isDirectory()) {
+      return null;
+    }
+    return { unresolved, real };
+  } catch {
+    return null;
+  }
+}
+
+type ExplicitCwdResult =
+  | { present: false }
+  | { present: true; ok: true; cwd: string; relativeCwd: string }
+  | { present: true; ok: false; reason: "invalid_workspace" | "ambiguous_cwd" | "escaping_cwd" | "linked_cwd" };
+
+function resolveExplicitCwd(request: DriverPermissionProposal, workspaceDir: string): ExplicitCwdResult {
+  if (!isRecord(request.rawInput)) {
+    return { present: false };
+  }
+  const rawCwds: unknown[] = [];
+  for (const [key, value] of Object.entries(request.rawInput)) {
+    if (value !== undefined && CWD_INPUT_KEYS.has(key.toLowerCase())) {
+      rawCwds.push(value);
+    }
+  }
+  if (rawCwds.length === 0) {
+    return { present: false };
+  }
+
+  const trimmedCwds: string[] = [];
+  for (const value of rawCwds) {
+    if (typeof value !== "string" || !value.trim()) {
+      return { present: true, ok: false, reason: "ambiguous_cwd" };
+    }
+    trimmedCwds.push(value.trim());
+  }
+
+  const workspace = resolveRealWorkspace(workspaceDir);
+  if (!workspace) {
+    return { present: true, ok: false, reason: "invalid_workspace" };
+  }
+
+  const uniqueCwds = new Set(
+    trimmedCwds.map((raw) => normalizeCandidatePath(raw, workspace.unresolved, workspace.real)),
+  );
+  if (uniqueCwds.size !== 1) {
+    return { present: true, ok: false, reason: "ambiguous_cwd" };
+  }
+
+  const resolvedCwd = [...uniqueCwds][0]!;
+  if (!isResolvedPathUnderRoot(resolvedCwd, workspace.real)) {
+    return { present: true, ok: false, reason: "escaping_cwd" };
+  }
+  if (hasSymlinkComponent(resolvedCwd, workspace.real)) {
+    return { present: true, ok: false, reason: "linked_cwd" };
+  }
+
+  const stat = fs.lstatSync(resolvedCwd, { throwIfNoEntry: false });
+  if (!stat || !stat.isDirectory()) {
+    return { present: true, ok: false, reason: "ambiguous_cwd" };
+  }
+
+  try {
+    const realCwd = fs.realpathSync(resolvedCwd);
+    if (!isResolvedPathUnderRoot(realCwd, workspace.real)) {
+      return { present: true, ok: false, reason: "escaping_cwd" };
+    }
+  } catch {
+    return { present: true, ok: false, reason: "escaping_cwd" };
+  }
+
+  const rel = path.relative(workspace.real, resolvedCwd);
+  return { present: true, ok: true, cwd: resolvedCwd, relativeCwd: rel === "" ? "." : rel };
+}
+
+function resolveShellSubject(
   request: DriverPermissionProposal,
   workspaceDir: string,
-  options?: { allowedRelativePaths?: readonly string[] },
-): PermissionTargetResult {
-  const { paths, isShell } = extractCandidatePaths(request);
-  if (isShell) {
-    return { ok: false, reason: "shell_not_inferred" };
+  policy: SupervisedPermissionPolicy,
+): SupervisedPermissionResolution {
+  if (!policy.allowShell) {
+    return { ok: false, reason: "shell_not_allowed" };
   }
-  if (paths.length === 0) {
+  if (hasFileSignal(request)) {
+    return { ok: false, reason: "shell_conflicting_input" };
+  }
+
+  const commandValues: unknown[] = [];
+  if (isRecord(request.rawInput)) {
+    for (const [key, value] of Object.entries(request.rawInput)) {
+      if (value !== undefined && SHELL_INPUT_KEYS.has(key.toLowerCase())) {
+        commandValues.push(value);
+      }
+    }
+  }
+
+  if (commandValues.length > 1) {
+    return { ok: false, reason: "shell_conflicting_command" };
+  }
+  if (commandValues.length === 0) {
+    return { ok: false, reason: "shell_missing_command" };
+  }
+
+  const rawCommand = commandValues[0];
+  let command: string;
+  let argv: readonly string[] | undefined;
+
+  if (typeof rawCommand === "string") {
+    const trimmed = rawCommand.trim();
+    if (!trimmed) {
+      return { ok: false, reason: "shell_missing_command" };
+    }
+    command = trimmed;
+  } else if (Array.isArray(rawCommand)) {
+    if (
+      rawCommand.length === 0 ||
+      !rawCommand.every((entry): entry is string => typeof entry === "string") ||
+      !rawCommand[0]!.trim()
+    ) {
+      return { ok: false, reason: "shell_missing_command" };
+    }
+    argv = [...rawCommand];
+    command = argv.map(formatShellArg).join(" ");
+  } else {
+    return { ok: false, reason: "shell_missing_command" };
+  }
+
+  const cwdResult = resolveExplicitCwd(request, workspaceDir);
+  if (cwdResult.present && !cwdResult.ok) {
+    return { ok: false, reason: cwdResult.reason };
+  }
+
+  return {
+    ok: true,
+    subject: {
+      kind: "shell",
+      command,
+      ...(argv ? { argv } : {}),
+      ...(cwdResult.present ? { cwd: cwdResult.cwd, relativeCwd: cwdResult.relativeCwd } : {}),
+    },
+  };
+}
+
+function extractFilePaths(request: DriverPermissionProposal): { paths: string[]; hasInvalid: boolean } {
+  const paths: string[] = [];
+  let hasInvalid = false;
+
+  if (request.content) {
+    for (const item of request.content) {
+      if (item.kind === "diff") {
+        const trimmed = item.path.trim();
+        if (!trimmed) {
+          hasInvalid = true;
+        } else {
+          paths.push(trimmed);
+        }
+      }
+    }
+  }
+
+  if (isRecord(request.rawInput)) {
+    for (const [key, value] of Object.entries(request.rawInput)) {
+      if (value === undefined || !PATH_INPUT_KEYS.has(key.toLowerCase())) continue;
+      if (typeof value !== "string" || !value.trim()) {
+        hasInvalid = true;
+      } else {
+        paths.push(value.trim());
+      }
+    }
+  }
+
+  return { paths, hasInvalid };
+}
+
+type FileSubjectResult =
+  | { ok: true; resolvedPath: string; relativePath: string }
+  | {
+      ok: false;
+      reason:
+        | "invalid_workspace"
+        | "ambiguous_path"
+        | "escaping_path"
+        | "linked_path"
+        | "disallowed_path"
+        | "ambiguous_cwd"
+        | "escaping_cwd"
+        | "linked_cwd";
+    };
+
+function resolveFileTargetInternal(
+  request: DriverPermissionProposal,
+  workspaceDir: string,
+  allowedRelativePaths?: readonly string[],
+): FileSubjectResult {
+  const { paths, hasInvalid } = extractFilePaths(request);
+  if (hasInvalid || paths.length === 0) {
     return { ok: false, reason: "ambiguous_path" };
   }
 
-  const unresolvedWorkspace = path.resolve(workspaceDir);
-  const realWorkspace = fs.realpathSync(unresolvedWorkspace);
+  const workspace = resolveRealWorkspace(workspaceDir);
+  if (!workspace) {
+    return { ok: false, reason: "invalid_workspace" };
+  }
+
+  const cwdResult = resolveExplicitCwd(request, workspaceDir);
+  if (cwdResult.present) {
+    if (!cwdResult.ok) {
+      return { ok: false, reason: cwdResult.reason };
+    }
+    if (cwdResult.relativeCwd !== ".") {
+      return { ok: false, reason: "ambiguous_path" };
+    }
+  }
+
   const uniqueResolved = new Set(
-    paths.map((rawPath) => normalizeCandidatePath(rawPath, unresolvedWorkspace, realWorkspace)),
+    paths.map((rawPath) => normalizeCandidatePath(rawPath, workspace.unresolved, workspace.real)),
   );
   if (uniqueResolved.size !== 1) {
     return { ok: false, reason: "ambiguous_path" };
@@ -133,15 +547,15 @@ export function resolvePermissionTarget(
 
   const resolvedPath = [...uniqueResolved][0]!;
 
-  if (!isResolvedPathUnderRoot(resolvedPath, realWorkspace)) {
+  if (!isResolvedPathUnderRoot(resolvedPath, workspace.real)) {
     return { ok: false, reason: "escaping_path" };
   }
 
-  if (resolvedPath === realWorkspace) {
+  if (resolvedPath === workspace.real) {
     return { ok: false, reason: "ambiguous_path" };
   }
 
-  if (hasSymlinkComponent(resolvedPath, realWorkspace)) {
+  if (hasSymlinkComponent(resolvedPath, workspace.real)) {
     return { ok: false, reason: "linked_path" };
   }
 
@@ -151,19 +565,109 @@ export function resolvePermissionTarget(
   }
   try {
     const realParent = fs.realpathSync(existingParent);
-    if (!isResolvedPathUnderRoot(realParent, realWorkspace)) {
+    if (!isResolvedPathUnderRoot(realParent, workspace.real)) {
       return { ok: false, reason: "escaping_path" };
     }
   } catch {
     return { ok: false, reason: "escaping_path" };
   }
 
-  const relativePath = path.relative(realWorkspace, resolvedPath);
-  if (options?.allowedRelativePaths && !options.allowedRelativePaths.includes(relativePath)) {
+  const relativePath = path.relative(workspace.real, resolvedPath);
+  if (allowedRelativePaths && !allowedRelativePaths.includes(relativePath)) {
     return { ok: false, reason: "disallowed_path" };
   }
 
   return { ok: true, resolvedPath, relativePath };
+}
+
+export function resolvePermissionTarget(
+  request: DriverPermissionProposal,
+  workspaceDir: string,
+  options?: { allowedRelativePaths?: readonly string[] },
+): PermissionTargetResult {
+  if (isMcpSignal(request)) {
+    return { ok: false, reason: "mcp_not_inferred" };
+  }
+  if (isShellRequest(request)) {
+    return { ok: false, reason: "shell_not_inferred" };
+  }
+
+  const result = resolveFileTargetInternal(request, workspaceDir, options?.allowedRelativePaths);
+  if (result.ok) {
+    return result;
+  }
+  switch (result.reason) {
+    case "escaping_cwd":
+    case "invalid_workspace":
+      return { ok: false, reason: "escaping_path" };
+    case "linked_cwd":
+      return { ok: false, reason: "linked_path" };
+    case "ambiguous_cwd":
+      return { ok: false, reason: "ambiguous_path" };
+    default:
+      return { ok: false, reason: result.reason };
+  }
+}
+
+export function resolveSupervisedPermissionSubject(
+  request: DriverPermissionProposal,
+  workspaceDir: string,
+  policy: SupervisedPermissionPolicy,
+): SupervisedPermissionResolution {
+  const mcpResolution = resolveMcpSubject(request, policy);
+  if (mcpResolution) {
+    return mcpResolution;
+  }
+
+  if (isShellRequest(request)) {
+    return resolveShellSubject(request, workspaceDir, policy);
+  }
+
+  if (hasFileSignal(request)) {
+    if (!policy.allowFiles) {
+      return { ok: false, reason: "files_not_allowed" };
+    }
+    const fileResult = resolveFileTargetInternal(request, workspaceDir, policy.allowedRelativePaths);
+    if (!fileResult.ok) {
+      return fileResult;
+    }
+    return {
+      ok: true,
+      subject: {
+        kind: "file",
+        resolvedPath: fileResult.resolvedPath,
+        relativePath: fileResult.relativePath,
+      },
+    };
+  }
+
+  const rawToolName = request.name;
+  if (
+    typeof rawToolName === "string" &&
+    rawToolName.length > 0 &&
+    rawToolName !== "*" &&
+    rawToolName.trim() === rawToolName &&
+    policy.allowedTools?.includes(rawToolName)
+  ) {
+    const cwdResult = resolveExplicitCwd(request, workspaceDir);
+    if (cwdResult.present && !cwdResult.ok) {
+      return { ok: false, reason: cwdResult.reason };
+    }
+    return {
+      ok: true,
+      subject: {
+        kind: "tool",
+        toolName: rawToolName,
+        ...(cwdResult.present ? { cwd: cwdResult.cwd, relativeCwd: cwdResult.relativeCwd } : {}),
+      },
+    };
+  }
+
+  if (policy.allowFiles) {
+    return { ok: false, reason: "ambiguous_path" };
+  }
+
+  return { ok: false, reason: "tool_not_allowed" };
 }
 
 function escapeMultiline(text: string): string {
@@ -175,17 +679,42 @@ function escapeMultiline(text: string): string {
 
 function formatPermissionPrompt(
   request: DriverPermissionProposal,
-  target: PermissionTargetResult,
+  subject: SupervisedPermissionSubject,
   challenge: string,
 ): string {
   const lines: string[] = [
     "",
-    `[permission] session=${showControls(request.sessionId)} tool=${showControls(request.name ?? "unknown")} id=${showControls(request.toolCallId)}`,
+    `[permission] kind=${subject.kind} session=${showControls(request.sessionId)} tool=${showControls(request.name ?? "unknown")} id=${showControls(request.toolCallId)}`,
   ];
   if (request.title) {
     lines.push(`title: ${showControls(request.title)}`);
   }
-  lines.push(target.ok ? `target: ${showControls(target.resolvedPath)}` : `target: REJECTED (${target.reason})`);
+  switch (subject.kind) {
+    case "file":
+      lines.push(`target: ${showControls(subject.resolvedPath)}`);
+      break;
+    case "shell":
+      lines.push("warning: UNCONFINED SHELL EXECUTION (command can read/write outside workspace)");
+      lines.push(`command: ${showControls(subject.command)}`);
+      if (subject.argv) {
+        lines.push(`argv: ${showControls(JSON.stringify(subject.argv))}`);
+      }
+      if (subject.cwd) {
+        lines.push(`cwd: ${showControls(subject.cwd)}`);
+      }
+      break;
+    case "mcp":
+      lines.push(
+        `mcp: server=${showControls(subject.server ?? "(unqualified)")} tool=${showControls(subject.tool)} via=${subject.via}`,
+      );
+      break;
+    case "tool":
+      lines.push(`allowedTool: ${showControls(subject.toolName)}`);
+      if (subject.cwd) {
+        lines.push(`cwd: ${showControls(subject.cwd)}`);
+      }
+      break;
+  }
   if (request.content && request.content.length > 0) {
     for (const item of request.content) {
       if (item.kind === "text") {
@@ -206,6 +735,15 @@ function formatPermissionPrompt(
   return lines.join("\n");
 }
 
+function emitAutoRefusal(output: TtyWritable, request: DriverPermissionProposal, reasonCode: string): void {
+  if (!output.isTTY || output.destroyed || output.writableEnded) return;
+  try {
+    output.write(
+      `[permission] auto-refused session=${showControls(request.sessionId)} tool=${showControls(request.name ?? "unknown")} id=${showControls(request.toolCallId)} reason=${showControls(reasonCode)}\n`,
+    );
+  } catch {}
+}
+
 function drainBufferedInput(input: Readable): void {
   if (typeof input.read === "function") {
     while (input.read() !== null) {}
@@ -215,6 +753,7 @@ function drainBufferedInput(input: Readable): void {
 export interface TerminalPermissionSupervisorOptions {
   workspaceDir: string | ((request: DriverPermissionProposal) => string | null);
   allowedRelativePaths?: readonly string[];
+  permissionPolicy?: SupervisedPermissionPolicyResolver;
   isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
   input?: TtyReadable;
   output?: TtyWritable;
@@ -240,30 +779,50 @@ export function createTerminalPermissionSupervisor(
     }
 
     if (options.isSessionAllowed && !options.isSessionAllowed(request)) {
+      emitAutoRefusal(output, request, "session_not_allowed");
       return { action: "refuse", reason: "Session is not permitted to approve this request" };
     }
 
     const allowOnce = selectAllowOnceOption(request.options);
     if (!allowOnce) {
+      emitAutoRefusal(output, request, "no_allow_once");
       return { action: "refuse", reason: "No allow_once permission option available" };
     }
 
     const workspaceDir =
       typeof options.workspaceDir === "function" ? options.workspaceDir(request) : options.workspaceDir;
     if (!workspaceDir) {
+      emitAutoRefusal(output, request, "no_workspace");
       return { action: "refuse", reason: "No workspace directory available for permission target" };
     }
 
-    const target = resolvePermissionTarget(
-      request,
-      workspaceDir,
-      options.allowedRelativePaths ? { allowedRelativePaths: options.allowedRelativePaths } : undefined,
-    );
-    if (!target.ok) {
-      return { action: "refuse", reason: `Rejected permission target: ${target.reason}` };
+    let resolvedPolicy: SupervisedPermissionPolicy;
+    if (options.permissionPolicy === undefined) {
+      resolvedPolicy = {
+        allowFiles: true,
+        ...(options.allowedRelativePaths ? { allowedRelativePaths: options.allowedRelativePaths } : {}),
+      };
+    } else {
+      const candidate =
+        typeof options.permissionPolicy === "function" ? options.permissionPolicy(request) : options.permissionPolicy;
+      if (candidate === null) {
+        emitAutoRefusal(output, request, "policy_denied");
+        return { action: "refuse", reason: "Permission request rejected by supervisor policy" };
+      }
+      resolvedPolicy =
+        candidate.allowFiles === true && candidate.allowedRelativePaths === undefined && options.allowedRelativePaths
+          ? { ...candidate, allowedRelativePaths: options.allowedRelativePaths }
+          : candidate;
+    }
+
+    const resolution = resolveSupervisedPermissionSubject(request, workspaceDir, resolvedPolicy);
+    if (!resolution.ok) {
+      emitAutoRefusal(output, request, resolution.reason);
+      return { action: "refuse", reason: `Rejected permission target: ${resolution.reason}` };
     }
 
     if (input.destroyed || input.readableEnded) {
+      emitAutoRefusal(output, request, "input_closed");
       return { action: "refuse", reason: "Terminal input closed before permission decision" };
     }
 
@@ -326,7 +885,7 @@ export function createTerminalPermissionSupervisor(
       }
       input.resume?.();
       try {
-        output.write(formatPermissionPrompt(request, target, challenge));
+        output.write(formatPermissionPrompt(request, resolution.subject, challenge));
       } catch {
         finish({ action: "refuse", reason: "Terminal output closed before permission decision" });
       }
@@ -346,6 +905,7 @@ export function createTerminalPermissionSupervisor(
 export interface LiveDriverBuildOptions extends SessionDriverOptions {
   workspaceDir?: string | ((request: DriverPermissionProposal) => string | null);
   allowedRelativePaths?: readonly string[];
+  permissionPolicy?: SupervisedPermissionPolicyResolver;
   isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
   input?: TtyReadable;
   output?: TtyWritable;
@@ -363,6 +923,7 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
   const {
     workspaceDir,
     allowedRelativePaths,
+    permissionPolicy,
     isSessionAllowed,
     input,
     output,
@@ -381,6 +942,7 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
       ? createTerminalPermissionSupervisor({
           workspaceDir: resolvedWorkspace,
           ...(allowedRelativePaths ? { allowedRelativePaths } : {}),
+          ...(permissionPolicy !== undefined ? { permissionPolicy } : {}),
           ...(isSessionAllowed ? { isSessionAllowed } : {}),
           ...(input ? { input } : {}),
           ...(output ? { output } : {}),
