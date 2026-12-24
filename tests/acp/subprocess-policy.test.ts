@@ -2747,6 +2747,61 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(pushReport.ok).toBe(false);
     expect(pushReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
 
+    repo.git("checkout", "master");
+    repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 91.0"));
+    repo.git("add", "vitest.config.ts");
+    repo.git("commit", "-m", "strengthen branches on master");
+    const strengthenedMasterSha = repo.git("rev-parse", "HEAD");
+
+    const rollbackEventPath = path.join(tmpDir("sgy-rollback-event-"), "rollback.json");
+    fs.writeFileSync(rollbackEventPath, JSON.stringify({ before: strengthenedMasterSha, after: repo.baseSha }));
+    const rollbackReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: rollbackEventPath },
+    });
+    expect(rollbackReport.ok).toBe(false);
+    expect(rollbackReport.comparison.ok).toBe(true);
+    if (rollbackReport.comparison.ok) {
+      expect(rollbackReport.comparison.baseSha).toBe(strengthenedMasterSha);
+      expect(rollbackReport.comparison.target).toMatchObject({ kind: "commit", headSha: repo.baseSha });
+    }
+    expect(rollbackReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
+
+    repo.git("checkout", "-b", "feature/clean-from-base", repo.baseSha);
+    repo.write("README.md", "# clean pr from older base\n");
+    repo.git("add", "README.md");
+    repo.git("commit", "-m", "clean docs change");
+    const cleanPrHeadSha = repo.git("rev-parse", "HEAD");
+
+    const rewritePushPath = path.join(tmpDir("sgy-rewrite-event-"), "rewrite.json");
+    fs.writeFileSync(rewritePushPath, JSON.stringify({ before: strengthenedMasterSha, after: cleanPrHeadSha }));
+    const rewritePushReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: rewritePushPath },
+    });
+    expect(rewritePushReport.ok).toBe(false);
+    expect(rewritePushReport.comparison.ok).toBe(true);
+    if (rewritePushReport.comparison.ok) {
+      expect(rewritePushReport.comparison.baseSha).toBe(strengthenedMasterSha);
+    }
+    expect(rewritePushReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
+
+    const cleanPrEventPath = path.join(tmpDir("sgy-clean-pr-event-"), "pr.json");
+    fs.writeFileSync(
+      cleanPrEventPath,
+      JSON.stringify({ pull_request: { base: { sha: strengthenedMasterSha }, head: { sha: cleanPrHeadSha } } }),
+    );
+    const cleanPrReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: cleanPrEventPath },
+    });
+    expect(cleanPrReport.ok).toBe(true);
+    expect(cleanPrReport.comparison.ok).toBe(true);
+    if (cleanPrReport.comparison.ok) {
+      expect(cleanPrReport.comparison.baseSha).toBe(repo.baseSha);
+    }
+    expect(cleanPrReport.findings).toEqual([]);
+
     // Missing base SHA in push event reports incomplete comparison (exit 2) instead of reducing to HEAD~1.
     const missingEventPath = path.join(tmpDir("sgy-missing-event-"), "missing.json");
     fs.writeFileSync(missingEventPath, JSON.stringify({ before: "f".repeat(40), after: prHeadSha }));

@@ -359,20 +359,11 @@ export async function resolveComparison(options: GuardrailCheckOptions = {}): Pr
           instructions: `Run \`git fetch origin ${beforeRaw}\` with fetch-depth: 0 so multi-commit pushes are not reduced to the last commit.`,
         };
       }
-      const mergeBase = await resolveMergeBase(repoRoot, beforeCommit, afterCommit, env);
-      if (!mergeBase) {
-        return {
-          ok: false,
-          mode: "push",
-          reason: `No merge-base between push before ${beforeCommit.slice(0, 12)} and after ${afterCommit.slice(0, 12)}`,
-          instructions: "Fetch full history or supply an explicit --base <ref>.",
-        };
-      }
       return {
         ok: true,
         mode: "push",
         baseRefLabel: `push-before:${beforeCommit.slice(0, 12)}`,
-        baseSha: mergeBase,
+        baseSha: beforeCommit,
         target: { kind: "commit", headSha: afterCommit, isSyntheticMerge: afterCommit !== actualHead },
       };
     }
