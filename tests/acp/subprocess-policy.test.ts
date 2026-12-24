@@ -2486,9 +2486,32 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     "",
   ].join("\n");
 
+  function cleanTestGitEnv(root: string): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {
+      ...gitEnvFor(root),
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+    for (const key of [
+      "GITHUB_EVENT_NAME",
+      "GITHUB_EVENT_PATH",
+      "GITHUB_SHA",
+      "GITHUB_BASE_SHA",
+      "GITHUB_HEAD_SHA",
+      "GITHUB_EVENT_BEFORE",
+      "SGY_GUARDRAILS_BASE",
+      "SGY_GUARDRAILS_HEAD",
+    ]) {
+      delete env[key];
+    }
+    return env;
+  }
+
   function createDisposableRepo(extraFiles: Record<string, string | Buffer> = {}) {
     const root = tmpDir("sgy-guardrails-repo-");
-    const env = gitEnvFor(root);
+    const env = cleanTestGitEnv(root);
     const git = (...args: string[]) => {
       const res = spawnSync("git", args, { cwd: root, env, encoding: "utf8", windowsHide: true });
       if (res.status !== 0) {
@@ -2737,7 +2760,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
 
     // Local repo with no origin/HEAD, no origin/master, and on master with no upstream reports incomplete comparison.
     const orphanRoot = tmpDir("sgy-orphan-repo-");
-    const orphanEnv = gitEnvFor(orphanRoot);
+    const orphanEnv = cleanTestGitEnv(orphanRoot);
     const og = (...a: string[]) => spawnSync("git", a, { cwd: orphanRoot, env: orphanEnv, encoding: "utf8" });
     og("init", "-b", "master");
     fs.writeFileSync(path.join(orphanRoot, "a.ts"), "export const a = 1;\n");
