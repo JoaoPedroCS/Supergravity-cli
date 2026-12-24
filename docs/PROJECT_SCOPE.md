@@ -259,6 +259,7 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
 - Receipts record the commit for provenance and a separate hash of verification inputs. Excluding `docs/workflow/` lets a receipt survive its own commit. An unchanged receipt stays historical.
 - **Difficulties**
   - Vitest counts tests excluded by a name filter as skipped. The aggregate skip count cannot determine whether the selected PTY test ran.
+  - The Windows shell splits multi-word test filters, report paths and prompts. The verifier runs the installed tools through Node with separate arguments.
   - Session and Orchestrator invariant checks return diagnostic strings. Counting throws misses those checks.
   - A push can move a branch back to an ancestor. Comparing the new tip with the merge base then hides every reverted change.
 

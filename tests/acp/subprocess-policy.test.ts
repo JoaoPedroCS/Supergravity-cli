@@ -20,7 +20,7 @@ import {
   sha256Hex,
   WorkingTreeHashError,
 } from "../../scripts/lib/working-tree-hash.js";
-import { runVerifyLive, type CommandExecutionResult } from "../../scripts/verify-live.js";
+import { defaultCommandRunner, runVerifyLive, type CommandExecutionResult } from "../../scripts/verify-live.js";
 import { runPilotCli } from "../../scripts/sgy-pilot.js";
 import { type ChildProcess, type spawn, execFile, execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -4146,6 +4146,30 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const ids = afterPrune.map((b) => b.receipt?.scenarioId);
     expect(ids).not.toContain("agy-probe");
     expect(afterPrune.find((b) => b.receipt?.scenarioId === "pilot-diff")?.receipt?.status).toBe("skipped");
+  });
+
+  it("keeps Windows test filters, report paths and prompts as separate arguments", () => {
+    const cwd = tmpDir("sgy verifier ");
+    const options = { cwd, env: process.env };
+    const output = path.join(cwd, "test report.json");
+    fs.writeFileSync(
+      path.join(cwd, "selection.test.js"),
+      'test("selected case", () => {}); test("selected other", () => { throw Error() });',
+    );
+    const result = withPlatform("win32", () =>
+      defaultCommandRunner(
+        "npx",
+        ["vitest", "run", "--globals", "-t", "selected case", "--reporter=json", `--outputFile=${output}`],
+        options,
+      ),
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(output, "utf8"))).toMatchObject({ numPassedTests: 1 });
+    const prompt = "Reply with the single word OK.";
+    fs.writeFileSync(path.join(cwd, "echo.ts"), "console.log(JSON.stringify(process.argv.slice(2)))");
+    const echo = withPlatform("win32", () => defaultCommandRunner("npx", ["tsx", "echo.ts", "-p", prompt], options));
+    expect(echo.exitCode, echo.stderr).toBe(0);
+    expect(JSON.parse(echo.stdout)).toEqual(["-p", prompt]);
   });
 
   it("verifies targeted Vitest JSON results by test name across PTY, recovery, and persistence routes and rejects missing, skipped, failed, or unparseable evidence", async () => {

@@ -115,18 +115,37 @@ function cleanChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return next;
 }
 
-function defaultCommandRunner(
+export function defaultCommandRunner(
   cmd: string,
   args: readonly string[],
   options: { cwd: string; env: NodeJS.ProcessEnv },
 ): CommandExecutionResult {
-  const isNpmOrNpxOnWin = process.platform === "win32" && (cmd === "npm" || cmd === "npx");
-  const res = spawnSync(isNpmOrNpxOnWin ? `${cmd}.cmd` : cmd, [...args], {
+  if (cmd === "npx") {
+    const [tool, ...toolArgs] = args;
+    let entry: URL;
+    switch (tool) {
+      case "vitest":
+        entry = new URL("vitest.mjs", import.meta.resolve("vitest/package.json"));
+        break;
+      case "tsx":
+        entry = new URL(import.meta.resolve("tsx/cli"));
+        break;
+      case "biome":
+        entry = new URL(import.meta.resolve("@biomejs/biome/bin/biome"));
+        break;
+      default:
+        throw new Error(`Unknown verification tool: ${tool}`);
+    }
+    cmd = process.execPath;
+    args = [fileURLToPath(entry), ...toolArgs];
+  }
+  const windowsNpm = process.platform === "win32" && cmd === "npm";
+  const res = spawnSync(windowsNpm ? "npm.cmd" : cmd, args, {
     cwd: options.cwd,
     env: cleanChildEnv(options.env),
     encoding: "utf8",
     windowsHide: true,
-    shell: isNpmOrNpxOnWin,
+    shell: windowsNpm,
     maxBuffer: 16 * 1024 * 1024,
   });
   return {
