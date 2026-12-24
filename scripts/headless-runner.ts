@@ -17,6 +17,7 @@ import {
   DEFAULT_MAX_STDERR_BYTES,
   type WritableTextStream,
 } from "./lib/headless-redaction.js";
+import { collectReceiptContext, createReceipt } from "./lib/receipts.js";
 import {
   createSessionDriver,
   SessionDriverError,
@@ -33,6 +34,7 @@ import {
 export interface HeadlessCliArgs {
   prompt?: string;
   json: boolean;
+  receipt: boolean;
   cwd?: string;
   model?: string;
   effort?: string;
@@ -118,6 +120,7 @@ function assignValueFlag(parsed: HeadlessCliArgs, flag: string, val: string): vo
 export function parseHeadlessArgs(argv: readonly string[]): HeadlessCliArgs {
   const parsed: HeadlessCliArgs = {
     json: false,
+    receipt: false,
     orchestrator: false,
     isolated: false,
     debug: false,
@@ -143,6 +146,8 @@ export function parseHeadlessArgs(argv: readonly string[]): HeadlessCliArgs {
     const arg = argv[i]!;
     if (arg === "--json") {
       parsed.json = true;
+    } else if (arg === "--receipt") {
+      parsed.receipt = true;
     } else if (arg === "--orchestrator") {
       parsed.orchestrator = true;
     } else if (arg === "--isolated") {
@@ -177,6 +182,10 @@ export function parseHeadlessArgs(argv: readonly string[]): HeadlessCliArgs {
     }
   }
 
+  if (parsed.json && parsed.receipt) {
+    parsed.errors.push("options '--json' and '--receipt' cannot be combined");
+  }
+
   if (!parsed.help && parsed.prompt === undefined && !seen.has("--prompt")) {
     parsed.errors.push("missing required option '-p <prompt>'");
   }
@@ -186,7 +195,7 @@ export function parseHeadlessArgs(argv: readonly string[]): HeadlessCliArgs {
 
 const HEADLESS_USAGE = [
   "Internal headless runner (not part of the public sgy CLI).",
-  "Usage: npm --silent run headless -- -p <prompt> [--json] [--cwd <dir>] [--model <id>] [--effort <level>] [--mode <id>] [--orchestrator]",
+  "Usage: npm --silent run headless -- -p <prompt> [--json | --receipt] [--cwd <dir>] [--model <id>] [--effort <level>] [--mode <id>] [--orchestrator]",
 ].join("\n");
 
 function classifyDriverError(error: unknown): {
@@ -350,12 +359,29 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
     const message = args.errors.join("; ");
     stderr.writeLine(`headless-runner: ${message}`);
     stderr.writeLine(HEADLESS_USAGE);
-    emitter?.emitFinalResult({
-      ok: false,
-      exitCode: 2,
-      outcome: "invalid_invocation",
-      error: message,
-    });
+    if (args.receipt) {
+      const context = await collectReceiptContext(process.cwd(), deps.env ?? process.env);
+      const receipt = createReceipt({
+        milestone: context.milestone,
+        scenarioId: "headless-lifecycle",
+        command: "npm --silent run headless -- -p <prompt> --receipt",
+        versions: { sgy: context.sgyVersion, node: process.versions.node },
+        gitHead: context.gitHead,
+        workingTreeHash: context.workingTreeHash,
+        status: "fail",
+        exitCode: 2,
+        result: { ok: false, outcome: "invalid_invocation", error: message },
+        sanitizeOptions: { repoRoot: context.repoRoot },
+      });
+      stdout.write(`${JSON.stringify(receipt)}\n`);
+    } else {
+      emitter?.emitFinalResult({
+        ok: false,
+        exitCode: 2,
+        outcome: "invalid_invocation",
+        error: message,
+      });
+    }
     return 2;
   }
 
@@ -514,7 +540,31 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
   }
   if (errorText) stderr.writeLine(`headless-runner: ${errorText}`);
 
-  if (emitter) {
+  if (args.receipt) {
+    const context = await collectReceiptContext(process.cwd(), deps.env ?? process.env);
+    const receiptStatus = exitCode === 0 ? "pass" : exitCode === 3 ? "blocked" : "fail";
+    const receipt = createReceipt({
+      milestone: context.milestone,
+      scenarioId: "headless-lifecycle",
+      command: "npm --silent run headless -- -p <prompt> --receipt",
+      versions: { sgy: context.sgyVersion, node: process.versions.node },
+      gitHead: context.gitHead,
+      workingTreeHash: context.workingTreeHash,
+      status: receiptStatus,
+      exitCode,
+      result: {
+        ok,
+        outcome,
+        ...(finalStatus ? { status: finalStatus } : {}),
+        ...(finalStopReason !== undefined ? { stopReason: finalStopReason } : {}),
+        invariantFailures: invariantFailures.length,
+        ...(blockedBy ? { blockedBy } : {}),
+        ...(errorText ? { error: errorText } : {}),
+      },
+      sanitizeOptions: { repoRoot: context.repoRoot },
+    });
+    stdout.write(`${JSON.stringify(receipt)}\n`);
+  } else if (emitter) {
     emitter.emitFinalResult({
       ok,
       exitCode,

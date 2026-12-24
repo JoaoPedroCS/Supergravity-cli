@@ -1,0 +1,758 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import manifest from "../package.json" with { type: "json" };
+import { errorMessage, isRecord } from "../src/util/guards.js";
+import { buildOrchestratorEvalReceipt, type OrchestratorEvalReport } from "./eval-orchestrator.js";
+import { runGuardrailsDiffCheck } from "./lib/guardrails-diff.js";
+import type { WritableTextStream } from "./lib/headless-redaction.js";
+import {
+  createReceipt,
+  sanitizeReceiptText,
+  upsertReviewReceipts,
+  type ReceiptContext,
+  type ReceiptStatus,
+  type ReceiptV1,
+} from "./lib/receipts.js";
+import {
+  evaluateRouteSatisfaction,
+  planVerificationRoutes,
+  VERIFY_SCENARIOS,
+  type RoutePlan,
+  type VerifyScenarioId,
+} from "./lib/verify-routes.js";
+import { buildAgyProbeReceipt, type runAgyProbe } from "./probe-agy.js";
+
+export interface CommandExecutionResult {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export type CommandRunner = (
+  cmd: string,
+  args: readonly string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+) => CommandExecutionResult;
+
+export interface VerifyLiveDeps {
+  readonly repoRoot?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
+  readonly arch?: string;
+  readonly stdout?: WritableTextStream;
+  readonly stderr?: WritableTextStream;
+  readonly runCommand?: CommandRunner;
+}
+
+interface ParsedVerifyLiveArgs {
+  readonly all: boolean;
+  readonly dryRun: boolean;
+  readonly checkOnly: boolean;
+  readonly base?: string;
+  readonly milestone?: string;
+  readonly help: boolean;
+  readonly error?: string;
+}
+
+function parseVerifyLiveArgs(argv: readonly string[]): ParsedVerifyLiveArgs {
+  let all = false;
+  let dryRun = false;
+  let checkOnly = false;
+  let help = false;
+  let base: string | undefined;
+  let milestone: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === "--all" || arg === "--full") {
+      all = true;
+    } else if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg === "--check-only") {
+      checkOnly = true;
+    } else if (arg === "--help" || arg === "-h") {
+      help = true;
+    } else if (arg === "--base" || arg.startsWith("--base=")) {
+      const val = arg === "--base" ? argv[++i] : arg.slice("--base=".length);
+      if (!val) return { all, dryRun, checkOnly, help, error: "--base requires a Git ref" };
+      base = val;
+    } else if (arg === "--milestone" || arg.startsWith("--milestone=")) {
+      const val = arg === "--milestone" ? argv[++i] : arg.slice("--milestone=".length);
+      if (!val) return { all, dryRun, checkOnly, help, error: "--milestone requires a semver version" };
+      milestone = val;
+    } else {
+      return { all, dryRun, checkOnly, help, error: `Unknown option: ${arg}` };
+    }
+  }
+  return {
+    all,
+    dryRun,
+    checkOnly,
+    help,
+    ...(base ? { base } : {}),
+    ...(milestone ? { milestone } : {}),
+  };
+}
+
+function cleanChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...env };
+  if (typeof next.NODE_OPTIONS === "string" && next.NODE_OPTIONS.includes("tsx")) {
+    const cleaned = next.NODE_OPTIONS.replace(
+      /--(?:import|loader|require)(?:=|\s+)(?:"[^"]*tsx[^"]*"|'[^']*tsx[^']*'|\S*tsx\S*)/g,
+      "",
+    ).trim();
+    if (cleaned) next.NODE_OPTIONS = cleaned;
+    else delete next.NODE_OPTIONS;
+  }
+  for (const key of Object.keys(next)) {
+    if (key.startsWith("TSX_")) delete next[key];
+  }
+  return next;
+}
+
+function defaultCommandRunner(
+  cmd: string,
+  args: readonly string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+): CommandExecutionResult {
+  const isNpmOrNpxOnWin = process.platform === "win32" && (cmd === "npm" || cmd === "npx");
+  const res = spawnSync(isNpmOrNpxOnWin ? `${cmd}.cmd` : cmd, [...args], {
+    cwd: options.cwd,
+    env: cleanChildEnv(options.env),
+    encoding: "utf8",
+    windowsHide: true,
+    shell: isNpmOrNpxOnWin,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return {
+    exitCode: res.status,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? (res.error ? errorMessage(res.error) : ""),
+  };
+}
+
+function parseJsonTail(text: string): Record<string, unknown> | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const parsed = JSON.parse(lines[i]!) as unknown;
+      if (isRecord(parsed)) return parsed;
+    } catch {}
+  }
+  try {
+    const parsed = JSON.parse(text.trim()) as unknown;
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+interface ParsedVitestOutcome {
+  readonly status: ReceiptStatus;
+  readonly exitCode: number | null;
+  readonly summary: string;
+  readonly passed: number | null;
+  readonly skipped: number | null;
+}
+
+function classifyVitestResult(res: CommandExecutionResult, requireNoSkipped: boolean): ParsedVitestOutcome {
+  const json = parseJsonTail(res.stdout);
+  if (json && typeof json.numPassedTests === "number" && typeof json.numFailedTests === "number") {
+    const passed = json.numPassedTests;
+    const failed = json.numFailedTests;
+    const skipped = typeof json.numPendingTests === "number" ? json.numPendingTests : 0;
+    const summary = `passed=${passed}, failed=${failed}, skipped=${skipped}`;
+    if (res.exitCode !== 0 || failed > 0) {
+      return { status: "fail", exitCode: res.exitCode === 0 ? 1 : res.exitCode, summary, passed, skipped };
+    }
+    if (passed === 0 || (requireNoSkipped && skipped > 0)) {
+      return { status: "skipped", exitCode: null, summary, passed, skipped };
+    }
+    return { status: "pass", exitCode: 0, summary, passed, skipped };
+  }
+
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const lines = combined
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^(?:Test Files|Tests|PASS|FAIL|✓|×|Duration)\b/.test(line));
+  const summary = lines.slice(-12).join("\n") || "vitest completed";
+  const testsLine =
+    lines.find((line) => line.startsWith("Tests ")) ?? lines.find((line) => line.startsWith("Test Files "));
+  const passedMatch = testsLine ? /(\d+)\s+passed/.exec(testsLine) : null;
+  const skippedMatch = testsLine ? /(\d+)\s+skipped/.exec(testsLine) : null;
+  const passed = passedMatch ? Number(passedMatch[1]) : null;
+  const skipped = skippedMatch ? Number(skippedMatch[1]) : null;
+
+  if (res.exitCode !== 0) {
+    return { status: "fail", exitCode: res.exitCode, summary, passed, skipped };
+  }
+  if ((passed !== null && passed === 0) || (passed === null && skipped !== null && skipped > 0)) {
+    return { status: "skipped", exitCode: null, summary, passed, skipped };
+  }
+  if (requireNoSkipped && skipped !== null && skipped > 0) {
+    return { status: "skipped", exitCode: null, summary, passed, skipped };
+  }
+  return { status: "pass", exitCode: 0, summary, passed, skipped };
+}
+
+function buildHeadlessReceiptResult(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ok: Boolean(raw.ok),
+    outcome: typeof raw.outcome === "string" ? raw.outcome : "unknown",
+    status: typeof raw.status === "string" ? raw.status : undefined,
+    stopReason: typeof raw.stopReason === "string" ? raw.stopReason : undefined,
+    invariantFailures: Array.isArray(raw.invariantFailures) ? raw.invariantFailures.length : 0,
+    ...(typeof raw.blockedBy === "string" ? { blockedBy: raw.blockedBy } : {}),
+    ...(typeof raw.error === "string" ? { error: raw.error } : {}),
+  };
+}
+
+function classifyExitStatus(exitCode: number | null, blocked = false): ReceiptStatus {
+  if (blocked || exitCode === 3) return "blocked";
+  return exitCode === 0 ? "pass" : "fail";
+}
+
+function readPackageVersion(repoRoot: string): string {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as unknown;
+    if (isRecord(parsed) && typeof parsed.version === "string") return parsed.version;
+  } catch {}
+  return manifest.version;
+}
+
+function formatUsage(): string {
+  return [
+    "Usage: npm run verify:live -- [--all] [--base <ref>] [--milestone <semver>] [--dry-run] [--check-only]",
+    "",
+    "Run offline verification first, then execute the union of required scenarios once each,",
+    "atomically record sgy-receipt v1 blocks in docs/workflow/reviews/<milestone>.md, and revalidate.",
+    "",
+  ].join("\n");
+}
+
+interface ScenarioExecutionCache {
+  readonly mcpProbe?: CommandExecutionResult;
+  readonly smokePilot?: CommandExecutionResult;
+  pilotScreenVitest?: CommandExecutionResult;
+}
+
+function executeScenario(params: {
+  scenarioId: VerifyScenarioId;
+  repoRoot: string;
+  env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  arch: string;
+  milestone: string;
+  sgyVersion: string;
+  gitHead: string;
+  workingTreeHash: string;
+  runCommand: CommandRunner;
+  cache: ScenarioExecutionCache;
+}): ReceiptV1 {
+  const spec = VERIFY_SCENARIOS[params.scenarioId];
+  const platformLabel = `${params.platform}-${params.arch}`;
+  const baseVersions = { sgy: params.sgyVersion, node: process.versions.node };
+  const sanitizeOptions = { repoRoot: params.repoRoot };
+  const receiptContext: ReceiptContext = {
+    milestone: params.milestone,
+    sgyVersion: params.sgyVersion,
+    gitHead: params.gitHead,
+    workingTreeHash: params.workingTreeHash,
+    repoRoot: params.repoRoot,
+  };
+
+  if (spec.requiresPosixPty && params.platform === "win32") {
+    return createReceipt({
+      milestone: params.milestone,
+      scenarioId: spec.id,
+      command: spec.commandLabel,
+      platform: platformLabel,
+      versions: baseVersions,
+      gitHead: params.gitHead,
+      workingTreeHash: params.workingTreeHash,
+      status: "unsupported",
+      exitCode: null,
+      result: {
+        supported: false,
+        reason: "Native Windows has no POSIX PTY relay; run on Linux or macOS to satisfy this route.",
+      },
+      sanitizeOptions,
+    });
+  }
+
+  if (spec.id === "mcp-probe") {
+    const res =
+      params.cache.mcpProbe ??
+      params.runCommand("npm", ["run", "probe:mcp"], { cwd: params.repoRoot, env: params.env });
+    const lines = res.stdout
+      .split(/\r?\n/)
+      .map((l) => sanitizeReceiptText(l.trim(), sanitizeOptions))
+      .filter((l) => /^(?:ok|PASS|FAIL)\b/.test(l));
+    return createReceipt({
+      milestone: params.milestone,
+      scenarioId: spec.id,
+      command: spec.commandLabel,
+      platform: platformLabel,
+      versions: baseVersions,
+      gitHead: params.gitHead,
+      workingTreeHash: params.workingTreeHash,
+      status: classifyExitStatus(res.exitCode),
+      exitCode: res.exitCode,
+      result: {
+        reusedFromOfflineVerify: params.cache.mcpProbe !== undefined,
+        lines,
+      },
+      sanitizeOptions,
+    });
+  }
+
+  if (spec.id === "agy-probe") {
+    const res = params.runCommand("npx", ["tsx", "scripts/probe-agy.ts", "--check-files"], {
+      cwd: params.repoRoot,
+      env: params.env,
+    });
+    const parsed = parseJsonTail(res.stdout);
+    const report = (
+      parsed
+        ? { ...parsed, exitCode: res.exitCode ?? (typeof parsed.exitCode === "number" ? parsed.exitCode : 1) }
+        : { exitCode: res.exitCode ?? 1, error: "probe_output_unparseable" }
+    ) as Awaited<ReturnType<typeof runAgyProbe>>;
+    const built = buildAgyProbeReceipt(report, receiptContext, true);
+    return { ...built, platform: platformLabel };
+  }
+
+  if (spec.id === "orchestrator-eval") {
+    const res = params.runCommand("npx", ["tsx", "scripts/eval-orchestrator.ts", "--lifecycle"], {
+      cwd: params.repoRoot,
+      env: params.env,
+    });
+    const parsed = parseJsonTail(res.stdout);
+    const report = (
+      parsed
+        ? { ...parsed, exitCode: res.exitCode ?? (typeof parsed.exitCode === "number" ? parsed.exitCode : 1) }
+        : { exitCode: res.exitCode ?? 1, error: "eval_output_unparseable" }
+    ) as OrchestratorEvalReport;
+    const built = buildOrchestratorEvalReceipt(report, receiptContext, true);
+    return { ...built, platform: platformLabel };
+  }
+
+  if (spec.id === "headless-lifecycle") {
+    const recoveryRes = params.runCommand(
+      "npx",
+      ["vitest", "run", "tests/acp/protocol.test.ts", "-t", "recovers from single and chained crashes"],
+      { cwd: params.repoRoot, env: params.env },
+    );
+    const recoveryOutcome = classifyVitestResult(recoveryRes, false);
+    if (recoveryOutcome.status !== "pass") {
+      return createReceipt({
+        milestone: params.milestone,
+        scenarioId: spec.id,
+        command: spec.commandLabel,
+        platform: platformLabel,
+        versions: baseVersions,
+        gitHead: params.gitHead,
+        workingTreeHash: params.workingTreeHash,
+        status: recoveryOutcome.status,
+        exitCode: recoveryOutcome.exitCode,
+        result: { stage: "recovery-contract", summary: recoveryOutcome.summary },
+        sanitizeOptions,
+      });
+    }
+    const res = params.runCommand(
+      "npx",
+      ["tsx", "scripts/headless-runner.ts", "-p", "Reply with the single word OK.", "--json"],
+      { cwd: params.repoRoot, env: params.env },
+    );
+    const parsed = parseJsonTail(res.stdout);
+    return createReceipt({
+      milestone: params.milestone,
+      scenarioId: spec.id,
+      command: spec.commandLabel,
+      platform: platformLabel,
+      versions: baseVersions,
+      gitHead: params.gitHead,
+      workingTreeHash: params.workingTreeHash,
+      status: classifyExitStatus(res.exitCode),
+      exitCode: res.exitCode,
+      result: {
+        recovery: recoveryOutcome.summary,
+        liveTurn: parsed ? buildHeadlessReceiptResult(parsed) : { error: "headless_output_unparseable" },
+      },
+      sanitizeOptions,
+    });
+  }
+
+  if (spec.id === "headless-persistence") {
+    const persistRes = params.runCommand(
+      "npx",
+      ["vitest", "run", "tests/e2e/cli-process.test.ts", "-t", "starts in an isolated temp state home"],
+      { cwd: params.repoRoot, env: params.env },
+    );
+    const persistOutcome = classifyVitestResult(persistRes, false);
+    const resumeRes = params.runCommand(
+      "npx",
+      ["vitest", "run", "tests/acp/protocol.test.ts", "-t", "restores saved model, effort, and mode"],
+      { cwd: params.repoRoot, env: params.env },
+    );
+    const resumeOutcome = classifyVitestResult(resumeRes, false);
+    const combinedStatus: ReceiptStatus =
+      persistOutcome.status === "pass" && resumeOutcome.status === "pass"
+        ? "pass"
+        : persistOutcome.status === "fail" || resumeOutcome.status === "fail"
+          ? "fail"
+          : "skipped";
+    const combinedExit =
+      combinedStatus === "pass"
+        ? 0
+        : combinedStatus === "skipped"
+          ? null
+          : persistOutcome.exitCode || resumeOutcome.exitCode || 1;
+    return createReceipt({
+      milestone: params.milestone,
+      scenarioId: spec.id,
+      command: spec.commandLabel,
+      platform: platformLabel,
+      versions: baseVersions,
+      gitHead: params.gitHead,
+      workingTreeHash: params.workingTreeHash,
+      status: combinedStatus,
+      exitCode: combinedExit,
+      result: {
+        headlessStateIsolation: persistOutcome.summary,
+        resumePersistence: resumeOutcome.summary,
+      },
+      sanitizeOptions,
+    });
+  }
+
+  const ptyEnv: NodeJS.ProcessEnv = spec.requiresPosixPty ? { ...params.env, SGY_REQUIRE_PTY: "1" } : params.env;
+
+  if (spec.id === "pilot-screens") {
+    const smokeRes =
+      params.cache.smokePilot ??
+      params.runCommand("npm", ["run", "smoke:pilot"], { cwd: params.repoRoot, env: ptyEnv });
+    if (smokeRes.stdout.includes("SKIP sgy-pilot smoke")) {
+      return createReceipt({
+        milestone: params.milestone,
+        scenarioId: spec.id,
+        command: spec.commandLabel,
+        platform: platformLabel,
+        versions: baseVersions,
+        gitHead: params.gitHead,
+        workingTreeHash: params.workingTreeHash,
+        status: "skipped",
+        exitCode: null,
+        result: { summary: smokeRes.stdout.trim() },
+        sanitizeOptions,
+      });
+    }
+    if (smokeRes.exitCode !== 0) {
+      return createReceipt({
+        milestone: params.milestone,
+        scenarioId: spec.id,
+        command: spec.commandLabel,
+        platform: platformLabel,
+        versions: baseVersions,
+        gitHead: params.gitHead,
+        workingTreeHash: params.workingTreeHash,
+        status: "fail",
+        exitCode: smokeRes.exitCode,
+        result: { stage: "smoke:pilot", summary: smokeRes.stderr.trim() || smokeRes.stdout.trim() },
+        sanitizeOptions,
+      });
+    }
+    const testRes =
+      params.cache.pilotScreenVitest ??
+      params.runCommand(
+        "npx",
+        ["vitest", "run", "tests/e2e/cli-process.test.ts", "-t", "semantic xterm cell regions"],
+        { cwd: params.repoRoot, env: ptyEnv },
+      );
+    params.cache.pilotScreenVitest = testRes;
+    const outcome = classifyVitestResult(testRes, true);
+    return createReceipt({
+      milestone: params.milestone,
+      scenarioId: spec.id,
+      command: spec.commandLabel,
+      platform: platformLabel,
+      versions: baseVersions,
+      gitHead: params.gitHead,
+      workingTreeHash: params.workingTreeHash,
+      status: outcome.status,
+      exitCode: outcome.exitCode,
+      result: { reusedSmokeFromOfflineVerify: params.cache.smokePilot !== undefined, summary: outcome.summary },
+      sanitizeOptions,
+    });
+  }
+
+  if (spec.id === "pilot-screens-compact") {
+    const testRes =
+      params.cache.pilotScreenVitest ??
+      params.runCommand(
+        "npx",
+        ["vitest", "run", "tests/e2e/cli-process.test.ts", "-t", "semantic xterm cell regions"],
+        { cwd: params.repoRoot, env: ptyEnv },
+      );
+    const reused = params.cache.pilotScreenVitest !== undefined;
+    params.cache.pilotScreenVitest = testRes;
+    const outcome = classifyVitestResult(testRes, true);
+    return createReceipt({
+      milestone: params.milestone,
+      scenarioId: spec.id,
+      command: spec.commandLabel,
+      platform: platformLabel,
+      versions: baseVersions,
+      gitHead: params.gitHead,
+      workingTreeHash: params.workingTreeHash,
+      status: outcome.status,
+      exitCode: outcome.exitCode,
+      result: { reusedPilotScreensRun: reused, summary: outcome.summary },
+      sanitizeOptions,
+    });
+  }
+
+  const vitestArgsByScenario: Record<
+    "policy-harness-tests" | "acp-offline-parsers" | "store-models" | "worktree-isolation" | "pilot-diff",
+    string[]
+  > = {
+    "policy-harness-tests": ["vitest", "run", "tests/acp/subprocess-policy.test.ts"],
+    "acp-offline-parsers": ["vitest", "run", "tests/acp/wire-parsers.test.ts", "tests/acp/quota.test.ts"],
+    "store-models": ["vitest", "run", "tests/store/session-store.test.ts", "tests/store/persistence.test.ts"],
+    "worktree-isolation": ["vitest", "run", "tests/input/workspace-and-util.test.ts"],
+    "pilot-diff": ["vitest", "run", "tests/e2e/cli-process.test.ts", "-t", "disposable /diff overlay"],
+  };
+
+  const args = vitestArgsByScenario[spec.id];
+  const res = params.runCommand("npx", args, { cwd: params.repoRoot, env: ptyEnv });
+  const outcome = classifyVitestResult(res, spec.requiresPosixPty);
+  return createReceipt({
+    milestone: params.milestone,
+    scenarioId: spec.id,
+    command: spec.commandLabel,
+    platform: platformLabel,
+    versions: baseVersions,
+    gitHead: params.gitHead,
+    workingTreeHash: params.workingTreeHash,
+    status: outcome.status,
+    exitCode: outcome.exitCode,
+    result: { summary: outcome.summary },
+    sanitizeOptions,
+  });
+}
+
+function writeRoutePlanSummary(stdout: WritableTextStream, plan: RoutePlan, reviewRelPath: string): void {
+  stdout.write(`verify:live review file: ${reviewRelPath}\n`);
+  stdout.write(`  areas: ${plan.areas.length > 0 ? plan.areas.join(", ") : "none (docs-only)"}\n`);
+  stdout.write(`  scenarios: ${plan.scenarios.length > 0 ? plan.scenarios.join(", ") : "none"}\n`);
+  if (plan.unmatchedExecutablePaths.length > 0) {
+    stdout.write(`  unmatched executable paths: ${plan.unmatchedExecutablePaths.join(", ")}\n`);
+  }
+}
+
+export async function runVerifyLive(argv: readonly string[], deps: VerifyLiveDeps = {}): Promise<number> {
+  const repoRoot = deps.repoRoot ?? process.cwd();
+  const env = deps.env ?? process.env;
+  const platform = deps.platform ?? process.platform;
+  const arch = deps.arch ?? process.arch;
+  const stdout = deps.stdout ?? process.stdout;
+  const stderr = deps.stderr ?? process.stderr;
+  const runCommand = deps.runCommand ?? defaultCommandRunner;
+
+  const parsed = parseVerifyLiveArgs(argv);
+  if (parsed.error) {
+    stderr.write(`verify:live: ${parsed.error}\n`);
+    return 2;
+  }
+  if (parsed.help) {
+    stdout.write(formatUsage());
+    return 0;
+  }
+
+  const sgyVersion = readPackageVersion(repoRoot);
+  const milestone = parsed.milestone ?? sgyVersion;
+  const reviewRelPath = `docs/workflow/reviews/${milestone}.md`;
+  const reviewAbsPath = path.join(repoRoot, ...reviewRelPath.split("/"));
+
+  const preCheck = await runGuardrailsDiffCheck({
+    repoRoot,
+    env,
+    ...(parsed.base ? { base: parsed.base } : {}),
+    allowStaleReceiptFiles: parsed.checkOnly ? undefined : new Set([reviewRelPath]),
+  });
+
+  if (!preCheck.comparison.ok) {
+    stderr.write(`FAIL verify:live: ${preCheck.comparison.reason}\n  ${preCheck.comparison.instructions}\n`);
+    return 2;
+  }
+  if (!preCheck.ok || !preCheck.workingTreeHash) {
+    stderr.write(
+      "FAIL verify:live: offline guardrail/receipt pre-check failed (stale receipts are only regenerated when no other failures exist)\n",
+    );
+    for (const f of preCheck.unapprovedFindings) {
+      stderr.write(`  [${f.severity}] ${f.ruleId} (${f.path}): ${f.message}\n`);
+    }
+    for (const e of preCheck.overrideErrors) {
+      stderr.write(`  [override] ${e.filePath}:${e.line}: ${e.message}\n`);
+    }
+    for (const r of preCheck.receiptValidation?.findings ?? []) {
+      stderr.write(`  [receipt:${r.code}] ${r.filePath}:${r.line}: ${r.message}\n`);
+    }
+    if (preCheck.error) stderr.write(`  ${preCheck.error}\n`);
+    return 1;
+  }
+
+  const plan = planVerificationRoutes(preCheck.changedFiles, { all: parsed.all });
+  writeRoutePlanSummary(stdout, plan, reviewRelPath);
+
+  if (plan.unmatchedExecutablePaths.length > 0) {
+    stderr.write(
+      `FAIL verify:live: unmatched executable path(s) must be classified in scripts/lib/verify-routes.ts: ${plan.unmatchedExecutablePaths.join(", ")}\n`,
+    );
+    return 1;
+  }
+
+  if (plan.scenarios.length === 0) {
+    stdout.write("PASS verify:live: docs-only change requires no live verification routes\n");
+    return 0;
+  }
+
+  if (parsed.dryRun) {
+    return 0;
+  }
+
+  if (parsed.checkOnly) {
+    const satisfaction = evaluateRouteSatisfaction({
+      requiredScenarios: plan.scenarios,
+      freshReceipts: (preCheck.receiptValidation?.freshReceipts ?? [])
+        .filter((entry) => entry.filePath === reviewRelPath)
+        .map((entry) => entry.receipt),
+      historicalReceipts: (preCheck.receiptValidation?.historicalReceipts ?? [])
+        .filter((entry) => entry.filePath === reviewRelPath)
+        .map((entry) => entry.receipt),
+      currentWorkingTreeHash: preCheck.workingTreeHash,
+    });
+    for (const entry of satisfaction.entries) {
+      stdout.write(`  [${entry.state}] ${entry.scenarioId}: ${entry.detail}\n`);
+    }
+    return satisfaction.ok ? 0 : 1;
+  }
+
+  const offlineSteps: ReadonlyArray<{
+    name: string;
+    cmd: string;
+    args: string[];
+    captureMcp?: boolean;
+    captureSmoke?: boolean;
+  }> = [
+    platform === "win32"
+      ? { name: "lint", cmd: "npx", args: ["biome", "lint"] }
+      : { name: "lint", cmd: "npm", args: ["run", "lint"] },
+    { name: "typecheck", cmd: "npm", args: ["run", "typecheck"] },
+    { name: "build", cmd: "npm", args: ["run", "build"] },
+    { name: "test", cmd: "npm", args: ["test"] },
+    { name: "probe:mcp", cmd: "npm", args: ["run", "probe:mcp"], captureMcp: true },
+    { name: "smoke:pilot", cmd: "npm", args: ["run", "smoke:pilot"], captureSmoke: true },
+  ];
+
+  let cachedMcpProbe: CommandExecutionResult | undefined;
+  let cachedSmokePilot: CommandExecutionResult | undefined;
+  for (const step of offlineSteps) {
+    stdout.write(`verify:live offline [${step.name}]...\n`);
+    const res = runCommand(step.cmd, step.args, { cwd: repoRoot, env });
+    if (step.captureMcp) cachedMcpProbe = res;
+    if (step.captureSmoke) cachedSmokePilot = res;
+    if (res.exitCode !== 0) {
+      stderr.write(`FAIL verify:live: offline step "${step.name}" failed (exit=${String(res.exitCode)})\n`);
+      if (res.stderr.trim()) stderr.write(`${res.stderr.trim()}\n`);
+      return 1;
+    }
+  }
+
+  const cache: ScenarioExecutionCache = {
+    ...(cachedMcpProbe ? { mcpProbe: cachedMcpProbe } : {}),
+    ...(cachedSmokePilot ? { smokePilot: cachedSmokePilot } : {}),
+  };
+  const generatedReceipts: ReceiptV1[] = [];
+  const gitHead = preCheck.comparison.target.headSha;
+  for (const scenarioId of plan.scenarios) {
+    stdout.write(`verify:live scenario [${scenarioId}]...\n`);
+    const receipt = executeScenario({
+      scenarioId,
+      repoRoot,
+      env,
+      platform,
+      arch,
+      milestone,
+      sgyVersion,
+      gitHead,
+      workingTreeHash: preCheck.workingTreeHash,
+      runCommand,
+      cache,
+    });
+    generatedReceipts.push(receipt);
+  }
+
+  const scheduledSet = new Set<string>(plan.scenarios);
+  const pruneScenarioIds = new Set<string>();
+  for (const stale of preCheck.receiptValidation?.staleAllowedReceipts ?? []) {
+    if (stale.filePath === reviewRelPath && !scheduledSet.has(stale.receipt.scenarioId)) {
+      pruneScenarioIds.add(stale.receipt.scenarioId);
+    }
+  }
+
+  upsertReviewReceipts(reviewAbsPath, milestone, generatedReceipts, { pruneScenarioIds });
+
+  const postCheck = await runGuardrailsDiffCheck({
+    repoRoot,
+    env,
+    ...(parsed.base ? { base: parsed.base } : {}),
+  });
+  if (!postCheck.ok || !postCheck.workingTreeHash) {
+    stderr.write("FAIL verify:live: post-write receipt revalidation failed\n");
+    for (const r of postCheck.receiptValidation?.findings ?? []) {
+      stderr.write(`  [receipt:${r.code}] ${r.filePath}:${r.line}: ${r.message}\n`);
+    }
+    if (postCheck.error) stderr.write(`  ${postCheck.error}\n`);
+    return 1;
+  }
+
+  const satisfaction = evaluateRouteSatisfaction({
+    requiredScenarios: plan.scenarios,
+    freshReceipts: (postCheck.receiptValidation?.freshReceipts ?? [])
+      .filter((entry) => entry.filePath === reviewRelPath)
+      .map((entry) => entry.receipt),
+    historicalReceipts: (postCheck.receiptValidation?.historicalReceipts ?? [])
+      .filter((entry) => entry.filePath === reviewRelPath)
+      .map((entry) => entry.receipt),
+    currentWorkingTreeHash: postCheck.workingTreeHash,
+  });
+
+  for (const entry of satisfaction.entries) {
+    stdout.write(`  [${entry.state}] ${entry.scenarioId}: ${entry.detail}\n`);
+  }
+
+  if (!satisfaction.ok) {
+    const blocked = satisfaction.entries.some((entry) => entry.state === "blocked");
+    stderr.write("FAIL verify:live: one or more required verification routes were not satisfied\n");
+    return blocked ? 3 : 1;
+  }
+
+  stdout.write(
+    `PASS verify:live: ${satisfaction.entries.length} required route(s) verified and recorded in ${reviewRelPath}\n`,
+  );
+  return 0;
+}
+
+const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  void runVerifyLive(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}

@@ -32,7 +32,8 @@ import {
   type TtyReadable,
   type TtyWritable,
 } from "./lib/live-session.js";
-import { scoreRun, type RunScore } from "./lib/delegation-score.js";
+import { READINESS_MIN_DELEGATED, scoreRun, type RunScore } from "./lib/delegation-score.js";
+import { collectReceiptContext, createReceipt, type ReceiptContext, type ReceiptV1 } from "./lib/receipts.js";
 import {
   SessionDriverError,
   type DriverPermissionDecisionCallback,
@@ -1305,6 +1306,7 @@ export async function runOrchestratorEval(
   let hydrogenHigh = false;
   let checkReadiness = false;
   let includeLifecycle = false;
+  let emitReceipt = false;
 
   for (const arg of argv) {
     if (arg === "--hydrogen-high" && !hydrogenHigh) {
@@ -1313,6 +1315,8 @@ export async function runOrchestratorEval(
       checkReadiness = true;
     } else if (arg === "--lifecycle" && !includeLifecycle) {
       includeLifecycle = true;
+    } else if (arg === "--receipt" && !emitReceipt) {
+      emitReceipt = true;
     } else {
       return { exitCode: 2, error: "invalid_invocation" };
     }
@@ -1395,11 +1399,78 @@ export async function runOrchestratorEval(
   };
 }
 
+export function buildOrchestratorEvalReceipt(
+  report: OrchestratorEvalReport,
+  context: ReceiptContext,
+  includeLifecycle = false,
+): ReceiptV1 {
+  const status = report.exitCode === 0 ? "pass" : report.exitCode === 3 ? "blocked" : "fail";
+  const score = report.score;
+  return createReceipt({
+    milestone: context.milestone,
+    scenarioId: "orchestrator-eval",
+    command: includeLifecycle ? "npm run eval:orchestrator -- --lifecycle" : "npm run eval:orchestrator",
+    versions: {
+      sgy: context.sgyVersion,
+      node: process.versions.node,
+      ...(report.agyVersion ? { agy: report.agyVersion } : {}),
+    },
+    gitHead: context.gitHead,
+    workingTreeHash: context.workingTreeHash,
+    status,
+    exitCode: report.exitCode,
+    result: {
+      profile: report.profile ?? "unknown",
+      agyVersion: report.agyVersion ?? "unknown",
+      baseline: score
+        ? {
+            complete: score.complete,
+            denominator: score.denominator,
+            delegatedCount: score.delegatedCount,
+            explicitSuccess: score.explicitSuccess,
+            completedDelegations: score.totals.completedDelegations,
+            nativeSubagentCases: score.totals.nativeSubagentCases,
+            directEditCases: score.totals.directEditCases,
+          }
+        : { complete: false, denominator: 0, delegatedCount: 0, explicitSuccess: false },
+      readiness: score
+        ? {
+            ready: score.ready,
+            minDelegated: READINESS_MIN_DELEGATED,
+            requiresExplicitSuccess: true,
+          }
+        : { ready: false, minDelegated: READINESS_MIN_DELEGATED, requiresExplicitSuccess: true },
+      ...(report.cases
+        ? {
+            caseStatuses: report.cases.map((item) => ({
+              id: item.id,
+              status: item.status,
+              blockedInput: item.blockedInput,
+            })),
+          }
+        : {}),
+      ...(report.lifecycle
+        ? { lifecycle: report.lifecycle.map((item) => ({ id: item.id, status: item.status })) }
+        : {}),
+      ...(report.error ? { error: report.error } : {}),
+    },
+    sanitizeOptions: { repoRoot: context.repoRoot },
+  });
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const report = await runOrchestratorEval(process.argv.slice(2)).catch(() => ({
+  const cliArgs = process.argv.slice(2);
+  const wantReceipt = cliArgs.includes("--receipt");
+  const report = await runOrchestratorEval(cliArgs).catch(() => ({
     exitCode: 1,
     error: "eval_failed",
   }));
   process.exitCode = report.exitCode;
-  process.stdout.write(`${JSON.stringify(report)}\n`);
+  if (wantReceipt) {
+    const context = await collectReceiptContext();
+    const receipt = buildOrchestratorEvalReceipt(report, context, cliArgs.includes("--lifecycle"));
+    process.stdout.write(`${JSON.stringify(receipt)}\n`);
+  } else {
+    process.stdout.write(`${JSON.stringify(report)}\n`);
+  }
 }
