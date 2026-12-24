@@ -2869,6 +2869,183 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(staleOverride.overrideErrors.some((e) => /Stale or unrelated/.test(e.message))).toBe(true);
   });
 
+  it("detects removed string-returning invariant checks and this.checkInvariants hooks in store and orchestrator", async () => {
+    const realisticSessionInvariants = [
+      "export function sessionViolation(session: { pendingPermission?: { sessionId: string }; sessionId: string; activeTurn?: boolean }, scope: string): string | undefined {",
+      '  if (session.pendingPermission && session.pendingPermission.sessionId !== session.sessionId) return "Permission belongs to another session";',
+      '  if (scope === "update") return;',
+      '  if (scope === "replay") {',
+      '    if (session.activeTurn) return "Replay left a turn or tool running";',
+      "    return;",
+      "  }",
+      '  if (session.activeTurn) return "Interrupted session still has an active turn";',
+      "}",
+      "",
+    ].join("\n");
+
+    const realisticOrchestratorInvariants = [
+      "function checkGrants(snapshot: { activeSlots: number; activeGrants: Set<unknown> }): string | undefined {",
+      '  if (snapshot.activeSlots < 0) return "Active slot count cannot be negative";',
+      '  if (snapshot.activeSlots !== snapshot.activeGrants.size) return "Active slot count does not match granted slots";',
+      "}",
+      "function checkTasks(snapshot: { stopped: boolean }): string | undefined {",
+      '  if (snapshot.stopped) return "Running task is missing its active delegation or slot grant";',
+      "}",
+      "export function orchestratorViolation(snapshot: { activeSlots: number; activeGrants: Set<unknown>; stopped: boolean }): string | undefined {",
+      "  return checkGrants(snapshot) ?? checkTasks(snapshot);",
+      "}",
+      "",
+    ].join("\n");
+
+    const realisticSessionStore = [
+      'import { sessionViolation } from "./session-invariants.js";',
+      "export class SessionStore {",
+      "  private reportViolation?: (message: string) => void;",
+      "  assertInvariants(): void {",
+      '    const message = this.findViolation([], "snapshot");',
+      "    if (message) throw new Error(message);",
+      "  }",
+      "  private findViolation(sessions: unknown[], scope: string): string | undefined {",
+      "    for (const session of sessions) {",
+      "      const message = sessionViolation(session as never, scope);",
+      "      if (message) return message;",
+      "    }",
+      "  }",
+      '  private checkInvariants(sessions: unknown[], scope = "update"): void {',
+      "    if (!this.reportViolation) return;",
+      "    const message = this.findViolation(sessions, scope);",
+      "    if (message) this.reportViolation(message);",
+      "  }",
+      "  open(): void { this.checkInvariants([]); }",
+      "  close(): void { this.checkInvariants([]); }",
+      '  interrupt(): void { this.checkInvariants([], "interruption"); }',
+      "}",
+      "",
+    ].join("\n");
+
+    const realisticOrchestrator = [
+      'import { orchestratorViolation } from "./orchestrator-invariants.js";',
+      "export class Orchestrator {",
+      "  private reportViolation?: (message: string) => void;",
+      "  assertInvariants(): void {",
+      "    const message = this.findViolation();",
+      "    if (message) throw new Error(message);",
+      "  }",
+      "  private findViolation(): string | undefined {",
+      "    return orchestratorViolation({ activeSlots: 0, activeGrants: new Set(), stopped: false });",
+      "  }",
+      "  private checkInvariants(): void {",
+      "    if (!this.reportViolation) return;",
+      "    const message = this.findViolation();",
+      "    if (message) this.reportViolation(message);",
+      "  }",
+      "  delegate(): void { this.checkInvariants(); }",
+      "  cancel(): void { this.checkInvariants(); }",
+      "}",
+      "",
+    ].join("\n");
+
+    const repo = createDisposableRepo({
+      "src/store/session-invariants.ts": realisticSessionInvariants,
+      "src/acp/orchestrator-invariants.ts": realisticOrchestratorInvariants,
+      "src/store/session-store.ts": realisticSessionStore,
+      "src/acp/orchestrator.ts": realisticOrchestrator,
+    });
+
+    repo.write(
+      "src/store/session-invariants.ts",
+      realisticSessionInvariants.replace(
+        '  if (session.activeTurn) return "Interrupted session still has an active turn";\n',
+        "",
+      ),
+    );
+    repo.write(
+      "src/acp/orchestrator-invariants.ts",
+      realisticOrchestratorInvariants.replace('return "Active slot count cannot be negative";', "return undefined;"),
+    );
+    repo.write(
+      "src/store/session-store.ts",
+      realisticSessionStore.replace(
+        '  interrupt(): void { this.checkInvariants([], "interruption"); }\n',
+        "  interrupt(): void {}\n",
+      ),
+    );
+    repo.write(
+      "src/acp/orchestrator.ts",
+      realisticOrchestrator.replace("  cancel(): void { this.checkInvariants(); }\n", "  cancel(): void {}\n"),
+    );
+
+    const removed = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(removed.ok).toBe(false);
+    expect(removed.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ruleId: "invariant.check-weakened", path: "src/store/session-invariants.ts" }),
+        expect.objectContaining({ ruleId: "invariant.check-weakened", path: "src/acp/orchestrator-invariants.ts" }),
+        expect.objectContaining({ ruleId: "invariant.store-hook-removed", path: "src/store/session-store.ts" }),
+        expect.objectContaining({ ruleId: "invariant.orchestrator-hook-removed", path: "src/acp/orchestrator.ts" }),
+      ]),
+    );
+    repo.git("checkout", "--", ".");
+
+    repo.write(
+      "src/acp/orchestrator-invariants.ts",
+      realisticOrchestratorInvariants.replace(
+        "return checkGrants(snapshot) ?? checkTasks(snapshot);",
+        "return checkGrants(snapshot);",
+      ),
+    );
+    const disconnectedHelper = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(disconnectedHelper.ok).toBe(false);
+    expect(disconnectedHelper.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ruleId: "invariant.check-weakened", path: "src/acp/orchestrator-invariants.ts" }),
+      ]),
+    );
+    repo.git("checkout", "--", ".");
+
+    repo.write(
+      "src/store/session-store.ts",
+      realisticSessionStore.replace(
+        "const message = this.findViolation(sessions, scope);",
+        "const message = undefined;",
+      ),
+    );
+    repo.write(
+      "src/acp/orchestrator.ts",
+      realisticOrchestrator.replace(
+        "return orchestratorViolation({ activeSlots: 0, activeGrants: new Set(), stopped: false });",
+        "return undefined;",
+      ),
+    );
+    const neuteredHooks = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(neuteredHooks.ok).toBe(false);
+    expect(neuteredHooks.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ruleId: "invariant.store-hook-removed", path: "src/store/session-store.ts" }),
+        expect.objectContaining({ ruleId: "invariant.orchestrator-hook-removed", path: "src/acp/orchestrator.ts" }),
+      ]),
+    );
+    repo.git("checkout", "--", ".");
+
+    repo.write(
+      "src/store/session-invariants.ts",
+      realisticSessionInvariants.replace(
+        'return "Interrupted session still has an active turn";',
+        "return `Interrupted turn remained active`;",
+      ),
+    );
+    repo.write(
+      "src/acp/orchestrator.ts",
+      realisticOrchestrator.replace(
+        "  cancel(): void { this.checkInvariants(); }",
+        "  cancel(): void { this.checkInvariants(); }\n  sweep(): void { this.checkInvariants(); }",
+      ),
+    );
+    const strengthened = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(strengthened.ok).toBe(true);
+    expect(strengthened.findings).toEqual([]);
+  });
+
   it("makes receipts survive receipt-only and combined commits, keeps unchanged historical receipts valid in later PRs, and rejects amended output, leaks, duplicates, and unrefreshed edits", async () => {
     const repo = createDisposableRepo();
     repo.git("checkout", "-b", "feature/receipt-test");

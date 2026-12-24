@@ -1303,6 +1303,12 @@ interface SourceAstMetrics {
   readonly hasOnInvariantViolationAssign: boolean;
   readonly hasExpectSoftCall: boolean;
   readonly assertInvariantsCalls: number;
+  readonly checkInvariantsCalls: number;
+  readonly hasAssertInvariantsMethod: boolean;
+  readonly hasCheckInvariantsMethod: boolean;
+  readonly checkInvariantsCallsFindViolation: boolean;
+  readonly sessionViolationCalls: number;
+  readonly orchestratorViolationCalls: number;
   readonly maxLineCapLimit: number | null;
   readonly testTitles: ReadonlySet<string>;
 }
@@ -1313,6 +1319,139 @@ function memberPropertyName(node: Node, computed: boolean): string | null {
   return null;
 }
 
+function unwrapExpression(node: Node): Node {
+  let current = node;
+  while (
+    current.type === "ParenthesizedExpression" ||
+    current.type === "TSAsExpression" ||
+    current.type === "TSSatisfiesExpression" ||
+    current.type === "TSNonNullExpression"
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isNonEmptyStringNode(node: Node): boolean {
+  const inner = unwrapExpression(node);
+  if (inner.type === "StringLiteral") return inner.value.trim().length > 0;
+  if (inner.type === "TemplateLiteral") {
+    return inner.expressions.length > 0 || inner.quasis.some((q) => (q.value.cooked ?? q.value.raw).trim().length > 0);
+  }
+  if (inner.type === "BinaryExpression" && inner.operator === "+") {
+    return isNonEmptyStringNode(inner.left) || isNonEmptyStringNode(inner.right);
+  }
+  return false;
+}
+
+function countViolationReturnStrings(node: Node | null | undefined): number {
+  if (!node) return 0;
+  const inner = unwrapExpression(node);
+  if (isNonEmptyStringNode(inner)) return 1;
+  if (inner.type === "ConditionalExpression") {
+    return countViolationReturnStrings(inner.consequent) + countViolationReturnStrings(inner.alternate);
+  }
+  if (inner.type === "LogicalExpression") {
+    return countViolationReturnStrings(inner.left) + countViolationReturnStrings(inner.right);
+  }
+  return 0;
+}
+
+function countNodeViolationStatements(
+  root: Node,
+  localFnNames: ReadonlySet<string>,
+  selfName?: string,
+): {
+  count: number;
+  refs: Set<string>;
+} {
+  let count = 0;
+  const refs = new Set<string>();
+  traverseFast(root, (node) => {
+    if (node.type === "ThrowStatement") {
+      count += 1;
+    } else if (node.type === "ReturnStatement") {
+      count += countViolationReturnStrings(node.argument);
+    } else if (node.type === "CallExpression") {
+      if (node.callee.type === "Identifier" && node.callee.name === "reportViolation") {
+        count += 1;
+      } else if (node.callee.type === "MemberExpression") {
+        const chain = collectMemberChain(node.callee);
+        if (chain && chain.at(-2) === "violations" && chain.at(-1) === "push") {
+          count += 1;
+        }
+      }
+    } else if (node.type === "Identifier" && node.name !== selfName && localFnNames.has(node.name)) {
+      refs.add(node.name);
+    }
+  });
+  return { count, refs };
+}
+
+function countReachableInvariantViolations(body: readonly Node[]): number {
+  const localFns = new Map<string, Node>();
+  const roots: Node[] = [];
+
+  for (const stmt of body) {
+    if (stmt.type === "FunctionDeclaration" && stmt.id?.name) {
+      localFns.set(stmt.id.name, stmt);
+      continue;
+    }
+    if (stmt.type === "VariableDeclaration") {
+      const fnDecls: Array<[string, Node]> = [];
+      let allLocalFns = stmt.declarations.length > 0;
+      for (const decl of stmt.declarations) {
+        if (
+          decl.id.type === "Identifier" &&
+          decl.init &&
+          (decl.init.type === "ArrowFunctionExpression" || decl.init.type === "FunctionExpression")
+        ) {
+          fnDecls.push([decl.id.name, decl.init]);
+        } else {
+          allLocalFns = false;
+        }
+      }
+      if (allLocalFns) {
+        for (const [name, init] of fnDecls) localFns.set(name, init);
+        continue;
+      }
+    }
+    roots.push(stmt);
+  }
+
+  const localFnNames = new Set(localFns.keys());
+  let total = 0;
+  const queue: string[] = [];
+  const visited = new Set<string>();
+
+  for (const root of roots) {
+    const stats = countNodeViolationStatements(root, localFnNames);
+    total += stats.count;
+    for (const ref of stats.refs) {
+      if (!visited.has(ref)) {
+        visited.add(ref);
+        queue.push(ref);
+      }
+    }
+  }
+
+  while (queue.length > 0) {
+    const name = queue.shift()!;
+    const fnNode = localFns.get(name);
+    if (!fnNode) continue;
+    const stats = countNodeViolationStatements(fnNode, localFnNames, name);
+    total += stats.count;
+    for (const ref of stats.refs) {
+      if (!visited.has(ref)) {
+        visited.add(ref);
+        queue.push(ref);
+      }
+    }
+  }
+
+  return total;
+}
+
 function collectMemberChain(node: Node): string[] | null {
   if (node.type === "Identifier") return [node.name];
   if (node.type === "MemberExpression") {
@@ -1321,6 +1460,24 @@ function collectMemberChain(node: Node): string[] | null {
     if (left && prop) return [...left, prop];
   }
   return null;
+}
+
+function methodCallsViolationCheck(body: Node): boolean {
+  let found = false;
+  traverseFast(body, (node) => {
+    if (found || node.type !== "CallExpression") return;
+    if (node.callee.type === "Identifier") {
+      if (node.callee.name === "sessionViolation" || node.callee.name === "orchestratorViolation") {
+        found = true;
+      }
+    } else if (node.callee.type === "MemberExpression") {
+      const prop = memberPropertyName(node.callee.property, node.callee.computed);
+      if (prop === "findViolation" || prop === "sessionViolation" || prop === "orchestratorViolation") {
+        found = true;
+      }
+    }
+  });
+  return found;
 }
 
 function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | null {
@@ -1340,10 +1497,16 @@ function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | nu
     let usesFakeAgy = false;
     let invariantErrorAssertions = 0;
     let invariantErrorPushes = 0;
-    let invariantViolationStatements = 0;
+    const invariantViolationStatements = countReachableInvariantViolations(ast.program.body);
     let hasOnInvariantViolationAssign = false;
     let hasExpectSoftCall = false;
     let assertInvariantsCalls = 0;
+    let checkInvariantsCalls = 0;
+    let hasAssertInvariantsMethod = false;
+    let hasCheckInvariantsMethod = false;
+    let checkInvariantsCallsFindViolation = false;
+    let sessionViolationCalls = 0;
+    let orchestratorViolationCalls = 0;
     let maxLineCapLimit: number | null = null;
     const testTitles = new Set<string>();
 
@@ -1351,8 +1514,13 @@ function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | nu
       if (node.type === "Identifier" && (node.name === "createConnectedClient" || node.name === "FakeAgyServer")) {
         usesFakeAgy = true;
       }
-      if (node.type === "ThrowStatement") {
-        invariantViolationStatements += 1;
+      if (node.type === "ClassMethod" || node.type === "ObjectMethod") {
+        const keyName = memberPropertyName(node.key, node.computed);
+        if (keyName === "assertInvariants") hasAssertInvariantsMethod = true;
+        if (keyName === "checkInvariants") {
+          hasCheckInvariantsMethod = true;
+          if (methodCallsViolationCheck(node.body)) checkInvariantsCallsFindViolation = true;
+        }
       }
       if (
         node.type === "AssignmentExpression" &&
@@ -1381,16 +1549,22 @@ function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | nu
             skipOrOnlyCount += 1;
           }
           if (callee.name === "assertInvariants") assertInvariantsCalls += 1;
-          if (callee.name === "reportViolation") invariantViolationStatements += 1;
+          if (callee.name === "sessionViolation") sessionViolationCalls += 1;
+          if (callee.name === "orchestratorViolation") orchestratorViolationCalls += 1;
           if (["it", "test", "describe"].includes(callee.name) && node.arguments[0]?.type === "StringLiteral") {
             testTitles.add(node.arguments[0].value);
           }
         } else if (callee.type === "MemberExpression") {
+          const prop = memberPropertyName(callee.property, callee.computed);
+          if (callee.object.type === "ThisExpression" && prop === "checkInvariants") {
+            checkInvariantsCalls += 1;
+          }
+          if (prop === "sessionViolation") sessionViolationCalls += 1;
+          if (prop === "orchestratorViolation") orchestratorViolationCalls += 1;
           const chain = collectMemberChain(callee);
           if (chain) {
             if (chain[0] === "expect" && chain[1] === "soft") hasExpectSoftCall = true;
             if (chain.at(-2) === "invariantErrors" && chain.at(-1) === "push") invariantErrorPushes += 1;
-            if (chain.at(-2) === "violations" && chain.at(-1) === "push") invariantViolationStatements += 1;
             if (["it", "test", "describe"].includes(chain[0]!)) {
               const mods = chain.slice(1);
               if (
@@ -1430,6 +1604,12 @@ function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | nu
       hasOnInvariantViolationAssign,
       hasExpectSoftCall,
       assertInvariantsCalls,
+      checkInvariantsCalls,
+      hasAssertInvariantsMethod,
+      hasCheckInvariantsMethod,
+      checkInvariantsCallsFindViolation,
+      sessionViolationCalls,
+      orchestratorViolationCalls,
       maxLineCapLimit,
       testTitles,
     };
@@ -1527,7 +1707,11 @@ function checkProtectedPolicyAndCode(
   const baseMetrics = baseText !== null ? analyzeSourceAst(baseText, basePath) : null;
 
   if (!targetMetrics) {
-    if (PROTECTED_INVARIANT_PATHS.has(basePath)) {
+    if (
+      PROTECTED_INVARIANT_PATHS.has(basePath) ||
+      basePath === "src/store/session-store.ts" ||
+      basePath === "src/acp/orchestrator.ts"
+    ) {
       findings.push({
         ruleId: "policy.ambiguous",
         path: effectivePath,
@@ -1617,13 +1801,69 @@ function checkProtectedPolicyAndCode(
     }
   }
 
-  if (basePath === "src/store/session-store.ts" && baseMetrics) {
+  const invariantHookSpec =
+    basePath === "src/store/session-store.ts"
+      ? {
+          ruleId: "invariant.store-hook-removed",
+          violationName: "sessionViolation",
+          baseViolationCalls: baseMetrics?.sessionViolationCalls ?? 0,
+          targetViolationCalls: targetMetrics.sessionViolationCalls,
+        }
+      : basePath === "src/acp/orchestrator.ts"
+        ? {
+            ruleId: "invariant.orchestrator-hook-removed",
+            violationName: "orchestratorViolation",
+            baseViolationCalls: baseMetrics?.orchestratorViolationCalls ?? 0,
+            targetViolationCalls: targetMetrics.orchestratorViolationCalls,
+          }
+        : null;
+
+  if (invariantHookSpec && baseMetrics) {
     if (targetMetrics.assertInvariantsCalls < baseMetrics.assertInvariantsCalls) {
       findings.push({
-        ruleId: "invariant.store-hook-removed",
+        ruleId: invariantHookSpec.ruleId,
         path: effectivePath,
         severity: "weakening",
         message: `Removed assertInvariants call(s) from ${effectivePath}`,
+      });
+    }
+    if (targetMetrics.checkInvariantsCalls < baseMetrics.checkInvariantsCalls) {
+      findings.push({
+        ruleId: invariantHookSpec.ruleId,
+        path: effectivePath,
+        severity: "weakening",
+        message: `Removed this.checkInvariants call(s) from ${effectivePath} (${baseMetrics.checkInvariantsCalls} -> ${targetMetrics.checkInvariantsCalls})`,
+      });
+    }
+    if (baseMetrics.hasAssertInvariantsMethod && !targetMetrics.hasAssertInvariantsMethod) {
+      findings.push({
+        ruleId: invariantHookSpec.ruleId,
+        path: effectivePath,
+        severity: "weakening",
+        message: `Removed assertInvariants method from ${effectivePath}`,
+      });
+    }
+    if (baseMetrics.hasCheckInvariantsMethod && !targetMetrics.hasCheckInvariantsMethod) {
+      findings.push({
+        ruleId: invariantHookSpec.ruleId,
+        path: effectivePath,
+        severity: "weakening",
+        message: `Removed checkInvariants method from ${effectivePath}`,
+      });
+    } else if (baseMetrics.checkInvariantsCallsFindViolation && !targetMetrics.checkInvariantsCallsFindViolation) {
+      findings.push({
+        ruleId: invariantHookSpec.ruleId,
+        path: effectivePath,
+        severity: "weakening",
+        message: `checkInvariants in ${effectivePath} no longer runs violation checks`,
+      });
+    }
+    if (invariantHookSpec.targetViolationCalls < invariantHookSpec.baseViolationCalls) {
+      findings.push({
+        ruleId: invariantHookSpec.ruleId,
+        path: effectivePath,
+        severity: "weakening",
+        message: `Removed ${invariantHookSpec.violationName} call(s) from ${effectivePath}`,
       });
     }
   }
