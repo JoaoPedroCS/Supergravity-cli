@@ -7,6 +7,7 @@ import {
   findReceiptLeaks,
   formatReceiptBlock,
   parseReviewReceipts,
+  type ReceiptV1,
   upsertReviewReceipts,
   validateReviewReceiptsDiff,
 } from "../../scripts/lib/receipts.js";
@@ -1409,6 +1410,222 @@ describe("mcp probe", () => {
     expect(badArg.status).toBe(2);
     expect(badArg.stdout).toContain("--root requires a directory path");
   });
+
+  it.runIf(hasCommand("git"))(
+    "emits offline-valid built receipts with real gitHead and workingTreeHash, isolates --src receipts, and fails closed without git context",
+    async () => {
+      const builtDist = path.join(tmpDir("sgy-probe-receipt-dist-"), "dist");
+      const tscBin = path.join(REPO_ROOT, "node_modules/typescript/bin/tsc");
+      const build = spawnSync(
+        process.execPath,
+        [tscBin, "-p", path.join(REPO_ROOT, "tsconfig.json"), "--outDir", builtDist],
+        { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(build.status).toBe(0);
+
+      const cleanGitEnv = (root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+        ...gitEnvFor(root),
+        NODE_DEBUG: undefined,
+        NODE_OPTIONS: undefined,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+        ...extra,
+      });
+
+      const git = (cwd: string, env: NodeJS.ProcessEnv, ...args: string[]) => {
+        const res = spawnSync("git", args, { cwd, env, encoding: "utf8", windowsHide: true });
+        if (res.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+        return res.stdout.trim();
+      };
+
+      const repoRoot = tmpDir("sgy-probe-receipt-repo-");
+      const repoEnv = cleanGitEnv(repoRoot);
+      git(repoRoot, repoEnv, "init", "-b", "master");
+      fs.writeFileSync(path.join(repoRoot, ".gitignore"), "dist/\n");
+      fs.writeFileSync(
+        path.join(repoRoot, "package.json"),
+        JSON.stringify({ name: "supergravity-cli", version: "0.8.7", type: "module" }),
+      );
+      git(repoRoot, repoEnv, "add", "-A");
+      git(repoRoot, repoEnv, "commit", "-m", "initial");
+      const expectedHead = git(repoRoot, repoEnv, "rev-parse", "HEAD");
+      const expectedTreeHash = (await computeWorkingTreeHash(repoRoot, { env: repoEnv })).hash;
+
+      const missingDistResult = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],
+        { cwd: repoRoot, env: repoEnv, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(missingDistResult.status).toBe(1);
+      const missingDistReceipt = JSON.parse(missingDistResult.stdout.trim()) as ReceiptV1;
+      expect(missingDistReceipt.schemaVersion).toBe(1);
+      expect(missingDistReceipt.scenarioId).toBe("mcp-probe");
+      expect(missingDistReceipt.command).toBe("npm run probe:mcp");
+      expect(missingDistReceipt.status).toBe("fail");
+      expect(missingDistReceipt.exitCode).toBe(1);
+      expect(missingDistReceipt.gitHead).toBe(expectedHead);
+      expect(missingDistReceipt.workingTreeHash).toBe(expectedTreeHash);
+      expect(missingDistReceipt.result).toMatchObject({ reusedFromOfflineVerify: false });
+      expect(
+        (missingDistReceipt.result as { lines: string[] }).lines.some((line) => line.startsWith("FAIL load:")),
+      ).toBe(true);
+      expect(findReceiptLeaks(missingDistReceipt)).toEqual([]);
+      expect(
+        validateReviewReceiptsDiff({
+          reviewFiles: [
+            {
+              relPath: "docs/workflow/reviews/0.8.7.md",
+              baseContent: null,
+              targetContent: formatReceiptBlock(missingDistReceipt),
+            },
+          ],
+          currentWorkingTreeHash: expectedTreeHash,
+        }).ok,
+      ).toBe(true);
+
+      fs.cpSync(builtDist, path.join(repoRoot, "dist"), { recursive: true });
+
+      const builtResult = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],
+        { cwd: repoRoot, env: repoEnv, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(builtResult.status).toBe(0);
+      const builtReceipt = JSON.parse(builtResult.stdout.trim()) as ReceiptV1;
+      expect(builtReceipt.schemaVersion).toBe(1);
+      expect(builtReceipt.milestone).toBe("0.8.7");
+      expect(builtReceipt.scenarioId).toBe("mcp-probe");
+      expect(builtReceipt.command).toBe("npm run probe:mcp");
+      expect(builtReceipt.status).toBe("pass");
+      expect(builtReceipt.exitCode).toBe(0);
+      expect(builtReceipt.gitHead).toBe(expectedHead);
+      expect(builtReceipt.workingTreeHash).toBe(expectedTreeHash);
+      expect(builtReceipt.workingTreeHash).not.toBe("0".repeat(64));
+      expect(builtReceipt.result).toMatchObject({
+        reusedFromOfflineVerify: false,
+        lines: expect.arrayContaining([
+          "ok   connect",
+          "ok   tools/list (delegate_task, task_status, task_cancel)",
+          expect.stringContaining("PASS"),
+        ]),
+      });
+      expect(findReceiptLeaks(builtReceipt)).toEqual([]);
+      const builtValidation = validateReviewReceiptsDiff({
+        reviewFiles: [
+          {
+            relPath: "docs/workflow/reviews/0.8.7.md",
+            baseContent: null,
+            targetContent: formatReceiptBlock(builtReceipt),
+          },
+        ],
+        currentWorkingTreeHash: expectedTreeHash,
+      });
+      expect(builtValidation.ok).toBe(true);
+      expect(builtValidation.findings).toEqual([]);
+      expect(
+        evaluateRouteSatisfaction({
+          requiredScenarios: ["mcp-probe"],
+          freshReceipts: builtValidation.freshReceipts.map((entry) => entry.receipt),
+          historicalReceipts: [],
+          currentWorkingTreeHash: expectedTreeHash,
+        }).ok,
+      ).toBe(true);
+
+      const leakyResult = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],
+        {
+          cwd: repoRoot,
+          env: cleanGitEnv(repoRoot, { NODE_OPTIONS: `--import=${leakyShimPreload(true)}` }),
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(leakyResult.status).toBe(1);
+      const leakyReceipt = JSON.parse(leakyResult.stdout.trim()) as ReceiptV1;
+      expect(leakyReceipt.status).toBe("fail");
+      expect(leakyReceipt.exitCode).toBe(1);
+      expect(findReceiptLeaks(leakyReceipt)).toEqual([]);
+      expect(HEX_TOKEN.test(JSON.stringify(leakyReceipt.result))).toBe(false);
+      expect(HEX_TOKEN.test(leakyResult.stderr)).toBe(false);
+      expect(`${leakyResult.stdout}${leakyResult.stderr}`).not.toContain("\u001b");
+      expect(`${leakyResult.stdout}${leakyResult.stderr}`).not.toContain("\u0007");
+
+      const srcReceiptRun = spawnSync(
+        process.execPath,
+        ["--import", TSX_LOADER, path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--src", "--receipt"],
+        {
+          cwd: REPO_ROOT,
+          env: { ...process.env, NODE_DEBUG: undefined, NODE_OPTIONS: undefined },
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(srcReceiptRun.status).toBe(0);
+      const srcReceipt = JSON.parse(srcReceiptRun.stdout.trim()) as ReceiptV1;
+      const repoHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, encoding: "utf8" }).trim();
+      const repoTreeHash = (await computeWorkingTreeHash(REPO_ROOT)).hash;
+      expect(srcReceipt.scenarioId).toBe("mcp-probe-src");
+      expect(srcReceipt.command).toBe("node --import tsx scripts/mcp-probe.mjs --src");
+      expect(srcReceipt.status).toBe("pass");
+      expect(srcReceipt.exitCode).toBe(0);
+      expect(srcReceipt.gitHead).toBe(repoHead);
+      expect(srcReceipt.workingTreeHash).toBe(repoTreeHash);
+      expect(findReceiptLeaks(srcReceipt)).toEqual([]);
+      const srcValidation = validateReviewReceiptsDiff({
+        reviewFiles: [
+          {
+            relPath: `docs/workflow/reviews/${srcReceipt.milestone}.md`,
+            baseContent: null,
+            targetContent: formatReceiptBlock(srcReceipt),
+          },
+        ],
+        currentWorkingTreeHash: repoTreeHash,
+      });
+      expect(srcValidation.ok).toBe(true);
+      const srcRoute = evaluateRouteSatisfaction({
+        requiredScenarios: ["mcp-probe"],
+        freshReceipts: srcValidation.freshReceipts.map((entry) => entry.receipt),
+        historicalReceipts: [],
+        currentWorkingTreeHash: repoTreeHash,
+      });
+      expect(srcRoute.ok).toBe(false);
+      expect(srcRoute.entries[0]?.state).toBe("missing");
+
+      const nonGitRoot = tmpDir("sgy-probe-nongit-receipt-");
+      fs.writeFileSync(path.join(nonGitRoot, "package.json"), JSON.stringify({ type: "module" }));
+      fs.cpSync(builtDist, path.join(nonGitRoot, "dist"), { recursive: true });
+      const nonGitReceipt = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", nonGitRoot, "--receipt"],
+        { cwd: nonGitRoot, env: cleanGitEnv(nonGitRoot), encoding: "utf8", timeout: 30_000 },
+      );
+      expect(nonGitReceipt.status).toBe(1);
+      expect(nonGitReceipt.stdout.trim()).toBe("");
+      expect(nonGitReceipt.stderr).toContain("FAIL receipt:");
+
+      const unbornRoot = tmpDir("sgy-probe-unborn-receipt-");
+      const unbornEnv = cleanGitEnv(unbornRoot);
+      git(unbornRoot, unbornEnv, "init", "-b", "master");
+      fs.writeFileSync(path.join(unbornRoot, ".gitignore"), "dist/\n");
+      fs.writeFileSync(
+        path.join(unbornRoot, "package.json"),
+        JSON.stringify({ name: "supergravity-cli", version: "0.8.7", type: "module" }),
+      );
+      fs.cpSync(builtDist, path.join(unbornRoot, "dist"), { recursive: true });
+      const unbornReceipt = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", unbornRoot, "--receipt"],
+        { cwd: unbornRoot, env: unbornEnv, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(unbornReceipt.status).toBe(1);
+      expect(unbornReceipt.stdout.trim()).toBe("");
+      expect(unbornReceipt.stderr).toContain("FAIL receipt:");
+    },
+    60_000,
+  );
 });
 
 function insideGitCheckout(dir: string): boolean {
