@@ -97,6 +97,22 @@ function parseVerifyLiveArgs(argv: readonly string[]): ParsedVerifyLiveArgs {
   };
 }
 
+function cleanChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...env };
+  if (typeof next.NODE_OPTIONS === "string" && next.NODE_OPTIONS.includes("tsx")) {
+    const cleaned = next.NODE_OPTIONS.replace(
+      /--(?:import|loader|require)(?:=|\s+)(?:"[^"]*tsx[^"]*"|'[^']*tsx[^']*'|\S*tsx\S*)/g,
+      "",
+    ).trim();
+    if (cleaned) next.NODE_OPTIONS = cleaned;
+    else delete next.NODE_OPTIONS;
+  }
+  for (const key of Object.keys(next)) {
+    if (key.startsWith("TSX_")) delete next[key];
+  }
+  return next;
+}
+
 function defaultCommandRunner(
   cmd: string,
   args: readonly string[],
@@ -105,7 +121,7 @@ function defaultCommandRunner(
   const isNpmOrNpxOnWin = process.platform === "win32" && (cmd === "npm" || cmd === "npx");
   const res = spawnSync(isNpmOrNpxOnWin ? `${cmd}.cmd` : cmd, [...args], {
     cwd: options.cwd,
-    env: options.env,
+    env: cleanChildEnv(options.env),
     encoding: "utf8",
     windowsHide: true,
     shell: isNpmOrNpxOnWin,
