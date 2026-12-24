@@ -36,7 +36,7 @@ jobs:
               git fetch --no-tags origin "$base_sha"
             fi
             if [ -n "$head_sha" ] && ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
-              git fetch --no-tags origin "$head_sha"
+              git fetch --no-tags origin "$head_sha" || git fetch --no-tags origin "refs/pull/${{ github.event.pull_request.number }}/head"
             fi
           elif [ "${{ github.event_name }}" = "push" ]; then
             before_sha="${{ github.event.before }}"

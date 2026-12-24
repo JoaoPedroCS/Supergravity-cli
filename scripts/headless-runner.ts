@@ -182,6 +182,10 @@ export function parseHeadlessArgs(argv: readonly string[]): HeadlessCliArgs {
     }
   }
 
+  if (parsed.json && parsed.receipt) {
+    parsed.errors.push("options '--json' and '--receipt' cannot be combined");
+  }
+
   if (!parsed.help && parsed.prompt === undefined && !seen.has("--prompt")) {
     parsed.errors.push("missing required option '-p <prompt>'");
   }
@@ -191,7 +195,7 @@ export function parseHeadlessArgs(argv: readonly string[]): HeadlessCliArgs {
 
 const HEADLESS_USAGE = [
   "Internal headless runner (not part of the public sgy CLI).",
-  "Usage: npm --silent run headless -- -p <prompt> [--json] [--cwd <dir>] [--model <id>] [--effort <level>] [--mode <id>] [--orchestrator]",
+  "Usage: npm --silent run headless -- -p <prompt> [--json | --receipt] [--cwd <dir>] [--model <id>] [--effort <level>] [--mode <id>] [--orchestrator]",
 ].join("\n");
 
 function classifyDriverError(error: unknown): {
@@ -355,12 +359,29 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
     const message = args.errors.join("; ");
     stderr.writeLine(`headless-runner: ${message}`);
     stderr.writeLine(HEADLESS_USAGE);
-    emitter?.emitFinalResult({
-      ok: false,
-      exitCode: 2,
-      outcome: "invalid_invocation",
-      error: message,
-    });
+    if (args.receipt) {
+      const context = await collectReceiptContext(process.cwd(), deps.env ?? process.env);
+      const receipt = createReceipt({
+        milestone: context.milestone,
+        scenarioId: "headless-lifecycle",
+        command: "npm --silent run headless -- -p <prompt> --receipt",
+        versions: { sgy: context.sgyVersion, node: process.versions.node },
+        gitHead: context.gitHead,
+        workingTreeHash: context.workingTreeHash,
+        status: "fail",
+        exitCode: 2,
+        result: { ok: false, outcome: "invalid_invocation", error: message },
+        sanitizeOptions: { repoRoot: context.repoRoot },
+      });
+      stdout.write(`${JSON.stringify(receipt)}\n`);
+    } else {
+      emitter?.emitFinalResult({
+        ok: false,
+        exitCode: 2,
+        outcome: "invalid_invocation",
+        error: message,
+      });
+    }
     return 2;
   }
 

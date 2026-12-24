@@ -107,6 +107,19 @@ function splitNulBuffers(buf: Buffer): Buffer[] {
   return out;
 }
 
+function splitNulPreserveEmpty(buf: Buffer): Buffer[] {
+  const out: Buffer[] = [];
+  let start = 0;
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] === 0) {
+      out.push(buf.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < buf.length) out.push(buf.subarray(start));
+  return out;
+}
+
 async function runGitOrThrow(
   repoRoot: string,
   args: readonly string[],
@@ -155,14 +168,27 @@ async function queryBinaryAttributes(
     maxBytes: GIT_LIST_MAX_BYTES,
     input,
   });
-  if (!result.ok) return binaryPaths;
+  if (!result.ok) {
+    throw new WorkingTreeHashError(
+      "git_error",
+      `git check-attr failed (${result.reason}): ${result.stderr.trim() || "no stderr"}`,
+    );
+  }
 
-  const tokens = splitNulBuffers(result.stdout);
+  const tokens = splitNulPreserveEmpty(result.stdout);
+  const perFile = new Map<string, { binarySet: boolean; textValue?: string }>();
   for (let i = 0; i + 2 < tokens.length; i += 3) {
     const filePath = tokens[i]!.toString("utf8");
     const attr = tokens[i + 1]!.toString("utf8");
     const value = tokens[i + 2]!.toString("utf8");
-    if ((attr === "binary" && value === "set") || (attr === "text" && value === "unset")) {
+    const state = perFile.get(filePath) ?? { binarySet: false };
+    if (attr === "binary" && value === "set") state.binarySet = true;
+    if (attr === "text") state.textValue = value;
+    perFile.set(filePath, state);
+  }
+  for (const [filePath, state] of perFile) {
+    if (state.textValue === "set") continue;
+    if (state.textValue === "unset" || state.binarySet) {
       binaryPaths.add(filePath);
     }
   }
@@ -328,14 +354,19 @@ function parseLsFilesStageZ(stdout: Buffer): Map<string, StageInfo> {
   return map;
 }
 
-async function isCoreFileModeEnabled(repoRoot: string, env: NodeJS.ProcessEnv): Promise<boolean> {
-  const result = await runGit(["config", "--bool", "--get", "core.filemode"], {
+async function isGitBoolConfigEnabled(
+  repoRoot: string,
+  key: string,
+  defaultValue: boolean,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const result = await runGit(["config", "--bool", "--get", key], {
     cwd: repoRoot,
     env,
     timeoutMs: GIT_TIMEOUT_MS,
     maxBytes: 4096,
   });
-  if (!result.ok) return process.platform !== "win32";
+  if (!result.ok) return defaultValue;
   return result.stdout.toString("utf8").trim() === "true";
 }
 
@@ -437,9 +468,10 @@ export async function computeWorkingTreeHash(
   options: WorkingTreeHashOptions = {},
 ): Promise<{ hash: string; fileCount: number }> {
   const env = options.env ?? process.env;
-  const [{ tracked, untracked, allPaths }, coreFileMode] = await Promise.all([
+  const [{ tracked, untracked, allPaths }, coreFileMode, coreSymlinks] = await Promise.all([
     listWorkingTreeCandidates(repoRoot, env),
-    isCoreFileModeEnabled(repoRoot, env),
+    isGitBoolConfigEnabled(repoRoot, "core.filemode", process.platform !== "win32", env),
+    isGitBoolConfigEnabled(repoRoot, "core.symlinks", process.platform !== "win32", env),
   ]);
 
   const hasGitAttributes = allPaths.some((relPath) => path.posix.basename(relPath) === ".gitattributes");
@@ -514,6 +546,17 @@ export async function computeWorkingTreeHash(
     }
 
     const raw = readRegularFileChecked(absPath, relPath, beforeStat, options.afterRead);
+    if (!coreSymlinks && stageInfo?.mode === "120000") {
+      canonical.push({
+        path: relPath,
+        kind: "symlink",
+        mode: "120000",
+        encoding: "symlink",
+        contentSize: raw.length,
+        contentSha256: sha256Hex(raw),
+      });
+      continue;
+    }
     const { encoding, payload } = classifyFilePayload(raw, binaryAttrPaths.has(relPath));
     const mode = coreFileMode
       ? (beforeStat.mode & 0o111n) !== 0n

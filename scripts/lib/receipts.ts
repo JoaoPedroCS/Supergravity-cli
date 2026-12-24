@@ -85,33 +85,15 @@ const HEX_64_RE = /^[0-9a-f]{64}$/;
 const MILESTONE_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
 const SCENARIO_ID_RE = /^[a-z0-9][a-z0-9._-]{1,80}$/;
 
-const FORBIDDEN_RESULT_KEYS = new Set([
-  "rawlog",
-  "rawlogs",
-  "prompt",
-  "prompts",
-  "token",
-  "tokens_raw",
-  "secret",
-  "secrets",
-  "password",
-  "passwd",
-  "apikey",
-  "api_key",
-  "authorization",
-  "cookie",
-  "credential",
-  "credentials",
-  "privatekey",
-  "private_key",
-]);
+const FORBIDDEN_RESULT_KEY_RE =
+  /^(?:raw[_-]?logs?|raw[_-]?outputs?|(?:user[_-]?)?prompts?|tokens?[_-]?raw|(?:access|refresh|session|auth|id|mcp|supergravity[_-]?mcp)[_-]?tokens?|secrets?|passw(?:or)?ds?|passphrases?|api[_-]?keys?|authorizations?|cookies?|credentials?|private[_-]?keys?)$/i;
 
 const MACHINE_PATH_PATTERNS: readonly RegExp[] = [
   /(?:^|[\s"'`(=:])[A-Za-z]:\\Users\\[^\\/\s"'`]+/g,
   /(?:^|[\s"'`(=:])[A-Za-z]:\/Users\/[^\\/\s"'`]+/g,
   /(?:^|[\s"'`(=:])\/Users\/[^/\s"'`]+/g,
   /(?:^|[\s"'`(=:])\/home\/[^/\s"'`]+/g,
-  /(?:^|[\s"'`(=:])\/var\/folders\/[^/\s"'`]+/g,
+  /(?:^|[\s"'`(=:])(?:\/private)?\/var\/folders\/[^/\s"'`]+/g,
   /(?:^|[\s"'`(=:])[A-Za-z]:[\\/]+[^\s"'`]*\\AppData\\/gi,
 ];
 
@@ -124,6 +106,7 @@ const FORBIDDEN_SECRET_PATTERNS: readonly RegExp[] = [
 ];
 
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 
 export function canonicalJson(value: unknown): string {
   if (value === null) return "null";
@@ -196,8 +179,8 @@ export function sanitizeReceiptText(text: string, options: SanitizeReceiptOption
   out = out.replace(/[A-Za-z]:\/Users\/[^\\/\s"'`]+/g, "<home>");
   out = out.replace(/\/Users\/[^/\s"'`]+/g, "<home>");
   out = out.replace(/\/home\/[^/\s"'`]+/g, "<home>");
-  out = out.replace(/\/var\/folders\/[^/\s"'`]+(?:\/[^/\s"'`]+)*/g, "<tmp>");
-  out = out.replace(CONTROL_CHAR_RE, "");
+  out = out.replace(/(?:\/private)?\/var\/folders\/[^/\s"'`]+(?:\/[^/\s"'`]+)*/g, "<tmp>");
+  out = out.replace(CONTROL_CHAR_GLOBAL_RE, "");
   return out;
 }
 
@@ -221,12 +204,11 @@ function sanitizeNode(
   for (const key of Object.keys(value).sort(compareUtf8Bytes)) {
     const rawVal = value[key];
     if (rawVal === undefined) continue;
-    const lowered = key.toLowerCase();
-    if (FORBIDDEN_RESULT_KEYS.has(lowered)) {
-      out[key] = REDACTED;
+    const cleanKey = sanitizeReceiptText(key, options);
+    if (FORBIDDEN_RESULT_KEY_RE.test(key) || FORBIDDEN_RESULT_KEY_RE.test(cleanKey)) {
+      out[cleanKey] = REDACTED;
       continue;
     }
-    const cleanKey = sanitizeReceiptText(key, options);
     out[cleanKey] = sanitizeNode(rawVal, options, depth + 1, seen);
   }
   return out;
@@ -358,6 +340,12 @@ function validateReceiptSchema(raw: unknown): { receipt?: ReceiptV1; error?: str
   if (raw.exitCode !== null && (typeof raw.exitCode !== "number" || !Number.isInteger(raw.exitCode))) {
     return { error: `Invalid receipt exitCode: ${String(raw.exitCode)}` };
   }
+  if (raw.status === "pass" && raw.exitCode !== 0) {
+    return { error: `Receipt with status "pass" must have exitCode 0 (got ${String(raw.exitCode)})` };
+  }
+  if ((raw.status === "fail" || raw.status === "blocked") && raw.exitCode === 0) {
+    return { error: `Receipt with status "${raw.status}" cannot have exitCode 0` };
+  }
   if (typeof raw.outputSha256 !== "string" || !HEX_64_RE.test(raw.outputSha256)) {
     return { error: `Invalid outputSha256 SHA-256: ${String(raw.outputSha256)}` };
   }
@@ -410,6 +398,8 @@ export function findReceiptLeaks(receipt: ReceiptV1): string[] {
 
   checkString("command", receipt.command);
   checkString("platform", receipt.platform);
+  checkString("versions.sgy", receipt.versions.sgy);
+  checkString("versions.node", receipt.versions.node);
   if (receipt.versions.agy) checkString("versions.agy", receipt.versions.agy);
 
   const encodedResult = canonicalJson(receipt.result);
@@ -428,7 +418,8 @@ export function findReceiptLeaks(receipt: ReceiptV1): string[] {
     }
     if (isRecord(node)) {
       for (const [key, val] of Object.entries(node)) {
-        if (FORBIDDEN_RESULT_KEYS.has(key.toLowerCase()) && val !== REDACTED) {
+        checkString(`${pointer}[key:${key}]`, key);
+        if (FORBIDDEN_RESULT_KEY_RE.test(key) && val !== REDACTED) {
           leaks.push(`${pointer}.${key} uses forbidden raw-data key`);
         }
         visit(val, `${pointer}.${key}`);
@@ -538,6 +529,7 @@ export function receiptsAreEqual(a: ReceiptV1, b: ReceiptV1): boolean {
 
 export function validateReviewReceiptsDiff(params: {
   readonly reviewFiles: readonly ReviewFileDiffEntry[];
+  readonly unchangedReviewFiles?: readonly { readonly relPath: string; readonly content: string }[];
   readonly currentWorkingTreeHash: string;
   readonly allowStaleForFiles?: ReadonlySet<string>;
 }): ReceiptDiffValidationResult {
@@ -546,6 +538,12 @@ export function validateReviewReceiptsDiff(params: {
   const historicalReceipts: Array<{ filePath: string; receipt: ReceiptV1 }> = [];
   const staleAllowedReceipts: Array<{ filePath: string; receipt: ReceiptV1 }> = [];
   const globalSeen = new Map<string, string>();
+
+  for (const unchanged of params.unchangedReviewFiles ?? []) {
+    for (const block of parseReviewReceipts(unchanged.content, unchanged.relPath)) {
+      if (block.receipt) globalSeen.set(receiptKey(block.receipt), unchanged.relPath);
+    }
+  }
 
   for (const file of params.reviewFiles) {
     if (file.targetContent === null) continue;
@@ -598,7 +596,16 @@ export function validateReviewReceiptsDiff(params: {
       }
 
       let blockValid = true;
-      if (expectedMilestone && receipt.milestone !== expectedMilestone) {
+      if (!expectedMilestone) {
+        findings.push({
+          filePath: file.relPath,
+          line: block.startLine,
+          scenarioId: receipt.scenarioId,
+          code: "milestone_mismatch",
+          message: `Receipts must live in a versioned review file (docs/workflow/reviews/<version>.md), not "${file.relPath}"`,
+        });
+        blockValid = false;
+      } else if (receipt.milestone !== expectedMilestone) {
         findings.push({
           filePath: file.relPath,
           line: block.startLine,
@@ -705,6 +712,7 @@ export function upsertReviewReceipts(
   filePath: string,
   milestone: string,
   incomingReceipts: readonly ReceiptV1[],
+  options: { readonly pruneScenarioIds?: ReadonlySet<string> } = {},
 ): string {
   const existing = fs.existsSync(filePath)
     ? fs.readFileSync(filePath, "utf8").replace(/\r\n/g, "\n")
@@ -715,37 +723,60 @@ export function upsertReviewReceipts(
   const incomingByKey = new Map(incomingReceipts.map((r) => [receiptKey(r), r] as const));
   const replacedKeys = new Set<string>();
 
-  const replacements: Array<{ startIdx: number; endIdx: number; replacementLines: string[] }> = [];
+  const edits: Array<{ startIdx: number; endIdx: number; replacementLines: string[] }> = [];
   for (const block of blocks) {
     if (!block.receipt) continue;
     const key = receiptKey(block.receipt);
     const updated = incomingByKey.get(key);
-    if (!updated) continue;
-    replacedKeys.add(key);
-    replacements.push({
-      startIdx: block.startLine - 1,
-      endIdx: block.endLine - 1,
-      replacementLines: formatReceiptBlock(updated).split("\n"),
-    });
+    if (updated) {
+      replacedKeys.add(key);
+      edits.push({
+        startIdx: block.startLine - 1,
+        endIdx: block.endLine - 1,
+        replacementLines: formatReceiptBlock(updated).split("\n"),
+      });
+    } else if (block.receipt.milestone === milestone && options.pruneScenarioIds?.has(block.receipt.scenarioId)) {
+      edits.push({
+        startIdx: block.startLine - 1,
+        endIdx: block.endLine - 1,
+        replacementLines: [],
+      });
+    }
   }
 
-  replacements.sort((a, b) => b.startIdx - a.startIdx);
-  for (const rep of replacements) {
+  edits.sort((a, b) => b.startIdx - a.startIdx);
+  for (const rep of edits) {
     lines.splice(rep.startIdx, rep.endIdx - rep.startIdx + 1, ...rep.replacementLines);
   }
 
   const remaining = incomingReceipts.filter((r) => !replacedKeys.has(receiptKey(r)));
-  let nextText = lines.join("\n").replace(/\n+$/, "");
   if (remaining.length > 0) {
-    if (!/^##\s+Verification receipts\b/m.test(nextText)) {
-      nextText += "\n\n## Verification receipts";
+    const newBlocksText = remaining.map((receipt) => formatReceiptBlock(receipt)).join("\n\n");
+    const sectionIdx = lines.findIndex((line) => /^##\s+Verification receipts\b/.test(line));
+    if (sectionIdx === -1) {
+      let nextText = lines.join("\n").replace(/\n+$/, "");
+      nextText += `\n\n## Verification receipts\n\n${newBlocksText}\n`;
+      writeTextFileAtomic(filePath, nextText);
+      return nextText;
     }
-    for (const receipt of remaining) {
-      nextText += `\n\n${formatReceiptBlock(receipt)}`;
+    let insertIdx = lines.length;
+    for (let i = sectionIdx + 1; i < lines.length; i += 1) {
+      if (/^##\s+/.test(lines[i]!)) {
+        insertIdx = i;
+        break;
+      }
     }
+    while (insertIdx > sectionIdx + 1 && lines[insertIdx - 1]!.trim() === "") {
+      insertIdx -= 1;
+    }
+    const insertedLines = ["", ...newBlocksText.split("\n"), ...(insertIdx < lines.length ? [""] : [])];
+    lines.splice(insertIdx, 0, ...insertedLines);
   }
-  nextText += "\n";
 
+  const nextText = `${lines
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/\n+$/, "")}\n`;
   writeTextFileAtomic(filePath, nextText);
   return nextText;
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -78,10 +79,60 @@ if (process.env.NODE_DEBUG) {
 
 let token = null;
 let strip = (text) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+function redactPaths(text) {
+  let out = text;
+  const replacements = [
+    [root, "<repo>"],
+    [os.homedir(), "<home>"],
+    [os.tmpdir(), "<tmp>"],
+  ];
+  for (const [raw, placeholder] of replacements) {
+    if (!raw || raw.length <= 1) continue;
+    out = out.replaceAll(raw, placeholder).replaceAll(raw.replaceAll("\\", "/"), placeholder);
+  }
+  return out
+    .replace(/[A-Za-z]:\\Users\\[^\\/\s"'`]+/g, "<home>")
+    .replace(/[A-Za-z]:\/Users\/[^\\/\s"'`]+/g, "<home>")
+    .replace(/\/Users\/[^/\s"'`]+/g, "<home>")
+    .replace(/\/home\/[^/\s"'`]+/g, "<home>")
+    .replace(/(?:\/private)?\/var\/folders\/[^/\s"'`]+(?:\/[^/\s"'`]+)*/g, "<tmp>");
+}
 function clean(value) {
   // Removing a control sequence can join two parts of the token. Redact the final text.
-  const text = strip(String(value));
-  return token ? text.replaceAll(token, "[redacted]") : text;
+  let text = strip(String(value));
+  if (token) text = text.replaceAll(token, "[redacted]");
+  return emitReceipt ? redactPaths(text) : text;
+}
+
+function writeReceiptOutput() {
+  if (!emitReceipt) return;
+  let pkgVersion = "0.0.0";
+  try {
+    pkgVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version ?? pkgVersion;
+  } catch {}
+  let resolvedHead = gitHead;
+  if (!resolvedHead) {
+    const headRes = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", windowsHide: true });
+    if (headRes.status === 0) resolvedHead = headRes.stdout.trim();
+  }
+  const code = process.exitCode ?? 0;
+  const result = { lines: receiptLines, reusedFromOfflineVerify: false };
+  const receipt = {
+    schemaVersion: 1,
+    milestone: milestone || pkgVersion,
+    scenarioId: "mcp-probe",
+    command: useSrc ? "node --import tsx scripts/mcp-probe.mjs --src" : "npm run probe:mcp",
+    platform: `${process.platform}-${process.arch}`,
+    versions: { sgy: pkgVersion, node: process.versions.node },
+    gitHead: resolvedHead && /^[0-9a-f]{40}$/i.test(resolvedHead) ? resolvedHead.toLowerCase() : "0".repeat(40),
+    workingTreeHash:
+      workingTreeHash && /^[0-9a-f]{64}$/i.test(workingTreeHash) ? workingTreeHash.toLowerCase() : "0".repeat(64),
+    status: code === 0 ? "pass" : "fail",
+    exitCode: code,
+    outputSha256: crypto.createHash("sha256").update(Buffer.from(canonicalJson(result), "utf8")).digest("hex"),
+    result,
+  };
+  console.log(JSON.stringify(receipt));
 }
 
 function fail(stage, detail) {
@@ -96,6 +147,7 @@ try {
   strip = (text) => terminalText.stripTerminalControls(text, { keepLayout: true });
 } catch (error) {
   fail("load", `${modulePath}: ${error instanceof Error ? error.message : String(error)}${useSrc ? "" : " (run `npm run build` first)"}`);
+  writeReceiptOutput();
   process.exit();
 }
 
@@ -141,7 +193,7 @@ shim.stdout.on("data", (chunk) => {
         const message = JSON.parse(line);
         if (message.id !== undefined) responses.set(message.id, message);
       } catch {
-        console.log(`shim wrote a non-JSON line: ${clean(line).slice(0, 200)}`);
+        logLine(`shim wrote a non-JSON line: ${clean(line).slice(0, 200)}`);
       }
     }
     newline = buffer.indexOf("\n");
@@ -203,28 +255,5 @@ try {
   shim.stdin.end();
   if (shim.exitCode === null) shim.kill();
   await server.close();
-  if (emitReceipt) {
-    let pkgVersion = "0.0.0";
-    try {
-      pkgVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version ?? pkgVersion;
-    } catch {}
-    const code = process.exitCode ?? 0;
-    const result = { lines: receiptLines, reusedFromOfflineVerify: false };
-    const receipt = {
-      schemaVersion: 1,
-      milestone: milestone || pkgVersion,
-      scenarioId: "mcp-probe",
-      command: useSrc ? "node --import tsx scripts/mcp-probe.mjs --src" : "npm run probe:mcp",
-      platform: `${process.platform}-${process.arch}`,
-      versions: { sgy: pkgVersion, node: process.versions.node },
-      gitHead: gitHead && /^[0-9a-f]{40}$/i.test(gitHead) ? gitHead.toLowerCase() : "0".repeat(40),
-      workingTreeHash:
-        workingTreeHash && /^[0-9a-f]{64}$/i.test(workingTreeHash) ? workingTreeHash.toLowerCase() : "0".repeat(64),
-      status: code === 0 ? "pass" : "fail",
-      exitCode: code,
-      outputSha256: crypto.createHash("sha256").update(Buffer.from(canonicalJson(result), "utf8")).digest("hex"),
-      result,
-    };
-    console.log(JSON.stringify(receipt));
-  }
+  writeReceiptOutput();
 }

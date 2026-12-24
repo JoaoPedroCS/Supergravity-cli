@@ -1,12 +1,14 @@
 import { buildAgyProbeReceipt, probeRemoteSummary } from "../../scripts/probe-agy.js";
 import { buildOrchestratorEvalReceipt } from "../../scripts/eval-orchestrator.js";
 import { runCheckGuardrailsCli } from "../../scripts/check-guardrails-diff.js";
-import { runGuardrailsDiffCheck } from "../../scripts/lib/guardrails-diff.js";
+import { parseGuardrailOverrides, runGuardrailsDiffCheck } from "../../scripts/lib/guardrails-diff.js";
 import {
   createReceipt,
+  findReceiptLeaks,
   formatReceiptBlock,
   parseReviewReceipts,
   upsertReviewReceipts,
+  validateReviewReceiptsDiff,
 } from "../../scripts/lib/receipts.js";
 import { evaluateRouteSatisfaction, planVerificationRoutes } from "../../scripts/lib/verify-routes.js";
 import {
@@ -3172,5 +3174,220 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const pilotReceipt = JSON.parse(pilotOut.read().trim()) as { schemaVersion: number; status: string };
     expect(pilotReceipt.schemaVersion).toBe(1);
     expect(pilotReceipt.status).toBe("unsupported");
+  });
+
+  it("blocks adversarial Check counterexamples across suppressions, configs, CI, overrides, leaks, routes, skipped PTY tests, and stale-receipt pruning", async () => {
+    const repo = createDisposableRepo({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true, noUncheckedIndexedAccess: true },
+        include: ["src/**/*.ts"],
+      }),
+      "tsconfig.test.json": JSON.stringify({ extends: "./tsconfig.json", include: ["src/**/*.ts", "tests/**/*.ts"] }),
+      "scripts/verify-live.ts": "export const v = 1;\n",
+    });
+
+    repo.write("src/app.ts", "// @ts-nocheck\n// @ts-ignore\n// @ts-expect-error\nexport const ok = 1;\n");
+    const c1 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(c1.unapprovedFindings.map((f) => f.ruleId)).toContain("lint.inline-suppression");
+    repo.git("checkout", "--", "src/app.ts");
+
+    // C2: neutering package.json non-chained protected scripts or short-circuiting verify is caught.
+    repo.write(
+      "package.json",
+      BASE_PACKAGE.replace('"test": "vitest run"', '"test": "echo ok"').replace('"verify": "', '"verify": "exit 0 && '),
+    );
+    const c2 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(c2.unapprovedFindings.map((f) => f.ruleId)).toEqual(
+      expect.arrayContaining(["verify.script.test", "verify.script.verify"]),
+    );
+    repo.git("checkout", "--", "package.json");
+
+    // C3: Biome v2 linter.includes exclusions and files.maxSize reductions are caught.
+    repo.write(
+      "biome.json",
+      JSON.stringify({
+        files: {
+          maxSize: 1,
+          includes: ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "!!src/mascot/model-art.generated.ts"],
+        },
+        linter: {
+          includes: ["!src/**"],
+          rules: { preset: "none", correctness: { noUnusedVariables: "error", useHookAtTopLevel: "error" } },
+        },
+      }),
+    );
+    const c3 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(c3.unapprovedFindings.map((f) => f.ruleId)).toEqual(
+      expect.arrayContaining(["biome.linter.exclude", "biome.files.maxSize"]),
+    );
+    repo.git("checkout", "--", "biome.json");
+
+    // C4: tsconfig strictNullChecks: false and removing extends / setting strict: false in tsconfig.test.json are caught.
+    repo.write(
+      "tsconfig.json",
+      JSON.stringify({ compilerOptions: { strict: true, strictNullChecks: false }, include: ["src/**/*.ts"] }),
+    );
+    repo.write(
+      "tsconfig.test.json",
+      JSON.stringify({ compilerOptions: { strict: false }, include: ["src/**/*.ts", "tests/**/*.ts"] }),
+    );
+    const c4 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(c4.unapprovedFindings.map((f) => f.ruleId)).toEqual(
+      expect.arrayContaining(["tsconfig.strictNullChecks", "tsconfig.extends", "tsconfig.strict"]),
+    );
+    repo.git("checkout", "--", "tsconfig.json", "tsconfig.test.json");
+
+    // M1: commented CI gate, if: ${{ false }}, test deletion, it.skip.each, and scripts/verify-live.ts self-edit are caught.
+    repo.write(
+      ".github/workflows/ci.yml",
+      BASE_CI.replace("- run: npm run verify", "# - run: npm run verify").replace(
+        "- run: npm test",
+        "- if: ${{ false }}\n      - run: npm test || :",
+      ),
+    );
+    fs.unlinkSync(path.join(repo.root, "tests/e2e/sample.test.ts"));
+    repo.write("scripts/verify-live.ts", "export const v = 2;\n");
+    const m1 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(m1.unapprovedFindings.map((f) => f.ruleId)).toEqual(
+      expect.arrayContaining([
+        "ci.verify",
+        "ci.step-disabled",
+        "ci.command-bypass",
+        "test.file-deleted",
+        "checker.self-edit",
+      ]),
+    );
+    repo.git("checkout", "--", ".");
+
+    // M2: nested markdown fence is not parsed as an active override, and wrong-milestone override is rejected.
+    const nestedFenceMd = [
+      "# 0.8.7 Check",
+      "",
+      "````markdown",
+      "```",
+      "Guardrail-Override:",
+      "- rule: coverage.threshold.branches",
+      "- change: vitest.config.ts",
+      "- reason: Example inside nested fence should not be parsed.",
+      '- compensating-test: tests/acp/subprocess-policy.test.ts "layer checker:"',
+      "```",
+      "````",
+      "",
+    ].join("\n");
+    expect(parseGuardrailOverrides(nestedFenceMd, "docs/workflow/reviews/0.8.7.md").entries).toEqual([]);
+
+    repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 85.0"));
+    repo.write(
+      "docs/workflow/reviews/0.0.1.md",
+      [
+        "# 0.0.1 Check",
+        "",
+        "Guardrail-Override:",
+        "- rule: coverage.threshold.branches",
+        "- change: vitest.config.ts",
+        "- reason: Wrong milestone file must not authorize 0.8.7 weakening.",
+        '- compensating-test: tests/acp/subprocess-policy.test.ts "layer checker:"',
+        "",
+      ].join("\n"),
+    );
+    const wrongMilestone = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(wrongMilestone.ok).toBe(false);
+    expect(wrongMilestone.overrideErrors.some((e) => /does not match package version/.test(e.message))).toBe(true);
+    fs.unlinkSync(path.join(repo.root, "docs/workflow/reviews/0.0.1.md"));
+    repo.git("checkout", "--", "vitest.config.ts");
+
+    // M3 & M4: non-versioned review file, contradictory pass/exitCode: 1, and leaks in keys/versions/macOS private var folders.
+    const baseReceipt = createReceipt({
+      milestone: "0.8.7",
+      scenarioId: "mcp-probe",
+      command: "npm run probe:mcp",
+      platform: "darwin-arm64",
+      versions: { sgy: "0.8.7", node: "24.0.0" },
+      gitHead: repo.baseSha,
+      workingTreeHash: "c".repeat(64),
+      status: "pass",
+      exitCode: 0,
+      result: { ok: true },
+    });
+    const contradictoryMd = `# Notes\n\n${formatReceiptBlock({ ...baseReceipt, exitCode: 1 })}\n`;
+    const m3Check = validateReviewReceiptsDiff({
+      reviewFiles: [{ relPath: "docs/workflow/reviews/notes.md", baseContent: null, targetContent: contradictoryMd }],
+      currentWorkingTreeHash: "c".repeat(64),
+    });
+    expect(m3Check.ok).toBe(false);
+    expect(m3Check.findings.some((f) => f.code === "invalid_schema")).toBe(true);
+
+    const nonVersionedMd = `# Notes\n\n${formatReceiptBlock(baseReceipt)}\n`;
+    const nonVersionedCheck = validateReviewReceiptsDiff({
+      reviewFiles: [{ relPath: "docs/workflow/reviews/notes.md", baseContent: null, targetContent: nonVersionedMd }],
+      currentWorkingTreeHash: "c".repeat(64),
+    });
+    expect(nonVersionedCheck.ok).toBe(false);
+    expect(nonVersionedCheck.findings.some((f) => f.code === "milestone_mismatch")).toBe(true);
+
+    const leaks = findReceiptLeaks({
+      ...baseReceipt,
+      versions: { sgy: "C:\\Users\\alice\\secret", node: "Bearer ghp_123456789012345678901234567890" },
+      result: { "C:\\Users\\alice\\repo": "/private/var/folders/ab/cd/T/sgy-probe-123" },
+    });
+    expect(leaks.length).toBeGreaterThanOrEqual(4);
+
+    // C7: orchestrator.ts, client.ts, fit-layout.ts, and .gitattributes route accurately.
+    expect(planVerificationRoutes([{ status: "M", path: "src/acp/orchestrator.ts" }]).scenarios).toEqual(
+      expect.arrayContaining(["mcp-probe", "orchestrator-eval"]),
+    );
+    expect(planVerificationRoutes([{ status: "M", path: "src/acp/client.ts" }]).scenarios).toEqual(
+      expect.arrayContaining([
+        "mcp-probe",
+        "orchestrator-eval",
+        "agy-probe",
+        "acp-offline-parsers",
+        "headless-lifecycle",
+      ]),
+    );
+    expect(planVerificationRoutes([{ status: "M", path: "src/ui/fit-layout.ts" }]).scenarios).toEqual(
+      expect.arrayContaining(["pilot-screens", "pilot-screens-compact"]),
+    );
+    expect(planVerificationRoutes([{ status: "M", path: ".gitattributes" }]).scenarios).toContain(
+      "policy-harness-tests",
+    );
+
+    // C5 & M7: skipped POSIX Vitest tests never record "pass", and unscheduled stale receipts are pruned cleanly.
+    repo.write("src/git/working-tree.ts", "export const x = 1;\n");
+    const reviewFile = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
+    upsertReviewReceipts(reviewFile, "0.8.7", [
+      createReceipt({
+        milestone: "0.8.7",
+        scenarioId: "agy-probe",
+        command: "npm run probe:agy",
+        platform: "linux-x64",
+        versions: { sgy: "0.8.7", node: "24.0.0" },
+        gitHead: repo.baseSha,
+        workingTreeHash: "d".repeat(64),
+        status: "pass",
+        exitCode: 0,
+        result: { version: "1.5.28" },
+      }),
+    ]);
+
+    const skippedExit = await runVerifyLive([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommand: (cmd, args) => {
+        const full = `${cmd} ${args.join(" ")}`;
+        if (full.includes("disposable /diff overlay")) {
+          return { exitCode: 0, stdout: "Tests  1 skipped (1)\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "Tests  5 passed (5)\n", stderr: "" };
+      },
+    });
+    expect(skippedExit).toBe(1);
+    const afterPrune = parseReviewReceipts(fs.readFileSync(reviewFile, "utf8"), "docs/workflow/reviews/0.8.7.md");
+    const ids = afterPrune.map((b) => b.receipt?.scenarioId);
+    expect(ids).not.toContain("agy-probe");
+    expect(afterPrune.find((b) => b.receipt?.scenarioId === "pilot-diff")?.receipt?.status).toBe("skipped");
   });
 });

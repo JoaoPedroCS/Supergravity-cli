@@ -92,6 +92,7 @@ export interface GuardrailCheckOptions {
 
 const CHECKER_PATHS = new Set([
   "scripts/check-guardrails-diff.ts",
+  "scripts/verify-live.ts",
   "scripts/lib/guardrails-diff.ts",
   "scripts/lib/working-tree-hash.ts",
   "scripts/lib/receipts.ts",
@@ -122,7 +123,8 @@ const PROTECTED_SCRIPTS = [
 const JS_TS_RE = /\.[cm]?[jt]sx?$/;
 const JSX_RE = /\.[cm]?[jt]sx$/;
 const TEST_FILE_RE = /^tests\/.+\.test\.tsx?$/;
-const INLINE_SUPPRESSION_RE = /\b(?:biome-ignore|@ts-ignore|@ts-nocheck|eslint-disable(?:-next-line|-line)?)\b/;
+const INLINE_SUPPRESSION_RE =
+  /(?:^|[^\w$])(?:biome-ignore(?:-(?:all|start|end))?|eslint-disable(?:-next-line|-line)?|@ts-(?:ignore|nocheck|expect-error))\b/;
 const PLACEHOLDER_RE = /^(?:tbd|todo|n\/a|na|none|-|\.\.\.|placeholder|wip|fixme|later|\?+)$/i;
 
 function splitNul(buf: Buffer): string[] {
@@ -465,8 +467,14 @@ export async function collectChangedFiles(
     return parseNameStatusZ(res.stdout);
   }
 
-  const [diffRes, untrackedRes] = await Promise.all([
+  const [diffRes, cachedRes, untrackedRes] = await Promise.all([
     runGit(["diff", "--name-status", "-M", "-z", comparison.baseSha], {
+      cwd: repoRoot,
+      env,
+      timeoutMs: GIT_TIMEOUT_MS,
+      maxBytes: GIT_MAX_BYTES,
+    }),
+    runGit(["diff", "--cached", "--name-status", "-M", "-z", comparison.baseSha], {
       cwd: repoRoot,
       env,
       timeoutMs: GIT_TIMEOUT_MS,
@@ -480,10 +488,17 @@ export async function collectChangedFiles(
     }),
   ]);
   if (!diffRes.ok) throw new Error(`git diff failed: ${diffRes.stderr.trim() || diffRes.reason}`);
+  if (!cachedRes.ok) throw new Error(`git diff --cached failed: ${cachedRes.stderr.trim() || cachedRes.reason}`);
   if (!untrackedRes.ok) throw new Error(`git ls-files failed: ${untrackedRes.stderr.trim() || untrackedRes.reason}`);
 
   const changed = parseNameStatusZ(diffRes.stdout);
   const known = new Set(changed.map((item) => item.path));
+  for (const cachedItem of parseNameStatusZ(cachedRes.stdout)) {
+    if (cachedItem.status === "D" && !known.has(cachedItem.path)) {
+      known.add(cachedItem.path);
+      changed.push(cachedItem);
+    }
+  }
   for (const relPath of splitNul(untrackedRes.stdout)) {
     if (!relPath || known.has(relPath)) continue;
     known.add(relPath);
@@ -631,33 +646,93 @@ function checkBiomeDiff(baseText: string | null, targetText: string | null, file
     }
   }
 
-  const baseIncludes =
-    isRecord(baseJson.files) && Array.isArray(baseJson.files.includes) ? baseJson.files.includes.map(String) : [];
-  const targetIncludes =
-    isRecord(targetJson.files) && Array.isArray(targetJson.files.includes) ? targetJson.files.includes.map(String) : [];
-  const baseExcludes = new Set(baseIncludes.filter((entry) => entry.startsWith("!")));
-  const targetExcludes = new Set(targetIncludes.filter((entry) => entry.startsWith("!")));
-  for (const excl of targetExcludes) {
-    if (!baseExcludes.has(excl)) {
+  const checkIncludesSection = (
+    sectionName: string,
+    rulePrefix: string,
+    baseList: readonly string[],
+    targetList: readonly string[],
+  ) => {
+    const baseExcludes = new Set(baseList.filter((entry) => entry.startsWith("!")));
+    const targetExcludes = new Set(targetList.filter((entry) => entry.startsWith("!")));
+    for (const excl of targetExcludes) {
+      if (!baseExcludes.has(excl)) {
+        findings.push({
+          ruleId: `${rulePrefix}.exclude`,
+          path: filePath,
+          severity: "weakening",
+          message: `New Biome ${sectionName} exclusion added: ${excl}`,
+        });
+      }
+    }
+    const targetPositives = new Set(targetList.filter((entry) => !entry.startsWith("!")));
+    for (const inc of baseList.filter((entry) => !entry.startsWith("!"))) {
+      if (!targetPositives.has(inc)) {
+        findings.push({
+          ruleId: `${rulePrefix}.include`,
+          path: filePath,
+          severity: "weakening",
+          message: `Biome ${sectionName} included path removed: ${inc}`,
+        });
+      }
+    }
+  };
+
+  const baseLinterRulesRaw = isRecord(baseLinter.rules) ? baseLinter.rules : {};
+  const targetLinterRulesRaw = isRecord(targetLinter.rules) ? targetLinter.rules : {};
+  if (
+    (baseLinterRulesRaw.recommended === true && targetLinterRulesRaw.recommended !== true) ||
+    (baseLinterRulesRaw.all === true && targetLinterRulesRaw.all !== true) ||
+    (baseLinterRulesRaw.preset !== undefined && targetLinterRulesRaw.preset !== baseLinterRulesRaw.preset)
+  ) {
+    findings.push({
+      ruleId: "biome.preset",
+      path: filePath,
+      severity: "weakening",
+      message: "Biome linter rule preset/recommended/all setting was weakened or changed",
+    });
+  }
+
+  const baseFilesObj = isRecord(baseJson.files) ? baseJson.files : {};
+  const targetFilesObj = isRecord(targetJson.files) ? targetJson.files : {};
+  if (typeof targetFilesObj.maxSize === "number") {
+    const baseMaxSize = typeof baseFilesObj.maxSize === "number" ? baseFilesObj.maxSize : 1024 * 1024;
+    if (targetFilesObj.maxSize < baseMaxSize) {
       findings.push({
-        ruleId: "biome.files.exclude",
+        ruleId: "biome.files.maxSize",
         path: filePath,
         severity: "weakening",
-        message: `New Biome exclusion added: ${excl}`,
+        message: `Biome files.maxSize was lowered (${baseMaxSize} -> ${targetFilesObj.maxSize})`,
       });
     }
   }
-  const targetPositives = new Set(targetIncludes.filter((entry) => !entry.startsWith("!")));
-  for (const inc of baseIncludes.filter((entry) => !entry.startsWith("!"))) {
-    if (!targetPositives.has(inc)) {
-      findings.push({
-        ruleId: "biome.files.include",
-        path: filePath,
-        severity: "weakening",
-        message: `Biome included path removed: ${inc}`,
-      });
-    }
+  if (targetJson.extends !== undefined && JSON.stringify(targetJson.extends) !== JSON.stringify(baseJson.extends)) {
+    findings.push({
+      ruleId: "biome.ambiguous",
+      path: filePath,
+      severity: "ambiguous",
+      message: "Biome extends configuration changed and requires manual review",
+    });
   }
+  const baseVcs = isRecord(baseJson.vcs) ? baseJson.vcs : {};
+  const targetVcs = isRecord(targetJson.vcs) ? targetJson.vcs : {};
+  if (baseVcs.useIgnoreFile !== true && targetVcs.useIgnoreFile === true) {
+    findings.push({
+      ruleId: "biome.files.exclude",
+      path: filePath,
+      severity: "weakening",
+      message: "Biome vcs.useIgnoreFile was enabled, expanding ignored files",
+    });
+  }
+
+  const readIncludes = (obj: Record<string, unknown>) => (Array.isArray(obj.includes) ? obj.includes.map(String) : []);
+  checkIncludesSection("files.includes", "biome.files", readIncludes(baseFilesObj), readIncludes(targetFilesObj));
+  checkIncludesSection("linter.includes", "biome.linter", readIncludes(baseLinter), readIncludes(targetLinter));
+  checkIncludesSection(
+    "formatter.includes",
+    "biome.formatter",
+    readIncludes(baseFormatter),
+    readIncludes(targetFormatter),
+  );
 
   const baseOverrides = Array.isArray(baseJson.overrides) ? baseJson.overrides : [];
   const targetOverrides = Array.isArray(targetJson.overrides) ? targetJson.overrides : [];
@@ -669,7 +744,9 @@ function checkBiomeDiff(baseText: string | null, targetText: string | null, file
         continue;
       }
       const ovLinter = isRecord(ov.linter) ? ov.linter : null;
-      if (ovLinter?.enabled === false) weakenedOverride = true;
+      const ovFormatter = isRecord(ov.formatter) ? ov.formatter : null;
+      if (ovLinter?.enabled === false || ovFormatter?.enabled === false) weakenedOverride = true;
+      if (ovLinter?.includes !== undefined || ovFormatter?.includes !== undefined) weakenedOverride = true;
       const ovRules = ovLinter?.rules ? flattenBiomeRules(ovLinter.rules) : null;
       if (ovLinter?.rules && !ovRules) weakenedOverride = true;
       if (ovRules && baseRules) {
@@ -683,7 +760,7 @@ function checkBiomeDiff(baseText: string | null, targetText: string | null, file
         ruleId: "biome.overrides",
         path: filePath,
         severity: "weakening",
-        message: "Biome overrides weaken or disable lint rules for matching files",
+        message: "Biome overrides weaken or disable lint/format rules for matching files",
       });
     }
   }
@@ -948,8 +1025,31 @@ function checkTsconfigDiff(baseText: string | null, targetText: string | null, f
   if (!isRecord(baseJson) || !isRecord(targetJson)) return findings;
   const baseOpts = isRecord(baseJson.compilerOptions) ? baseJson.compilerOptions : {};
   const targetOpts = isRecord(targetJson.compilerOptions) ? targetJson.compilerOptions : {};
-  for (const flag of ["strict", "noUncheckedIndexedAccess", "noImplicitAny", "strictNullChecks"]) {
-    if (baseOpts[flag] === true && targetOpts[flag] !== true) {
+  if (baseJson.extends !== undefined && targetJson.extends !== baseJson.extends) {
+    findings.push({
+      ruleId: "tsconfig.extends",
+      path: filePath,
+      severity: "weakening",
+      message: `TypeScript "extends" setting in ${filePath} was removed or altered`,
+    });
+  }
+  const STRICT_FLAGS = [
+    "strict",
+    "noUncheckedIndexedAccess",
+    "noImplicitAny",
+    "strictNullChecks",
+    "strictFunctionTypes",
+    "strictBindCallApply",
+    "strictPropertyInitialization",
+    "noImplicitThis",
+    "useUnknownInCatchVariables",
+    "alwaysStrict",
+  ] as const;
+  for (const flag of STRICT_FLAGS) {
+    if (
+      (baseOpts[flag] === true && targetOpts[flag] !== true) ||
+      (baseOpts[flag] !== false && targetOpts[flag] === false)
+    ) {
       findings.push({
         ruleId: `tsconfig.${flag}`,
         path: filePath,
@@ -990,7 +1090,8 @@ function splitChainedSteps(command: string): string[] {
     .filter(Boolean);
 }
 
-const BYPASS_COMMAND_RE = /\|\|\s*(?:true|exit\s+0)\b|--no-verify\b/;
+const BYPASS_COMMAND_RE = /\|\|\s*(?:true\b|exit\s+0\b|:(?:\s|$)|echo\b)|--no-verify\b/;
+const SHORT_CIRCUIT_STEP_RE = /^(?:exit\s+0|true|:|echo\b.*)$/;
 
 function checkPackageJsonDiff(
   baseText: string | null,
@@ -1037,12 +1138,23 @@ function checkPackageJsonDiff(
         severity: "weakening",
         message: `Protected npm script "${name}" introduced a failure bypass`,
       });
+      continue;
+    }
+    const baseSteps = splitChainedSteps(baseCmd);
+    const targetSteps = splitChainedSteps(targetCmd);
+    if (targetSteps.some((step) => SHORT_CIRCUIT_STEP_RE.test(step))) {
+      findings.push({
+        ruleId: `verify.script.${name}`,
+        path: filePath,
+        severity: "weakening",
+        message: `Protected npm script "${name}" contains a no-op or short-circuiting step`,
+      });
+      continue;
     }
     if (name === "verify" || name === "prepublishOnly" || name === "lint") {
-      const baseSteps = splitChainedSteps(baseCmd);
-      const targetSteps = new Set(splitChainedSteps(targetCmd));
+      const targetStepSet = new Set(targetSteps);
       for (const step of baseSteps) {
-        if (!targetSteps.has(step)) {
+        if (!targetStepSet.has(step)) {
           findings.push({
             ruleId: `verify.step.${name}`,
             path: filePath,
@@ -1051,14 +1163,33 @@ function checkPackageJsonDiff(
           });
         }
       }
+    } else {
+      const normalizedBase = baseCmd.trim().replace(/\s+/g, " ");
+      const normalizedTarget = targetCmd.trim().replace(/\s+/g, " ");
+      if (normalizedBase !== normalizedTarget) {
+        const baseTokens = normalizedBase.split(" ");
+        const targetTokenSet = new Set(normalizedTarget.split(" "));
+        const missingBaseToken = baseTokens.some((tok) => !targetTokenSet.has(tok));
+        findings.push({
+          ruleId: `verify.script.${name}`,
+          path: filePath,
+          severity: missingBaseToken ? "weakening" : "ambiguous",
+          message: missingBaseToken
+            ? `Protected npm script "${name}" was weakened ("${normalizedBase}" -> "${normalizedTarget}")`
+            : `Protected npm script "${name}" was modified and requires review`,
+        });
+      }
     }
   }
   return findings;
 }
 
 const CI_GATE_PATTERNS: ReadonlyArray<{ id: string; label: string; regex: RegExp }> = [
+  { id: "ci.trigger-pr", label: "pull_request trigger", regex: /^\s*pull_request:/m },
+  { id: "ci.trigger-push", label: "push trigger", regex: /^\s*push:/m },
   { id: "ci.fetch-depth", label: "fetch-depth: 0", regex: /\bfetch-depth:\s*0\b/ },
   { id: "ci.require-pty", label: "SGY_REQUIRE_PTY", regex: /\bSGY_REQUIRE_PTY\b/ },
+  { id: "ci.node-floor", label: "node 22.15.0 floor", regex: /\b22\.15\.0\b/ },
   { id: "ci.verify", label: "npm run verify", regex: /\bnpm run verify\b/ },
   { id: "ci.guardrails", label: "npm run check:guardrails", regex: /\bnpm run check:guardrails\b/ },
   { id: "ci.lint", label: "npm run lint", regex: /\bnpm run lint\b/ },
@@ -1068,11 +1199,32 @@ const CI_GATE_PATTERNS: ReadonlyArray<{ id: string; label: string; regex: RegExp
   { id: "ci.coverage", label: "npm run coverage", regex: /\bnpm run coverage\b/ },
   { id: "ci.probe-mcp", label: "npm run probe:mcp", regex: /\bnpm run probe:mcp\b/ },
   { id: "ci.smoke-pilot", label: "npm run smoke:pilot", regex: /\bnpm run smoke:pilot\b/ },
+  { id: "ci.tarball-smoke", label: "npm pack tarball smoke", regex: /\bnpm pack\b/ },
   { id: "ci.no-color", label: "NO_COLOR", regex: /\bNO_COLOR:\s*"1"/ },
   { id: "ci.os-ubuntu", label: "ubuntu-latest", regex: /\bubuntu-latest\b/ },
   { id: "ci.os-macos", label: "macos-latest", regex: /\bmacos-latest\b/ },
   { id: "ci.os-windows", label: "windows-latest", regex: /\bwindows-latest\b/ },
 ];
+
+function stripYamlComments(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      let inSingle = false;
+      let inDouble = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i]!;
+        if (ch === "'" && !inDouble) inSingle = !inSingle;
+        else if (ch === '"' && !inSingle && line[i - 1] !== "\\") inDouble = !inDouble;
+        else if (ch === "#" && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]!))) {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join("\n");
+}
 
 function checkCiWorkflowDiff(baseText: string | null, targetText: string | null, filePath: string): GuardrailFinding[] {
   const findings: GuardrailFinding[] = [];
@@ -1087,8 +1239,11 @@ function checkCiWorkflowDiff(baseText: string | null, targetText: string | null,
   }
   if (baseText === null) return findings;
 
+  const baseActive = stripYamlComments(baseText);
+  const targetActive = stripYamlComments(targetText);
+
   for (const gate of CI_GATE_PATTERNS) {
-    if (gate.regex.test(baseText) && !gate.regex.test(targetText)) {
+    if (gate.regex.test(baseActive) && !gate.regex.test(targetActive)) {
       findings.push({
         ruleId: gate.id,
         path: filePath,
@@ -1099,8 +1254,8 @@ function checkCiWorkflowDiff(baseText: string | null, targetText: string | null,
   }
   const countMatches = (text: string, re: RegExp) => (text.match(re) ?? []).length;
   if (
-    countMatches(targetText, /\bcontinue-on-error:\s*true\b/g) >
-    countMatches(baseText, /\bcontinue-on-error:\s*true\b/g)
+    countMatches(targetActive, /\bcontinue-on-error:\s*true\b/g) >
+    countMatches(baseActive, /\bcontinue-on-error:\s*true\b/g)
   ) {
     findings.push({
       ruleId: "ci.continue-on-error",
@@ -1109,7 +1264,8 @@ function checkCiWorkflowDiff(baseText: string | null, targetText: string | null,
       message: `Added continue-on-error: true in ${filePath}`,
     });
   }
-  if (countMatches(targetText, /^\s*if:\s*false\s*$/gm) > countMatches(baseText, /^\s*if:\s*false\s*$/gm)) {
+  const disabledIfRe = /^\s*(?:-\s+)?if:\s*(?:\$\{\{\s*(?:false|0)\s*\}\}|false|0)\s*$/gim;
+  if (countMatches(targetActive, disabledIfRe) > countMatches(baseActive, disabledIfRe)) {
     findings.push({
       ruleId: "ci.step-disabled",
       path: filePath,
@@ -1117,7 +1273,16 @@ function checkCiWorkflowDiff(baseText: string | null, targetText: string | null,
       message: `Added disabled step (if: false) in ${filePath}`,
     });
   }
-  if (/\bverify:live\b/.test(targetText)) {
+  const ciRunBypassRe = /^\s*(?:-\s+)?run:.*\|\|\s*(?:true\b|exit\s+0\b|:(?:\s|$))/gm;
+  if (countMatches(targetActive, ciRunBypassRe) > countMatches(baseActive, ciRunBypassRe)) {
+    findings.push({
+      ruleId: "ci.command-bypass",
+      path: filePath,
+      severity: "weakening",
+      message: `Added failure-ignoring shell bypass (|| true / || :) in ${filePath}`,
+    });
+  }
+  if (/\bverify:live\b/.test(targetActive)) {
     findings.push({
       ruleId: "ci.live-disallowed",
       path: filePath,
@@ -1133,8 +1298,29 @@ interface SourceAstMetrics {
   readonly skipOrOnlyCount: number;
   readonly usesFakeAgy: boolean;
   readonly invariantErrorAssertions: number;
+  readonly invariantErrorPushes: number;
+  readonly invariantViolationStatements: number;
+  readonly hasOnInvariantViolationAssign: boolean;
+  readonly hasExpectSoftCall: boolean;
   readonly assertInvariantsCalls: number;
+  readonly maxLineCapLimit: number | null;
   readonly testTitles: ReadonlySet<string>;
+}
+
+function memberPropertyName(node: Node, computed: boolean): string | null {
+  if (!computed && node.type === "Identifier") return node.name;
+  if (computed && node.type === "StringLiteral") return node.value;
+  return null;
+}
+
+function collectMemberChain(node: Node): string[] | null {
+  if (node.type === "Identifier") return [node.name];
+  if (node.type === "MemberExpression") {
+    const left = collectMemberChain(node.object);
+    const prop = memberPropertyName(node.property, node.computed);
+    if (left && prop) return [...left, prop];
+  }
+  return null;
 }
 
 function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | null {
@@ -1153,12 +1339,36 @@ function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | nu
     let skipOrOnlyCount = 0;
     let usesFakeAgy = false;
     let invariantErrorAssertions = 0;
+    let invariantErrorPushes = 0;
+    let invariantViolationStatements = 0;
+    let hasOnInvariantViolationAssign = false;
+    let hasExpectSoftCall = false;
     let assertInvariantsCalls = 0;
+    let maxLineCapLimit: number | null = null;
     const testTitles = new Set<string>();
 
     traverseFast(ast, (node) => {
       if (node.type === "Identifier" && (node.name === "createConnectedClient" || node.name === "FakeAgyServer")) {
         usesFakeAgy = true;
+      }
+      if (node.type === "ThrowStatement") {
+        invariantViolationStatements += 1;
+      }
+      if (
+        node.type === "AssignmentExpression" &&
+        node.left.type === "MemberExpression" &&
+        memberPropertyName(node.left.property, node.left.computed) === "onInvariantViolation"
+      ) {
+        hasOnInvariantViolationAssign = true;
+      }
+      if (
+        node.type === "BinaryExpression" &&
+        (node.operator === ">=" || node.operator === ">") &&
+        node.left.type === "Identifier" &&
+        node.left.name === "lines" &&
+        node.right.type === "NumericLiteral"
+      ) {
+        maxLineCapLimit = maxLineCapLimit === null ? node.right.value : Math.max(maxLineCapLimit, node.right.value);
       }
       if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier") {
         if (node.property.name === "invariantErrors") invariantErrorAssertions += 1;
@@ -1171,35 +1381,41 @@ function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | nu
             skipOrOnlyCount += 1;
           }
           if (callee.name === "assertInvariants") assertInvariantsCalls += 1;
+          if (callee.name === "reportViolation") invariantViolationStatements += 1;
           if (["it", "test", "describe"].includes(callee.name) && node.arguments[0]?.type === "StringLiteral") {
             testTitles.add(node.arguments[0].value);
           }
-        } else if (callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier") {
-          const prop = callee.property.name;
-          if (
-            (prop === "skip" || prop === "only") &&
-            ((callee.object.type === "Identifier" && ["it", "test", "describe"].includes(callee.object.name)) ||
-              (callee.object.type === "MemberExpression" &&
-                callee.object.object.type === "Identifier" &&
-                ["it", "test", "describe"].includes(callee.object.object.name)))
-          ) {
-            skipOrOnlyCount += 1;
-          }
-          if (
-            prop === "each" &&
-            callee.object.type === "Identifier" &&
-            ["it", "test", "describe"].includes(callee.object.name)
-          ) {
-            // Tracked via outer call expression below when invoked.
+        } else if (callee.type === "MemberExpression") {
+          const chain = collectMemberChain(callee);
+          if (chain) {
+            if (chain[0] === "expect" && chain[1] === "soft") hasExpectSoftCall = true;
+            if (chain.at(-2) === "invariantErrors" && chain.at(-1) === "push") invariantErrorPushes += 1;
+            if (chain.at(-2) === "violations" && chain.at(-1) === "push") invariantViolationStatements += 1;
+            if (["it", "test", "describe"].includes(chain[0]!)) {
+              const mods = chain.slice(1);
+              if (
+                mods.some((m) => m === "skip" || m === "only" || m === "todo") ||
+                (mods.includes("skipIf") &&
+                  node.arguments[0]?.type === "BooleanLiteral" &&
+                  node.arguments[0].value === true) ||
+                (mods.includes("runIf") &&
+                  node.arguments[0]?.type === "BooleanLiteral" &&
+                  node.arguments[0].value === false)
+              ) {
+                skipOrOnlyCount += 1;
+              }
+            }
           }
         } else if (
           callee.type === "CallExpression" &&
           callee.callee.type === "MemberExpression" &&
-          callee.callee.property.type === "Identifier" &&
-          callee.callee.property.name === "each" &&
-          node.arguments[0]?.type === "StringLiteral"
+          memberPropertyName(callee.callee.property, callee.callee.computed) === "each"
         ) {
-          testTitles.add(node.arguments[0].value);
+          const chain = collectMemberChain(callee.callee);
+          if (chain && ["it", "test", "describe"].includes(chain[0]!)) {
+            if (chain.some((m) => m === "skip" || m === "only")) skipOrOnlyCount += 1;
+            if (node.arguments[0]?.type === "StringLiteral") testTitles.add(node.arguments[0].value);
+          }
         }
       }
     });
@@ -1209,7 +1425,12 @@ function analyzeSourceAst(text: string, filePath: string): SourceAstMetrics | nu
       skipOrOnlyCount,
       usesFakeAgy,
       invariantErrorAssertions,
+      invariantErrorPushes,
+      invariantViolationStatements,
+      hasOnInvariantViolationAssign,
+      hasExpectSoftCall,
       assertInvariantsCalls,
+      maxLineCapLimit,
       testTitles,
     };
   } catch {
@@ -1281,6 +1502,16 @@ function checkProtectedPolicyAndCode(
     }
   }
 
+  if (change.status === "D" && TEST_FILE_RE.test(basePath)) {
+    findings.push({
+      ruleId: "test.file-deleted",
+      path: basePath,
+      severity: "weakening",
+      message: `Test file ${basePath} was deleted`,
+    });
+    return findings;
+  }
+
   if (change.status === "R" && TEST_FILE_RE.test(basePath) && !TEST_FILE_RE.test(effectivePath)) {
     findings.push({
       ruleId: "test.renamed-out-of-suite",
@@ -1342,8 +1573,8 @@ function checkProtectedPolicyAndCode(
     }
   }
 
-  if (basePath === "tests/helpers/setup.ts" && baseText !== null) {
-    if (baseText.includes("onInvariantViolation") && !targetText.includes("onInvariantViolation")) {
+  if (basePath === "tests/helpers/setup.ts" && baseMetrics) {
+    if (baseMetrics.hasOnInvariantViolationAssign && !targetMetrics.hasOnInvariantViolationAssign) {
       findings.push({
         ruleId: "invariant.setup-weakened",
         path: effectivePath,
@@ -1351,7 +1582,7 @@ function checkProtectedPolicyAndCode(
         message: "Removed onInvariantViolation wiring from tests/helpers/setup.ts",
       });
     }
-    if (baseText.includes("expect.soft") && !targetText.includes("expect.soft")) {
+    if (baseMetrics.hasExpectSoftCall && !targetMetrics.hasExpectSoftCall) {
       findings.push({
         ruleId: "invariant.setup-weakened",
         path: effectivePath,
@@ -1361,33 +1592,27 @@ function checkProtectedPolicyAndCode(
     }
   }
 
-  if (basePath === "tests/helpers/fake-agy.ts" && baseText !== null) {
-    const basePushes = (baseText.match(/invariantErrors\.push\(/g) ?? []).length;
-    const targetPushes = (targetText.match(/invariantErrors\.push\(/g) ?? []).length;
-    if (targetPushes < basePushes) {
+  if (basePath === "tests/helpers/fake-agy.ts" && baseMetrics) {
+    if (targetMetrics.invariantErrorPushes < baseMetrics.invariantErrorPushes) {
       findings.push({
         ruleId: "fake-agy.invariant-weakened",
         path: effectivePath,
         severity: "weakening",
-        message: `Removed FakeAgyServer invariantErrors.push checks (${basePushes} -> ${targetPushes})`,
+        message: `Removed FakeAgyServer invariantErrors.push checks (${baseMetrics.invariantErrorPushes} -> ${targetMetrics.invariantErrorPushes})`,
       });
     }
   }
 
   if (
     (basePath === "src/store/session-invariants.ts" || basePath === "src/acp/orchestrator-invariants.ts") &&
-    baseText !== null
+    baseMetrics
   ) {
-    const countViolations = (src: string) =>
-      (src.match(/\bviolations\.push\(|throw new |reportViolation\(/g) ?? []).length;
-    const baseCount = countViolations(baseText);
-    const targetCount = countViolations(targetText);
-    if (targetCount < baseCount) {
+    if (targetMetrics.invariantViolationStatements < baseMetrics.invariantViolationStatements) {
       findings.push({
         ruleId: "invariant.check-weakened",
         path: effectivePath,
         severity: "weakening",
-        message: `Reduced invariant violation checks in ${effectivePath} (${baseCount} -> ${targetCount})`,
+        message: `Reduced invariant violation checks in ${effectivePath} (${baseMetrics.invariantViolationStatements} -> ${targetMetrics.invariantViolationStatements})`,
       });
     }
   }
@@ -1416,8 +1641,10 @@ function checkProtectedPolicyAndCode(
         });
       }
     }
-    const lineLimitMatch = /lines\s*>=\s*(\d+)/.exec(targetText);
-    if (baseText.includes("lines >= 1000") && (!lineLimitMatch || Number(lineLimitMatch[1]) > 1000)) {
+    if (
+      baseMetrics.maxLineCapLimit !== null &&
+      (targetMetrics.maxLineCapLimit === null || targetMetrics.maxLineCapLimit > baseMetrics.maxLineCapLimit)
+    ) {
       findings.push({
         ruleId: "policy.line-cap-weakened",
         path: effectivePath,
@@ -1438,14 +1665,22 @@ export function parseGuardrailOverrides(
   const entries: GuardrailOverrideEntry[] = [];
   const errors: GuardrailOverrideError[] = [];
 
-  let inFence = false;
+  let activeFence: { char: string; count: number } | null = null;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
-    if (/^\s{0,3}(?:`{3,}|~{3,})/.test(line)) {
-      inFence = !inFence;
+    if (!activeFence) {
+      const openMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      if (openMatch) {
+        activeFence = { char: openMatch[1]![0]!, count: openMatch[1]!.length };
+        continue;
+      }
+    } else {
+      const closeRe = new RegExp(`^\\s{0,3}${activeFence.char}{${activeFence.count},}\\s*$`);
+      if (closeRe.test(line)) {
+        activeFence = null;
+      }
       continue;
     }
-    if (inFence) continue;
 
     const headerMatch = /^\s*(?:[-*]\s+)?Guardrail-Override:\s*(.*)$/.exec(line);
     if (!headerMatch) continue;
@@ -1536,9 +1771,9 @@ async function validateCompensatingTest(
   compensatingTest: string,
   env: NodeJS.ProcessEnv,
 ): Promise<string | null> {
-  const pathMatch = /^((?:tests|scripts)\/[^\s:"'`]+)/.exec(compensatingTest.trim());
+  const pathMatch = /^(tests\/[^\s:"'`]+\.test\.tsx?)/.exec(compensatingTest.trim());
   if (!pathMatch) {
-    return `compensating-test must reference an existing test file path under tests/ or scripts/ (got "${compensatingTest}")`;
+    return `compensating-test must reference a Vitest file under tests/**/*.test.{ts,tsx} with a quoted test title (got "${compensatingTest}")`;
   }
   const testPath = pathMatch[1]!.replaceAll("\\", "/");
   const content = await readTargetFileText(repoRoot, target, testPath, env);
@@ -1547,10 +1782,68 @@ async function validateCompensatingTest(
   }
   const titleMatch = /"([^"]+)"|'([^']+)'/.exec(compensatingTest.slice(pathMatch[0].length));
   const title = titleMatch?.[1] ?? titleMatch?.[2];
-  if (title && !content.includes(title)) {
-    return `compensating-test title "${title}" was not found in ${testPath}`;
+  if (!title || title.trim().length < 4) {
+    return `compensating-test must include a quoted test title (>= 4 chars) from ${testPath}`;
+  }
+  const metrics = analyzeSourceAst(content, testPath);
+  if (!metrics) {
+    return `compensating-test file could not be parsed: ${testPath}`;
+  }
+  const matched = [...metrics.testTitles].some((candidate) => candidate.includes(title));
+  if (!matched) {
+    return `compensating-test title "${title}" was not found among test/describe titles in ${testPath}`;
   }
   return null;
+}
+
+async function listUnchangedReviewFiles(
+  repoRoot: string,
+  target: ComparisonTarget,
+  changedReviewPaths: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv,
+): Promise<Array<{ relPath: string; content: string }>> {
+  const out: Array<{ relPath: string; content: string }> = [];
+  if (target.kind === "commit") {
+    const res = await runGit(["ls-tree", "-r", "--name-only", "-z", target.headSha, "docs/workflow/reviews"], {
+      cwd: repoRoot,
+      env,
+      timeoutMs: GIT_TIMEOUT_MS,
+      maxBytes: GIT_MAX_BYTES,
+    });
+    if (!res.ok) return out;
+    for (const relPath of splitNul(res.stdout)) {
+      if (!relPath || !isReviewMarkdownPath(relPath) || changedReviewPaths.has(relPath)) continue;
+      const content = await readTargetFileText(repoRoot, target, relPath, env);
+      if (content !== null) out.push({ relPath, content });
+    }
+    return out;
+  }
+
+  const reviewsDir = path.join(repoRoot, "docs", "workflow", "reviews");
+  if (!fs.existsSync(reviewsDir)) return out;
+  for (const entry of fs.readdirSync(reviewsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const relPath = `docs/workflow/reviews/${entry.name}`;
+    if (changedReviewPaths.has(relPath)) continue;
+    const content = await readTargetFileText(repoRoot, target, relPath, env);
+    if (content !== null) out.push({ relPath, content });
+  }
+  return out;
+}
+
+async function readTargetPackageVersion(
+  repoRoot: string,
+  target: ComparisonTarget,
+  env: NodeJS.ProcessEnv,
+): Promise<string | null> {
+  const raw = await readTargetFileText(repoRoot, target, "package.json", env);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return isRecord(parsed) && typeof parsed.version === "string" ? parsed.version : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function runGuardrailsDiffCheck(options: GuardrailCheckOptions = {}): Promise<GuardrailDiffReport> {
@@ -1597,11 +1890,17 @@ export async function runGuardrailsDiffCheck(options: GuardrailCheckOptions = {}
     const targetText =
       change.status === "D" ? null : await readTargetFileText(repoRoot, comparison.target, change.path, env);
 
-    if (isReviewMarkdownPath(change.path) || (change.oldPath && isReviewMarkdownPath(change.oldPath))) {
+    if (isReviewMarkdownPath(change.path)) {
       reviewFileDiffs.push({
         relPath: change.path,
         baseContent: baseText,
         targetContent: targetText,
+      });
+    } else if (change.oldPath && isReviewMarkdownPath(change.oldPath)) {
+      reviewFileDiffs.push({
+        relPath: change.oldPath,
+        baseContent: baseText,
+        targetContent: null,
       });
     }
 
@@ -1683,8 +1982,15 @@ export async function runGuardrailsDiffCheck(options: GuardrailCheckOptions = {}
     };
   }
 
+  const changedReviewPaths = new Set(reviewFileDiffs.map((entry) => entry.relPath));
+  const [unchangedReviewFiles, activeMilestoneVersion] = await Promise.all([
+    listUnchangedReviewFiles(repoRoot, comparison.target, changedReviewPaths, env),
+    readTargetPackageVersion(repoRoot, comparison.target, env),
+  ]);
+
   receiptValidation = validateReviewReceiptsDiff({
     reviewFiles: reviewFileDiffs,
+    unchangedReviewFiles,
     currentWorkingTreeHash: workingTreeHash,
     ...(options.allowStaleReceiptFiles ? { allowStaleForFiles: options.allowStaleReceiptFiles } : {}),
   });
@@ -1695,24 +2001,35 @@ export async function runGuardrailsDiffCheck(options: GuardrailCheckOptions = {}
 
   for (const reviewFile of reviewFileDiffs) {
     if (reviewFile.targetContent === null) continue;
-    const isMatchingMilestoneCheckFile = extractReviewMilestoneFromPath(reviewFile.relPath) !== null;
+    const reviewMilestone = extractReviewMilestoneFromPath(reviewFile.relPath);
     const parsedTarget = parseGuardrailOverrides(reviewFile.targetContent, reviewFile.relPath);
     const parsedBase =
       reviewFile.baseContent !== null
         ? parseGuardrailOverrides(reviewFile.baseContent, reviewFile.relPath)
         : { entries: [], errors: [] };
     const baseIds = new Set(parsedBase.entries.map((entry) => overrideIdentity(entry)));
+    const baseErrorMessages = new Set(parsedBase.errors.map((err) => err.message));
 
-    overrideErrors.push(...parsedTarget.errors);
+    for (const err of parsedTarget.errors) {
+      if (!baseErrorMessages.has(err.message)) overrideErrors.push(err);
+    }
     for (const entry of parsedTarget.entries) {
       if (baseIds.has(overrideIdentity(entry))) {
         continue;
       }
-      if (!isMatchingMilestoneCheckFile) {
+      if (!reviewMilestone) {
         overrideErrors.push({
           filePath: entry.filePath,
           line: entry.line,
           message: `Guardrail-Override must live in a versioned Check file (docs/workflow/reviews/<version>.md)`,
+        });
+        continue;
+      }
+      if (activeMilestoneVersion && reviewMilestone !== activeMilestoneVersion) {
+        overrideErrors.push({
+          filePath: entry.filePath,
+          line: entry.line,
+          message: `Guardrail-Override in ${entry.filePath} targets milestone ${reviewMilestone}, which does not match package version ${activeMilestoneVersion}`,
         });
         continue;
       }

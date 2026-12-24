@@ -17,7 +17,6 @@ interface ParsedArgs {
   readonly head?: string;
   readonly json: boolean;
   readonly help: boolean;
-  readonly allowStaleFiles: Set<string>;
   readonly error?: string;
 }
 
@@ -26,7 +25,6 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   let head: string | undefined;
   let json = false;
   let help = false;
-  const allowStaleFiles = new Set<string>();
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
@@ -36,18 +34,14 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       json = true;
     } else if (arg === "--base" || arg.startsWith("--base=")) {
       const value = arg === "--base" ? argv[++i] : arg.slice("--base=".length);
-      if (!value) return { json, help, allowStaleFiles, error: "--base requires a Git ref" };
+      if (!value) return { json, help, error: "--base requires a Git ref" };
       base = value;
     } else if (arg === "--head" || arg.startsWith("--head=")) {
       const value = arg === "--head" ? argv[++i] : arg.slice("--head=".length);
-      if (!value) return { json, help, allowStaleFiles, error: "--head requires a Git ref" };
+      if (!value) return { json, help, error: "--head requires a Git ref" };
       head = value;
-    } else if (arg === "--allow-stale-receipt-file" || arg.startsWith("--allow-stale-receipt-file=")) {
-      const value = arg === "--allow-stale-receipt-file" ? argv[++i] : arg.slice("--allow-stale-receipt-file=".length);
-      if (!value) return { json, help, allowStaleFiles, error: "--allow-stale-receipt-file requires a path" };
-      allowStaleFiles.add(value.replaceAll("\\", "/"));
     } else {
-      return { json, help, allowStaleFiles, error: `Unknown option: ${arg}` };
+      return { json, help, error: `Unknown option: ${arg}` };
     }
   }
   return {
@@ -55,7 +49,6 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     ...(head ? { head } : {}),
     json,
     help,
-    allowStaleFiles,
   };
 }
 
@@ -159,13 +152,6 @@ export async function runCheckGuardrailsCli(
   }
 
   const env = deps.env ?? process.env;
-  const allowStale = new Set(parsed.allowStaleFiles);
-  if (env.SGY_ALLOW_STALE_RECEIPT_FILE) {
-    for (const item of env.SGY_ALLOW_STALE_RECEIPT_FILE.split(",")) {
-      const trimmed = item.trim().replaceAll("\\", "/");
-      if (trimmed) allowStale.add(trimmed);
-    }
-  }
 
   try {
     const report = await runGuardrailsDiffCheck({
@@ -173,7 +159,6 @@ export async function runCheckGuardrailsCli(
       env,
       ...(parsed.base ? { base: parsed.base } : {}),
       ...(parsed.head ? { head: parsed.head } : {}),
-      ...(allowStale.size > 0 ? { allowStaleReceiptFiles: allowStale } : {}),
     });
     if (parsed.json) {
       stdout.write(`${JSON.stringify(report)}\n`);

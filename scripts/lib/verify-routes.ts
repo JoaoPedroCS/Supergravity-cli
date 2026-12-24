@@ -69,14 +69,14 @@ export const VERIFY_SCENARIOS: Readonly<Record<VerifyScenarioId, VerifyScenarioS
     label: "Headless startup, clean turn, and recovery lifecycle",
     requiresLiveAgy: true,
     requiresPosixPty: false,
-    commandLabel: "npm --silent run headless -- -p <probe> --json",
+    commandLabel: "npm --silent run headless -- -p <probe> --json (startup + recovery)",
   },
   "headless-persistence": {
     id: "headless-persistence",
-    label: "Headless state persistence and resume check",
+    label: "Headless state persistence, restart, and resume check",
     requiresLiveAgy: true,
     requiresPosixPty: false,
-    commandLabel: "npm --silent run headless -- -p <probe> --json (persistence)",
+    commandLabel: 'npx vitest run tests/e2e/cli-process.test.ts -t "headless" && headless resume check',
   },
   "agy-probe": {
     id: "agy-probe",
@@ -138,13 +138,12 @@ const DOCS_ONLY_EXACT = new Set([
   "AGENTS.md",
   "CLAUDE.md",
   ".git-blame-ignore-revs",
-  ".gitignore",
-  ".gitattributes",
 ]);
 
 const LAYOUT_UI_FILES = new Set([
-  "src/ui/use-layout-budget.ts",
   "src/ui/app/use-layout-budget.ts",
+  "src/ui/app/OverlayHost.tsx",
+  "src/ui/app/SessionsOverlay.tsx",
   "src/ui/AppView.tsx",
   "src/ui/App.tsx",
   "src/ui/Header.tsx",
@@ -160,10 +159,14 @@ const LAYOUT_UI_FILES = new Set([
   "src/ui/KeyHints.tsx",
   "src/ui/SessionSwitcher.tsx",
   "src/ui/SettingsModal.tsx",
+  "src/ui/Welcome.tsx",
   "src/ui/WelcomeSetup.tsx",
   "src/ui/ErrorBanner.tsx",
   "src/ui/ContextPanel.tsx",
   "src/ui/ToolCallViewer.tsx",
+  "src/ui/AgentsHeader.tsx",
+  "src/ui/AgentsSessionList.tsx",
+  "src/ui/SubagentStrip.tsx",
 ]);
 
 export interface RoutePlan {
@@ -185,28 +188,28 @@ function classifySinglePath(rawPath: string): {
     return { docsOnly: true, areas: [], scenarios: [], unmatched: false };
   }
 
+  const areas = new Set<VerifyAreaId>();
+  const scenarios = new Set<VerifyScenarioId>();
+  const add = (area: VerifyAreaId, list: readonly VerifyScenarioId[]) => {
+    areas.add(area);
+    for (const item of list) scenarios.add(item);
+  };
+
   if (rel.startsWith("src/engine/")) {
-    return {
-      docsOnly: false,
-      areas: ["engine"],
-      scenarios: ["headless-lifecycle", "agy-probe", "mcp-probe", "orchestrator-eval"],
-      unmatched: false,
-    };
+    add("engine", ["headless-lifecycle", "agy-probe", "mcp-probe", "orchestrator-eval"]);
   }
 
-  if (
+  if (rel === "src/acp/client.ts" || rel === "src/acp/session-lifecycle.ts") {
+    add("engine", ["headless-lifecycle", "agy-probe", "mcp-probe", "orchestrator-eval"]);
+    add("orchestrator", ["mcp-probe", "orchestrator-eval"]);
+    add("acp-contract", ["agy-probe", "acp-offline-parsers"]);
+  } else if (
+    rel === "src/acp/orchestrator.ts" ||
     rel.startsWith("src/acp/mcp-") ||
     rel.startsWith("src/acp/orchestrator-") ||
-    rel === "src/acp/client.ts" ||
-    rel === "src/acp/session-lifecycle.ts" ||
     rel === "tests/fixtures/orchestrator-v1.json"
   ) {
-    return {
-      docsOnly: false,
-      areas: ["orchestrator"],
-      scenarios: ["mcp-probe", "orchestrator-eval"],
-      unmatched: false,
-    };
+    add("orchestrator", ["mcp-probe", "orchestrator-eval"]);
   }
 
   if (
@@ -215,92 +218,86 @@ function classifySinglePath(rawPath: string): {
     rel === "src/acp/workspace.ts" ||
     rel === "src/util/workspace-path.ts"
   ) {
-    return {
-      docsOnly: false,
-      areas: ["git-workspace"],
-      scenarios: ["pilot-diff", "worktree-isolation"],
-      unmatched: false,
-    };
+    add("git-workspace", ["pilot-diff", "worktree-isolation"]);
   }
 
   if (
-    rel.startsWith("src/acp/") ||
+    (rel.startsWith("src/acp/") &&
+      rel !== "src/acp/git-checkout.ts" &&
+      rel !== "src/acp/workspace.ts" &&
+      rel !== "src/acp/orchestrator.ts" &&
+      !rel.startsWith("src/acp/mcp-") &&
+      !rel.startsWith("src/acp/orchestrator-")) ||
     rel.startsWith("src/domain/") ||
     rel.startsWith("src/types/") ||
     rel.startsWith("tests/fixtures/acp/")
   ) {
-    return {
-      docsOnly: false,
-      areas: ["acp-contract"],
-      scenarios: ["agy-probe", "acp-offline-parsers"],
-      unmatched: false,
-    };
+    add("acp-contract", ["agy-probe", "acp-offline-parsers"]);
   }
 
   if (rel.startsWith("src/store/")) {
-    return {
-      docsOnly: false,
-      areas: ["store"],
-      scenarios: ["store-models", "headless-persistence"],
-      unmatched: false,
-    };
+    add("store", ["store-models", "headless-persistence"]);
   }
 
   if (
     rel.startsWith("src/ui/") ||
     rel.startsWith("src/mascot/") ||
     rel.startsWith("src/input/") ||
-    rel.startsWith("src/util/") ||
+    (rel.startsWith("src/util/") && rel !== "src/util/workspace-path.ts") ||
     rel === "src/cli.ts" ||
     rel === "src/cli-args.ts" ||
     rel === "src/react-runtime.ts"
   ) {
-    const isLayout = LAYOUT_UI_FILES.has(rel) || rel.startsWith("src/mascot/");
-    return {
-      docsOnly: false,
-      areas: ["ui-cli"],
-      scenarios: isLayout ? ["pilot-screens", "pilot-screens-compact"] : ["pilot-screens"],
-      unmatched: false,
-    };
+    const isLayout = LAYOUT_UI_FILES.has(rel) || rel.startsWith("src/mascot/") || /(?:^|\/|-)layout\b/i.test(rel);
+    add("ui-cli", isLayout ? ["pilot-screens", "pilot-screens-compact"] : ["pilot-screens"]);
   }
 
   if (rel.startsWith("scripts/")) {
-    const scenarios: VerifyScenarioId[] = ["policy-harness-tests"];
+    const list: VerifyScenarioId[] = ["policy-harness-tests"];
     if (
       rel === "scripts/probe-agy.ts" ||
       rel === "scripts/lib/agy-baseline.ts" ||
       rel === "scripts/lib/probe-workspace.ts"
     ) {
-      scenarios.push("agy-probe", "worktree-isolation");
+      list.push("agy-probe", "worktree-isolation");
     } else if (
       rel === "scripts/eval-orchestrator.ts" ||
       rel === "scripts/lib/delegation-score.ts" ||
       rel === "scripts/lib/live-session.ts"
     ) {
-      scenarios.push("orchestrator-eval");
+      list.push("orchestrator-eval");
     } else if (rel === "scripts/mcp-probe.mjs") {
-      scenarios.push("mcp-probe");
+      list.push("mcp-probe");
     } else if (
       rel === "scripts/headless-runner.ts" ||
       rel.startsWith("scripts/lib/headless-") ||
       rel.startsWith("scripts/lib/session-")
     ) {
-      scenarios.push("headless-lifecycle", "headless-persistence", "orchestrator-eval");
+      list.push("headless-lifecycle", "headless-persistence", "orchestrator-eval");
     } else if (
       rel === "scripts/sgy-pilot.ts" ||
       rel.startsWith("scripts/lib/pilot-") ||
       rel.startsWith("scripts/lib/pty-") ||
       rel === "scripts/lib/xterm-terminal.ts"
     ) {
-      scenarios.push("pilot-diff", "pilot-screens", "pilot-screens-compact");
+      list.push("pilot-diff", "pilot-screens", "pilot-screens-compact");
     } else if (rel === "scripts/generate-mascot.ts") {
-      scenarios.push("pilot-screens", "pilot-screens-compact");
+      list.push("pilot-screens", "pilot-screens-compact");
+    } else if (
+      rel === "scripts/verify-live.ts" ||
+      rel === "scripts/lib/receipts.ts" ||
+      rel === "scripts/lib/working-tree-hash.ts" ||
+      rel === "scripts/lib/verify-routes.ts"
+    ) {
+      list.push("mcp-probe");
     }
-    return { docsOnly: false, areas: ["harnesses-policies-ci"], scenarios, unmatched: false };
+    add("harnesses-policies-ci", list);
   }
 
   if (
     rel.startsWith(".github/workflows/") ||
+    rel === ".gitignore" ||
+    rel === ".gitattributes" ||
     rel === "biome.json" ||
     rel === "vitest.config.ts" ||
     rel === "tsconfig.json" ||
@@ -310,63 +307,34 @@ function classifySinglePath(rawPath: string): {
   ) {
     const affectsBuiltHarness =
       rel === "package.json" || rel === "package-lock.json" || rel.startsWith(".github/workflows/");
-    return {
-      docsOnly: false,
-      areas: ["harnesses-policies-ci"],
-      scenarios: affectsBuiltHarness ? ["policy-harness-tests", "mcp-probe"] : ["policy-harness-tests"],
-      unmatched: false,
-    };
+    add(
+      "harnesses-policies-ci",
+      affectsBuiltHarness ? ["policy-harness-tests", "mcp-probe"] : ["policy-harness-tests"],
+    );
   }
 
   if (rel.startsWith("tests/")) {
     if (rel === "tests/acp/subprocess-policy.test.ts" || rel.startsWith("tests/helpers/")) {
-      return {
-        docsOnly: false,
-        areas: ["harnesses-policies-ci"],
-        scenarios: ["policy-harness-tests"],
-        unmatched: false,
-      };
+      add("harnesses-policies-ci", ["policy-harness-tests"]);
+    } else if (rel.startsWith("tests/acp/")) {
+      add("acp-contract", ["acp-offline-parsers"]);
+    } else if (rel.startsWith("tests/store/")) {
+      add("store", ["store-models"]);
+    } else if (rel.startsWith("tests/input/")) {
+      add("git-workspace", ["worktree-isolation"]);
+    } else if (rel.startsWith("tests/ui/") || rel.startsWith("tests/e2e/")) {
+      add("ui-cli", ["pilot-screens"]);
+    } else if (
+      rel.startsWith("tests/fixtures/") &&
+      rel !== "tests/fixtures/orchestrator-v1.json" &&
+      !rel.startsWith("tests/fixtures/acp/")
+    ) {
+      add("harnesses-policies-ci", ["policy-harness-tests"]);
     }
-    if (rel.startsWith("tests/acp/")) {
-      return {
-        docsOnly: false,
-        areas: ["acp-contract"],
-        scenarios: ["acp-offline-parsers"],
-        unmatched: false,
-      };
-    }
-    if (rel.startsWith("tests/store/")) {
-      return {
-        docsOnly: false,
-        areas: ["store"],
-        scenarios: ["store-models"],
-        unmatched: false,
-      };
-    }
-    if (rel.startsWith("tests/input/")) {
-      return {
-        docsOnly: false,
-        areas: ["git-workspace"],
-        scenarios: ["worktree-isolation"],
-        unmatched: false,
-      };
-    }
-    if (rel.startsWith("tests/ui/") || rel.startsWith("tests/e2e/")) {
-      return {
-        docsOnly: false,
-        areas: ["ui-cli"],
-        scenarios: ["pilot-screens"],
-        unmatched: false,
-      };
-    }
-    if (rel.startsWith("tests/fixtures/")) {
-      return {
-        docsOnly: false,
-        areas: ["harnesses-policies-ci"],
-        scenarios: ["policy-harness-tests"],
-        unmatched: false,
-      };
-    }
+  }
+
+  if (areas.size > 0) {
+    return { docsOnly: false, areas: [...areas], scenarios: [...scenarios], unmatched: false };
   }
 
   return { docsOnly: false, areas: [], scenarios: [], unmatched: true };

@@ -1440,6 +1440,15 @@ export function buildOrchestratorEvalReceipt(
             requiresExplicitSuccess: true,
           }
         : { ready: false, minDelegated: READINESS_MIN_DELEGATED, requiresExplicitSuccess: true },
+      ...(report.cases
+        ? {
+            caseStatuses: report.cases.map((item) => ({
+              id: item.id,
+              status: item.status,
+              blockedInput: item.blockedInput,
+            })),
+          }
+        : {}),
       ...(report.lifecycle
         ? { lifecycle: report.lifecycle.map((item) => ({ id: item.id, status: item.status })) }
         : {}),
