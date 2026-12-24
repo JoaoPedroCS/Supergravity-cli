@@ -253,5 +253,14 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
   - Sending two back-to-back `Ctrl+C` bytes after `Ctrl+G` returned a draft risked coalescing or missing the exit window under load; waiting for the draft to clear after the first `Ctrl+C` and tracing each step with sanitized screen diagnostics eliminated the 30 s timeout flake.
   - Disposing only the Python relay orphaned the CLI's session/process group, and an in-flight `launch()` during `disposeAll()` could leak children and temp dirs; tracking the child PID for process-group teardown and aborting/awaiting active launches on disposal keeps teardown leak-free.
 
+### 0.8.7 Verification guardrails and receipts ([PR #20](https://github.com/JoaoPedroCS/Supergravity-cli/pull/20), `e30a668`, 24 December 2026)
+
+- `npm run verify` checks changes to verification rules and validates new or edited receipts. `npm run verify:live` selects scenarios by changed path and records results in the milestone review. CI runs offline.
+- Receipts record the commit for provenance and a separate hash of verification inputs. Excluding `docs/workflow/` lets a receipt survive its own commit. An unchanged receipt stays historical.
+- **Difficulties**
+  - Vitest counts tests excluded by a name filter as skipped. The aggregate skip count cannot determine whether the selected PTY test ran.
+  - Session and Orchestrator invariant checks return diagnostic strings. Counting throws misses those checks.
+  - A push can move a branch back to an ancestor. Comparing the new tip with the merge base then hides every reverted change.
+
 ## Next
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.

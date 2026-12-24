@@ -3194,6 +3194,14 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
 
     repo.write(
       ".github/workflows/ci.yml",
+      ciWithMatrix.replace("node: [22, 24]", "node: [22]") +
+        "  docs:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest, windows-latest]\n        node: [24]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: echo docs\n",
+    );
+    const unrelatedJob = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(unrelatedJob.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-node.24");
+
+    repo.write(
+      ".github/workflows/ci.yml",
       ciWithMatrix.replace(
         "        include:",
         "        exclude:\n          - os: ubuntu-latest\n            node: 24\n        include:",
@@ -3223,6 +3231,57 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const expandedMatrix = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
     expect(expandedMatrix.ok).toBe(true);
     expect(expandedMatrix.findings).toEqual([]);
+  });
+
+  it("flags checker.self-edit on modification, rename, or deletion of every extracted guardrails module", async () => {
+    const checkerModules = [
+      "scripts/lib/guardrails-diff.ts",
+      "scripts/lib/guardrails-comparison.ts",
+      "scripts/lib/guardrails-ci.ts",
+      "scripts/lib/guardrails-config.ts",
+      "scripts/lib/guardrails-policy.ts",
+      "scripts/lib/guardrails-overrides.ts",
+    ];
+    const repo = createDisposableRepo(
+      Object.fromEntries(checkerModules.map((mod) => [mod, "export const checkerVersion = 1;\n"])),
+    );
+
+    for (const mod of checkerModules) {
+      repo.write(mod, "export const checkerVersion = 2;\n");
+      const modified = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+      expect(modified.ok).toBe(false);
+      expect(modified.unapprovedFindings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ ruleId: "checker.self-edit", path: mod })]),
+      );
+      repo.git("checkout", "--", mod);
+    }
+
+    repo.git("mv", "scripts/lib/guardrails-policy.ts", "scripts/lib/guardrails-policy-moved.ts");
+    const renamed = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(renamed.ok).toBe(false);
+    expect(renamed.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ruleId: "checker.self-edit",
+          path: "scripts/lib/guardrails-policy-moved.ts",
+          severity: "weakening",
+        }),
+      ]),
+    );
+    repo.git("reset", "--hard", "HEAD");
+
+    fs.unlinkSync(path.join(repo.root, "scripts/lib/guardrails-overrides.ts"));
+    const deleted = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(deleted.ok).toBe(false);
+    expect(deleted.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ruleId: "checker.self-edit",
+          path: "scripts/lib/guardrails-overrides.ts",
+          severity: "weakening",
+        }),
+      ]),
+    );
   });
 
   it("makes receipts survive receipt-only and combined commits, keeps unchanged historical receipts valid in later PRs, and rejects amended output, leaks, duplicates, and unrefreshed edits", async () => {
