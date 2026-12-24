@@ -28,7 +28,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import { traverseFast, type Node } from "@babel/types";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -4977,4 +4977,328 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       }).entries[0],
     ).toMatchObject({ satisfied: false, state: "incomplete" });
   });
+
+  it("passes interactive TTY passthrough only for agy-probe and orchestrator-eval and keeps non-TTY runs piped", async () => {
+    const repo = createDisposableRepo();
+    const recorded: Array<{ cmd: string; args: string[]; interactive: boolean | undefined }> = [];
+
+    const writeVitestOutput = (args: readonly string[], titles: readonly string[]): void => {
+      const flag = args.find((a) => a.startsWith("--outputFile="));
+      if (!flag) return;
+      const filePath = flag.slice("--outputFile=".length);
+      const assertions = titles.map((title) => ({ fullName: `suite ${title}`, title, status: "passed" }));
+      fs.writeFileSync(
+        filePath,
+        JSON.stringify({
+          numTotalTests: assertions.length,
+          numPassedTests: assertions.length,
+          numFailedTests: 0,
+          numPendingTests: 0,
+          success: true,
+          testResults: [{ status: "passed", assertionResults: assertions }],
+        }),
+        "utf8",
+      );
+    };
+
+    const stderr = makeBufferStream();
+    const exitCode = await runVerifyLive(["--all"], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      arch: "x64",
+      stdout: makeBufferStream(),
+      stderr,
+      runCommand: (cmd, args, opts) => {
+        recorded.push({ cmd, args: [...args], interactive: opts.interactive });
+        const full = `${cmd} ${args.join(" ")}`;
+        if (full === "npm run probe:mcp") {
+          return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+        }
+        if (full === "npm run smoke:pilot") {
+          return { exitCode: 0, stdout: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)\n", stderr: "" };
+        }
+        if (full.includes("scripts/probe-agy.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              version: "1.5.28",
+              quota: { state: "disabled" },
+              remote: "inactive",
+              commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+              fileChecks: { status: "ok" },
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("scripts/eval-orchestrator.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              profile: "neon-low",
+              agyVersion: "1.5.28",
+              score: {
+                denominator: 6,
+                delegatedCount: 4,
+                explicitSuccess: true,
+                complete: true,
+                ready: true,
+                totals: { completedDelegations: 4, nativeSubagentCases: 0, directEditCases: 0 },
+              },
+              cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+              lifecycle: [
+                { id: "background-follow-up", status: "ok" },
+                { id: "background-cancel", status: "ok" },
+                { id: "keepalive-preemption", status: "ok" },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("scripts/headless-runner.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              outcome: "success",
+              status: "done",
+              stopReason: "end_turn",
+              invariantFailures: [],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("recovers from single and chained crashes")) {
+          writeVitestOutput(args, ["recovers from single and chained crashes"]);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full.includes("starts in an isolated temp state home")) {
+          writeVitestOutput(args, ["starts in an isolated temp state home"]);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full.includes("restores saved model, effort, and mode")) {
+          writeVitestOutput(args, ["restores saved model, effort, and mode"]);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full.includes("disposable /diff overlay")) {
+          writeVitestOutput(args, ["disposable /diff overlay"]);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full.includes("semantic xterm cell regions")) {
+          writeVitestOutput(args, ["checks semantic xterm cell regions across 80x24, 54x14, 40x12 shrink/grow"]);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "Tests  5 passed (5)\n", stderr: "" };
+      },
+    });
+    expect(exitCode, stderr.read()).toBe(0);
+
+    const isInteractiveTarget = (call: { cmd: string; args: string[] }) =>
+      call.args.includes("scripts/probe-agy.ts") || call.args.includes("scripts/eval-orchestrator.ts");
+
+    const interactiveCalls = recorded.filter(isInteractiveTarget);
+    const nonInteractiveCalls = recorded.filter((call) => !isInteractiveTarget(call));
+
+    expect(interactiveCalls.map((c) => c.args.find((a) => a.startsWith("scripts/")))).toEqual([
+      "scripts/probe-agy.ts",
+      "scripts/eval-orchestrator.ts",
+    ]);
+    for (const call of interactiveCalls) {
+      expect(call.interactive).toBe(true);
+    }
+
+    const nonInteractiveLabels = nonInteractiveCalls.map((c) => `${c.cmd} ${c.args.join(" ")}`);
+    expect(nonInteractiveLabels).toContain("npm run lint");
+    expect(nonInteractiveLabels).toContain("npm run typecheck");
+    expect(nonInteractiveLabels).toContain("npm run build");
+    expect(nonInteractiveLabels).toContain("npm test");
+    expect(nonInteractiveLabels).toContain("npm run probe:mcp");
+    expect(nonInteractiveLabels).toContain("npm run smoke:pilot");
+    expect(nonInteractiveLabels.some((label) => label.includes("scripts/headless-runner.ts"))).toBe(true);
+    expect(nonInteractiveLabels.some((label) => label.startsWith("npx vitest run"))).toBe(true);
+    for (const call of nonInteractiveCalls) {
+      expect(call.interactive).toBeFalsy();
+    }
+
+    const probeDir = tmpDir("sgy-non-tty-runner-");
+    const childScript = path.join(probeDir, "child.mjs");
+    fs.writeFileSync(
+      childScript,
+      [
+        'process.stderr.write("child-stderr-marker\\n");',
+        "process.stdout.write(JSON.stringify({",
+        "  stdinTty: Boolean(process.stdin.isTTY),",
+        "  stderrTty: Boolean(process.stderr.isTTY),",
+        "  stdoutTty: Boolean(process.stdout.isTTY),",
+        "}));",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const ttyCombinations: ReadonlyArray<{ stdinTty: boolean | undefined; stderrTty: boolean | undefined }> = [
+      { stdinTty: false, stderrTty: false },
+      { stdinTty: undefined, stderrTty: undefined },
+      { stdinTty: true, stderrTty: false },
+      { stdinTty: false, stderrTty: true },
+    ];
+    for (const combo of ttyCombinations) {
+      const origStdinDesc = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+      const origStderrDesc = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+      try {
+        Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: combo.stdinTty });
+        Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: combo.stderrTty });
+        const res = defaultCommandRunner(process.execPath, [childScript], {
+          cwd: probeDir,
+          env: process.env,
+          interactive: true,
+        });
+        expect(res.exitCode).toBe(0);
+        expect(res.stderr).toContain("child-stderr-marker");
+        expect(JSON.parse(res.stdout)).toEqual({ stdinTty: false, stderrTty: false, stdoutTty: false });
+      } finally {
+        if (origStdinDesc) Object.defineProperty(process.stdin, "isTTY", origStdinDesc);
+        else Reflect.deleteProperty(process.stdin, "isTTY");
+        if (origStderrDesc) Object.defineProperty(process.stderr, "isTTY", origStderrDesc);
+        else Reflect.deleteProperty(process.stderr, "isTTY");
+      }
+    }
+  });
+
+  it.runIf(isPosix && hasCommand("python3"))(
+    "defaultCommandRunner inherits live PTY stdin/stderr only when interactive is true while keeping stdout piped",
+    () => {
+      const dir = tmpDir("sgy-pty-passthrough-");
+      const childScript = path.join(dir, "child.mjs");
+      const harnessScript = path.join(dir, "harness.mts");
+      const resultFile = path.join(dir, "results.json");
+      const verifyLiveUrl = pathToFileURL(path.join(REPO_ROOT, "scripts/verify-live.ts")).href;
+      const tsxCli = fileURLToPath(new URL(import.meta.resolve("tsx/cli")));
+
+      fs.writeFileSync(
+        childScript,
+        [
+          'import readline from "node:readline";',
+          "const mode = process.argv[2];",
+          'if (mode === "interactive") {',
+          "  process.stderr.write(`TTY:${Boolean(process.stdin.isTTY)}:${Boolean(process.stderr.isTTY)}:CHALLENGE:ab12cd\\n`);",
+          "  const rl = readline.createInterface({ input: process.stdin });",
+          '  rl.once("line", (line) => {',
+          "    rl.close();",
+          "    const answer = line.trim();",
+          "    process.stdout.write(JSON.stringify({",
+          '      ok: answer === "ab12cd",',
+          "      answer,",
+          "      stdinTty: Boolean(process.stdin.isTTY),",
+          "      stderrTty: Boolean(process.stderr.isTTY),",
+          "      stdoutTty: Boolean(process.stdout.isTTY),",
+          "    }));",
+          "  });",
+          "} else {",
+          '  process.stderr.write("captured-err\\n");',
+          "  process.stdout.write(JSON.stringify({",
+          "    stdinTty: Boolean(process.stdin.isTTY),",
+          "    stderrTty: Boolean(process.stderr.isTTY),",
+          "    stdoutTty: Boolean(process.stdout.isTTY),",
+          "  }));",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      fs.writeFileSync(
+        harnessScript,
+        [
+          'import fs from "node:fs";',
+          `import { defaultCommandRunner } from ${JSON.stringify(verifyLiveUrl)};`,
+          `const cwd = ${JSON.stringify(dir)};`,
+          `const childScript = ${JSON.stringify(childScript)};`,
+          `const resultFile = ${JSON.stringify(resultFile)};`,
+          "const interactive = defaultCommandRunner(",
+          '  process.execPath, [childScript, "interactive"], { cwd, env: process.env, interactive: true }',
+          ");",
+          "const nonInteractive = defaultCommandRunner(",
+          '  process.execPath, [childScript, "piped"], { cwd, env: process.env }',
+          ");",
+          'fs.writeFileSync(resultFile, JSON.stringify({ interactive, nonInteractive }), "utf8");',
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const pyDriver = [
+        "import errno, os, pty, select, subprocess, sys, time",
+        "master, slave = pty.openpty()",
+        "proc = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave, close_fds=True)",
+        "os.close(slave)",
+        "captured = bytearray()",
+        "answered = False",
+        "deadline = time.monotonic() + 30.0",
+        "try:",
+        "    while True:",
+        "        remaining = deadline - time.monotonic()",
+        "        if remaining <= 0:",
+        "            proc.kill()",
+        '            raise TimeoutError("PTY harness timed out")',
+        "        r, _, _ = select.select([master], [], [], min(0.2, remaining))",
+        "        if r:",
+        "            try:",
+        "                chunk = os.read(master, 4096)",
+        "            except OSError as exc:",
+        "                if exc.errno == errno.EIO:",
+        "                    break",
+        "                raise",
+        "            if not chunk:",
+        "                break",
+        "            captured.extend(chunk)",
+        '            if not answered and b"CHALLENGE:ab12cd" in captured:',
+        '                os.write(master, b"ab12cd\\n")',
+        "                answered = True",
+        "        elif proc.poll() is not None:",
+        "            break",
+        "    rc = proc.wait(timeout=5)",
+        "finally:",
+        "    os.close(master)",
+        "sys.stdout.buffer.write(captured)",
+        "sys.exit(rc)",
+      ].join("\n");
+
+      const pyRes = spawnSync("python3", ["-c", pyDriver, process.execPath, tsxCli, harnessScript], {
+        cwd: dir,
+        env: process.env,
+        encoding: "utf8",
+        timeout: 35_000,
+      });
+
+      expect(pyRes.status, `${pyRes.stdout}\n${pyRes.stderr}`).toBe(0);
+      expect(pyRes.stdout).toContain("TTY:true:true:CHALLENGE:ab12cd");
+      expect(pyRes.stdout).not.toContain("captured-err");
+
+      const parsed = JSON.parse(fs.readFileSync(resultFile, "utf8")) as {
+        interactive: CommandExecutionResult;
+        nonInteractive: CommandExecutionResult;
+      };
+
+      expect(parsed.interactive.exitCode).toBe(0);
+      expect(parsed.interactive.stderr).toBe("");
+      expect(JSON.parse(parsed.interactive.stdout)).toEqual({
+        ok: true,
+        answer: "ab12cd",
+        stdinTty: true,
+        stderrTty: true,
+        stdoutTty: false,
+      });
+
+      expect(parsed.nonInteractive.exitCode).toBe(0);
+      expect(parsed.nonInteractive.stderr).toContain("captured-err");
+      expect(JSON.parse(parsed.nonInteractive.stdout)).toEqual({
+        stdinTty: false,
+        stderrTty: false,
+        stdoutTty: false,
+      });
+    },
+  );
 });
