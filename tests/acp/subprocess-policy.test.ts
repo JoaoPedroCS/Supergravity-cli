@@ -3306,6 +3306,18 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", ".");
 
+    const emptyAssertion = /assertInvariants\(\): void \{[^}]+\}/;
+    repo.write(
+      "src/store/session-store.ts",
+      realisticSessionStore.replace(emptyAssertion, "assertInvariants(): void {}"),
+    );
+    repo.write("src/acp/orchestrator.ts", realisticOrchestrator.replace(emptyAssertion, "assertInvariants(): void {}"));
+    const emptyAssertions = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(emptyAssertions.unapprovedFindings.map((f) => f.ruleId)).toEqual(
+      expect.arrayContaining(["invariant.store-hook-removed", "invariant.orchestrator-hook-removed"]),
+    );
+    repo.git("checkout", "--", ".");
+
     repo.write(
       "src/store/session-invariants.ts",
       realisticSessionInvariants.replace(

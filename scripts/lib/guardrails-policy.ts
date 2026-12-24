@@ -49,6 +49,7 @@ interface SourceAstMetrics {
   readonly assertInvariantsCalls: number;
   readonly checkInvariantsCalls: number;
   readonly hasAssertInvariantsMethod: boolean;
+  readonly assertInvariantsCallsFindViolation: boolean;
   readonly hasCheckInvariantsMethod: boolean;
   readonly checkInvariantsCallsFindViolation: boolean;
   readonly sessionViolationCalls: number;
@@ -249,6 +250,7 @@ export function analyzeSourceAst(text: string, filePath: string): SourceAstMetri
     let assertInvariantsCalls = 0;
     let checkInvariantsCalls = 0;
     let hasAssertInvariantsMethod = false;
+    let assertInvariantsCallsFindViolation = false;
     let hasCheckInvariantsMethod = false;
     let checkInvariantsCallsFindViolation = false;
     let sessionViolationCalls = 0;
@@ -262,7 +264,10 @@ export function analyzeSourceAst(text: string, filePath: string): SourceAstMetri
       }
       if (node.type === "ClassMethod" || node.type === "ObjectMethod") {
         const keyName = memberPropertyName(node.key, node.computed);
-        if (keyName === "assertInvariants") hasAssertInvariantsMethod = true;
+        if (keyName === "assertInvariants") {
+          hasAssertInvariantsMethod = true;
+          if (methodCallsViolationCheck(node.body)) assertInvariantsCallsFindViolation = true;
+        }
         if (keyName === "checkInvariants") {
           hasCheckInvariantsMethod = true;
           if (methodCallsViolationCheck(node.body)) checkInvariantsCallsFindViolation = true;
@@ -352,6 +357,7 @@ export function analyzeSourceAst(text: string, filePath: string): SourceAstMetri
       assertInvariantsCalls,
       checkInvariantsCalls,
       hasAssertInvariantsMethod,
+      assertInvariantsCallsFindViolation,
       hasCheckInvariantsMethod,
       checkInvariantsCallsFindViolation,
       sessionViolationCalls,
@@ -587,6 +593,13 @@ export function checkProtectedPolicyAndCode(
         path: effectivePath,
         severity: "weakening",
         message: `Removed assertInvariants method from ${effectivePath}`,
+      });
+    } else if (baseMetrics.assertInvariantsCallsFindViolation && !targetMetrics.assertInvariantsCallsFindViolation) {
+      findings.push({
+        ruleId: invariantHookSpec.ruleId,
+        path: effectivePath,
+        severity: "weakening",
+        message: `assertInvariants in ${effectivePath} no longer runs violation checks`,
       });
     }
     if (baseMetrics.hasCheckInvariantsMethod && !targetMetrics.hasCheckInvariantsMethod) {
