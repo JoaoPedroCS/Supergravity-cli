@@ -1534,6 +1534,34 @@ describe("mcp probe", () => {
         }).ok,
       ).toBe(true);
 
+      const malformedShim = path.join(repoRoot, "dist/malformed.mjs");
+      fs.writeFileSync(
+        malformedShim,
+        `const stringify = JSON.stringify;
+        JSON.stringify = (message, ...args) => {
+          if (message?.jsonrpc === "2.0" && message.id === 2 && Array.isArray(message.result?.tools)) {
+            return stringify({ ...message, result: { tools: [null] } });
+          }
+          return stringify(message, ...args);
+        };`,
+      );
+      const malformedResult = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],
+        {
+          cwd: repoRoot,
+          env: cleanGitEnv(repoRoot, { NODE_OPTIONS: `--import=${pathToFileURL(malformedShim).href}` }),
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(malformedResult.status).toBe(1);
+      expect(JSON.parse(malformedResult.stdout)).toMatchObject({
+        status: "fail",
+        exitCode: 1,
+        result: { lines: expect.arrayContaining([expect.stringMatching(/^FAIL /)]) },
+      });
+
       const leakyResult = spawnSync(
         process.execPath,
         [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],

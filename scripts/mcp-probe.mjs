@@ -79,6 +79,9 @@ async function writeReceiptOutput() {
     if (!HEX_64_RE.test(context.workingTreeHash) || context.workingTreeHash === ZERO_WORKING_TREE_HASH) {
       throw new Error("unable to compute workingTreeHash");
     }
+    if (!process.exitCode && !receiptLines.some((line) => line.startsWith("PASS "))) {
+      fail("run", "probe did not complete");
+    }
     const exitCode = process.exitCode ?? 0;
     const receipt = receipts.createReceipt({
       milestone: context.milestone,
@@ -119,7 +122,6 @@ async function main() {
       "load",
       `${modulePath}: ${error instanceof Error ? error.message : String(error)}${useSrc ? "" : " (run `npm run build` first)"}`,
     );
-    await writeReceiptOutput();
     return;
   }
 
@@ -140,6 +142,7 @@ async function main() {
   const shim = spawn(entry.command, entry.args, { env, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   let exitInfo = null;
+  shim.stdin.on("error", (error) => fail("stdin", error.message));
   shim.stderr.setEncoding("utf8");
   shim.stderr.on("data", (chunk) => {
     stderr += chunk;
@@ -227,8 +230,12 @@ async function main() {
     shim.stdin.end();
     if (shim.exitCode === null) shim.kill();
     await server.close();
-    await writeReceiptOutput();
   }
 }
 
-await main();
+try {
+  await main();
+} catch (error) {
+  fail("run", error instanceof Error ? error.message : String(error));
+}
+await writeReceiptOutput();
