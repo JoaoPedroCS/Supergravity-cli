@@ -109,6 +109,7 @@ const PROTECTED_INVARIANT_PATHS = new Set([
 
 const PROTECTED_SCRIPTS = [
   "verify",
+  "verify:live",
   "lint",
   "typecheck",
   "build",
@@ -1090,7 +1091,14 @@ function splitChainedSteps(command: string): string[] {
     .filter(Boolean);
 }
 
-const BYPASS_COMMAND_RE = /\|\|\s*(?:true\b|exit\s+0\b|:(?:\s|$)|echo\b)|--no-verify\b/;
+function splitCommandClauses(command: string): string[] {
+  return command
+    .split(/&&|;/)
+    .map((part) => part.trim().replace(/\s+/g, " "))
+    .filter(Boolean);
+}
+
+const BYPASS_COMMAND_RE = /(?:\|\||;)\s*(?:true\b|exit\s+0\b|:(?:\s|$)|echo\b)|--no-verify\b/;
 const SHORT_CIRCUIT_STEP_RE = /^(?:exit\s+0|true|:|echo\b.*)$/;
 
 function checkPackageJsonDiff(
@@ -1142,7 +1150,13 @@ function checkPackageJsonDiff(
     }
     const baseSteps = splitChainedSteps(baseCmd);
     const targetSteps = splitChainedSteps(targetCmd);
-    if (targetSteps.some((step) => SHORT_CIRCUIT_STEP_RE.test(step))) {
+    const baseClauses = splitCommandClauses(baseCmd);
+    const targetClauses = splitCommandClauses(targetCmd);
+    const baseHasShortCircuit = baseClauses.some((step) => SHORT_CIRCUIT_STEP_RE.test(step));
+    if (
+      targetClauses.length === 0 ||
+      (!baseHasShortCircuit && targetClauses.some((step) => SHORT_CIRCUIT_STEP_RE.test(step)))
+    ) {
       findings.push({
         ruleId: `verify.script.${name}`,
         path: filePath,
@@ -1226,6 +1240,209 @@ function stripYamlComments(text: string): string {
     .join("\n");
 }
 
+function stripYamlQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function splitYamlFlowItems(inner: string): string[] {
+  const items: string[] = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let depth = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]!;
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle && inner[i - 1] !== "\\") inDouble = !inDouble;
+    else if (!inSingle && !inDouble) {
+      if (ch === "[" || ch === "{") depth += 1;
+      else if (ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) {
+        items.push(inner.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+  }
+  items.push(inner.slice(start).trim());
+  return items.filter(Boolean);
+}
+
+function parseYamlFlowScalarList(raw: string): string[] | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return [];
+  return splitYamlFlowItems(inner).map(stripYamlQuotes).filter(Boolean);
+}
+
+function parseYamlFlowObject(raw: string): Record<string, string> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  const out: Record<string, string> = {};
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return out;
+  for (const part of splitYamlFlowItems(inner)) {
+    const colon = part.indexOf(":");
+    if (colon <= 0) continue;
+    const key = stripYamlQuotes(part.slice(0, colon));
+    const val = stripYamlQuotes(part.slice(colon + 1));
+    if (key && val) out[key] = val;
+  }
+  return out;
+}
+
+interface ExtractedCiMatrix {
+  readonly nodes: ReadonlySet<string>;
+  readonly oses: ReadonlySet<string>;
+  readonly cells: ReadonlySet<string>;
+}
+
+function extractCiMatrixSummary(activeYaml: string): ExtractedCiMatrix {
+  const nodes = new Set<string>();
+  const oses = new Set<string>();
+  const cells = new Set<string>();
+  const lines = activeYaml.split("\n");
+
+  const indentOf = (line: string) => line.length - line.trimStart().length;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (!/^\s*matrix:\s*$/.test(line)) continue;
+    const matrixIndent = indentOf(line);
+    const blockLines: Array<{ indent: number; trimmed: string }> = [];
+    let j = i + 1;
+    while (j < lines.length) {
+      const next = lines[j]!;
+      const trimmed = next.trim();
+      if (!trimmed) {
+        j += 1;
+        continue;
+      }
+      const ind = indentOf(next);
+      if (ind <= matrixIndent) break;
+      blockLines.push({ indent: ind, trimmed });
+      j += 1;
+    }
+    i = j - 1;
+    if (blockLines.length === 0) continue;
+
+    const axisIndent = blockLines[0]!.indent;
+    const axes = new Map<string, string[]>();
+    const includes: Array<Record<string, string>> = [];
+    const excludes: Array<Record<string, string>> = [];
+
+    let currentKey: string | null = null;
+    let currentObjList: Array<Record<string, string>> | null = null;
+    let currentObj: Record<string, string> | null = null;
+
+    for (const entry of blockLines) {
+      if (entry.indent === axisIndent && !entry.trimmed.startsWith("-")) {
+        const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(entry.trimmed);
+        if (!kv) {
+          currentKey = null;
+          currentObjList = null;
+          currentObj = null;
+          continue;
+        }
+        const key = kv[1]!;
+        const rest = kv[2]!.trim();
+        currentKey = key;
+        currentObj = null;
+        if (key === "include" || key === "exclude") {
+          currentObjList = key === "include" ? includes : excludes;
+          if (rest.startsWith("[") && rest.endsWith("]")) {
+            for (const item of splitYamlFlowItems(rest.slice(1, -1))) {
+              const obj = parseYamlFlowObject(item);
+              if (obj) currentObjList.push(obj);
+            }
+          }
+        } else {
+          currentObjList = null;
+          if (rest) {
+            const flowList = parseYamlFlowScalarList(rest);
+            axes.set(key, flowList ?? [stripYamlQuotes(rest)]);
+          } else {
+            axes.set(key, []);
+          }
+        }
+        continue;
+      }
+
+      if (currentObjList) {
+        if (entry.trimmed.startsWith("-")) {
+          const afterDash = entry.trimmed.slice(1).trim();
+          const flowObj = parseYamlFlowObject(afterDash);
+          if (flowObj) {
+            currentObjList.push(flowObj);
+            currentObj = flowObj;
+          } else {
+            currentObj = {};
+            currentObjList.push(currentObj);
+            const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.+)$/.exec(afterDash);
+            if (kv) currentObj[kv[1]!] = stripYamlQuotes(kv[2]!);
+          }
+        } else if (currentObj) {
+          const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.+)$/.exec(entry.trimmed);
+          if (kv) currentObj[kv[1]!] = stripYamlQuotes(kv[2]!);
+        }
+        continue;
+      }
+
+      if (currentKey && entry.trimmed.startsWith("-")) {
+        const val = stripYamlQuotes(entry.trimmed.slice(1));
+        if (val) {
+          const list = axes.get(currentKey) ?? [];
+          list.push(val);
+          axes.set(currentKey, list);
+        }
+      }
+    }
+
+    const osList = axes.get("os") ?? [];
+    const nodeList = axes.get("node") ?? axes.get("node-version") ?? [];
+    const isExcluded = (candidate: Record<string, string>) =>
+      excludes.some((rule) => {
+        const entries = Object.entries(rule);
+        return entries.length > 0 && entries.every(([k, v]) => candidate[k] === v);
+      });
+
+    if (osList.length > 0 && nodeList.length > 0) {
+      for (const osVal of osList) {
+        for (const nodeVal of nodeList) {
+          if (isExcluded({ os: osVal, node: nodeVal }) || isExcluded({ os: osVal, "node-version": nodeVal })) continue;
+          oses.add(osVal);
+          nodes.add(nodeVal);
+          cells.add(`${osVal}::${nodeVal}`);
+        }
+      }
+    } else {
+      for (const osVal of osList) {
+        if (!isExcluded({ os: osVal })) oses.add(osVal);
+      }
+      for (const nodeVal of nodeList) {
+        if (!isExcluded({ node: nodeVal }) && !isExcluded({ "node-version": nodeVal })) nodes.add(nodeVal);
+      }
+    }
+
+    for (const inc of includes) {
+      const incOs = inc.os;
+      const incNode = inc.node ?? inc["node-version"];
+      if (incOs) oses.add(incOs);
+      if (incNode) nodes.add(incNode);
+      if (incOs && incNode) cells.add(`${incOs}::${incNode}`);
+    }
+  }
+
+  return { nodes, oses, cells };
+}
+
 function checkCiWorkflowDiff(baseText: string | null, targetText: string | null, filePath: string): GuardrailFinding[] {
   const findings: GuardrailFinding[] = [];
   if (targetText === null) {
@@ -1249,6 +1466,45 @@ function checkCiWorkflowDiff(baseText: string | null, targetText: string | null,
         path: filePath,
         severity: "weakening",
         message: `CI gate "${gate.label}" was removed from ${filePath}`,
+      });
+    }
+  }
+
+  const baseMatrix = extractCiMatrixSummary(baseActive);
+  const targetMatrix = extractCiMatrixSummary(targetActive);
+  const missingNodes = new Set<string>();
+  const missingOses = new Set<string>();
+  for (const nodeVal of baseMatrix.nodes) {
+    if (!targetMatrix.nodes.has(nodeVal)) {
+      missingNodes.add(nodeVal);
+      findings.push({
+        ruleId: `ci.matrix-node.${nodeVal}`,
+        path: filePath,
+        severity: "weakening",
+        message: `CI matrix Node version "${nodeVal}" was removed from ${filePath}`,
+      });
+    }
+  }
+  for (const osVal of baseMatrix.oses) {
+    if (!targetMatrix.oses.has(osVal)) {
+      missingOses.add(osVal);
+      findings.push({
+        ruleId: `ci.matrix-os.${osVal}`,
+        path: filePath,
+        severity: "weakening",
+        message: `CI matrix OS "${osVal}" was removed from ${filePath}`,
+      });
+    }
+  }
+  for (const cell of baseMatrix.cells) {
+    if (!targetMatrix.cells.has(cell)) {
+      const [osVal, nodeVal] = cell.split("::");
+      if (!osVal || !nodeVal || missingOses.has(osVal) || missingNodes.has(nodeVal)) continue;
+      findings.push({
+        ruleId: `ci.matrix-cell.${osVal}.${nodeVal}`,
+        path: filePath,
+        severity: "weakening",
+        message: `CI matrix cell "${osVal} / node ${nodeVal}" was removed or excluded from ${filePath}`,
       });
     }
   }

@@ -3046,6 +3046,130 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(strengthened.findings).toEqual([]);
   });
 
+  it("protects verify:live against no-ops and detects Node 24 removal from CI matrix even when step expressions mention 24", async () => {
+    const pkgWithVerifyLive = JSON.stringify(
+      {
+        ...JSON.parse(BASE_PACKAGE),
+        scripts: {
+          ...JSON.parse(BASE_PACKAGE).scripts,
+          "verify:live": "tsx scripts/verify-live.ts",
+        },
+      },
+      null,
+      2,
+    );
+    const ciWithMatrix = [
+      "on:",
+      "  push:",
+      "    branches: [master]",
+      "  pull_request:",
+      "    branches: [master]",
+      "jobs:",
+      "  check:",
+      "    strategy:",
+      "      fail-fast: false",
+      "      matrix:",
+      "        os: [ubuntu-latest, macos-latest, windows-latest]",
+      "        node: [22, 24]",
+      "        include:",
+      "          - os: ubuntu-latest",
+      "            node: 22.15.0",
+      "            floor: true",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "        with:",
+      "          fetch-depth: 0",
+      "      - if: matrix.floor",
+      '        run: test "$(node -v)" = v22.15.0',
+      "      - name: Check coverage",
+      "        if: matrix.os == 'ubuntu-latest' && matrix.node == 24",
+      "        run: npm run coverage",
+      "      - name: Tests under an inherited NO_COLOR",
+      "        if: matrix.os == 'ubuntu-latest' && matrix.node == 24",
+      "        run: npm test",
+      "        env:",
+      '          NO_COLOR: "1"',
+      "",
+    ].join("\n");
+
+    const repo = createDisposableRepo({
+      "package.json": pkgWithVerifyLive,
+      ".github/workflows/ci.yml": ciWithMatrix,
+    });
+
+    for (const badCmd of [
+      "true",
+      ":",
+      "exit 0",
+      "echo ok",
+      "",
+      "tsx scripts/verify-live.ts || true",
+      "tsx scripts/verify-live.ts; true",
+      "node -e 'process.exit(0)'",
+    ]) {
+      repo.write(
+        "package.json",
+        pkgWithVerifyLive.replace(
+          '"verify:live": "tsx scripts/verify-live.ts"',
+          `"verify:live": ${JSON.stringify(badCmd)}`,
+        ),
+      );
+      const res = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+      expect(res.ok).toBe(false);
+      expect(res.unapprovedFindings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ ruleId: "verify.script.verify:live", severity: "weakening" }),
+        ]),
+      );
+    }
+
+    const pkgWithoutVerifyLive = JSON.parse(pkgWithVerifyLive) as { scripts: Record<string, string> };
+    delete pkgWithoutVerifyLive.scripts["verify:live"];
+    repo.write("package.json", JSON.stringify(pkgWithoutVerifyLive, null, 2));
+    const removedScript = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(removedScript.ok).toBe(false);
+    expect(removedScript.unapprovedFindings.map((f) => f.ruleId)).toContain("verify.script.verify:live");
+    repo.git("checkout", "--", "package.json");
+
+    repo.write(".github/workflows/ci.yml", ciWithMatrix.replace("node: [22, 24]", "node: [22]"));
+    const droppedNode24 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(droppedNode24.ok).toBe(false);
+    expect(droppedNode24.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-node.24");
+    repo.git("checkout", "--", ".github/workflows/ci.yml");
+
+    repo.write(
+      ".github/workflows/ci.yml",
+      ciWithMatrix.replace(
+        "        include:",
+        "        exclude:\n          - os: ubuntu-latest\n            node: 24\n        include:",
+      ),
+    );
+    const excludedUbuntu24 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(excludedUbuntu24.ok).toBe(false);
+    expect(excludedUbuntu24.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-cell.ubuntu-latest.24");
+    repo.git("checkout", "--", ".github/workflows/ci.yml");
+
+    repo.write(
+      ".github/workflows/ci.yml",
+      ciWithMatrix.replace(
+        "        include:\n          - os: ubuntu-latest\n            node: 22.15.0\n            floor: true\n",
+        "",
+      ),
+    );
+    const droppedFloorInclude = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(droppedFloorInclude.ok).toBe(false);
+    expect(droppedFloorInclude.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-node.22.15.0");
+    repo.git("checkout", "--", ".github/workflows/ci.yml");
+
+    repo.write(
+      ".github/workflows/ci.yml",
+      ciWithMatrix.replace("        node: [22, 24]", "        node:\n          - 22\n          - '24'\n          - 26"),
+    );
+    const expandedMatrix = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(expandedMatrix.ok).toBe(true);
+    expect(expandedMatrix.findings).toEqual([]);
+  });
+
   it("makes receipts survive receipt-only and combined commits, keeps unchanged historical receipts valid in later PRs, and rejects amended output, leaks, duplicates, and unrefreshed edits", async () => {
     const repo = createDisposableRepo();
     repo.git("checkout", "-b", "feature/receipt-test");
