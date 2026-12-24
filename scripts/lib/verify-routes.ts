@@ -1,3 +1,4 @@
+import { isRecord } from "../../src/util/guards.js";
 import type { ChangedFile } from "./guardrails-diff.js";
 import type { ReceiptV1 } from "./receipts.js";
 
@@ -395,13 +396,173 @@ export function planVerificationRoutes(
 export interface RouteSatisfactionEntry {
   readonly scenarioId: VerifyScenarioId;
   readonly satisfied: boolean;
-  readonly state: "pass" | "missing" | "stale" | "historical" | "failed" | "blocked" | "skipped" | "unsupported";
+  readonly state:
+    | "pass"
+    | "missing"
+    | "stale"
+    | "historical"
+    | "failed"
+    | "blocked"
+    | "skipped"
+    | "unsupported"
+    | "incomplete";
   readonly detail: string;
 }
 
 export interface RouteSatisfactionReport {
   readonly ok: boolean;
   readonly entries: readonly RouteSatisfactionEntry[];
+}
+
+const REQUIRED_ORCHESTRATOR_LIFECYCLE_IDS = [
+  "background-follow-up",
+  "background-cancel",
+  "keepalive-preemption",
+] as const;
+
+function hasMatchedTest(raw: unknown, predicate: (name: string) => boolean): boolean {
+  return Array.isArray(raw) && raw.some((item) => typeof item === "string" && predicate(item));
+}
+
+function hasNonEmptySummary(result: Record<string, unknown>): boolean {
+  return typeof result.summary === "string" && result.summary.trim().length > 0;
+}
+
+function validateScenarioEvidence(scenarioId: VerifyScenarioId, receipt: ReceiptV1): string | null {
+  const result = receipt.result;
+  if (!isRecord(result)) {
+    return `Receipt for ${scenarioId} is missing structured result evidence`;
+  }
+
+  switch (scenarioId) {
+    case "mcp-probe": {
+      if (receipt.command !== "npm run probe:mcp") {
+        return `mcp-probe requires built shim command "npm run probe:mcp" (got "${receipt.command}")`;
+      }
+      const lines = Array.isArray(result.lines)
+        ? result.lines.filter((item): item is string => typeof item === "string")
+        : [];
+      if (!lines.some((line) => line.startsWith("ok")) || !lines.some((line) => line.startsWith("PASS"))) {
+        return "mcp-probe receipt is missing ok/PASS built shim evidence";
+      }
+      return null;
+    }
+    case "agy-probe": {
+      if (!receipt.command.includes("--check-files")) {
+        return "agy-probe requires --check-files command evidence";
+      }
+      if (typeof result.version !== "string" || result.version.trim().length === 0) {
+        return "agy-probe receipt is missing agy version evidence";
+      }
+      if (!isRecord(result.quota) || typeof result.quota.state !== "string") {
+        return "agy-probe receipt is missing quota evidence";
+      }
+      if (typeof result.remote !== "string" || result.remote.trim().length === 0) {
+        return "agy-probe receipt is missing remote-control evidence";
+      }
+      if (!isRecord(result.commands)) {
+        return "agy-probe receipt is missing ACP commands baseline evidence";
+      }
+      if (!isRecord(result.fileChecks) || result.fileChecks.status !== "ok") {
+        return "agy-probe receipt is missing passing --check-files evidence";
+      }
+      return null;
+    }
+    case "orchestrator-eval": {
+      if (!receipt.command.includes("--lifecycle") || receipt.command.includes("--hydrogen-high")) {
+        return "orchestrator-eval requires full neon-low --lifecycle command evidence";
+      }
+      if (result.profile !== "neon-low") {
+        return `orchestrator-eval requires profile "neon-low" (got "${String(result.profile)}")`;
+      }
+      if (
+        !isRecord(result.baseline) ||
+        result.baseline.complete !== true ||
+        typeof result.baseline.denominator !== "number" ||
+        result.baseline.denominator <= 0
+      ) {
+        return "orchestrator-eval receipt is missing complete baseline evidence";
+      }
+      const lifecycle = Array.isArray(result.lifecycle) ? result.lifecycle : [];
+      const missingLifecycle = REQUIRED_ORCHESTRATOR_LIFECYCLE_IDS.filter(
+        (id) => !lifecycle.some((item) => isRecord(item) && item.id === id && item.status === "ok"),
+      );
+      if (missingLifecycle.length > 0) {
+        return `orchestrator-eval receipt is missing passing lifecycle evidence: ${missingLifecycle.join(", ")}`;
+      }
+      return null;
+    }
+    case "headless-lifecycle": {
+      if (!hasMatchedTest(result.recoveryTests, (name) => name.includes("recovers from single and chained crashes"))) {
+        return "headless-lifecycle receipt is missing passing crash-recovery test evidence";
+      }
+      if (
+        !isRecord(result.liveTurn) ||
+        result.liveTurn.ok !== true ||
+        result.liveTurn.outcome !== "success" ||
+        result.liveTurn.invariantFailures !== 0
+      ) {
+        return "headless-lifecycle receipt is missing passing liveTurn evidence";
+      }
+      return null;
+    }
+    case "headless-persistence": {
+      if (
+        !hasMatchedTest(result.headlessStateIsolationTests, (name) =>
+          name.includes("starts in an isolated temp state home"),
+        )
+      ) {
+        return "headless-persistence receipt is missing passing isolated state-home test evidence";
+      }
+      if (
+        !hasMatchedTest(result.resumePersistenceTests, (name) =>
+          name.includes("restores saved model, effort, and mode"),
+        )
+      ) {
+        return "headless-persistence receipt is missing passing saved-settings resume test evidence";
+      }
+      return null;
+    }
+    case "pilot-screens": {
+      if (
+        typeof result.smoke !== "string" ||
+        !result.smoke.includes("PASS sgy-pilot smoke") ||
+        !result.smoke.includes("80x24")
+      ) {
+        return "pilot-screens receipt is missing passing 80x24 smoke:pilot evidence";
+      }
+      if (
+        !hasMatchedTest(
+          result.matchedTests,
+          (name) => name.includes("semantic xterm cell regions") && name.includes("54x14"),
+        )
+      ) {
+        return "pilot-screens receipt is missing passing 54x14 semantic xterm screen test evidence";
+      }
+      return null;
+    }
+    case "pilot-screens-compact": {
+      if (!hasMatchedTest(result.matchedTests, (name) => name.includes("40x12"))) {
+        return "pilot-screens-compact receipt is missing passing 40x12 compact layout test evidence";
+      }
+      return null;
+    }
+    case "pilot-diff": {
+      if (!hasMatchedTest(result.matchedTests, (name) => name.includes("disposable /diff overlay"))) {
+        return "pilot-diff receipt is missing passing disposable /diff overlay test evidence";
+      }
+      return null;
+    }
+    case "policy-harness-tests":
+    case "acp-offline-parsers":
+    case "store-models":
+    case "worktree-isolation": {
+      if (!hasNonEmptySummary(result)) {
+        return `${scenarioId} receipt is missing non-empty test summary evidence`;
+      }
+      return null;
+    }
+  }
 }
 
 export function evaluateRouteSatisfaction(params: {
@@ -485,6 +646,17 @@ export function evaluateRouteSatisfaction(params: {
         satisfied: false,
         state: "failed",
         detail: `Scenario failed (status=${fresh.status}, exit=${String(fresh.exitCode)})`,
+      });
+      continue;
+    }
+
+    const evidenceError = validateScenarioEvidence(scenarioId, fresh);
+    if (evidenceError) {
+      entries.push({
+        scenarioId,
+        satisfied: false,
+        state: "incomplete",
+        detail: evidenceError,
       });
       continue;
     }

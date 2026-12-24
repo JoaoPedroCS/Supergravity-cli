@@ -1,5 +1,6 @@
 import { buildAgyProbeReceipt, probeRemoteSummary } from "../../scripts/probe-agy.js";
 import { buildOrchestratorEvalReceipt } from "../../scripts/eval-orchestrator.js";
+import { runHeadless } from "../../scripts/headless-runner.js";
 import { runCheckGuardrailsCli } from "../../scripts/check-guardrails-diff.js";
 import { parseGuardrailOverrides, runGuardrailsDiffCheck } from "../../scripts/lib/guardrails-diff.js";
 import {
@@ -3674,7 +3675,11 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
               totals: { completedDelegations: 3, nativeSubagentCases: 0, directEditCases: 1 },
             },
             cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
-            lifecycle: [{ id: "background-follow-up", status: "ok" }],
+            lifecycle: [
+              { id: "background-follow-up", status: "ok" },
+              { id: "background-cancel", status: "ok" },
+              { id: "keepalive-preemption", status: "ok" },
+            ],
           }),
           stderr: "",
         };
@@ -3727,7 +3732,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(blockedByWeakening).toBe(1);
   });
 
-  it("emits shared v1 receipts from probe-agy, eval-orchestrator, and sgy-pilot smoke --receipt", async () => {
+  it("emits shared v1 receipts from probe-agy, eval-orchestrator, headless-runner, and sgy-pilot smoke --receipt", async () => {
     const context = {
       milestone: "0.8.7",
       sgyVersion: "0.8.7",
@@ -3735,14 +3740,36 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       workingTreeHash: "b".repeat(64),
       repoRoot: REPO_ROOT,
     };
-    const probeReceipt = buildAgyProbeReceipt(
-      { exitCode: 0, version: "1.5.28", quota: { state: "disabled" }, remote: "inactive" } as never,
+    const basicProbeReceipt = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+      } as never,
       context,
       false,
     );
-    expect(probeReceipt.schemaVersion).toBe(1);
-    expect(probeReceipt.scenarioId).toBe("agy-probe");
-    expect(probeReceipt.status).toBe("pass");
+    expect(basicProbeReceipt.schemaVersion).toBe(1);
+    expect(basicProbeReceipt.scenarioId).toBe("agy-probe-basic");
+    expect(basicProbeReceipt.status).toBe("pass");
+
+    const fullProbeReceipt = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+        fileChecks: { status: "ok" },
+      } as never,
+      context,
+      true,
+    );
+    expect(fullProbeReceipt.schemaVersion).toBe(1);
+    expect(fullProbeReceipt.scenarioId).toBe("agy-probe");
+    expect(fullProbeReceipt.status).toBe("pass");
 
     const evalReceipt = buildOrchestratorEvalReceipt(
       {
@@ -3769,11 +3796,18 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
           },
           cases: [],
         },
+        lifecycle: [
+          { id: "background-follow-up", status: "ok", unobservedTransitions: [] },
+          { id: "background-cancel", status: "ok", unobservedTransitions: [] },
+          { id: "keepalive-preemption", status: "ok", unobservedTransitions: [] },
+        ],
       },
       context,
       true,
     );
     expect(evalReceipt.schemaVersion).toBe(1);
+    expect(evalReceipt.scenarioId).toBe("orchestrator-eval");
+    expect(evalReceipt.status).toBe("pass");
     expect(evalReceipt.result).toMatchObject({
       baseline: expect.objectContaining({ delegatedCount: 4, complete: true }),
       readiness: expect.objectContaining({ ready: true }),
@@ -3788,9 +3822,31 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       repoRoot: REPO_ROOT,
     });
     expect(pilotCode).toBe(1);
-    const pilotReceipt = JSON.parse(pilotOut.read().trim()) as { schemaVersion: number; status: string };
+    const pilotReceipt = JSON.parse(pilotOut.read().trim()) as {
+      schemaVersion: number;
+      scenarioId: string;
+      status: string;
+    };
     expect(pilotReceipt.schemaVersion).toBe(1);
+    expect(pilotReceipt.scenarioId).toBe("pilot-smoke");
     expect(pilotReceipt.status).toBe("unsupported");
+
+    const headlessOut = makeBufferStream();
+    const headlessErr = makeBufferStream();
+    const headlessCode = await runHeadless(["--receipt"], {
+      stdout: headlessOut,
+      stderr: headlessErr,
+      signals: false,
+    });
+    expect(headlessCode).toBe(2);
+    const headlessReceipt = JSON.parse(headlessOut.read().trim()) as {
+      schemaVersion: number;
+      scenarioId: string;
+      status: string;
+    };
+    expect(headlessReceipt.schemaVersion).toBe(1);
+    expect(headlessReceipt.scenarioId).toBe("headless-turn");
+    expect(headlessReceipt.status).toBe("fail");
   });
 
   it("blocks adversarial Check counterexamples across suppressions, configs, CI, overrides, leaks, routes, skipped PTY tests, and stale-receipt pruning", async () => {
@@ -4521,5 +4577,311 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       const target = receipts.find((b) => b.receipt?.scenarioId === tc.scenarioId)?.receipt;
       expect(target?.status, tc.name).toBe(tc.expectedStatus);
     }
+  });
+
+  it("rejects partial smoke, standalone turn, and incomplete probe or eval receipts from satisfying full verification routes", () => {
+    const hash = "e".repeat(64);
+    const context = {
+      milestone: "0.8.7",
+      sgyVersion: "0.8.7",
+      gitHead: "a".repeat(40),
+      workingTreeHash: hash,
+      repoRoot: REPO_ROOT,
+    };
+    const mk = (scenarioId: string, command: string, result: unknown): ReceiptV1 =>
+      createReceipt({
+        milestone: "0.8.7",
+        scenarioId,
+        command,
+        platform: "linux-x64",
+        versions: { sgy: "0.8.7", node: "24.0.0" },
+        gitHead: context.gitHead,
+        workingTreeHash: hash,
+        status: "pass",
+        exitCode: 0,
+        result,
+      });
+
+    const smokeOnlyAsPilotSmoke = mk("pilot-smoke", "npm run smoke:pilot", {
+      summary: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)",
+      viewport: { cols: 80, rows: 24 },
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["pilot-screens"],
+        freshReceipts: [smokeOnlyAsPilotSmoke],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "missing" });
+
+    const smokeOnlyForgedId = mk("pilot-screens", "npm run smoke:pilot", {
+      summary: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)",
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["pilot-screens"],
+        freshReceipts: [smokeOnlyForgedId],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
+
+    const completePilotScreens = mk(
+      "pilot-screens",
+      'npm run smoke:pilot && npx vitest run tests/e2e/cli-process.test.ts -t "semantic xterm cell regions"',
+      {
+        reusedSmokeFromOfflineVerify: true,
+        smoke: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)",
+        matchedTests: [
+          "checks semantic xterm cell regions across 80x24, 54x14, 40x12 shrink/grow, Ctrl+X Ctrl+S chord, and /find transcript search",
+        ],
+        summary: 'targeted="semantic xterm cell regions": passed=1, failed=0, skipped=0, filteredOut=232',
+      },
+    );
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["pilot-screens"],
+        freshReceipts: [completePilotScreens],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const standaloneTurnForgedId = mk("headless-lifecycle", "npm --silent run headless -- -p <prompt> --receipt", {
+      ok: true,
+      outcome: "success",
+      status: "done",
+      stopReason: "end_turn",
+      invariantFailures: 0,
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["headless-lifecycle"],
+        freshReceipts: [standaloneTurnForgedId],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
+
+    const completeLifecycle = mk(
+      "headless-lifecycle",
+      "npm --silent run headless -- -p <probe> --json (startup + recovery)",
+      {
+        recovery: 'targeted="recovers from single and chained crashes": passed=1, failed=0, skipped=0, filteredOut=10',
+        recoveryTests: [
+          "recovers from single and chained crashes without reloading closed sessions or duplicating replay, and escalates stop() SIGKILL",
+        ],
+        liveTurn: { ok: true, outcome: "success", status: "done", stopReason: "end_turn", invariantFailures: 0 },
+      },
+    );
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["headless-lifecycle"],
+        freshReceipts: [completeLifecycle],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const probeNoFiles = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+      } as never,
+      context,
+      false,
+    );
+    expect(probeNoFiles.scenarioId).toBe("agy-probe-basic");
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["agy-probe"],
+        freshReceipts: [probeNoFiles],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "missing" });
+
+    const probeForgedNoFiles = mk("agy-probe", "npm run probe:agy", {
+      version: "1.5.28",
+      quota: { state: "disabled" },
+      remote: "inactive",
+      commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["agy-probe"],
+        freshReceipts: [probeForgedNoFiles],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
+
+    const probeMissingFileChecksFailsClosed = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+      } as never,
+      context,
+      true,
+    );
+    expect(probeMissingFileChecksFailsClosed.status).toBe("fail");
+    expect(probeMissingFileChecksFailsClosed.exitCode).toBe(1);
+
+    const probeWithFiles = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+        fileChecks: { status: "ok" },
+      } as never,
+      context,
+      true,
+    );
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["agy-probe"],
+        freshReceipts: [probeWithFiles],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const baseScore = {
+      denominator: 6,
+      delegatedCount: 3,
+      explicitSuccess: false,
+      complete: true,
+      ready: false,
+      duplicateIds: [],
+      missingStep5Ids: [],
+      missingExplicit: false,
+      totals: {
+        attempts: 6,
+        nativeSubagentCases: 0,
+        directEditCases: 1,
+        completedDelegations: 3,
+        builderReuseCases: 0,
+        tokens: "unknown" as const,
+        latencyMs: "unknown" as const,
+      },
+      cases: [],
+    };
+    const evalNoLifecycle = buildOrchestratorEvalReceipt(
+      { exitCode: 0, profile: "neon-low", agyVersion: "1.5.28", score: baseScore },
+      context,
+      false,
+    );
+    expect(evalNoLifecycle.scenarioId).toBe("orchestrator-eval-baseline");
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["orchestrator-eval"],
+        freshReceipts: [evalNoLifecycle],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "missing" });
+
+    const evalHydrogenHigh = buildOrchestratorEvalReceipt(
+      {
+        exitCode: 0,
+        profile: "hydrogen-high",
+        agyVersion: "1.5.28",
+        score: { ...baseScore, complete: false, denominator: 2 },
+        lifecycle: [
+          { id: "background-follow-up", status: "ok", unobservedTransitions: [] },
+          { id: "background-cancel", status: "ok", unobservedTransitions: [] },
+          { id: "keepalive-preemption", status: "ok", unobservedTransitions: [] },
+        ],
+      },
+      context,
+      true,
+    );
+    expect(evalHydrogenHigh.scenarioId).toBe("orchestrator-eval-hydrogen-high");
+    expect(evalHydrogenHigh.command).toContain("--hydrogen-high");
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["orchestrator-eval"],
+        freshReceipts: [evalHydrogenHigh],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "missing" });
+
+    const evalMissingLifecycleFailsClosed = buildOrchestratorEvalReceipt(
+      {
+        exitCode: 0,
+        profile: "neon-low",
+        agyVersion: "1.5.28",
+        score: baseScore,
+        lifecycle: [{ id: "background-follow-up", status: "ok", unobservedTransitions: [] }],
+      },
+      context,
+      true,
+    );
+    expect(evalMissingLifecycleFailsClosed.status).toBe("fail");
+    expect(evalMissingLifecycleFailsClosed.exitCode).toBe(1);
+
+    const evalForgedPartialLifecycle = mk("orchestrator-eval", "npm run eval:orchestrator -- --lifecycle", {
+      profile: "neon-low",
+      agyVersion: "1.5.28",
+      baseline: { complete: true, denominator: 6, delegatedCount: 3, explicitSuccess: false },
+      readiness: { ready: false, minDelegated: 4, requiresExplicitSuccess: true },
+      lifecycle: [{ id: "background-follow-up", status: "ok" }],
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["orchestrator-eval"],
+        freshReceipts: [evalForgedPartialLifecycle],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
+
+    const evalComplete = buildOrchestratorEvalReceipt(
+      {
+        exitCode: 0,
+        profile: "neon-low",
+        agyVersion: "1.5.28",
+        score: baseScore,
+        lifecycle: [
+          { id: "background-follow-up", status: "ok", unobservedTransitions: [] },
+          { id: "background-cancel", status: "ok", unobservedTransitions: [] },
+          { id: "keepalive-preemption", status: "ok", unobservedTransitions: [] },
+        ],
+      },
+      context,
+      true,
+    );
+    expect(evalComplete.status).toBe("pass");
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["orchestrator-eval"],
+        freshReceipts: [evalComplete],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const mcpSrcForgedId = mk("mcp-probe", "node --import tsx scripts/mcp-probe.mjs --src", {
+      lines: ["ok   connect", "PASS built shim"],
+      reusedFromOfflineVerify: false,
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["mcp-probe"],
+        freshReceipts: [mcpSrcForgedId],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
   });
 });

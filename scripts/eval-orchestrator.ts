@@ -1399,17 +1399,45 @@ export async function runOrchestratorEval(
   };
 }
 
+const REQUIRED_LIFECYCLE_IDS = ["background-follow-up", "background-cancel", "keepalive-preemption"] as const;
+
+export interface OrchestratorEvalReceiptOptions {
+  readonly hydrogenHigh?: boolean;
+  readonly checkReadiness?: boolean;
+}
+
 export function buildOrchestratorEvalReceipt(
   report: OrchestratorEvalReport,
   context: ReceiptContext,
   includeLifecycle = false,
+  options: OrchestratorEvalReceiptOptions = {},
 ): ReceiptV1 {
-  const status = report.exitCode === 0 ? "pass" : report.exitCode === 3 ? "blocked" : "fail";
+  const isHydrogenHigh = options.hydrogenHigh ?? report.profile === "hydrogen-high";
+  const flags: string[] = [];
+  if (isHydrogenHigh) flags.push("--hydrogen-high");
+  if (options.checkReadiness) flags.push("--check-readiness");
+  if (includeLifecycle) flags.push("--lifecycle");
+  const command = flags.length > 0 ? `npm run eval:orchestrator -- ${flags.join(" ")}` : "npm run eval:orchestrator";
+  const scenarioId = isHydrogenHigh
+    ? "orchestrator-eval-hydrogen-high"
+    : includeLifecycle
+      ? "orchestrator-eval"
+      : "orchestrator-eval-baseline";
+  const hasAllLifecycleOk = REQUIRED_LIFECYCLE_IDS.every((id) =>
+    report.lifecycle?.some((item) => item.id === id && item.status === "ok"),
+  );
+  const meetsFullRoute =
+    !includeLifecycle ||
+    isHydrogenHigh ||
+    (report.profile === "neon-low" && report.score?.complete === true && hasAllLifecycleOk);
+  const status =
+    report.exitCode === 3 ? "blocked" : report.exitCode === 0 && !report.error && meetsFullRoute ? "pass" : "fail";
+  const exitCode = status === "pass" ? 0 : report.exitCode === 0 ? 1 : report.exitCode;
   const score = report.score;
   return createReceipt({
     milestone: context.milestone,
-    scenarioId: "orchestrator-eval",
-    command: includeLifecycle ? "npm run eval:orchestrator -- --lifecycle" : "npm run eval:orchestrator",
+    scenarioId,
+    command,
     versions: {
       sgy: context.sgyVersion,
       node: process.versions.node,
@@ -1418,7 +1446,7 @@ export function buildOrchestratorEvalReceipt(
     gitHead: context.gitHead,
     workingTreeHash: context.workingTreeHash,
     status,
-    exitCode: report.exitCode,
+    exitCode,
     result: {
       profile: report.profile ?? "unknown",
       agyVersion: report.agyVersion ?? "unknown",
@@ -1468,7 +1496,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   process.exitCode = report.exitCode;
   if (wantReceipt) {
     const context = await collectReceiptContext();
-    const receipt = buildOrchestratorEvalReceipt(report, context, cliArgs.includes("--lifecycle"));
+    const receipt = buildOrchestratorEvalReceipt(report, context, cliArgs.includes("--lifecycle"), {
+      hydrogenHigh: cliArgs.includes("--hydrogen-high"),
+      checkReadiness: cliArgs.includes("--check-readiness"),
+    });
+    process.exitCode = receipt.exitCode ?? 1;
     process.stdout.write(`${JSON.stringify(receipt)}\n`);
   } else {
     process.stdout.write(`${JSON.stringify(report)}\n`);

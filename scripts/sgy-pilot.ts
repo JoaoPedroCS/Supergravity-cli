@@ -87,12 +87,13 @@ async function runSmoke(deps: {
     exitCode: number | null,
     summary: string,
     useStderr = false,
+    viewport?: { readonly cols: number; readonly rows: number },
   ): Promise<number> => {
     if (deps.receipt) {
       const context = await collectReceiptContext(deps.repoRoot ?? process.cwd(), deps.env);
       const receipt = createReceipt({
         milestone: context.milestone,
-        scenarioId: "pilot-screens",
+        scenarioId: "pilot-smoke",
         command: "npm run smoke:pilot",
         platform: `${deps.platform}-${process.arch}`,
         versions: { sgy: context.sgyVersion, node: process.versions.node },
@@ -100,7 +101,10 @@ async function runSmoke(deps: {
         workingTreeHash: context.workingTreeHash,
         status,
         exitCode,
-        result: { summary },
+        result: {
+          summary,
+          ...(viewport ? { viewport } : {}),
+        },
         sanitizeOptions: { repoRoot: context.repoRoot },
       });
       deps.stdout.write(`${JSON.stringify(receipt)}\n`);
@@ -199,6 +203,8 @@ async function runSmoke(deps: {
       "pass",
       0,
       `PASS sgy-pilot smoke (dist/cli.js, exit=${exitReport.code}, ${snap.cols}x${snap.rows})`,
+      false,
+      { cols: snap.cols, rows: snap.rows },
     );
   } catch (error) {
     return await writeReceiptOrText("fail", 1, `FAIL sgy-pilot smoke: ${errorMessage(error)}`, true);
