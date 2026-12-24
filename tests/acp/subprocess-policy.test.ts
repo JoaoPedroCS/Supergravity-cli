@@ -3988,7 +3988,30 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       runCommand: (cmd, args) => {
         const full = `${cmd} ${args.join(" ")}`;
         if (full.includes("disposable /diff overlay")) {
-          return { exitCode: 0, stdout: "Tests  1 skipped (1)\n", stderr: "" };
+          const report = {
+            numTotalTests: 233,
+            numPassedTests: 0,
+            numFailedTests: 0,
+            numPendingTests: 233,
+            success: true,
+            testResults: [
+              {
+                status: "passed",
+                assertionResults: [
+                  {
+                    fullName:
+                      "CLI real subprocess & terminal contract POSIX PTY terminal contract renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                    title:
+                      "renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                    status: "skipped",
+                  },
+                ],
+              },
+            ],
+          };
+          const outArg = args.find((a) => a.startsWith("--outputFile="));
+          if (outArg) fs.writeFileSync(outArg.slice("--outputFile=".length), JSON.stringify(report));
+          return { exitCode: 0, stdout: "", stderr: "" };
         }
         return { exitCode: 0, stdout: "Tests  5 passed (5)\n", stderr: "" };
       },
@@ -3998,5 +4021,505 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const ids = afterPrune.map((b) => b.receipt?.scenarioId);
     expect(ids).not.toContain("agy-probe");
     expect(afterPrune.find((b) => b.receipt?.scenarioId === "pilot-diff")?.receipt?.status).toBe("skipped");
+  });
+
+  it("verifies targeted Vitest JSON results by test name across PTY, recovery, and persistence routes and rejects missing, skipped, failed, or unparseable evidence", async () => {
+    function makeVitestJson(
+      assertions: ReadonlyArray<{ title: string; fullName?: string; status: string }>,
+      unrelatedSkipped = 232,
+    ) {
+      const skippedRows = Array.from({ length: unrelatedSkipped }, (_, i) => ({
+        fullName: `suite unrelated test ${i}`,
+        title: `unrelated test ${i}`,
+        status: "skipped",
+      }));
+      const all = [
+        ...skippedRows,
+        ...assertions.map((a) => ({
+          fullName: a.fullName ?? `suite ${a.title}`,
+          title: a.title,
+          status: a.status,
+        })),
+      ];
+      const passed = all.filter((a) => a.status === "passed").length;
+      const failed = all.filter((a) => a.status === "failed").length;
+      const pending = all.filter((a) => a.status === "skipped" || a.status === "pending").length;
+      return {
+        numTotalTests: all.length,
+        numPassedTests: passed,
+        numFailedTests: failed,
+        numPendingTests: pending,
+        success: failed === 0,
+        testResults: [{ status: failed > 0 ? "failed" : "passed", assertionResults: all }],
+      };
+    }
+
+    const writeVitestOutput = (args: readonly string[], payload: string): string | null => {
+      const flag = args.find((a) => a.startsWith("--outputFile="));
+      if (!flag) return null;
+      const filePath = flag.slice("--outputFile=".length);
+      fs.writeFileSync(filePath, payload, "utf8");
+      return filePath;
+    };
+
+    const repo = createDisposableRepo();
+    repo.write("src/git/working-tree.ts", "export const diff = 1;\n");
+    repo.write("src/ui/Footer.tsx", "export const footer = 1;\n");
+    repo.write("src/store/session-store.ts", "export const store = 1;\n");
+    repo.write("src/engine/bootstrap.ts", "export const engine = 1;\n");
+    const reviewFile = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
+
+    const observedOutputFiles: string[] = [];
+    const passCode = await runVerifyLive([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      arch: "x64",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommand: (cmd, args) => {
+        const full = `${cmd} ${args.join(" ")}`;
+        if (full === "npm run probe:mcp") {
+          return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+        }
+        if (full === "npm run smoke:pilot") {
+          return { exitCode: 0, stdout: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)\n", stderr: "" };
+        }
+        if (full.includes("probe-agy.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              version: "1.5.28",
+              quota: { state: "disabled" },
+              remote: "inactive",
+              commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+              fileChecks: { status: "ok" },
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("eval-orchestrator.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              profile: "neon-low",
+              agyVersion: "1.5.28",
+              score: {
+                denominator: 6,
+                delegatedCount: 4,
+                explicitSuccess: true,
+                complete: true,
+                ready: true,
+                totals: { completedDelegations: 4, nativeSubagentCases: 0, directEditCases: 0 },
+              },
+              cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+              lifecycle: [
+                { id: "background-follow-up", status: "ok" },
+                { id: "background-cancel", status: "ok" },
+                { id: "keepalive-preemption", status: "ok" },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("headless-runner.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              outcome: "success",
+              status: "done",
+              stopReason: "end_turn",
+              invariantFailures: [],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("disposable /diff overlay")) {
+          expect(args).toContain("--reporter=json");
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                  status: "passed",
+                },
+              ]),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: `JSON report written to ${outFile}\n`, stderr: "" };
+        }
+        if (full.includes("semantic xterm cell regions")) {
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "checks semantic xterm cell regions across 80x24, 54x14, 40x12 shrink/grow, Ctrl+X Ctrl+S chord, and /find transcript search",
+                  status: "passed",
+                },
+              ]),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: `JSON report written to ${outFile}\n`, stderr: "" };
+        }
+        if (full.includes("recovers from single and chained crashes")) {
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson(
+                [
+                  {
+                    title:
+                      "recovers from single and chained crashes without reloading closed sessions or duplicating replay, and escalates stop() SIGKILL",
+                    status: "passed",
+                  },
+                ],
+                120,
+              ),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full.includes("starts in an isolated temp state home")) {
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "starts in an isolated temp state home and disposable workspace, sends, resumes after restart, and cleans up",
+                  status: "passed",
+                },
+              ]),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full.includes("restores saved model, effort, and mode")) {
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson(
+                [
+                  {
+                    title:
+                      "restores saved model, effort, and mode even when session/load omits catalogs or returns expanded model IDs",
+                    status: "passed",
+                  },
+                ],
+                120,
+              ),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "Tests  5 passed (5)\n", stderr: "" };
+      },
+    });
+    expect(passCode).toBe(0);
+    expect(observedOutputFiles.length).toBe(5);
+    for (const filePath of observedOutputFiles) {
+      expect(path.relative(repo.root, filePath).startsWith("..")).toBe(true);
+      expect(fs.existsSync(filePath)).toBe(false);
+    }
+
+    const passReceipts = new Map(
+      parseReviewReceipts(fs.readFileSync(reviewFile, "utf8"), "docs/workflow/reviews/0.8.7.md").map((b) => [
+        b.receipt?.scenarioId,
+        b.receipt,
+      ]),
+    );
+    expect(passReceipts.get("pilot-diff")?.status).toBe("pass");
+    expect(passReceipts.get("pilot-screens")?.status).toBe("pass");
+    expect(passReceipts.get("pilot-screens-compact")?.status).toBe("pass");
+    expect(passReceipts.get("headless-lifecycle")?.status).toBe("pass");
+    expect(passReceipts.get("headless-persistence")?.status).toBe("pass");
+
+    const failureCases: Array<{
+      name: string;
+      file: string;
+      scenarioId: string;
+      expectedStatus: "fail" | "skipped";
+      respond: (args: readonly string[]) => CommandExecutionResult;
+    }> = [
+      {
+        name: "PTY target missing while unrelated test passed",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "fail",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(makeVitestJson([{ title: "unrelated passing test", status: "passed" }])),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "PTY target skipped",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "skipped",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                  status: "skipped",
+                },
+              ]),
+            ),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "PTY target failed",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "fail",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                  status: "failed",
+                },
+              ]),
+            ),
+          );
+          return { exitCode: 1, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "PTY unparseable plain-text evidence",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "fail",
+        respond: () => ({ exitCode: 0, stdout: "Tests  1 passed (1)\n", stderr: "" }),
+      },
+      {
+        name: "PTY malformed JSON file",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "fail",
+        respond: (args) => {
+          writeVitestOutput(args, "{not-valid-json");
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "recovery target missing",
+        file: "src/engine/bootstrap.ts",
+        scenarioId: "headless-lifecycle",
+        expectedStatus: "fail",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(makeVitestJson([{ title: "some other protocol test", status: "passed" }], 10)),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "recovery target skipped",
+        file: "src/engine/bootstrap.ts",
+        scenarioId: "headless-lifecycle",
+        expectedStatus: "skipped",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson(
+                [
+                  {
+                    title:
+                      "recovers from single and chained crashes without reloading closed sessions or duplicating replay, and escalates stop() SIGKILL",
+                    status: "skipped",
+                  },
+                ],
+                10,
+              ),
+            ),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "recovery unparseable evidence",
+        file: "src/engine/bootstrap.ts",
+        scenarioId: "headless-lifecycle",
+        expectedStatus: "fail",
+        respond: () => ({ exitCode: 0, stdout: "Tests  1 passed (1)\n", stderr: "" }),
+      },
+      {
+        name: "persistence resume target missing",
+        file: "src/store/session-store.ts",
+        scenarioId: "headless-persistence",
+        expectedStatus: "fail",
+        respond: (args) => {
+          const full = args.join(" ");
+          if (full.includes("starts in an isolated temp state home")) {
+            writeVitestOutput(
+              args,
+              JSON.stringify(
+                makeVitestJson([
+                  {
+                    title:
+                      "starts in an isolated temp state home and disposable workspace, sends, resumes after restart, and cleans up",
+                    status: "passed",
+                  },
+                ]),
+              ),
+            );
+          } else {
+            writeVitestOutput(
+              args,
+              JSON.stringify(makeVitestJson([{ title: "unrelated protocol test", status: "passed" }], 10)),
+            );
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "persistence isolation target skipped",
+        file: "src/store/session-store.ts",
+        scenarioId: "headless-persistence",
+        expectedStatus: "skipped",
+        respond: (args) => {
+          const full = args.join(" ");
+          if (full.includes("starts in an isolated temp state home")) {
+            writeVitestOutput(
+              args,
+              JSON.stringify(
+                makeVitestJson([
+                  {
+                    title:
+                      "starts in an isolated temp state home and disposable workspace, sends, resumes after restart, and cleans up",
+                    status: "skipped",
+                  },
+                ]),
+              ),
+            );
+          } else {
+            writeVitestOutput(
+              args,
+              JSON.stringify(
+                makeVitestJson(
+                  [
+                    {
+                      title:
+                        "restores saved model, effort, and mode even when session/load omits catalogs or returns expanded model IDs",
+                      status: "passed",
+                    },
+                  ],
+                  10,
+                ),
+              ),
+            );
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "persistence unparseable evidence",
+        file: "src/store/session-store.ts",
+        scenarioId: "headless-persistence",
+        expectedStatus: "fail",
+        respond: () => ({ exitCode: 0, stdout: "Tests  1 passed (1)\n", stderr: "" }),
+      },
+    ];
+
+    for (const tc of failureCases) {
+      const subRepo = createDisposableRepo();
+      subRepo.write(tc.file, "export const v = 1;\n");
+      const subReview = path.join(subRepo.root, "docs/workflow/reviews/0.8.7.md");
+      const code = await runVerifyLive([], {
+        repoRoot: subRepo.root,
+        env: subRepo.env,
+        platform: "linux",
+        arch: "x64",
+        stdout: makeBufferStream(),
+        stderr: makeBufferStream(),
+        runCommand: (cmd, args) => {
+          const full = `${cmd} ${args.join(" ")}`;
+          if (full === "npm run probe:mcp") {
+            return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+          }
+          if (full === "npm run smoke:pilot") {
+            return { exitCode: 0, stdout: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)\n", stderr: "" };
+          }
+          if (full.includes("probe-agy.ts")) {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                exitCode: 0,
+                version: "1.5.28",
+                quota: { state: "disabled" },
+                remote: "inactive",
+                commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+                fileChecks: { status: "ok" },
+              }),
+              stderr: "",
+            };
+          }
+          if (full.includes("eval-orchestrator.ts")) {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                exitCode: 0,
+                profile: "neon-low",
+                agyVersion: "1.5.28",
+                score: {
+                  denominator: 6,
+                  delegatedCount: 4,
+                  explicitSuccess: true,
+                  complete: true,
+                  ready: true,
+                  totals: { completedDelegations: 4, nativeSubagentCases: 0, directEditCases: 0 },
+                },
+                cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+                lifecycle: [
+                  { id: "background-follow-up", status: "ok" },
+                  { id: "background-cancel", status: "ok" },
+                  { id: "keepalive-preemption", status: "ok" },
+                ],
+              }),
+              stderr: "",
+            };
+          }
+          if (args.includes("-t")) {
+            return tc.respond(args);
+          }
+          return { exitCode: 0, stdout: "Tests  5 passed (5)\n", stderr: "" };
+        },
+      });
+      expect(code, tc.name).toBe(1);
+      const receipts = parseReviewReceipts(fs.readFileSync(subReview, "utf8"), "docs/workflow/reviews/0.8.7.md");
+      const target = receipts.find((b) => b.receipt?.scenarioId === tc.scenarioId)?.receipt;
+      expect(target?.status, tc.name).toBe(tc.expectedStatus);
+    }
   });
 });
