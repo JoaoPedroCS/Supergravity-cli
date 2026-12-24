@@ -504,7 +504,7 @@ function executeScenario(params: {
     const parsed = parseJsonTail(res.stdout);
     const report = (
       parsed
-        ? { ...parsed, exitCode: res.exitCode ?? (typeof parsed.exitCode === "number" ? parsed.exitCode : 1) }
+        ? { ...parsed, exitCode: res.exitCode ?? 1 }
         : { exitCode: failExitCode(res.exitCode), error: "probe_output_unparseable" }
     ) as Awaited<ReturnType<typeof runAgyProbe>>;
     const built = buildAgyProbeReceipt(report, receiptContext, true);
@@ -519,7 +519,7 @@ function executeScenario(params: {
     const parsed = parseJsonTail(res.stdout);
     const report = (
       parsed
-        ? { ...parsed, exitCode: res.exitCode ?? (typeof parsed.exitCode === "number" ? parsed.exitCode : 1) }
+        ? { ...parsed, exitCode: res.exitCode ?? 1 }
         : { exitCode: failExitCode(res.exitCode), error: "eval_output_unparseable" }
     ) as OrchestratorEvalReport;
     const built = buildOrchestratorEvalReceipt(report, receiptContext, true);

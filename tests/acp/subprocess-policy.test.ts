@@ -3756,6 +3756,29 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       readiness: expect.objectContaining({ ready: false, minDelegated: 4 }),
     });
 
+    repo.write("src/acp/client.ts", "export const client = 1;\n");
+    await runVerifyLive([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "win32",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommand: (cmd, args) => {
+        if (args.includes("scripts/probe-agy.ts")) {
+          return { exitCode: null, stdout: JSON.stringify({ exitCode: 0, fileChecks: { status: "ok" } }), stderr: "" };
+        }
+        const result = fakeRunner(cmd, args);
+        return args.includes("scripts/eval-orchestrator.ts") ? { ...result, exitCode: null } : result;
+      },
+    });
+    const interrupted = parseReviewReceipts(fs.readFileSync(reviewFile, "utf8"), "docs/workflow/reviews/0.8.7.md");
+    for (const id of ["agy-probe", "orchestrator-eval"]) {
+      expect(interrupted.find((entry) => entry.receipt?.scenarioId === id)?.receipt).toMatchObject({
+        status: "fail",
+        exitCode: 1,
+      });
+    }
+
     const cliOut = makeBufferStream();
     const cliErr = makeBufferStream();
     const cliExit = await runCheckGuardrailsCli([], {
