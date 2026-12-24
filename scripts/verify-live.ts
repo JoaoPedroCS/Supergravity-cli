@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import manifest from "../package.json" with { type: "json" };
 import { errorMessage, isRecord } from "../src/util/guards.js";
+import { stripTerminalControls } from "../src/util/terminal-text.js";
 import { buildOrchestratorEvalReceipt, type OrchestratorEvalReport } from "./eval-orchestrator.js";
 import { runGuardrailsDiffCheck } from "./lib/guardrails-diff.js";
 import type { WritableTextStream } from "./lib/headless-redaction.js";
@@ -113,18 +115,37 @@ function cleanChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return next;
 }
 
-function defaultCommandRunner(
+export function defaultCommandRunner(
   cmd: string,
   args: readonly string[],
   options: { cwd: string; env: NodeJS.ProcessEnv },
 ): CommandExecutionResult {
-  const isNpmOrNpxOnWin = process.platform === "win32" && (cmd === "npm" || cmd === "npx");
-  const res = spawnSync(isNpmOrNpxOnWin ? `${cmd}.cmd` : cmd, [...args], {
+  if (cmd === "npx") {
+    const [tool, ...toolArgs] = args;
+    let entry: URL;
+    switch (tool) {
+      case "vitest":
+        entry = new URL("vitest.mjs", import.meta.resolve("vitest/package.json"));
+        break;
+      case "tsx":
+        entry = new URL(import.meta.resolve("tsx/cli"));
+        break;
+      case "biome":
+        entry = new URL(import.meta.resolve("@biomejs/biome/bin/biome"));
+        break;
+      default:
+        throw new Error(`Unknown verification tool: ${tool}`);
+    }
+    cmd = process.execPath;
+    args = [fileURLToPath(entry), ...toolArgs];
+  }
+  const windowsNpm = process.platform === "win32" && cmd === "npm";
+  const res = spawnSync(windowsNpm ? "npm.cmd" : cmd, args, {
     cwd: options.cwd,
     env: cleanChildEnv(options.env),
     encoding: "utf8",
     windowsHide: true,
-    shell: isNpmOrNpxOnWin,
+    shell: windowsNpm,
     maxBuffer: 16 * 1024 * 1024,
   });
   return {
@@ -161,6 +182,189 @@ interface ParsedVitestOutcome {
   readonly skipped: number | null;
 }
 
+interface TargetedVitestOutcome {
+  readonly status: ReceiptStatus;
+  readonly exitCode: number | null;
+  readonly summary: string;
+  readonly matchedTests: readonly string[];
+}
+
+interface ParsedAssertionRecord {
+  readonly fullName: string;
+  readonly title: string;
+  readonly status: string;
+}
+
+function failExitCode(exitCode: number | null): number {
+  return exitCode !== null && exitCode !== 0 ? exitCode : 1;
+}
+
+function classifyTargetedVitestJson(
+  rawJson: unknown,
+  res: CommandExecutionResult,
+  testNamePattern: string,
+): TargetedVitestOutcome {
+  if (!isRecord(rawJson) || !Array.isArray(rawJson.testResults)) {
+    return {
+      status: "fail",
+      exitCode: failExitCode(res.exitCode),
+      summary: `targeted="${testNamePattern}": unparseable Vitest JSON report`,
+      matchedTests: [],
+    };
+  }
+
+  let suiteFailed = false;
+  const assertions: ParsedAssertionRecord[] = [];
+  for (const suite of rawJson.testResults) {
+    if (!isRecord(suite) || !Array.isArray(suite.assertionResults)) {
+      return {
+        status: "fail",
+        exitCode: failExitCode(res.exitCode),
+        summary: `targeted="${testNamePattern}": malformed suite in Vitest JSON report`,
+        matchedTests: [],
+      };
+    }
+    if (suite.status === "failed") suiteFailed = true;
+    for (const item of suite.assertionResults) {
+      if (!isRecord(item) || typeof item.status !== "string") {
+        return {
+          status: "fail",
+          exitCode: failExitCode(res.exitCode),
+          summary: `targeted="${testNamePattern}": malformed assertion in Vitest JSON report`,
+          matchedTests: [],
+        };
+      }
+      const rawFull = typeof item.fullName === "string" ? item.fullName.trim() : "";
+      const rawTitle = typeof item.title === "string" ? item.title.trim() : "";
+      if (!rawFull && !rawTitle) {
+        return {
+          status: "fail",
+          exitCode: failExitCode(res.exitCode),
+          summary: `targeted="${testNamePattern}": assertion missing test name in Vitest JSON report`,
+          matchedTests: [],
+        };
+      }
+      assertions.push({
+        fullName: rawFull || rawTitle,
+        title: rawTitle || rawFull,
+        status: item.status,
+      });
+    }
+  }
+
+  const matched: ParsedAssertionRecord[] = [];
+  const unmatched: ParsedAssertionRecord[] = [];
+  for (const assertion of assertions) {
+    if (assertion.fullName.includes(testNamePattern) || assertion.title.includes(testNamePattern)) {
+      matched.push(assertion);
+    } else {
+      unmatched.push(assertion);
+    }
+  }
+
+  const matchedPassed = matched.filter((a) => a.status === "passed");
+  const matchedFailed = matched.filter((a) => a.status === "failed");
+  const matchedSkipped = matched.filter((a) => a.status === "skipped" || a.status === "pending" || a.status === "todo");
+  const matchedOther = matched.filter((a) => !["passed", "failed", "skipped", "pending", "todo"].includes(a.status));
+  const otherFailed = unmatched.filter((a) => a.status === "failed");
+  const filteredOut = unmatched.filter(
+    (a) => a.status === "skipped" || a.status === "pending" || a.status === "todo",
+  ).length;
+  const failedTotal =
+    (typeof rawJson.numFailedTests === "number" ? rawJson.numFailedTests : 0) +
+    (typeof rawJson.numFailedTestSuites === "number" ? rawJson.numFailedTestSuites : 0);
+  const inconsistentPassedCount =
+    typeof rawJson.numPassedTests === "number" && rawJson.numPassedTests < matchedPassed.length;
+
+  if (
+    res.exitCode !== 0 ||
+    suiteFailed ||
+    rawJson.success === false ||
+    failedTotal > 0 ||
+    matchedFailed.length > 0 ||
+    otherFailed.length > 0 ||
+    matchedOther.length > 0 ||
+    inconsistentPassedCount
+  ) {
+    return {
+      status: "fail",
+      exitCode: failExitCode(res.exitCode),
+      summary: `targeted="${testNamePattern}": matched=${matched.length}, passed=${matchedPassed.length}, failed=${matchedFailed.length}, skipped=${matchedSkipped.length}, filteredOut=${filteredOut}`,
+      matchedTests: [],
+    };
+  }
+
+  if (matched.length === 0) {
+    return {
+      status: "fail",
+      exitCode: 1,
+      summary: `targeted="${testNamePattern}": missing requested test (filteredOut=${filteredOut})`,
+      matchedTests: [],
+    };
+  }
+
+  if (matchedSkipped.length > 0) {
+    return {
+      status: "skipped",
+      exitCode: null,
+      summary: `targeted="${testNamePattern}": skipped=${matchedSkipped.length}, passed=${matchedPassed.length}, filteredOut=${filteredOut}`,
+      matchedTests: [],
+    };
+  }
+
+  const matchedTests = matchedPassed.map((a) => (a.title.includes(testNamePattern) ? a.title : a.fullName));
+  return {
+    status: "pass",
+    exitCode: 0,
+    summary: `targeted="${testNamePattern}": passed=${matchedPassed.length}, failed=0, skipped=0, filteredOut=${filteredOut}`,
+    matchedTests,
+  };
+}
+
+function runTargetedVitest(params: {
+  readonly testFile: string;
+  readonly testNamePattern: string;
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly runCommand: CommandRunner;
+}): TargetedVitestOutcome {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-verify-vitest-"));
+  const outputFile = path.join(tmpDir, "vitest-report.json");
+  try {
+    const res = params.runCommand(
+      "npx",
+      ["vitest", "run", params.testFile, "-t", params.testNamePattern, "--reporter=json", `--outputFile=${outputFile}`],
+      { cwd: params.cwd, env: params.env },
+    );
+    let parsed: unknown = null;
+    if (fs.existsSync(outputFile)) {
+      try {
+        parsed = JSON.parse(fs.readFileSync(outputFile, "utf8")) as unknown;
+      } catch {
+        return {
+          status: "fail",
+          exitCode: failExitCode(res.exitCode),
+          summary: `targeted="${params.testNamePattern}": malformed Vitest JSON outputFile`,
+          matchedTests: [],
+        };
+      }
+    } else {
+      parsed = parseJsonTail(res.stdout);
+    }
+    return classifyTargetedVitestJson(parsed, res, params.testNamePattern);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function extractSmokePassLine(stdout: string, sanitizeOptions: { repoRoot: string }): string | null {
+  const lines = stripTerminalControls(stdout, { keepLayout: true })
+    .split(/\r?\n/)
+    .map((line) => sanitizeReceiptText(line.trim(), sanitizeOptions))
+    .filter(Boolean);
+  return lines.find((line) => /^PASS sgy-pilot smoke\b/.test(line) && line.includes("80x24")) ?? null;
+}
+
 function classifyVitestResult(res: CommandExecutionResult, requireNoSkipped: boolean): ParsedVitestOutcome {
   const json = parseJsonTail(res.stdout);
   if (json && typeof json.numPassedTests === "number" && typeof json.numFailedTests === "number") {
@@ -177,7 +381,7 @@ function classifyVitestResult(res: CommandExecutionResult, requireNoSkipped: boo
     return { status: "pass", exitCode: 0, summary, passed, skipped };
   }
 
-  const combined = `${res.stdout}\n${res.stderr}`;
+  const combined = stripTerminalControls(`${res.stdout}\n${res.stderr}`, { keepLayout: true });
   const lines = combined
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -214,11 +418,6 @@ function buildHeadlessReceiptResult(raw: Record<string, unknown>): Record<string
   };
 }
 
-function classifyExitStatus(exitCode: number | null, blocked = false): ReceiptStatus {
-  if (blocked || exitCode === 3) return "blocked";
-  return exitCode === 0 ? "pass" : "fail";
-}
-
 function readPackageVersion(repoRoot: string): string {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as unknown;
@@ -240,7 +439,7 @@ function formatUsage(): string {
 interface ScenarioExecutionCache {
   readonly mcpProbe?: CommandExecutionResult;
   readonly smokePilot?: CommandExecutionResult;
-  pilotScreenVitest?: CommandExecutionResult;
+  pilotScreenOutcome?: TargetedVitestOutcome;
 }
 
 function executeScenario(params: {
@@ -295,6 +494,9 @@ function executeScenario(params: {
       .split(/\r?\n/)
       .map((l) => sanitizeReceiptText(l.trim(), sanitizeOptions))
       .filter((l) => /^(?:ok|PASS|FAIL)\b/.test(l));
+    const hasPassEvidence = lines.some((l) => l.startsWith("ok")) && lines.some((l) => l.startsWith("PASS"));
+    const status = res.exitCode === 0 && hasPassEvidence ? "pass" : "fail";
+    const exitCode = status === "pass" ? 0 : failExitCode(res.exitCode);
     return createReceipt({
       milestone: params.milestone,
       scenarioId: spec.id,
@@ -303,8 +505,8 @@ function executeScenario(params: {
       versions: baseVersions,
       gitHead: params.gitHead,
       workingTreeHash: params.workingTreeHash,
-      status: classifyExitStatus(res.exitCode),
-      exitCode: res.exitCode,
+      status,
+      exitCode,
       result: {
         reusedFromOfflineVerify: params.cache.mcpProbe !== undefined,
         lines,
@@ -321,8 +523,8 @@ function executeScenario(params: {
     const parsed = parseJsonTail(res.stdout);
     const report = (
       parsed
-        ? { ...parsed, exitCode: res.exitCode ?? (typeof parsed.exitCode === "number" ? parsed.exitCode : 1) }
-        : { exitCode: res.exitCode ?? 1, error: "probe_output_unparseable" }
+        ? { ...parsed, exitCode: res.exitCode ?? 1 }
+        : { exitCode: failExitCode(res.exitCode), error: "probe_output_unparseable" }
     ) as Awaited<ReturnType<typeof runAgyProbe>>;
     const built = buildAgyProbeReceipt(report, receiptContext, true);
     return { ...built, platform: platformLabel };
@@ -336,20 +538,21 @@ function executeScenario(params: {
     const parsed = parseJsonTail(res.stdout);
     const report = (
       parsed
-        ? { ...parsed, exitCode: res.exitCode ?? (typeof parsed.exitCode === "number" ? parsed.exitCode : 1) }
-        : { exitCode: res.exitCode ?? 1, error: "eval_output_unparseable" }
+        ? { ...parsed, exitCode: res.exitCode ?? 1 }
+        : { exitCode: failExitCode(res.exitCode), error: "eval_output_unparseable" }
     ) as OrchestratorEvalReport;
     const built = buildOrchestratorEvalReceipt(report, receiptContext, true);
     return { ...built, platform: platformLabel };
   }
 
   if (spec.id === "headless-lifecycle") {
-    const recoveryRes = params.runCommand(
-      "npx",
-      ["vitest", "run", "tests/acp/protocol.test.ts", "-t", "recovers from single and chained crashes"],
-      { cwd: params.repoRoot, env: params.env },
-    );
-    const recoveryOutcome = classifyVitestResult(recoveryRes, false);
+    const recoveryOutcome = runTargetedVitest({
+      testFile: "tests/acp/protocol.test.ts",
+      testNamePattern: "recovers from single and chained crashes",
+      cwd: params.repoRoot,
+      env: params.env,
+      runCommand: params.runCommand,
+    });
     if (recoveryOutcome.status !== "pass") {
       return createReceipt({
         milestone: params.milestone,
@@ -361,7 +564,11 @@ function executeScenario(params: {
         workingTreeHash: params.workingTreeHash,
         status: recoveryOutcome.status,
         exitCode: recoveryOutcome.exitCode,
-        result: { stage: "recovery-contract", summary: recoveryOutcome.summary },
+        result: {
+          stage: "recovery-contract",
+          recoveryTests: recoveryOutcome.matchedTests,
+          summary: recoveryOutcome.summary,
+        },
         sanitizeOptions,
       });
     }
@@ -371,6 +578,11 @@ function executeScenario(params: {
       { cwd: params.repoRoot, env: params.env },
     );
     const parsed = parseJsonTail(res.stdout);
+    const liveTurn = parsed ? buildHeadlessReceiptResult(parsed) : { error: "headless_output_unparseable" };
+    const turnPassed =
+      parsed !== null && liveTurn.ok === true && liveTurn.outcome === "success" && liveTurn.invariantFailures === 0;
+    const status = res.exitCode === 3 ? "blocked" : res.exitCode === 0 && turnPassed ? "pass" : "fail";
+    const exitCode = status === "pass" ? 0 : status === "blocked" ? 3 : failExitCode(res.exitCode);
     return createReceipt({
       milestone: params.milestone,
       scenarioId: spec.id,
@@ -379,29 +591,32 @@ function executeScenario(params: {
       versions: baseVersions,
       gitHead: params.gitHead,
       workingTreeHash: params.workingTreeHash,
-      status: classifyExitStatus(res.exitCode),
-      exitCode: res.exitCode,
+      status,
+      exitCode,
       result: {
         recovery: recoveryOutcome.summary,
-        liveTurn: parsed ? buildHeadlessReceiptResult(parsed) : { error: "headless_output_unparseable" },
+        recoveryTests: recoveryOutcome.matchedTests,
+        liveTurn,
       },
       sanitizeOptions,
     });
   }
 
   if (spec.id === "headless-persistence") {
-    const persistRes = params.runCommand(
-      "npx",
-      ["vitest", "run", "tests/e2e/cli-process.test.ts", "-t", "starts in an isolated temp state home"],
-      { cwd: params.repoRoot, env: params.env },
-    );
-    const persistOutcome = classifyVitestResult(persistRes, false);
-    const resumeRes = params.runCommand(
-      "npx",
-      ["vitest", "run", "tests/acp/protocol.test.ts", "-t", "restores saved model, effort, and mode"],
-      { cwd: params.repoRoot, env: params.env },
-    );
-    const resumeOutcome = classifyVitestResult(resumeRes, false);
+    const persistOutcome = runTargetedVitest({
+      testFile: "tests/e2e/cli-process.test.ts",
+      testNamePattern: "starts in an isolated temp state home",
+      cwd: params.repoRoot,
+      env: params.env,
+      runCommand: params.runCommand,
+    });
+    const resumeOutcome = runTargetedVitest({
+      testFile: "tests/acp/protocol.test.ts",
+      testNamePattern: "restores saved model, effort, and mode",
+      cwd: params.repoRoot,
+      env: params.env,
+      runCommand: params.runCommand,
+    });
     const combinedStatus: ReceiptStatus =
       persistOutcome.status === "pass" && resumeOutcome.status === "pass"
         ? "pass"
@@ -426,7 +641,9 @@ function executeScenario(params: {
       exitCode: combinedExit,
       result: {
         headlessStateIsolation: persistOutcome.summary,
+        headlessStateIsolationTests: persistOutcome.matchedTests,
         resumePersistence: resumeOutcome.summary,
+        resumePersistenceTests: resumeOutcome.matchedTests,
       },
       sanitizeOptions,
     });
@@ -468,15 +685,35 @@ function executeScenario(params: {
         sanitizeOptions,
       });
     }
-    const testRes =
-      params.cache.pilotScreenVitest ??
-      params.runCommand(
-        "npx",
-        ["vitest", "run", "tests/e2e/cli-process.test.ts", "-t", "semantic xterm cell regions"],
-        { cwd: params.repoRoot, env: ptyEnv },
-      );
-    params.cache.pilotScreenVitest = testRes;
-    const outcome = classifyVitestResult(testRes, true);
+    const smokeSummary = extractSmokePassLine(smokeRes.stdout, sanitizeOptions);
+    if (!smokeSummary) {
+      return createReceipt({
+        milestone: params.milestone,
+        scenarioId: spec.id,
+        command: spec.commandLabel,
+        platform: platformLabel,
+        versions: baseVersions,
+        gitHead: params.gitHead,
+        workingTreeHash: params.workingTreeHash,
+        status: "fail",
+        exitCode: 1,
+        result: {
+          stage: "smoke:pilot",
+          summary: smokeRes.stdout.trim() || "smoke:pilot output missing 80x24 pass line",
+        },
+        sanitizeOptions,
+      });
+    }
+    const outcome =
+      params.cache.pilotScreenOutcome ??
+      runTargetedVitest({
+        testFile: "tests/e2e/cli-process.test.ts",
+        testNamePattern: "semantic xterm cell regions",
+        cwd: params.repoRoot,
+        env: ptyEnv,
+        runCommand: params.runCommand,
+      });
+    params.cache.pilotScreenOutcome = outcome;
     return createReceipt({
       milestone: params.milestone,
       scenarioId: spec.id,
@@ -487,22 +724,28 @@ function executeScenario(params: {
       workingTreeHash: params.workingTreeHash,
       status: outcome.status,
       exitCode: outcome.exitCode,
-      result: { reusedSmokeFromOfflineVerify: params.cache.smokePilot !== undefined, summary: outcome.summary },
+      result: {
+        reusedSmokeFromOfflineVerify: params.cache.smokePilot !== undefined,
+        smoke: smokeSummary,
+        matchedTests: outcome.matchedTests,
+        summary: outcome.summary,
+      },
       sanitizeOptions,
     });
   }
 
   if (spec.id === "pilot-screens-compact") {
-    const testRes =
-      params.cache.pilotScreenVitest ??
-      params.runCommand(
-        "npx",
-        ["vitest", "run", "tests/e2e/cli-process.test.ts", "-t", "semantic xterm cell regions"],
-        { cwd: params.repoRoot, env: ptyEnv },
-      );
-    const reused = params.cache.pilotScreenVitest !== undefined;
-    params.cache.pilotScreenVitest = testRes;
-    const outcome = classifyVitestResult(testRes, true);
+    const reused = params.cache.pilotScreenOutcome !== undefined;
+    const outcome =
+      params.cache.pilotScreenOutcome ??
+      runTargetedVitest({
+        testFile: "tests/e2e/cli-process.test.ts",
+        testNamePattern: "semantic xterm cell regions",
+        cwd: params.repoRoot,
+        env: ptyEnv,
+        runCommand: params.runCommand,
+      });
+    params.cache.pilotScreenOutcome = outcome;
     return createReceipt({
       milestone: params.milestone,
       scenarioId: spec.id,
@@ -513,20 +756,49 @@ function executeScenario(params: {
       workingTreeHash: params.workingTreeHash,
       status: outcome.status,
       exitCode: outcome.exitCode,
-      result: { reusedPilotScreensRun: reused, summary: outcome.summary },
+      result: {
+        reusedPilotScreensRun: reused,
+        matchedTests: outcome.matchedTests,
+        summary: outcome.summary,
+      },
+      sanitizeOptions,
+    });
+  }
+
+  if (spec.id === "pilot-diff") {
+    const outcome = runTargetedVitest({
+      testFile: "tests/e2e/cli-process.test.ts",
+      testNamePattern: "disposable /diff overlay",
+      cwd: params.repoRoot,
+      env: ptyEnv,
+      runCommand: params.runCommand,
+    });
+    return createReceipt({
+      milestone: params.milestone,
+      scenarioId: spec.id,
+      command: spec.commandLabel,
+      platform: platformLabel,
+      versions: baseVersions,
+      gitHead: params.gitHead,
+      workingTreeHash: params.workingTreeHash,
+      status: outcome.status,
+      exitCode: outcome.exitCode,
+      result: {
+        matchedTests: outcome.matchedTests,
+        summary: outcome.summary,
+      },
       sanitizeOptions,
     });
   }
 
   const vitestArgsByScenario: Record<
-    "policy-harness-tests" | "acp-offline-parsers" | "store-models" | "worktree-isolation" | "pilot-diff",
+    "policy-harness-tests" | "acp-offline-parsers" | "store-models" | "worktree-isolation",
     string[]
   > = {
     "policy-harness-tests": ["vitest", "run", "tests/acp/subprocess-policy.test.ts"],
     "acp-offline-parsers": ["vitest", "run", "tests/acp/wire-parsers.test.ts", "tests/acp/quota.test.ts"],
     "store-models": ["vitest", "run", "tests/store/session-store.test.ts", "tests/store/persistence.test.ts"],
     "worktree-isolation": ["vitest", "run", "tests/input/workspace-and-util.test.ts"],
-    "pilot-diff": ["vitest", "run", "tests/e2e/cli-process.test.ts", "-t", "disposable /diff overlay"],
   };
 
   const args = vitestArgsByScenario[spec.id];

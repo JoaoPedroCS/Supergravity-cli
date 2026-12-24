@@ -1,5 +1,6 @@
 import { buildAgyProbeReceipt, probeRemoteSummary } from "../../scripts/probe-agy.js";
 import { buildOrchestratorEvalReceipt } from "../../scripts/eval-orchestrator.js";
+import { runHeadless } from "../../scripts/headless-runner.js";
 import { runCheckGuardrailsCli } from "../../scripts/check-guardrails-diff.js";
 import { parseGuardrailOverrides, runGuardrailsDiffCheck } from "../../scripts/lib/guardrails-diff.js";
 import {
@@ -7,6 +8,7 @@ import {
   findReceiptLeaks,
   formatReceiptBlock,
   parseReviewReceipts,
+  type ReceiptV1,
   upsertReviewReceipts,
   validateReviewReceiptsDiff,
 } from "../../scripts/lib/receipts.js";
@@ -18,7 +20,7 @@ import {
   sha256Hex,
   WorkingTreeHashError,
 } from "../../scripts/lib/working-tree-hash.js";
-import { runVerifyLive, type CommandExecutionResult } from "../../scripts/verify-live.js";
+import { defaultCommandRunner, runVerifyLive, type CommandExecutionResult } from "../../scripts/verify-live.js";
 import { runPilotCli } from "../../scripts/sgy-pilot.js";
 import { type ChildProcess, type spawn, execFile, execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -1409,6 +1411,250 @@ describe("mcp probe", () => {
     expect(badArg.status).toBe(2);
     expect(badArg.stdout).toContain("--root requires a directory path");
   });
+
+  it.runIf(hasCommand("git"))(
+    "emits offline-valid built receipts with real gitHead and workingTreeHash, isolates --src receipts, and fails closed without git context",
+    async () => {
+      const builtDist = path.join(tmpDir("sgy-probe-receipt-dist-"), "dist");
+      const tscBin = path.join(REPO_ROOT, "node_modules/typescript/bin/tsc");
+      const build = spawnSync(
+        process.execPath,
+        [tscBin, "-p", path.join(REPO_ROOT, "tsconfig.json"), "--outDir", builtDist],
+        { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(build.status).toBe(0);
+
+      const cleanGitEnv = (root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+        ...gitEnvFor(root),
+        NODE_DEBUG: undefined,
+        NODE_OPTIONS: undefined,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+        ...extra,
+      });
+
+      const git = (cwd: string, env: NodeJS.ProcessEnv, ...args: string[]) => {
+        const res = spawnSync("git", args, { cwd, env, encoding: "utf8", windowsHide: true });
+        if (res.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+        return res.stdout.trim();
+      };
+
+      const repoRoot = tmpDir("sgy-probe-receipt-repo-");
+      const repoEnv = cleanGitEnv(repoRoot);
+      git(repoRoot, repoEnv, "init", "-b", "master");
+      fs.writeFileSync(path.join(repoRoot, ".gitignore"), "dist/\n");
+      fs.writeFileSync(
+        path.join(repoRoot, "package.json"),
+        JSON.stringify({ name: "supergravity-cli", version: "0.8.7", type: "module" }),
+      );
+      git(repoRoot, repoEnv, "add", "-A");
+      git(repoRoot, repoEnv, "commit", "-m", "initial");
+      const expectedHead = git(repoRoot, repoEnv, "rev-parse", "HEAD");
+      const expectedTreeHash = (await computeWorkingTreeHash(repoRoot, { env: repoEnv })).hash;
+
+      const missingDistResult = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],
+        { cwd: repoRoot, env: repoEnv, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(missingDistResult.status).toBe(1);
+      const missingDistReceipt = JSON.parse(missingDistResult.stdout.trim()) as ReceiptV1;
+      expect(missingDistReceipt.schemaVersion).toBe(1);
+      expect(missingDistReceipt.scenarioId).toBe("mcp-probe");
+      expect(missingDistReceipt.command).toBe("npm run probe:mcp");
+      expect(missingDistReceipt.status).toBe("fail");
+      expect(missingDistReceipt.exitCode).toBe(1);
+      expect(missingDistReceipt.gitHead).toBe(expectedHead);
+      expect(missingDistReceipt.workingTreeHash).toBe(expectedTreeHash);
+      expect(missingDistReceipt.result).toMatchObject({ reusedFromOfflineVerify: false });
+      expect(
+        (missingDistReceipt.result as { lines: string[] }).lines.some((line) => line.startsWith("FAIL load:")),
+      ).toBe(true);
+      expect(findReceiptLeaks(missingDistReceipt)).toEqual([]);
+      expect(
+        validateReviewReceiptsDiff({
+          reviewFiles: [
+            {
+              relPath: "docs/workflow/reviews/0.8.7.md",
+              baseContent: null,
+              targetContent: formatReceiptBlock(missingDistReceipt),
+            },
+          ],
+          currentWorkingTreeHash: expectedTreeHash,
+        }).ok,
+      ).toBe(true);
+
+      fs.cpSync(builtDist, path.join(repoRoot, "dist"), { recursive: true });
+
+      const builtResult = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],
+        { cwd: repoRoot, env: repoEnv, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(builtResult.status).toBe(0);
+      const builtReceipt = JSON.parse(builtResult.stdout.trim()) as ReceiptV1;
+      expect(builtReceipt.schemaVersion).toBe(1);
+      expect(builtReceipt.milestone).toBe("0.8.7");
+      expect(builtReceipt.scenarioId).toBe("mcp-probe");
+      expect(builtReceipt.command).toBe("npm run probe:mcp");
+      expect(builtReceipt.status).toBe("pass");
+      expect(builtReceipt.exitCode).toBe(0);
+      expect(builtReceipt.gitHead).toBe(expectedHead);
+      expect(builtReceipt.workingTreeHash).toBe(expectedTreeHash);
+      expect(builtReceipt.workingTreeHash).not.toBe("0".repeat(64));
+      expect(builtReceipt.result).toMatchObject({
+        reusedFromOfflineVerify: false,
+        lines: expect.arrayContaining([
+          "ok   connect",
+          "ok   tools/list (delegate_task, task_status, task_cancel)",
+          expect.stringContaining("PASS"),
+        ]),
+      });
+      expect(findReceiptLeaks(builtReceipt)).toEqual([]);
+      const builtValidation = validateReviewReceiptsDiff({
+        reviewFiles: [
+          {
+            relPath: "docs/workflow/reviews/0.8.7.md",
+            baseContent: null,
+            targetContent: formatReceiptBlock(builtReceipt),
+          },
+        ],
+        currentWorkingTreeHash: expectedTreeHash,
+      });
+      expect(builtValidation.ok).toBe(true);
+      expect(builtValidation.findings).toEqual([]);
+      expect(
+        evaluateRouteSatisfaction({
+          requiredScenarios: ["mcp-probe"],
+          freshReceipts: builtValidation.freshReceipts.map((entry) => entry.receipt),
+          historicalReceipts: [],
+          currentWorkingTreeHash: expectedTreeHash,
+        }).ok,
+      ).toBe(true);
+
+      const malformedShim = path.join(repoRoot, "dist/malformed.mjs");
+      fs.writeFileSync(
+        malformedShim,
+        `const stringify = JSON.stringify;
+        JSON.stringify = (message, ...args) => {
+          if (message?.jsonrpc === "2.0" && message.id === 2 && Array.isArray(message.result?.tools)) {
+            return stringify({ ...message, result: { tools: [null] } });
+          }
+          return stringify(message, ...args);
+        };`,
+      );
+      const malformedResult = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],
+        {
+          cwd: repoRoot,
+          env: cleanGitEnv(repoRoot, { NODE_OPTIONS: `--import=${pathToFileURL(malformedShim).href}` }),
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(malformedResult.status).toBe(1);
+      expect(JSON.parse(malformedResult.stdout)).toMatchObject({
+        status: "fail",
+        exitCode: 1,
+        result: { lines: expect.arrayContaining([expect.stringMatching(/^FAIL /)]) },
+      });
+
+      const leakyResult = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", repoRoot, "--receipt"],
+        {
+          cwd: repoRoot,
+          env: cleanGitEnv(repoRoot, { NODE_OPTIONS: `--import=${leakyShimPreload(true)}` }),
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(leakyResult.status).toBe(1);
+      const leakyReceipt = JSON.parse(leakyResult.stdout.trim()) as ReceiptV1;
+      expect(leakyReceipt.status).toBe("fail");
+      expect(leakyReceipt.exitCode).toBe(1);
+      expect(findReceiptLeaks(leakyReceipt)).toEqual([]);
+      expect(HEX_TOKEN.test(JSON.stringify(leakyReceipt.result))).toBe(false);
+      expect(HEX_TOKEN.test(leakyResult.stderr)).toBe(false);
+      expect(`${leakyResult.stdout}${leakyResult.stderr}`).not.toContain("\u001b");
+      expect(`${leakyResult.stdout}${leakyResult.stderr}`).not.toContain("\u0007");
+
+      const srcReceiptRun = spawnSync(
+        process.execPath,
+        ["--import", TSX_LOADER, path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--src", "--receipt"],
+        {
+          cwd: REPO_ROOT,
+          env: { ...process.env, NODE_DEBUG: undefined, NODE_OPTIONS: undefined },
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(srcReceiptRun.status).toBe(0);
+      const srcReceipt = JSON.parse(srcReceiptRun.stdout.trim()) as ReceiptV1;
+      const repoHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, encoding: "utf8" }).trim();
+      const repoTreeHash = (await computeWorkingTreeHash(REPO_ROOT)).hash;
+      expect(srcReceipt.scenarioId).toBe("mcp-probe-src");
+      expect(srcReceipt.command).toBe("node --import tsx scripts/mcp-probe.mjs --src");
+      expect(srcReceipt.status).toBe("pass");
+      expect(srcReceipt.exitCode).toBe(0);
+      expect(srcReceipt.gitHead).toBe(repoHead);
+      expect(srcReceipt.workingTreeHash).toBe(repoTreeHash);
+      expect(findReceiptLeaks(srcReceipt)).toEqual([]);
+      const srcValidation = validateReviewReceiptsDiff({
+        reviewFiles: [
+          {
+            relPath: `docs/workflow/reviews/${srcReceipt.milestone}.md`,
+            baseContent: null,
+            targetContent: formatReceiptBlock(srcReceipt),
+          },
+        ],
+        currentWorkingTreeHash: repoTreeHash,
+      });
+      expect(srcValidation.ok).toBe(true);
+      const srcRoute = evaluateRouteSatisfaction({
+        requiredScenarios: ["mcp-probe"],
+        freshReceipts: srcValidation.freshReceipts.map((entry) => entry.receipt),
+        historicalReceipts: [],
+        currentWorkingTreeHash: repoTreeHash,
+      });
+      expect(srcRoute.ok).toBe(false);
+      expect(srcRoute.entries[0]?.state).toBe("missing");
+
+      const nonGitRoot = tmpDir("sgy-probe-nongit-receipt-");
+      fs.writeFileSync(path.join(nonGitRoot, "package.json"), JSON.stringify({ type: "module" }));
+      fs.cpSync(builtDist, path.join(nonGitRoot, "dist"), { recursive: true });
+      const nonGitReceipt = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", nonGitRoot, "--receipt"],
+        { cwd: nonGitRoot, env: cleanGitEnv(nonGitRoot), encoding: "utf8", timeout: 30_000 },
+      );
+      expect(nonGitReceipt.status).toBe(1);
+      expect(nonGitReceipt.stdout.trim()).toBe("");
+      expect(nonGitReceipt.stderr).toContain("FAIL receipt:");
+
+      const unbornRoot = tmpDir("sgy-probe-unborn-receipt-");
+      const unbornEnv = cleanGitEnv(unbornRoot);
+      git(unbornRoot, unbornEnv, "init", "-b", "master");
+      fs.writeFileSync(path.join(unbornRoot, ".gitignore"), "dist/\n");
+      fs.writeFileSync(
+        path.join(unbornRoot, "package.json"),
+        JSON.stringify({ name: "supergravity-cli", version: "0.8.7", type: "module" }),
+      );
+      fs.cpSync(builtDist, path.join(unbornRoot, "dist"), { recursive: true });
+      const unbornReceipt = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--root", unbornRoot, "--receipt"],
+        { cwd: unbornRoot, env: unbornEnv, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(unbornReceipt.status).toBe(1);
+      expect(unbornReceipt.stdout.trim()).toBe("");
+      expect(unbornReceipt.stderr).toContain("FAIL receipt:");
+    },
+    60_000,
+  );
 });
 
 function insideGitCheckout(dir: string): boolean {
@@ -2577,7 +2823,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       "docs/workflow/reviews/0.8.7.md": "# initial prose\n",
     });
 
-    // Unambiguous length-prefixed framing distinguishes paths containing newlines, tabs, and colons on every OS.
     const digest = sha256Hex("payload");
     const framedA = computeCanonicalInputHash([
       { path: "a\nb:1\tc", kind: "file", mode: "100644", encoding: "text", contentSize: 7, contentSha256: digest },
@@ -2592,23 +2837,19 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const working0 = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(working0.hash).toBe(committed0.hash);
 
-    // Editing docs/workflow/ or ignored build artifacts does not change workingTreeHash.
     repo.write("docs/workflow/reviews/0.8.7.md", "# updated prose\n");
     repo.write("dist/ignored-artifact.js", "console.log('ignored');\n");
     expect((await computeWorkingTreeHash(repo.root, { env: repo.env })).hash).toBe(working0.hash);
 
-    // Text CRLF normalization matches committed LF.
     repo.write("src/app.ts", "export const ok = 1;\r\n");
     expect((await computeWorkingTreeHash(repo.root, { env: repo.env })).hash).toBe(working0.hash);
     repo.write("src/app.ts", "export const ok = 1;\n");
 
-    // Binary CRLF->LF edit DOES change the hash.
     repo.write("assets/pic.bin", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a, 0x1a]));
     const afterBinary = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(afterBinary.hash).not.toBe(working0.hash);
     repo.git("checkout", "--", "assets/pic.bin");
 
-    // Unusual filename addition changes hash and matches once committed.
     repo.write("src/weird quote's [a] (1).ts", "export const w = 2;\n");
     const afterUnusual = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(afterUnusual.hash).not.toBe(working0.hash);
@@ -2616,7 +2857,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     repo.git("commit", "-m", "add unusual filename");
     expect((await computeCommittedTreeHash(repo.root, "HEAD", { env: repo.env })).hash).toBe(afterUnusual.hash);
 
-    // Nonignored untracked content change changes hash.
     repo.write("src/untracked.ts", "export const u = 1;\n");
     const u1 = await computeWorkingTreeHash(repo.root, { env: repo.env });
     repo.write("src/untracked.ts", "export const u = 2;\n");
@@ -2625,13 +2865,11 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(u2.hash).not.toBe(u1.hash);
     fs.unlinkSync(path.join(repo.root, "src/untracked.ts"));
 
-    // Deletion changes hash.
     fs.unlinkSync(path.join(repo.root, "src/app.ts"));
     const afterDelete = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(afterDelete.hash).not.toBe(afterUnusual.hash);
     repo.git("checkout", "--", "src/app.ts");
 
-    // Mode change (100644 -> 100755) changes hash across platforms.
     repo.git("update-index", "--chmod=+x", "src/app.ts");
     if (isPosix) fs.chmodSync(path.join(repo.root, "src/app.ts"), 0o755);
     const afterChmod = await computeWorkingTreeHash(repo.root, { env: repo.env });
@@ -2639,7 +2877,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     repo.git("commit", "-m", "chmod +x");
     expect((await computeCommittedTreeHash(repo.root, "HEAD", { env: repo.env })).hash).toBe(afterChmod.hash);
 
-    // Committed symlink (120000) hashes its target bytes without following.
     const blobTargetA = spawnSync("git", ["hash-object", "-w", "--stdin"], {
       cwd: repo.root,
       env: repo.env,
@@ -2661,7 +2898,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(hashLinkA.hash).not.toBe(hashLinkB.hash);
     repo.git("reset", "--hard", "HEAD");
 
-    // Changing input mid-hash fails closed.
     await expect(
       computeWorkingTreeHash(repo.root, {
         env: repo.env,
@@ -2699,7 +2935,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const repo = createDisposableRepo();
     repo.git("checkout", "-b", "feature/multi");
 
-    // Commit 1 weakens coverage; commit 2 only touches README.md (multi-commit weakening!).
     repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 80.0"));
     repo.git("add", "vitest.config.ts");
     repo.git("commit", "-m", "weaken branches");
@@ -2708,7 +2943,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     repo.git("commit", "-m", "docs commit");
     const prHeadSha = repo.git("rev-parse", "HEAD");
 
-    // Advance master with an unrelated commit, then build a synthetic merge checkout like GitHub Actions.
     repo.git("checkout", "master");
     repo.write("src/other.ts", "export const other = 1;\n");
     repo.git("add", "src/other.ts");
@@ -2737,7 +2971,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     }
     expect(prReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
 
-    // Push event spanning multiple commits (baseSha..prHeadSha) also catches commit 1's weakening.
     const pushEventPath = path.join(tmpDir("sgy-push-event-"), "push.json");
     fs.writeFileSync(pushEventPath, JSON.stringify({ before: repo.baseSha, after: prHeadSha }));
     const pushReport = await runGuardrailsDiffCheck({
@@ -2747,7 +2980,61 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(pushReport.ok).toBe(false);
     expect(pushReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
 
-    // Missing base SHA in push event reports incomplete comparison (exit 2) instead of reducing to HEAD~1.
+    repo.git("checkout", "master");
+    repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 91.0"));
+    repo.git("add", "vitest.config.ts");
+    repo.git("commit", "-m", "strengthen branches on master");
+    const strengthenedMasterSha = repo.git("rev-parse", "HEAD");
+
+    const rollbackEventPath = path.join(tmpDir("sgy-rollback-event-"), "rollback.json");
+    fs.writeFileSync(rollbackEventPath, JSON.stringify({ before: strengthenedMasterSha, after: repo.baseSha }));
+    const rollbackReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: rollbackEventPath },
+    });
+    expect(rollbackReport.ok).toBe(false);
+    expect(rollbackReport.comparison.ok).toBe(true);
+    if (rollbackReport.comparison.ok) {
+      expect(rollbackReport.comparison.baseSha).toBe(strengthenedMasterSha);
+      expect(rollbackReport.comparison.target).toMatchObject({ kind: "commit", headSha: repo.baseSha });
+    }
+    expect(rollbackReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
+
+    repo.git("checkout", "-b", "feature/clean-from-base", repo.baseSha);
+    repo.write("README.md", "# clean pr from older base\n");
+    repo.git("add", "README.md");
+    repo.git("commit", "-m", "clean docs change");
+    const cleanPrHeadSha = repo.git("rev-parse", "HEAD");
+
+    const rewritePushPath = path.join(tmpDir("sgy-rewrite-event-"), "rewrite.json");
+    fs.writeFileSync(rewritePushPath, JSON.stringify({ before: strengthenedMasterSha, after: cleanPrHeadSha }));
+    const rewritePushReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: rewritePushPath },
+    });
+    expect(rewritePushReport.ok).toBe(false);
+    expect(rewritePushReport.comparison.ok).toBe(true);
+    if (rewritePushReport.comparison.ok) {
+      expect(rewritePushReport.comparison.baseSha).toBe(strengthenedMasterSha);
+    }
+    expect(rewritePushReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
+
+    const cleanPrEventPath = path.join(tmpDir("sgy-clean-pr-event-"), "pr.json");
+    fs.writeFileSync(
+      cleanPrEventPath,
+      JSON.stringify({ pull_request: { base: { sha: strengthenedMasterSha }, head: { sha: cleanPrHeadSha } } }),
+    );
+    const cleanPrReport = await runGuardrailsDiffCheck({
+      repoRoot: repo.root,
+      env: { ...repo.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: cleanPrEventPath },
+    });
+    expect(cleanPrReport.ok).toBe(true);
+    expect(cleanPrReport.comparison.ok).toBe(true);
+    if (cleanPrReport.comparison.ok) {
+      expect(cleanPrReport.comparison.baseSha).toBe(repo.baseSha);
+    }
+    expect(cleanPrReport.findings).toEqual([]);
+
     const missingEventPath = path.join(tmpDir("sgy-missing-event-"), "missing.json");
     fs.writeFileSync(missingEventPath, JSON.stringify({ before: "f".repeat(40), after: prHeadSha }));
     const missingReport = await runGuardrailsDiffCheck({
@@ -2758,7 +3045,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(missingReport.exitCode).toBe(2);
     expect(missingReport.comparison.ok).toBe(false);
 
-    // Local repo with no origin/HEAD, no origin/master, and on master with no upstream reports incomplete comparison.
     const orphanRoot = tmpDir("sgy-orphan-repo-");
     const orphanEnv = cleanTestGitEnv(orphanRoot);
     const og = (...a: string[]) => spawnSync("git", a, { cwd: orphanRoot, env: orphanEnv, encoding: "utf8" });
@@ -2778,7 +3064,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
   it("distinguishes strengthenings from weakenings, ambiguous edits, renames, and checker self-edits, and enforces scoped Guardrail-Override rules", async () => {
     const repo = createDisposableRepo();
 
-    // 1. Strengthening (raising threshold, adding Biome error rule, adding verify step) passes cleanly.
     repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 89.0"));
     repo.write(
       "biome.json",
@@ -2790,7 +3075,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(strong.findings).toEqual([]);
     repo.git("checkout", "--", ".");
 
-    // 2. Weakening (disabling lint rule + inline suppression + .skip + removing invariantErrors) fails.
     repo.write("biome.json", BASE_BIOME.replace('"noUnusedVariables": "error"', '"noUnusedVariables": "off"'));
     repo.write("src/app.ts", "// biome-ignore lint/correctness/noUnusedVariables: skip\nexport const ok = 1;\n");
     repo.write(
@@ -2806,7 +3090,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(weakRules).toContain("fake-agy.assertion-removed");
     repo.git("checkout", "--", ".");
 
-    // 3. Ambiguous dynamic vitest config fails for review.
     repo.write(
       "vitest.config.ts",
       BASE_VITEST.replace("branches: 87.64", "branches: Number(process.env.FLOOR ?? 87.64)"),
@@ -2816,7 +3099,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(ambiguous.unapprovedFindings.map((f) => f.ruleId)).toContain("vitest.ambiguous");
     repo.git("checkout", "--", ".");
 
-    // 4. Rename out of test suite and checker self-edit are both caught.
     repo.git("mv", "tests/e2e/sample.test.ts", "tests/e2e/sample.disabled.txt");
     repo.write("scripts/check-guardrails-diff.ts", "export const checkerVersion = 2;\n");
     const renameAndSelfEdit = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
@@ -2825,7 +3107,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(renameAndSelfEdit.unapprovedFindings.map((f) => f.ruleId)).toContain("checker.self-edit");
     repo.git("reset", "--hard", "HEAD");
 
-    // 5. Scoped Guardrail-Override validation: reject blank, wildcard, nonexistent compensating test, and unrelated/stale overrides.
     repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 85.0"));
     repo.write(
       "docs/workflow/reviews/0.8.7.md",
@@ -2844,7 +3125,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(badOverride.ok).toBe(false);
     expect(badOverride.overrideErrors.length).toBeGreaterThan(0);
 
-    // Valid scoped override passes and still reports overriddenFindings for human review.
     repo.write(
       "docs/workflow/reviews/0.8.7.md",
       [
@@ -2862,11 +3142,388 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(approvedOverride.ok).toBe(true);
     expect(approvedOverride.overriddenFindings).toHaveLength(1);
 
-    // Unrelated/stale override (when vitest.config.ts is reverted) is rejected!
     repo.git("checkout", "--", "vitest.config.ts");
     const staleOverride = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
     expect(staleOverride.ok).toBe(false);
     expect(staleOverride.overrideErrors.some((e) => /Stale or unrelated/.test(e.message))).toBe(true);
+  });
+
+  it("detects removed string-returning invariant checks and this.checkInvariants hooks in store and orchestrator", async () => {
+    const realisticSessionInvariants = [
+      "export function sessionViolation(session: { pendingPermission?: { sessionId: string }; sessionId: string; activeTurn?: boolean }, scope: string): string | undefined {",
+      '  if (session.pendingPermission && session.pendingPermission.sessionId !== session.sessionId) return "Permission belongs to another session";',
+      '  if (scope === "update") return;',
+      '  if (scope === "replay") {',
+      '    if (session.activeTurn) return "Replay left a turn or tool running";',
+      "    return;",
+      "  }",
+      '  if (session.activeTurn) return "Interrupted session still has an active turn";',
+      "}",
+      "",
+    ].join("\n");
+
+    const realisticOrchestratorInvariants = [
+      "function checkGrants(snapshot: { activeSlots: number; activeGrants: Set<unknown> }): string | undefined {",
+      '  if (snapshot.activeSlots < 0) return "Active slot count cannot be negative";',
+      '  if (snapshot.activeSlots !== snapshot.activeGrants.size) return "Active slot count does not match granted slots";',
+      "}",
+      "function checkTasks(snapshot: { stopped: boolean }): string | undefined {",
+      '  if (snapshot.stopped) return "Running task is missing its active delegation or slot grant";',
+      "}",
+      "export function orchestratorViolation(snapshot: { activeSlots: number; activeGrants: Set<unknown>; stopped: boolean }): string | undefined {",
+      "  return checkGrants(snapshot) ?? checkTasks(snapshot);",
+      "}",
+      "",
+    ].join("\n");
+
+    const realisticSessionStore = [
+      'import { sessionViolation } from "./session-invariants.js";',
+      "export class SessionStore {",
+      "  private reportViolation?: (message: string) => void;",
+      "  assertInvariants(): void {",
+      '    const message = this.findViolation([], "snapshot");',
+      "    if (message) throw new Error(message);",
+      "  }",
+      "  private findViolation(sessions: unknown[], scope: string): string | undefined {",
+      "    for (const session of sessions) {",
+      "      const message = sessionViolation(session as never, scope);",
+      "      if (message) return message;",
+      "    }",
+      "  }",
+      '  private checkInvariants(sessions: unknown[], scope = "update"): void {',
+      "    if (!this.reportViolation) return;",
+      "    const message = this.findViolation(sessions, scope);",
+      "    if (message) this.reportViolation(message);",
+      "  }",
+      "  open(): void { this.checkInvariants([]); }",
+      "  close(): void { this.checkInvariants([]); }",
+      '  interrupt(): void { this.checkInvariants([], "interruption"); }',
+      "}",
+      "",
+    ].join("\n");
+
+    const realisticOrchestrator = [
+      'import { orchestratorViolation } from "./orchestrator-invariants.js";',
+      "export class Orchestrator {",
+      "  private reportViolation?: (message: string) => void;",
+      "  assertInvariants(): void {",
+      "    const message = this.findViolation();",
+      "    if (message) throw new Error(message);",
+      "  }",
+      "  private findViolation(): string | undefined {",
+      "    return orchestratorViolation({ activeSlots: 0, activeGrants: new Set(), stopped: false });",
+      "  }",
+      "  private checkInvariants(): void {",
+      "    if (!this.reportViolation) return;",
+      "    const message = this.findViolation();",
+      "    if (message) this.reportViolation(message);",
+      "  }",
+      "  delegate(): void { this.checkInvariants(); }",
+      "  cancel(): void { this.checkInvariants(); }",
+      "}",
+      "",
+    ].join("\n");
+
+    const repo = createDisposableRepo({
+      "src/store/session-invariants.ts": realisticSessionInvariants,
+      "src/acp/orchestrator-invariants.ts": realisticOrchestratorInvariants,
+      "src/store/session-store.ts": realisticSessionStore,
+      "src/acp/orchestrator.ts": realisticOrchestrator,
+    });
+
+    repo.write(
+      "src/store/session-invariants.ts",
+      realisticSessionInvariants.replace(
+        '  if (session.activeTurn) return "Interrupted session still has an active turn";\n',
+        "",
+      ),
+    );
+    repo.write(
+      "src/acp/orchestrator-invariants.ts",
+      realisticOrchestratorInvariants.replace('return "Active slot count cannot be negative";', "return undefined;"),
+    );
+    repo.write(
+      "src/store/session-store.ts",
+      realisticSessionStore.replace(
+        '  interrupt(): void { this.checkInvariants([], "interruption"); }\n',
+        "  interrupt(): void {}\n",
+      ),
+    );
+    repo.write(
+      "src/acp/orchestrator.ts",
+      realisticOrchestrator.replace("  cancel(): void { this.checkInvariants(); }\n", "  cancel(): void {}\n"),
+    );
+
+    const removed = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(removed.ok).toBe(false);
+    expect(removed.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ruleId: "invariant.check-weakened", path: "src/store/session-invariants.ts" }),
+        expect.objectContaining({ ruleId: "invariant.check-weakened", path: "src/acp/orchestrator-invariants.ts" }),
+        expect.objectContaining({ ruleId: "invariant.store-hook-removed", path: "src/store/session-store.ts" }),
+        expect.objectContaining({ ruleId: "invariant.orchestrator-hook-removed", path: "src/acp/orchestrator.ts" }),
+      ]),
+    );
+    repo.git("checkout", "--", ".");
+
+    repo.write(
+      "src/acp/orchestrator-invariants.ts",
+      realisticOrchestratorInvariants.replace(
+        "return checkGrants(snapshot) ?? checkTasks(snapshot);",
+        "return checkGrants(snapshot);",
+      ),
+    );
+    const disconnectedHelper = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(disconnectedHelper.ok).toBe(false);
+    expect(disconnectedHelper.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ruleId: "invariant.check-weakened", path: "src/acp/orchestrator-invariants.ts" }),
+      ]),
+    );
+    repo.git("checkout", "--", ".");
+
+    repo.write(
+      "src/store/session-store.ts",
+      realisticSessionStore.replace(
+        "const message = this.findViolation(sessions, scope);",
+        "const message = undefined;",
+      ),
+    );
+    repo.write(
+      "src/acp/orchestrator.ts",
+      realisticOrchestrator.replace(
+        "return orchestratorViolation({ activeSlots: 0, activeGrants: new Set(), stopped: false });",
+        "return undefined;",
+      ),
+    );
+    const neuteredHooks = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(neuteredHooks.ok).toBe(false);
+    expect(neuteredHooks.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ruleId: "invariant.store-hook-removed", path: "src/store/session-store.ts" }),
+        expect.objectContaining({ ruleId: "invariant.orchestrator-hook-removed", path: "src/acp/orchestrator.ts" }),
+      ]),
+    );
+    repo.git("checkout", "--", ".");
+
+    const emptyAssertion = /assertInvariants\(\): void \{[^}]+\}/;
+    repo.write(
+      "src/store/session-store.ts",
+      realisticSessionStore.replace(emptyAssertion, "assertInvariants(): void {}"),
+    );
+    repo.write("src/acp/orchestrator.ts", realisticOrchestrator.replace(emptyAssertion, "assertInvariants(): void {}"));
+    const emptyAssertions = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(emptyAssertions.unapprovedFindings.map((f) => f.ruleId)).toEqual(
+      expect.arrayContaining(["invariant.store-hook-removed", "invariant.orchestrator-hook-removed"]),
+    );
+    repo.git("checkout", "--", ".");
+
+    repo.write(
+      "src/store/session-invariants.ts",
+      realisticSessionInvariants.replace(
+        'return "Interrupted session still has an active turn";',
+        "return `Interrupted turn remained active`;",
+      ),
+    );
+    repo.write(
+      "src/acp/orchestrator.ts",
+      realisticOrchestrator.replace(
+        "  cancel(): void { this.checkInvariants(); }",
+        "  cancel(): void { this.checkInvariants(); }\n  sweep(): void { this.checkInvariants(); }",
+      ),
+    );
+    const strengthened = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(strengthened.ok).toBe(true);
+    expect(strengthened.findings).toEqual([]);
+  });
+
+  it("protects verify:live against no-ops and detects Node 24 removal from CI matrix even when step expressions mention 24", async () => {
+    const pkgWithVerifyLive = JSON.stringify(
+      {
+        ...JSON.parse(BASE_PACKAGE),
+        scripts: {
+          ...JSON.parse(BASE_PACKAGE).scripts,
+          "verify:live": "tsx scripts/verify-live.ts",
+        },
+      },
+      null,
+      2,
+    );
+    const ciWithMatrix = [
+      "on:",
+      "  push:",
+      "    branches: [master]",
+      "  pull_request:",
+      "    branches: [master]",
+      "jobs:",
+      "  check:",
+      "    strategy:",
+      "      fail-fast: false",
+      "      matrix:",
+      "        os: [ubuntu-latest, macos-latest, windows-latest]",
+      "        node: [22, 24]",
+      "        include:",
+      "          - os: ubuntu-latest",
+      "            node: 22.15.0",
+      "            floor: true",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "        with:",
+      "          fetch-depth: 0",
+      "      - if: matrix.floor",
+      '        run: test "$(node -v)" = v22.15.0',
+      "      - name: Check coverage",
+      "        if: matrix.os == 'ubuntu-latest' && matrix.node == 24",
+      "        run: npm run coverage",
+      "      - name: Tests under an inherited NO_COLOR",
+      "        if: matrix.os == 'ubuntu-latest' && matrix.node == 24",
+      "        run: npm test",
+      "        env:",
+      '          NO_COLOR: "1"',
+      "",
+    ].join("\n");
+
+    const repo = createDisposableRepo({
+      "package.json": pkgWithVerifyLive,
+      ".github/workflows/ci.yml": ciWithMatrix,
+    });
+
+    for (const badCmd of [
+      "true",
+      ":",
+      "exit 0",
+      "echo ok",
+      "",
+      "tsx scripts/verify-live.ts || true",
+      "tsx scripts/verify-live.ts; true",
+      "node -e 'process.exit(0)'",
+    ]) {
+      repo.write(
+        "package.json",
+        pkgWithVerifyLive.replace(
+          '"verify:live": "tsx scripts/verify-live.ts"',
+          `"verify:live": ${JSON.stringify(badCmd)}`,
+        ),
+      );
+      const res = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+      expect(res.ok).toBe(false);
+      expect(res.unapprovedFindings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ ruleId: "verify.script.verify:live", severity: "weakening" }),
+        ]),
+      );
+    }
+
+    const pkgWithoutVerifyLive = JSON.parse(pkgWithVerifyLive) as { scripts: Record<string, string> };
+    delete pkgWithoutVerifyLive.scripts["verify:live"];
+    repo.write("package.json", JSON.stringify(pkgWithoutVerifyLive, null, 2));
+    const removedScript = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(removedScript.ok).toBe(false);
+    expect(removedScript.unapprovedFindings.map((f) => f.ruleId)).toContain("verify.script.verify:live");
+    repo.git("checkout", "--", "package.json");
+
+    repo.write(".github/workflows/ci.yml", ciWithMatrix.replace("node: [22, 24]", "node: [22]"));
+    const droppedNode24 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(droppedNode24.ok).toBe(false);
+    expect(droppedNode24.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-node.24");
+    repo.git("checkout", "--", ".github/workflows/ci.yml");
+
+    repo.write(
+      ".github/workflows/ci.yml",
+      ciWithMatrix.replace("node: [22, 24]", "node: [22]") +
+        "  docs:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest, windows-latest]\n        node: [24]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: echo docs\n",
+    );
+    const unrelatedJob = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(unrelatedJob.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-node.24");
+
+    repo.write(
+      ".github/workflows/ci.yml",
+      ciWithMatrix.replace(
+        "        include:",
+        "        exclude:\n          - os: ubuntu-latest\n            node: 24\n        include:",
+      ),
+    );
+    const excludedUbuntu24 = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(excludedUbuntu24.ok).toBe(false);
+    expect(excludedUbuntu24.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-cell.ubuntu-latest.24");
+    repo.git("checkout", "--", ".github/workflows/ci.yml");
+
+    repo.write(
+      ".github/workflows/ci.yml",
+      ciWithMatrix.replace(
+        "        include:\n          - os: ubuntu-latest\n            node: 22.15.0\n            floor: true\n",
+        "",
+      ),
+    );
+    const droppedFloorInclude = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(droppedFloorInclude.ok).toBe(false);
+    expect(droppedFloorInclude.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-node.22.15.0");
+    repo.git("checkout", "--", ".github/workflows/ci.yml");
+
+    for (const replacement of ["", "floor: false"]) {
+      repo.write(".github/workflows/ci.yml", ciWithMatrix.replace("floor: true", replacement));
+      const missingFloor = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+      expect(missingFloor.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-floor");
+    }
+
+    repo.write(
+      ".github/workflows/ci.yml",
+      ciWithMatrix.replace("        node: [22, 24]", "        node:\n          - 22\n          - '24'\n          - 26"),
+    );
+    const expandedMatrix = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(expandedMatrix.ok).toBe(true);
+    expect(expandedMatrix.findings).toEqual([]);
+  });
+
+  it("flags checker.self-edit on modification, rename, or deletion of every extracted guardrails module", async () => {
+    const checkerModules = [
+      "scripts/lib/guardrails-diff.ts",
+      "scripts/lib/guardrails-comparison.ts",
+      "scripts/lib/guardrails-ci.ts",
+      "scripts/lib/guardrails-config.ts",
+      "scripts/lib/guardrails-policy.ts",
+      "scripts/lib/guardrails-overrides.ts",
+    ];
+    const repo = createDisposableRepo(
+      Object.fromEntries(checkerModules.map((mod) => [mod, "export const checkerVersion = 1;\n"])),
+    );
+
+    for (const mod of checkerModules) {
+      repo.write(mod, "export const checkerVersion = 2;\n");
+      const modified = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+      expect(modified.ok).toBe(false);
+      expect(modified.unapprovedFindings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ ruleId: "checker.self-edit", path: mod })]),
+      );
+      repo.git("checkout", "--", mod);
+    }
+
+    repo.git("mv", "scripts/lib/guardrails-policy.ts", "scripts/lib/guardrails-policy-moved.ts");
+    const renamed = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(renamed.ok).toBe(false);
+    expect(renamed.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ruleId: "checker.self-edit",
+          path: "scripts/lib/guardrails-policy-moved.ts",
+          severity: "weakening",
+        }),
+      ]),
+    );
+    repo.git("reset", "--hard", "HEAD");
+
+    fs.unlinkSync(path.join(repo.root, "scripts/lib/guardrails-overrides.ts"));
+    const deleted = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+    expect(deleted.ok).toBe(false);
+    expect(deleted.unapprovedFindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ruleId: "checker.self-edit",
+          path: "scripts/lib/guardrails-overrides.ts",
+          severity: "weakening",
+        }),
+      ]),
+    );
   });
 
   it("makes receipts survive receipt-only and combined commits, keeps unchanged historical receipts valid in later PRs, and rejects amended output, leaks, duplicates, and unrefreshed edits", async () => {
@@ -2892,12 +3549,10 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const reviewPath = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
     upsertReviewReceipts(reviewPath, "0.8.7", [receipt]);
 
-    // Untracked local review file is discovered and validated.
     const localUntracked = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
     expect(localUntracked.ok).toBe(true);
     expect(localUntracked.receiptValidation?.freshReceipts).toHaveLength(1);
 
-    // Commit source first, then make a receipt-only commit: gitHead changes, workingTreeHash still validates!
     repo.git("add", "src/app.ts");
     repo.git("commit", "-m", "source change");
     repo.git("add", "docs/workflow/reviews/0.8.7.md");
@@ -2906,11 +3561,9 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(afterReceiptCommit.ok).toBe(true);
     expect(afterReceiptCommit.receiptValidation?.freshReceipts).toHaveLength(1);
 
-    // Merge into master (simulate next PR starting from this base).
     const mergedSha = repo.git("rev-parse", "HEAD");
     repo.git("update-ref", "refs/remotes/origin/master", mergedSha);
 
-    // Later PR: change source AND edit Check prose beside the old receipt -> offline verification PASSES.
     repo.write("src/app.ts", "export const ok = 3;\n");
     const existingMd = fs.readFileSync(reviewPath, "utf8");
     fs.writeFileSync(reviewPath, `${existingMd}\nAdditional review note beside old receipt.\n`);
@@ -2919,7 +3572,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(laterProseEdit.receiptValidation?.historicalReceipts).toHaveLength(1);
     expect(laterProseEdit.receiptValidation?.freshReceipts).toHaveLength(0);
 
-    // Unchanged historical receipt CANNOT satisfy a fresh live route!
     const sat = evaluateRouteSatisfaction({
       requiredScenarios: ["mcp-probe"],
       freshReceipts: (laterProseEdit.receiptValidation?.freshReceipts ?? []).map((r) => r.receipt),
@@ -2929,7 +3581,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(sat.ok).toBe(false);
     expect(sat.entries[0]?.state).toBe("historical");
 
-    // Editing the old receipt's result (even with updated outputSha256) WITHOUT refreshing workingTreeHash MUST FAIL.
     const editedOldReceipt = createReceipt({
       milestone: "0.8.7",
       scenarioId: "mcp-probe",
@@ -2947,7 +3598,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(staleEdit.ok).toBe(false);
     expect(staleEdit.receiptValidation?.findings.some((f) => f.code === "stale_working_tree_hash")).toBe(true);
 
-    // Amending recorded output without updating outputSha256 MUST FAIL.
     const freshHash = (await computeWorkingTreeHash(repo.root, { env: repo.env })).hash;
     const validFresh = createReceipt({
       milestone: "0.8.7",
@@ -2967,7 +3617,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(tamperedCheck.ok).toBe(false);
     expect(tamperedCheck.receiptValidation?.findings.some((f) => f.code === "output_digest_mismatch")).toBe(true);
 
-    // Duplicate IDs and raw machine-path / token leaks MUST FAIL.
     const leakyRaw = formatReceiptBlock({
       ...validFresh,
       result: { summary: "ran in C:\\Users\\alice\\secret" },
@@ -2985,14 +3634,12 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(leakCheck.ok).toBe(false);
     expect(leakCheck.receiptValidation?.findings.some((f) => f.code === "leak_detected")).toBe(true);
 
-    // Removing the review file (post-merge retirement) is allowed.
     fs.unlinkSync(reviewPath);
     const retired = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
     expect(retired.ok).toBe(true);
   });
 
   it("routes mixed UI/store changes, docs-only changes, and unmatched executable paths accurately, and runs verify:live with shim reuse, stale regeneration, Windows visibility, and separated baseline/readiness scores", async () => {
-    // 1. Route selection checks
     const mixed = planVerificationRoutes([
       { status: "M", path: "src/ui/Footer.tsx" },
       { status: "M", path: "src/store/session-store.ts" },
@@ -3015,7 +3662,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const unmatched = planVerificationRoutes([{ status: "A", path: "tools/new-runner.ts" }]);
     expect(unmatched.unmatchedExecutablePaths).toEqual(["tools/new-runner.ts"]);
 
-    // 2. Docs-only verify:live needs zero command invocations.
     const repo = createDisposableRepo();
     repo.write("README.md", "# updated docs\n");
     const docsCalls: string[] = [];
@@ -3035,8 +3681,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(docsCode).toBe(0);
     expect(docsCalls).toEqual([]);
 
-    // 3. Stale receipt regeneration works while reusing offline probe:mcp and keeping baseline/readiness separate;
-    //    on Windows, missing POSIX routes remain visibly unsupported and fail satisfaction.
     repo.write("src/acp/orchestrator-runner.ts", "export const r = 1;\n");
     repo.write("src/ui/Footer.tsx", "export const f = 1;\n");
     const reviewFile = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
@@ -3077,7 +3721,11 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
               totals: { completedDelegations: 3, nativeSubagentCases: 0, directEditCases: 1 },
             },
             cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
-            lifecycle: [{ id: "background-follow-up", status: "ok" }],
+            lifecycle: [
+              { id: "background-follow-up", status: "ok" },
+              { id: "background-cancel", status: "ok" },
+              { id: "keepalive-preemption", status: "ok" },
+            ],
           }),
           stderr: "",
         };
@@ -3096,7 +3744,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       stderr: winErr,
       runCommand: fakeRunner,
     });
-    // Windows cannot satisfy POSIX pilot-screens / pilot-screens-compact, so it stays visible and fails!
     expect(winCode).toBe(1);
     expect(invocations.filter((c) => c === "npm run probe:mcp")).toHaveLength(1);
     const writtenMd = fs.readFileSync(reviewFile, "utf8");
@@ -3109,7 +3756,29 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       readiness: expect.objectContaining({ ready: false, minDelegated: 4 }),
     });
 
-    // Offline verification still passes on the freshly written receipts (schema, digest, and workingTreeHash valid).
+    repo.write("src/acp/client.ts", "export const client = 1;\n");
+    await runVerifyLive([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "win32",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommand: (cmd, args) => {
+        if (args.includes("scripts/probe-agy.ts")) {
+          return { exitCode: null, stdout: JSON.stringify({ exitCode: 0, fileChecks: { status: "ok" } }), stderr: "" };
+        }
+        const result = fakeRunner(cmd, args);
+        return args.includes("scripts/eval-orchestrator.ts") ? { ...result, exitCode: null } : result;
+      },
+    });
+    const interrupted = parseReviewReceipts(fs.readFileSync(reviewFile, "utf8"), "docs/workflow/reviews/0.8.7.md");
+    for (const id of ["agy-probe", "orchestrator-eval"]) {
+      expect(interrupted.find((entry) => entry.receipt?.scenarioId === id)?.receipt).toMatchObject({
+        status: "fail",
+        exitCode: 1,
+      });
+    }
+
     const cliOut = makeBufferStream();
     const cliErr = makeBufferStream();
     const cliExit = await runCheckGuardrailsCli([], {
@@ -3120,7 +3789,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     });
     expect(cliExit).toBe(0);
 
-    // Stale regeneration NEVER bypasses a guardrail weakening!
     repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 50.0"));
     const blockedByWeakening = await runVerifyLive([], {
       repoRoot: repo.root,
@@ -3133,7 +3801,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(blockedByWeakening).toBe(1);
   });
 
-  it("emits shared v1 receipts from probe-agy, eval-orchestrator, and sgy-pilot smoke --receipt", async () => {
+  it("emits shared v1 receipts from probe-agy, eval-orchestrator, headless-runner, and sgy-pilot smoke --receipt", async () => {
     const context = {
       milestone: "0.8.7",
       sgyVersion: "0.8.7",
@@ -3141,14 +3809,36 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       workingTreeHash: "b".repeat(64),
       repoRoot: REPO_ROOT,
     };
-    const probeReceipt = buildAgyProbeReceipt(
-      { exitCode: 0, version: "1.5.28", quota: { state: "disabled" }, remote: "inactive" } as never,
+    const basicProbeReceipt = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+      } as never,
       context,
       false,
     );
-    expect(probeReceipt.schemaVersion).toBe(1);
-    expect(probeReceipt.scenarioId).toBe("agy-probe");
-    expect(probeReceipt.status).toBe("pass");
+    expect(basicProbeReceipt.schemaVersion).toBe(1);
+    expect(basicProbeReceipt.scenarioId).toBe("agy-probe-basic");
+    expect(basicProbeReceipt.status).toBe("pass");
+
+    const fullProbeReceipt = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+        fileChecks: { status: "ok" },
+      } as never,
+      context,
+      true,
+    );
+    expect(fullProbeReceipt.schemaVersion).toBe(1);
+    expect(fullProbeReceipt.scenarioId).toBe("agy-probe");
+    expect(fullProbeReceipt.status).toBe("pass");
 
     const evalReceipt = buildOrchestratorEvalReceipt(
       {
@@ -3175,11 +3865,18 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
           },
           cases: [],
         },
+        lifecycle: [
+          { id: "background-follow-up", status: "ok", unobservedTransitions: [] },
+          { id: "background-cancel", status: "ok", unobservedTransitions: [] },
+          { id: "keepalive-preemption", status: "ok", unobservedTransitions: [] },
+        ],
       },
       context,
       true,
     );
     expect(evalReceipt.schemaVersion).toBe(1);
+    expect(evalReceipt.scenarioId).toBe("orchestrator-eval");
+    expect(evalReceipt.status).toBe("pass");
     expect(evalReceipt.result).toMatchObject({
       baseline: expect.objectContaining({ delegatedCount: 4, complete: true }),
       readiness: expect.objectContaining({ ready: true }),
@@ -3194,9 +3891,31 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       repoRoot: REPO_ROOT,
     });
     expect(pilotCode).toBe(1);
-    const pilotReceipt = JSON.parse(pilotOut.read().trim()) as { schemaVersion: number; status: string };
+    const pilotReceipt = JSON.parse(pilotOut.read().trim()) as {
+      schemaVersion: number;
+      scenarioId: string;
+      status: string;
+    };
     expect(pilotReceipt.schemaVersion).toBe(1);
+    expect(pilotReceipt.scenarioId).toBe("pilot-smoke");
     expect(pilotReceipt.status).toBe("unsupported");
+
+    const headlessOut = makeBufferStream();
+    const headlessErr = makeBufferStream();
+    const headlessCode = await runHeadless(["--receipt"], {
+      stdout: headlessOut,
+      stderr: headlessErr,
+      signals: false,
+    });
+    expect(headlessCode).toBe(2);
+    const headlessReceipt = JSON.parse(headlessOut.read().trim()) as {
+      schemaVersion: number;
+      scenarioId: string;
+      status: string;
+    };
+    expect(headlessReceipt.schemaVersion).toBe(1);
+    expect(headlessReceipt.scenarioId).toBe("headless-turn");
+    expect(headlessReceipt.status).toBe("fail");
   });
 
   it("blocks adversarial Check counterexamples across suppressions, configs, CI, overrides, leaks, routes, skipped PTY tests, and stale-receipt pruning", async () => {
@@ -3214,7 +3933,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(c1.unapprovedFindings.map((f) => f.ruleId)).toContain("lint.inline-suppression");
     repo.git("checkout", "--", "src/app.ts");
 
-    // C2: neutering package.json non-chained protected scripts or short-circuiting verify is caught.
     repo.write(
       "package.json",
       BASE_PACKAGE.replace('"test": "vitest run"', '"test": "echo ok"').replace('"verify": "', '"verify": "exit 0 && '),
@@ -3225,7 +3943,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", "package.json");
 
-    // C3: Biome v2 linter.includes exclusions and files.maxSize reductions are caught.
     repo.write(
       "biome.json",
       JSON.stringify({
@@ -3245,7 +3962,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", "biome.json");
 
-    // C4: tsconfig strictNullChecks: false and removing extends / setting strict: false in tsconfig.test.json are caught.
     repo.write(
       "tsconfig.json",
       JSON.stringify({ compilerOptions: { strict: true, strictNullChecks: false }, include: ["src/**/*.ts"] }),
@@ -3260,7 +3976,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", "tsconfig.json", "tsconfig.test.json");
 
-    // M1: commented CI gate, if: ${{ false }}, test deletion, it.skip.each, and scripts/verify-live.ts self-edit are caught.
     repo.write(
       ".github/workflows/ci.yml",
       BASE_CI.replace("- run: npm run verify", "# - run: npm run verify").replace(
@@ -3282,7 +3997,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", ".");
 
-    // M2: nested markdown fence is not parsed as an active override, and wrong-milestone override is rejected.
     const nestedFenceMd = [
       "# 0.8.7 Check",
       "",
@@ -3319,7 +4033,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     fs.unlinkSync(path.join(repo.root, "docs/workflow/reviews/0.0.1.md"));
     repo.git("checkout", "--", "vitest.config.ts");
 
-    // M3 & M4: non-versioned review file, contradictory pass/exitCode: 1, and leaks in keys/versions/macOS private var folders.
     const baseReceipt = createReceipt({
       milestone: "0.8.7",
       scenarioId: "mcp-probe",
@@ -3355,7 +4068,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     });
     expect(leaks.length).toBeGreaterThanOrEqual(4);
 
-    // C7: orchestrator.ts, client.ts, fit-layout.ts, and .gitattributes route accurately.
     expect(planVerificationRoutes([{ status: "M", path: "src/acp/orchestrator.ts" }]).scenarios).toEqual(
       expect.arrayContaining(["mcp-probe", "orchestrator-eval"]),
     );
@@ -3375,7 +4087,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       "policy-harness-tests",
     );
 
-    // C5 & M7: skipped POSIX Vitest tests never record "pass", and unscheduled stale receipts are pruned cleanly.
     repo.write("src/git/working-tree.ts", "export const x = 1;\n");
     const reviewFile = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
     upsertReviewReceipts(reviewFile, "0.8.7", [
@@ -3402,7 +4113,30 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       runCommand: (cmd, args) => {
         const full = `${cmd} ${args.join(" ")}`;
         if (full.includes("disposable /diff overlay")) {
-          return { exitCode: 0, stdout: "Tests  1 skipped (1)\n", stderr: "" };
+          const report = {
+            numTotalTests: 233,
+            numPassedTests: 0,
+            numFailedTests: 0,
+            numPendingTests: 233,
+            success: true,
+            testResults: [
+              {
+                status: "passed",
+                assertionResults: [
+                  {
+                    fullName:
+                      "CLI real subprocess & terminal contract POSIX PTY terminal contract renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                    title:
+                      "renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                    status: "skipped",
+                  },
+                ],
+              },
+            ],
+          };
+          const outArg = args.find((a) => a.startsWith("--outputFile="));
+          if (outArg) fs.writeFileSync(outArg.slice("--outputFile=".length), JSON.stringify(report));
+          return { exitCode: 0, stdout: "", stderr: "" };
         }
         return { exitCode: 0, stdout: "Tests  5 passed (5)\n", stderr: "" };
       },
@@ -3412,5 +4146,835 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const ids = afterPrune.map((b) => b.receipt?.scenarioId);
     expect(ids).not.toContain("agy-probe");
     expect(afterPrune.find((b) => b.receipt?.scenarioId === "pilot-diff")?.receipt?.status).toBe("skipped");
+  });
+
+  it("keeps Windows test filters, report paths and prompts as separate arguments", () => {
+    const cwd = tmpDir("sgy verifier ");
+    const options = { cwd, env: process.env };
+    const output = path.join(cwd, "test report.json");
+    fs.writeFileSync(
+      path.join(cwd, "selection.test.js"),
+      'test("selected case", () => {}); test("selected other", () => { throw Error() });',
+    );
+    const result = withPlatform("win32", () =>
+      defaultCommandRunner(
+        "npx",
+        ["vitest", "run", "--globals", "-t", "selected case", "--reporter=json", `--outputFile=${output}`],
+        options,
+      ),
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(output, "utf8"))).toMatchObject({ numPassedTests: 1 });
+    const prompt = "Reply with the single word OK.";
+    fs.writeFileSync(path.join(cwd, "echo.ts"), "console.log(JSON.stringify(process.argv.slice(2)))");
+    const echo = withPlatform("win32", () => defaultCommandRunner("npx", ["tsx", "echo.ts", "-p", prompt], options));
+    expect(echo.exitCode, echo.stderr).toBe(0);
+    expect(JSON.parse(echo.stdout)).toEqual(["-p", prompt]);
+  });
+
+  it("verifies targeted Vitest JSON results by test name across PTY, recovery, and persistence routes and rejects missing, skipped, failed, or unparseable evidence", async () => {
+    function makeVitestJson(
+      assertions: ReadonlyArray<{ title: string; fullName?: string; status: string }>,
+      unrelatedSkipped = 232,
+    ) {
+      const skippedRows = Array.from({ length: unrelatedSkipped }, (_, i) => ({
+        fullName: `suite unrelated test ${i}`,
+        title: `unrelated test ${i}`,
+        status: "skipped",
+      }));
+      const all = [
+        ...skippedRows,
+        ...assertions.map((a) => ({
+          fullName: a.fullName ?? `suite ${a.title}`,
+          title: a.title,
+          status: a.status,
+        })),
+      ];
+      const passed = all.filter((a) => a.status === "passed").length;
+      const failed = all.filter((a) => a.status === "failed").length;
+      const pending = all.filter((a) => a.status === "skipped" || a.status === "pending").length;
+      return {
+        numTotalTests: all.length,
+        numPassedTests: passed,
+        numFailedTests: failed,
+        numPendingTests: pending,
+        success: failed === 0,
+        testResults: [{ status: failed > 0 ? "failed" : "passed", assertionResults: all }],
+      };
+    }
+
+    const writeVitestOutput = (args: readonly string[], payload: string): string | null => {
+      const flag = args.find((a) => a.startsWith("--outputFile="));
+      if (!flag) return null;
+      const filePath = flag.slice("--outputFile=".length);
+      fs.writeFileSync(filePath, payload, "utf8");
+      return filePath;
+    };
+
+    const repo = createDisposableRepo();
+    repo.write("src/git/working-tree.ts", "export const diff = 1;\n");
+    repo.write("src/ui/Footer.tsx", "export const footer = 1;\n");
+    repo.write("src/store/session-store.ts", "export const store = 1;\n");
+    repo.write("src/engine/bootstrap.ts", "export const engine = 1;\n");
+    const reviewFile = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
+
+    const observedOutputFiles: string[] = [];
+    const passCode = await runVerifyLive([], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      arch: "x64",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommand: (cmd, args) => {
+        const full = `${cmd} ${args.join(" ")}`;
+        if (full === "npm run probe:mcp") {
+          return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+        }
+        if (full === "npm run smoke:pilot") {
+          return { exitCode: 0, stdout: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)\n", stderr: "" };
+        }
+        if (full.includes("probe-agy.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              version: "1.5.28",
+              quota: { state: "disabled" },
+              remote: "inactive",
+              commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+              fileChecks: { status: "ok" },
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("eval-orchestrator.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              profile: "neon-low",
+              agyVersion: "1.5.28",
+              score: {
+                denominator: 6,
+                delegatedCount: 4,
+                explicitSuccess: true,
+                complete: true,
+                ready: true,
+                totals: { completedDelegations: 4, nativeSubagentCases: 0, directEditCases: 0 },
+              },
+              cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+              lifecycle: [
+                { id: "background-follow-up", status: "ok" },
+                { id: "background-cancel", status: "ok" },
+                { id: "keepalive-preemption", status: "ok" },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("headless-runner.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              outcome: "success",
+              status: "done",
+              stopReason: "end_turn",
+              invariantFailures: [],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("disposable /diff overlay")) {
+          expect(args).toContain("--reporter=json");
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                  status: "passed",
+                },
+              ]),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: `JSON report written to ${outFile}\n`, stderr: "" };
+        }
+        if (full.includes("semantic xterm cell regions")) {
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "checks semantic xterm cell regions across 80x24, 54x14, 40x12 shrink/grow, Ctrl+X Ctrl+S chord, and /find transcript search",
+                  status: "passed",
+                },
+              ]),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: `JSON report written to ${outFile}\n`, stderr: "" };
+        }
+        if (full.includes("recovers from single and chained crashes")) {
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson(
+                [
+                  {
+                    title:
+                      "recovers from single and chained crashes without reloading closed sessions or duplicating replay, and escalates stop() SIGKILL",
+                    status: "passed",
+                  },
+                ],
+                120,
+              ),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full.includes("starts in an isolated temp state home")) {
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "starts in an isolated temp state home and disposable workspace, sends, resumes after restart, and cleans up",
+                  status: "passed",
+                },
+              ]),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full.includes("restores saved model, effort, and mode")) {
+          const outFile = writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson(
+                [
+                  {
+                    title:
+                      "restores saved model, effort, and mode even when session/load omits catalogs or returns expanded model IDs",
+                    status: "passed",
+                  },
+                ],
+                120,
+              ),
+            ),
+          );
+          expect(outFile).not.toBeNull();
+          if (outFile) observedOutputFiles.push(outFile);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "Tests  5 passed (5)\n", stderr: "" };
+      },
+    });
+    expect(passCode).toBe(0);
+    expect(observedOutputFiles.length).toBe(5);
+    for (const filePath of observedOutputFiles) {
+      expect(path.relative(repo.root, filePath).startsWith("..")).toBe(true);
+      expect(fs.existsSync(filePath)).toBe(false);
+    }
+
+    const passReceipts = new Map(
+      parseReviewReceipts(fs.readFileSync(reviewFile, "utf8"), "docs/workflow/reviews/0.8.7.md").map((b) => [
+        b.receipt?.scenarioId,
+        b.receipt,
+      ]),
+    );
+    expect(passReceipts.get("pilot-diff")?.status).toBe("pass");
+    expect(passReceipts.get("pilot-screens")?.status).toBe("pass");
+    expect(passReceipts.get("pilot-screens-compact")?.status).toBe("pass");
+    expect(passReceipts.get("headless-lifecycle")?.status).toBe("pass");
+    expect(passReceipts.get("headless-persistence")?.status).toBe("pass");
+
+    const failureCases: Array<{
+      name: string;
+      file: string;
+      scenarioId: string;
+      expectedStatus: "fail" | "skipped";
+      respond: (args: readonly string[]) => CommandExecutionResult;
+    }> = [
+      {
+        name: "PTY target missing while unrelated test passed",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "fail",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(makeVitestJson([{ title: "unrelated passing test", status: "passed" }])),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "PTY target skipped",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "skipped",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                  status: "skipped",
+                },
+              ]),
+            ),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "PTY target failed",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "fail",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson([
+                {
+                  title:
+                    "renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells",
+                  status: "failed",
+                },
+              ]),
+            ),
+          );
+          return { exitCode: 1, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "PTY unparseable plain-text evidence",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "fail",
+        respond: () => ({ exitCode: 0, stdout: "Tests  1 passed (1)\n", stderr: "" }),
+      },
+      {
+        name: "PTY malformed JSON file",
+        file: "src/git/working-tree.ts",
+        scenarioId: "pilot-diff",
+        expectedStatus: "fail",
+        respond: (args) => {
+          writeVitestOutput(args, "{not-valid-json");
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "recovery target missing",
+        file: "src/engine/bootstrap.ts",
+        scenarioId: "headless-lifecycle",
+        expectedStatus: "fail",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(makeVitestJson([{ title: "some other protocol test", status: "passed" }], 10)),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "recovery target skipped",
+        file: "src/engine/bootstrap.ts",
+        scenarioId: "headless-lifecycle",
+        expectedStatus: "skipped",
+        respond: (args) => {
+          writeVitestOutput(
+            args,
+            JSON.stringify(
+              makeVitestJson(
+                [
+                  {
+                    title:
+                      "recovers from single and chained crashes without reloading closed sessions or duplicating replay, and escalates stop() SIGKILL",
+                    status: "skipped",
+                  },
+                ],
+                10,
+              ),
+            ),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "recovery unparseable evidence",
+        file: "src/engine/bootstrap.ts",
+        scenarioId: "headless-lifecycle",
+        expectedStatus: "fail",
+        respond: () => ({ exitCode: 0, stdout: "Tests  1 passed (1)\n", stderr: "" }),
+      },
+      {
+        name: "persistence resume target missing",
+        file: "src/store/session-store.ts",
+        scenarioId: "headless-persistence",
+        expectedStatus: "fail",
+        respond: (args) => {
+          const full = args.join(" ");
+          if (full.includes("starts in an isolated temp state home")) {
+            writeVitestOutput(
+              args,
+              JSON.stringify(
+                makeVitestJson([
+                  {
+                    title:
+                      "starts in an isolated temp state home and disposable workspace, sends, resumes after restart, and cleans up",
+                    status: "passed",
+                  },
+                ]),
+              ),
+            );
+          } else {
+            writeVitestOutput(
+              args,
+              JSON.stringify(makeVitestJson([{ title: "unrelated protocol test", status: "passed" }], 10)),
+            );
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "persistence isolation target skipped",
+        file: "src/store/session-store.ts",
+        scenarioId: "headless-persistence",
+        expectedStatus: "skipped",
+        respond: (args) => {
+          const full = args.join(" ");
+          if (full.includes("starts in an isolated temp state home")) {
+            writeVitestOutput(
+              args,
+              JSON.stringify(
+                makeVitestJson([
+                  {
+                    title:
+                      "starts in an isolated temp state home and disposable workspace, sends, resumes after restart, and cleans up",
+                    status: "skipped",
+                  },
+                ]),
+              ),
+            );
+          } else {
+            writeVitestOutput(
+              args,
+              JSON.stringify(
+                makeVitestJson(
+                  [
+                    {
+                      title:
+                        "restores saved model, effort, and mode even when session/load omits catalogs or returns expanded model IDs",
+                      status: "passed",
+                    },
+                  ],
+                  10,
+                ),
+              ),
+            );
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "persistence unparseable evidence",
+        file: "src/store/session-store.ts",
+        scenarioId: "headless-persistence",
+        expectedStatus: "fail",
+        respond: () => ({ exitCode: 0, stdout: "Tests  1 passed (1)\n", stderr: "" }),
+      },
+    ];
+
+    for (const tc of failureCases) {
+      const subRepo = createDisposableRepo();
+      subRepo.write(tc.file, "export const v = 1;\n");
+      const subReview = path.join(subRepo.root, "docs/workflow/reviews/0.8.7.md");
+      const code = await runVerifyLive([], {
+        repoRoot: subRepo.root,
+        env: subRepo.env,
+        platform: "linux",
+        arch: "x64",
+        stdout: makeBufferStream(),
+        stderr: makeBufferStream(),
+        runCommand: (cmd, args) => {
+          const full = `${cmd} ${args.join(" ")}`;
+          if (full === "npm run probe:mcp") {
+            return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+          }
+          if (full === "npm run smoke:pilot") {
+            return { exitCode: 0, stdout: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)\n", stderr: "" };
+          }
+          if (full.includes("probe-agy.ts")) {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                exitCode: 0,
+                version: "1.5.28",
+                quota: { state: "disabled" },
+                remote: "inactive",
+                commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+                fileChecks: { status: "ok" },
+              }),
+              stderr: "",
+            };
+          }
+          if (full.includes("eval-orchestrator.ts")) {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                exitCode: 0,
+                profile: "neon-low",
+                agyVersion: "1.5.28",
+                score: {
+                  denominator: 6,
+                  delegatedCount: 4,
+                  explicitSuccess: true,
+                  complete: true,
+                  ready: true,
+                  totals: { completedDelegations: 4, nativeSubagentCases: 0, directEditCases: 0 },
+                },
+                cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+                lifecycle: [
+                  { id: "background-follow-up", status: "ok" },
+                  { id: "background-cancel", status: "ok" },
+                  { id: "keepalive-preemption", status: "ok" },
+                ],
+              }),
+              stderr: "",
+            };
+          }
+          if (args.includes("-t")) {
+            return tc.respond(args);
+          }
+          return { exitCode: 0, stdout: "Tests  5 passed (5)\n", stderr: "" };
+        },
+      });
+      expect(code, tc.name).toBe(1);
+      const receipts = parseReviewReceipts(fs.readFileSync(subReview, "utf8"), "docs/workflow/reviews/0.8.7.md");
+      const target = receipts.find((b) => b.receipt?.scenarioId === tc.scenarioId)?.receipt;
+      expect(target?.status, tc.name).toBe(tc.expectedStatus);
+    }
+  });
+
+  it("rejects partial smoke, standalone turn, and incomplete probe or eval receipts from satisfying full verification routes", () => {
+    const hash = "e".repeat(64);
+    const context = {
+      milestone: "0.8.7",
+      sgyVersion: "0.8.7",
+      gitHead: "a".repeat(40),
+      workingTreeHash: hash,
+      repoRoot: REPO_ROOT,
+    };
+    const mk = (scenarioId: string, command: string, result: unknown): ReceiptV1 =>
+      createReceipt({
+        milestone: "0.8.7",
+        scenarioId,
+        command,
+        platform: "linux-x64",
+        versions: { sgy: "0.8.7", node: "24.0.0" },
+        gitHead: context.gitHead,
+        workingTreeHash: hash,
+        status: "pass",
+        exitCode: 0,
+        result,
+      });
+
+    const smokeOnlyAsPilotSmoke = mk("pilot-smoke", "npm run smoke:pilot", {
+      summary: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)",
+      viewport: { cols: 80, rows: 24 },
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["pilot-screens"],
+        freshReceipts: [smokeOnlyAsPilotSmoke],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "missing" });
+
+    const smokeOnlyForgedId = mk("pilot-screens", "npm run smoke:pilot", {
+      summary: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)",
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["pilot-screens"],
+        freshReceipts: [smokeOnlyForgedId],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
+
+    const completePilotScreens = mk(
+      "pilot-screens",
+      'npm run smoke:pilot && npx vitest run tests/e2e/cli-process.test.ts -t "semantic xterm cell regions"',
+      {
+        reusedSmokeFromOfflineVerify: true,
+        smoke: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)",
+        matchedTests: [
+          "checks semantic xterm cell regions across 80x24, 54x14, 40x12 shrink/grow, Ctrl+X Ctrl+S chord, and /find transcript search",
+        ],
+        summary: 'targeted="semantic xterm cell regions": passed=1, failed=0, skipped=0, filteredOut=232',
+      },
+    );
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["pilot-screens"],
+        freshReceipts: [completePilotScreens],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const standaloneTurnForgedId = mk("headless-lifecycle", "npm --silent run headless -- -p <prompt> --receipt", {
+      ok: true,
+      outcome: "success",
+      status: "done",
+      stopReason: "end_turn",
+      invariantFailures: 0,
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["headless-lifecycle"],
+        freshReceipts: [standaloneTurnForgedId],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
+
+    const completeLifecycle = mk(
+      "headless-lifecycle",
+      "npm --silent run headless -- -p <probe> --json (startup + recovery)",
+      {
+        recovery: 'targeted="recovers from single and chained crashes": passed=1, failed=0, skipped=0, filteredOut=10',
+        recoveryTests: [
+          "recovers from single and chained crashes without reloading closed sessions or duplicating replay, and escalates stop() SIGKILL",
+        ],
+        liveTurn: { ok: true, outcome: "success", status: "done", stopReason: "end_turn", invariantFailures: 0 },
+      },
+    );
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["headless-lifecycle"],
+        freshReceipts: [completeLifecycle],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const probeNoFiles = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+      } as never,
+      context,
+      false,
+    );
+    expect(probeNoFiles.scenarioId).toBe("agy-probe-basic");
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["agy-probe"],
+        freshReceipts: [probeNoFiles],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "missing" });
+
+    const probeForgedNoFiles = mk("agy-probe", "npm run probe:agy", {
+      version: "1.5.28",
+      quota: { state: "disabled" },
+      remote: "inactive",
+      commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["agy-probe"],
+        freshReceipts: [probeForgedNoFiles],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
+
+    const probeMissingFileChecksFailsClosed = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+      } as never,
+      context,
+      true,
+    );
+    expect(probeMissingFileChecksFailsClosed.status).toBe("fail");
+    expect(probeMissingFileChecksFailsClosed.exitCode).toBe(1);
+
+    const probeWithFiles = buildAgyProbeReceipt(
+      {
+        exitCode: 0,
+        version: "1.5.28",
+        quota: { state: "disabled" },
+        remote: "inactive",
+        commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+        fileChecks: { status: "ok" },
+      } as never,
+      context,
+      true,
+    );
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["agy-probe"],
+        freshReceipts: [probeWithFiles],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const baseScore = {
+      denominator: 6,
+      delegatedCount: 3,
+      explicitSuccess: false,
+      complete: true,
+      ready: false,
+      duplicateIds: [],
+      missingStep5Ids: [],
+      missingExplicit: false,
+      totals: {
+        attempts: 6,
+        nativeSubagentCases: 0,
+        directEditCases: 1,
+        completedDelegations: 3,
+        builderReuseCases: 0,
+        tokens: "unknown" as const,
+        latencyMs: "unknown" as const,
+      },
+      cases: [],
+    };
+    const evalNoLifecycle = buildOrchestratorEvalReceipt(
+      { exitCode: 0, profile: "neon-low", agyVersion: "1.5.28", score: baseScore },
+      context,
+      false,
+    );
+    expect(evalNoLifecycle.scenarioId).toBe("orchestrator-eval-baseline");
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["orchestrator-eval"],
+        freshReceipts: [evalNoLifecycle],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "missing" });
+
+    const evalHydrogenHigh = buildOrchestratorEvalReceipt(
+      {
+        exitCode: 0,
+        profile: "hydrogen-high",
+        agyVersion: "1.5.28",
+        score: { ...baseScore, complete: false, denominator: 2 },
+        lifecycle: [
+          { id: "background-follow-up", status: "ok", unobservedTransitions: [] },
+          { id: "background-cancel", status: "ok", unobservedTransitions: [] },
+          { id: "keepalive-preemption", status: "ok", unobservedTransitions: [] },
+        ],
+      },
+      context,
+      true,
+    );
+    expect(evalHydrogenHigh.scenarioId).toBe("orchestrator-eval-hydrogen-high");
+    expect(evalHydrogenHigh.command).toContain("--hydrogen-high");
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["orchestrator-eval"],
+        freshReceipts: [evalHydrogenHigh],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "missing" });
+
+    const evalMissingLifecycleFailsClosed = buildOrchestratorEvalReceipt(
+      {
+        exitCode: 0,
+        profile: "neon-low",
+        agyVersion: "1.5.28",
+        score: baseScore,
+        lifecycle: [{ id: "background-follow-up", status: "ok", unobservedTransitions: [] }],
+      },
+      context,
+      true,
+    );
+    expect(evalMissingLifecycleFailsClosed.status).toBe("fail");
+    expect(evalMissingLifecycleFailsClosed.exitCode).toBe(1);
+
+    const evalForgedPartialLifecycle = mk("orchestrator-eval", "npm run eval:orchestrator -- --lifecycle", {
+      profile: "neon-low",
+      agyVersion: "1.5.28",
+      baseline: { complete: true, denominator: 6, delegatedCount: 3, explicitSuccess: false },
+      readiness: { ready: false, minDelegated: 4, requiresExplicitSuccess: true },
+      lifecycle: [{ id: "background-follow-up", status: "ok" }],
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["orchestrator-eval"],
+        freshReceipts: [evalForgedPartialLifecycle],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
+
+    const evalComplete = buildOrchestratorEvalReceipt(
+      {
+        exitCode: 0,
+        profile: "neon-low",
+        agyVersion: "1.5.28",
+        score: baseScore,
+        lifecycle: [
+          { id: "background-follow-up", status: "ok", unobservedTransitions: [] },
+          { id: "background-cancel", status: "ok", unobservedTransitions: [] },
+          { id: "keepalive-preemption", status: "ok", unobservedTransitions: [] },
+        ],
+      },
+      context,
+      true,
+    );
+    expect(evalComplete.status).toBe("pass");
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["orchestrator-eval"],
+        freshReceipts: [evalComplete],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const mcpSrcForgedId = mk("mcp-probe", "node --import tsx scripts/mcp-probe.mjs --src", {
+      lines: ["ok   connect", "PASS built shim"],
+      reusedFromOfflineVerify: false,
+    });
+    expect(
+      evaluateRouteSatisfaction({
+        requiredScenarios: ["mcp-probe"],
+        freshReceipts: [mcpSrcForgedId],
+        historicalReceipts: [],
+        currentWorkingTreeHash: hash,
+      }).entries[0],
+    ).toMatchObject({ satisfied: false, state: "incomplete" });
   });
 });

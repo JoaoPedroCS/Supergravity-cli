@@ -363,7 +363,7 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
       const context = await collectReceiptContext(process.cwd(), deps.env ?? process.env);
       const receipt = createReceipt({
         milestone: context.milestone,
-        scenarioId: "headless-lifecycle",
+        scenarioId: "headless-turn",
         command: "npm --silent run headless -- -p <prompt> --receipt",
         versions: { sgy: context.sgyVersion, node: process.versions.node },
         gitHead: context.gitHead,
@@ -545,7 +545,7 @@ export async function runHeadless(argv: readonly string[], deps: HeadlessRunDeps
     const receiptStatus = exitCode === 0 ? "pass" : exitCode === 3 ? "blocked" : "fail";
     const receipt = createReceipt({
       milestone: context.milestone,
-      scenarioId: "headless-lifecycle",
+      scenarioId: "headless-turn",
       command: "npm --silent run headless -- -p <prompt> --receipt",
       versions: { sgy: context.sgyVersion, node: process.versions.node },
       gitHead: context.gitHead,

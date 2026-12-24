@@ -13,6 +13,7 @@ import type { RawNewSessionResponse } from "../src/acp/session-config.js";
 import { AgyTransport } from "../src/acp/transport.js";
 import { requireSessionId } from "../src/domain/ids.js";
 import { loadLocalConfig } from "../src/store/local-config.js";
+import { isRecord } from "../src/util/guards.js";
 import { compareSemver } from "../src/util/semver.js";
 import { compareAgyBaseline, compareCommands } from "./lib/agy-baseline.js";
 import { runFileWriteChecks, type FileWriteCheckOptions } from "./lib/probe-workspace.js";
@@ -161,11 +162,19 @@ export function buildAgyProbeReceipt(
   context: ReceiptContext,
   checkFiles = false,
 ): ReceiptV1 {
-  const status = report.exitCode === 0 ? "pass" : report.exitCode === 3 ? "blocked" : "fail";
+  const hasError = "error" in report && typeof report.error === "string" && report.error.length > 0;
+  const fileChecksOk = "fileChecks" in report && isRecord(report.fileChecks) && report.fileChecks.status === "ok";
+  const status =
+    report.exitCode === 3
+      ? "blocked"
+      : report.exitCode === 0 && !hasError && (!checkFiles || fileChecksOk)
+        ? "pass"
+        : "fail";
+  const exitCode = status === "pass" ? 0 : report.exitCode === 0 ? 1 : report.exitCode;
   const version = "version" in report && typeof report.version === "string" ? report.version : undefined;
   return createReceipt({
     milestone: context.milestone,
-    scenarioId: "agy-probe",
+    scenarioId: checkFiles ? "agy-probe" : "agy-probe-basic",
     command: checkFiles ? "npm run probe:agy -- --check-files" : "npm run probe:agy",
     versions: {
       sgy: context.sgyVersion,
@@ -175,7 +184,7 @@ export function buildAgyProbeReceipt(
     gitHead: context.gitHead,
     workingTreeHash: context.workingTreeHash,
     status,
-    exitCode: report.exitCode,
+    exitCode,
     result: {
       version: version ?? "unknown",
       ...("quota" in report ? { quota: report.quota } : {}),
@@ -196,6 +205,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (wantReceipt) {
     const context = await collectReceiptContext();
     const receipt = buildAgyProbeReceipt(report, context, cliArgs.includes("--check-files"));
+    process.exitCode = receipt.exitCode ?? 1;
     process.stdout.write(`${JSON.stringify(receipt)}\n`);
   } else {
     process.stdout.write(`${JSON.stringify(report)}\n`);
