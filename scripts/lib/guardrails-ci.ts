@@ -56,6 +56,7 @@ function matrixSummary(matrix: Record<string, unknown>) {
   const nodes = new Set<string>();
   const oses = new Set<string>();
   const cells = new Set<string>();
+  const floors = new Set<string>();
   const nodeAxis = matrix.node === undefined ? "node-version" : "node";
   const nodeValues = matrixValues(matrix[nodeAxis]);
   const osValues = matrixValues(matrix.os);
@@ -76,9 +77,12 @@ function matrixSummary(matrix: Record<string, unknown>) {
     }
   }
   for (const entry of matrixEntries(matrix.include)) {
-    add(String(entry.os ?? ""), String(entry.node ?? entry["node-version"] ?? ""));
+    const os = String(entry.os ?? "");
+    const node = String(entry.node ?? entry["node-version"] ?? "");
+    add(os, node);
+    if (entry.floor === true) floors.add(`${os}::${node}`);
   }
-  return { nodes, oses, cells };
+  return { nodes, oses, cells, floors };
 }
 
 function workflowMatrices(text: string) {
@@ -120,6 +124,16 @@ function compareMatrices(baseText: string, targetText: string, filePath: string)
           path: filePath,
           severity: "weakening",
           message: `CI matrix in job "${job}" for OS "${osVal}" was removed from ${filePath}`,
+        });
+      }
+    }
+    for (const floor of baseMatrix.floors) {
+      if (targetMatrix.cells.has(floor) && !targetMatrix.floors.has(floor)) {
+        findings.push({
+          ruleId: "ci.matrix-floor",
+          path: filePath,
+          severity: "weakening",
+          message: `CI job "${job}" no longer runs floor checks for ${floor} in ${filePath}`,
         });
       }
     }

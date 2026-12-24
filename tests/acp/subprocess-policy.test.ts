@@ -3460,6 +3460,12 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(droppedFloorInclude.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-node.22.15.0");
     repo.git("checkout", "--", ".github/workflows/ci.yml");
 
+    for (const replacement of ["", "floor: false"]) {
+      repo.write(".github/workflows/ci.yml", ciWithMatrix.replace("floor: true", replacement));
+      const missingFloor = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
+      expect(missingFloor.unapprovedFindings.map((f) => f.ruleId)).toContain("ci.matrix-floor");
+    }
+
     repo.write(
       ".github/workflows/ci.yml",
       ciWithMatrix.replace("        node: [22, 24]", "        node:\n          - 22\n          - '24'\n          - 26"),
