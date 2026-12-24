@@ -2794,7 +2794,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       "docs/workflow/reviews/0.8.7.md": "# initial prose\n",
     });
 
-    // Unambiguous length-prefixed framing distinguishes paths containing newlines, tabs, and colons on every OS.
     const digest = sha256Hex("payload");
     const framedA = computeCanonicalInputHash([
       { path: "a\nb:1\tc", kind: "file", mode: "100644", encoding: "text", contentSize: 7, contentSha256: digest },
@@ -2809,23 +2808,19 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const working0 = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(working0.hash).toBe(committed0.hash);
 
-    // Editing docs/workflow/ or ignored build artifacts does not change workingTreeHash.
     repo.write("docs/workflow/reviews/0.8.7.md", "# updated prose\n");
     repo.write("dist/ignored-artifact.js", "console.log('ignored');\n");
     expect((await computeWorkingTreeHash(repo.root, { env: repo.env })).hash).toBe(working0.hash);
 
-    // Text CRLF normalization matches committed LF.
     repo.write("src/app.ts", "export const ok = 1;\r\n");
     expect((await computeWorkingTreeHash(repo.root, { env: repo.env })).hash).toBe(working0.hash);
     repo.write("src/app.ts", "export const ok = 1;\n");
 
-    // Binary CRLF->LF edit DOES change the hash.
     repo.write("assets/pic.bin", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a, 0x1a]));
     const afterBinary = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(afterBinary.hash).not.toBe(working0.hash);
     repo.git("checkout", "--", "assets/pic.bin");
 
-    // Unusual filename addition changes hash and matches once committed.
     repo.write("src/weird quote's [a] (1).ts", "export const w = 2;\n");
     const afterUnusual = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(afterUnusual.hash).not.toBe(working0.hash);
@@ -2833,7 +2828,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     repo.git("commit", "-m", "add unusual filename");
     expect((await computeCommittedTreeHash(repo.root, "HEAD", { env: repo.env })).hash).toBe(afterUnusual.hash);
 
-    // Nonignored untracked content change changes hash.
     repo.write("src/untracked.ts", "export const u = 1;\n");
     const u1 = await computeWorkingTreeHash(repo.root, { env: repo.env });
     repo.write("src/untracked.ts", "export const u = 2;\n");
@@ -2842,13 +2836,11 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(u2.hash).not.toBe(u1.hash);
     fs.unlinkSync(path.join(repo.root, "src/untracked.ts"));
 
-    // Deletion changes hash.
     fs.unlinkSync(path.join(repo.root, "src/app.ts"));
     const afterDelete = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(afterDelete.hash).not.toBe(afterUnusual.hash);
     repo.git("checkout", "--", "src/app.ts");
 
-    // Mode change (100644 -> 100755) changes hash across platforms.
     repo.git("update-index", "--chmod=+x", "src/app.ts");
     if (isPosix) fs.chmodSync(path.join(repo.root, "src/app.ts"), 0o755);
     const afterChmod = await computeWorkingTreeHash(repo.root, { env: repo.env });
@@ -2856,7 +2848,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     repo.git("commit", "-m", "chmod +x");
     expect((await computeCommittedTreeHash(repo.root, "HEAD", { env: repo.env })).hash).toBe(afterChmod.hash);
 
-    // Committed symlink (120000) hashes its target bytes without following.
     const blobTargetA = spawnSync("git", ["hash-object", "-w", "--stdin"], {
       cwd: repo.root,
       env: repo.env,
@@ -2878,7 +2869,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(hashLinkA.hash).not.toBe(hashLinkB.hash);
     repo.git("reset", "--hard", "HEAD");
 
-    // Changing input mid-hash fails closed.
     await expect(
       computeWorkingTreeHash(repo.root, {
         env: repo.env,
@@ -2916,7 +2906,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const repo = createDisposableRepo();
     repo.git("checkout", "-b", "feature/multi");
 
-    // Commit 1 weakens coverage; commit 2 only touches README.md (multi-commit weakening!).
     repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 80.0"));
     repo.git("add", "vitest.config.ts");
     repo.git("commit", "-m", "weaken branches");
@@ -2925,7 +2914,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     repo.git("commit", "-m", "docs commit");
     const prHeadSha = repo.git("rev-parse", "HEAD");
 
-    // Advance master with an unrelated commit, then build a synthetic merge checkout like GitHub Actions.
     repo.git("checkout", "master");
     repo.write("src/other.ts", "export const other = 1;\n");
     repo.git("add", "src/other.ts");
@@ -2954,7 +2942,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     }
     expect(prReport.unapprovedFindings.map((f) => f.ruleId)).toContain("coverage.threshold.branches");
 
-    // Push event spanning multiple commits (baseSha..prHeadSha) also catches commit 1's weakening.
     const pushEventPath = path.join(tmpDir("sgy-push-event-"), "push.json");
     fs.writeFileSync(pushEventPath, JSON.stringify({ before: repo.baseSha, after: prHeadSha }));
     const pushReport = await runGuardrailsDiffCheck({
@@ -3019,7 +3006,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     }
     expect(cleanPrReport.findings).toEqual([]);
 
-    // Missing base SHA in push event reports incomplete comparison (exit 2) instead of reducing to HEAD~1.
     const missingEventPath = path.join(tmpDir("sgy-missing-event-"), "missing.json");
     fs.writeFileSync(missingEventPath, JSON.stringify({ before: "f".repeat(40), after: prHeadSha }));
     const missingReport = await runGuardrailsDiffCheck({
@@ -3030,7 +3016,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(missingReport.exitCode).toBe(2);
     expect(missingReport.comparison.ok).toBe(false);
 
-    // Local repo with no origin/HEAD, no origin/master, and on master with no upstream reports incomplete comparison.
     const orphanRoot = tmpDir("sgy-orphan-repo-");
     const orphanEnv = cleanTestGitEnv(orphanRoot);
     const og = (...a: string[]) => spawnSync("git", a, { cwd: orphanRoot, env: orphanEnv, encoding: "utf8" });
@@ -3050,7 +3035,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
   it("distinguishes strengthenings from weakenings, ambiguous edits, renames, and checker self-edits, and enforces scoped Guardrail-Override rules", async () => {
     const repo = createDisposableRepo();
 
-    // 1. Strengthening (raising threshold, adding Biome error rule, adding verify step) passes cleanly.
     repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 89.0"));
     repo.write(
       "biome.json",
@@ -3062,7 +3046,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(strong.findings).toEqual([]);
     repo.git("checkout", "--", ".");
 
-    // 2. Weakening (disabling lint rule + inline suppression + .skip + removing invariantErrors) fails.
     repo.write("biome.json", BASE_BIOME.replace('"noUnusedVariables": "error"', '"noUnusedVariables": "off"'));
     repo.write("src/app.ts", "// biome-ignore lint/correctness/noUnusedVariables: skip\nexport const ok = 1;\n");
     repo.write(
@@ -3078,7 +3061,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(weakRules).toContain("fake-agy.assertion-removed");
     repo.git("checkout", "--", ".");
 
-    // 3. Ambiguous dynamic vitest config fails for review.
     repo.write(
       "vitest.config.ts",
       BASE_VITEST.replace("branches: 87.64", "branches: Number(process.env.FLOOR ?? 87.64)"),
@@ -3088,7 +3070,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(ambiguous.unapprovedFindings.map((f) => f.ruleId)).toContain("vitest.ambiguous");
     repo.git("checkout", "--", ".");
 
-    // 4. Rename out of test suite and checker self-edit are both caught.
     repo.git("mv", "tests/e2e/sample.test.ts", "tests/e2e/sample.disabled.txt");
     repo.write("scripts/check-guardrails-diff.ts", "export const checkerVersion = 2;\n");
     const renameAndSelfEdit = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
@@ -3097,7 +3078,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(renameAndSelfEdit.unapprovedFindings.map((f) => f.ruleId)).toContain("checker.self-edit");
     repo.git("reset", "--hard", "HEAD");
 
-    // 5. Scoped Guardrail-Override validation: reject blank, wildcard, nonexistent compensating test, and unrelated/stale overrides.
     repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 85.0"));
     repo.write(
       "docs/workflow/reviews/0.8.7.md",
@@ -3116,7 +3096,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(badOverride.ok).toBe(false);
     expect(badOverride.overrideErrors.length).toBeGreaterThan(0);
 
-    // Valid scoped override passes and still reports overriddenFindings for human review.
     repo.write(
       "docs/workflow/reviews/0.8.7.md",
       [
@@ -3134,7 +3113,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(approvedOverride.ok).toBe(true);
     expect(approvedOverride.overriddenFindings).toHaveLength(1);
 
-    // Unrelated/stale override (when vitest.config.ts is reverted) is rejected!
     repo.git("checkout", "--", "vitest.config.ts");
     const staleOverride = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
     expect(staleOverride.ok).toBe(false);
@@ -3524,12 +3502,10 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const reviewPath = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
     upsertReviewReceipts(reviewPath, "0.8.7", [receipt]);
 
-    // Untracked local review file is discovered and validated.
     const localUntracked = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
     expect(localUntracked.ok).toBe(true);
     expect(localUntracked.receiptValidation?.freshReceipts).toHaveLength(1);
 
-    // Commit source first, then make a receipt-only commit: gitHead changes, workingTreeHash still validates!
     repo.git("add", "src/app.ts");
     repo.git("commit", "-m", "source change");
     repo.git("add", "docs/workflow/reviews/0.8.7.md");
@@ -3538,11 +3514,9 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(afterReceiptCommit.ok).toBe(true);
     expect(afterReceiptCommit.receiptValidation?.freshReceipts).toHaveLength(1);
 
-    // Merge into master (simulate next PR starting from this base).
     const mergedSha = repo.git("rev-parse", "HEAD");
     repo.git("update-ref", "refs/remotes/origin/master", mergedSha);
 
-    // Later PR: change source AND edit Check prose beside the old receipt -> offline verification PASSES.
     repo.write("src/app.ts", "export const ok = 3;\n");
     const existingMd = fs.readFileSync(reviewPath, "utf8");
     fs.writeFileSync(reviewPath, `${existingMd}\nAdditional review note beside old receipt.\n`);
@@ -3551,7 +3525,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(laterProseEdit.receiptValidation?.historicalReceipts).toHaveLength(1);
     expect(laterProseEdit.receiptValidation?.freshReceipts).toHaveLength(0);
 
-    // Unchanged historical receipt CANNOT satisfy a fresh live route!
     const sat = evaluateRouteSatisfaction({
       requiredScenarios: ["mcp-probe"],
       freshReceipts: (laterProseEdit.receiptValidation?.freshReceipts ?? []).map((r) => r.receipt),
@@ -3561,7 +3534,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(sat.ok).toBe(false);
     expect(sat.entries[0]?.state).toBe("historical");
 
-    // Editing the old receipt's result (even with updated outputSha256) WITHOUT refreshing workingTreeHash MUST FAIL.
     const editedOldReceipt = createReceipt({
       milestone: "0.8.7",
       scenarioId: "mcp-probe",
@@ -3579,7 +3551,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(staleEdit.ok).toBe(false);
     expect(staleEdit.receiptValidation?.findings.some((f) => f.code === "stale_working_tree_hash")).toBe(true);
 
-    // Amending recorded output without updating outputSha256 MUST FAIL.
     const freshHash = (await computeWorkingTreeHash(repo.root, { env: repo.env })).hash;
     const validFresh = createReceipt({
       milestone: "0.8.7",
@@ -3599,7 +3570,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(tamperedCheck.ok).toBe(false);
     expect(tamperedCheck.receiptValidation?.findings.some((f) => f.code === "output_digest_mismatch")).toBe(true);
 
-    // Duplicate IDs and raw machine-path / token leaks MUST FAIL.
     const leakyRaw = formatReceiptBlock({
       ...validFresh,
       result: { summary: "ran in C:\\Users\\alice\\secret" },
@@ -3617,14 +3587,12 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(leakCheck.ok).toBe(false);
     expect(leakCheck.receiptValidation?.findings.some((f) => f.code === "leak_detected")).toBe(true);
 
-    // Removing the review file (post-merge retirement) is allowed.
     fs.unlinkSync(reviewPath);
     const retired = await runGuardrailsDiffCheck({ repoRoot: repo.root, env: repo.env });
     expect(retired.ok).toBe(true);
   });
 
   it("routes mixed UI/store changes, docs-only changes, and unmatched executable paths accurately, and runs verify:live with shim reuse, stale regeneration, Windows visibility, and separated baseline/readiness scores", async () => {
-    // 1. Route selection checks
     const mixed = planVerificationRoutes([
       { status: "M", path: "src/ui/Footer.tsx" },
       { status: "M", path: "src/store/session-store.ts" },
@@ -3647,7 +3615,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const unmatched = planVerificationRoutes([{ status: "A", path: "tools/new-runner.ts" }]);
     expect(unmatched.unmatchedExecutablePaths).toEqual(["tools/new-runner.ts"]);
 
-    // 2. Docs-only verify:live needs zero command invocations.
     const repo = createDisposableRepo();
     repo.write("README.md", "# updated docs\n");
     const docsCalls: string[] = [];
@@ -3667,8 +3634,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(docsCode).toBe(0);
     expect(docsCalls).toEqual([]);
 
-    // 3. Stale receipt regeneration works while reusing offline probe:mcp and keeping baseline/readiness separate;
-    //    on Windows, missing POSIX routes remain visibly unsupported and fail satisfaction.
     repo.write("src/acp/orchestrator-runner.ts", "export const r = 1;\n");
     repo.write("src/ui/Footer.tsx", "export const f = 1;\n");
     const reviewFile = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
@@ -3728,7 +3693,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       stderr: winErr,
       runCommand: fakeRunner,
     });
-    // Windows cannot satisfy POSIX pilot-screens / pilot-screens-compact, so it stays visible and fails!
     expect(winCode).toBe(1);
     expect(invocations.filter((c) => c === "npm run probe:mcp")).toHaveLength(1);
     const writtenMd = fs.readFileSync(reviewFile, "utf8");
@@ -3741,7 +3705,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       readiness: expect.objectContaining({ ready: false, minDelegated: 4 }),
     });
 
-    // Offline verification still passes on the freshly written receipts (schema, digest, and workingTreeHash valid).
     const cliOut = makeBufferStream();
     const cliErr = makeBufferStream();
     const cliExit = await runCheckGuardrailsCli([], {
@@ -3752,7 +3715,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     });
     expect(cliExit).toBe(0);
 
-    // Stale regeneration NEVER bypasses a guardrail weakening!
     repo.write("vitest.config.ts", BASE_VITEST.replace("branches: 87.64", "branches: 50.0"));
     const blockedByWeakening = await runVerifyLive([], {
       repoRoot: repo.root,
@@ -3846,7 +3808,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(c1.unapprovedFindings.map((f) => f.ruleId)).toContain("lint.inline-suppression");
     repo.git("checkout", "--", "src/app.ts");
 
-    // C2: neutering package.json non-chained protected scripts or short-circuiting verify is caught.
     repo.write(
       "package.json",
       BASE_PACKAGE.replace('"test": "vitest run"', '"test": "echo ok"').replace('"verify": "', '"verify": "exit 0 && '),
@@ -3857,7 +3818,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", "package.json");
 
-    // C3: Biome v2 linter.includes exclusions and files.maxSize reductions are caught.
     repo.write(
       "biome.json",
       JSON.stringify({
@@ -3877,7 +3837,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", "biome.json");
 
-    // C4: tsconfig strictNullChecks: false and removing extends / setting strict: false in tsconfig.test.json are caught.
     repo.write(
       "tsconfig.json",
       JSON.stringify({ compilerOptions: { strict: true, strictNullChecks: false }, include: ["src/**/*.ts"] }),
@@ -3892,7 +3851,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", "tsconfig.json", "tsconfig.test.json");
 
-    // M1: commented CI gate, if: ${{ false }}, test deletion, it.skip.each, and scripts/verify-live.ts self-edit are caught.
     repo.write(
       ".github/workflows/ci.yml",
       BASE_CI.replace("- run: npm run verify", "# - run: npm run verify").replace(
@@ -3914,7 +3872,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     );
     repo.git("checkout", "--", ".");
 
-    // M2: nested markdown fence is not parsed as an active override, and wrong-milestone override is rejected.
     const nestedFenceMd = [
       "# 0.8.7 Check",
       "",
@@ -3951,7 +3908,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     fs.unlinkSync(path.join(repo.root, "docs/workflow/reviews/0.0.1.md"));
     repo.git("checkout", "--", "vitest.config.ts");
 
-    // M3 & M4: non-versioned review file, contradictory pass/exitCode: 1, and leaks in keys/versions/macOS private var folders.
     const baseReceipt = createReceipt({
       milestone: "0.8.7",
       scenarioId: "mcp-probe",
@@ -3987,7 +3943,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     });
     expect(leaks.length).toBeGreaterThanOrEqual(4);
 
-    // C7: orchestrator.ts, client.ts, fit-layout.ts, and .gitattributes route accurately.
     expect(planVerificationRoutes([{ status: "M", path: "src/acp/orchestrator.ts" }]).scenarios).toEqual(
       expect.arrayContaining(["mcp-probe", "orchestrator-eval"]),
     );
@@ -4007,7 +3962,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       "policy-harness-tests",
     );
 
-    // C5 & M7: skipped POSIX Vitest tests never record "pass", and unscheduled stale receipts are pruned cleanly.
     repo.write("src/git/working-tree.ts", "export const x = 1;\n");
     const reviewFile = path.join(repo.root, "docs/workflow/reviews/0.8.7.md");
     upsertReviewReceipts(reviewFile, "0.8.7", [
