@@ -33,7 +33,7 @@ jobs:
         run: |
           if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
             $npmCache = npm config get cache
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache -ErrorAction SilentlyContinue
           }
       - uses: actions/checkout@v4
         with:
@@ -73,7 +73,7 @@ jobs:
         if: "!matrix.floor"
         uses: actions/cache@v4
         with:
-          path: "*.tsbuildinfo"
+          path: "tsconfig.test.tsbuildinfo"
           key: ${{ runner.os }}-node-${{ matrix.node }}-tsbuildinfo-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-node-${{ matrix.node }}-tsbuildinfo-
@@ -143,8 +143,6 @@ jobs:
       NO_COLOR: "1"
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -179,11 +177,9 @@ jobs:
         run: |
           if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
             $npmCache = npm config get cache
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache -ErrorAction SilentlyContinue
           }
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}

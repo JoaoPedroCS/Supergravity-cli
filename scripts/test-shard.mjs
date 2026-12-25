@@ -6,6 +6,29 @@ import { fileURLToPath } from "node:url";
 const TEST_FILE_RE = /\.test\.tsx?$/;
 const MIN_WEIGHT = 1;
 
+export const DEFAULT_TEST_WEIGHTS = {
+  "tests/e2e/cli-process.test.ts": 82_000,
+  "tests/acp/subprocess-policy.test.ts": 71_000,
+  "tests/e2e/tui-acp.test.tsx": 64_000,
+  "tests/acp/protocol.test.ts": 40_000,
+  "tests/ui/chat-stream.test.tsx": 30_000,
+  "tests/ui/chrome-and-layout.test.tsx": 22_000,
+  "tests/ui/pickers-and-modals.test.tsx": 20_000,
+  "tests/ui/session-switcher.test.tsx": 10_000,
+  "tests/ui/prompt-input.test.tsx": 8_000,
+  "tests/input/workspace-and-util.test.ts": 6_000,
+  "tests/store/persistence.test.ts": 3_000,
+  "tests/store/session-store.test.ts": 2_000,
+  "tests/ui/prompt-queue.test.tsx": 2_000,
+  "tests/ui/slash-routing.test.ts": 2_000,
+  "tests/ui/terminal-and-exit.test.tsx": 2_000,
+  "tests/acp/quota.test.ts": 1_000,
+  "tests/acp/wire-parsers.test.ts": 1_000,
+  "tests/input/clipboard-images.test.ts": 1_000,
+  "tests/store/acp-fixtures.test.ts": 1_000,
+  "tests/store/local-stats.test.ts": 1_000,
+};
+
 export function discoverTestFiles(rootDir = process.cwd()) {
   const testsRoot = path.join(rootDir, "tests");
   const entries = fs.readdirSync(testsRoot, { recursive: true, withFileTypes: true });
@@ -67,7 +90,10 @@ export function parseShardArgs(argv) {
   return { ok: true, shardIndex, totalShards, dryRun };
 }
 
-export function computeTestShards(totalShards, { rootDir = process.cwd(), weights } = {}) {
+export function computeTestShards(
+  totalShards,
+  { rootDir = process.cwd(), weights = DEFAULT_TEST_WEIGHTS } = {},
+) {
   const files = discoverTestFiles(rootDir);
   const weighted = files.map((relPath) => {
     const override = weights?.[relPath];

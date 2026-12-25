@@ -394,13 +394,22 @@ function classifyTargetedVitestJson(
 
 function filterVitestReportByFiles(rawJson: unknown, relPaths: readonly string[]): Record<string, unknown> | null {
   if (!isRecord(rawJson) || !Array.isArray(rawJson.testResults)) return null;
-  const normalizedTargets = relPaths.map((p) => p.replaceAll("\\", "/"));
+  const normalizedTargets = new Set(relPaths.map((p) => p.replaceAll("\\", "/")));
+  if (normalizedTargets.size === 0) return null;
+  const matchedTargets = new Set<string>();
   const matchedSuites = rawJson.testResults.filter((suite) => {
     if (!isRecord(suite) || typeof suite.name !== "string") return false;
     const normalizedName = suite.name.replaceAll("\\", "/");
-    return normalizedTargets.some((target) => normalizedName === target || normalizedName.endsWith(`/${target}`));
+    let matched = false;
+    for (const target of normalizedTargets) {
+      if (normalizedName === target || normalizedName.endsWith(`/${target}`)) {
+        matchedTargets.add(target);
+        matched = true;
+      }
+    }
+    return matched;
   });
-  if (matchedSuites.length === 0) return null;
+  if (matchedSuites.length === 0 || matchedTargets.size !== normalizedTargets.size) return null;
   let numPassedTests = 0;
   let numFailedTests = 0;
   let numPendingTests = 0;

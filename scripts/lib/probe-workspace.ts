@@ -150,29 +150,6 @@ export function inspectProbeDiskLocations(dirs: { rootDir: string; subDir: strin
   return { observedWrites };
 }
 
-async function resolveWithInheritedGitEnv(folder: string, inheritedGitEnv: NodeJS.ProcessEnv) {
-  const prevDir = process.env.GIT_DIR;
-  const prevTree = process.env.GIT_WORK_TREE;
-  const prevIndex = process.env.GIT_INDEX_FILE;
-  const prevCommon = process.env.GIT_COMMON_DIR;
-  process.env.GIT_DIR = inheritedGitEnv.GIT_DIR;
-  process.env.GIT_WORK_TREE = inheritedGitEnv.GIT_WORK_TREE;
-  delete process.env.GIT_INDEX_FILE;
-  delete process.env.GIT_COMMON_DIR;
-  try {
-    return await resolveLaunchFolders(folder);
-  } finally {
-    if (prevDir === undefined) delete process.env.GIT_DIR;
-    else process.env.GIT_DIR = prevDir;
-    if (prevTree === undefined) delete process.env.GIT_WORK_TREE;
-    else process.env.GIT_WORK_TREE = prevTree;
-    if (prevIndex === undefined) delete process.env.GIT_INDEX_FILE;
-    else process.env.GIT_INDEX_FILE = prevIndex;
-    if (prevCommon === undefined) delete process.env.GIT_COMMON_DIR;
-    else process.env.GIT_COMMON_DIR = prevCommon;
-  }
-}
-
 export interface FileCheckCaseResult {
   caseId: ProbeLocation;
   resolution: {
@@ -208,7 +185,6 @@ export interface FileWriteCheckOptions {
 export async function runFileWriteChecks(options: FileWriteCheckOptions = {}): Promise<FileWriteCheckReport> {
   const locations: readonly ProbeLocation[] = ["root", "subfolder", "worktree"];
   const concurrency = options.concurrency ?? locations.length;
-  const envLock = createAsyncLock();
   const ttyLock = createAsyncLock();
   let gitUnavailable = false;
   let blockedInputSeen = false;
@@ -228,7 +204,7 @@ export async function runFileWriteChecks(options: FileWriteCheckOptions = {}): P
       const expectedProjectRoot = caseId === "worktree" ? worktreeDir : rootDir;
 
       try {
-        const resolved = await envLock.run(() => resolveWithInheritedGitEnv(targetDir, inheritedGitEnv));
+        const resolved = await resolveLaunchFolders(targetDir, undefined, { env: inheritedGitEnv });
         let driverLaunchFolderMatches = false;
         let sessionCwdMatches = false;
         let blockedInput = false;

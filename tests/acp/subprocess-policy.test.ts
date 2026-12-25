@@ -5328,6 +5328,11 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     }
     expect(allFiles.sort()).toEqual(actualFiles.sort());
 
+    const top4Shard1 = ["tests/e2e/cli-process.test.ts", "tests/acp/protocol.test.ts"];
+    const top4Shard2 = ["tests/acp/subprocess-policy.test.ts", "tests/e2e/tui-acp.test.tsx"];
+    expect(top4Shard1.every((f) => files1.includes(f))).toBe(true);
+    expect(top4Shard2.every((f) => files2.includes(f))).toBe(true);
+
     const invalidShard = runShardDryRun("3", "2");
     expect(invalidShard.status).toBe(2);
 
@@ -5435,6 +5440,27 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     ).rejects.toThrow(/cycle/i);
 
     await expect(runDag([{ id: "x", deps: ["missing"] }], async () => 0)).rejects.toThrow(/unknown node/i);
+
+    await expect(
+      runDag([{ id: "sync-throw", deps: [] }], () => {
+        throw new Error("boom sync");
+      }),
+    ).rejects.toThrow("boom sync");
+
+    await expect(
+      runDag(
+        [
+          { id: "a", deps: [] },
+          { id: "b", deps: ["a"] },
+        ],
+        async () => "ok",
+        {
+          shouldStopAfter: () => {
+            throw new Error("boom stop");
+          },
+        },
+      ),
+    ).rejects.toThrow("boom stop");
 
     const invalidEvalConcurrency = await runOrchestratorEval(["--concurrency", "0"], {
       check: async () => ({ ok: true as const, version: "1.5.28" }),
@@ -5554,6 +5580,95 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     });
     expect(verifyCode).toBe(0);
     expect(vitestCalls).toHaveLength(1);
+
+    const partialReport = {
+      ...fullReport,
+      testResults: fullReport.testResults.filter((s) => !s.name.endsWith("quota.test.ts")),
+    };
+    const fallbackVitestCalls: string[] = [];
+    const partialVerifyCode = await runVerifyLive(["--all"], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      arch: "x64",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommandAsync: async (cmd, args) => {
+        const full = `${cmd} ${args.join(" ")}`;
+        if (cmd === "npx" && args[0] === "vitest") {
+          fallbackVitestCalls.push(full);
+          const outputFlag = args.find((a) => a.startsWith("--outputFile="));
+          if (outputFlag) {
+            fs.writeFileSync(outputFlag.slice("--outputFile=".length), JSON.stringify(partialReport), "utf8");
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          return { exitCode: 0, stdout: "Test Files 2 passed (2)\nTests 2 passed (2)\n", stderr: "" };
+        }
+        if (full === "npm run probe:mcp") {
+          return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+        }
+        if (full === "npm run smoke:pilot") {
+          return { exitCode: 0, stdout: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)\n", stderr: "" };
+        }
+        if (full.includes("scripts/probe-agy.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              version: "1.5.28",
+              quota: { state: "disabled" },
+              remote: "inactive",
+              commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+              fileChecks: { status: "ok" },
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("scripts/eval-orchestrator.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              profile: "neon-low",
+              agyVersion: "1.5.28",
+              score: {
+                denominator: 6,
+                delegatedCount: 4,
+                explicitSuccess: true,
+                complete: true,
+                ready: true,
+                totals: { completedDelegations: 4, nativeSubagentCases: 0, directEditCases: 0 },
+              },
+              cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+              lifecycle: [
+                { id: "background-follow-up", status: "ok" },
+                { id: "background-cancel", status: "ok" },
+                { id: "keepalive-preemption", status: "ok" },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("scripts/headless-runner.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              outcome: "success",
+              status: "done",
+              stopReason: "end_turn",
+              invariantFailures: [],
+            }),
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(partialVerifyCode).toBe(0);
+    expect(fallbackVitestCalls).toHaveLength(2);
+    expect(fallbackVitestCalls[1]).toContain("tests/acp/wire-parsers.test.ts");
+    expect(fallbackVitestCalls[1]).toContain("tests/acp/quota.test.ts");
 
     const poolRoute = planVerificationRoutes([{ status: "A", path: "scripts/lib/async-pool.ts" }]);
     expect(poolRoute.unmatchedExecutablePaths).toEqual([]);

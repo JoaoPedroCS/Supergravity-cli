@@ -149,6 +149,14 @@ export async function runDag<N extends DagNode, R>(
   let inFlight = 0;
 
   return await new Promise<DagRunResult<R>>((resolve, reject) => {
+    const recordError = (error: unknown) => {
+      stopped = true;
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
+    };
+
     const maybeFinish = () => {
       if (inFlight > 0) return;
       if (hasError) {
@@ -159,37 +167,43 @@ export async function runDag<N extends DagNode, R>(
     };
 
     const launch = () => {
-      while (!stopped && !hasError && inFlight < concurrency && queue.length > 0) {
-        const id = queue.shift()!;
-        const node = byId.get(id)!;
-        inFlight += 1;
-        void runNode(node, results).then(
-          (value) => {
-            inFlight -= 1;
-            results.set(id, value);
-            if (options.shouldStopAfter?.(node, value)) {
-              stopped = true;
-              if (failedNodeId === undefined) failedNodeId = id;
-            } else {
-              for (const nextId of dependents.get(id)!) {
-                const deg = activeInDegree.get(nextId)! - 1;
-                activeInDegree.set(nextId, deg);
-                if (deg === 0) queue.push(nextId);
-              }
-            }
-            launch();
-            maybeFinish();
-          },
-          (error) => {
-            inFlight -= 1;
-            stopped = true;
-            if (!hasError) {
-              hasError = true;
-              firstError = error;
-            }
-            maybeFinish();
-          },
-        );
+      try {
+        while (!stopped && !hasError && inFlight < concurrency && queue.length > 0) {
+          const id = queue.shift()!;
+          const node = byId.get(id)!;
+          inFlight += 1;
+          void Promise.resolve()
+            .then(() => runNode(node, results))
+            .then(
+              (value) => {
+                inFlight -= 1;
+                results.set(id, value);
+                try {
+                  if (options.shouldStopAfter?.(node, value)) {
+                    stopped = true;
+                    if (failedNodeId === undefined) failedNodeId = id;
+                  } else {
+                    for (const nextId of dependents.get(id)!) {
+                      const deg = activeInDegree.get(nextId)! - 1;
+                      activeInDegree.set(nextId, deg);
+                      if (deg === 0) queue.push(nextId);
+                    }
+                  }
+                } catch (error) {
+                  recordError(error);
+                }
+                launch();
+                maybeFinish();
+              },
+              (error) => {
+                inFlight -= 1;
+                recordError(error);
+                maybeFinish();
+              },
+            );
+        }
+      } catch (error) {
+        recordError(error);
       }
       maybeFinish();
     };
