@@ -113,6 +113,7 @@ export interface PromptInputProps {
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
   readCanHandleInput?: () => boolean;
+  readIsTurnRunning?: () => boolean;
   consumePriorKey?: () => boolean;
   onShellActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
   chordController?: PromptChordController;
@@ -191,6 +192,7 @@ export const PromptInput = React.memo(function PromptInput({
   onRunCommand,
   onEscape,
   readCanHandleInput,
+  readIsTurnRunning,
   consumePriorKey,
   onShellActiveChange,
   chordController,
@@ -538,6 +540,7 @@ export const PromptInput = React.memo(function PromptInput({
         stashRef,
         innerWidth,
         isTurnRunning,
+        ...(readIsTurnRunning ? { readIsTurnRunning } : {}),
         chordKeys,
         historyArrows,
         historyEntries,

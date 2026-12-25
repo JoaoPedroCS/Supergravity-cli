@@ -172,8 +172,8 @@ export function useAppController(props: AppProps) {
 
   const {
     interactionState,
-    readInteractionState,
     readOwner,
+    readChordArmed,
     dispatch,
     setEffectHandlers,
     overlay,
@@ -423,6 +423,7 @@ export function useAppController(props: AppProps) {
   }, [reconcileKey, dispatch]);
 
   const readCanHandlePromptInput = useCallback(() => canPromptHandleInput(readOwner()), [readOwner]);
+  const readIsTurnRunning = useCallback(() => readLiveFacts().isTurnRunning, [readLiveFacts]);
   const consumeSearchKey = useCallback((): boolean => {
     if (!searchConsumedKeyRef.current) {
       return false;
@@ -442,7 +443,7 @@ export function useAppController(props: AppProps) {
   );
   const chordController = useMemo<PromptChordController>(
     () => ({
-      isArmed: () => readInteractionState().chord.armed,
+      isArmed: readChordArmed,
       arm: () => {
         dispatch({ kind: "arm_chord" });
       },
@@ -450,7 +451,7 @@ export function useAppController(props: AppProps) {
         dispatch({ kind: "disarm_chord" });
       },
     }),
-    [readInteractionState, dispatch],
+    [readChordArmed, dispatch],
   );
   const handlePromptEscape = useCallback(
     (): boolean => dispatch({ kind: "prompt_escape", localConsumed: false }).length > 0,
@@ -693,6 +694,7 @@ export function useAppController(props: AppProps) {
     showStatusNotice,
     handleCopySelection: promptWiring.handleCopySelection,
     readCanHandlePromptInput,
+    readIsTurnRunning,
     consumeSearchKey,
     handleShellActiveChange,
     chordController,

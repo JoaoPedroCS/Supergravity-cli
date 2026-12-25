@@ -50,6 +50,7 @@ export interface MainPromptProps {
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
   readCanHandleInput?: () => boolean;
+  readIsTurnRunning?: () => boolean;
   consumePriorKey?: () => boolean;
   onShellActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
   chordController?: PromptChordController;
@@ -74,6 +75,7 @@ export function MainPrompt({
   onRunCommand,
   onEscape,
   readCanHandleInput,
+  readIsTurnRunning,
   consumePriorKey,
   onShellActiveChange,
   chordController,
@@ -115,6 +117,7 @@ export function MainPrompt({
       {...(onRunCommand ? { onRunCommand } : {})}
       {...(onEscape ? { onEscape } : {})}
       {...(readCanHandleInput ? { readCanHandleInput } : {})}
+      {...(readIsTurnRunning ? { readIsTurnRunning } : {})}
       {...(consumePriorKey ? { consumePriorKey } : {})}
       {...(onShellActiveChange ? { onShellActiveChange } : {})}
       {...(chordController ? { chordController } : {})}

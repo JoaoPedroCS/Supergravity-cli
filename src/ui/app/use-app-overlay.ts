@@ -12,6 +12,7 @@ import {
   type InteractionFacts,
   type InteractionOwner,
   type InteractionState,
+  isChordArmedForFacts,
   isEffectStampCurrent,
   transitionInteraction,
   type UiEffect,
@@ -24,7 +25,7 @@ import type { useSessionActions } from "./use-session-actions.js";
 
 export interface InteractionEffectHandlers {
   clearBannerError: () => void;
-  captureScroll: (query: string) => void;
+  captureScroll: (sessionId: SessionId, query: string) => void;
   restoreScroll: () => void;
   closeSearch: () => void;
   stopLocalCommand: (sessionId: SessionId) => void;
@@ -46,6 +47,7 @@ export interface AppOverlayState {
   interactionState: InteractionState;
   readInteractionState: () => InteractionState;
   readOwner: () => InteractionOwner;
+  readChordArmed: () => boolean;
   dispatch: (event: InteractionEvent) => readonly UiEffect[];
   setEffectHandlers: (handlers: InteractionEffectHandlers) => void;
   overlay: Overlay | null;
@@ -127,7 +129,9 @@ export function useAppOverlayState({
             handlers?.clearBannerError();
             break;
           case "capture_scroll":
-            handlers?.captureScroll(effect.query);
+            if (effect.stamp.sessionId !== null) {
+              handlers?.captureScroll(effect.stamp.sessionId, effect.query);
+            }
             break;
           case "restore_scroll":
             handlers?.restoreScroll();
@@ -198,6 +202,11 @@ export function useAppOverlayState({
     [readInteractionState],
   );
 
+  const readChordArmed = useCallback(
+    (): boolean => isChordArmedForFacts(readInteractionState(), readLiveFactsRef.current()),
+    [readInteractionState],
+  );
+
   const setOverlay = useCallback<Dispatch<SetStateAction<Overlay | null>>>(
     (next) => {
       const currentOverlay = readInteractionState().overlay;
@@ -235,6 +244,7 @@ export function useAppOverlayState({
     interactionState,
     readInteractionState,
     readOwner,
+    readChordArmed,
     dispatch,
     setEffectHandlers,
     overlay: interactionState.overlay,

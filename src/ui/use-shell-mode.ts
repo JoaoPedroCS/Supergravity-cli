@@ -93,6 +93,7 @@ export function useShellMode(args: {
 
   useEffect(
     () => () => {
+      initializedRef.current = false;
       if (!isActive()) return;
       const { sessions: currentSessions, onActiveChange: notify } = latestRef.current;
       const draft = stateRef.current.value;

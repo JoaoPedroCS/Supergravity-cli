@@ -18,13 +18,13 @@ export function TranscriptSearchHost({
   const { search, handleKey, clearConsumedKey, position, count, wrapped, match } = controller;
   useInput(handleKey, { isActive: active });
   useEffect(() => {
-    if (!active) {
+    if (!active || !search) {
       clearConsumedKey();
     }
     return () => {
       clearConsumedKey();
     };
-  }, [active, clearConsumedKey]);
+  }, [active, search, clearConsumedKey]);
   const routineHints = useShowHints();
   if (!search || !active) return null;
   const summary = position + "/" + count + " · " + search.scope + (wrapped ? " · wrapped" : "");

@@ -184,6 +184,7 @@ export interface PromptKeyDispatchDeps {
   stashRef: { readonly current: string | null };
   innerWidth: number;
   isTurnRunning: boolean;
+  readIsTurnRunning?: () => boolean;
   chordKeys: boolean;
   historyArrows: boolean;
   historyEntries: readonly string[];
@@ -223,9 +224,10 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
     case "open_history_search":
       deps.openHistorySearch();
       return;
-    case "escape":
+    case "escape": {
       if (deps.dropdownEscape(current)) return;
-      if (!deps.isTurnRunning && getSelectionRange(current) !== null) {
+      const turnRunning = deps.readIsTurnRunning ? deps.readIsTurnRunning() : deps.isTurnRunning;
+      if (!turnRunning && getSelectionRange(current) !== null) {
         deps.commitState({ ...current, selectionAnchor: null });
         return;
       }
@@ -235,19 +237,22 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
         }
         return;
       }
-      if (deps.isTurnRunning) {
+      if (turnRunning) {
         deps.onCancel();
       } else {
         deps.onEscapeIdle?.();
       }
       return;
-    case "ctrl_x":
-      if (deps.isTurnRunning) deps.onCancel();
+    }
+    case "ctrl_x": {
+      const turnRunning = deps.readIsTurnRunning ? deps.readIsTurnRunning() : deps.isTurnRunning;
+      if (turnRunning) deps.onCancel();
       if (isChordAllowedForOwner(deps.shellActive ? "shell" : "prompt", deps.chordKeys)) {
         deps.armChord();
-        deps.onNotice?.(deps.isTurnRunning ? deps.chordHintRunning : deps.chordHint);
+        deps.onNotice?.(turnRunning ? deps.chordHintRunning : deps.chordHint);
       }
       return;
+    }
     case "open_editor":
       deps.openEditor();
       return;

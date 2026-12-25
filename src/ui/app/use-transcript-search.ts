@@ -1,5 +1,6 @@
 import type { Key } from "ink";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionId } from "../../domain/ids.js";
 import type { SessionState } from "../../types/acp.js";
 import { stripTerminalControls } from "../../util/terminal-text.js";
 import type { ChatStreamHandle, ScrollAnchor } from "../ChatStream.js";
@@ -135,17 +136,16 @@ export function useTranscriptSearch({
   }, [revealToken, sid, matchKey, matchPart, matchEntryId, set]);
 
   const captureAndOpen = useCallback(
-    (query: string) => {
-      if (!sid) return;
+    (sessionId: SessionId, query: string) => {
       set({
-        sessionId: sid,
+        sessionId,
         query,
         scope: "text",
         saved: stream.current?.getScroll() ?? null,
         end: stream.current?.viewEnd() ?? { index: 0 },
       });
     },
-    [sid, set],
+    [set],
   );
 
   const restoreScroll = useCallback(() => {
@@ -212,11 +212,13 @@ export function useTranscriptSearch({
       }
       if (owner !== "search") return;
       if (consumedKeyRef) consumedKeyRef.current = true;
-      const current = read();
-      if (!current) return;
       if (key.escape) {
         dispatch({ kind: "close_search", restoreScroll: true });
-      } else if (key.tab) {
+        return;
+      }
+      const current = read();
+      if (!current) return;
+      if (key.tab) {
         const scope =
           SEARCH_SCOPES[(SEARCH_SCOPES.indexOf(current.scope) + (key.shift ? 2 : 1)) % SEARCH_SCOPES.length]!;
         set({ ...current, scope, selected: undefined });

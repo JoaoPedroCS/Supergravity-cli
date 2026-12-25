@@ -103,6 +103,7 @@ import {
   type InteractionOwner,
   type InteractionState,
   isChordAllowedForOwner,
+  isChordArmedForFacts,
   isEffectStampCurrent,
   isStandaloneShellTrigger,
   transitionInteraction,
@@ -3802,6 +3803,31 @@ describe("interaction state machine and ownership", () => {
     expect(switched.effects).toEqual([]);
   });
 
+  it("evaluates isChordArmedForFacts against live session, turn, and owner before reconcile", () => {
+    const runningFacts = baseFacts({ isTurnRunning: true, turnId: "t-1" });
+    const initial = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+    expect(isChordArmedForFacts(initial, runningFacts)).toBe(false);
+
+    const armed = transitionInteraction(initial, { kind: "arm_chord" }, runningFacts).state;
+    expect(isChordArmedForFacts(armed, runningFacts)).toBe(true);
+    expect(isChordArmedForFacts(armed, baseFacts({ isTurnRunning: false, turnId: null }))).toBe(true);
+
+    // Session switch before reconcile disarms live chord view.
+    expect(isChordArmedForFacts(armed, baseFacts({ sessionId: s2, isTurnRunning: true, turnId: "t-1" }))).toBe(false);
+
+    // New turn start before reconcile disarms live chord view.
+    expect(isChordArmedForFacts(armed, baseFacts({ isTurnRunning: true, turnId: "t-2" }))).toBe(false);
+
+    // Owner changes (overlay, search, shell, permission, ask-question, too-small) or chordKeys=false disarm live view.
+    expect(isChordArmedForFacts({ ...armed, overlay: { kind: "context" } }, runningFacts)).toBe(false);
+    expect(isChordArmedForFacts({ ...armed, search: { sessionId: s1 } }, runningFacts)).toBe(false);
+    expect(isChordArmedForFacts({ ...armed, shellSessionId: s1 }, runningFacts)).toBe(false);
+    expect(isChordArmedForFacts(armed, { ...runningFacts, permissionRequestId: "perm-1" })).toBe(false);
+    expect(isChordArmedForFacts(armed, { ...runningFacts, askQuestionId: "ask-1" })).toBe(false);
+    expect(isChordArmedForFacts(armed, { ...runningFacts, tooSmall: true })).toBe(false);
+    expect(isChordArmedForFacts(armed, { ...runningFacts, chordKeys: false })).toBe(false);
+  });
+
   it("satisfies an independent priority table and declarative invariants across reconciled and pre-reconcile interleavings", () => {
     interface SpecModel {
       facts: InteractionFacts;
@@ -4178,12 +4204,12 @@ describe("interaction state machine and ownership", () => {
       }
     };
 
-    const makeCommand = (choice: number, flag: boolean): fc.Command<SpecModel, RealHarness> => ({
+    const makeCommand = (choice: number, flag: boolean, stale = false): fc.Command<SpecModel, RealHarness> => ({
       check: () => true,
-      toString: () => `op(${choice},${flag ? 1 : 0})`,
+      toString: () => `op(${choice},${flag ? 1 : 0},${stale ? 1 : 0})`,
       run(m, real) {
         m.executed += 1;
-        m.trace.push(`${choice}:${flag ? 1 : 0}`);
+        m.trace.push(`${choice}:${flag ? 1 : 0}:${stale ? 1 : 0}`);
         const toolOverlay = (targetSession: SessionId): Overlay => ({
           kind: "tool_view",
           target: { sessionId: targetSession, entryId: `e-${m.nextId}`, toolCallId: `tc-${m.nextId}` },
@@ -4262,7 +4288,7 @@ describe("interaction state machine and ownership", () => {
             break;
           case 12: {
             const currentId = m.facts.permissionRequestId ?? "perm-missing";
-            const requestId = flag ? currentId : "perm-stale";
+            const requestId = stale ? "perm-stale" : currentId;
             const sessionId = m.facts.sessionId ?? s1;
             dispatchAndVerify(
               m,
@@ -4279,7 +4305,7 @@ describe("interaction state machine and ownership", () => {
             break;
           case 14: {
             const currentId = m.facts.askQuestionId ?? "ask-missing";
-            const requestId = flag ? currentId : "ask-stale";
+            const requestId = stale ? "ask-stale" : currentId;
             const sessionId = m.facts.sessionId ?? s1;
             dispatchAndVerify(
               m,
@@ -4332,7 +4358,9 @@ describe("interaction state machine and ownership", () => {
       },
     });
 
-    const command = fc.tuple(fc.nat(21), fc.boolean()).map(([choice, flag]) => makeCommand(choice, flag));
+    const command = fc
+      .tuple(fc.nat(21), fc.boolean(), fc.boolean())
+      .map(([choice, flag, stale]) => makeCommand(choice, flag, stale));
     const counts: number[] = [];
     const traces: string[][] = [];
     const runModel = (options: ReturnType<typeof modelRunOptions>) =>

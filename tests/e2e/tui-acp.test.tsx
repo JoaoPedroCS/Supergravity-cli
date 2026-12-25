@@ -537,6 +537,115 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it("handles pre-render session switch for Ctrl+T search, Ctrl+X Ctrl+S chord, and Ctrl+X cancel without deadlocks or stale actions", async () => {
+    const heldTurns = new Map<string, (stopReason?: string) => void>();
+    const {
+      server,
+      store,
+      client,
+      sessionId: sessionA,
+      instance,
+    } = await mountRealApp({
+      onSessionPrompt: (msg, child) => {
+        const sidKey = String(msg.params?.sessionId ?? "");
+        heldTurns.set(sidKey, (stopReason = "end_turn") => child.respond(msg.id!, { stopReason }));
+      },
+    });
+    const frame = () => instance.lastFrame() ?? "";
+    const sessionB = await client.createSession(absPath("/workspace/app"));
+    store.appendSystemMessage(sessionB, "beta-needle-marker");
+
+    // 1. Pre-render session switch + Ctrl+T: Find opens on sessionB (no deadlock), typing searches, Esc restores prompt.
+    await act(async () => {
+      store.setActiveSession(sessionB);
+      instance.stdin.write("\x14");
+    });
+    await waitForFrame(frame, (f) => f.includes("Find:"));
+    await writeKeys(instance, ["beta-needle"]);
+    await waitForFrame(frame, (f) => f.includes("Find: beta-needle") && f.includes("1/1"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Find:"));
+    await writeKeys(instance, ["after-esc"]);
+    await waitForFrame(frame, (f) => f.includes("after-esc"));
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("after-esc"));
+
+    // 2. Pre-render session switch after arming Ctrl+X: Ctrl+S must not force-send on the new session.
+    await act(async () => {
+      store.setActiveSession(sessionA!);
+    });
+    await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe(sessionA));
+    await writeKeys(instance, ["draft-on-a"]);
+    await waitForFrame(frame, (f) => f.includes("draft-on-a"));
+    const promptsBeforeChordSwitch = server.prompts.length;
+    await writeKeys(instance, ["\x18"]);
+    await waitForFrame(frame, (f) => f.includes("Ctrl+X pressed"));
+    await act(async () => {
+      store.setActiveSession(sessionB);
+      instance.stdin.write("\x13");
+    });
+    await flushMicrotasks();
+    expect(server.prompts).toHaveLength(promptsBeforeChordSwitch);
+
+    // 2b. Pre-render new turn start after arming Ctrl+X: Ctrl+S must not force-send on the new turn.
+    await writeKeys(instance, ["\x18"]);
+    await waitForFrame(frame, (f) => f.includes("Ctrl+X pressed"));
+    const promptsBeforeNewTurnChord = server.prompts.length;
+    await act(async () => {
+      store.beginTurn(sessionB, "new-turn-started-before-render");
+      instance.stdin.write("\x13");
+    });
+    await flushMicrotasks();
+    expect(server.prompts).toHaveLength(promptsBeforeNewTurnChord);
+    await act(async () => {
+      store.completeTurn(sessionB, "end_turn");
+    });
+    await waitForFast(() => expect(store.getSession(sessionB)?.status).toBe("done"));
+
+    // 3. Pre-render turn completion + Ctrl+X: zero session/cancel RPCs and no "Interrupting…" notice.
+    await act(async () => {
+      store.setActiveSession(sessionA!);
+    });
+    await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe(sessionA));
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("draft-on-a"));
+
+    await typeAndSubmit(instance, "running-turn-a");
+    await waitForFast(() => expect(heldTurns.has(sessionA!)).toBe(true));
+    await waitForFast(() => expect(store.getSession(sessionA!)?.status).toBe("thinking"));
+    const cancelsBeforeDone = server.notifications.filter((n) => n.method === "session/cancel").length;
+    await act(async () => {
+      store.completeTurn(sessionA!, "end_turn");
+      instance.stdin.write("\x18");
+    });
+    await waitForFrame(frame, (f) => f.includes("Ctrl+X pressed"));
+    expect(frame()).not.toContain("Interrupting…");
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(cancelsBeforeDone);
+    await act(async () => {
+      heldTurns.get(sessionA!)?.("end_turn");
+    });
+    heldTurns.clear();
+
+    // 3b. Pre-render switch from running sessionA to idle sessionB + Ctrl+X: zero session/cancel and no "Interrupting…".
+    const pA = client.sendPrompt(sessionA!, "held-turn-a").catch(() => {});
+    await waitForFast(() => expect(heldTurns.has(sessionA!)).toBe(true));
+    await waitForFast(() => expect(store.getSession(sessionA!)?.status).toBe("thinking"));
+    const cancelsBeforeSwitch = server.notifications.filter((n) => n.method === "session/cancel").length;
+    await act(async () => {
+      store.setActiveSession(sessionB);
+      instance.stdin.write("\x18");
+    });
+    await waitForFrame(frame, (f) => f.includes("Ctrl+X pressed"));
+    expect(frame()).not.toContain("Interrupting…");
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(cancelsBeforeSwitch);
+
+    await act(async () => {
+      heldTurns.get(sessionA!)?.("end_turn");
+    });
+    await pA;
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   describe("editing session", () => {
     const UP = "\u001b[A";
 

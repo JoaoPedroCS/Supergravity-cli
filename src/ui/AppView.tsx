@@ -90,6 +90,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     showStatusNotice,
     handleCopySelection,
     readCanHandlePromptInput,
+    readIsTurnRunning,
     consumeSearchKey,
     handleShellActiveChange,
     chordController,
@@ -318,6 +319,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
               shared={sharedPromptProps}
               disabled={!interaction.promptActive}
               readCanHandleInput={readCanHandlePromptInput}
+              readIsTurnRunning={readIsTurnRunning}
               consumePriorKey={consumeSearchKey}
               onShellActiveChange={handleShellActiveChange}
               chordController={chordController}

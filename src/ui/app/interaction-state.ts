@@ -407,6 +407,16 @@ function shouldDisarmChord(
   return facts.turnId !== null && facts.turnId !== chord.turnId;
 }
 
+export function isChordArmedForFacts(
+  state: Pick<InteractionState, "overlay" | "search" | "shellSessionId" | "chord">,
+  facts: Pick<
+    InteractionFacts,
+    "sessionId" | "turnId" | "tooSmall" | "permissionRequestId" | "askQuestionId" | "chordKeys"
+  >,
+): boolean {
+  return state.chord.armed && !shouldDisarmChord(state.chord, deriveInteractionOwner(state, facts), facts);
+}
+
 function openSearchTransition(
   state: InteractionState,
   facts: InteractionFacts,

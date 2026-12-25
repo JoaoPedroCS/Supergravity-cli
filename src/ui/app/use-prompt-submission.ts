@@ -381,7 +381,6 @@ export function usePromptSubmission({
     [
       activeSessionRef,
       store,
-      setOverlay,
       setBannerError,
       buildSlashContext,
       sendPromptNow,
@@ -433,10 +432,10 @@ export function usePromptSubmission({
         targetSessionId !== undefined
           ? (store.getSession(targetSessionId) ?? null)
           : (store.getActiveSession() ?? activeSessionRef.current);
-      const sessionId = session?.sessionId;
-      if (!sessionId) {
+      if (!session || !isSessionTurnRunning(session.status)) {
         return;
       }
+      const sessionId = session.sessionId;
       interruptRef.current = {
         sessionId,
         turnId: session.activeTurn?.id ?? null,
