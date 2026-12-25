@@ -53,6 +53,7 @@ import {
 import { defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { COLOR_SGR, makeSession } from "../helpers/ui.js";
 import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
+import { ensureBuiltCli } from "../helpers/built-cli.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
@@ -97,59 +98,76 @@ function killRecordedFakeAgys(recordFile: string): void {
   }
 }
 
+function createSuiteCleanup() {
+  const disposers = new Set<() => void>();
+  const dirs = new Set<string>();
+  return {
+    trackCleanup(dispose: () => void, exited?: Promise<unknown>): void {
+      let ran = false;
+      const once = () => {
+        if (ran) return;
+        ran = true;
+        disposers.delete(once);
+        try {
+          dispose();
+        } catch {}
+      };
+      disposers.add(once);
+      void exited?.finally(() => {
+        disposers.delete(once);
+      });
+    },
+    trackChild<T extends ChildProcess>(child: T): T {
+      const dispose = () => {
+        disposers.delete(dispose);
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }
+      };
+      disposers.add(dispose);
+      child.once("close", () => {
+        disposers.delete(dispose);
+      });
+      return child;
+    },
+    trackTempDir(dir: string): string {
+      dirs.add(dir);
+      return dir;
+    },
+    flush(): void {
+      for (const dispose of [...disposers]) {
+        dispose();
+      }
+      disposers.clear();
+      for (const dir of [...dirs]) {
+        killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+      }
+      dirs.clear();
+    },
+  };
+}
+
+const suiteCleanup = createSuiteCleanup();
+const { trackCleanup, trackChild, trackTempDir } = suiteCleanup;
+afterAll(() => {
+  suiteCleanup.flush();
+});
+
 describe("CLI real subprocess & terminal contract", () => {
-  const tempDirs: string[] = [];
-  const children: ChildProcess[] = [];
-  const builtCliRoot = path.resolve(__dirname, `../../node_modules/.cache/sgy-built-cli-${process.pid}`);
-  let builtCliEntry: string | undefined;
-
   function getBuiltCliEntry(): string {
-    if (!builtCliEntry) {
-      execFileSync(
-        process.execPath,
-        [
-          path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"),
-          "-p",
-          path.resolve(__dirname, "../../tsconfig.json"),
-          "--outDir",
-          path.join(builtCliRoot, "dist"),
-        ],
-        { stdio: "ignore" },
-      );
-      fs.copyFileSync(path.resolve(__dirname, "../../package.json"), path.join(builtCliRoot, "package.json"));
-      builtCliEntry = path.join(builtCliRoot, "dist", "cli.js");
-    }
-    return builtCliEntry;
+    return ensureBuiltCli().cliEntry;
   }
-
-  afterAll(() => {
-    if (builtCliEntry) {
-      fs.rmSync(builtCliRoot, { recursive: true, force: true });
-      builtCliEntry = undefined;
-    }
-  });
 
   afterEach(() => {
     vi.restoreAllMocks();
     process.exitCode = undefined;
-    while (children.length > 0) {
-      const child = children.pop()!;
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill("SIGKILL");
-        } catch {}
-      }
-    }
-    while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-    }
   });
 
   function makeEnv(extra: Record<string, string | undefined> = {}) {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-e2e-"));
-    tempDirs.push(tmp);
+    const tmp = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-e2e-")));
     const binDir = path.join(tmp, "bin");
     const stateHome = path.join(tmp, "state");
     fs.mkdirSync(binDir, { recursive: true });
@@ -192,7 +210,7 @@ describe("CLI real subprocess & terminal contract", () => {
       entry?: string;
     } = {},
   ): PtySession {
-    const entry = options.entry ?? CLI_ENTRY;
+    const entry = options.entry ?? getBuiltCliEntry();
     const nodeArgs = options.nodeArgs ?? [];
     const session = createPtySession({
       command: process.execPath,
@@ -203,7 +221,7 @@ describe("CLI real subprocess & terminal contract", () => {
       ...(options.jobControl !== undefined ? { jobControl: options.jobControl } : {}),
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
     });
-    children.push(session.relay.child);
+    trackCleanup(() => session.dispose(), session.relay.exited);
     return session;
   }
 
@@ -266,7 +284,7 @@ describe("CLI real subprocess & terminal contract", () => {
     argv: string[],
     env: NodeJS.ProcessEnv,
     nodeArgs: string[] = [],
-    entry = CLI_ENTRY,
+    entry = getBuiltCliEntry(),
     cwd?: string,
   ) {
     const relay = spawnPtyRelay({
@@ -275,7 +293,7 @@ describe("CLI real subprocess & terminal contract", () => {
       env,
       cwd,
     });
-    children.push(relay.child);
+    trackCleanup(() => relay.dispose(), relay.exited);
     return {
       child: relay.child,
       getStdout: relay.getStdout,
@@ -288,6 +306,7 @@ describe("CLI real subprocess & terminal contract", () => {
       fg: relay.fg,
       bg: relay.bg,
       resize: relay.resizeNowait,
+      dispose: relay.dispose,
     };
   }
 
@@ -298,7 +317,7 @@ describe("CLI real subprocess & terminal contract", () => {
         if (draft) expect(frame).toContain(draft);
         else expect(frame).toMatch(/> +(?:\/ *commands|\? for help)/);
       },
-      { timeout: 10_000 },
+      { timeout: 10_000, interval: 10 },
     );
     if (!draft) await proc.waitForRawMode();
   }
@@ -309,7 +328,7 @@ describe("CLI real subprocess & terminal contract", () => {
       entry.endsWith(".ts") ? [...nodeArgs, "--import", TSX_LOADER, entry, ...argv] : [...nodeArgs, entry, ...argv],
       { env, ...(cwd ? { cwd } : {}), stdio: ["pipe", "pipe", "pipe"] },
     );
-    children.push(child);
+    trackChild(child);
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (d) => {
@@ -420,7 +439,7 @@ describe("CLI real subprocess & terminal contract", () => {
         ],
         { env, stdio: ["pipe", "pipe", "pipe"] },
       );
-      children.push(child);
+      trackChild(child);
       let out = "";
       let err = "";
       child.stdout.on("data", (d) => {
@@ -521,8 +540,7 @@ describe("CLI real subprocess & terminal contract", () => {
         [[], ["--help"], ["--version"], ["-v", "stray"]].map((prefix) => ({ ...r, prefix })),
       ),
     )("$row, even alongside $prefix", async ({ argv, message, prefix }) => {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-args-"));
-      tempDirs.push(tmp);
+      const tmp = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-args-")));
       fs.writeFileSync(path.join(tmp, "file.txt"), "x");
       if (isPosix) fs.symlinkSync(path.join(tmp, "gone"), path.join(tmp, "broken"));
       const errs: string[] = [];
@@ -550,8 +568,7 @@ describe("CLI real subprocess & terminal contract", () => {
     });
 
     it.runIf(isPosix && process.getuid?.() !== 0)("a folder that cannot be opened", async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-denied-"));
-      tempDirs.push(dir);
+      const dir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-denied-")));
       fs.chmodSync(dir, 0o000);
       try {
         const errs: string[] = [];
@@ -570,8 +587,7 @@ describe("CLI real subprocess & terminal contract", () => {
     });
 
     it.runIf(!isPosix)("a folder whose ACL denies listing it", async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-denied-"));
-      tempDirs.push(dir);
+      const dir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-denied-")));
       execFileSync("icacls", [dir, "/deny", "*S-1-1-0:(RD)"]);
       try {
         const errs: string[] = [];
@@ -649,7 +665,7 @@ describe("CLI real subprocess & terminal contract", () => {
 
   function runNodeProbe(args: string[], timeoutMs = 15_000) {
     const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
-    children.push(child);
+    trackChild(child);
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (d) => {
@@ -898,8 +914,7 @@ t.dispose();`,
     expect(source.entry).toBe(CLI_ENTRY);
     expect(source.nodeArgs).toEqual(["--import", TSX_LOADER]);
 
-    const fakeRepo = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-target-"));
-    tempDirs.push(fakeRepo);
+    const fakeRepo = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-target-")));
     expect(() => resolveProjectCliTarget("dist", fakeRepo)).toThrow(/npm run build/);
 
     fs.mkdirSync(path.join(fakeRepo, "dist"), { recursive: true });
@@ -911,7 +926,7 @@ t.dispose();`,
     });
   });
 
-  describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
+  describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", { concurrent: true }, () => {
     it.each([
       ["save", "\r"],
       ["skip", "\u001b"],
@@ -989,6 +1004,7 @@ t.dispose();`,
       expect(await proc.ping()).toBe("pong");
       proc.child.stdin?.write(`send ${Buffer.from("x\n").toString("hex")}\n`);
       await opened;
+      proc.dispose();
     });
 
     it.each([
@@ -1058,7 +1074,13 @@ t.dispose();`,
       const { tmp: rawTmp, env, recordFile } = makeEnv();
       const tmp = fs.realpathSync(rawTmp);
       const { argv, cwd, expected } = setup(tmp);
-      const proc = spawnCliTty(argv, { ...gitEnvFor(tmp, env), FAKE_AGY_RECORD_FILE: recordFile }, [], CLI_ENTRY, cwd);
+      const proc = spawnCliTty(
+        argv,
+        { ...gitEnvFor(tmp, env), FAKE_AGY_RECORD_FILE: recordFile },
+        [],
+        getBuiltCliEntry(),
+        cwd,
+      );
       const records = () =>
         (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "")
           .split("\n")
@@ -1149,7 +1171,7 @@ t.dispose();`,
 
     it("the import trace sees Ink, React and the ACP SDK on a normal start", async () => {
       const { env } = makeEnv();
-      const run = spawnCliTty([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" }, ["--import", IMPORT_TRACE]);
+      const run = spawnCliTty([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" }, ["--import", IMPORT_TRACE], CLI_ENTRY);
       expect((await run.exited).code).toBe(1);
       for (const module of ["ink", "react", "@agentclientprotocol/sdk"]) {
         expect(run.getStderr()).toContain(`IMPORT_TRACE ${module}`);
@@ -1818,7 +1840,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         rows: 8,
         secrets: [secret],
       });
-      children.push(session.relay.child);
+      trackCleanup(() => session.dispose(), session.relay.exited);
       try {
         const initial = await session.waitForText("READY", { timeoutMs: 5000 });
         expect(initial.lines[0]).toContain("READY");
@@ -1883,7 +1905,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         cols: 40,
         rows: 6,
       });
-      children.push(syncSession.relay.child);
+      trackCleanup(() => syncSession.dispose(), syncSession.relay.exited);
       try {
         await expect(syncSession.waitForIdle()).rejects.toThrow(/requires a scenario-specific/);
         await syncSession.waitForRawMode();
@@ -1926,7 +1948,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         cols: 40,
         rows: 6,
       });
-      children.push(dumbSession.relay.child);
+      trackCleanup(() => dumbSession.dispose(), dumbSession.relay.exited);
       try {
         const snap = await dumbSession.waitForIdle({ text: "DUMB_READY", quietMs: 100, timeoutMs: 5000 });
         expect(snap.syncFrames).toBe(0);
@@ -1968,7 +1990,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         cols: 54,
         rows: 14,
       });
-      children.push(session.relay.child);
+      trackCleanup(() => session.dispose(), session.relay.exited);
       try {
         const startSnap = await session.waitForText("SIZE=54x14", { timeoutMs: 5000 });
         expect(startSnap.cols).toBe(54);
@@ -2166,8 +2188,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         expect(fs.statSync(daemon.socketDir).mode & 0o777).toBe(0o700);
         expect(fs.statSync(daemon.socketPath).mode & 0o777).toBe(0o600);
 
-        const occupiedDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgyp-occ-"));
-        tempDirs.push(occupiedDir);
+        const occupiedDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgyp-occ-")));
         fs.chmodSync(occupiedDir, 0o700);
         const occupiedPath = path.join(occupiedDir, "taken.sock");
         fs.writeFileSync(occupiedPath, "keep-me");
@@ -2177,8 +2198,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         });
         expect(fs.readFileSync(occupiedPath, "utf8")).toBe("keep-me");
 
-        const insecureDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgyp-pub-"));
-        tempDirs.push(insecureDir);
+        const insecureDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgyp-pub-")));
         fs.chmodSync(insecureDir, 0o755);
         await expect(
           startPilotDaemon({ socketPath: path.join(insecureDir, "p.sock"), signals: false }),
@@ -2386,7 +2406,7 @@ setInterval(() => {}, 10000);
       const child = spawn(process.execPath, ["--import", TSX_LOADER, pilotEntry, "mcp"], {
         stdio: ["pipe", "pipe", "pipe"],
       });
-      children.push(child);
+      trackChild(child);
       let stdout = "";
       child.stdout?.setEncoding("utf8");
       child.stdout?.on("data", (chunk: string) => {
@@ -2498,8 +2518,7 @@ setInterval(() => {}, 10000);
         expect(full.content).not.toContain("\u001b");
         expect(full.content).toContain("[redacted]");
 
-        const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-outside-"));
-        tempDirs.push(outsideDir);
+        const outsideDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-outside-")));
         const outsideFile = path.join(outsideDir, "secret.txt");
         fs.writeFileSync(outsideFile, "OUTSIDE_SECRET_CONTENT");
         fs.symlinkSync(outsideFile, path.join(dbg.stateDir, "debug-9999.jsonl"));
@@ -2543,7 +2562,7 @@ setInterval(() => {}, 10000);
         expect(driver.listSessions()).toEqual([]);
 
         const bystander = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { stdio: "ignore" });
-        children.push(bystander);
+        trackChild(bystander);
         try {
           const hung = await driver.launch({
             cols: 80,
@@ -2604,11 +2623,11 @@ setInterval(() => {}, 10000);
         await driver.disposeAll();
       }
 
-      getBuiltCliEntry();
+      const builtTarget = ensureBuiltCli();
       const smokeOut: string[] = [];
       const smokeErr: string[] = [];
       const smokeCode = await runPilotCli(["smoke"], {
-        repoRoot: builtCliRoot,
+        repoRoot: builtTarget.rootDir,
         stdout: { write: (c) => (smokeOut.push(String(c)), true) },
         stderr: { write: (c) => (smokeErr.push(String(c)), true) },
         signals: false,
@@ -2708,8 +2727,7 @@ setInterval(() => {}, 10000);
     }, async () => {
       const driver = createPilotDriver();
       try {
-        const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-diff-pty-"));
-        tempDirs.push(repoDir);
+        const repoDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-diff-pty-")));
         const gitEnv = {
           ...gitEnvFor(repoDir),
           GIT_AUTHOR_NAME: "Test",
@@ -2788,14 +2806,15 @@ setInterval(() => {}, 10000);
         expect(permSnap.text).toContain("Allow always");
         for (const line of permSnap.lines) expect(cellWidth(line)).toBeLessThanOrEqual(80);
 
-        const dismissPerm = await driver.sendKeys({ sessionId: permSession.sessionId, keys: ["Escape"] });
-        const postDismiss = await driver.waitForIdle({
-          sessionId: permSession.sessionId,
-          regex: "> +(?:\\/ *commands|\\? for help)",
-          afterMark: dismissPerm.mark,
-          timeoutMs: 10_000,
-        });
-        expect(postDismiss.text).not.toContain("Allow once");
+        await driver.sendKeys({ sessionId: permSession.sessionId, keys: ["Escape"] });
+        await vi.waitFor(
+          async () => {
+            const postDismiss = await driver.snapshot({ sessionId: permSession.sessionId });
+            expect(postDismiss.text).not.toContain("Allow once");
+            expect(postDismiss.text).toMatch(PROMPT_PLACEHOLDER_RE);
+          },
+          { timeout: 10_000 },
+        );
         await driver.signal({ sessionId: permSession.sessionId, signal: "SIGTERM" });
         await driver.assertCleanExit({
           sessionId: permSession.sessionId,
@@ -2896,12 +2915,14 @@ setInterval(() => {}, 10000);
           sessionId: launched.sessionId,
           keys: ["Right", "Enter"],
         });
-        await pilot.waitForText({
+        const effortApplied = await pilot.waitForText({
           sessionId: launched.sessionId,
-          regex: "> +(?:\\/ *commands|\\? for help)",
+          text: "Gemini 4 Neon · high",
           afterMark: pickHigh.mark,
+          region: { top: 0, left: 0, height: 4, width: 80 },
           timeoutMs: 5_000,
         });
+        expect(effortApplied.text).not.toContain("Effort —");
 
         const termTurnStart = performance.now();
         const sendPrompt = await pilot.sendKeys({
@@ -3065,8 +3086,7 @@ setInterval(() => {}, 10000);
   });
 
   it("overlaps startup checks, starts quota before agy is ready, and skips a redundant or failing defaultEffort", async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-startup-"));
-    tempDirs.push(stateDir);
+    const stateDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-startup-")));
     const fakeRender = () =>
       ({
         unmount: () => {},
@@ -3215,8 +3235,7 @@ setInterval(() => {}, 10000);
   });
 
   it("gives the App the project root and the launch folder separately, and opens the first session in the launch folder", async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-folders-"));
-    tempDirs.push(stateDir);
+    const stateDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-folders-")));
     const server = new FakeAgyServer();
     const props: Array<{ workspaceRoot?: string; launchFolder?: string }> = [];
     const fakeRender = () =>
@@ -3262,8 +3281,7 @@ setInterval(() => {}, 10000);
   });
 
   it("wires TTY alternate-screen, double Ctrl+C exit 130, quota disposal before client.stop(), and stats.jsonl durability", async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-tty-"));
-    tempDirs.push(stateDir);
+    const stateDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-tty-")));
     const events: string[] = [];
     fs.mkdirSync(path.join(stateDir, "supergravity"));
     fs.writeFileSync(path.join(stateDir, "supergravity", "config.json"), "{}");
@@ -3668,8 +3686,7 @@ setInterval(() => {}, 10000);
     );
 
     it("stops the client when setup fails after it was created", async () => {
-      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-abort-"));
-      tempDirs.push(stateDir);
+      const stateDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-abort-")));
       const server = new FakeAgyServer();
       const stop = vi.fn();
       const quotaDispose = vi.fn();
@@ -5068,20 +5085,9 @@ describe("bootstrapEngine lifecycle", () => {
   });
 });
 
-describe("bounded session driver with fake agy on PATH", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
-
+describe.concurrent("bounded session driver with fake agy on PATH", () => {
   function makeFakeAgyEnv(extra: Record<string, string | undefined> = {}) {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-driver-e2e-"));
-    tempDirs.push(tmp);
+    const tmp = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-driver-e2e-")));
     const binDir = path.join(tmp, "bin");
     const outerStateHome = path.join(tmp, "outer-state");
     fs.mkdirSync(binDir, { recursive: true });
@@ -5311,22 +5317,12 @@ describe("bounded session driver with fake agy on PATH", () => {
   });
 });
 
-describe("headless runner command (scripts/headless-runner.ts)", () => {
-  const tempDirs: string[] = [];
+describe.concurrent("headless runner command (scripts/headless-runner.ts)", () => {
   const HEADLESS_ENTRY = path.resolve(__dirname, "../../scripts/headless-runner.ts");
   const REPO_ROOT = path.resolve(__dirname, "../..");
 
-  afterEach(() => {
-    while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
-
   function makeFakeAgyEnv(extra: Record<string, string | undefined> = {}) {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-headless-e2e-"));
-    tempDirs.push(tmp);
+    const tmp = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-headless-e2e-")));
     const binDir = path.join(tmp, "bin");
     const outerStateHome = path.join(tmp, "outer-state");
     fs.mkdirSync(binDir, { recursive: true });
@@ -5348,22 +5344,41 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
     return { tmp, recordFile, env };
   }
 
-  function runHeadlessProc(args: string[], env: NodeJS.ProcessEnv, viaNpm = false) {
-    if (viaNpm) {
-      const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
-      return spawnSync(npmCmd, ["--silent", "run", "headless", "--", ...args], {
+  function runHeadlessProc(
+    args: string[],
+    env: NodeJS.ProcessEnv,
+    viaNpm = false,
+  ): Promise<{ status: number | null; stdout: Buffer; stderr: Buffer }> {
+    const cmd = viaNpm ? (process.platform === "win32" ? "npm.cmd" : "npm") : process.execPath;
+    const spawnArgs = viaNpm
+      ? ["--silent", "run", "headless", "--", ...args]
+      : ["--import", TSX_LOADER, HEADLESS_ENTRY, ...args];
+    return new Promise((resolve, reject) => {
+      const child = spawn(cmd, spawnArgs, {
         cwd: REPO_ROOT,
         env,
-        encoding: "buffer",
-        timeout: 25_000,
-        ...(process.platform === "win32" ? { shell: true } : {}),
+        stdio: ["ignore", "pipe", "pipe"],
+        ...(viaNpm && process.platform === "win32" ? { shell: true } : {}),
       });
-    }
-    return spawnSync(process.execPath, ["--import", TSX_LOADER, HEADLESS_ENTRY, ...args], {
-      cwd: REPO_ROOT,
-      env,
-      encoding: "buffer",
-      timeout: 25_000,
+      trackChild(child);
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, 25_000);
+      timer.unref?.();
+      child.stdout?.on("data", (chunk: Buffer) => outChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      child.stderr?.on("data", (chunk: Buffer) => errChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.once("close", (status) => {
+        clearTimeout(timer);
+        resolve({ status, stdout: Buffer.concat(outChunks), stderr: Buffer.concat(errChunks) });
+      });
     });
   }
 
@@ -5414,7 +5429,7 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
     const workspace = path.join(tmp, "work");
     fs.mkdirSync(workspace);
 
-    const res = runHeadlessProc(
+    const res = await runHeadlessProc(
       [
         "-p",
         "ping",
@@ -5502,14 +5517,14 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
 
   it("parses NDJSON cleanly in order with stderr warnings and split multi-byte UTF-8 output", {
     timeout: 30_000,
-  }, () => {
+  }, async () => {
     const { env } = makeFakeAgyEnv({
       FAKE_AGY_SPLIT_UTF8: "1",
       FAKE_AGY_PROMPT_REPLY: "héllo 🚀 世界",
       FAKE_AGY_STDERR_WARNING: "warning: noisy stderr from agy",
     });
 
-    const res = runHeadlessProc(["-p", "utf8 check", "--json"], env);
+    const res = await runHeadlessProc(["-p", "utf8 check", "--json"], env);
     expect(res.status).toBe(0);
     const stdoutText = res.stdout.toString("utf8");
     expect(stdoutText).not.toContain("\uFFFD");
@@ -5578,9 +5593,9 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
   ])(
     "subprocess outcome: $name",
     { timeout: 30_000 },
-    ({ args, extraEnv, expectedExit, expectPromptText, expectNoPrompt }) => {
+    async ({ args, extraEnv, expectedExit, expectPromptText, expectNoPrompt }) => {
       const { recordFile, env } = makeFakeAgyEnv(extraEnv);
-      const res = runHeadlessProc(args, env);
+      const res = await runHeadlessProc(args, env);
       expect(res.status).toBe(expectedExit);
 
       const events = parseNdjsonEvents(res.stdout.toString("utf8"));
@@ -5676,7 +5691,7 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
       expectCancelledPerm,
     }) => {
       const { recordFile, env } = makeFakeAgyEnv(extraEnv);
-      const res = runHeadlessProc(args, env);
+      const res = await runHeadlessProc(args, env);
       expect(res.status).toBe(expectedExit);
 
       const events = parseNdjsonEvents(res.stdout.toString("utf8"));
@@ -5738,7 +5753,7 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
       "plan",
     ];
 
-    const procRes = runHeadlessProc(args, env);
+    const procRes = await runHeadlessProc(args, env);
     expect(procRes.status).toBe(0);
     const procEvents = parseNdjsonEvents(procRes.stdout.toString("utf8"));
     const procFinal = procEvents.at(-1) as HeadlessResultEvent;
@@ -5811,8 +5826,7 @@ describe("headless runner command (scripts/headless-runner.ts)", () => {
       signals: false,
     });
     const started1 = await d1.start();
-    const persistedStateHome = started1.stateHome;
-    tempDirs.push(persistedStateHome);
+    const persistedStateHome = trackTempDir(started1.stateHome);
     await d1.send("persist me");
     await d1.stop({ keepState: true, keepWorkspace: true });
 

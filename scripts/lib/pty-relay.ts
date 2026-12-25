@@ -243,7 +243,7 @@ def drain_outputs():
 while fds:
     w_fds = [master] if (write_buf and master in fds) else []
     try:
-        r, w, _ = select.select(fds, w_fds, [], 0.2)
+        r, w, _ = select.select(fds, w_fds, [], 0.015)
     except InterruptedError:
         continue
     if master in w and write_buf:
@@ -367,7 +367,14 @@ except OSError:
 sys.exit(exit_code)
 `;
 
-let cachedDefaultPython3: string | null | undefined;
+const cachedPython3ByPath = new Map<string, string | null>();
+
+function pythonPathCacheKey(env?: NodeJS.ProcessEnv): string {
+  const source = env ?? process.env;
+  if (source.PATH !== undefined) return source.PATH;
+  const key = Object.keys(source).find((entry) => entry.toLowerCase() === "path");
+  return (key ? source[key] : undefined) ?? "";
+}
 
 export function hasPython3(env?: NodeJS.ProcessEnv): boolean {
   try {
@@ -379,12 +386,13 @@ export function hasPython3(env?: NodeJS.ProcessEnv): boolean {
 }
 
 export function resolvePython3(env?: NodeJS.ProcessEnv): string {
-  const useCache = env === undefined;
-  if (useCache && cachedDefaultPython3 !== undefined) {
-    if (cachedDefaultPython3 === null) {
+  const cacheKey = pythonPathCacheKey(env);
+  if (cachedPython3ByPath.has(cacheKey)) {
+    const cached = cachedPython3ByPath.get(cacheKey) ?? null;
+    if (cached === null) {
       throw new Error("python3 is required for the POSIX PTY relay");
     }
-    return cachedDefaultPython3;
+    return cached;
   }
   const result = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
     encoding: "utf8",
@@ -393,9 +401,7 @@ export function resolvePython3(env?: NodeJS.ProcessEnv): string {
   });
   const resolved =
     result.error === undefined && result.status === 0 && result.stdout.trim().length > 0 ? result.stdout.trim() : null;
-  if (useCache) {
-    cachedDefaultPython3 = resolved;
-  }
+  cachedPython3ByPath.set(cacheKey, resolved);
   if (resolved === null) {
     throw new Error("python3 is required for the POSIX PTY relay");
   }

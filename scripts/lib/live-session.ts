@@ -756,11 +756,58 @@ function drainBufferedInput(input: Readable): void {
   }
 }
 
+export interface SharedPermissionTimeouts {
+  promptTimeoutMs: number;
+  decisionTimeoutMs: number;
+}
+
+export function resolveSharedPermissionTimeouts(
+  baseTimeoutMs: number | undefined,
+  activeConcurrency: number,
+): SharedPermissionTimeouts {
+  const promptTimeoutMs = baseTimeoutMs ?? LIVE_PERMISSION_DECISION_TIMEOUT_MS;
+  const factor = Number.isInteger(activeConcurrency) && activeConcurrency > 1 ? activeConcurrency : 1;
+  return {
+    promptTimeoutMs,
+    decisionTimeoutMs: promptTimeoutMs * factor,
+  };
+}
+
+function racePermissionDecisionWithAbort(
+  promise: Promise<DriverPermissionDecision>,
+  signals: readonly (AbortSignal | undefined)[],
+): Promise<DriverPermissionDecision> {
+  const active = signals.filter((sig): sig is AbortSignal => sig !== undefined);
+  if (active.length === 0) return promise;
+  if (active.some((sig) => sig.aborted)) {
+    void promise.catch(() => {});
+    return Promise.resolve({ action: "refuse", reason: "Permission supervisor aborted" });
+  }
+  return new Promise<DriverPermissionDecision>((resolve, reject) => {
+    let done = false;
+    const finish = (fn: () => void) => {
+      if (done) return;
+      done = true;
+      for (const sig of active) sig.removeEventListener("abort", onAbort);
+      fn();
+    };
+    const onAbort = () => {
+      finish(() => resolve({ action: "refuse", reason: "Permission supervisor aborted" }));
+    };
+    for (const sig of active) sig.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (decision) => finish(() => resolve(decision)),
+      (error) => finish(() => reject(error)),
+    );
+  });
+}
+
 export interface TerminalPermissionSupervisorOptions {
   workspaceDir: string | ((request: DriverPermissionProposal) => string | null);
   allowedRelativePaths?: readonly string[];
   permissionPolicy?: SupervisedPermissionPolicyResolver;
   isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
+  permissionLock?: { run<T>(fn: () => Promise<T>): Promise<T>; isLocked?(): boolean };
   input?: TtyReadable;
   output?: TtyWritable;
   timeoutMs?: number;
@@ -779,26 +826,44 @@ export function createTerminalPermissionSupervisor(
   const timeoutMs = options.timeoutMs ?? LIVE_PERMISSION_DECISION_TIMEOUT_MS;
   let queue: Promise<void> = Promise.resolve();
 
-  const evaluate = async (request: DriverPermissionProposal): Promise<DriverPermissionDecision> => {
-    if (options.signal?.aborted) {
+  const isAborted = (requestSignal?: AbortSignal): boolean =>
+    Boolean(options.signal?.aborted || requestSignal?.aborted);
+
+  const reportAutoRefusal = (request: DriverPermissionProposal, reasonCode: string): void => {
+    if (options.permissionLock?.isLocked?.()) {
+      void options.permissionLock.run(async () => {
+        if (!options.signal?.aborted) {
+          emitAutoRefusal(output, request, reasonCode);
+        }
+      });
+      return;
+    }
+    emitAutoRefusal(output, request, reasonCode);
+  };
+
+  const evaluate = async (
+    request: DriverPermissionProposal,
+    requestSignal?: AbortSignal,
+  ): Promise<DriverPermissionDecision> => {
+    if (isAborted(requestSignal)) {
       return { action: "refuse", reason: "Permission supervisor aborted" };
     }
 
     if (options.isSessionAllowed && !options.isSessionAllowed(request)) {
-      emitAutoRefusal(output, request, "session_not_allowed");
+      reportAutoRefusal(request, "session_not_allowed");
       return { action: "refuse", reason: "Session is not permitted to approve this request" };
     }
 
     const allowOnce = selectAllowOnceOption(request.options);
     if (!allowOnce) {
-      emitAutoRefusal(output, request, "no_allow_once");
+      reportAutoRefusal(request, "no_allow_once");
       return { action: "refuse", reason: "No allow_once permission option available" };
     }
 
     const workspaceDir =
       typeof options.workspaceDir === "function" ? options.workspaceDir(request) : options.workspaceDir;
     if (!workspaceDir) {
-      emitAutoRefusal(output, request, "no_workspace");
+      reportAutoRefusal(request, "no_workspace");
       return { action: "refuse", reason: "No workspace directory available for permission target" };
     }
 
@@ -812,7 +877,7 @@ export function createTerminalPermissionSupervisor(
       const candidate =
         typeof options.permissionPolicy === "function" ? options.permissionPolicy(request) : options.permissionPolicy;
       if (candidate === null) {
-        emitAutoRefusal(output, request, "policy_denied");
+        reportAutoRefusal(request, "policy_denied");
         return { action: "refuse", reason: "Permission request rejected by supervisor policy" };
       }
       resolvedPolicy =
@@ -823,88 +888,106 @@ export function createTerminalPermissionSupervisor(
 
     const resolution = resolveSupervisedPermissionSubject(request, workspaceDir, resolvedPolicy);
     if (!resolution.ok) {
-      emitAutoRefusal(output, request, resolution.reason);
+      reportAutoRefusal(request, resolution.reason);
       return { action: "refuse", reason: `Rejected permission target: ${resolution.reason}` };
     }
 
-    if (input.destroyed || input.readableEnded) {
-      emitAutoRefusal(output, request, "input_closed");
-      return { action: "refuse", reason: "Terminal input closed before permission decision" };
+    if (isAborted(requestSignal)) {
+      return { action: "refuse", reason: "Permission supervisor aborted" };
     }
 
-    drainBufferedInput(input);
-    const challenge = crypto.randomBytes(3).toString("hex");
-    const wasFlowing = input.readableFlowing === true;
+    const promptUser = async (): Promise<DriverPermissionDecision> => {
+      if (isAborted(requestSignal)) {
+        return { action: "refuse", reason: "Permission supervisor aborted" };
+      }
+      if (input.destroyed || input.readableEnded) {
+        emitAutoRefusal(output, request, "input_closed");
+        return { action: "refuse", reason: "Terminal input closed before permission decision" };
+      }
 
-    return await new Promise<DriverPermissionDecision>((resolve) => {
-      let buffer = "";
-      let settled = false;
+      drainBufferedInput(input);
+      const challenge = crypto.randomBytes(3).toString("hex");
+      const wasFlowing = input.readableFlowing === true;
 
-      const finish = (decision: DriverPermissionDecision) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        input.removeListener("data", onData);
-        input.removeListener("end", onClose);
-        input.removeListener("close", onClose);
-        input.removeListener("error", onClose);
-        options.signal?.removeEventListener("abort", onAbort);
+      return await new Promise<DriverPermissionDecision>((resolve) => {
+        let buffer = "";
+        let settled = false;
+
+        const finish = (decision: DriverPermissionDecision) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          input.removeListener("data", onData);
+          input.removeListener("end", onClose);
+          input.removeListener("close", onClose);
+          input.removeListener("error", onClose);
+          options.signal?.removeEventListener("abort", onAbort);
+          requestSignal?.removeEventListener("abort", onAbort);
+          if (!wasFlowing) {
+            input.pause?.();
+            input.unref?.();
+          }
+          resolve(decision);
+        };
+
+        const onData = (chunk: Buffer | string) => {
+          buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+          const nl = buffer.indexOf("\n");
+          if (nl === -1) return;
+          const answer = buffer.slice(0, nl).replace(/\r$/, "").trim().toLowerCase();
+          if (answer === challenge) {
+            finish({ action: "approve", optionId: allowOnce.optionId });
+          } else {
+            finish({ action: "refuse", reason: "Permission request refused by terminal supervisor" });
+          }
+        };
+
+        const onClose = () => {
+          finish({ action: "refuse", reason: "Terminal input closed before permission decision" });
+        };
+
+        const onAbort = () => {
+          finish({ action: "refuse", reason: "Permission supervisor aborted" });
+        };
+
+        const timer = setTimeout(() => {
+          finish({ action: "refuse", reason: `Terminal permission prompt timed out after ${timeoutMs}ms` });
+        }, timeoutMs);
+        timer.unref?.();
+
+        input.on("data", onData);
+        input.once("end", onClose);
+        input.once("close", onClose);
+        input.once("error", onClose);
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+        requestSignal?.addEventListener("abort", onAbort, { once: true });
         if (!wasFlowing) {
-          input.pause?.();
-          input.unref?.();
+          input.ref?.();
         }
-        resolve(decision);
-      };
-
-      const onData = (chunk: Buffer | string) => {
-        buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-        const nl = buffer.indexOf("\n");
-        if (nl === -1) return;
-        const answer = buffer.slice(0, nl).replace(/\r$/, "").trim().toLowerCase();
-        if (answer === challenge) {
-          finish({ action: "approve", optionId: allowOnce.optionId });
-        } else {
-          finish({ action: "refuse", reason: "Permission request refused by terminal supervisor" });
+        input.resume?.();
+        try {
+          output.write(formatPermissionPrompt(request, resolution.subject, challenge));
+        } catch {
+          finish({ action: "refuse", reason: "Terminal output closed before permission decision" });
         }
-      };
+      });
+    };
 
-      const onClose = () => {
-        finish({ action: "refuse", reason: "Terminal input closed before permission decision" });
-      };
-
-      const onAbort = () => {
-        finish({ action: "refuse", reason: "Permission supervisor aborted" });
-      };
-
-      const timer = setTimeout(() => {
-        finish({ action: "refuse", reason: `Terminal permission prompt timed out after ${timeoutMs}ms` });
-      }, timeoutMs);
-      timer.unref?.();
-
-      input.on("data", onData);
-      input.once("end", onClose);
-      input.once("close", onClose);
-      input.once("error", onClose);
-      options.signal?.addEventListener("abort", onAbort, { once: true });
-      if (!wasFlowing) {
-        input.ref?.();
-      }
-      input.resume?.();
-      try {
-        output.write(formatPermissionPrompt(request, resolution.subject, challenge));
-      } catch {
-        finish({ action: "refuse", reason: "Terminal output closed before permission decision" });
-      }
-    });
+    return options.permissionLock
+      ? await racePermissionDecisionWithAbort(options.permissionLock.run(promptUser), [options.signal, requestSignal])
+      : await promptUser();
   };
 
-  return (request) => {
-    const run = queue.then(() => evaluate(request));
+  return (request, requestSignal) => {
+    if (isAborted(requestSignal)) {
+      return Promise.resolve({ action: "refuse", reason: "Permission supervisor aborted" });
+    }
+    const run = queue.then(() => evaluate(request, requestSignal));
     queue = run.then(
       () => {},
       () => {},
     );
-    return run;
+    return racePermissionDecisionWithAbort(run, [options.signal, requestSignal]);
   };
 }
 
@@ -913,6 +996,8 @@ export interface LiveDriverBuildOptions extends SessionDriverOptions {
   allowedRelativePaths?: readonly string[];
   permissionPolicy?: SupervisedPermissionPolicyResolver;
   isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
+  permissionLock?: { run<T>(fn: () => Promise<T>): Promise<T>; isLocked?(): boolean };
+  permissionPromptTimeoutMs?: number;
   input?: TtyReadable;
   output?: TtyWritable;
   supervisorSignal?: AbortSignal;
@@ -931,6 +1016,8 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
     allowedRelativePaths,
     permissionPolicy,
     isSessionAllowed,
+    permissionLock,
+    permissionPromptTimeoutMs,
     input,
     output,
     supervisorSignal,
@@ -950,17 +1037,19 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
           ...(allowedRelativePaths ? { allowedRelativePaths } : {}),
           ...(permissionPolicy !== undefined ? { permissionPolicy } : {}),
           ...(isSessionAllowed ? { isSessionAllowed } : {}),
+          ...(permissionLock ? { permissionLock } : {}),
           ...(input ? { input } : {}),
           ...(output ? { output } : {}),
           ...(supervisorSignal ? { signal: supervisorSignal } : {}),
-          timeoutMs: bounds?.permissionDecisionTimeoutMs ?? LIVE_PERMISSION_DECISION_TIMEOUT_MS,
+          timeoutMs:
+            permissionPromptTimeoutMs ?? bounds?.permissionDecisionTimeoutMs ?? LIVE_PERMISSION_DECISION_TIMEOUT_MS,
         })
       : undefined);
 
   const supervisor: DriverPermissionDecisionCallback | undefined =
     baseSupervisor && onPermissionDecision
-      ? async (request) => {
-          const decision = await baseSupervisor(request);
+      ? async (request, signal) => {
+          const decision = await baseSupervisor(request, signal);
           onPermissionDecision(request, decision);
           return decision;
         }

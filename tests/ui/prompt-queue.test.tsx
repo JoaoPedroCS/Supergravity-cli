@@ -7,7 +7,7 @@ import { absPath, wsRoot } from "../helpers/ids.js";
 import { QueuedPrompts, queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
 import { createConnectedClient, type FakeChildProcess } from "../helpers/fake-agy.js";
 import { SHORTCUTS } from "../../src/ui/shortcuts.js";
-import { renderTty, waitForFrame } from "../helpers/ui.js";
+import { flushMicrotasks, renderTty, waitForFrame } from "../helpers/ui.js";
 
 const UP = "\u001b[A";
 const ESC = "\u001b";
@@ -49,7 +49,11 @@ async function mountQueue(sessions = 1) {
     await act(async () => {
       instance.stdin.write(text);
     });
-    await settle(text === ESC ? 50 : 20);
+    if (text === ESC) {
+      await settle(50);
+    } else {
+      await flushMicrotasks();
+    }
   };
   const submit = async (text: string) => {
     await key(text);
@@ -59,24 +63,24 @@ async function mountQueue(sessions = 1) {
     const turn = open.get(sessionId);
     open.delete(sessionId);
     turn?.child.respond(turn.id, { stopReason });
-    await settle();
+    await settle(5);
   };
   const failTurn = async (sessionId = ids[0]!) => {
     const turn = open.get(sessionId);
     open.delete(sessionId);
     turn?.child.respondError(turn.id, -32603, "turn blew up");
-    await settle();
+    await settle(5);
   };
   const sent = (sessionId = ids[0]!) => server.prompts.filter((p) => p.sessionId === sessionId).map((p) => p.prompt);
   const frame = () => instance.lastFrame() ?? "";
-  const waitFrame = (pattern: RegExp) => vi.waitFor(() => expect(frame()).toMatch(pattern));
+  const waitFrame = (pattern: RegExp) => vi.waitFor(() => expect(frame()).toMatch(pattern), { interval: 5 });
   const cancels = () => server.notifications.filter((n) => n.method === "session/cancel").length;
   const history: string[] = [];
   const expectSent = (...texts: string[]) => {
     history.push(...texts);
-    return vi.waitFor(() => expect(sent()).toEqual(prompts(...history)));
+    return vi.waitFor(() => expect(sent()).toEqual(prompts(...history)), { interval: 5 });
   };
-  const expectCancels = (n: number) => vi.waitFor(() => expect(cancels()).toBe(n));
+  const expectCancels = (n: number) => vi.waitFor(() => expect(cancels()).toBe(n), { interval: 5 });
   return {
     server,
     store,

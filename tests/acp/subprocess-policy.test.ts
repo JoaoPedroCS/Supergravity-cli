@@ -1,5 +1,6 @@
+import { createAsyncLock, orderByLpt, runDag, runWithConcurrency } from "../../scripts/lib/async-pool.js";
 import { buildAgyProbeReceipt, probeRemoteSummary } from "../../scripts/probe-agy.js";
-import { buildOrchestratorEvalReceipt } from "../../scripts/eval-orchestrator.js";
+import { buildOrchestratorEvalReceipt, runOrchestratorEval } from "../../scripts/eval-orchestrator.js";
 import { runHeadless } from "../../scripts/headless-runner.js";
 import { runCheckGuardrailsCli } from "../../scripts/check-guardrails-diff.js";
 import { parseGuardrailOverrides, runGuardrailsDiffCheck } from "../../scripts/lib/guardrails-diff.js";
@@ -62,6 +63,7 @@ import {
   startLocalCommand,
 } from "../../src/input/local-shell.js";
 import { expectedAgyCommand, gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
+import { ensureBuiltCli } from "../helpers/built-cli.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 
 vi.mock(import("node:child_process"), { spy: true });
@@ -102,7 +104,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.mocked(execFile).mockReset();
   vi.mocked(execFileSync).mockReset();
-  for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe("runAgyCommand", () => {
@@ -1379,13 +1381,7 @@ describe("mcp probe", () => {
 
     const installedRoot = tmpDir("sgy-probe-installed-root-");
     fs.writeFileSync(path.join(installedRoot, "package.json"), JSON.stringify({ type: "module" }));
-    const tscBin = path.join(REPO_ROOT, "node_modules/typescript/bin/tsc");
-    const build = spawnSync(
-      process.execPath,
-      [tscBin, "-p", path.join(REPO_ROOT, "tsconfig.json"), "--outDir", path.join(installedRoot, "dist")],
-      { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
-    );
-    expect(build.status).toBe(0);
+    fs.cpSync(ensureBuiltCli().distDir, path.join(installedRoot, "dist"), { recursive: true });
 
     const installedResult = spawnSync(
       process.execPath,
@@ -1415,14 +1411,7 @@ describe("mcp probe", () => {
   it.runIf(hasCommand("git"))(
     "emits offline-valid built receipts with real gitHead and workingTreeHash, isolates --src receipts, and fails closed without git context",
     async () => {
-      const builtDist = path.join(tmpDir("sgy-probe-receipt-dist-"), "dist");
-      const tscBin = path.join(REPO_ROOT, "node_modules/typescript/bin/tsc");
-      const build = spawnSync(
-        process.execPath,
-        [tscBin, "-p", path.join(REPO_ROOT, "tsconfig.json"), "--outDir", builtDist],
-        { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
-      );
-      expect(build.status).toBe(0);
+      const builtDist = ensureBuiltCli().distDir;
 
       const cleanGitEnv = (root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
         ...gitEnvFor(root),
@@ -5113,7 +5102,12 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     expect(nonInteractiveLabels).toContain("npm run lint");
     expect(nonInteractiveLabels).toContain("npm run typecheck");
     expect(nonInteractiveLabels).toContain("npm run build");
-    expect(nonInteractiveLabels).toContain("npm test");
+    expect(
+      nonInteractiveLabels.some(
+        (label) =>
+          label.startsWith("npx vitest run ") && label.includes("--reporter=json") && label.includes("--outputFile="),
+      ),
+    ).toBe(true);
     expect(nonInteractiveLabels).toContain("npm run probe:mcp");
     expect(nonInteractiveLabels).toContain("npm run smoke:pilot");
     expect(nonInteractiveLabels.some((label) => label.includes("scripts/headless-runner.ts"))).toBe(true);
@@ -5301,4 +5295,399 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       });
     },
   );
+
+  it("partitions test files deterministically with LPT weighted sharding and classifies scripts/test-shard.mjs", () => {
+    const scriptPath = path.join(REPO_ROOT, "scripts/test-shard.mjs");
+    const runShardDryRun = (shardIndex: string, totalShards: string) =>
+      spawnSync(process.execPath, [scriptPath, shardIndex, totalShards, "--dry-run"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+
+    const shard1 = runShardDryRun("1", "2");
+    const shard2 = runShardDryRun("2", "2");
+    expect(shard1.status, shard1.stderr).toBe(0);
+    expect(shard2.status, shard2.stderr).toBe(0);
+
+    const files1 = JSON.parse(shard1.stdout) as string[];
+    const files2 = JSON.parse(shard2.stdout) as string[];
+    const repeat1 = JSON.parse(runShardDryRun("1", "2").stdout) as string[];
+    expect(files1).toEqual(repeat1);
+
+    const allFiles = [...files1, ...files2];
+    expect(new Set(allFiles).size).toBe(allFiles.length);
+    expect(files1.length).toBeGreaterThan(0);
+    expect(files2.length).toBeGreaterThan(0);
+
+    const actualFiles: string[] = [];
+    const testsRoot = path.join(REPO_ROOT, "tests");
+    for (const entry of fs.readdirSync(testsRoot, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile() && /\.test\.tsx?$/.test(entry.name)) {
+        actualFiles.push(path.relative(REPO_ROOT, path.join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
+      }
+    }
+    expect(allFiles.sort()).toEqual(actualFiles.sort());
+
+    const invalidShard = runShardDryRun("3", "2");
+    expect(invalidShard.status).toBe(2);
+
+    const lptCheck = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        [
+          `import { assignLptShards, computeTestShards } from ${JSON.stringify(pathToFileURL(scriptPath).href)};`,
+          "const items = [",
+          '  { path: "a.test.ts", weight: 10 },',
+          '  { path: "b.test.ts", weight: 8 },',
+          '  { path: "c.test.ts", weight: 6 },',
+          '  { path: "d.test.ts", weight: 4 },',
+          '  { path: "e.test.ts", weight: 2 },',
+          "];",
+          "const out = assignLptShards(items, 2);",
+          "const current = computeTestShards(2);",
+          'const linux = computeTestShards(2, { platform: "linux" });',
+          'const win32 = computeTestShards(2, { platform: "win32" });',
+          "console.log(JSON.stringify({ out, current, linux, win32 }));",
+        ].join("\n"),
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    expect(lptCheck.status, lptCheck.stderr).toBe(0);
+    const parsedCheck = JSON.parse(lptCheck.stdout) as {
+      out: string[][];
+      current: string[][];
+      linux: string[][];
+      win32: string[][];
+    };
+    expect([files1, files2]).toEqual(parsedCheck.current);
+    expect(parsedCheck.linux[0]).toEqual(
+      expect.arrayContaining(["tests/e2e/cli-process.test.ts", "tests/acp/protocol.test.ts"]),
+    );
+    expect(parsedCheck.linux[1]).toEqual(
+      expect.arrayContaining(["tests/acp/subprocess-policy.test.ts", "tests/e2e/tui-acp.test.tsx"]),
+    );
+    expect(parsedCheck.out).toEqual([
+      ["a.test.ts", "d.test.ts", "e.test.ts"],
+      ["b.test.ts", "c.test.ts"],
+    ]);
+    const policyWin32Shard = parsedCheck.win32.findIndex((s) => s.includes("tests/acp/subprocess-policy.test.ts"));
+    const tuiWin32Shard = parsedCheck.win32.findIndex((s) => s.includes("tests/e2e/tui-acp.test.tsx"));
+    expect(policyWin32Shard).toBeGreaterThanOrEqual(0);
+    expect(tuiWin32Shard).toBeGreaterThanOrEqual(0);
+    expect(policyWin32Shard).not.toBe(tuiWin32Shard);
+
+    const routePlan = planVerificationRoutes([{ status: "A", path: "scripts/test-shard.mjs" }]);
+    expect(routePlan.unmatchedExecutablePaths).toEqual([]);
+    expect(routePlan.scenarios).toEqual(["policy-harness-tests"]);
+  });
+
+  it("runs async DAG, bounded LPT pool, async lock, eval --concurrency validation, and reuses single Vitest JSON report in verify:live", async () => {
+    const lock = createAsyncLock();
+    const events: string[] = [];
+    const deferred1 = Promise.withResolvers<void>();
+    const p1 = lock.run(async () => {
+      events.push("a:start");
+      await deferred1.promise;
+      events.push("a:end");
+    });
+    const p2 = lock.run(async () => {
+      events.push("b:start");
+      events.push("b:end");
+    });
+    await Promise.resolve();
+    expect(events).toEqual(["a:start"]);
+    deferred1.resolve();
+    await Promise.all([p1, p2]);
+    expect(events).toEqual(["a:start", "a:end", "b:start", "b:end"]);
+
+    const lpt = orderByLpt(["small", "large", "medium"], (s) => (s === "large" ? 3 : s === "medium" ? 2 : 1));
+    expect(lpt.map((e) => e.item)).toEqual(["large", "medium", "small"]);
+
+    let active = 0;
+    let maxActive = 0;
+    const poolOut = await runWithConcurrency([10, 20, 30, 40, 50], 2, async (value) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await Promise.resolve();
+      await Promise.resolve();
+      active -= 1;
+      return value * 2;
+    });
+    expect(maxActive).toBeLessThanOrEqual(2);
+    expect(poolOut).toEqual([20, 40, 60, 80, 100]);
+
+    const dagOrder: string[] = [];
+    const dagRes = await runDag(
+      [
+        { id: "a", deps: [] },
+        { id: "b", deps: [] },
+        { id: "c", deps: ["a"] },
+      ],
+      async (node) => {
+        dagOrder.push(node.id);
+        return { ok: true, id: node.id };
+      },
+      { concurrency: 2 },
+    );
+    expect(dagRes.failedNodeId).toBeUndefined();
+    expect(dagOrder.indexOf("a")).toBeLessThan(dagOrder.indexOf("c"));
+
+    const failedDag = await runDag(
+      [
+        { id: "build", deps: [] },
+        { id: "probe", deps: ["build"] },
+      ],
+      async (node) => ({ ok: node.id !== "build" }),
+      { shouldStopAfter: (_node, r) => !r.ok },
+    );
+    expect(failedDag.failedNodeId).toBe("build");
+    expect(failedDag.results.has("probe")).toBe(false);
+
+    await expect(
+      runDag(
+        [
+          { id: "x", deps: ["y"] },
+          { id: "y", deps: ["x"] },
+        ],
+        async () => 0,
+      ),
+    ).rejects.toThrow(/cycle/i);
+
+    await expect(runDag([{ id: "x", deps: ["missing"] }], async () => 0)).rejects.toThrow(/unknown node/i);
+
+    await expect(
+      runDag([{ id: "sync-throw", deps: [] }], () => {
+        throw new Error("boom sync");
+      }),
+    ).rejects.toThrow("boom sync");
+
+    await expect(
+      runDag(
+        [
+          { id: "a", deps: [] },
+          { id: "b", deps: ["a"] },
+        ],
+        async () => "ok",
+        {
+          shouldStopAfter: () => {
+            throw new Error("boom stop");
+          },
+        },
+      ),
+    ).rejects.toThrow("boom stop");
+
+    const invalidEvalConcurrency = await runOrchestratorEval(["--concurrency", "0"], {
+      check: async () => ({ ok: true as const, version: "1.5.28" }),
+    });
+    expect(invalidEvalConcurrency).toEqual({ exitCode: 2, error: "invalid_invocation" });
+
+    const repo = createDisposableRepo();
+    const vitestCalls: string[] = [];
+    const buildSuite = (relPath: string, titles: readonly string[]) => ({
+      name: path.join(repo.root, ...relPath.split("/")),
+      status: "passed",
+      assertionResults: titles.map((title) => ({ fullName: `suite ${title}`, title, status: "passed" })),
+    });
+    const fullReport = {
+      numTotalTests: 9,
+      numPassedTests: 9,
+      numFailedTests: 0,
+      numPendingTests: 0,
+      numFailedTestSuites: 0,
+      success: true,
+      testResults: [
+        buildSuite("tests/acp/subprocess-policy.test.ts", ["policy check"]),
+        buildSuite("tests/acp/wire-parsers.test.ts", ["wire parser"]),
+        buildSuite("tests/acp/quota.test.ts", ["quota parser"]),
+        buildSuite("tests/store/session-store.test.ts", ["store check"]),
+        buildSuite("tests/store/persistence.test.ts", ["persistence check"]),
+        buildSuite("tests/input/workspace-and-util.test.ts", ["workspace check"]),
+        buildSuite("tests/acp/protocol.test.ts", [
+          "recovers from single and chained crashes",
+          "restores saved model, effort, and mode",
+        ]),
+        buildSuite("tests/e2e/cli-process.test.ts", [
+          "starts in an isolated temp state home",
+          "disposable /diff overlay",
+          "checks semantic xterm cell regions across 80x24, 54x14, 40x12 shrink/grow",
+        ]),
+      ],
+    };
+
+    const verifyCode = await runVerifyLive(["--all"], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      arch: "x64",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommandAsync: async (cmd, args) => {
+        const full = `${cmd} ${args.join(" ")}`;
+        if (cmd === "npx" && args[0] === "vitest") {
+          vitestCalls.push(full);
+          const outputFlag = args.find((a) => a.startsWith("--outputFile="));
+          if (outputFlag) {
+            fs.writeFileSync(outputFlag.slice("--outputFile=".length), JSON.stringify(fullReport), "utf8");
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (full === "npm run probe:mcp") {
+          return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+        }
+        if (full === "npm run smoke:pilot") {
+          return { exitCode: 0, stdout: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)\n", stderr: "" };
+        }
+        if (full.includes("scripts/probe-agy.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              version: "1.5.28",
+              quota: { state: "disabled" },
+              remote: "inactive",
+              commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+              fileChecks: { status: "ok" },
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("scripts/eval-orchestrator.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              profile: "neon-low",
+              agyVersion: "1.5.28",
+              score: {
+                denominator: 6,
+                delegatedCount: 4,
+                explicitSuccess: true,
+                complete: true,
+                ready: true,
+                totals: { completedDelegations: 4, nativeSubagentCases: 0, directEditCases: 0 },
+              },
+              cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+              lifecycle: [
+                { id: "background-follow-up", status: "ok" },
+                { id: "background-cancel", status: "ok" },
+                { id: "keepalive-preemption", status: "ok" },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("scripts/headless-runner.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              outcome: "success",
+              status: "done",
+              stopReason: "end_turn",
+              invariantFailures: [],
+            }),
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(verifyCode).toBe(0);
+    expect(vitestCalls).toHaveLength(1);
+
+    const partialReport = {
+      ...fullReport,
+      testResults: fullReport.testResults.filter((s) => !s.name.endsWith("quota.test.ts")),
+    };
+    const fallbackVitestCalls: string[] = [];
+    const partialVerifyCode = await runVerifyLive(["--all"], {
+      repoRoot: repo.root,
+      env: repo.env,
+      platform: "linux",
+      arch: "x64",
+      stdout: makeBufferStream(),
+      stderr: makeBufferStream(),
+      runCommandAsync: async (cmd, args) => {
+        const full = `${cmd} ${args.join(" ")}`;
+        if (cmd === "npx" && args[0] === "vitest") {
+          fallbackVitestCalls.push(full);
+          const outputFlag = args.find((a) => a.startsWith("--outputFile="));
+          if (outputFlag) {
+            fs.writeFileSync(outputFlag.slice("--outputFile=".length), JSON.stringify(partialReport), "utf8");
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          return { exitCode: 0, stdout: "Test Files 2 passed (2)\nTests 2 passed (2)\n", stderr: "" };
+        }
+        if (full === "npm run probe:mcp") {
+          return { exitCode: 0, stdout: "ok   connect\nPASS built shim\n", stderr: "" };
+        }
+        if (full === "npm run smoke:pilot") {
+          return { exitCode: 0, stdout: "PASS sgy-pilot smoke (dist/cli.js, exit=130, 80x24)\n", stderr: "" };
+        }
+        if (full.includes("scripts/probe-agy.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              version: "1.5.28",
+              quota: { state: "disabled" },
+              remote: "inactive",
+              commands: { reference: "AGY_BUILTIN_COMMANDS", added: [], missing: [], collisions: [] },
+              fileChecks: { status: "ok" },
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("scripts/eval-orchestrator.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              exitCode: 0,
+              profile: "neon-low",
+              agyVersion: "1.5.28",
+              score: {
+                denominator: 6,
+                delegatedCount: 4,
+                explicitSuccess: true,
+                complete: true,
+                ready: true,
+                totals: { completedDelegations: 4, nativeSubagentCases: 0, directEditCases: 0 },
+              },
+              cases: [{ id: "step5-word-count", status: "ok", blockedInput: false }],
+              lifecycle: [
+                { id: "background-follow-up", status: "ok" },
+                { id: "background-cancel", status: "ok" },
+                { id: "keepalive-preemption", status: "ok" },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (full.includes("scripts/headless-runner.ts")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              outcome: "success",
+              status: "done",
+              stopReason: "end_turn",
+              invariantFailures: [],
+            }),
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(partialVerifyCode).toBe(0);
+    expect(fallbackVitestCalls).toHaveLength(2);
+    expect(fallbackVitestCalls[1]).toContain("tests/acp/wire-parsers.test.ts");
+    expect(fallbackVitestCalls[1]).toContain("tests/acp/quota.test.ts");
+
+    const poolRoute = planVerificationRoutes([{ status: "A", path: "scripts/lib/async-pool.ts" }]);
+    expect(poolRoute.unmatchedExecutablePaths).toEqual([]);
+    expect(poolRoute.scenarios).toEqual(["policy-harness-tests"]);
+  });
 });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import manifest from "../package.json" with { type: "json" };
 import { errorMessage, isRecord } from "../src/util/guards.js";
 import { stripTerminalControls } from "../src/util/terminal-text.js";
 import { buildOrchestratorEvalReceipt, type OrchestratorEvalReport } from "./eval-orchestrator.js";
+import { createAsyncLock, runDag, runWithConcurrency, type AsyncLock } from "./lib/async-pool.js";
 import { runGuardrailsDiffCheck } from "./lib/guardrails-diff.js";
 import type { WritableTextStream } from "./lib/headless-redaction.js";
 import {
@@ -45,6 +46,12 @@ export type CommandRunner = (
   options: CommandRunnerOptions,
 ) => CommandExecutionResult;
 
+export type AsyncCommandRunner = (
+  cmd: string,
+  args: readonly string[],
+  options: CommandRunnerOptions,
+) => Promise<CommandExecutionResult>;
+
 export interface VerifyLiveDeps {
   readonly repoRoot?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -53,6 +60,7 @@ export interface VerifyLiveDeps {
   readonly stdout?: WritableTextStream;
   readonly stderr?: WritableTextStream;
   readonly runCommand?: CommandRunner;
+  readonly runCommandAsync?: AsyncCommandRunner;
 }
 
 interface ParsedVerifyLiveArgs {
@@ -121,11 +129,10 @@ function cleanChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return next;
 }
 
-export function defaultCommandRunner(
+function resolveCommandInvocation(
   cmd: string,
   args: readonly string[],
-  options: CommandRunnerOptions,
-): CommandExecutionResult {
+): { cmd: string; args: readonly string[]; windowsNpm: boolean } {
   if (cmd === "npx") {
     const [tool, ...toolArgs] = args;
     let entry: URL;
@@ -142,18 +149,26 @@ export function defaultCommandRunner(
       default:
         throw new Error(`Unknown verification tool: ${tool}`);
     }
-    cmd = process.execPath;
-    args = [fileURLToPath(entry), ...toolArgs];
+    return { cmd: process.execPath, args: [fileURLToPath(entry), ...toolArgs], windowsNpm: false };
   }
   const windowsNpm = process.platform === "win32" && cmd === "npm";
+  return { cmd: windowsNpm ? "npm.cmd" : cmd, args, windowsNpm };
+}
+
+export function defaultCommandRunner(
+  cmd: string,
+  args: readonly string[],
+  options: CommandRunnerOptions,
+): CommandExecutionResult {
+  const resolved = resolveCommandInvocation(cmd, args);
   const interactiveTty = Boolean(options.interactive && process.stdin.isTTY && process.stderr.isTTY);
-  const res = spawnSync(windowsNpm ? "npm.cmd" : cmd, args, {
+  const res = spawnSync(resolved.cmd, resolved.args, {
     cwd: options.cwd,
     env: cleanChildEnv(options.env),
     encoding: "utf8",
     stdio: interactiveTty ? ["inherit", "pipe", "inherit"] : "pipe",
     windowsHide: true,
-    shell: windowsNpm,
+    shell: resolved.windowsNpm,
     maxBuffer: 16 * 1024 * 1024,
   });
   return {
@@ -161,6 +176,54 @@ export function defaultCommandRunner(
     stdout: res.stdout ?? "",
     stderr: res.stderr ?? (res.error ? errorMessage(res.error) : ""),
   };
+}
+
+const MAX_ASYNC_BUFFER_BYTES = 16 * 1024 * 1024;
+
+export async function defaultAsyncCommandRunner(
+  cmd: string,
+  args: readonly string[],
+  options: CommandRunnerOptions,
+): Promise<CommandExecutionResult> {
+  const resolved = resolveCommandInvocation(cmd, args);
+  const interactiveTty = Boolean(options.interactive && process.stdin.isTTY && process.stderr.isTTY);
+  return await new Promise<CommandExecutionResult>((resolve) => {
+    const child = spawn(resolved.cmd, resolved.args, {
+      cwd: options.cwd,
+      env: cleanChildEnv(options.env),
+      stdio: interactiveTty ? ["inherit", "pipe", "inherit"] : "pipe",
+      windowsHide: true,
+      shell: resolved.windowsNpm,
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    const finish = (exitCode: number | null, fallbackErr = "") => {
+      if (settled) return;
+      settled = true;
+      resolve({
+        exitCode,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: stderrChunks.length > 0 ? Buffer.concat(stderrChunks).toString("utf8") : fallbackErr,
+      });
+    };
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdoutBytes >= MAX_ASYNC_BUFFER_BYTES) return;
+      const slice = chunk.subarray(0, MAX_ASYNC_BUFFER_BYTES - stdoutBytes);
+      stdoutChunks.push(slice);
+      stdoutBytes += slice.length;
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrBytes >= MAX_ASYNC_BUFFER_BYTES) return;
+      const slice = chunk.subarray(0, MAX_ASYNC_BUFFER_BYTES - stderrBytes);
+      stderrChunks.push(slice);
+      stderrBytes += slice.length;
+    });
+    child.once("error", (err) => finish(null, errorMessage(err)));
+    child.once("close", (code) => finish(code));
+  });
 }
 
 function parseJsonTail(text: string): Record<string, unknown> | null {
@@ -329,17 +392,72 @@ function classifyTargetedVitestJson(
   };
 }
 
-function runTargetedVitest(params: {
+function filterVitestReportByFiles(rawJson: unknown, relPaths: readonly string[]): Record<string, unknown> | null {
+  if (!isRecord(rawJson) || !Array.isArray(rawJson.testResults)) return null;
+  const normalizedTargets = new Set(relPaths.map((p) => p.replaceAll("\\", "/")));
+  if (normalizedTargets.size === 0) return null;
+  const matchedTargets = new Set<string>();
+  const matchedSuites = rawJson.testResults.filter((suite) => {
+    if (!isRecord(suite) || typeof suite.name !== "string") return false;
+    const normalizedName = suite.name.replaceAll("\\", "/");
+    let matched = false;
+    for (const target of normalizedTargets) {
+      if (normalizedName === target || normalizedName.endsWith(`/${target}`)) {
+        matchedTargets.add(target);
+        matched = true;
+      }
+    }
+    return matched;
+  });
+  if (matchedSuites.length === 0 || matchedTargets.size !== normalizedTargets.size) return null;
+  let numPassedTests = 0;
+  let numFailedTests = 0;
+  let numPendingTests = 0;
+  let numFailedTestSuites = 0;
+  for (const suite of matchedSuites) {
+    if (!isRecord(suite) || !Array.isArray(suite.assertionResults)) return null;
+    if (suite.status === "failed") numFailedTestSuites += 1;
+    for (const item of suite.assertionResults) {
+      if (!isRecord(item) || typeof item.status !== "string") return null;
+      if (item.status === "passed") numPassedTests += 1;
+      else if (item.status === "failed") numFailedTests += 1;
+      else if (item.status === "skipped" || item.status === "pending" || item.status === "todo") numPendingTests += 1;
+    }
+  }
+  return {
+    numTotalTests: numPassedTests + numFailedTests + numPendingTests,
+    numPassedTests,
+    numFailedTests,
+    numPendingTests,
+    numFailedTestSuites,
+    success: numFailedTests === 0 && numFailedTestSuites === 0,
+    testResults: matchedSuites,
+  };
+}
+
+async function runTargetedVitest(params: {
   readonly testFile: string;
   readonly testNamePattern: string;
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
-  readonly runCommand: CommandRunner;
-}): TargetedVitestOutcome {
+  readonly runCommand: AsyncCommandRunner;
+  readonly cachedVitestReport?: unknown;
+  readonly cachedVitestExitCode?: number | null;
+}): Promise<TargetedVitestOutcome> {
+  if (params.cachedVitestReport !== undefined) {
+    const filtered = filterVitestReportByFiles(params.cachedVitestReport, [params.testFile]);
+    if (filtered) {
+      return classifyTargetedVitestJson(
+        filtered,
+        { exitCode: params.cachedVitestExitCode ?? 0, stdout: "", stderr: "" },
+        params.testNamePattern,
+      );
+    }
+  }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-verify-vitest-"));
   const outputFile = path.join(tmpDir, "vitest-report.json");
   try {
-    const res = params.runCommand(
+    const res = await params.runCommand(
       "npx",
       ["vitest", "run", params.testFile, "-t", params.testNamePattern, "--reporter=json", `--outputFile=${outputFile}`],
       { cwd: params.cwd, env: params.env },
@@ -447,10 +565,14 @@ function formatUsage(): string {
 interface ScenarioExecutionCache {
   readonly mcpProbe?: CommandExecutionResult;
   readonly smokePilot?: CommandExecutionResult;
-  pilotScreenOutcome?: TargetedVitestOutcome;
+  readonly vitestReport?: unknown;
+  readonly vitestExitCode?: number | null;
+  pilotScreenOutcomePromise?: Promise<TargetedVitestOutcome>;
 }
 
-function executeScenario(params: {
+const DEFAULT_SCENARIO_CONCURRENCY = 4;
+
+async function executeScenario(params: {
   scenarioId: VerifyScenarioId;
   repoRoot: string;
   env: NodeJS.ProcessEnv;
@@ -460,9 +582,10 @@ function executeScenario(params: {
   sgyVersion: string;
   gitHead: string;
   workingTreeHash: string;
-  runCommand: CommandRunner;
+  runCommand: AsyncCommandRunner;
   cache: ScenarioExecutionCache;
-}): ReceiptV1 {
+  ttyLock: AsyncLock;
+}): Promise<ReceiptV1> {
   const spec = VERIFY_SCENARIOS[params.scenarioId];
   const platformLabel = `${params.platform}-${params.arch}`;
   const baseVersions = { sgy: params.sgyVersion, node: process.versions.node };
@@ -497,7 +620,7 @@ function executeScenario(params: {
   if (spec.id === "mcp-probe") {
     const res =
       params.cache.mcpProbe ??
-      params.runCommand("npm", ["run", "probe:mcp"], { cwd: params.repoRoot, env: params.env });
+      (await params.runCommand("npm", ["run", "probe:mcp"], { cwd: params.repoRoot, env: params.env }));
     const lines = res.stdout
       .split(/\r?\n/)
       .map((l) => sanitizeReceiptText(l.trim(), sanitizeOptions))
@@ -524,11 +647,13 @@ function executeScenario(params: {
   }
 
   if (spec.id === "agy-probe") {
-    const res = params.runCommand("npx", ["tsx", "scripts/probe-agy.ts", "--check-files"], {
-      cwd: params.repoRoot,
-      env: params.env,
-      interactive: true,
-    });
+    const res = await params.ttyLock.run(() =>
+      params.runCommand("npx", ["tsx", "scripts/probe-agy.ts", "--check-files"], {
+        cwd: params.repoRoot,
+        env: params.env,
+        interactive: true,
+      }),
+    );
     const parsed = parseJsonTail(res.stdout);
     const report = (
       parsed
@@ -540,11 +665,13 @@ function executeScenario(params: {
   }
 
   if (spec.id === "orchestrator-eval") {
-    const res = params.runCommand("npx", ["tsx", "scripts/eval-orchestrator.ts", "--lifecycle"], {
-      cwd: params.repoRoot,
-      env: params.env,
-      interactive: true,
-    });
+    const res = await params.ttyLock.run(() =>
+      params.runCommand("npx", ["tsx", "scripts/eval-orchestrator.ts", "--lifecycle"], {
+        cwd: params.repoRoot,
+        env: params.env,
+        interactive: true,
+      }),
+    );
     const parsed = parseJsonTail(res.stdout);
     const report = (
       parsed
@@ -556,12 +683,14 @@ function executeScenario(params: {
   }
 
   if (spec.id === "headless-lifecycle") {
-    const recoveryOutcome = runTargetedVitest({
+    const recoveryOutcome = await runTargetedVitest({
       testFile: "tests/acp/protocol.test.ts",
       testNamePattern: "recovers from single and chained crashes",
       cwd: params.repoRoot,
       env: params.env,
       runCommand: params.runCommand,
+      cachedVitestReport: params.cache.vitestReport,
+      cachedVitestExitCode: params.cache.vitestExitCode,
     });
     if (recoveryOutcome.status !== "pass") {
       return createReceipt({
@@ -582,7 +711,7 @@ function executeScenario(params: {
         sanitizeOptions,
       });
     }
-    const res = params.runCommand(
+    const res = await params.runCommand(
       "npx",
       ["tsx", "scripts/headless-runner.ts", "-p", "Reply with the single word OK.", "--json"],
       { cwd: params.repoRoot, env: params.env },
@@ -613,20 +742,26 @@ function executeScenario(params: {
   }
 
   if (spec.id === "headless-persistence") {
-    const persistOutcome = runTargetedVitest({
-      testFile: "tests/e2e/cli-process.test.ts",
-      testNamePattern: "starts in an isolated temp state home",
-      cwd: params.repoRoot,
-      env: params.env,
-      runCommand: params.runCommand,
-    });
-    const resumeOutcome = runTargetedVitest({
-      testFile: "tests/acp/protocol.test.ts",
-      testNamePattern: "restores saved model, effort, and mode",
-      cwd: params.repoRoot,
-      env: params.env,
-      runCommand: params.runCommand,
-    });
+    const [persistOutcome, resumeOutcome] = await Promise.all([
+      runTargetedVitest({
+        testFile: "tests/e2e/cli-process.test.ts",
+        testNamePattern: "starts in an isolated temp state home",
+        cwd: params.repoRoot,
+        env: params.env,
+        runCommand: params.runCommand,
+        cachedVitestReport: params.cache.vitestReport,
+        cachedVitestExitCode: params.cache.vitestExitCode,
+      }),
+      runTargetedVitest({
+        testFile: "tests/acp/protocol.test.ts",
+        testNamePattern: "restores saved model, effort, and mode",
+        cwd: params.repoRoot,
+        env: params.env,
+        runCommand: params.runCommand,
+        cachedVitestReport: params.cache.vitestReport,
+        cachedVitestExitCode: params.cache.vitestExitCode,
+      }),
+    ]);
     const combinedStatus: ReceiptStatus =
       persistOutcome.status === "pass" && resumeOutcome.status === "pass"
         ? "pass"
@@ -660,11 +795,25 @@ function executeScenario(params: {
   }
 
   const ptyEnv: NodeJS.ProcessEnv = spec.requiresPosixPty ? { ...params.env, SGY_REQUIRE_PTY: "1" } : params.env;
+  const getPilotScreenOutcome = (): Promise<TargetedVitestOutcome> => {
+    if (!params.cache.pilotScreenOutcomePromise) {
+      params.cache.pilotScreenOutcomePromise = runTargetedVitest({
+        testFile: "tests/e2e/cli-process.test.ts",
+        testNamePattern: "semantic xterm cell regions",
+        cwd: params.repoRoot,
+        env: ptyEnv,
+        runCommand: params.runCommand,
+        cachedVitestReport: params.cache.vitestReport,
+        cachedVitestExitCode: params.cache.vitestExitCode,
+      });
+    }
+    return params.cache.pilotScreenOutcomePromise;
+  };
 
   if (spec.id === "pilot-screens") {
     const smokeRes =
       params.cache.smokePilot ??
-      params.runCommand("npm", ["run", "smoke:pilot"], { cwd: params.repoRoot, env: ptyEnv });
+      (await params.runCommand("npm", ["run", "smoke:pilot"], { cwd: params.repoRoot, env: ptyEnv }));
     if (smokeRes.stdout.includes("SKIP sgy-pilot smoke")) {
       return createReceipt({
         milestone: params.milestone,
@@ -714,16 +863,7 @@ function executeScenario(params: {
         sanitizeOptions,
       });
     }
-    const outcome =
-      params.cache.pilotScreenOutcome ??
-      runTargetedVitest({
-        testFile: "tests/e2e/cli-process.test.ts",
-        testNamePattern: "semantic xterm cell regions",
-        cwd: params.repoRoot,
-        env: ptyEnv,
-        runCommand: params.runCommand,
-      });
-    params.cache.pilotScreenOutcome = outcome;
+    const outcome = await getPilotScreenOutcome();
     return createReceipt({
       milestone: params.milestone,
       scenarioId: spec.id,
@@ -745,17 +885,8 @@ function executeScenario(params: {
   }
 
   if (spec.id === "pilot-screens-compact") {
-    const reused = params.cache.pilotScreenOutcome !== undefined;
-    const outcome =
-      params.cache.pilotScreenOutcome ??
-      runTargetedVitest({
-        testFile: "tests/e2e/cli-process.test.ts",
-        testNamePattern: "semantic xterm cell regions",
-        cwd: params.repoRoot,
-        env: ptyEnv,
-        runCommand: params.runCommand,
-      });
-    params.cache.pilotScreenOutcome = outcome;
+    const reused = params.cache.pilotScreenOutcomePromise !== undefined;
+    const outcome = await getPilotScreenOutcome();
     return createReceipt({
       milestone: params.milestone,
       scenarioId: spec.id,
@@ -776,12 +907,14 @@ function executeScenario(params: {
   }
 
   if (spec.id === "pilot-diff") {
-    const outcome = runTargetedVitest({
+    const outcome = await runTargetedVitest({
       testFile: "tests/e2e/cli-process.test.ts",
       testNamePattern: "disposable /diff overlay",
       cwd: params.repoRoot,
       env: ptyEnv,
       runCommand: params.runCommand,
+      cachedVitestReport: params.cache.vitestReport,
+      cachedVitestExitCode: params.cache.vitestExitCode,
     });
     return createReceipt({
       milestone: params.milestone,
@@ -801,18 +934,40 @@ function executeScenario(params: {
     });
   }
 
-  const vitestArgsByScenario: Record<
+  const suiteFilesByScenario: Record<
     "policy-harness-tests" | "acp-offline-parsers" | "store-models" | "worktree-isolation",
-    string[]
+    readonly string[]
   > = {
-    "policy-harness-tests": ["vitest", "run", "tests/acp/subprocess-policy.test.ts"],
-    "acp-offline-parsers": ["vitest", "run", "tests/acp/wire-parsers.test.ts", "tests/acp/quota.test.ts"],
-    "store-models": ["vitest", "run", "tests/store/session-store.test.ts", "tests/store/persistence.test.ts"],
-    "worktree-isolation": ["vitest", "run", "tests/input/workspace-and-util.test.ts"],
+    "policy-harness-tests": ["tests/acp/subprocess-policy.test.ts"],
+    "acp-offline-parsers": ["tests/acp/wire-parsers.test.ts", "tests/acp/quota.test.ts"],
+    "store-models": ["tests/store/session-store.test.ts", "tests/store/persistence.test.ts"],
+    "worktree-isolation": ["tests/input/workspace-and-util.test.ts"],
   };
+  const targetFiles = suiteFilesByScenario[spec.id];
+  if (params.cache.vitestReport !== undefined) {
+    const filtered = filterVitestReportByFiles(params.cache.vitestReport, targetFiles);
+    if (filtered) {
+      const outcome = classifyVitestResult(
+        { exitCode: params.cache.vitestExitCode ?? 0, stdout: JSON.stringify(filtered), stderr: "" },
+        spec.requiresPosixPty,
+      );
+      return createReceipt({
+        milestone: params.milestone,
+        scenarioId: spec.id,
+        command: spec.commandLabel,
+        platform: platformLabel,
+        versions: baseVersions,
+        gitHead: params.gitHead,
+        workingTreeHash: params.workingTreeHash,
+        status: outcome.status,
+        exitCode: outcome.exitCode,
+        result: { summary: outcome.summary, reusedFromOfflineVerify: true },
+        sanitizeOptions,
+      });
+    }
+  }
 
-  const args = vitestArgsByScenario[spec.id];
-  const res = params.runCommand("npx", args, { cwd: params.repoRoot, env: ptyEnv });
+  const res = await params.runCommand("npx", ["vitest", "run", ...targetFiles], { cwd: params.repoRoot, env: ptyEnv });
   const outcome = classifyVitestResult(res, spec.requiresPosixPty);
   return createReceipt({
     milestone: params.milestone,
@@ -845,7 +1000,9 @@ export async function runVerifyLive(argv: readonly string[], deps: VerifyLiveDep
   const arch = deps.arch ?? process.arch;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
-  const runCommand = deps.runCommand ?? defaultCommandRunner;
+  const runCommand: AsyncCommandRunner =
+    deps.runCommandAsync ??
+    (deps.runCommand ? async (cmd, args, opts) => deps.runCommand!(cmd, args, opts) : defaultAsyncCommandRunner);
 
   const parsed = parseVerifyLiveArgs(argv);
   if (parsed.error) {
@@ -926,70 +1083,122 @@ export async function runVerifyLive(argv: readonly string[], deps: VerifyLiveDep
     return satisfaction.ok ? 0 : 1;
   }
 
-  const offlineSteps: ReadonlyArray<{
-    name: string;
-    cmd: string;
-    args: string[];
-    captureMcp?: boolean;
-    captureSmoke?: boolean;
-  }> = [
-    platform === "win32"
-      ? { name: "lint", cmd: "npx", args: ["biome", "lint"] }
-      : { name: "lint", cmd: "npm", args: ["run", "lint"] },
-    { name: "typecheck", cmd: "npm", args: ["run", "typecheck"] },
-    { name: "build", cmd: "npm", args: ["run", "build"] },
-    { name: "test", cmd: "npm", args: ["test"] },
-    { name: "probe:mcp", cmd: "npm", args: ["run", "probe:mcp"], captureMcp: true },
-    { name: "smoke:pilot", cmd: "npm", args: ["run", "smoke:pilot"], captureSmoke: true },
-  ];
+  const vitestReportDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-verify-all-vitest-"));
+  const vitestReportPath = path.join(vitestReportDir, "vitest-report.json");
+  const testEnv: NodeJS.ProcessEnv = platform === "win32" ? env : { ...env, SGY_REQUIRE_PTY: "1" };
 
-  let cachedMcpProbe: CommandExecutionResult | undefined;
-  let cachedSmokePilot: CommandExecutionResult | undefined;
-  for (const step of offlineSteps) {
-    stdout.write(`verify:live offline [${step.name}]...\n`);
-    const res = runCommand(step.cmd, step.args, { cwd: repoRoot, env });
-    if (step.captureMcp) cachedMcpProbe = res;
-    if (step.captureSmoke) cachedSmokePilot = res;
-    if (res.exitCode !== 0) {
-      stderr.write(`FAIL verify:live: offline step "${step.name}" failed (exit=${String(res.exitCode)})\n`);
-      if (res.stderr.trim()) stderr.write(`${res.stderr.trim()}\n`);
+  try {
+    const offlineDag: ReadonlyArray<{
+      id: string;
+      deps: readonly string[];
+      cmd: string;
+      args: string[];
+      stepEnv: NodeJS.ProcessEnv;
+      captureMcp?: boolean;
+      captureSmoke?: boolean;
+      captureVitest?: boolean;
+    }> = [
+      platform === "win32"
+        ? { id: "lint", deps: [], cmd: "npx", args: ["biome", "lint"], stepEnv: env }
+        : { id: "lint", deps: [], cmd: "npm", args: ["run", "lint"], stepEnv: env },
+      { id: "typecheck", deps: [], cmd: "npm", args: ["run", "typecheck"], stepEnv: env },
+      { id: "build", deps: [], cmd: "npm", args: ["run", "build"], stepEnv: env },
+      {
+        id: "test",
+        deps: [],
+        cmd: "npx",
+        args: ["vitest", "run", "--reporter=default", "--reporter=json", `--outputFile=${vitestReportPath}`],
+        stepEnv: testEnv,
+        captureVitest: true,
+      },
+      { id: "probe:mcp", deps: ["build"], cmd: "npm", args: ["run", "probe:mcp"], stepEnv: env, captureMcp: true },
+      {
+        id: "smoke:pilot",
+        deps: ["build"],
+        cmd: "npm",
+        args: ["run", "smoke:pilot"],
+        stepEnv: env,
+        captureSmoke: true,
+      },
+    ];
+
+    let cachedMcpProbe: CommandExecutionResult | undefined;
+    let cachedSmokePilot: CommandExecutionResult | undefined;
+    let cachedVitestReport: unknown;
+    let cachedVitestExitCode: number | null | undefined;
+
+    const dagResult = await runDag(
+      offlineDag,
+      async (step) => {
+        stdout.write(`verify:live offline [${step.id}]...\n`);
+        const res = await runCommand(step.cmd, step.args, { cwd: repoRoot, env: step.stepEnv });
+        if (step.captureMcp) cachedMcpProbe = res;
+        if (step.captureSmoke) cachedSmokePilot = res;
+        if (step.captureVitest) {
+          cachedVitestExitCode = res.exitCode;
+          if (fs.existsSync(vitestReportPath)) {
+            try {
+              cachedVitestReport = JSON.parse(fs.readFileSync(vitestReportPath, "utf8")) as unknown;
+            } catch {}
+          }
+        }
+        return res;
+      },
+      {
+        concurrency: DEFAULT_SCENARIO_CONCURRENCY,
+        shouldStopAfter: (_node, res) => res.exitCode !== 0,
+      },
+    );
+
+    if (dagResult.failedNodeId !== undefined) {
+      const failedRes = dagResult.results.get(dagResult.failedNodeId);
+      stderr.write(
+        `FAIL verify:live: offline step "${dagResult.failedNodeId}" failed (exit=${String(failedRes?.exitCode ?? null)})\n`,
+      );
+      if (failedRes?.stderr.trim()) stderr.write(`${failedRes.stderr.trim()}\n`);
       return 1;
     }
-  }
 
-  const cache: ScenarioExecutionCache = {
-    ...(cachedMcpProbe ? { mcpProbe: cachedMcpProbe } : {}),
-    ...(cachedSmokePilot ? { smokePilot: cachedSmokePilot } : {}),
-  };
-  const generatedReceipts: ReceiptV1[] = [];
-  const gitHead = preCheck.comparison.target.headSha;
-  for (const scenarioId of plan.scenarios) {
-    stdout.write(`verify:live scenario [${scenarioId}]...\n`);
-    const receipt = executeScenario({
-      scenarioId,
-      repoRoot,
-      env,
-      platform,
-      arch,
-      milestone,
-      sgyVersion,
-      gitHead,
-      workingTreeHash: preCheck.workingTreeHash,
-      runCommand,
-      cache,
+    const cache: ScenarioExecutionCache = {
+      ...(cachedMcpProbe ? { mcpProbe: cachedMcpProbe } : {}),
+      ...(cachedSmokePilot ? { smokePilot: cachedSmokePilot } : {}),
+      ...(cachedVitestReport !== undefined
+        ? { vitestReport: cachedVitestReport, vitestExitCode: cachedVitestExitCode }
+        : {}),
+    };
+    const ttyLock = createAsyncLock();
+    const gitHead = preCheck.comparison.target.headSha;
+    const rawReceipts = await runWithConcurrency(plan.scenarios, DEFAULT_SCENARIO_CONCURRENCY, async (scenarioId) => {
+      stdout.write(`verify:live scenario [${scenarioId}]...\n`);
+      return await executeScenario({
+        scenarioId,
+        repoRoot,
+        env,
+        platform,
+        arch,
+        milestone,
+        sgyVersion,
+        gitHead,
+        workingTreeHash: preCheck.workingTreeHash!,
+        runCommand,
+        cache,
+        ttyLock,
+      });
     });
-    generatedReceipts.push(receipt);
-  }
+    const generatedReceipts = rawReceipts.filter((r): r is ReceiptV1 => r !== undefined);
 
-  const scheduledSet = new Set<string>(plan.scenarios);
-  const pruneScenarioIds = new Set<string>();
-  for (const stale of preCheck.receiptValidation?.staleAllowedReceipts ?? []) {
-    if (stale.filePath === reviewRelPath && !scheduledSet.has(stale.receipt.scenarioId)) {
-      pruneScenarioIds.add(stale.receipt.scenarioId);
+    const scheduledSet = new Set<string>(plan.scenarios);
+    const pruneScenarioIds = new Set<string>();
+    for (const stale of preCheck.receiptValidation?.staleAllowedReceipts ?? []) {
+      if (stale.filePath === reviewRelPath && !scheduledSet.has(stale.receipt.scenarioId)) {
+        pruneScenarioIds.add(stale.receipt.scenarioId);
+      }
     }
-  }
 
-  upsertReviewReceipts(reviewAbsPath, milestone, generatedReceipts, { pruneScenarioIds });
+    upsertReviewReceipts(reviewAbsPath, milestone, generatedReceipts, { pruneScenarioIds });
+  } finally {
+    fs.rmSync(vitestReportDir, { recursive: true, force: true });
+  }
 
   const postCheck = await runGuardrailsDiffCheck({
     repoRoot,

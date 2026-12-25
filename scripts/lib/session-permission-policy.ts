@@ -44,6 +44,7 @@ export interface DriverPermissionProposal {
 
 export type DriverPermissionDecisionCallback = (
   request: DriverPermissionProposal,
+  signal?: AbortSignal,
 ) => DriverPermissionDecision | Promise<DriverPermissionDecision>;
 
 export interface DriverBlockedInput {
@@ -280,27 +281,61 @@ export function dispatchPermissionHead(ctx: PermissionDispatchContext): void {
   }
 
   const proposal = buildPermissionProposal(structuredClone(perm));
+  const requestAbort = new AbortController();
   let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let unsubActive: (() => void) | undefined;
+  let unsubActivity: (() => void) | undefined;
 
-  const cleanupTimer = () => {
+  const cleanup = () => {
     if (timer !== undefined) {
       clearTimeout(timer);
       timers.delete(timer);
       timer = undefined;
     }
     stopSignal.removeEventListener("abort", onAbort);
+    unsubActive?.();
+    unsubActive = undefined;
+    unsubActivity?.();
+    unsubActivity = undefined;
+  };
+
+  const abortRequest = () => {
+    if (!requestAbort.signal.aborted) {
+      requestAbort.abort();
+    }
   };
 
   const onAbort = () => {
     settled = true;
-    cleanupTimer();
+    cleanup();
+    abortRequest();
   };
-  stopSignal.addEventListener("abort", onAbort, { once: true });
 
-  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+  const checkHead = () => {
+    if (settled) return;
+    if (!isStillHead()) {
+      settled = true;
+      cleanup();
+      abortRequest();
+    }
+  };
+
+  if (stopSignal.aborted || !isStillHead()) {
+    settled = true;
+    abortRequest();
+    return;
+  }
+
+  stopSignal.addEventListener("abort", onAbort, { once: true });
+  unsubActive = engine.store.subscribeActive(checkHead);
+  unsubActivity = engine.store.subscribeActivity(checkHead);
+
+  timer = setTimeout(() => {
     if (settled) return;
     settled = true;
-    cleanupTimer();
+    cleanup();
+    abortRequest();
     if (!isStillHead()) return;
     cancelAndReportBlocked(`Permission decision timed out after ${timeoutMs}ms`);
   }, timeoutMs);
@@ -308,11 +343,12 @@ export function dispatchPermissionHead(ctx: PermissionDispatchContext): void {
   timers.add(timer);
 
   Promise.resolve()
-    .then(() => callback(proposal))
+    .then(() => callback(proposal, requestAbort.signal))
     .then((decision) => {
       if (settled) return;
       settled = true;
-      cleanupTimer();
+      cleanup();
+      abortRequest();
       if (!isEngineCurrent()) return;
 
       const cancelOrDrop = (cause: string) => {
@@ -350,7 +386,8 @@ export function dispatchPermissionHead(ctx: PermissionDispatchContext): void {
     .catch((error) => {
       if (settled) return;
       settled = true;
-      cleanupTimer();
+      cleanup();
+      abortRequest();
       if (!isStillHead()) return;
       cancelAndReportBlocked(`Permission decision callback failed: ${errorMessage(error)}`);
     });

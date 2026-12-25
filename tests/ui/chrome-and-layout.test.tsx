@@ -219,7 +219,7 @@ function useAppHarness() {
       await act(async () => {
         tty.stdin.write(keys);
       });
-      await tick(waitMs);
+      if (waitMs > 0) await tick(waitMs);
     };
     return { ...tty, store, sessionId, send };
   };
@@ -431,7 +431,7 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
         let seen = frame;
         for (let i = 0; i < 40 && !seen.includes("echo 29"); i += 1) {
           const before = shown;
-          await h.send("\u001b[6~");
+          await h.send("\u001b[6~", 0);
           shown = await waitForFrame(h.getLastFrame, (f) => f !== before);
           expectChrome(shown, 100, 12);
           for (const text of ["Allow once", "Reject"]) expect(shown).toContain(text);
@@ -472,7 +472,7 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
         let seen = frame;
         for (let i = 0; i < 40 && !seen.includes("echo 29"); i += 1) {
           const before = shown;
-          await h.send("\u001b[6~");
+          await h.send("\u001b[6~", 0);
           shown = await waitForFrame(h.getLastFrame, (f) => f !== before);
           expectChrome(shown, columns, 12);
           expect(shown).toContain(`Choice ${optionCount - 1}`);
@@ -838,63 +838,111 @@ describe("useLayoutBudget", () => {
   it("never overcommits rows, starves the chat, or hides the permission details", () => {
     expect(useLayoutBudget).toBe(computeLayoutBudget);
     let cases = 0;
+    let failure: { input: unknown; budget: unknown; detail: string } | null = null;
     for (const input of grid()) {
       cases += 1;
       const b = computeLayoutBudget(input);
+      const fail = (detail: string): boolean => {
+        failure = { input, budget: b, detail };
+        return true;
+      };
       const restRows = promptRestRows(input.chrome);
       const modalShown = input.pendingPermission !== null && input.permissionDetailLineCount !== undefined;
       if (input.rows < restRows + FOOTER_ROWS + 1 || !modalShown) {
-        expect(b.tooSmall).toBe(input.rows < restRows + FOOTER_ROWS + 1);
+        const expectedTooSmall = input.rows < restRows + FOOTER_ROWS + 1;
+        if (
+          b.tooSmall !== expectedTooSmall &&
+          fail(`tooSmall=${String(b.tooSmall)}, expected=${String(expectedTooSmall)}`)
+        ) {
+          break;
+        }
       }
       if (b.tooSmall) continue;
       const bannerRows = input.bannerRows === 0 ? 0 : b.bannerForm === "full" ? input.bannerRows : 1;
       const free = input.rows - b.headerRows - bannerRows - restRows - FOOTER_ROWS;
 
-      expect(free).toBeGreaterThanOrEqual(0);
-      expect(b.promptMaxRows).toBeGreaterThanOrEqual(restRows);
-      if (input.chrome === "compact") expect(["line", "hidden"]).toContain(b.headerMode);
-      expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS).toBeLessThanOrEqual(input.rows);
-      expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
-      expect(b.permissionDetailRows).toBeGreaterThanOrEqual(0);
+      if (free < 0 && fail(`free=${free} < 0`)) break;
+      if (b.promptMaxRows < restRows && fail(`promptMaxRows=${b.promptMaxRows} < restRows=${restRows}`)) break;
+      if (
+        input.chrome === "compact" &&
+        b.headerMode !== "line" &&
+        b.headerMode !== "hidden" &&
+        fail(`compact headerMode=${b.headerMode}`)
+      ) {
+        break;
+      }
+      if (
+        b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS > input.rows &&
+        fail(`total rows > ${input.rows}`)
+      ) {
+        break;
+      }
+      if (b.overlayBudgetRows < 1 && fail(`overlayBudgetRows=${b.overlayBudgetRows} < 1`)) break;
+      if (b.permissionDetailRows < 0 && fail(`permissionDetailRows=${b.permissionDetailRows} < 0`)) break;
       if (modalShown && input.permissionDetailLineCount! > 0) {
-        expect(b.permissionDetailRows).toBeGreaterThanOrEqual(
-          b.permissionForm === "compact" ? 1 : Math.min(MIN_PERMISSION_DETAIL_ROWS, input.permissionDetailLineCount!),
-        );
+        const minDetail =
+          b.permissionForm === "compact" ? 1 : Math.min(MIN_PERMISSION_DETAIL_ROWS, input.permissionDetailLineCount!);
+        if (
+          b.permissionDetailRows < minDetail &&
+          fail(`permissionDetailRows=${b.permissionDetailRows} < ${minDetail}`)
+        ) {
+          break;
+        }
       }
       if (modalShown) {
-        expect(
-          permissionModalRows(
-            input.pendingPermission!,
-            input.permissionDetailLineCount!,
-            b.permissionDetailRows,
-            input.columns,
-            b.permissionForm,
-          ),
-        ).toBeLessThanOrEqual(free);
+        const modalRows = permissionModalRows(
+          input.pendingPermission!,
+          input.permissionDetailLineCount!,
+          b.permissionDetailRows,
+          input.columns,
+          b.permissionForm,
+        );
+        if (modalRows > free && fail(`permissionModalRows=${modalRows} > free=${free}`)) break;
       }
-      expect(b.dockMaxRows).toBeGreaterThanOrEqual(0);
-      expect(b.dockMaxRows).toBeLessThanOrEqual(input.dockWantedRows);
+      if (b.dockMaxRows < 0 && fail(`dockMaxRows=${b.dockMaxRows} < 0`)) break;
+      if (b.dockMaxRows > input.dockWantedRows && fail(`dockMaxRows=${b.dockMaxRows} > ${input.dockWantedRows}`)) break;
       if (b.showHeaderMascot) {
-        expect(b.headerMode).toBe("full");
-        expect(input.pendingPermission).toBeNull();
-        expect(input.hasMessages).toBe(true);
+        if (b.headerMode !== "full" && fail(`showHeaderMascot with headerMode=${b.headerMode}`)) break;
+        if (input.pendingPermission !== null && fail("showHeaderMascot with pendingPermission")) break;
+        if (!input.hasMessages && fail("showHeaderMascot without hasMessages")) break;
       }
-      if (b.headerMode === "full" && input.hasMessages && !input.headerScrollsWithChat) {
-        expect(free).toBeGreaterThanOrEqual(MIN_CHAT_ROWS);
+      if (
+        b.headerMode === "full" &&
+        input.hasMessages &&
+        !input.headerScrollsWithChat &&
+        free < MIN_CHAT_ROWS &&
+        fail(`free=${free} < MIN_CHAT_ROWS=${MIN_CHAT_ROWS}`)
+      ) {
+        break;
       }
-      if (b.headerMode === "full" && input.hasOverlay && !input.headerScrollsWithChat) {
-        expect(free).toBeGreaterThanOrEqual(9);
+      if (
+        b.headerMode === "full" &&
+        input.hasOverlay &&
+        !input.headerScrollsWithChat &&
+        free < 9 &&
+        fail(`overlay free=${free} < 9`)
+      ) {
+        break;
       }
       if (
         input.pendingPermission !== null &&
         !input.headerScrollsWithChat &&
-        (b.headerMode === "full" || b.headerMode === "compact")
+        (b.headerMode === "full" || b.headerMode === "compact") &&
+        b.permissionDetailRows < MIN_MODAL_DETAIL_ROWS &&
+        fail(`permissionDetailRows=${b.permissionDetailRows} < MIN_MODAL_DETAIL_ROWS=${MIN_MODAL_DETAIL_ROWS}`)
       ) {
-        expect(b.permissionDetailRows).toBeGreaterThanOrEqual(MIN_MODAL_DETAIL_ROWS);
+        break;
       }
       if (input.pendingPermission === null) {
-        if (input.hasOverlay) expect(b.dockMaxRows).toBe(0);
-        else if (b.dockMaxRows > 0) expect(free - b.dockMaxRows).toBeGreaterThanOrEqual(3);
+        if (input.hasOverlay) {
+          if (b.dockMaxRows !== 0 && fail(`overlay dockMaxRows=${b.dockMaxRows} !== 0`)) break;
+        } else if (
+          b.dockMaxRows > 0 &&
+          free - b.dockMaxRows < 3 &&
+          fail(`free - dockMaxRows=${free - b.dockMaxRows} < 3`)
+        ) {
+          break;
+        }
       } else if (input.permissionDetailLineCount !== undefined && b.dockMaxRows > 0) {
         const modal = permissionModalRows(
           input.pendingPermission,
@@ -903,28 +951,43 @@ describe("useLayoutBudget", () => {
           input.columns,
           b.permissionForm,
         );
-        expect(modal + b.dockMaxRows).toBeLessThanOrEqual(free);
+        if (modal + b.dockMaxRows > free && fail(`modal + dockMaxRows=${modal + b.dockMaxRows} > free=${free}`)) break;
       }
     }
+    expect(failure).toBeNull();
     expect(cases).toBeGreaterThan(10_000);
   });
 
   it("a prompt and dropdown within promptMaxRows never change the header", () => {
-    for (const input of grid()) {
+    let cases = 0;
+    let failure: { input: unknown; promptRows: number; open: unknown; resting: unknown } | null = null;
+    outer: for (const input of grid()) {
+      cases += 1;
       const resting = computeLayoutBudget(input);
       if (resting.tooSmall) continue;
-      for (const promptRows of new Set([promptRestRows(input.chrome) + 1, resting.promptMaxRows])) {
+      const candidateA = promptRestRows(input.chrome) + 1;
+      const candidateB = resting.promptMaxRows;
+      const candidates = candidateA === candidateB ? [candidateA] : [candidateA, candidateB];
+      for (const promptRows of candidates) {
         const open = computeLayoutBudget({ ...input, promptRows });
-        expect(open.headerMode).toBe(resting.headerMode);
-        expect(open.bannerForm).toBe(resting.bannerForm);
-        expect(open.promptMaxRows).toBe(resting.promptMaxRows);
+        if (
+          open.headerMode !== resting.headerMode ||
+          open.bannerForm !== resting.bannerForm ||
+          open.promptMaxRows !== resting.promptMaxRows
+        ) {
+          failure = { input, promptRows, open, resting };
+          break outer;
+        }
       }
     }
+    expect(failure).toBeNull();
+    expect(cases).toBeGreaterThan(10_000);
   });
 
   it("a taller terminal never gets a smaller header", () => {
     const rank = { hidden: 0, line: 1, compact: 2, full: 3 } as const;
-    for (const chrome of ["standard", "compact"] as const)
+    let failure: { rows: number; promptRows: number; headerMode: string; prevBest: number } | null = null;
+    outer: for (const chrome of ["standard", "compact"] as const)
       for (const hasOverlay of [false, true])
         for (const hasMessages of [false, true])
           for (const pendingPermission of [null, permission(3)])
@@ -944,10 +1007,15 @@ describe("useLayoutBudget", () => {
                     headerScrollsWithChat: false,
                     promptRows,
                   });
-                  expect(rank[headerMode]).toBeGreaterThanOrEqual(best.get(promptRows) ?? -1);
+                  const prevBest = best.get(promptRows) ?? -1;
+                  if (rank[headerMode] < prevBest) {
+                    failure = { rows, promptRows, headerMode, prevBest };
+                    break outer;
+                  }
                   best.set(promptRows, rank[headerMode]);
                 }
             }
+    expect(failure).toBeNull();
   });
 
   const base = {
@@ -1029,26 +1097,43 @@ describe("useLayoutBudget", () => {
 
 describe("pure layout math", () => {
   it("adjustScrollWindow keeps the active row visible with minimal movement", () => {
-    for (let total = 0; total <= 25; total += 1) {
+    let failure: {
+      prev: number;
+      active: number;
+      total: number;
+      maxVisible: number;
+      start: number;
+      detail: string;
+    } | null = null;
+    outer: for (let total = 0; total <= 25; total += 1) {
       for (let maxVisible = 1; maxVisible <= 9; maxVisible += 1) {
         const maxStart = Math.max(0, total - maxVisible);
         for (let prev = -2; prev <= total + 2; prev += 1) {
           for (let active = 0; active < Math.max(total, 1); active += 1) {
             const start = adjustScrollWindow(prev, active, total, maxVisible);
-            expect(start).toBeGreaterThanOrEqual(0);
-            expect(start).toBeLessThanOrEqual(maxStart);
+            if (start < 0 || start > maxStart) {
+              failure = { prev, active, total, maxVisible, start, detail: `start out of [0, ${maxStart}]` };
+              break outer;
+            }
             if (total > maxVisible) {
-              expect(active).toBeGreaterThanOrEqual(start);
-              expect(active).toBeLessThan(start + maxVisible);
+              if (active < start || active >= start + maxVisible) {
+                failure = { prev, active, total, maxVisible, start, detail: "active outside visible window" };
+                break outer;
+              }
               const clamped = Math.max(0, Math.min(prev, maxStart));
-              if (active >= clamped && active < clamped + maxVisible) expect(start).toBe(clamped);
-            } else {
-              expect(start).toBe(0);
+              if (active >= clamped && active < clamped + maxVisible && start !== clamped) {
+                failure = { prev, active, total, maxVisible, start, detail: `expected clamped=${clamped}` };
+                break outer;
+              }
+            } else if (start !== 0) {
+              failure = { prev, active, total, maxVisible, start, detail: "expected start=0 when total <= maxVisible" };
+              break outer;
             }
           }
         }
       }
     }
+    expect(failure).toBeNull();
   });
 
   it("collapses whitespace before truncating a single-line description", () => {

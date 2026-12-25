@@ -49,6 +49,11 @@ import { default as chalk } from "chalk";
 import { createLocalHistoryStore, loadPromptHistory } from "../../src/store/local-history.js";
 import { COLOR_SGR, renderTty } from "../helpers/ui.js";
 
+const waitForFast = <T,>(
+  callback: () => T | Promise<T>,
+  options?: { timeout?: number; interval?: number },
+): Promise<T> => vi.waitFor(callback, { interval: 10, ...options });
+
 describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   const stopClients: Array<() => Promise<void>> = [];
   const tempDirs: string[] = [];
@@ -145,7 +150,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.prompts).toHaveLength(0);
     expect(store.getSession(sessionId!)!.entries).toHaveLength(0);
     await writeKeys(instance, ["\x15", "held", "\r"]);
-    await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+    await waitForFast(() => expect(server.prompts).toHaveLength(1));
     await writeKeys(instance, ["!", "pwd; sleep 60", "\r"]);
     await waitForFrame(frame, (f) => f.includes(path.basename(cwd)) && /local/i.test(f));
     await writeKeys(instance, ["!", "echo duplicate", "\r"]);
@@ -161,7 +166,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => /stopped|interrupted/i.test(f));
     expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(0);
     await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1));
+    await waitForFast(() => expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1));
     expect(server.prompts).toHaveLength(1);
   });
 
@@ -216,7 +221,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
       const frame = () => mounted.instance.lastFrame() ?? "";
       const sent = async (n: number) => {
-        await vi.waitFor(() => expect(mounted.server.prompts).toHaveLength(n));
+        await waitForFast(() => expect(mounted.server.prompts).toHaveLength(n));
         return mounted.server.prompts[n - 1]!.prompt;
       };
       return {
@@ -272,7 +277,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await writeKeys(instance, ["keep me ", "\u0016"]);
       await waitForFrame(frame, (f) => f.includes("keep me [Image #1]"));
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(frame()).toContain("send failed"));
+      await waitForFast(() => expect(frame()).toContain("send failed"));
       expect(frame()).toContain("keep me [Image #1]");
     });
 
@@ -285,7 +290,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await writeKeys(instance, ["\u001b[Z", "\u001b[Z"]);
       expect(server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(1);
       resolveHeldMode({});
-      await vi.waitFor(() => expect(store.getSession(sessionId!)?.modeId).toBe("plan"));
+      await waitForFast(() => expect(store.getSession(sessionId!)?.modeId).toBe("plan"));
       expect(frame()).toContain("keep me [Image #1]");
     });
 
@@ -301,11 +306,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     it("copies selected draft text with Ctrl+Shift+C or Ctrl+C before clearing without a selection", async () => {
       const { instance, frame, writeClipboardText } = await mountEditingSession();
       await writeKeys(instance, ["copy me", "\u001b[1;2D", "\u001b[1;2D", "\u001b[1;2D", "\u001b[99;6u"]);
-      await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith(" me"));
+      await waitForFast(() => expect(writeClipboardText).toHaveBeenCalledWith(" me"));
       expect(frame()).toContain("copy me");
 
       await writeKeys(instance, ["\u0003"]);
-      await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledTimes(2));
+      await waitForFast(() => expect(writeClipboardText).toHaveBeenCalledTimes(2));
       expect(frame()).toContain("> copy me");
       await writeKeys(instance, ["\u001b[C", "\u0003"]);
       await waitForFrame(frame, (f) => !f.includes("> copy me"));
@@ -412,7 +417,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         startTurn: async () => {
           holdPrompts = true;
           await typeAndSubmit(instance, "work");
-          await vi.waitFor(() => expect(held).toHaveLength(1));
+          await waitForFast(() => expect(held).toHaveLength(1));
           holdPrompts = false;
         },
         finish: () => held.shift()!(),
@@ -597,7 +602,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         run: async (c) => {
           c.store.applySessionUpdate(c.sessionId!, { sessionUpdate: "usage_update", used: 300_000, size: 1_048_576 });
           await c.submit("/compact keep types");
-          await vi.waitFor(() => expect(c.frame()).toMatch(/compacted.*50%.*→.*10%/));
+          await waitForFast(() => expect(c.frame()).toMatch(/compacted.*50%.*→.*10%/));
           expect(c.texts()).toEqual(["/compact keep types"]);
         },
       },
@@ -614,10 +619,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           compactFails.value = false;
           c.store.applySessionUpdate(c.sessionId!, { sessionUpdate: "usage_update", used: 300_000, size: 1_048_576 });
           await c.submit("/compact");
-          await vi.waitFor(() => expect(c.session().status).toBe("interrupted"));
+          await waitForFast(() => expect(c.session().status).toBe("interrupted"));
           compactFails.value = true;
           await c.submit("/compact");
-          await vi.waitFor(() => expect(c.frame()).toContain("rpc failed"));
+          await waitForFast(() => expect(c.frame()).toContain("rpc failed"));
           expect(c.texts()).toEqual(["/compact", "/compact"]);
           expect(c.session().entries.some((e) => /compacted/i.test(e.text))).toBe(false);
           expect(c.frame()).toContain("> /compact");
@@ -629,7 +634,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           expect(c.frame()).toContain("▸ default");
           expect(c.frame()).not.toContain("default permissions");
           await c.submit("/plan");
-          await vi.waitFor(() => expect(c.session().modeId).toBe("plan"));
+          await waitForFast(() => expect(c.session().modeId).toBe("plan"));
           expect(c.calls("session/set_config_option").map((r) => r.params.value)).toEqual(["plan"]);
           await waitForFrame(c.frame, (f) => f.includes("▸▸ plan"));
           expect(c.frame()).not.toContain("plan mode on");
@@ -641,7 +646,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         handlers: advertise("plan"),
         run: async (c) => {
           await c.submit("/plan refactor auth");
-          await vi.waitFor(() => expect(c.texts()).toEqual(["/plan refactor auth"]));
+          await waitForFast(() => expect(c.texts()).toEqual(["/plan refactor auth"]));
         },
       },
       {
@@ -665,7 +670,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         name: "/init sends the init prompt; with AGENTS.md it asks y/n first",
         run: async (c) => {
           await c.submit("/init");
-          await vi.waitFor(() => expect(c.texts()).toEqual([INIT_PROMPT]));
+          await waitForFast(() => expect(c.texts()).toEqual([INIT_PROMPT]));
           fs.writeFileSync(path.join(c.workspace, "AGENTS.md"), "# Existing\n");
           await c.submit("/init");
           await waitForFrame(c.frame, (f) => /AGENTS\.md already exists[\s\S]*y\/n/.test(f));
@@ -674,7 +679,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await c.submit("/init");
           await waitForFrame(c.frame, (f) => /AGENTS\.md already exists[\s\S]*y\/n/.test(f));
           await c.keys("y");
-          await vi.waitFor(() => expect(c.texts()).toEqual([INIT_PROMPT, INIT_PROMPT]));
+          await waitForFast(() => expect(c.texts()).toEqual([INIT_PROMPT, INIT_PROMPT]));
         },
       },
       {
@@ -712,7 +717,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         name: "/new opens a new session and keeps the old one",
         run: async (c) => {
           await c.submit("/new");
-          await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
+          await waitForFast(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
           expect(c.store.getSession(c.sessionId!)).toBeDefined();
           expect(c.calls("session/new")).toHaveLength(2);
           expect(c.texts()).toEqual([]);
@@ -726,11 +731,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await c.submit("/copy");
           await waitForFrame(c.frame, (f) => /Nothing to copy yet/.test(f));
           await c.submit("show code");
-          await vi.waitFor(() => expect(c.session().status).toBe("done"));
+          await waitForFast(() => expect(c.session().status).toBe("done"));
           await c.submit("/copy");
           await waitForFrame(c.frame, (f) => f.includes("Code block #1 (ts)"));
           await c.keys("\u001b[B", "\r");
-          await vi.waitFor(() => expect(c.props.writeClipboardText).toHaveBeenCalledWith("const a = 1;"));
+          await waitForFast(() => expect(c.props.writeClipboardText).toHaveBeenCalledWith("const a = 1;"));
           expect(c.props.quotaManager!.notifyTurnCompleted).toHaveBeenCalledTimes(1);
         },
       },
@@ -741,7 +746,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         run: async (c) => {
           const cfg = c.props.localConfigStore!;
           await c.submit("show code");
-          await vi.waitFor(() => expect(c.session().status).toBe("done"));
+          await waitForFast(() => expect(c.session().status).toBe("done"));
           await c.submit("/focus");
           expect(cfg.get().chatDetail).toBe("balanced");
           await c.submit("/focus minimal");
@@ -773,7 +778,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         }),
         run: async (c) => {
           await c.submit("/remote-control start --name box --session");
-          await vi.waitFor(() =>
+          await waitForFast(() =>
             expect(c.props.remoteControl!.start).toHaveBeenCalledWith({ name: "box", session: true }),
           );
           await c.submit("/remote-control start --bogus");
@@ -787,7 +792,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           const sub = path.join(c.workspace, " sub dir");
           fs.mkdirSync(sub);
           await c.submit('/add-dir " sub dir"');
-          await vi.waitFor(() => expect(c.session().additionalDirectories).toEqual([sub]));
+          await waitForFast(() => expect(c.session().additionalDirectories).toEqual([sub]));
           await c.submit("/add-dir \\ sub\\ dir");
           expect(c.frame()).toContain("Already added");
           expect(c.calls("session/resume")).toHaveLength(1);
@@ -800,7 +805,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await c.submit("/usage");
           await waitForFrame(c.frame, (f) => /Quota not loaded yet/.test(f));
           await c.keys("r");
-          await vi.waitFor(() => expect(c.frame()).toMatch(/20% used/));
+          await waitForFast(() => expect(c.frame()).toMatch(/20% used/));
         },
       },
       {
@@ -809,13 +814,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           const sub = path.join(c.workspace, "sub");
           fs.mkdirSync(sub);
           await c.submit("/add-dir sub");
-          await vi.waitFor(() => expect(c.session().additionalDirectories).toEqual([sub]));
+          await waitForFast(() => expect(c.session().additionalDirectories).toEqual([sub]));
           await c.submit("/reload");
-          await vi.waitFor(() =>
+          await waitForFast(() =>
             expect(c.calls("session/load").map((r) => r.params.additionalDirectories)).toEqual([[sub]]),
           );
           await c.submit("/fork");
-          await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
+          await waitForFast(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
           expect(c.store.getSession(sid("s-2"))?.additionalDirectories).toEqual([sub]);
           expect(c.texts()).toEqual([]);
         },
@@ -824,11 +829,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         name: "/logout asks y/n and logs out once; a second /logout only shows the banner",
         run: async (c) => {
           await c.submit("/new");
-          await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
+          await waitForFast(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
           await c.submit("/logout");
           await waitForFrame(c.frame, (f) => /Log out of agy\?[\s\S]*y\/n/.test(f));
           await c.keys("y");
-          await vi.waitFor(() => expect(c.frame()).toMatch(/Logged out of agy/));
+          await waitForFast(() => expect(c.frame()).toMatch(/Logged out of agy/));
           await c.submit("/logout");
           expect(c.calls("logout")).toHaveLength(1);
           expect(c.frame()).toMatch(/Logged out of agy/);
@@ -840,7 +845,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         handlers: { capabilities: { loadSession: true } },
         run: async (c) => {
           await c.submit("/logout");
-          await vi.waitFor(() => expect(c.frame()).toMatch(/doesn't support logout/));
+          await waitForFast(() => expect(c.frame()).toMatch(/doesn't support logout/));
           expect(c.frame()).not.toMatch(/y\/n/);
           expect(c.calls("logout")).toHaveLength(0);
         },
@@ -849,7 +854,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         name: "with no session: a prompt or /compact shows No active session; /config, /usage and /help still work",
         noSession: true,
         run: async (c) => {
-          await vi.waitFor(() => expect(c.frame()).toContain("No active session"));
+          await waitForFast(() => expect(c.frame()).toContain("No active session"));
           await c.submit("orphan");
           expect(c.frame()).toContain("No active session");
           await c.submit("/config");
@@ -908,8 +913,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         }),
         run: async (c) => {
           await c.submit("/clear");
-          await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-1"));
-          await vi.waitFor(() =>
+          await waitForFast(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-1"));
+          await waitForFast(() =>
             expect(c.calls("session/set_model").map((r) => r.params.modelId)).toEqual(["claude-opus-5-5"]),
           );
         },
@@ -919,7 +924,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         app: () => ({ quotaManager: quotaWithRefresh() }),
         run: async (c) => {
           await c.submit("/quota off");
-          await vi.waitFor(() => expect(c.props.quotaManager!.setEnabled).toHaveBeenCalledWith(false));
+          await waitForFast(() => expect(c.props.quotaManager!.setEnabled).toHaveBeenCalledWith(false));
           expect(c.texts()).toEqual([]);
         },
       },
@@ -942,7 +947,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             await waitForFrame(c.frame, (f) => f.includes(`Wait for the turn to finish before ${command}`));
             expect(c.calls(method)).toHaveLength(before);
             c.finish();
-            await vi.waitFor(() => expect(c.session().status).toBe("done"));
+            await waitForFast(() => expect(c.session().status).toBe("done"));
             expect(c.texts()).toEqual(["work"]);
           },
         }),
@@ -956,7 +961,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(c.frame, (f) => /1 queued/.test(f));
           expect(c.texts()).toEqual(["work"]);
           c.finish();
-          await vi.waitFor(() => expect(c.texts()).toEqual(["work", "/compact now"]));
+          await waitForFast(() => expect(c.texts()).toEqual(["work", "/compact now"]));
         },
       },
       {
@@ -967,7 +972,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           expect(c.store.getSessionLocalMeta(c.sessionId!)?.title).toBe("Mid turn");
           expect(c.frame()).not.toMatch(/queued/);
           c.finish();
-          await vi.waitFor(() => expect(c.session().status).toBe("done"));
+          await waitForFast(() => expect(c.session().status).toBe("done"));
           expect(c.texts()).toEqual(["work"]);
         },
       },
@@ -1019,7 +1024,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         });
     }
     await typeAndSubmit(instance, "hello");
-    await vi.waitFor(() => expect(server.prompts.map((p) => p.prompt)).toEqual([[{ type: "text", text: "hello" }]]));
+    await waitForFast(() => expect(server.prompts.map((p) => p.prompt)).toEqual([[{ type: "text", text: "hello" }]]));
   });
 
   it("keeps setup focus and draft across tiny and wide Ink frames, honoring forced motion", async () => {
@@ -1144,7 +1149,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(frame()).not.toMatch(/send now|↑ edit/);
     expect(server.prompts.map((p) => p.prompt)).toEqual([[{ type: "text", text: "first" }]]);
     finish();
-    await vi.waitFor(() => expect(server.prompts[1]?.prompt).toEqual([{ type: "text", text: "second" }]));
+    await waitForFast(() => expect(server.prompts[1]?.prompt).toEqual([{ type: "text", text: "second" }]));
     finish();
     expect(server.invariantErrors).toEqual([]);
   });
@@ -1153,10 +1158,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const localConfigStore = savedConfig((c) => c.setDefaultModel("claude-opus-5-5"));
     const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
     await typeAndSubmit(instance, "/new");
-    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2));
+    await waitForFast(() => expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2));
     const newId = store.getActiveSession()?.sessionId;
     expect(newId).not.toBe(sessionId);
-    await vi.waitFor(() =>
+    await waitForFast(() =>
       expect(
         server.requests.some(
           (r) =>
@@ -1187,7 +1192,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const localConfigStore = savedConfig((c) => c.setDefaultModel("gone-model"));
     const { server, instance } = await mountRealApp({}, { localConfigStore });
     await typeAndSubmit(instance, "/new");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("isn't available"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("isn't available"));
     expect(server.requests.some((r) => r.method === "session/set_model")).toBe(false);
   });
 
@@ -1195,7 +1200,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const localConfigStore = createInMemoryConfigStore();
     const { server, instance } = await mountRealApp({}, { localConfigStore });
     await typeAndSubmit(instance, "/new");
-    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2));
+    await waitForFast(() => expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2));
     await flushMicrotasks();
     expect(server.requests.some((r) => r.method === "session/set_config_option" && r.params?.configId === "mode")).toBe(
       false,
@@ -1306,7 +1311,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
       server.requests.length = 0;
       await typeAndSubmit(instance, "explain parallel");
-      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
+      await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
       const seqMethods = server.requests.map((r) => r.method);
       expect(seqMethods.slice(0, 2)).toEqual(["session/new", "session/prompt"]);
       expect(store.getSession(sid("s-1"))?.entries).toHaveLength(0);
@@ -1325,7 +1330,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (frame) => frame.includes("New session — Select model & effort"),
       );
       await writeKeys(instance, ["\u001b[B", "\r"]);
-      await vi.waitFor(() =>
+      await waitForFast(() =>
         expect(instance.lastFrame() ?? "").toContain("Failed to apply default model: model rejected"),
       );
     });
@@ -1339,20 +1344,20 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (frame) => frame.includes("+ New session"),
       );
       await writeKeys(instance, ["\u0018", "\u0018"]);
-      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("close failed"));
+      await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("close failed"));
       closeReject = false;
       await writeKeys(instance, ["\u0018", "\u0018"]);
-      await vi.waitFor(() => expect(store.getSession(sid("s-1"))).toBeUndefined());
+      await waitForFast(() => expect(store.getSession(sid("s-1"))).toBeUndefined());
     });
 
     it("filters /resume to the current workspace after one session/list call before loading", async () => {
       const { server, store, instance } = await mountAgentsApp();
       await typeAndSubmit(instance, "/resume in-work");
-      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("In-workspace"));
+      await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("In-workspace"));
       expect(instance.lastFrame() ?? "").not.toContain("Other project");
       expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(1);
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+      await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
     });
 
     it("orders the full scoped /resume list newest first, excludes open and builder sessions, and resumes the intended raw ID", async () => {
@@ -1407,7 +1412,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(frame.indexOf("shared-prefix-n")).toBeLessThan(frame.indexOf("shared-prefix-o"));
 
       await writeKeys(instance, ["\u001b[B", "\r"]);
-      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("shared-prefix-old"));
+      await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("shared-prefix-old"));
       const loadReq = server.requests.find((r) => r.method === "session/load");
       expect(loadReq?.params?.sessionId).toBe("shared-prefix-old");
       expect(server.invariantErrors).toEqual([]);
@@ -1429,7 +1434,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
 
       await typeAndSubmit(instance, "/resume au");
-      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFast(() => expect(pendingLists).toHaveLength(1));
       await waitForFrame(
         () => instance.lastFrame() ?? "",
         (frame) => frame.includes("Loading past sessions"),
@@ -1442,7 +1447,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         sessions: [{ sessionId: "past-p1", cwd: "/workspace/app", title: "Auth page 1" }],
         nextCursor: "cursor-2",
       });
-      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFast(() => expect(pendingLists).toHaveLength(1));
       const page2 = pendingLists.shift()!;
       expect(page2.msg.params?.cursor).toBe("cursor-2");
       page2.child.respondError(page2.msg.id!, -32000, "page 2 failed");
@@ -1466,7 +1471,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await act(async () => {
         instance.stdin.write("\r\r");
       });
-      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFast(() => expect(pendingLists).toHaveLength(1));
       await waitForFrame(
         () => instance.lastFrame() ?? "",
         (frame) => frame.includes("Loading past sessions"),
@@ -1487,7 +1492,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await act(async () => {
         instance.stdin.write("\u0012");
       });
-      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFast(() => expect(pendingLists).toHaveLength(1));
       expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(4);
 
       const retry2 = pendingLists.shift()!;
@@ -1506,10 +1511,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").not.toContain("retry failed");
 
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-auth"));
+      await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("past-auth"));
 
       await typeAndSubmit(instance, "/resume");
-      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFast(() => expect(pendingLists).toHaveLength(1));
       const emptyReq = pendingLists.shift()!;
       emptyReq.child.respond(emptyReq.msg.id!, { sessions: [] });
       await waitForFrame(
@@ -1528,7 +1533,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       });
 
       await typeAndSubmit(instance, "/resume");
-      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFast(() => expect(pendingLists).toHaveLength(1));
       await waitForFrame(
         () => instance.lastFrame() ?? "",
         (frame) => frame.includes("Loading past sessions"),
@@ -1545,7 +1550,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").not.toContain("closed request failed");
 
       await typeAndSubmit(instance, "/resume");
-      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFast(() => expect(pendingLists).toHaveLength(1));
       const staleReq = pendingLists.shift()!;
       await pressEsc(instance.stdin);
       await waitForFrame(
@@ -1554,7 +1559,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
 
       await typeAndSubmit(instance, "/resume");
-      await vi.waitFor(() => expect(pendingLists).toHaveLength(1));
+      await waitForFast(() => expect(pendingLists).toHaveLength(1));
       const freshReq = pendingLists.shift()!;
       await waitForFrame(
         () => instance.lastFrame() ?? "",
@@ -1609,9 +1614,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       });
       store.setSessionMetaBatch(sid("past-in"), { modelId: "claude-opus-5-5", modeId: "plan" });
       await typeAndSubmit(instance, "/resume old");
-      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
+      await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => {
+      await waitForFast(() => {
         expect(store.getActiveSession()?.sessionId).toBe("past-in");
         const frame = instance.lastFrame() ?? "";
         expect(frame).toContain("model denied");
@@ -1641,10 +1646,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         instance = render(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }));
       });
       await typeAndSubmit(instance, "/resume old");
-      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
+      await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
       server.requests.length = 0;
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+      await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
       const sent = server.requests
         .filter((r) => r.method === "session/set_model" || r.method === "session/set_config_option")
         .map((r) => [r.method, r.params?.modelId ?? r.params?.configId, r.params?.value]);
@@ -1678,10 +1683,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         instance = render(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app") }));
       });
       await typeAndSubmit(instance, "/resume old");
-      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
+      await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
       server.requests.length = 0;
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+      await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
       expect(server.requests.some((r) => r.method === "session/set_model")).toBe(false);
       expect(instance.lastFrame() ?? "").not.toContain("gone-model");
       expect(metaStore.getSessionMeta(sid("past-in"))?.modelId).toBe("gone-model");
@@ -1877,16 +1882,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await typeAndSubmit(instance, "/model");
       await waitForFrame(frame, (f) => f.includes("Select model"));
       sendPermission(server.children[0]!, "perm-0", sessionId!);
-      await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
+      await waitForFast(() => expect(status()).toBe("waiting_approval"));
       await writeKeys(instance, ["\u001b[B", "\r"]);
-      await vi.waitFor(() => expect(frame()).toContain("model down"));
+      await waitForFast(() => expect(frame()).toContain("model down"));
       await writeKeys(instance, ["\u001b[Z"]);
       expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
       expect(status()).toBe("waiting_approval");
       expect(frame()).toContain("Allow once");
       passEnterGuard();
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() =>
+      await waitForFast(() =>
         expect(server.clientResponses).toContainEqual({
           jsonrpc: "2.0",
           id: "perm-0",
@@ -1903,14 +1908,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(frame, (f) => f.includes("Run shell (1 of 2)"));
       passEnterGuard();
       await writeKeys(instance, ["\r", "\u001b[B", "\u001b[B", "\r"]);
-      await vi.waitFor(() =>
+      await waitForFast(() =>
         expect(answer("perm-q1")).toEqual({ outcome: { outcome: "selected", optionId: "allow_always" } }),
       );
       expect(answer("perm-q2")).toBeUndefined();
       await waitForFrame(frame, (f) => f.includes("Run shell") && !f.includes("1 of 2"));
       passEnterGuard();
       await writeKeys(instance, ["\u001b[B", "\r"]);
-      await vi.waitFor(() =>
+      await waitForFast(() =>
         expect(answer("perm-q2")).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } }),
       );
       await waitForFrame(frame, (f) => f.includes("my draft") && !f.includes("Allow once"));
@@ -1921,19 +1926,19 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     it("scrolls a long approval command with PgDn/End before answering with the third option", async () => {
       const { server, instance, frame, status, passEnterGuard, finishActivePrompt } = await mountApprovalApp();
       await typeAndSubmit(instance, "run check");
-      await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
+      await waitForFast(() => expect(status()).toBe("waiting_approval"));
       const below = () => Number(/▼ (\d+) more lines/.exec(frame())?.[1] ?? 0);
       const initiallyBelow = below();
       expect(initiallyBelow).toBeGreaterThan(0);
       expect(frame()).not.toContain("TAIL-MARKER");
       await writeKeys(instance, ["\u001b[6~"]);
-      await vi.waitFor(() => expect(below()).toBeLessThan(initiallyBelow));
+      await waitForFast(() => expect(below()).toBeLessThan(initiallyBelow));
       expect(below()).toBeGreaterThan(0);
       await writeKeys(instance, ["\u001b[F"]);
       await waitForFrame(frame, (f) => f.includes("TAIL-MARKER") && !f.includes("▼"));
       passEnterGuard();
       await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
-      await vi.waitFor(() =>
+      await waitForFast(() =>
         expect(server.clientResponses).toContainEqual({
           jsonrpc: "2.0",
           id: "perm-1",
@@ -1941,15 +1946,15 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         }),
       );
       finishActivePrompt();
-      await vi.waitFor(() => expect(status()).not.toBe("waiting_approval"));
+      await waitForFast(() => expect(status()).not.toBe("waiting_approval"));
     });
 
     it("cancels the pending permission along with the turn on Esc", async () => {
       const { server, instance, status } = await mountApprovalApp();
       await typeAndSubmit(instance, "esc check");
-      await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
+      await waitForFast(() => expect(status()).toBe("waiting_approval"));
       await pressEsc(instance.stdin);
-      await vi.waitFor(() => expect(status()).toBe("interrupted"));
+      await waitForFast(() => expect(status()).toBe("interrupted"));
       expect(server.clientResponses).toContainEqual({
         jsonrpc: "2.0",
         id: "perm-2",
@@ -1961,28 +1966,28 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     it("reveals bidi controls in ask_question options while sending the raw value back to agy", async () => {
       const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick color");
-      await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+      await waitForFast(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc dismiss"));
       expect(frame()).not.toContain("[1] Red");
       passEnterGuard();
       await writeKeys(instance, ["\u001b[B", "\r"]);
-      await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
+      await waitForFast(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
     });
 
     it("submits comma-joined options for a multi-select ask_question", async () => {
       const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick many");
-      await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+      await waitForFast(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("Space toggle"));
       passEnterGuard();
       await writeKeys(instance, [" ", "\u001b[B", " ", "\r"]);
-      await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("A, B"));
+      await waitForFast(() => expect(promptTexts().at(-1)).toBe("A, B"));
     });
 
     it("clears ask_question Other input on Ctrl+C without dismissing before sending retyped text", async () => {
       const { instance, frame, status, promptTexts, passEnterGuard } = await mountApprovalApp();
       await typeAndSubmit(instance, "pick other");
-      await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+      await waitForFast(() => expect(status()).toBe("waiting_input"));
       await waitForFrame(frame, (f) => f.includes("Name?"));
       await writeKeys(instance, ["\u001b[B", "\u001b[B", "x", "y", "z"]);
       await waitForFrame(frame, (f) => f.includes("Other: xyz"));
@@ -1990,14 +1995,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(frame, (f) => !f.includes("xyz") && f.includes("Name?"));
       passEnterGuard();
       await writeKeys(instance, ["n", "e", "w", " ", "o", "n", "e", "\r"]);
-      await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("new one"));
+      await waitForFast(() => expect(promptTexts().at(-1)).toBe("new one"));
     });
 
     it("dismisses ask_question on Esc, restoring choices in the transcript without sending", async () => {
       const { server, instance, frame, status } = await mountApprovalApp();
       const sentBefore = server.prompts.length;
       await typeAndSubmit(instance, "pick later");
-      await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+      await waitForFast(() => expect(status()).toBe("waiting_input"));
       expect(frame()).not.toContain("[2] Large");
       await pressEsc(instance.stdin);
       await waitForFrame(frame, (f) => f.includes("[2] Large") && !f.includes("Esc Dismiss"));
@@ -2011,13 +2016,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
       try {
         await typeAndSubmit(instance, "pick two");
-        await vi.waitFor(() => expect(status()).toBe("working"));
+        await waitForFast(() => expect(status()).toBe("working"));
         await writeKeys(instance, ["unsent draft"]);
         await waitForFrame(frame, (f) => f.includes("unsent draft"));
 
         const sentBefore = server.prompts.length;
         finishActivePrompt();
-        await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+        await waitForFast(() => expect(status()).toBe("waiting_input"));
         await waitForFrame(frame, (f) => f.includes("First?") && f.includes("Red"));
 
         await writeKeys(instance, ["\r\r"]);
@@ -2054,14 +2059,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
         now += ASK_QUESTION_ENTER_GUARD_MS;
         await writeKeys(instance, ["\r\r"]);
-        await vi.waitFor(() => expect(server.prompts).toHaveLength(sentBefore + 1));
+        await waitForFast(() => expect(server.prompts).toHaveLength(sentBefore + 1));
         expect(promptTexts().at(-1)).toBe("Blue\nFast");
         expect(frame()).toContain("unsent draft");
 
         await writeKeys(instance, ["\u0003"]);
         await waitForFrame(frame, (f) => !f.includes("unsent draft"));
         await typeAndSubmit(instance, "pick replace");
-        await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+        await waitForFast(() => expect(status()).toBe("waiting_input"));
         await waitForFrame(frame, (f) => f.includes("Old?"));
         const sentAfterFirst = server.prompts.length;
         now += ASK_QUESTION_ENTER_GUARD_MS;
@@ -2083,7 +2088,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
         now += ASK_QUESTION_ENTER_GUARD_MS;
         await writeKeys(instance, ["\r"]);
-        await vi.waitFor(() => expect(server.prompts).toHaveLength(sentAfterFirst + 1));
+        await waitForFast(() => expect(server.prompts).toHaveLength(sentAfterFirst + 1));
         expect(promptTexts().at(-1)).toBe("Alpha");
         expect(server.invariantErrors).toEqual([]);
       } finally {
@@ -2122,29 +2127,29 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     await open("/effort", "Effort — Gemini 4 Neon");
     await writeKeys(instance, ["\u001b[C", "\r"]);
-    await vi.waitFor(() => expect(session().thoughtLevel).toBe("high"));
+    await waitForFast(() => expect(session().thoughtLevel).toBe("high"));
     expect(cfgStore.get().defaultEffort).toBeUndefined();
     await open("/thought", "Effort — Gemini 4 Neon");
     await writeKeys(instance, ["\u001b[C", "s"]);
-    await vi.waitFor(() => expect(cfgStore.get().defaultEffort).toBe("xhigh"));
-    await vi.waitFor(() => expect(session().thoughtLevel).toBe("xhigh"));
+    await waitForFast(() => expect(cfgStore.get().defaultEffort).toBe("xhigh"));
+    await waitForFast(() => expect(session().thoughtLevel).toBe("xhigh"));
 
     await open("/permissions", "Select mode");
     await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(session().modeId).toBe("plan"));
+    await waitForFast(() => expect(session().modeId).toBe("plan"));
     expect(configCalls("mode").map((r) => r.params.value)).toEqual(["plan"]);
 
     const requestsBefore = server.requests.length;
     await open("/color", "Select session color");
     await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("coral"));
+    await waitForFast(() => expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("coral"));
     expect(server.requests).toHaveLength(requestsBefore);
 
     server.requests.length = 0;
     await open("/model", "Select model");
     await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(session().modelId).toMatch(/^claude-opus-5-5/));
-    await vi.waitFor(() =>
+    await waitForFast(() => expect(session().modelId).toMatch(/^claude-opus-5-5/));
+    await waitForFast(() =>
       expect(server.requests.map((r) => [r.method, r.params?.configId])).toEqual([
         ["session/set_model", undefined],
         ["session/set_config_option", "thought_level"],
@@ -2176,7 +2181,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const defaultsBefore = { model: cfgStore.get().defaultModel, role: cfgStore.get().defaultRole };
     await openCustomOrchestrator();
     await writeKeys(instance, ["\r"]);
-    await vi.waitFor(() => expect(cfgStore.get().orchestrator?.enabled).toBe(true));
+    await waitForFast(() => expect(cfgStore.get().orchestrator?.enabled).toBe(true));
     await waitForFrame(frame, (f) => f.includes("applies to new sessions: Agents"));
     expect({ model: cfgStore.get().defaultModel, role: cfgStore.get().defaultRole }).toEqual(defaultsBefore);
     expect(session().role).toBe(before.role);
@@ -2185,7 +2190,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     await openCustomOrchestrator();
     await writeKeys(instance, ["d"]);
-    await vi.waitFor(() => expect(cfgStore.get().defaultRole).toBe("planner"));
+    await waitForFast(() => expect(cfgStore.get().defaultRole).toBe("planner"));
     const saved = cfgStore.get();
     expect(saved.orchestrator?.enabled).toBe(true);
     expect(saved.defaultModel).toBe(saved.orchestrator?.planner?.model);
@@ -2196,7 +2201,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const newSessions = () => server.requests.filter((r) => r.method === "session/new");
     const newBefore = newSessions().length;
     await typeAndSubmit(instance, "/new");
-    await vi.waitFor(() => expect(newSessions().length).toBe(newBefore + 1));
+    await waitForFast(() => expect(newSessions().length).toBe(newBefore + 1));
     expect((newSessions().at(-1)!.params.mcpServers as Array<{ name: string }>).map((m) => m.name)).toEqual([
       "supergravity-orchestrator",
     ]);
@@ -2212,7 +2217,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\r"]);
     await waitForFrame(frame, (f) => f.includes("Switch to Orchestrator (Neon)?"));
     await writeKeys(instance, ["y"]);
-    await vi.waitFor(() => expect(session().modelId).toBe("gemini-pro-orchestrator-neon"));
+    await waitForFast(() => expect(session().modelId).toBe("gemini-pro-orchestrator-neon"));
     await open("/effort", "Effort can't be changed for");
     await pressEsc(instance.stdin);
   }, 15_000);
@@ -2225,7 +2230,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     await typeAndSubmit(instance, String.raw`/add-dir my\ dir\ \(1\)\ \&\ notes`);
 
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(server.requests).toContainEqual(
         expect.objectContaining({
           method: "session/resume",
@@ -2243,17 +2248,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const neonBigLine = stripAnsi(getModelBigArtLines("neon", artMode, 0)[1]!).trim();
     const opusBigLine = stripAnsi(getModelBigArtLines("opus", artMode, 0)[1]!).trim();
 
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const plain = stripAnsi(instance.lastFrame() ?? "");
       expect(plain).toContain(neonBigLine);
     });
 
     await typeAndSubmit(instance, "/model");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Claude Opus 5.5"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Claude Opus 5.5"));
     await writeKeys(instance, ["\x1b[B", "\r"]);
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.modelId).toMatch(/^claude-opus-5-5/));
+    await waitForFast(() => expect(store.getSession(sessionId!)?.modelId).toMatch(/^claude-opus-5-5/));
 
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const plain = stripAnsi(instance.lastFrame() ?? "");
       expect(plain).toContain(opusBigLine);
       expect(plain).not.toContain(neonBigLine);
@@ -2283,14 +2288,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         { editText },
       );
       const frame = () => instance.lastFrame() ?? "";
-      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe(sessionId));
+      await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe(sessionId));
 
       await writeKeys(instance, ["fix it", "\u0007"]);
       await waitForFrame(frame, (f) => f.includes("fix it (edited)"));
       expect(server.prompts).toHaveLength(0);
       expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(0);
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["fix it (edited)"]));
+      await waitForFast(() => expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["fix it (edited)"]));
 
       await writeKeys(instance, ["\u001b[D"]);
       await waitForFrame(frame, (f) => f.includes("Supergravity · Agents"));
@@ -2303,19 +2308,19 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
   it("opens Agents view with Left Arrow and re-enters the highlighted session with Right Arrow", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(store.getActiveSession()?.sessionId).toBe(sessionId);
     });
 
     await writeKeys(instance, ["\u001b[D"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).toContain("Supergravity · Agents");
       expect(frame).toContain("→/Enter open");
     });
 
     await writeKeys(instance, ["\u001b[C"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).not.toContain("Supergravity · Agents");
     });
@@ -2327,14 +2332,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const { server, client, sessionId, instance } = await mountRealApp();
     await client.setModel(sessionId!, "claude-opus-5-5");
     await writeKeys(instance, ["\u001b[D"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).toContain("Supergravity · Agents");
       expect(frame).toContain("New chat with Gemini 4 Neon");
     });
     server.requests.length = 0;
     await typeAndSubmit(instance, "hi");
-    await vi.waitFor(() => expect(server.requests.some((r) => r.method === "session/new")).toBe(true));
+    await waitForFast(() => expect(server.requests.some((r) => r.method === "session/new")).toBe(true));
     await flushMicrotasks();
     expect(server.requests.some((r) => r.method === "session/set_model")).toBe(false);
     expect(server.invariantErrors).toEqual([]);
@@ -2345,14 +2350,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
     expect(store.getSession(sessionId!)?.modelId).toBe("gemini-4-neon");
     await writeKeys(instance, ["\u001b[D"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).toContain("Supergravity · Agents");
       expect(frame).toContain("New chat with Claude Opus 5.5");
     });
     server.requests.length = 0;
     await typeAndSubmit(instance, "hi");
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const newId = store.getActiveSession()?.sessionId;
       expect(newId).not.toBe(sessionId);
       expect(
@@ -2430,20 +2435,20 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
 
     await client.createSession(absPath("/workspace/app"));
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(store.listSessions()).toHaveLength(2);
     });
     expect(store.getActiveSession()?.sessionId).toBe(sessionId);
 
     await writeKeys(instance, ["\u001b[D"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).toContain("Supergravity · Agents");
       expect(frame).toContain("Gemini 4 Neon · medium · Default");
     });
 
     await writeKeys(instance, ["\u001b[B"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).toContain("Claude Opus 5.5 · high · Plan");
       expect(frame).toContain("New chat with Gemini 4 Neon");
@@ -2459,7 +2464,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const { server, store, instance } = await mountRealApp();
 
     await writeKeys(instance, ["\u001b[D"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).toContain("+ New session");
       expect(frame).not.toContain("New sessions use:");
@@ -2469,7 +2474,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(instance.lastFrame() ?? "").toContain("› + New session");
 
     await writeKeys(instance, ["\r"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).toContain("New session — Select model & effort");
       expect(frame).toContain("Effort:");
@@ -2478,7 +2483,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     server.requests.length = 0;
     await writeKeys(instance, ["\u001b[B", "\u001b[D", "\r"]);
 
-    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
+    await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
     const created = store.getSession(sid("s-2"));
     expect(created?.modelId).toBe("claude-opus-5-5");
     expect(created?.thoughtLevel).toBe("low");
@@ -2494,12 +2499,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const { server, store, instance } = await mountRealApp({}, {}, { createInitial: false });
 
     await writeKeys(instance, ["\u001b[D"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(instance.lastFrame() ?? "").toContain("› + New session");
     });
 
     await writeKeys(instance, ["\r"]);
-    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-1"));
+    await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("s-1"));
     expect(instance.lastFrame() ?? "").not.toContain("New session — Select model & effort");
     expect(server.invariantErrors).toEqual([]);
   });
@@ -2540,13 +2545,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/rename Auth work");
     await typeAndSubmit(instance, "/color teal");
     await typeAndSubmit(instance, "Check auth");
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
-    await vi.waitFor(() =>
+    await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+    await waitForFast(() =>
       expect(openSessionsStore.getForWorkspace(wsRoot(workspaceRoot)).map((s) => s.sessionId)).toContain(sessionId),
     );
 
     await typeAndSubmit(instance, "/clear");
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const open = store.listSessions();
       expect(open).toHaveLength(1);
       expect(open[0]?.sessionId).not.toBe(sessionId);
@@ -2561,7 +2566,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.requests.some((r) => r.method === "session/close" && r.params.sessionId === sessionId)).toBe(true);
 
     await writeKeys(instance, ["\u001b[D"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Auth work"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Auth work"));
     const agentsFrame = instance.lastFrame() ?? "";
     expect(agentsFrame.split("Auth work").length - 1).toBe(1);
 
@@ -2590,16 +2595,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
 
     await typeAndSubmit(instance, "turn 1");
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+    await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
 
     await typeAndSubmit(instance, "/compact");
-    await vi.waitFor(() =>
+    await waitForFast(() =>
       expect(instance.lastFrame() ?? "").toContain("Conversation compacted · context updates on next turn"),
     );
     expect(instance.lastFrame() ?? "").not.toContain("54% → 55%");
 
     await typeAndSubmit(instance, "turn 3");
-    await vi.waitFor(() => expect(store.getActiveSession()?.contextUsage?.used).toBe(80_000));
+    await waitForFast(() => expect(store.getActiveSession()?.contextUsage?.used).toBe(80_000));
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -2611,22 +2616,22 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const s1 = run1.sessionId!;
     await typeAndSubmit(run1.instance, "/rename Keep Me");
     await typeAndSubmit(run1.instance, "Hello from session 1");
-    await vi.waitFor(() => expect(run1.store.getSession(sid(s1))?.status).toBe("done"));
+    await waitForFast(() => expect(run1.store.getSession(sid(s1))?.status).toBe("done"));
     await run1.client.setModel(sid(s1), "claude-opus-5-5");
     await run1.client.setConfigOption(sid(s1), "thought_level", "low");
     await run1.client.setConfigOption(sid(s1), "mode", "plan");
 
     await typeAndSubmit(run1.instance, "/new");
-    await vi.waitFor(() => expect(run1.store.getActiveSession()?.sessionId).toBe("s-2"));
+    await waitForFast(() => expect(run1.store.getActiveSession()?.sessionId).toBe("s-2"));
     await typeAndSubmit(run1.instance, "/rename Close Me");
     await typeAndSubmit(run1.instance, "Hello from session 2");
-    await vi.waitFor(() => expect(run1.store.getSession(sid("s-2"))?.status).toBe("done"));
+    await waitForFast(() => expect(run1.store.getSession(sid("s-2"))?.status).toBe("done"));
 
     await writeKeys(run1.instance, ["\u001b[D"]);
-    await vi.waitFor(() => expect(run1.instance.lastFrame() ?? "").toContain("Close Me"));
+    await waitForFast(() => expect(run1.instance.lastFrame() ?? "").toContain("Close Me"));
     await writeKeys(run1.instance, ["\u001b[B"]);
     await writeKeys(run1.instance, ["\u0018", "\u0018"]);
-    await vi.waitFor(() => expect(run1.store.getSession(sid("s-2"))).toBeUndefined());
+    await waitForFast(() => expect(run1.store.getSession(sid("s-2"))).toBeUndefined());
 
     await act(async () => {
       run1.instance.unmount();
@@ -2646,16 +2651,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
 
     await writeKeys(run2.instance, ["\u001b[D"]);
-    await vi.waitFor(() => expect(run2.instance.lastFrame() ?? "").toContain("Hello from session 1"));
+    await waitForFast(() => expect(run2.instance.lastFrame() ?? "").toContain("Hello from session 1"));
     expect(run2.instance.lastFrame() ?? "").not.toContain("Close Me");
     expect(run2.server.requests.some((r) => r.method === "session/list")).toBe(false);
     expect(run2.server.requests.some((r) => r.method === "session/load")).toBe(false);
 
     await writeKeys(run2.instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(run2.server.requests.some((r) => r.method === "session/load" && r.params?.sessionId === s1)).toBe(true);
     });
-    await vi.waitFor(() => expect(run2.store.getActiveSession()?.sessionId).toBe(s1));
+    await waitForFast(() => expect(run2.store.getActiveSession()?.sessionId).toBe(s1));
     expect(
       run2.server.requests.some((r) => r.method === "session/set_model" && r.params?.modelId === "claude-opus-5-5"),
     ).toBe(true);
@@ -2704,10 +2709,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await client.setConfigOption(sessionId!, "mode", "plan");
 
     await typeAndSubmit(instance, "/restart");
-    await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(2));
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("reloaded-1"));
+    await waitForFast(() => expect(server.spawnCalls).toHaveLength(2));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("reloaded-1"));
     expect(instance.lastFrame() ?? "").toContain("Restarted agy acp");
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       const recovered = store.getSession(sessionId!);
       expect(recovered?.modelId).toBe("claude-opus-5-5");
       expect(recovered?.thoughtLevel).toBe("low");
@@ -2716,27 +2721,27 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     holdPrompt = true;
     await typeAndSubmit(instance, "in-flight question");
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("thinking"));
+    await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("thinking"));
 
     await typeAndSubmit(instance, "/restart");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp?"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp?"));
     await writeKeys(instance, ["n"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Interrupt and restart agy acp?"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").not.toContain("Interrupt and restart agy acp?"));
     expect(server.spawnCalls).toHaveLength(2);
 
     await typeAndSubmit(instance, "/restart");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp?"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp?"));
     await writeKeys(instance, ["y"]);
-    await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(3));
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("reloaded-2"));
+    await waitForFast(() => expect(server.spawnCalls).toHaveLength(3));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("reloaded-2"));
 
     await act(async () => {
       store.removeSession(sessionId!);
     });
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
     await typeAndSubmit(instance, "/restart");
-    await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(4));
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Restarted agy acp"));
+    await waitForFast(() => expect(server.spawnCalls).toHaveLength(4));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Restarted agy acp"));
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -2891,7 +2896,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       if (attach === "connect" || attach === "list") {
         const socket = connectAsShim(server, sockets);
         if (attach === "list") listTools(socket);
-        else await vi.waitFor(() => expect(store.getSession(activeSid)?.orchestratorLink).toBe("connected"));
+        else await waitForFast(() => expect(store.getSession(activeSid)?.orchestratorLink).toBe("connected"));
       }
     }
     if (footer) await waitForFrame(frame, (f) => f.includes(footer));
@@ -2938,11 +2943,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const listedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     const listedSocket = connectAsShim(server, sockets);
     listTools(listedSocket);
-    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+    await waitForFast(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
 
     const neverListedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     const neverListedSocket = connectAsShim(server, sockets);
-    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("connected"));
+    await waitForFast(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("connected"));
 
     await act(async () => {
       store.setActiveSession(listedId);
@@ -2988,18 +2993,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const listedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     const oldSocket = connectAsShim(server, sockets);
     listTools(oldSocket);
-    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+    await waitForFast(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
 
     const neverListedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
-    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
+    await waitForFast(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
 
     await act(async () => {
       store.setActiveSession(listedId);
     });
     await waitForFrame(frame, (f) => f.includes("0/3 builders"));
     await typeAndSubmit(instance, "/reload");
-    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(1));
-    await vi.waitFor(() => expect(oldSocket.destroyed).toBe(true));
+    await waitForFast(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(1));
+    await waitForFast(() => expect(oldSocket.destroyed).toBe(true));
     await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
     expect(frame()).not.toContain("builders");
     await openStatusTab(instance);
@@ -3017,7 +3022,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
     await typeAndSubmit(instance, "/reload");
-    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(2));
+    await waitForFast(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(2));
     await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
     expect(frame()).not.toContain("builders");
     await openStatusTab(instance);
@@ -3032,9 +3037,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/config set orchestrator.enabled false");
     await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
     await typeAndSubmit(instance, "/reload");
-    await vi.waitFor(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(3));
+    await waitForFast(() => expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(3));
     expect(server.requests.filter((r) => r.method === "session/load").at(-1)!.params.mcpServers).toEqual([]);
-    await vi.waitFor(() => expect(reloadedSocket.destroyed).toBe(true));
+    await waitForFast(() => expect(reloadedSocket.destroyed).toBe(true));
 
     await typeAndSubmit(instance, "/config set orchestrator.enabled true");
     await waitForFrame(frame, (f) => f.includes("Orch: not attached"));
@@ -3057,10 +3062,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const listedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
     const oldSocket = connectAsShim(server, sockets);
     listTools(oldSocket);
-    await vi.waitFor(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
+    await waitForFast(() => expect(store.getSession(listedId)?.orchestratorLink).toBe("listed"));
 
     const neverListedId = await client.createSession(absPath("/workspace/app"), { role: "planner" });
-    await vi.waitFor(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
+    await waitForFast(() => expect(store.getSession(neverListedId)?.orchestratorLink).toBe("attached"));
 
     await act(async () => {
       store.setActiveSession(listedId);
@@ -3068,10 +3073,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => f.includes("0/3 builders"));
     const newsBeforeClear1 = server.requests.filter((r) => r.method === "session/new").length;
     await typeAndSubmit(instance, "/clear");
-    await vi.waitFor(() =>
+    await waitForFast(() =>
       expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear1 + 1),
     );
-    await vi.waitFor(() => expect(oldSocket.destroyed).toBe(true));
+    await waitForFast(() => expect(oldSocket.destroyed).toBe(true));
     await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
     expect(frame()).not.toContain("builders");
     await openStatusTab(instance);
@@ -3091,7 +3096,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
     const newsBeforeClear2 = server.requests.filter((r) => r.method === "session/new").length;
     await typeAndSubmit(instance, "/clear");
-    await vi.waitFor(() =>
+    await waitForFast(() =>
       expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear2 + 1),
     );
     await waitForFrame(frame, (f) => f.includes("Orch: waiting for agy"));
@@ -3109,11 +3114,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
     const newsBeforeClear3 = server.requests.filter((r) => r.method === "session/new").length;
     await typeAndSubmit(instance, "/clear");
-    await vi.waitFor(() =>
+    await waitForFast(() =>
       expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(newsBeforeClear3 + 1),
     );
     expect(server.requests.filter((r) => r.method === "session/new").at(-1)!.params.mcpServers).toEqual([]);
-    await vi.waitFor(() => expect(clearedSocket.destroyed).toBe(true));
+    await waitForFast(() => expect(clearedSocket.destroyed).toBe(true));
 
     await typeAndSubmit(instance, "/config set orchestrator.enabled true");
     await waitForFrame(frame, (f) => f.includes("Orch: not attached"));
@@ -3197,7 +3202,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
     const callTool = createBridgeCaller(socket);
     listTools(socket);
-    await vi.waitFor(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
+    await waitForFast(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
 
     const started1 = await callTool("delegate_task", {
       task: "Audit\x1b[31m auth module\nnow",
@@ -3211,7 +3216,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(started2.status).toBe("queued");
     const taskId1 = String(started1.task_id);
     const taskId2 = String(started2.task_id);
-    await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
+    await waitForFast(() => expect(heldBuilders).toHaveLength(1));
 
     await waitForFrame(
       frame,
@@ -3225,7 +3230,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     const plannerPromptsBefore = server.prompts.filter((p) => p.sessionId === plannerId).length;
     await typeAndSubmit(instance, "What else should we check?");
-    await vi.waitFor(() =>
+    await waitForFast(() =>
       expect(server.prompts.filter((p) => p.sessionId === plannerId)).toHaveLength(plannerPromptsBefore + 1),
     );
     const sent = server.prompts.filter((p) => p.sessionId === plannerId).at(-1)!;
@@ -3240,10 +3245,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => !f.includes("Audit auth module"));
 
     heldBuilders.shift()!.finish("auth audit ok");
-    await vi.waitFor(() => expect(heldBuilders).toHaveLength(1));
+    await waitForFast(() => expect(heldBuilders).toHaveLength(1));
     heldBuilders.shift()!.fail("boom\x1b[31m\nfatal error");
 
-    await vi.waitFor(async () => {
+    await waitForFast(async () => {
       expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("completed");
       expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("error");
     });
@@ -3338,7 +3343,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const socket = connectAsShim(server, sockets);
     const callTool = createBridgeCaller(socket);
     listTools(socket);
-    await vi.waitFor(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
+    await waitForFast(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
 
     const t1 = await callTool("delegate_task", { task: "Builder one", mode: "background" });
     const t2 = await callTool("delegate_task", { task: "Builder two", mode: "background" });
@@ -3346,7 +3351,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const taskId1 = String(t1.task_id);
     const taskId2 = String(t2.task_id);
     const taskId3 = String(t3.task_id);
-    await vi.waitFor(() => expect(heldBuilders).toHaveLength(2));
+    await waitForFast(() => expect(heldBuilders).toHaveLength(2));
     await waitForFrame(frame, (f) => f.includes("Esc to cancel builders") && f.includes("Builder three"));
 
     await writeKeys(instance, ["idle force", "\u001b[13;5u"]);
@@ -3364,7 +3369,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const keepalivePromise = client
       .sendPrompt(sid(plannerId), "keepalive ping", { internalKeepalive: true })
       .catch(() => {});
-    await vi.waitFor(() => expect(holdHiddenPlannerTurn).not.toBeNull());
+    await waitForFast(() => expect(holdHiddenPlannerTurn).not.toBeNull());
     await typeAndSubmit(instance, "preempt keepalive");
     await keepalivePromise;
     await waitForFrame(frame, (f) => f.includes("ok:preempt keepalive"));
@@ -3394,12 +3399,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     await waitForFrame(frame, (f) => f.includes("Run check") && f.includes("Allow"));
     await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(store.getSession(sid(builder1Id))?.pendingPermission).toBeNull());
-    await vi.waitFor(async () =>
+    await waitForFast(() => expect(store.getSession(sid(builder1Id))?.pendingPermission).toBeNull());
+    await waitForFast(async () =>
       expect((await callTool("task_status", { task_id: taskId1 })).status).toBe("cancelled"),
     );
     expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("running");
-    await vi.waitFor(async () => expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("running"));
+    await waitForFast(async () => expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("running"));
 
     await act(async () => {
       store.setActiveSession(sid(plannerId));
@@ -3409,7 +3414,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       (n) => n.method === "session/cancel" && (n.params as { sessionId?: string })?.sessionId === plannerId,
     ).length;
     await pressEsc(instance.stdin);
-    await vi.waitFor(async () => {
+    await waitForFast(async () => {
       expect((await callTool("task_status", { task_id: taskId2 })).status).toBe("cancelled");
       expect((await callTool("task_status", { task_id: taskId3 })).status).toBe("cancelled");
     });
@@ -3471,15 +3476,15 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sock1 = connectAsShim(server, sockets);
     const call1 = createBridgeCaller(sock1);
     listTools(sock1);
-    await vi.waitFor(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
+    await waitForFast(() => expect(store.getSession(sid(plannerId))?.orchestratorLink).toBe("listed"));
 
     const r1 = await call1("delegate_task", { task: "Reload target", mode: "background" });
     const r2 = await call1("delegate_task", { task: "Reload queued", mode: "background" });
-    await vi.waitFor(() => expect(heldBuilders.length).toBeGreaterThanOrEqual(1));
+    await waitForFast(() => expect(heldBuilders.length).toBeGreaterThanOrEqual(1));
     await waitForFrame(frame, (f) => f.includes("Reload queued"));
 
     await typeAndSubmit(instance, "/reload");
-    await vi.waitFor(() => expect(store.getSession(sid(plannerId))?.backgroundTasks).toBeUndefined());
+    await waitForFast(() => expect(store.getSession(sid(plannerId))?.backgroundTasks).toBeUndefined());
     await waitForFrame(frame, (f) => !f.includes("Reload queued"));
     expect(
       store
@@ -3496,7 +3501,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sock2 = connectAsShim(server, sockets);
     const call2 = createBridgeCaller(sock2);
     listTools(sock2);
-    await vi.waitFor(() => expect(store.getSession(planner2)?.orchestratorLink).toBe("listed"));
+    await waitForFast(() => expect(store.getSession(planner2)?.orchestratorLink).toBe("listed"));
     await call2("delegate_task", { task: "Close target", mode: "background" });
     await waitForFrame(frame, (f) => f.includes("Close target"));
     await client.closeSession(planner2);
@@ -3512,11 +3517,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const sock3 = connectAsShim(server, sockets);
     const call3 = createBridgeCaller(sock3);
     listTools(sock3);
-    await vi.waitFor(() => expect(store.getSession(planner3)?.orchestratorLink).toBe("listed"));
+    await waitForFast(() => expect(store.getSession(planner3)?.orchestratorLink).toBe("listed"));
     const c1 = await call3("delegate_task", { task: "Crash target", mode: "background" });
     await waitForFrame(frame, (f) => f.includes("Crash target"));
     server.children.at(-1)!.crash(1);
-    await vi.waitFor(() => expect(store.getSession(planner3)?.backgroundTasks).toBeUndefined());
+    await waitForFast(() => expect(store.getSession(planner3)?.backgroundTasks).toBeUndefined());
     expect(
       store.getSession(planner3)!.entries.filter((e) => e.role === "system" && e.text.includes(String(c1.task_id))),
     ).toHaveLength(0);
@@ -3537,23 +3542,23 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore: configStore });
 
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(instance.lastFrame() ?? "").not.toContain("Orch:");
     });
 
     await act(async () => {
       store.setSessionRole(sessionId!, "planner");
     });
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(instance.lastFrame() ?? "").toContain("Orch: not attached");
     });
 
     await typeAndSubmit(instance, "/model");
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(instance.lastFrame() ?? "").toContain("Select model");
     });
     await writeKeys(instance, ["\u001b[A", "\r"]);
-    await vi.waitFor(() => {
+    await waitForFast(() => {
       expect(store.getSession(sessionId!)?.role).toBeUndefined();
       expect(instance.lastFrame() ?? "").not.toContain("Orch:");
     });
@@ -3579,13 +3584,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       sessionId: bgId,
       update: { sessionUpdate: "session_info_update", title: "Server\u0007\u001b]52;c;cHdu\u0007\u009d0;bad\u009c" },
     });
-    await vi.waitFor(() => expect(store.getSession(bgId)?.title).toBe("Server"));
+    await waitForFast(() => expect(store.getSession(bgId)?.title).toBe("Server"));
     child.requestClient("perm-bg", "session/request_permission", {
       sessionId: bgId,
       toolCall: { toolCallId: "tc-bg", title: "Run command" },
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
     });
-    await vi.waitFor(() =>
+    await waitForFast(() =>
       expect(writes.filter((w) => w.includes("\x1b]9;"))).toEqual([
         "\x07\x1b]9;Supergravity: Server needs approval\x07",
       ]),
@@ -3594,22 +3599,22 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
   it("opens the help overlay without a session from /help, ? and the Agents view", async () => {
     const { server, instance } = await mountRealApp({}, {}, { createInitial: false });
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
 
     await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
     await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Editing:"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").not.toContain("Editing:"));
 
     await writeKeys(instance, ["?"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
     await writeKeys(instance, ["?"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Editing:"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").not.toContain("Editing:"));
 
     await writeKeys(instance, ["\u001b[D"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity · Agents"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Supergravity · Agents"));
     await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -3643,9 +3648,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       });
 
       await typeAndSubmit(instance, "build it");
-      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
       await pressEsc(instance.stdin);
-      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
       const turn = store.getSession(sessionId!)!.entries.find((e) => e.role === "assistant")!;
       expect(turn.toolCalls.find((tc) => tc.toolCallId === "tc-build")?.interrupted).toBe(true);
       const frame = await waitForFrame(
@@ -3674,8 +3679,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (frame) => frame.includes("[Image #1]"),
       );
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
-      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
 
       await writeKeys(instance, ["\u001b[A"]);
       await waitForFrame(
@@ -3694,9 +3699,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
 
       await typeAndSubmit(instance, "/etc/hosts has a weird line, explain");
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
       expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "/etc/hosts has a weird line, explain" }]);
-      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
 
       await typeAndSubmit(instance, "/bogus keep this text");
       expect(instance.lastFrame() ?? "").toContain("Unknown command: /bogus");
@@ -3726,7 +3731,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const frame = () => instance.lastFrame() ?? "";
       const keys = (...chunks: string[]) => writeKeys(instance, chunks);
       await typeAndSubmit(instance, "recorded here");
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
       await keys("stashed text", "\x03", "\x1b[D");
       await waitForFrame(frame, (f) => f.includes("New chat with"));
       await pressEsc(instance.stdin);
@@ -3748,7 +3753,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await keys("\r");
       await waitForFrame(frame, (f) => f.includes("retry attachments") && f.includes("[Image #2]"));
       await keys("\r");
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(3));
+      await waitForFast(() => expect(server.prompts).toHaveLength(3));
       expect(server.requests.filter((r) => r.method === "session/new").at(-1)?.params?.cwd).toBe(root);
       expect(server.prompts[1]?.prompt).toEqual([
         { type: "text", text: "@src/only-here.ts" },
@@ -3793,10 +3798,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(loadPromptHistory(file)).toEqual([]);
       failNew = false;
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
-      await vi.waitFor(() => expect(store.getActiveSession()?.status).toBe("done"));
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
+      await waitForFast(() => expect(store.getActiveSession()?.status).toBe("done"));
       await typeAndSubmit(instance, "from main");
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(2));
+      await waitForFast(() => expect(server.prompts).toHaveLength(2));
       expect(server.prompts.map((p) => p.prompt)).toEqual([
         [{ type: "text", text: "from agents" }],
         [{ type: "text", text: "from main" }],
@@ -3890,7 +3895,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (frame) => frame.includes("Unknown command"),
       );
       await typeAndSubmit(instance, "/tmp/x.log what is this");
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
       expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "/tmp/x.log what is this" }]);
     });
   });
@@ -3952,7 +3957,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           tty.stdin.write("\u001b[B");
         });
         await waitForFrame(tty.getLastFrame, (f) => f.includes("❯ Allow once"));
-        await vi.waitFor(
+        await waitForFast(
           async () => {
             await act(async () => {
               tty.stdin.write("\r");
@@ -3964,7 +3969,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           { interval: 300, timeout: 5_000 },
         );
         await waitForFrame(tty.getLastFrame, (f) => !f.includes("Allow once") && f.includes("draft 9"));
-        await vi.waitFor(() => expect(promptBodyRows()).toBe(draftRows));
+        await waitForFast(() => expect(promptBodyRows()).toBe(draftRows));
         expect(server.invariantErrors).toEqual([]);
       } finally {
         await tty.unmount();
@@ -3982,7 +3987,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         { localHistoryStore: createLocalHistoryStore(path.join(stateDir, "history.json")) },
       );
       await typeAndSubmit(instance, "hello disk");
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
       await waitForFrame(
         () => instance.lastFrame() ?? "",
         (f) => f.includes("Couldn't save history.json"),
@@ -4034,7 +4039,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(store.getSession(sessionId)?.status).toBe("waiting_approval");
 
       await pressEsc(tty.stdin);
-      await vi.waitFor(() => expect(store.getSession(sessionId)?.status).not.toBe("waiting_approval"));
+      await waitForFast(() => expect(store.getSession(sessionId)?.status).not.toBe("waiting_approval"));
       await act(async () => {
         tty.stdin.write("hidden draft");
       });
@@ -4206,16 +4211,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   it("flags the active session's approval in the footer while an overlay hides it", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
     await typeAndSubmit(instance, "/context");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Context"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Context"));
     server.children[0]!.requestClient("perm-w5", "session/request_permission", {
       sessionId: sessionId!,
       toolCall: { toolCallId: "tc-w5", title: "Run shell", name: "bash" },
       options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
     });
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("needs approval"));
+    await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("needs approval"));
     await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Allow once"));
+    await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Allow once"));
     expect(instance.lastFrame() ?? "").not.toContain("needs approval");
     expect(server.invariantErrors).toEqual([]);
   });
@@ -4307,7 +4312,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         );
         for (const text of expected) {
           await writeKeys(instance, ["\u001b[A"]);
-          await vi.waitFor(() => expect(promptLine(instance)).toBe(text));
+          await waitForFast(() => expect(promptLine(instance)).toBe(text));
         }
         expect(server.invariantErrors).toEqual([]);
       },
@@ -4320,7 +4325,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         { workspaceRoot: wsRoot("/repo"), launchFolder: absPath("/repo/pkg"), localHistoryStore },
       );
       await typeAndSubmit(instance, "typed in pkg");
-      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
       expect(loadPromptHistory(file).at(-1)).toMatchObject({ text: "typed in pkg", cwd: "/repo/pkg" });
       expect(server.invariantErrors).toEqual([]);
     });
@@ -4350,13 +4355,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const newCwds = () => server.requests.filter((r) => r.method === "session/new").map((r) => r.params.cwd);
 
       await writeKeys(instance, ["\u001b[D"]);
-      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Saved at the root"));
+      await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Saved at the root"));
       await writeKeys(instance, ["\u001b[B", "\r"]);
-      await vi.waitFor(() => expect(newCwds()).toEqual(["/repo/pkg"]));
-      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-1"));
+      await waitForFast(() => expect(newCwds()).toEqual(["/repo/pkg"]));
+      await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("s-1"));
 
       await typeAndSubmit(instance, "/new");
-      await vi.waitFor(() => expect(newCwds()).toEqual(["/repo/pkg", "/repo/pkg"]));
+      await waitForFast(() => expect(newCwds()).toEqual(["/repo/pkg", "/repo/pkg"]));
 
       await typeAndSubmit(instance, "/resume");
       await waitForFrame(
@@ -4374,7 +4379,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         { createInitial: false },
       );
       await typeAndSubmit(instance, "/new");
-      await vi.waitFor(() =>
+      await waitForFast(() =>
         expect(server.requests.filter((r) => r.method === "session/new").map((r) => r.params.cwd)).toEqual([
           "/repo/pkg",
         ]),
@@ -4435,7 +4440,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (f) => f.includes("> check @src/a.ts#L2-4 "),
       );
       await writeKeys(instance, ["\r"]);
-      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
       expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "check @src/a.ts#L2-4 " }]);
       expect(server.invariantErrors).toEqual([]);
     });
@@ -4461,7 +4466,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         );
         expect(server.prompts).toHaveLength(0);
       } else {
-        await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+        await waitForFast(() => expect(server.prompts).toHaveLength(1));
         expect(instance.lastFrame() ?? "").not.toContain("already exists");
       }
       expect(server.invariantErrors).toEqual([]);
@@ -4492,8 +4497,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
 
       await typeAndSubmit(instance, "First prompt");
-      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
-      await vi.waitFor(() =>
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+      await waitForFast(() =>
         expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).toContain(sessionId),
       );
 
@@ -4503,7 +4508,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
       await typeAndSubmit(instance, "/rename Still open locally");
       await typeAndSubmit(instance, "/color teal");
-      await vi.waitFor(() => expect(store.getSessionLocalMeta(sessionId!)?.title).toBe("Still open locally"));
+      await waitForFast(() => expect(store.getSessionLocalMeta(sessionId!)?.title).toBe("Still open locally"));
       expect((loadOpenSessions(openFile)[workspaceRoot] ?? []).map((s) => s.sessionId)).not.toContain(sessionId);
 
       const heldLock = tryAcquireFileLock(histFile);
@@ -4511,12 +4516,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       if (heldLock.status !== "acquired") return;
       try {
         await typeAndSubmit(instance, "While locked");
-        await vi.waitFor(() => expect(server.prompts).toHaveLength(2));
+        await waitForFast(() => expect(server.prompts).toHaveLength(2));
         expect(localHistoryStore.list(workspaceRoot).map((e) => e.text)).toContain("While locked");
       } finally {
         heldLock.handle.release();
       }
-      await vi.waitFor(() =>
+      await waitForFast(() =>
         expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["First prompt", "While locked"]),
       );
       expect(server.invariantErrors).toEqual([]);
@@ -4589,18 +4594,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           { columns: 100, rows: 24 },
         );
         try {
-          await vi.waitFor(() => {
+          await waitForFast(() => {
             expect(resolvers.get("/workspace/repo/a")?.length).toBeGreaterThanOrEqual(1);
           });
 
           await act(async () => {
             tty.stdin.write("hello without git wait\r");
           });
-          await vi.waitFor(() => expect(heldPrompts.has(s1)).toBe(true));
+          await waitForFast(() => expect(heldPrompts.has(s1)).toBe(true));
           expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "hello without git wait" }]);
 
           const s2Prompt = client.sendPrompt(s2, "peer work").catch(() => {});
-          await vi.waitFor(() => expect(heldPrompts.has(s2)).toBe(true));
+          await waitForFast(() => expect(heldPrompts.has(s2)).toBe(true));
 
           await act(async () => {
             resolveAll("/workspace/repo/a", gitCheckout("/workspace/repo/a", "/workspace/repo"));
@@ -4616,7 +4621,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await act(async () => {
             tty.stdin.write("\u001b[D");
           });
-          await vi.waitFor(() => {
+          await waitForFast(() => {
             if ((resolvers.get("/workspace/repo/b")?.length ?? 0) > 0) {
               resolveAll("/workspace/repo/b", gitCheckout("/workspace/repo/b", "/workspace/repo"));
             }
@@ -4635,13 +4640,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             heldPrompts.get(s2)?.();
           });
           await s2Prompt;
-          await vi.waitFor(() => expect(store.getSession(s2)?.status).toBe("done"));
+          await waitForFast(() => expect(store.getSession(s2)?.status).toBe("done"));
           await waitForFrame(tty.getLastFrame, (f) => !f.includes("⚠ Shares repo with 1 other active session"));
 
           await act(async () => {
             heldPrompts.get(s1)?.();
           });
-          await vi.waitFor(() => expect(store.getSession(s1)?.status).toBe("done"));
+          await waitForFast(() => expect(store.getSession(s1)?.status).toBe("done"));
           const idleAgents = await waitForFrame(
             tty.getLastFrame,
             (f) => f.includes("Saved teammate") && !f.includes("⚠ shared") && !f.includes("⚠ Shares"),
@@ -4712,7 +4717,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
           const p1 = client.sendPrompt(s1, "work A").catch(() => {});
           const p2 = client.sendPrompt(s2, "work B").catch(() => {});
-          await vi.waitFor(() => expect(heldPrompts.has(s1) && heldPrompts.has(s2)).toBe(true));
+          await waitForFast(() => expect(heldPrompts.has(s1) && heldPrompts.has(s2)).toBe(true));
 
           await act(async () => {
             tty.stdin.write("\u001b[D");

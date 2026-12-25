@@ -11,6 +11,7 @@ export interface WorkspaceLookupOptions {
   signal?: AbortSignal;
   killGraceMs?: number;
   onTermination?: (handle: TerminationHandle) => void;
+  env?: NodeJS.ProcessEnv;
 }
 
 interface GitLookupTracker {
@@ -121,14 +122,19 @@ function execGit(
 
 type GitRootRunner = (cwd: string, timeoutMs: number, options?: WorkspaceLookupOptions) => Promise<string>;
 
-async function runGitRoot(cwd: string, timeoutMs: number, tracker?: GitLookupTracker): Promise<string> {
+async function runGitRoot(
+  cwd: string,
+  timeoutMs: number,
+  tracker?: GitLookupTracker,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
   if (tracker?.aborted) throw new Error("git lookup aborted");
   const started = Date.now();
-  const association = await inheritedGitAssociation(cwd, process.env, timeoutMs, tracker);
+  const association = await inheritedGitAssociation(cwd, baseEnv, timeoutMs, tracker);
   if (tracker?.aborted) throw new Error("git lookup aborted");
   if (association === "elsewhere") return cwd;
   if (typeof association === "object") return association.root;
-  const env = withoutGitLocation(process.env);
+  const env = withoutGitLocation(baseEnv);
   const remaining = timeoutMs - (Date.now() - started);
   if (remaining <= 0) return cwd;
   const stdout = await execGit(["rev-parse", "--show-toplevel"], { cwd, env, timeoutMs: remaining, tracker });
@@ -146,8 +152,9 @@ export async function resolveWorkspaceRoot(
   }
   try {
     const targetCwd = path.resolve(cwd);
+    const lookupEnv = options?.env ?? process.env;
 
-    let useGit = Boolean(process.env.GIT_DIR);
+    let useGit = envHas(lookupEnv, "GIT_DIR");
     if (!useGit) {
       let dir = targetCwd;
       while (true) {
@@ -176,7 +183,7 @@ export async function resolveWorkspaceRoot(
           ? options
             ? await gitRootRunner(targetCwd, GIT_TIMEOUT_MS, options)
             : await gitRootRunner(targetCwd, GIT_TIMEOUT_MS)
-          : await runGitRoot(targetCwd, GIT_TIMEOUT_MS, tracker);
+          : await runGitRoot(targetCwd, GIT_TIMEOUT_MS, tracker, lookupEnv);
         if (toplevel.length > 0) {
           return requireWorkspaceRoot(fs.realpathSync(toplevel), "workspace root");
         }
