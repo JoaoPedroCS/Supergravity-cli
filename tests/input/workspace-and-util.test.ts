@@ -30,7 +30,11 @@ import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
 import { editedDraftText, editTextInEditor, resolveEditor, splitCommandLine } from "../../src/input/external-editor.js";
-import { resolvePermissionTarget } from "../../scripts/lib/live-session.js";
+import {
+  resolvePermissionTarget,
+  resolveSupervisedPermissionSubject,
+  type SupervisedPermissionPolicy,
+} from "../../scripts/lib/live-session.js";
 import { createProbeGitFixture, inspectProbeDiskLocations } from "../../scripts/lib/probe-workspace.js";
 
 const tempDirs: string[] = [];
@@ -1491,6 +1495,98 @@ describe("probe workspace and permission target checks", () => {
       false,
       "shell_not_inferred",
     ],
+    [
+      "title referencing .sh file is not misclassified as shell",
+      () => ({ title: "File backup.sh", rawInput: { path: "backup.sh" } }),
+      true,
+      undefined,
+    ],
+    [
+      "title referencing .cmd file is not misclassified as shell",
+      () => ({ title: "File setup.cmd", rawInput: { path: "setup.cmd" } }),
+      true,
+      undefined,
+    ],
+    [
+      "title with standalone shell word is rejected when name is empty",
+      () => ({ title: "Run bash command", rawInput: { path: "backup.sh" } }),
+      false,
+      "shell_not_inferred",
+    ],
+    [
+      "array shell command input is rejected",
+      () => ({ rawInput: { command: ["echo", "hi"], path: "a.txt" } }),
+      false,
+      "shell_not_inferred",
+    ],
+    [
+      "empty shell input key is rejected",
+      () => ({ rawInput: { command: "", path: "a.txt" } }),
+      false,
+      "shell_not_inferred",
+    ],
+    [
+      "non-string shell input key is rejected",
+      () => ({ rawInput: { script: 42, path: "a.txt" } }),
+      false,
+      "shell_not_inferred",
+    ],
+    [
+      "call_mcp_tool wrapper is rejected as mcp_not_inferred",
+      () => ({ name: "call_mcp_tool", rawInput: { serverName: "neon", toolName: "run_sql", path: "a.txt" } }),
+      false,
+      "mcp_not_inferred",
+    ],
+    [
+      "prefixed mcp__ tool is rejected as mcp_not_inferred",
+      () => ({ name: "mcp__neon__run_sql", rawInput: { path: "a.txt" } }),
+      false,
+      "mcp_not_inferred",
+    ],
+    [
+      "colon-prefixed MCP tool is rejected as mcp_not_inferred",
+      () => ({ name: "neon:run_sql", rawInput: { path: "a.txt" } }),
+      false,
+      "mcp_not_inferred",
+    ],
+    [
+      "explicit MCP keys on non-wrapper tool rejected as mcp_not_inferred",
+      () => ({ name: "write_file", rawInput: { serverName: "neon", path: "a.txt" } }),
+      false,
+      "mcp_not_inferred",
+    ],
+    ["non-string path value is rejected", () => ({ rawInput: { path: 123 } }), false, "ambiguous_path"],
+    ["empty path value is rejected", () => ({ rawInput: { path: "   " } }), false, "ambiguous_path"],
+    [
+      "empty diff path is rejected",
+      () => ({
+        rawInput: { path: "a.txt" },
+        content: [{ kind: "diff" as const, path: "   ", oldText: null, newText: "x" }],
+      }),
+      false,
+      "ambiguous_path",
+    ],
+    [
+      "file request with cwd at workspace root is accepted",
+      () => ({ rawInput: { path: "a.txt", cwd: "." } }),
+      true,
+      undefined,
+    ],
+    [
+      "file request with subdir cwd is rejected as ambiguous_path",
+      (ws: string) => {
+        fs.mkdirSync(path.join(ws, "sub"), { recursive: true });
+        return { rawInput: { path: "a.txt", cwd: "sub" } };
+      },
+      false,
+      "ambiguous_path",
+    ],
+    [
+      "file request with escaping cwd is rejected as escaping_path",
+      () => ({ rawInput: { path: "a.txt", cwd: "../outside" } }),
+      false,
+      "escaping_path",
+    ],
   ] as const)("resolvePermissionTarget: %s", (_name, makePartial, ok, reason) => {
     const ws = makeTempDir("sgy-perm-target-");
     const result = resolvePermissionTarget(
@@ -1514,30 +1610,603 @@ describe("probe workspace and permission target checks", () => {
     }
   });
 
-  it.runIf(isPosix)("resolvePermissionTarget rejects symlinked target and symlinked parent paths", () => {
-    const ws = makeTempDir("sgy-perm-link-");
-    const outside = makeTempDir("sgy-perm-outside-");
-    fs.writeFileSync(path.join(outside, "target.txt"), "x", "utf8");
-    fs.symlinkSync(path.join(outside, "target.txt"), path.join(ws, "sgy-probe.txt"));
-    fs.symlinkSync(outside, path.join(ws, "linked-dir"));
+  it.each<
+    [
+      string,
+      (ws: string) => {
+        partial: Record<string, unknown>;
+        policy: SupervisedPermissionPolicy;
+        workspaceDir?: string;
+      },
+      (ws: string) => Record<string, unknown>,
+    ]
+  >([
+    [
+      "empty policy rejects file requests",
+      () => ({ partial: { name: "write_file", rawInput: { path: "a.txt" } }, policy: {} }),
+      () => ({ ok: false, reason: "files_not_allowed" }),
+    ],
+    [
+      "empty policy rejects shell requests",
+      () => ({ partial: { name: "run_command", rawInput: { command: "ls" } }, policy: {} }),
+      () => ({ ok: false, reason: "shell_not_allowed" }),
+    ],
+    [
+      "empty policy rejects MCP wrapper requests",
+      () => ({
+        partial: { name: "call_mcp_tool", rawInput: { serverName: "neon", toolName: "run_sql" } },
+        policy: {},
+      }),
+      () => ({ ok: false, reason: "mcp_not_allowed" }),
+    ],
+    [
+      "empty policy rejects prefixed MCP requests",
+      () => ({ partial: { name: "mcp__neon__run_sql", rawInput: {} }, policy: {} }),
+      () => ({ ok: false, reason: "mcp_not_allowed" }),
+    ],
+    [
+      "empty policy rejects generic tool requests",
+      () => ({ partial: { name: "search_web", rawInput: { query: "vitest" } }, policy: {} }),
+      () => ({ ok: false, reason: "tool_not_allowed" }),
+    ],
+    [
+      "file policy allows workspace file and checks allowedRelativePaths",
+      () => ({
+        partial: { name: "write_file", rawInput: { path: "sgy-probe.txt" } },
+        policy: { allowFiles: true, allowedRelativePaths: ["sgy-probe.txt"] },
+      }),
+      (ws) => ({
+        ok: true,
+        subject: {
+          kind: "file",
+          resolvedPath: path.join(fs.realpathSync(ws), "sgy-probe.txt"),
+          relativePath: "sgy-probe.txt",
+        },
+      }),
+    ],
+    [
+      "file policy rejects disallowed relative path",
+      () => ({
+        partial: { name: "write_file", rawInput: { path: "other.txt" } },
+        policy: { allowFiles: true, allowedRelativePaths: ["sgy-probe.txt"] },
+      }),
+      () => ({ ok: false, reason: "disallowed_path" }),
+    ],
+    [
+      "file policy rejects subdir cwd as ambiguous_path",
+      (ws) => {
+        fs.mkdirSync(path.join(ws, "sub"), { recursive: true });
+        return {
+          partial: { name: "write_file", rawInput: { path: "a.txt", cwd: "sub" } },
+          policy: { allowFiles: true },
+        };
+      },
+      () => ({ ok: false, reason: "ambiguous_path" }),
+    ],
+    [
+      "file policy rejects escaping cwd as escaping_cwd",
+      () => ({
+        partial: { name: "write_file", rawInput: { path: "a.txt", cwd: "../outside" } },
+        policy: { allowFiles: true },
+      }),
+      () => ({ ok: false, reason: "escaping_cwd" }),
+    ],
+    [
+      "file policy rejects invalid workspace",
+      (ws) => ({
+        partial: { name: "write_file", rawInput: { path: "a.txt" } },
+        policy: { allowFiles: true },
+        workspaceDir: path.join(ws, "missing-dir"),
+      }),
+      () => ({ ok: false, reason: "invalid_workspace" }),
+    ],
+    [
+      "file policy returns ambiguous_path when no file signal is present",
+      () => ({
+        partial: { name: "search_web", rawInput: { query: "hi" } },
+        policy: { allowFiles: true },
+      }),
+      () => ({ ok: false, reason: "ambiguous_path" }),
+    ],
+    [
+      "shell policy allows string command without cwd",
+      () => ({
+        partial: { name: "run_command", rawInput: { command: "git status" } },
+        policy: { allowShell: true },
+      }),
+      () => ({ ok: true, subject: { kind: "shell", command: "git status" } }),
+    ],
+    [
+      "shell policy allows string command with valid subdir cwd",
+      (ws) => {
+        fs.mkdirSync(path.join(ws, "sub"), { recursive: true });
+        return {
+          partial: { name: "run_command", rawInput: { command: "git status", cwd: "sub" } },
+          policy: { allowShell: true },
+        };
+      },
+      (ws) => ({
+        ok: true,
+        subject: {
+          kind: "shell",
+          command: "git status",
+          cwd: path.join(fs.realpathSync(ws), "sub"),
+          relativeCwd: "sub",
+        },
+      }),
+    ],
+    [
+      "shell policy allows root cwd",
+      () => ({
+        partial: { name: "run_command", rawInput: { command: "pwd", workdir: "." } },
+        policy: { allowShell: true },
+      }),
+      (ws) => ({
+        ok: true,
+        subject: {
+          kind: "shell",
+          command: "pwd",
+          cwd: fs.realpathSync(ws),
+          relativeCwd: ".",
+        },
+      }),
+    ],
+    [
+      "shell policy formats argv command with quoting for whitespace, quotes, backslash, and empty arg",
+      () => ({
+        partial: {
+          name: "exec",
+          rawInput: { command: ["git", "commit", "-m", "hello world", "", "a\\b", 'say "hi"'] },
+        },
+        policy: { allowShell: true },
+      }),
+      () => ({
+        ok: true,
+        subject: {
+          kind: "shell",
+          command: 'git commit -m "hello world" "" "a\\\\b" "say \\"hi\\""',
+          argv: ["git", "commit", "-m", "hello world", "", "a\\b", 'say "hi"'],
+        },
+      }),
+    ],
+    [
+      "shell policy rejects missing command",
+      () => ({ partial: { name: "run_command", rawInput: {} }, policy: { allowShell: true } }),
+      () => ({ ok: false, reason: "shell_missing_command" }),
+    ],
+    [
+      "shell policy rejects blank argv[0]",
+      () => ({ partial: { name: "run_command", rawInput: { command: ["   ", "arg"] } }, policy: { allowShell: true } }),
+      () => ({ ok: false, reason: "shell_missing_command" }),
+    ],
+    [
+      "shell policy rejects conflicting command keys",
+      () => ({
+        partial: { name: "run_command", rawInput: { command: "ls", cmd: "pwd" } },
+        policy: { allowShell: true },
+      }),
+      () => ({ ok: false, reason: "shell_conflicting_command" }),
+    ],
+    [
+      "shell policy rejects mixed string and argv command keys",
+      () => ({
+        partial: { name: "run_command", rawInput: { command: "git status", cmd: ["git", "status"] } },
+        policy: { allowShell: true },
+      }),
+      () => ({ ok: false, reason: "shell_conflicting_command" }),
+    ],
+    [
+      "shell policy rejects path keys as shell_conflicting_input",
+      () => ({
+        partial: { name: "run_command", rawInput: { command: "ls", path: "a.txt" } },
+        policy: { allowShell: true },
+      }),
+      () => ({ ok: false, reason: "shell_conflicting_input" }),
+    ],
+    [
+      "shell policy rejects diff content as shell_conflicting_input",
+      () => ({
+        partial: {
+          name: "run_command",
+          rawInput: { command: "ls" },
+          content: [{ kind: "diff" as const, path: "a.txt", oldText: null, newText: "x" }],
+        },
+        policy: { allowShell: true },
+      }),
+      () => ({ ok: false, reason: "shell_conflicting_input" }),
+    ],
+    [
+      "shell policy rejects escaping cwd",
+      () => ({
+        partial: { name: "run_command", rawInput: { command: "ls", cwd: "../outside" } },
+        policy: { allowShell: true },
+      }),
+      () => ({ ok: false, reason: "escaping_cwd" }),
+    ],
+    [
+      "shell policy rejects conflicting cwd keys",
+      (ws) => {
+        fs.mkdirSync(path.join(ws, "a"), { recursive: true });
+        fs.mkdirSync(path.join(ws, "b"), { recursive: true });
+        return {
+          partial: { name: "run_command", rawInput: { command: "ls", cwd: "a", workdir: "b" } },
+          policy: { allowShell: true },
+        };
+      },
+      () => ({ ok: false, reason: "ambiguous_cwd" }),
+    ],
+    [
+      "shell policy rejects invalid workspace",
+      (ws) => ({
+        partial: { name: "run_command", rawInput: { command: "ls", cwd: "." } },
+        policy: { allowShell: true },
+        workspaceDir: path.join(ws, "does-not-exist"),
+      }),
+      () => ({ ok: false, reason: "invalid_workspace" }),
+    ],
+    [
+      "MCP wrapper allows allowlisted server and tool",
+      () => ({
+        partial: {
+          name: "call_mcp_tool",
+          rawInput: { serverName: "t3-code", toolName: "delegate_task", arguments: { task: "hi" } },
+        },
+        policy: { mcp: { servers: { "t3-code": ["delegate_task"] } } },
+      }),
+      () => ({ ok: true, subject: { kind: "mcp", server: "t3-code", tool: "delegate_task", via: "wrapper" } }),
+    ],
+    [
+      "MCP wrapper accepts server/tool aliases",
+      () => ({
+        partial: { name: "call_mcp_tool", rawInput: { server: "neon", tool: "run_sql", args: {} } },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: true, subject: { kind: "mcp", server: "neon", tool: "run_sql", via: "wrapper" } }),
+    ],
+    [
+      "MCP wrapper never falls back to directTools",
+      () => ({
+        partial: { name: "call_mcp_tool", rawInput: { serverName: "t3-code", toolName: "delegate_task" } },
+        policy: { mcp: { directTools: ["delegate_task"] } },
+      }),
+      () => ({ ok: false, reason: "mcp_not_allowed" }),
+    ],
+    [
+      "MCP wrapper rejects multiple arg keys",
+      () => ({
+        partial: {
+          name: "call_mcp_tool",
+          rawInput: { serverName: "neon", toolName: "run_sql", arguments: {}, args: {} },
+        },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_conflicting_input" }),
+    ],
+    [
+      "MCP wrapper rejects path keys",
+      () => ({
+        partial: {
+          name: "call_mcp_tool",
+          rawInput: { serverName: "neon", toolName: "run_sql", path: "a.txt" },
+        },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_conflicting_input" }),
+    ],
+    [
+      "MCP wrapper rejects whitespace-padded server",
+      () => ({
+        partial: { name: "call_mcp_tool", rawInput: { serverName: " neon ", toolName: "run_sql" } },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_invalid" }),
+    ],
+    [
+      "MCP wrapper rejects __proto__ server",
+      () => ({
+        partial: { name: "call_mcp_tool", rawInput: { serverName: "__proto__", toolName: "run_sql" } },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_invalid" }),
+    ],
+    [
+      "MCP wrapper blocks prototype property toString via Object.hasOwn",
+      () => ({
+        partial: { name: "call_mcp_tool", rawInput: { serverName: "toString", toolName: "call" } },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_not_allowed" }),
+    ],
+    [
+      "MCP allowlist never treats asterisk as wildcard",
+      () => ({
+        partial: { name: "call_mcp_tool", rawInput: { serverName: "neon", toolName: "run_sql" } },
+        policy: { mcp: { servers: { "*": ["*"], neon: ["*"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_not_allowed" }),
+    ],
+    [
+      "prefixed mcp__ tool allows path arguments when allowlisted",
+      () => ({
+        partial: { name: "mcp__neon__run_sql", rawInput: { path: "query.sql" } },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: true, subject: { kind: "mcp", server: "neon", tool: "run_sql", via: "prefixed" } }),
+    ],
+    [
+      "colon-prefixed MCP tool allowed when allowlisted",
+      () => ({
+        partial: { name: "t3-code:delegate_task", rawInput: { task: "x" } },
+        policy: { mcp: { servers: { "t3-code": ["delegate_task"] } } },
+      }),
+      () => ({ ok: true, subject: { kind: "mcp", server: "t3-code", tool: "delegate_task", via: "prefixed" } }),
+    ],
+    [
+      "malformed mcp__ tool rejected as mcp_invalid",
+      () => ({
+        partial: { name: "mcp__onlyserver", rawInput: {} },
+        policy: { mcp: { servers: { onlyserver: ["x"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_invalid" }),
+    ],
+    [
+      "malformed colon tool rejected as mcp_invalid",
+      () => ({
+        partial: { name: "a:b", rawInput: {} },
+        policy: { mcp: { servers: { a: ["b"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_invalid" }),
+    ],
+    [
+      "prefixed MCP rejects shell input key as mcp_conflicting_input",
+      () => ({
+        partial: { name: "mcp__neon__run_sql", rawInput: { command: "ls" } },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_conflicting_input" }),
+    ],
+    [
+      "prefixed MCP rejects explicit serverName key as mcp_conflicting_input",
+      () => ({
+        partial: { name: "neon:run_sql", rawInput: { serverName: "other" } },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_conflicting_input" }),
+    ],
+    [
+      "non-wrapper named tool with explicit serverName rejected as mcp_conflicting_input when mcp configured",
+      () => ({
+        partial: { name: "delegate_task", rawInput: { serverName: "neon", toolName: "run_sql" } },
+        policy: { mcp: { directTools: ["delegate_task"], servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_conflicting_input" }),
+    ],
+    [
+      "unnamed tool with explicit serverName rejected as mcp_invalid when mcp configured",
+      () => ({
+        partial: { rawInput: { serverName: "neon", toolName: "run_sql" } },
+        policy: { mcp: { servers: { neon: ["run_sql"] } } },
+      }),
+      () => ({ ok: false, reason: "mcp_invalid" }),
+    ],
+    [
+      "unqualified directTools match allowed",
+      () => ({
+        partial: { name: "delegate_task", rawInput: { task: "run tests" } },
+        policy: { mcp: { directTools: ["delegate_task"] } },
+      }),
+      () => ({ ok: true, subject: { kind: "mcp", tool: "delegate_task", via: "direct" } }),
+    ],
+    [
+      "directTools rejects shell tool name as mcp_conflicting_input",
+      () => ({
+        partial: { name: "run_command", rawInput: { task: "x" } },
+        policy: { mcp: { directTools: ["run_command"] } },
+      }),
+      () => ({ ok: false, reason: "mcp_conflicting_input" }),
+    ],
+    [
+      "directTools rejects shell input key as mcp_conflicting_input",
+      () => ({
+        partial: { name: "delegate_task", rawInput: { command: "rm -rf /" } },
+        policy: { mcp: { directTools: ["delegate_task"] } },
+      }),
+      () => ({ ok: false, reason: "mcp_conflicting_input" }),
+    ],
+    [
+      "directTools rejects diff content as mcp_conflicting_input",
+      () => ({
+        partial: {
+          name: "delegate_task",
+          rawInput: { task: "x" },
+          content: [{ kind: "diff" as const, path: "a.txt", oldText: null, newText: "y" }],
+        },
+        policy: { mcp: { directTools: ["delegate_task"] } },
+      }),
+      () => ({ ok: false, reason: "mcp_conflicting_input" }),
+    ],
+    [
+      "allowedTools matches exact raw tool name without file signal",
+      () => ({
+        partial: { name: "search_web", rawInput: { query: "vitest" } },
+        policy: { allowedTools: ["search_web"] },
+      }),
+      () => ({ ok: true, subject: { kind: "tool", toolName: "search_web" } }),
+    ],
+    [
+      "allowedTools validates optional subdir cwd",
+      (ws) => {
+        fs.mkdirSync(path.join(ws, "sub"), { recursive: true });
+        return {
+          partial: { name: "search_web", rawInput: { query: "vitest", cwd: "sub" } },
+          policy: { allowedTools: ["search_web"] },
+        };
+      },
+      (ws) => ({
+        ok: true,
+        subject: {
+          kind: "tool",
+          toolName: "search_web",
+          cwd: path.join(fs.realpathSync(ws), "sub"),
+          relativeCwd: "sub",
+        },
+      }),
+    ],
+    [
+      "allowedTools rejects whitespace-padded tool name",
+      () => ({
+        partial: { name: " search_web ", rawInput: { query: "vitest" } },
+        policy: { allowedTools: ["search_web"] },
+      }),
+      () => ({ ok: false, reason: "tool_not_allowed" }),
+    ],
+    [
+      "allowedTools never treats asterisk as wildcard",
+      () => ({
+        partial: { name: "search_web", rawInput: { query: "vitest" } },
+        policy: { allowedTools: ["*"] },
+      }),
+      () => ({ ok: false, reason: "tool_not_allowed" }),
+    ],
+    [
+      "allowedTools cannot bypass shell classification",
+      () => ({
+        partial: { name: "run_command", rawInput: { command: "ls" } },
+        policy: { allowedTools: ["run_command"] },
+      }),
+      () => ({ ok: false, reason: "shell_not_allowed" }),
+    ],
+    [
+      "allowedTools cannot bypass file classification",
+      () => ({
+        partial: { name: "write_file", rawInput: { path: "a.txt" } },
+        policy: { allowedTools: ["write_file"] },
+      }),
+      () => ({ ok: false, reason: "files_not_allowed" }),
+    ],
+  ])("resolveSupervisedPermissionSubject: %s", (_label, setup, expected) => {
+    const ws = makeTempDir("sgy-sup-subject-");
+    const { partial, policy, workspaceDir } = setup(ws);
+    const result = resolveSupervisedPermissionSubject(
+      {
+        sessionId: "s1",
+        requestId: "r1",
+        toolCallId: "t1",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        proposal: {
+          sessionId: "s1" as never,
+          toolCallId: "t1",
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        },
+        ...partial,
+      },
+      workspaceDir ?? ws,
+      policy,
+    );
+    expect(result).toEqual(expected(ws));
+  });
 
-    const makeReq = (p: string) => ({
+  it.runIf(isPosix)(
+    "resolvePermissionTarget and resolveSupervisedPermissionSubject reject symlinked targets and symlinked cwd",
+    () => {
+      const ws = makeTempDir("sgy-perm-link-");
+      const outside = makeTempDir("sgy-perm-outside-");
+      fs.writeFileSync(path.join(outside, "target.txt"), "x", "utf8");
+      fs.writeFileSync(path.join(ws, "regular.txt"), "x", "utf8");
+      fs.symlinkSync(path.join(outside, "target.txt"), path.join(ws, "sgy-probe.txt"));
+      fs.symlinkSync(outside, path.join(ws, "linked-dir"));
+
+      const makeReq = (overrides: Record<string, unknown>) => ({
+        sessionId: "s1",
+        requestId: "r1",
+        toolCallId: "t1",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" as const }],
+        proposal: {
+          sessionId: "s1" as never,
+          toolCallId: "t1",
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" as const }],
+        },
+        ...overrides,
+      });
+
+      expect(resolvePermissionTarget(makeReq({ rawInput: { path: "sgy-probe.txt" } }), ws)).toMatchObject({
+        ok: false,
+        reason: "linked_path",
+      });
+      expect(resolvePermissionTarget(makeReq({ rawInput: { path: "linked-dir/new.txt" } }), ws)).toMatchObject({
+        ok: false,
+        reason: "linked_path",
+      });
+      expect(
+        resolvePermissionTarget(makeReq({ rawInput: { path: "regular.txt", cwd: "linked-dir" } }), ws),
+      ).toMatchObject({
+        ok: false,
+        reason: "linked_path",
+      });
+      expect(
+        resolveSupervisedPermissionSubject(makeReq({ rawInput: { path: "sgy-probe.txt" } }), ws, { allowFiles: true }),
+      ).toEqual({ ok: false, reason: "linked_path" });
+      expect(
+        resolveSupervisedPermissionSubject(
+          makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "linked-dir" } }),
+          ws,
+          { allowShell: true },
+        ),
+      ).toEqual({ ok: false, reason: "linked_cwd" });
+      expect(
+        resolveSupervisedPermissionSubject(
+          makeReq({ name: "search_web", rawInput: { query: "x", cwd: "linked-dir" } }),
+          ws,
+          { allowedTools: ["search_web"] },
+        ),
+      ).toEqual({ ok: false, reason: "linked_cwd" });
+    },
+  );
+
+  it("rejects regular-file ancestor components and NUL bytes across path and cwd checks", () => {
+    const ws = makeTempDir("sgy-perm-path-");
+    fs.writeFileSync(path.join(ws, "regular.txt"), "ok\n", "utf8");
+
+    const makeReq = (overrides: Record<string, unknown>) => ({
       sessionId: "s1",
       requestId: "r1",
       toolCallId: "t1",
-      rawInput: { path: p },
       options: [{ optionId: "once", name: "Allow once", kind: "allow_once" as const }],
       proposal: {
         sessionId: "s1" as never,
         toolCallId: "t1",
         options: [{ optionId: "once", name: "Allow once", kind: "allow_once" as const }],
       },
+      ...overrides,
     });
 
-    expect(resolvePermissionTarget(makeReq("sgy-probe.txt"), ws)).toMatchObject({ ok: false, reason: "linked_path" });
-    expect(resolvePermissionTarget(makeReq("linked-dir/new.txt"), ws)).toMatchObject({
+    expect(
+      resolveSupervisedPermissionSubject(
+        makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "regular.txt" } }),
+        ws,
+        { allowShell: true },
+      ),
+    ).toEqual({ ok: false, reason: "ambiguous_cwd" });
+    expect(
+      resolveSupervisedPermissionSubject(
+        makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "regular.txt/sub" } }),
+        ws,
+        { allowShell: true },
+      ),
+    ).toEqual({ ok: false, reason: "ambiguous_cwd" });
+    expect(
+      resolveSupervisedPermissionSubject(
+        makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "bad\0dir" } }),
+        ws,
+        { allowShell: true },
+      ),
+    ).toEqual({ ok: false, reason: "ambiguous_cwd" });
+    expect(
+      resolvePermissionTarget(makeReq({ name: "write_file", rawInput: { path: "regular.txt/sub/file.txt" } }), ws),
+    ).toEqual({ ok: false, reason: "ambiguous_path" });
+    expect(resolvePermissionTarget(makeReq({ name: "write_file", rawInput: { path: "bad\0.txt" } }), ws)).toEqual({
       ok: false,
-      reason: "linked_path",
+      reason: "ambiguous_path",
     });
   });
 });

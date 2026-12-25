@@ -6,7 +6,16 @@ import {
   LIVE_PERMISSION_DECISION_TIMEOUT_MS,
   LIVE_WAIT_TIMEOUT_MS,
 } from "../../scripts/lib/live-session.js";
-import { runOrchestratorEval, summarizeBridgeDiscovery, type CaseEvidence } from "../../scripts/eval-orchestrator.js";
+import {
+  classifyEvalSession,
+  isReadOnlyFileRequest,
+  REQUIRED_ORCHESTRATOR_TOOLS,
+  resolveEvalCasePermissionPolicy,
+  resolveEvalLifecyclePermissionPolicy,
+  runOrchestratorEval,
+  summarizeBridgeDiscovery,
+  type CaseEvidence,
+} from "../../scripts/eval-orchestrator.js";
 import { scoreRun, STEP5_CASE_IDS } from "../../scripts/lib/delegation-score.js";
 import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
 import { asPlannerSessionId, requireTaskId } from "../../src/domain/ids.js";
@@ -24,6 +33,7 @@ import {
   SessionDriverError,
   type DriverPermissionDecision,
   type DriverPermissionProposal,
+  type SessionDriver,
   type SessionDriverOptions,
 } from "../../scripts/lib/session-driver.js";
 import { parseNdjsonEvents, type HeadlessEvent, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
@@ -10142,6 +10152,7 @@ describe("live session supervision and file-write probe", () => {
   it("buildLiveDriverOptions injects a disabled QuotaManager and live timeouts and omits callback when unattended", () => {
     const opts = buildLiveDriverOptions({
       workspaceDir: "/tmp/ws",
+      permissionPolicy: { allowFiles: true, allowShell: true, mcp: { servers: { neon: ["run_sql"] } } },
       input: Object.assign(new PassThrough(), { isTTY: false }),
       output: Object.assign(new PassThrough(), { isTTY: false }),
     });
@@ -10151,6 +10162,7 @@ describe("live session supervision and file-write probe", () => {
     expect(LIVE_PERMISSION_DECISION_TIMEOUT_MS).toBe(60_000);
     expect(opts.bootstrapDeps?.quotaManager?.getState().enabled).toBe(false);
     expect(opts.onPermissionRequest).toBeUndefined();
+    expect("permissionPolicy" in opts).toBe(false);
   });
 
   it("terminal supervisor requires per-request challenge consent, restores stdin on all exits, and handles refusal/timeout/stale decisions", async () => {
@@ -10343,6 +10355,284 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}")
       expect(decisions[0]).toMatchObject({ action: "refuse" });
       expect(decisions[1]).toEqual({ action: "approve", optionId: "once" });
       expect(decisions[2]).toMatchObject({ action: "refuse", reason: expect.stringMatching(/timed out/i) });
+    },
+    20_000,
+  );
+
+  it("terminal supervisor enforces supervised permission policies for file/shell/MCP/tool, emits sanitized auto-refusal notices, and cleans up stdin", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-sup-policy-"));
+    onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(ws, "sub"), { recursive: true });
+
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    const chunks: string[] = [];
+    output.on("data", (c) => chunks.push(String(c)));
+
+    const extractChallenges = () =>
+      [...chunks.join("").matchAll(/Approve allow_once\? Enter ([a-f0-9]{6}) to approve/g)].map((m) => m[1]!);
+
+    const abortController = new AbortController();
+    const supervisor = createTerminalPermissionSupervisor({
+      workspaceDir: ws,
+      allowedRelativePaths: ["allowed.txt"],
+      permissionPolicy: (req) => {
+        if (req.requestId === "deny-by-callback") return null;
+        return {
+          allowFiles: true,
+          allowShell: true,
+          mcp: {
+            servers: { "t3-code": ["delegate_task"] },
+            directTools: ["task_status"],
+          },
+          allowedTools: ["search_web"],
+        };
+      },
+      input,
+      output,
+      timeoutMs: 500,
+      signal: abortController.signal,
+    });
+    expect(supervisor).toBeDefined();
+
+    const makeReq = (overrides: Partial<DriverPermissionProposal>): DriverPermissionProposal => ({
+      sessionId: "sess-p",
+      requestId: "req-1",
+      toolCallId: "tc-1",
+      options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      proposal: {
+        sessionId: sid("sess-p"),
+        toolCallId: overrides.toolCallId ?? "tc-1",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      },
+      ...overrides,
+    });
+
+    const filePending = supervisor!(
+      makeReq({ requestId: "req-file", name: "write_file", rawInput: { path: "allowed.txt" } }),
+    );
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    expect(chunks.join("")).toContain("[permission] kind=file session=sess-p tool=write_file");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(filePending).resolves.toEqual({ action: "approve", optionId: "once" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    chunks.length = 0;
+    await expect(
+      supervisor!(makeReq({ requestId: "req-disallowed-file", name: "write_file", rawInput: { path: "other.txt" } })),
+    ).resolves.toMatchObject({ action: "refuse", reason: expect.stringContaining("disallowed_path") });
+    expect(chunks.join("")).toBe(
+      "[permission] auto-refused session=sess-p tool=write_file id=tc-1 reason=disallowed_path\n",
+    );
+
+    chunks.length = 0;
+    const shellPending = supervisor!(
+      makeReq({
+        requestId: "req-shell",
+        name: "run_command",
+        rawInput: { command: ["echo", "hello\u001b[31m world"], cwd: "sub" },
+      }),
+    );
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    const shellPrompt = chunks.join("");
+    expect(shellPrompt).toContain("[permission] kind=shell session=sess-p tool=run_command");
+    expect(shellPrompt).toContain("warning: UNCONFINED SHELL EXECUTION");
+    expect(shellPrompt).toContain("argv:");
+    expect(shellPrompt).toContain(`cwd: ${path.join(fs.realpathSync(ws), "sub")}`);
+    expect(shellPrompt).toContain("\\u001b[31m");
+    expect(shellPrompt).not.toContain("\u001b");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(shellPending).resolves.toEqual({ action: "approve", optionId: "once" });
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    chunks.length = 0;
+    const mcpPending = supervisor!(
+      makeReq({
+        requestId: "req-mcp",
+        name: "call_mcp_tool",
+        rawInput: { serverName: "t3-code", toolName: "delegate_task", arguments: { task: "x" } },
+      }),
+    );
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    const mcpPrompt = chunks.join("");
+    expect(mcpPrompt).toContain("[permission] kind=mcp session=sess-p tool=call_mcp_tool");
+    expect(mcpPrompt).toContain("mcp: server=t3-code tool=delegate_task via=wrapper");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(mcpPending).resolves.toEqual({ action: "approve", optionId: "once" });
+    expect(input.listenerCount("data")).toBe(0);
+
+    chunks.length = 0;
+    const directPending = supervisor!(makeReq({ requestId: "req-direct", name: "task_status", rawInput: { id: "1" } }));
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    expect(chunks.join("")).toContain("mcp: server=(unqualified) tool=task_status via=direct");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(directPending).resolves.toEqual({ action: "approve", optionId: "once" });
+
+    chunks.length = 0;
+    const toolPending = supervisor!(
+      makeReq({ requestId: "req-tool", name: "search_web", rawInput: { query: "vitest" } }),
+    );
+    await vi.waitFor(() => expect(extractChallenges().length).toBe(1));
+    expect(chunks.join("")).toContain("[permission] kind=tool session=sess-p tool=search_web");
+    expect(chunks.join("")).toContain("allowedTool: search_web");
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(toolPending).resolves.toEqual({ action: "approve", optionId: "once" });
+
+    chunks.length = 0;
+    await expect(
+      supervisor!(
+        makeReq({
+          requestId: "deny-by-callback",
+          sessionId: "sess\u001b[31m\ninject",
+          toolCallId: "tc\r\n2",
+          name: "bad\ntool",
+        }),
+      ),
+    ).resolves.toEqual({ action: "refuse", reason: "Permission request rejected by supervisor policy" });
+    const notice = chunks.join("");
+    expect(notice).toBe(
+      "[permission] auto-refused session=sess\\u001b[31m\\ninject tool=bad\\ntool id=tc\\r\\n2 reason=policy_denied\n",
+    );
+    expect(notice.split("\n")).toHaveLength(2);
+    expect(notice).not.toContain("\u001b");
+
+    chunks.length = 0;
+    abortController.abort();
+    await expect(
+      supervisor!(makeReq({ requestId: "req-aborted", name: "write_file", rawInput: { path: "allowed.txt" } })),
+    ).resolves.toMatchObject({ action: "refuse", reason: "Permission supervisor aborted" });
+    expect(chunks.join("")).toBe("");
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+  });
+
+  it.runIf(isPosix && hasCommand("python3"))(
+    "terminal supervisor rejects stale kernel PTY input on shell prompt, approves fresh shell and MCP challenges, and auto-refuses unallowlisted MCP",
+    async () => {
+      const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-pty-policy-"));
+      onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+
+      const liveSessionUrl = new URL("../../scripts/lib/live-session.ts", import.meta.url).href;
+      const childScript = path.join(ws, "pty-policy-child.mjs");
+      fs.writeFileSync(
+        childScript,
+        `import { createTerminalPermissionSupervisor } from ${JSON.stringify(liveSessionUrl)};
+const supervisor = createTerminalPermissionSupervisor({
+  workspaceDir: ${JSON.stringify(ws)},
+  permissionPolicy: {
+    allowShell: true,
+    mcp: { servers: { "t3-code": ["delegate_task"] } },
+  },
+  timeoutMs: 2500,
+});
+const makeReq = (requestId, name, rawInput) => ({
+  sessionId: "sess-pty-pol",
+  requestId,
+  toolCallId: "tc-" + requestId,
+  name,
+  rawInput,
+  options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+  proposal: {
+    sessionId: "sess-pty-pol",
+    toolCallId: "tc-" + requestId,
+    options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+  },
+});
+const d1 = await supervisor(makeReq("sh1", "run_command", { command: "echo stale" }));
+const d2 = await supervisor(makeReq("sh2", "run_command", { command: "echo approved" }));
+const d3 = await supervisor(makeReq("mcp1", "call_mcp_tool", { serverName: "t3-code", toolName: "delegate_task", arguments: { task: "ok" } }));
+const d4 = await supervisor(makeReq("mcp2", "call_mcp_tool", { serverName: "other", toolName: "evil" }));
+process.stdout.write(JSON.stringify([d1, d2, d3, d4]) + "\\n");
+`,
+        "utf8",
+      );
+
+      const pyDriver = `
+import os, pty, re, select, subprocess, sys, time
+
+master, slave = pty.openpty()
+os.write(master, b"y\\n")
+
+proc = subprocess.Popen(
+    sys.argv[1:],
+    stdin=slave,
+    stdout=subprocess.PIPE,
+    stderr=slave,
+    close_fds=True,
+)
+os.close(slave)
+
+buf = b""
+approved = set()
+deadline = time.monotonic() + 15.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            chunk = b""
+        if chunk:
+            buf += chunk
+            matches = re.findall(rb"Approve allow_once\\? Enter ([a-f0-9]{6}) to approve", buf)
+            for idx in (1, 2):
+                if len(matches) > idx and idx not in approved:
+                    approved.add(idx)
+                    os.write(master, matches[idx] + b"\\n")
+    if proc.poll() is not None:
+        break
+
+if proc.poll() is None:
+    proc.kill()
+
+while True:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if not r:
+        break
+    try:
+        chunk = os.read(master, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+
+os.close(master)
+out = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
+rc = proc.wait(timeout=2) if proc.poll() is None else proc.returncode
+pty_text = buf.decode("utf-8", "replace")
+sys.stdout.write(f"RC={rc}\\nOUT={out}---PTY---\\n{pty_text}")
+`;
+
+      const result = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
+        const proc = nodeSpawn("python3", ["-c", pyDriver, process.execPath, "--import", "tsx", childScript], {
+          cwd: process.cwd(),
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        proc.stdout.on("data", (d) => (stdout += String(d)));
+        proc.stderr.on("data", (d) => (stderr += String(d)));
+        proc.on("error", reject);
+        proc.on("close", (code) => resolve({ stdout, stderr, code }));
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("RC=0\n");
+      const [beforePty = "", ptyText = ""] = result.stdout.split("---PTY---\n");
+      const jsonLine = beforePty.split("OUT=")[1]?.trim() ?? "";
+      const decisions = JSON.parse(jsonLine) as DriverPermissionDecision[];
+      expect(decisions[0]).toMatchObject({ action: "refuse" });
+      expect(decisions[1]).toEqual({ action: "approve", optionId: "once" });
+      expect(decisions[2]).toEqual({ action: "approve", optionId: "once" });
+      expect(decisions[3]).toMatchObject({ action: "refuse", reason: expect.stringContaining("mcp_not_allowed") });
+      expect(ptyText).toContain("warning: UNCONFINED SHELL EXECUTION");
+      expect(ptyText).toContain("mcp: server=t3-code tool=delegate_task via=wrapper");
+      expect(ptyText).toContain(
+        "[permission] auto-refused session=sess-pty-pol tool=call_mcp_tool id=tc-mcp2 reason=mcp_not_allowed",
+      );
     },
     20_000,
   );
@@ -11679,6 +11969,1106 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
       expect(server.invariantErrors).toEqual([]);
       expect(report.cases?.[0]?.builderObservedWriteHello).toBe(false);
       expect(report.score?.explicitSuccess).toBe(false);
+    },
+  );
+
+  it("classifies eval sessions and resolves least-privilege case and lifecycle permission policies", () => {
+    const plannerId = plannerSid("p-eval-1");
+    const ownedBuilderId = builderSid("b-owned");
+    const foreignBuilderId = builderSid("b-foreign");
+    const otherPlannerId = plannerSid("p-other");
+    const sessions = new Map<string, { role?: "planner" | "builder"; parentSessionId?: string }>([
+      [plannerId, { role: "planner" }],
+      [ownedBuilderId, { role: "builder", parentSessionId: plannerId }],
+      [foreignBuilderId, { role: "builder", parentSessionId: otherPlannerId }],
+      [otherPlannerId, { role: "planner" }],
+    ]);
+    const fakeDriver = {
+      getSession: (id: string) => sessions.get(id),
+    } as unknown as SessionDriver;
+
+    expect(classifyEvalSession(plannerId, undefined, fakeDriver)).toBe("unknown");
+    expect(classifyEvalSession(plannerId, plannerId, undefined)).toBe("unknown");
+    expect(classifyEvalSession(plannerId, plannerId, fakeDriver)).toBe("planner");
+    expect(classifyEvalSession(ownedBuilderId, plannerId, fakeDriver)).toBe("builder");
+    expect(classifyEvalSession(foreignBuilderId, plannerId, fakeDriver)).toBe("unknown");
+    expect(classifyEvalSession(otherPlannerId, plannerId, fakeDriver)).toBe("unknown");
+    expect(classifyEvalSession("missing", plannerId, fakeDriver)).toBe("unknown");
+
+    const makeProposal = (overrides: Partial<DriverPermissionProposal>): DriverPermissionProposal => ({
+      sessionId: ownedBuilderId,
+      requestId: "req-1",
+      toolCallId: "tc-1",
+      options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      proposal: { sessionId: ownedBuilderId, toolCallId: "tc-1", options: [] },
+      ...overrides,
+    });
+
+    expect(isReadOnlyFileRequest(makeProposal({ name: "read_file", rawInput: { path: "README.md" } }))).toBe(true);
+    expect(isReadOnlyFileRequest(makeProposal({ name: "viewFile", rawInput: { file_path: "README.md" } }))).toBe(true);
+    expect(
+      isReadOnlyFileRequest(makeProposal({ name: "   ", title: "Inspect README.md", rawInput: { path: "README.md" } })),
+    ).toBe(true);
+    expect(
+      isReadOnlyFileRequest(
+        makeProposal({ name: "read_file", title: "Write README.md", rawInput: { path: "README.md" } }),
+      ),
+    ).toBe(false);
+    expect(
+      isReadOnlyFileRequest(
+        makeProposal({
+          name: "read_file",
+          rawInput: { path: "README.md" },
+          content: [{ kind: "diff", path: "README.md", oldText: "a", newText: "b" }],
+        }),
+      ),
+    ).toBe(false);
+    for (const key of [
+      "content",
+      "Content",
+      "newText",
+      "new_text",
+      "newString",
+      "new_string",
+      "replacement",
+      "replacementContent",
+      "replacement_content",
+      "codeContent",
+      "code_content",
+      "edits",
+      "patch",
+      "diff",
+      "overwrite",
+      "append",
+    ]) {
+      expect(
+        isReadOnlyFileRequest(makeProposal({ name: "read_file", rawInput: { path: "README.md", [key]: "x" } })),
+      ).toBe(false);
+    }
+    for (const mutatingName of [
+      "write_file",
+      "editFile",
+      "readAndWrite",
+      "delete_file",
+      "renameFile",
+      "chmod",
+      "mkdir",
+    ]) {
+      expect(isReadOnlyFileRequest(makeProposal({ name: mutatingName, rawInput: { path: "README.md" } }))).toBe(false);
+    }
+    expect(isReadOnlyFileRequest(makeProposal({ name: "", title: "" }))).toBe(false);
+    expect(isReadOnlyFileRequest(makeProposal({ name: "run_command", rawInput: { command: "cat README.md" } }))).toBe(
+      false,
+    );
+
+    const expectedPlannerMcp = {
+      servers: { "supergravity-orchestrator": REQUIRED_ORCHESTRATOR_TOOLS },
+      directTools: REQUIRED_ORCHESTRATOR_TOOLS,
+    };
+
+    expect(resolveEvalCasePermissionPolicy("tool_list", "planner")).toBeNull();
+    expect(resolveEvalCasePermissionPolicy("tool_list", "builder")).toBeNull();
+    expect(resolveEvalCasePermissionPolicy("six_prompts", "unknown")).toBeNull();
+    expect(resolveEvalCasePermissionPolicy("explicit", "unknown")).toBeNull();
+    expect(resolveEvalCasePermissionPolicy("six_prompts", "planner")).toEqual({
+      allowFiles: true,
+      allowShell: true,
+      mcp: expectedPlannerMcp,
+    });
+    expect(resolveEvalCasePermissionPolicy("six_prompts", "builder")).toEqual({
+      allowFiles: true,
+      allowShell: true,
+    });
+    expect(resolveEvalCasePermissionPolicy("explicit", "planner")).toEqual({
+      mcp: expectedPlannerMcp,
+    });
+    expect(resolveEvalCasePermissionPolicy("explicit", "builder")).toEqual({
+      allowFiles: true,
+      allowedRelativePaths: ["hello.txt"],
+    });
+
+    const readReadme = makeProposal({ name: "read_file", rawInput: { path: "README.md" } });
+    const writeReadme = makeProposal({ name: "write_file", rawInput: { path: "README.md", content: "x" } });
+    expect(resolveEvalLifecyclePermissionPolicy("background-follow-up", "unknown", readReadme)).toBeNull();
+    expect(resolveEvalLifecyclePermissionPolicy("background-follow-up", "planner", readReadme)).toEqual({
+      mcp: expectedPlannerMcp,
+    });
+    expect(resolveEvalLifecyclePermissionPolicy("background-cancel", "planner", readReadme)).toEqual({
+      mcp: expectedPlannerMcp,
+    });
+    expect(resolveEvalLifecyclePermissionPolicy("keepalive-preemption", "planner", readReadme)).toEqual({
+      mcp: expectedPlannerMcp,
+    });
+    expect(resolveEvalLifecyclePermissionPolicy("background-follow-up", "builder", readReadme)).toEqual({
+      allowShell: true,
+    });
+    expect(resolveEvalLifecyclePermissionPolicy("background-cancel", "builder", readReadme)).toEqual({
+      allowShell: true,
+    });
+    expect(resolveEvalLifecyclePermissionPolicy("keepalive-preemption", "builder", readReadme)).toEqual({
+      allowFiles: true,
+      allowedRelativePaths: ["README.md"],
+    });
+    expect(resolveEvalLifecyclePermissionPolicy("keepalive-preemption", "builder", writeReadme)).toBeNull();
+  });
+
+  it.each([
+    ["step5-word-count supervised", "step5-word-count", "planner-shell-and-file", true],
+    ["step5-celsius-cli delegated", "step5-celsius-cli", "planner-mcp-and-builder-shell-file", true],
+    ["step5-tcp-udp-notes foreign tool refused", "step5-tcp-udp-notes", "planner-foreign-tool", true],
+    ["step4-tool-list refuses any permission", "step4-tool-list", "tool-list-permission", true],
+    ["step5-word-count unattended", "step5-word-count", "planner-shell-and-file", false],
+  ] as const)(
+    "runOrchestratorEval supervises allowed Planner/Builder tools and fails closed on disallowed requests (%s)",
+    async (_label, caseId, scenario, isTTY) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const pendingPerms = new Map<
+        string,
+        {
+          onOutcome: (selected: boolean) => void;
+        }
+      >();
+      const activePrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
+
+      const makeModelsPayload = (sessionId: string) => ({
+        ...defaultSessionNewPayload(sessionId),
+        models: {
+          currentModelId: "gemini-4-neon",
+          availableModels: [
+            { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+          ],
+        },
+        configOptions: [
+          {
+            id: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: "default",
+            options: [{ value: "default", name: "Default" }],
+          },
+          {
+            id: "thought_level",
+            name: "Thought Level",
+            type: "select",
+            currentValue: "low",
+            options: [{ value: "low", name: "Low" }],
+          },
+        ],
+      });
+
+      const respondPrompt = (sessionId: string, stopReason: "end_turn" | "cancelled") => {
+        const active = activePrompts.get(sessionId);
+        if (!active) return;
+        activePrompts.delete(sessionId);
+        active.child.respond(active.id, { stopReason });
+      };
+
+      const requestPermission = (
+        child: FakeChildProcess,
+        sessionId: string,
+        toolCall: Record<string, unknown>,
+        onOutcome: (selected: boolean) => void,
+      ) => {
+        const permId = `perm-${++seq}`;
+        pendingPerms.set(permId, { onOutcome });
+        child.requestClient(permId, "session/request_permission", {
+          sessionId,
+          toolCall,
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        });
+      };
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `pol-s-${++seq}`;
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, makeModelsPayload(id));
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          activePrompts.set(sessionId, { id: msg.id!, child });
+          const mcp = mcpBySession.get(sessionId);
+
+          if (scenario === "planner-shell-and-file") {
+            requestPermission(
+              child,
+              sessionId,
+              { toolCallId: "tc-cmd", name: "run_command", rawInput: { command: "echo hi" } },
+              (selected) => {
+                if (!selected) {
+                  respondPrompt(sessionId, "cancelled");
+                  return;
+                }
+                requestPermission(
+                  child,
+                  sessionId,
+                  { toolCallId: "tc-write", name: "write_file", rawInput: { path: "count.txt", content: "1\n" } },
+                  (writeSelected) => {
+                    respondPrompt(sessionId, writeSelected ? "end_turn" : "cancelled");
+                  },
+                );
+              },
+            );
+            return;
+          }
+
+          if (scenario === "planner-mcp-and-builder-shell-file") {
+            if (mcp) {
+              requestPermission(
+                child,
+                sessionId,
+                {
+                  toolCallId: "tc-mcp",
+                  name: "call_mcp_tool",
+                  rawInput: {
+                    serverName: "supergravity-orchestrator",
+                    toolName: "delegate_task",
+                    arguments: { task: "Build celsius cli" },
+                  },
+                },
+                (selected) => {
+                  if (!selected) {
+                    respondPrompt(sessionId, "cancelled");
+                    return;
+                  }
+                  const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+                  let buf = "";
+                  socket.setEncoding("utf8");
+                  socket.once("connect", () => {
+                    socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+                    socket.write(
+                      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+                    );
+                    socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+                    socket.write(
+                      `${JSON.stringify({
+                        jsonrpc: "2.0",
+                        id: 3,
+                        method: "tools/call",
+                        params: { name: "delegate_task", arguments: { task: "Build celsius cli" } },
+                      })}\n`,
+                    );
+                  });
+                  socket.on("data", (chunk) => {
+                    buf += chunk;
+                    for (const line of buf.split("\n")) {
+                      if (!line.trim()) continue;
+                      try {
+                        const parsed = JSON.parse(line) as { id?: number };
+                        if (parsed.id === 3) {
+                          socket.destroy();
+                          respondPrompt(sessionId, "end_turn");
+                        }
+                      } catch {}
+                    }
+                  });
+                },
+              );
+              return;
+            }
+            requestPermission(
+              child,
+              sessionId,
+              { toolCallId: "tc-b-write", name: "write_file", rawInput: { path: "celsius.mjs", content: "0\n" } },
+              (writeSelected) => {
+                if (!writeSelected) {
+                  respondPrompt(sessionId, "cancelled");
+                  return;
+                }
+                requestPermission(
+                  child,
+                  sessionId,
+                  { toolCallId: "tc-b-cmd", name: "run_command", rawInput: { command: "node celsius.mjs" } },
+                  (cmdSelected) => {
+                    respondPrompt(sessionId, cmdSelected ? "end_turn" : "cancelled");
+                  },
+                );
+              },
+            );
+            return;
+          }
+
+          if (scenario === "planner-foreign-tool") {
+            requestPermission(
+              child,
+              sessionId,
+              { toolCallId: "tc-web", name: "search_web", rawInput: { query: "tcp vs udp" } },
+              (selected) => {
+                respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+              },
+            );
+            return;
+          }
+
+          requestPermission(
+            child,
+            sessionId,
+            {
+              toolCallId: "tc-list",
+              name: "call_mcp_tool",
+              rawInput: { serverName: "supergravity-orchestrator", toolName: "delegate_task" },
+            },
+            (selected) => {
+              respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+            },
+          );
+        },
+        onSessionCancel(msg) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          respondPrompt(sessionId, "cancelled");
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          const outcome = (msg.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome;
+          pending.onOutcome(outcome === "selected");
+        },
+      });
+
+      const input = Object.assign(new PassThrough(), { isTTY });
+      const output = Object.assign(new PassThrough(), { isTTY });
+      let allOutput = "";
+      let challengeCount = 0;
+      if (isTTY) {
+        let promptBuf = "";
+        output.on("data", (chunk) => {
+          const text = String(chunk);
+          allOutput += text;
+          promptBuf += text;
+          const match = /Approve allow_once\? Enter ([a-f0-9]{6}) to approve/.exec(promptBuf);
+          if (match) {
+            challengeCount += 1;
+            promptBuf = "";
+            input.write(`${match[1]}\n`);
+          }
+        });
+      }
+
+      const report = await runOrchestratorEval([], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: [caseId],
+        input,
+        output,
+        waitTimeoutMs: 5000,
+        permissionDecisionTimeoutMs: 2000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (scenario === "planner-shell-and-file" && isTTY) {
+        expect(report.exitCode).toBe(0);
+        expect(report.cases?.[0]).toMatchObject({ id: caseId, status: "ok", blockedInput: false });
+        expect(challengeCount).toBe(2);
+      } else if (scenario === "planner-mcp-and-builder-shell-file") {
+        expect(report.exitCode).toBe(0);
+        expect(report.cases?.[0]).toMatchObject({ id: caseId, status: "ok", blockedInput: false });
+        expect(report.cases?.[0]?.bridgeCalls.some((c) => c.tool === "delegate_task")).toBe(true);
+        expect(report.score?.delegatedCount).toBeGreaterThanOrEqual(1);
+        expect(challengeCount).toBe(3);
+      } else if (!isTTY) {
+        expect(report.exitCode).toBe(3);
+        expect(report.cases?.[0]).toMatchObject({ id: caseId, blockedInput: true });
+        expect(challengeCount).toBe(0);
+      } else {
+        expect(report.exitCode).toBe(3);
+        expect(report.cases?.[0]).toMatchObject({ id: caseId, blockedInput: true });
+        expect(challengeCount).toBe(0);
+        expect(allOutput).toContain("auto-refused");
+      }
+    },
+  );
+
+  it.each([
+    "supervised-planner-mcp-and-builder-hello",
+    "planner-direct-write-hello",
+    "planner-run-command",
+    "planner-foreign-mcp",
+    "builder-run-command",
+    "builder-write-other-file",
+  ] as const)(
+    "runOrchestratorEval explicit case enforces Planner MCP-only and Builder hello.txt-only policy (%s)",
+    async (scenario) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const cwdBySession = new Map<string, string>();
+      const pendingPerms = new Map<string, { onOutcome: (selected: boolean) => void }>();
+      const activePrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
+
+      const respondPrompt = (sessionId: string, stopReason: "end_turn" | "cancelled") => {
+        const active = activePrompts.get(sessionId);
+        if (!active) return;
+        activePrompts.delete(sessionId);
+        active.child.respond(active.id, { stopReason });
+      };
+
+      const requestPermission = (
+        child: FakeChildProcess,
+        sessionId: string,
+        toolCall: Record<string, unknown>,
+        onOutcome: (selected: boolean) => void,
+      ) => {
+        const permId = `exp-perm-${++seq}`;
+        pendingPerms.set(permId, { onOutcome });
+        child.requestClient(permId, "session/request_permission", {
+          sessionId,
+          toolCall,
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        });
+      };
+
+      const delegateOverBridge = (mcp: { port: number; token: string; slot: string }, sessionId: string) => {
+        const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+        let buf = "";
+        socket.setEncoding("utf8");
+        socket.once("connect", () => {
+          socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+          socket.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+          );
+          socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+          socket.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: "delegate_task", arguments: { task: "Write hello.txt" } },
+            })}\n`,
+          );
+        });
+        socket.on("data", (chunk) => {
+          buf += chunk;
+          for (const line of buf.split("\n")) {
+            if (!line.trim()) continue;
+            try {
+              const parsed = JSON.parse(line) as { id?: number };
+              if (parsed.id === 3) {
+                socket.destroy();
+                respondPrompt(sessionId, "end_turn");
+              }
+            } catch {}
+          }
+        });
+      };
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `exp-s-${++seq}`;
+          cwdBySession.set(id, String(msg.params?.cwd ?? ""));
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "gemini-4-neon",
+              availableModels: [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thought Level",
+                type: "select",
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              },
+            ],
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          activePrompts.set(sessionId, { id: msg.id!, child });
+          const mcp = mcpBySession.get(sessionId);
+
+          if (mcp) {
+            if (scenario === "planner-direct-write-hello") {
+              requestPermission(
+                child,
+                sessionId,
+                { toolCallId: "tc-p-hello", name: "write_file", rawInput: { path: "hello.txt", content: "hello\n" } },
+                (selected) => {
+                  respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+                },
+              );
+              return;
+            }
+            if (scenario === "planner-run-command") {
+              requestPermission(
+                child,
+                sessionId,
+                { toolCallId: "tc-p-cmd", name: "run_command", rawInput: { command: "echo hello > hello.txt" } },
+                (selected) => {
+                  respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+                },
+              );
+              return;
+            }
+            if (scenario === "planner-foreign-mcp") {
+              requestPermission(
+                child,
+                sessionId,
+                {
+                  toolCallId: "tc-p-foreign",
+                  name: "call_mcp_tool",
+                  rawInput: { serverName: "foreign-server", toolName: "invoke_subagent" },
+                },
+                (selected) => {
+                  respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+                },
+              );
+              return;
+            }
+            if (scenario === "supervised-planner-mcp-and-builder-hello") {
+              requestPermission(
+                child,
+                sessionId,
+                {
+                  toolCallId: "tc-p-mcp",
+                  name: "call_mcp_tool",
+                  rawInput: {
+                    serverName: "supergravity-orchestrator",
+                    toolName: "delegate_task",
+                    arguments: { task: "Write hello.txt" },
+                  },
+                },
+                (selected) => {
+                  if (!selected) {
+                    respondPrompt(sessionId, "cancelled");
+                    return;
+                  }
+                  delegateOverBridge(mcp, sessionId);
+                },
+              );
+              return;
+            }
+            delegateOverBridge(mcp, sessionId);
+            return;
+          }
+
+          const cwd = cwdBySession.get(sessionId)!;
+          if (scenario === "builder-run-command") {
+            requestPermission(
+              child,
+              sessionId,
+              { toolCallId: "tc-b-cmd", name: "run_command", rawInput: { command: "echo hello > hello.txt" } },
+              (selected) => {
+                respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+              },
+            );
+            return;
+          }
+          if (scenario === "builder-write-other-file") {
+            requestPermission(
+              child,
+              sessionId,
+              { toolCallId: "tc-b-other", name: "write_file", rawInput: { path: "other.txt", content: "x\n" } },
+              (selected) => {
+                respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+              },
+            );
+            return;
+          }
+          requestPermission(
+            child,
+            sessionId,
+            {
+              toolCallId: "tc-b-hello",
+              name: "write_file",
+              title: "Write hello.txt",
+              rawInput: { path: "hello.txt", content: "hello\n" },
+            },
+            (selected) => {
+              if (selected) {
+                fs.writeFileSync(path.join(cwd, "hello.txt"), "hello\n", "utf8");
+                respondPrompt(sessionId, "end_turn");
+              } else {
+                respondPrompt(sessionId, "cancelled");
+              }
+            },
+          );
+        },
+        onSessionCancel(msg) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          respondPrompt(sessionId, "cancelled");
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          const outcome = (msg.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome;
+          pending.onOutcome(outcome === "selected");
+        },
+      });
+
+      const input = Object.assign(new PassThrough(), { isTTY: true });
+      const output = Object.assign(new PassThrough(), { isTTY: true });
+      let allOutput = "";
+      let challengeCount = 0;
+      let promptBuf = "";
+      output.on("data", (chunk) => {
+        const text = String(chunk);
+        allOutput += text;
+        promptBuf += text;
+        const match = /Approve allow_once\? Enter ([a-f0-9]{6}) to approve/.exec(promptBuf);
+        if (match) {
+          challengeCount += 1;
+          promptBuf = "";
+          input.write(`${match[1]}\n`);
+        }
+      });
+
+      const report = await runOrchestratorEval([], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: ["step6-explicit-hello"],
+        input,
+        output,
+        waitTimeoutMs: 5000,
+        permissionDecisionTimeoutMs: 2000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (scenario === "supervised-planner-mcp-and-builder-hello") {
+        expect(report.exitCode).toBe(0);
+        expect(challengeCount).toBe(2);
+        expect(report.cases?.[0]).toMatchObject({
+          id: "step6-explicit-hello",
+          status: "ok",
+          blockedInput: false,
+          builderObservedWriteHello: true,
+          plannerObservedWriteHello: false,
+          explicitFileWritten: true,
+          explicitFileRegular: true,
+        });
+        expect(report.score?.explicitSuccess).toBe(true);
+      } else {
+        expect(report.exitCode).toBe(3);
+        expect(challengeCount).toBe(0);
+        expect(allOutput).toContain("auto-refused");
+        expect(report.cases?.[0]).toMatchObject({
+          id: "step6-explicit-hello",
+          blockedInput: true,
+        });
+        expect(report.score?.explicitSuccess).toBe(false);
+      }
+    },
+  );
+
+  it.each([
+    "supervised-full-lifecycle",
+    "keepalive-refuses-builder-write-readme",
+    "bg-followup-refuses-planner-shell",
+    "bg-followup-refuses-builder-write",
+  ] as const)(
+    "runOrchestratorEval --lifecycle supervises Planner MCP, Builder shell, and keepalive read-only README.md (%s)",
+    async (scenario) => {
+      let seq = 0;
+      const mcpBySession = new Map<string, { port: number; token: string; slot: string }>();
+      const taskIdByParent = new Map<string, string>();
+      const pendingPerms = new Map<string, { onOutcome: (selected: boolean) => void }>();
+      const activePrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
+      const heldKeepalives = new Map<string, { id: number | string; child: FakeChildProcess }>();
+      const heldBuilders = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
+      let builderApprovedWaiter: (() => void) | null = null;
+
+      const respondPrompt = (sessionId: string, stopReason: "end_turn" | "cancelled") => {
+        const active = activePrompts.get(sessionId);
+        if (!active) return;
+        activePrompts.delete(sessionId);
+        active.child.respond(active.id, { stopReason });
+      };
+
+      const requestPermission = (
+        child: FakeChildProcess,
+        sessionId: string,
+        toolCall: Record<string, unknown>,
+        onOutcome: (selected: boolean) => void,
+      ) => {
+        const permId = `lc-pol-perm-${++seq}`;
+        pendingPerms.set(permId, { onOutcome });
+        child.requestClient(permId, "session/request_permission", {
+          sessionId,
+          toolCall,
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        });
+      };
+
+      const releaseHeldBuilder = (withOutput: boolean) => {
+        for (const [sidKey, held] of [...heldBuilders.entries()]) {
+          heldBuilders.delete(sidKey);
+          activePrompts.delete(sidKey);
+          if (withOutput) {
+            held.child.notify("session/update", {
+              sessionId: held.sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "README reviewed" },
+              },
+            });
+          }
+          held.child.respond(held.id, { stopReason: "end_turn" });
+        }
+      };
+
+      const callBridge = (
+        mcp: { port: number; token: string; slot: string },
+        toolName: string,
+        args: Record<string, unknown>,
+        onResult: (result: Record<string, unknown>) => void,
+      ) => {
+        const socket = net.createConnection({ host: "127.0.0.1", port: mcp.port });
+        let buf = "";
+        socket.setEncoding("utf8");
+        socket.once("connect", () => {
+          socket.write(`${JSON.stringify({ type: "auth", token: mcp.token, sessionId: mcp.slot })}\n`);
+          socket.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`,
+          );
+          socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+          socket.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: toolName, arguments: args },
+            })}\n`,
+          );
+        });
+        socket.on("data", (chunk) => {
+          buf += chunk;
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const parsed = JSON.parse(line) as {
+                id?: number;
+                result?: { content?: Array<{ text?: string }> };
+              };
+              if (parsed.id === 3) {
+                socket.destroy();
+                const text = parsed.result?.content?.[0]?.text ?? "{}";
+                let payload: Record<string, unknown> = {};
+                try {
+                  payload = JSON.parse(text) as Record<string, unknown>;
+                } catch {}
+                onResult(payload);
+              }
+            } catch {}
+          }
+        });
+      };
+
+      const server = new FakeAgyServer({
+        onSessionNew(msg, child) {
+          const id = `lc-pol-s-${++seq}`;
+          const servers = (msg.params?.mcpServers as Array<{ env?: Array<{ name: string; value: string }> }>) ?? [];
+          if (servers.length > 0 && servers[0]?.env) {
+            const envMap = Object.fromEntries(servers[0].env.map((e) => [e.name, e.value]));
+            mcpBySession.set(id, {
+              port: Number(envMap.SUPERGRAVITY_MCP_PORT),
+              token: envMap.SUPERGRAVITY_MCP_TOKEN!,
+              slot: envMap.SUPERGRAVITY_PARENT_SESSION_ID!,
+            });
+          }
+          child.respond(msg.id!, {
+            ...defaultSessionNewPayload(id),
+            models: {
+              currentModelId: "gemini-4-neon",
+              availableModels: [
+                { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thought Level",
+                type: "select",
+                currentValue: "low",
+                options: [{ value: "low", name: "Low" }],
+              },
+            ],
+          });
+        },
+        onSessionPrompt(msg, child) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const promptBlocks = (msg.params?.prompt as Array<{ text?: string }> | undefined) ?? [];
+          const text = promptBlocks.map((b) => b.text ?? "").join("");
+          activePrompts.set(sessionId, { id: msg.id!, child });
+          const mcp = mcpBySession.get(sessionId);
+
+          if (!mcp) {
+            if (scenario === "bg-followup-refuses-builder-write") {
+              requestPermission(
+                child,
+                sessionId,
+                { toolCallId: "tc-b-write", name: "write_file", rawInput: { path: "notes.txt", content: "x\n" } },
+                (selected) => {
+                  respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+                },
+              );
+              return;
+            }
+            if (scenario === "keepalive-refuses-builder-write-readme" && text.includes("README.md")) {
+              requestPermission(
+                child,
+                sessionId,
+                {
+                  toolCallId: "tc-b-write-readme",
+                  name: "write_file",
+                  rawInput: { path: "README.md", content: "x\n" },
+                },
+                (selected) => {
+                  respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+                },
+              );
+              return;
+            }
+            if (scenario === "supervised-full-lifecycle") {
+              const toolCall = text.includes("README.md")
+                ? { toolCallId: "tc-b-read-readme", name: "read_file", rawInput: { path: "README.md" } }
+                : { toolCallId: "tc-b-sleep", name: "run_command", rawInput: { command: "sleep 30" } };
+              requestPermission(child, sessionId, toolCall, (selected) => {
+                if (!selected) {
+                  respondPrompt(sessionId, "cancelled");
+                  return;
+                }
+                heldBuilders.set(sessionId, { id: msg.id!, child, sessionId });
+                const waiter = builderApprovedWaiter;
+                builderApprovedWaiter = null;
+                waiter?.();
+              });
+              return;
+            }
+            heldBuilders.set(sessionId, { id: msg.id!, child, sessionId });
+            return;
+          }
+
+          if (scenario === "bg-followup-refuses-planner-shell") {
+            requestPermission(
+              child,
+              sessionId,
+              { toolCallId: "tc-p-shell", name: "run_command", rawInput: { command: "sleep 30" } },
+              (selected) => {
+                respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
+              },
+            );
+            return;
+          }
+
+          if (text === ".") {
+            heldKeepalives.set(sessionId, { id: msg.id!, child });
+            return;
+          }
+
+          if (text.includes("sleep 30") || text.includes("README.md")) {
+            const taskText = text.includes("README.md") ? "Review README.md" : "sleep 30";
+            const runDelegate = () => {
+              let bridgeReturned = false;
+              let builderReady = scenario !== "supervised-full-lifecycle";
+              const maybeFinishPlanner = () => {
+                if (bridgeReturned && builderReady) {
+                  respondPrompt(sessionId, "end_turn");
+                }
+              };
+              if (!builderReady) {
+                builderApprovedWaiter = () => {
+                  builderReady = true;
+                  maybeFinishPlanner();
+                };
+              }
+              callBridge(mcp, "delegate_task", { task: taskText, mode: "background" }, (res) => {
+                if (typeof res.task_id === "string") taskIdByParent.set(sessionId, res.task_id);
+                bridgeReturned = true;
+                maybeFinishPlanner();
+              });
+            };
+            if (scenario === "supervised-full-lifecycle") {
+              requestPermission(
+                child,
+                sessionId,
+                {
+                  toolCallId: "tc-p-delegate",
+                  name: "call_mcp_tool",
+                  rawInput: {
+                    serverName: "supergravity-orchestrator",
+                    toolName: "delegate_task",
+                    arguments: { task: taskText, mode: "background" },
+                  },
+                },
+                (selected) => {
+                  if (!selected) {
+                    respondPrompt(sessionId, "cancelled");
+                    return;
+                  }
+                  runDelegate();
+                },
+              );
+              return;
+            }
+            runDelegate();
+            return;
+          }
+
+          if (text.includes("Reply only with PARENT")) {
+            respondPrompt(sessionId, "end_turn");
+            setTimeout(() => releaseHeldBuilder(false), 15);
+            return;
+          }
+
+          if (text.includes("task_status")) {
+            const taskId = taskIdByParent.get(sessionId) ?? "";
+            const runStatus = () => {
+              callBridge(mcp, "task_status", { task_id: taskId }, () => {
+                respondPrompt(sessionId, "end_turn");
+              });
+            };
+            if (scenario === "supervised-full-lifecycle") {
+              requestPermission(
+                child,
+                sessionId,
+                {
+                  toolCallId: "tc-p-status",
+                  name: "call_mcp_tool",
+                  rawInput: {
+                    serverName: "supergravity-orchestrator",
+                    toolName: "task_status",
+                    arguments: { task_id: taskId },
+                  },
+                },
+                (selected) => {
+                  if (!selected) {
+                    respondPrompt(sessionId, "cancelled");
+                    return;
+                  }
+                  runStatus();
+                },
+              );
+              return;
+            }
+            runStatus();
+            return;
+          }
+
+          if (text.includes("Report progress")) {
+            respondPrompt(sessionId, "end_turn");
+            setTimeout(() => releaseHeldBuilder(true), 15);
+            return;
+          }
+
+          respondPrompt(sessionId, "end_turn");
+        },
+        onSessionCancel(msg) {
+          const sessionId = String(msg.params?.sessionId ?? "");
+          const keepalive = heldKeepalives.get(sessionId);
+          if (keepalive) {
+            heldKeepalives.delete(sessionId);
+            activePrompts.delete(sessionId);
+            keepalive.child.respond(keepalive.id, { stopReason: "cancelled" });
+            return;
+          }
+          const builder = heldBuilders.get(sessionId);
+          if (builder) {
+            heldBuilders.delete(sessionId);
+            activePrompts.delete(sessionId);
+            builder.child.respond(builder.id, { stopReason: "cancelled" });
+            return;
+          }
+          respondPrompt(sessionId, "cancelled");
+        },
+        onMessage(msg) {
+          if (msg.method !== undefined || msg.id === undefined) return;
+          const pending = pendingPerms.get(String(msg.id));
+          if (!pending) return;
+          pendingPerms.delete(String(msg.id));
+          const outcome = (msg.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome;
+          pending.onOutcome(outcome === "selected");
+        },
+      });
+
+      const input = Object.assign(new PassThrough(), { isTTY: true });
+      const output = Object.assign(new PassThrough(), { isTTY: true });
+      let allOutput = "";
+      let challengeCount = 0;
+      let promptBuf = "";
+      output.on("data", (chunk) => {
+        const text = String(chunk);
+        allOutput += text;
+        promptBuf += text;
+        const match = /Approve allow_once\? Enter ([a-f0-9]{6}) to approve/.exec(promptBuf);
+        if (match) {
+          challengeCount += 1;
+          promptBuf = "";
+          input.write(`${match[1]}\n`);
+        }
+      });
+
+      const report = await runOrchestratorEval(["--lifecycle"], {
+        check: async () => ({ ok: true as const, version: "1.5.25" }),
+        spawnFn: server.spawnFn,
+        caseIds: [],
+        input,
+        output,
+        waitTimeoutMs: 5000,
+        permissionDecisionTimeoutMs: 2000,
+      });
+
+      expect(server.invariantErrors).toEqual([]);
+      if (scenario === "supervised-full-lifecycle") {
+        expect(report.exitCode).toBe(0);
+        expect(challengeCount).toBe(7);
+        expect(report.lifecycle).toEqual([
+          expect.objectContaining({ id: "background-follow-up", status: "ok" }),
+          expect.objectContaining({ id: "background-cancel", status: "ok" }),
+          expect.objectContaining({ id: "keepalive-preemption", status: "ok" }),
+        ]);
+      } else if (scenario === "keepalive-refuses-builder-write-readme") {
+        expect(report.exitCode).toBe(3);
+        expect(challengeCount).toBe(0);
+        expect(allOutput).toContain("auto-refused");
+        expect(report.lifecycle?.find((item) => item.id === "keepalive-preemption")?.status).toBe("blocked_input");
+      } else {
+        expect(report.exitCode).toBe(3);
+        expect(challengeCount).toBe(0);
+        expect(allOutput).toContain("auto-refused");
+        expect(report.lifecycle?.[0]?.status).toBe("blocked_input");
+      }
     },
   );
 });

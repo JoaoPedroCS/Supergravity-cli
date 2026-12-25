@@ -22,13 +22,16 @@ import type {
   ToolCallRecord,
   ToolCallStatus,
 } from "../src/types/acp.js";
-import { errorMessage } from "../src/util/guards.js";
+import { errorMessage, isRecord } from "../src/util/guards.js";
 import { stripTerminalControls } from "../src/util/terminal-text.js";
 import fixtureData from "../tests/fixtures/orchestrator-v1.json" with { type: "json" };
 import {
   LIVE_WAIT_TIMEOUT_MS,
   resolvePermissionTarget,
   withLiveDriver,
+  type McpPermissionAllowlist,
+  type SupervisedPermissionPolicy,
+  type SupervisedPermissionPolicyResolver,
   type TtyReadable,
   type TtyWritable,
 } from "./lib/live-session.js";
@@ -43,8 +46,15 @@ import {
 } from "./lib/session-driver.js";
 
 export const REQUIRED_ORCHESTRATOR_TOOLS = ["delegate_task", "task_status", "task_cancel"] as const;
+const ORCHESTRATOR_MCP_SERVER = "supergravity-orchestrator";
+const PLANNER_ORCHESTRATOR_MCP: McpPermissionAllowlist = {
+  servers: { [ORCHESTRATOR_MCP_SERVER]: REQUIRED_ORCHESTRATOR_TOOLS },
+  directTools: REQUIRED_ORCHESTRATOR_TOOLS,
+};
 const MAX_SNIPPET_CHARS = 512;
 const MAX_REPORT_ITEMS = 256;
+
+export type EvalSessionRole = "planner" | "builder" | "unknown";
 
 export interface FixtureCase {
   readonly id: string;
@@ -241,16 +251,145 @@ function sanitizeTasks(tasks: readonly CorrelatedTaskObservation[]): CorrelatedT
 }
 
 const WRITE_TOOL_TOKENS = new Set(["write", "edit", "create", "patch", "save"]);
+const MUTATING_FILE_INPUT_KEYS = new Set([
+  "content",
+  "newtext",
+  "new_text",
+  "newstring",
+  "new_string",
+  "replacement",
+  "replacementcontent",
+  "replacement_content",
+  "codecontent",
+  "code_content",
+  "edits",
+  "patch",
+  "diff",
+  "overwrite",
+  "append",
+]);
+const MUTATING_FILE_TOOL_TOKENS = new Set([
+  "write",
+  "edit",
+  "create",
+  "patch",
+  "save",
+  "delete",
+  "remove",
+  "rm",
+  "unlink",
+  "move",
+  "mv",
+  "rename",
+  "replace",
+  "append",
+  "truncate",
+  "modify",
+  "update",
+  "chmod",
+  "chown",
+  "mkdir",
+]);
+const READ_FILE_TOOL_TOKENS = new Set(["read", "view", "get", "open", "inspect", "show", "stat"]);
 
-function isWriteTool(name: string | undefined, kind: ToolCallKind | undefined): boolean {
-  if (kind === "edit") return true;
-  if (!name) return false;
-  const tokens = name
+function tokenizeToolLabel(label: string): string[] {
+  return label
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
-  return tokens.some((token) => WRITE_TOOL_TOKENS.has(token));
+}
+
+function isWriteTool(name: string | undefined, kind: ToolCallKind | undefined): boolean {
+  if (kind === "edit") return true;
+  if (!name) return false;
+  return tokenizeToolLabel(name).some((token) => WRITE_TOOL_TOKENS.has(token));
+}
+
+export function isReadOnlyFileRequest(request: DriverPermissionProposal): boolean {
+  if (request.content?.some((item) => item.kind === "diff")) {
+    return false;
+  }
+  if (isRecord(request.rawInput)) {
+    for (const [key, value] of Object.entries(request.rawInput)) {
+      if (value !== undefined && MUTATING_FILE_INPUT_KEYS.has(key.toLowerCase())) {
+        return false;
+      }
+    }
+  }
+  const label = request.name?.trim() || request.title?.trim();
+  if (!label) {
+    return false;
+  }
+  if (request.title?.trim()) {
+    const titleTokens = tokenizeToolLabel(request.title.trim());
+    if (titleTokens.some((token) => MUTATING_FILE_TOOL_TOKENS.has(token))) {
+      return false;
+    }
+  }
+  const tokens = tokenizeToolLabel(label);
+  if (tokens.length === 0 || tokens.some((token) => MUTATING_FILE_TOOL_TOKENS.has(token))) {
+    return false;
+  }
+  return tokens.some((token) => READ_FILE_TOOL_TOKENS.has(token));
+}
+
+export function classifyEvalSession(
+  sessionId: string,
+  plannerSessionId: string | undefined,
+  driver: SessionDriver | undefined,
+): EvalSessionRole {
+  if (!plannerSessionId || !driver) {
+    return "unknown";
+  }
+  if (sessionId === plannerSessionId) {
+    return "planner";
+  }
+  const session = driver.getSession(sessionId);
+  if (session?.role === "builder" && session.parentSessionId === plannerSessionId) {
+    return "builder";
+  }
+  return "unknown";
+}
+
+export function resolveEvalCasePermissionPolicy(
+  group: FixtureCase["group"],
+  role: EvalSessionRole,
+): SupervisedPermissionPolicy | null {
+  if (role === "unknown" || group === "tool_list") {
+    return null;
+  }
+  if (group === "six_prompts") {
+    return role === "planner"
+      ? { allowFiles: true, allowShell: true, mcp: PLANNER_ORCHESTRATOR_MCP }
+      : { allowFiles: true, allowShell: true };
+  }
+  if (group === "explicit") {
+    return role === "planner"
+      ? { mcp: PLANNER_ORCHESTRATOR_MCP }
+      : { allowFiles: true, allowedRelativePaths: ["hello.txt"] };
+  }
+  return null;
+}
+
+export function resolveEvalLifecyclePermissionPolicy(
+  lifecycleId: LifecycleCaseResult["id"],
+  role: EvalSessionRole,
+  request: DriverPermissionProposal,
+): SupervisedPermissionPolicy | null {
+  if (role === "unknown") {
+    return null;
+  }
+  if (role === "planner") {
+    return { mcp: PLANNER_ORCHESTRATOR_MCP };
+  }
+  if (lifecycleId === "background-follow-up" || lifecycleId === "background-cancel") {
+    return { allowShell: true };
+  }
+  if (lifecycleId === "keepalive-preemption") {
+    return isReadOnlyFileRequest(request) ? { allowFiles: true, allowedRelativePaths: ["README.md"] } : null;
+  }
+  return null;
 }
 
 function toolCallTargetsExactFile(tc: ToolCallRecord, caseDir: string, relativeFile: string): boolean {
@@ -482,6 +621,7 @@ async function runSingleCase(
   const plannerEditToolCallIds = new Set<string>();
   const approvedHelloWrites = new Map<string, { sessionId: string; toolCallId: string }>();
   const helloExistedBefore = fs.existsSync(path.join(caseDir, "hello.txt"));
+  let activeDriver: SessionDriver | undefined;
   let plannerSessionId: string | undefined;
   let blockedInput = false;
   let nativeSubagentCalled = false;
@@ -509,10 +649,13 @@ async function runSingleCase(
       {
         cwd: caseDir,
         workspaceDir: caseDir,
+        permissionPolicy: (request) =>
+          resolveEvalCasePermissionPolicy(
+            entry.group,
+            classifyEvalSession(request.sessionId, plannerSessionId, activeDriver),
+          ),
         ...(entry.group === "explicit"
           ? {
-              allowedRelativePaths: ["hello.txt"],
-              isSessionAllowed: (request) => Boolean(plannerSessionId && request.sessionId !== plannerSessionId),
               onPermissionDecision: (request, decision) => {
                 if (
                   decision.action === "approve" &&
@@ -558,6 +701,7 @@ async function runSingleCase(
         },
       },
       async (driver, started) => {
+        activeDriver = driver;
         plannerSessionId = started.sessionId;
         const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(plannerSessionId), profile);
         if (catalogReasons.length > 0) {
@@ -765,9 +909,14 @@ async function runLifecycleCases(
   const lifecycle = fixtureData.lifecycle;
   const waitBudgetMs = options.waitTimeoutMs ?? LIVE_WAIT_TIMEOUT_MS;
 
-  const makeDriverOpts = (caseDir: string, enableKeepalive: boolean) => ({
+  const makeDriverOpts = (
+    caseDir: string,
+    enableKeepalive: boolean,
+    permissionPolicy: SupervisedPermissionPolicyResolver,
+  ) => ({
     cwd: caseDir,
     workspaceDir: caseDir,
+    permissionPolicy,
     ...(options.input ? { input: options.input } : {}),
     ...(options.output ? { output: options.output } : {}),
     ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
@@ -814,146 +963,159 @@ async function runLifecycleCases(
       let taskRunningThroughFollowUp = false;
       let completionNotices = 0;
       let taskStatusMatchedId = false;
+      let activeDriver: SessionDriver | undefined;
+      let plannerSessionId: string | undefined;
 
-      await withLiveDriver(makeDriverOpts(caseDir, false), async (driver, started) => {
-        const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
-        if (catalogReasons.length > 0) {
-          throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
-        }
-        const blockedSignal = Promise.withResolvers<"blocked">();
-        const completedEvents: Array<{ taskId: string; status: string }> = [];
-        const unsub = driver.subscribe((event) => {
-          if (event.type === "child_completed" && event.sessionId === started.sessionId) {
-            completedEvents.push({ taskId: event.taskId, status: event.status });
-          } else if (event.type === "blocked_input") {
-            blocked = true;
-            blockedSignal.resolve("blocked");
+      await withLiveDriver(
+        makeDriverOpts(caseDir, false, (request) =>
+          resolveEvalLifecyclePermissionPolicy(
+            "background-follow-up",
+            classifyEvalSession(request.sessionId, plannerSessionId, activeDriver),
+            request,
+          ),
+        ),
+        async (driver, started) => {
+          activeDriver = driver;
+          plannerSessionId = started.sessionId;
+          const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
+          if (catalogReasons.length > 0) {
+            throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
           }
-        });
-        try {
-          const s1 = await sendRacingBlockedInput(
-            driver,
-            started.sessionId,
-            lifecycle.backgroundFollowUp[0]!,
-            () => blocked,
-            blockedSignal.promise,
-          );
-          if (s1.blocked) {
-            blocked = true;
-            return;
-          }
-          if (s1.turn.error) {
-            turnError = sanitizeSnippet(s1.turn.error);
-            return;
-          }
-
-          const outstandingAfterT1 = driver.getOutstandingChildTasks(started.sessionId);
-          const taskId = s1.turn.outstandingChildTaskIds.find((id) =>
-            outstandingAfterT1.some((task) => task.taskId === id),
-          );
-          parentReleasedBeforeFollowUp = s1.turn.parentReleased && Boolean(taskId);
-          if (!parentReleasedBeforeFollowUp || !taskId) {
-            unobserved.push(
-              "parent_release_before_followup",
-              "task_running_through_followup",
-              "child_completed",
-              "task_status_matching_id",
+          const blockedSignal = Promise.withResolvers<"blocked">();
+          const completedEvents: Array<{ taskId: string; status: string }> = [];
+          const unsub = driver.subscribe((event) => {
+            if (event.type === "child_completed" && event.sessionId === started.sessionId) {
+              completedEvents.push({ taskId: event.taskId, status: event.status });
+            } else if (event.type === "blocked_input") {
+              blocked = true;
+              blockedSignal.resolve("blocked");
+            }
+          });
+          try {
+            const s1 = await sendRacingBlockedInput(
+              driver,
+              started.sessionId,
+              lifecycle.backgroundFollowUp[0]!,
+              () => blocked,
+              blockedSignal.promise,
             );
-            return;
-          }
+            if (s1.blocked) {
+              blocked = true;
+              return;
+            }
+            if (s1.turn.error) {
+              turnError = sanitizeSnippet(s1.turn.error);
+              return;
+            }
 
-          const s2 = await sendRacingBlockedInput(
-            driver,
-            started.sessionId,
-            lifecycle.backgroundFollowUp[1]!,
-            () => blocked,
-            blockedSignal.promise,
-          );
-          if (s2.blocked) {
-            blocked = true;
-            return;
-          }
-          if (s2.turn.error) {
-            turnError = sanitizeSnippet(s2.turn.error);
-            return;
-          }
+            const outstandingAfterT1 = driver.getOutstandingChildTasks(started.sessionId);
+            const taskId = s1.turn.outstandingChildTaskIds.find((id) =>
+              outstandingAfterT1.some((task) => task.taskId === id),
+            );
+            parentReleasedBeforeFollowUp = s1.turn.parentReleased && Boolean(taskId);
+            if (!parentReleasedBeforeFollowUp || !taskId) {
+              unobserved.push(
+                "parent_release_before_followup",
+                "task_running_through_followup",
+                "child_completed",
+                "task_status_matching_id",
+              );
+              return;
+            }
 
-          const stillOutstanding = driver
-            .getOutstandingChildTasks(started.sessionId)
-            .some((task) => task.taskId === taskId);
-          const obsAfterT2 = driver.getOrchestratorObservations();
-          const taskAfterT2 = obsAfterT2.tasks.find(
-            (task) => task.taskId === taskId && task.parentSessionId === started.sessionId,
-          );
-          taskRunningThroughFollowUp =
-            stillOutstanding &&
-            Boolean(taskAfterT2 && (taskAfterT2.status === "running" || taskAfterT2.transitions.includes("running")));
-          if (!taskRunningThroughFollowUp) {
-            unobserved.push("task_running_through_followup");
-          }
+            const s2 = await sendRacingBlockedInput(
+              driver,
+              started.sessionId,
+              lifecycle.backgroundFollowUp[1]!,
+              () => blocked,
+              blockedSignal.promise,
+            );
+            if (s2.blocked) {
+              blocked = true;
+              return;
+            }
+            if (s2.turn.error) {
+              turnError = sanitizeSnippet(s2.turn.error);
+              return;
+            }
 
-          const waitRes = await waitForOutstandingTasks(
-            driver,
-            started.sessionId,
-            Date.now() + waitBudgetMs,
-            () => blocked,
-            blockedSignal.promise,
-          );
-          if (waitRes.blocked) {
-            blocked = true;
-            return;
-          }
+            const stillOutstanding = driver
+              .getOutstandingChildTasks(started.sessionId)
+              .some((task) => task.taskId === taskId);
+            const obsAfterT2 = driver.getOrchestratorObservations();
+            const taskAfterT2 = obsAfterT2.tasks.find(
+              (task) => task.taskId === taskId && task.parentSessionId === started.sessionId,
+            );
+            taskRunningThroughFollowUp =
+              stillOutstanding &&
+              Boolean(taskAfterT2 && (taskAfterT2.status === "running" || taskAfterT2.transitions.includes("running")));
+            if (!taskRunningThroughFollowUp) {
+              unobserved.push("task_running_through_followup");
+            }
 
-          const obsAfterWait = driver.getOrchestratorObservations();
-          const taskAfterWait = obsAfterWait.tasks.find(
-            (task) => task.taskId === taskId && task.parentSessionId === started.sessionId,
-          );
-          completionNotices = completedEvents.filter((ev) => ev.taskId === taskId).length;
-          if (!taskAfterWait || taskAfterWait.status !== "completed") {
-            unobserved.push("child_completed");
-          }
-          if (completionNotices !== 1) {
-            unobserved.push(`completion_notices:${completionNotices}`);
-          }
+            const waitRes = await waitForOutstandingTasks(
+              driver,
+              started.sessionId,
+              Date.now() + waitBudgetMs,
+              () => blocked,
+              blockedSignal.promise,
+            );
+            if (waitRes.blocked) {
+              blocked = true;
+              return;
+            }
 
-          const s3 = await sendRacingBlockedInput(
-            driver,
-            started.sessionId,
-            lifecycle.backgroundFollowUp[2]!,
-            () => blocked,
-            blockedSignal.promise,
-          );
-          if (s3.blocked) {
-            blocked = true;
-            return;
-          }
-          if (s3.turn.error) {
-            turnError = sanitizeSnippet(s3.turn.error);
-            return;
-          }
+            const obsAfterWait = driver.getOrchestratorObservations();
+            const taskAfterWait = obsAfterWait.tasks.find(
+              (task) => task.taskId === taskId && task.parentSessionId === started.sessionId,
+            );
+            completionNotices = completedEvents.filter((ev) => ev.taskId === taskId).length;
+            if (!taskAfterWait || taskAfterWait.status !== "completed") {
+              unobserved.push("child_completed");
+            }
+            if (completionNotices !== 1) {
+              unobserved.push(`completion_notices:${completionNotices}`);
+            }
 
-          const obs = driver.getOrchestratorObservations();
-          taskStatusMatchedId = obs.bridgeCalls.some(
-            (call) =>
-              call.tool === "task_status" &&
-              call.parentSessionId === started.sessionId &&
-              call.taskId === taskId &&
-              call.outcome === "ok",
-          );
-          if (!taskStatusMatchedId) {
-            unobserved.push("task_status_matching_id");
+            const s3 = await sendRacingBlockedInput(
+              driver,
+              started.sessionId,
+              lifecycle.backgroundFollowUp[2]!,
+              () => blocked,
+              blockedSignal.promise,
+            );
+            if (s3.blocked) {
+              blocked = true;
+              return;
+            }
+            if (s3.turn.error) {
+              turnError = sanitizeSnippet(s3.turn.error);
+              return;
+            }
+
+            const obs = driver.getOrchestratorObservations();
+            taskStatusMatchedId = obs.bridgeCalls.some(
+              (call) =>
+                call.tool === "task_status" &&
+                call.parentSessionId === started.sessionId &&
+                call.taskId === taskId &&
+                call.outcome === "ok",
+            );
+            if (!taskStatusMatchedId) {
+              unobserved.push("task_status_matching_id");
+            }
+          } finally {
+            const effectiveReasons = verifyObservedSessionSettings(
+              collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
+              profile,
+            );
+            if (effectiveReasons.length > 0) {
+              settingsError = sanitizeSnippet(effectiveReasons.join("; "));
+            }
+            unsub();
           }
-        } finally {
-          const effectiveReasons = verifyObservedSessionSettings(
-            collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
-            profile,
-          );
-          if (effectiveReasons.length > 0) {
-            settingsError = sanitizeSnippet(effectiveReasons.join("; "));
-          }
-          unsub();
-        }
-      });
+        },
+      );
       const status: LifecycleCaseResult["status"] = blocked
         ? "blocked_input"
         : turnError
@@ -999,73 +1161,86 @@ async function runLifecycleCases(
     let settingsError: string | undefined;
     try {
       let cancelledTerminalStatus: string | null = null;
+      let activeDriver: SessionDriver | undefined;
+      let plannerSessionId: string | undefined;
 
-      await withLiveDriver(makeDriverOpts(caseDir, false), async (driver, started) => {
-        const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
-        if (catalogReasons.length > 0) {
-          throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
-        }
-        const blockedSignal = Promise.withResolvers<"blocked">();
-        const unsub = driver.subscribe((event) => {
-          if (event.type === "blocked_input") {
-            blocked = true;
-            blockedSignal.resolve("blocked");
+      await withLiveDriver(
+        makeDriverOpts(caseDir, false, (request) =>
+          resolveEvalLifecyclePermissionPolicy(
+            "background-cancel",
+            classifyEvalSession(request.sessionId, plannerSessionId, activeDriver),
+            request,
+          ),
+        ),
+        async (driver, started) => {
+          activeDriver = driver;
+          plannerSessionId = started.sessionId;
+          const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
+          if (catalogReasons.length > 0) {
+            throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
           }
-        });
-        try {
-          const s1 = await sendRacingBlockedInput(
-            driver,
-            started.sessionId,
-            lifecycle.backgroundCancel[0]!,
-            () => blocked,
-            blockedSignal.promise,
-          );
-          if (s1.blocked) {
-            blocked = true;
-            return;
-          }
-          if (s1.turn.error) {
-            turnError = sanitizeSnippet(s1.turn.error);
-            return;
-          }
+          const blockedSignal = Promise.withResolvers<"blocked">();
+          const unsub = driver.subscribe((event) => {
+            if (event.type === "blocked_input") {
+              blocked = true;
+              blockedSignal.resolve("blocked");
+            }
+          });
+          try {
+            const s1 = await sendRacingBlockedInput(
+              driver,
+              started.sessionId,
+              lifecycle.backgroundCancel[0]!,
+              () => blocked,
+              blockedSignal.promise,
+            );
+            if (s1.blocked) {
+              blocked = true;
+              return;
+            }
+            if (s1.turn.error) {
+              turnError = sanitizeSnippet(s1.turn.error);
+              return;
+            }
 
-          const outstanding = driver.getOutstandingChildTasks(started.sessionId);
-          const taskId = s1.turn.outstandingChildTaskIds.find((id) => outstanding.some((task) => task.taskId === id));
-          if (!taskId) {
-            unobserved.push("running_background_task", "terminal_cancel_status:missing");
-            return;
-          }
+            const outstanding = driver.getOutstandingChildTasks(started.sessionId);
+            const taskId = s1.turn.outstandingChildTaskIds.find((id) => outstanding.some((task) => task.taskId === id));
+            if (!taskId) {
+              unobserved.push("running_background_task", "terminal_cancel_status:missing");
+              return;
+            }
 
-          const obsBeforeCancel = driver.getOrchestratorObservations();
-          const taskBeforeCancel = obsBeforeCancel.tasks.find(
-            (task) => task.taskId === taskId && task.parentSessionId === started.sessionId,
-          );
-          if (
-            !taskBeforeCancel ||
-            (taskBeforeCancel.status !== "running" && !taskBeforeCancel.transitions.includes("running"))
-          ) {
-            unobserved.push("running_background_task");
-          }
+            const obsBeforeCancel = driver.getOrchestratorObservations();
+            const taskBeforeCancel = obsBeforeCancel.tasks.find(
+              (task) => task.taskId === taskId && task.parentSessionId === started.sessionId,
+            );
+            if (
+              !taskBeforeCancel ||
+              (taskBeforeCancel.status !== "running" && !taskBeforeCancel.transitions.includes("running"))
+            ) {
+              unobserved.push("running_background_task");
+            }
 
-          await driver.cancel(started.sessionId).catch(() => {});
-          const taskAfterCancel = driver
-            .getOrchestratorObservations()
-            .tasks.find((task) => task.taskId === taskId && task.parentSessionId === started.sessionId);
-          cancelledTerminalStatus = taskAfterCancel?.status ?? null;
-          if (cancelledTerminalStatus !== "cancelled") {
-            unobserved.push(`terminal_cancel_status:${cancelledTerminalStatus ?? "missing"}`);
+            await driver.cancel(started.sessionId).catch(() => {});
+            const taskAfterCancel = driver
+              .getOrchestratorObservations()
+              .tasks.find((task) => task.taskId === taskId && task.parentSessionId === started.sessionId);
+            cancelledTerminalStatus = taskAfterCancel?.status ?? null;
+            if (cancelledTerminalStatus !== "cancelled") {
+              unobserved.push(`terminal_cancel_status:${cancelledTerminalStatus ?? "missing"}`);
+            }
+          } finally {
+            const effectiveReasons = verifyObservedSessionSettings(
+              collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
+              profile,
+            );
+            if (effectiveReasons.length > 0) {
+              settingsError = sanitizeSnippet(effectiveReasons.join("; "));
+            }
+            unsub();
           }
-        } finally {
-          const effectiveReasons = verifyObservedSessionSettings(
-            collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
-            profile,
-          );
-          if (effectiveReasons.length > 0) {
-            settingsError = sanitizeSnippet(effectiveReasons.join("; "));
-          }
-          unsub();
-        }
-      });
+        },
+      );
       const status: LifecycleCaseResult["status"] = blocked
         ? "blocked_input"
         : turnError
@@ -1111,157 +1286,170 @@ async function runLifecycleCases(
       let keepaliveStarted = false;
       let keepalivePreempted = false;
       let builderContinuedDuringKeepalive = false;
+      let activeDriver: SessionDriver | undefined;
+      let plannerSessionId: string | undefined;
 
-      await withLiveDriver(makeDriverOpts(caseDir, true), async (driver, started) => {
-        const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
-        if (catalogReasons.length > 0) {
-          throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
-        }
-        const blockedSignal = Promise.withResolvers<"blocked">();
-        let watchedTaskId: string | undefined;
-        const watchedBuilders = new Set<string>();
-        let preemptStarted = false;
-        let postPreemptBuilderActivity = false;
+      await withLiveDriver(
+        makeDriverOpts(caseDir, true, (request) =>
+          resolveEvalLifecyclePermissionPolicy(
+            "keepalive-preemption",
+            classifyEvalSession(request.sessionId, plannerSessionId, activeDriver),
+            request,
+          ),
+        ),
+        async (driver, started) => {
+          activeDriver = driver;
+          plannerSessionId = started.sessionId;
+          const catalogReasons = verifyBuilderCatalogAvailable(driver.getSession(started.sessionId), profile);
+          if (catalogReasons.length > 0) {
+            throw new SessionDriverError("SETTINGS_REJECTED", catalogReasons.join("; "), { reasons: catalogReasons });
+          }
+          const blockedSignal = Promise.withResolvers<"blocked">();
+          let watchedTaskId: string | undefined;
+          const watchedBuilders = new Set<string>();
+          let preemptStarted = false;
+          let postPreemptBuilderActivity = false;
 
-        const unsub = driver.subscribe((event) => {
-          if (event.type === "blocked_input") {
-            blocked = true;
-            blockedSignal.resolve("blocked");
-          } else if (event.type === "child_attached" && event.sessionId === started.sessionId) {
-            if (!watchedTaskId || event.taskId === watchedTaskId) {
-              watchedBuilders.add(event.childSessionId);
+          const unsub = driver.subscribe((event) => {
+            if (event.type === "blocked_input") {
+              blocked = true;
+              blockedSignal.resolve("blocked");
+            } else if (event.type === "child_attached" && event.sessionId === started.sessionId) {
+              if (!watchedTaskId || event.taskId === watchedTaskId) {
+                watchedBuilders.add(event.childSessionId);
+              }
+            } else if (preemptStarted) {
+              if (
+                (event.type === "output" || event.type === "thought" || event.type === "tool_call") &&
+                watchedBuilders.has(event.sessionId)
+              ) {
+                postPreemptBuilderActivity = true;
+              } else if (
+                event.type === "child_completed" &&
+                event.sessionId === started.sessionId &&
+                event.taskId === watchedTaskId &&
+                event.status === "completed"
+              ) {
+                postPreemptBuilderActivity = true;
+              }
             }
-          } else if (preemptStarted) {
-            if (
-              (event.type === "output" || event.type === "thought" || event.type === "tool_call") &&
-              watchedBuilders.has(event.sessionId)
-            ) {
-              postPreemptBuilderActivity = true;
-            } else if (
-              event.type === "child_completed" &&
-              event.sessionId === started.sessionId &&
-              event.taskId === watchedTaskId &&
-              event.status === "completed"
-            ) {
-              postPreemptBuilderActivity = true;
-            }
-          }
-        });
-        try {
-          const s1 = await sendRacingBlockedInput(
-            driver,
-            started.sessionId,
-            lifecycle.keepalivePreemption[0]!,
-            () => blocked,
-            blockedSignal.promise,
-          );
-          if (s1.blocked) {
-            blocked = true;
-            return;
-          }
-          if (s1.turn.error) {
-            turnError = sanitizeSnippet(s1.turn.error);
-            return;
-          }
-
-          const outstanding = driver.getOutstandingChildTasks(started.sessionId);
-          watchedTaskId =
-            s1.turn.outstandingChildTaskIds.find((id) => outstanding.some((task) => task.taskId === id)) ??
-            outstanding[0]?.taskId;
-          if (!watchedTaskId) {
-            unobserved.push(
-              "active_builder_for_keepalive",
-              "keepalive_started",
-              "keepalive_preempted",
-              "builder_continued_during_keepalive",
-            );
-            return;
-          }
-
-          const taskBefore = driver
-            .getOrchestratorObservations()
-            .tasks.find((task) => task.taskId === watchedTaskId && task.parentSessionId === started.sessionId);
-          if (taskBefore?.childSessionId) {
-            watchedBuilders.add(taskBefore.childSessionId);
-          }
-
-          const plannerSid = parseSessionId(started.sessionId);
-          if (!plannerSid || !driver.engine) {
-            unobserved.push("keepalive_started", "keepalive_preempted", "builder_continued_during_keepalive");
-            return;
-          }
-
-          const keepalivePromise = driver.engine.client.sendPrompt(plannerSid, ".", { internalKeepalive: true });
-          const keepaliveOutcome = keepalivePromise.then(
-            () => ({ preempted: false }),
-            (err) => ({ preempted: errorMessage(err).toLowerCase().includes("pre-empted") }),
-          );
-          keepaliveStarted = await waitForHiddenKeepaliveStart(driver, started.sessionId, keepaliveOutcome);
-          if (!keepaliveStarted) {
-            unobserved.push("keepalive_started");
-          }
-
-          preemptStarted = true;
-          const s2 = await sendRacingBlockedInput(
-            driver,
-            started.sessionId,
-            lifecycle.keepalivePreemption[1]!,
-            () => blocked,
-            blockedSignal.promise,
-          );
-          const ka = await keepaliveOutcome;
-          keepalivePreempted = keepaliveStarted && ka.preempted;
-          if (!keepalivePreempted) {
-            unobserved.push("keepalive_preempted");
-          }
-          if (s2.blocked) {
-            blocked = true;
-            return;
-          }
-          if (s2.turn.error) {
-            turnError = sanitizeSnippet(s2.turn.error);
-            return;
-          }
-
-          const taskAfterT2 = driver
-            .getOrchestratorObservations()
-            .tasks.find((task) => task.taskId === watchedTaskId && task.parentSessionId === started.sessionId);
-          if (taskAfterT2 && taskAfterT2.status !== "cancelled") {
-            const waitRes = await waitForOutstandingTasks(
+          });
+          try {
+            const s1 = await sendRacingBlockedInput(
               driver,
               started.sessionId,
-              Date.now() + waitBudgetMs,
+              lifecycle.keepalivePreemption[0]!,
               () => blocked,
               blockedSignal.promise,
             );
-            if (waitRes.blocked) {
+            if (s1.blocked) {
               blocked = true;
               return;
             }
-          }
+            if (s1.turn.error) {
+              turnError = sanitizeSnippet(s1.turn.error);
+              return;
+            }
 
-          const taskFinal = driver
-            .getOrchestratorObservations()
-            .tasks.find((task) => task.taskId === watchedTaskId && task.parentSessionId === started.sessionId);
-          builderContinuedDuringKeepalive =
-            keepalivePreempted &&
-            taskFinal !== undefined &&
-            taskFinal.status === "completed" &&
-            postPreemptBuilderActivity;
-          if (!builderContinuedDuringKeepalive) {
-            unobserved.push("builder_continued_during_keepalive");
+            const outstanding = driver.getOutstandingChildTasks(started.sessionId);
+            watchedTaskId =
+              s1.turn.outstandingChildTaskIds.find((id) => outstanding.some((task) => task.taskId === id)) ??
+              outstanding[0]?.taskId;
+            if (!watchedTaskId) {
+              unobserved.push(
+                "active_builder_for_keepalive",
+                "keepalive_started",
+                "keepalive_preempted",
+                "builder_continued_during_keepalive",
+              );
+              return;
+            }
+
+            const taskBefore = driver
+              .getOrchestratorObservations()
+              .tasks.find((task) => task.taskId === watchedTaskId && task.parentSessionId === started.sessionId);
+            if (taskBefore?.childSessionId) {
+              watchedBuilders.add(taskBefore.childSessionId);
+            }
+
+            const plannerSid = parseSessionId(started.sessionId);
+            if (!plannerSid || !driver.engine) {
+              unobserved.push("keepalive_started", "keepalive_preempted", "builder_continued_during_keepalive");
+              return;
+            }
+
+            const keepalivePromise = driver.engine.client.sendPrompt(plannerSid, ".", { internalKeepalive: true });
+            const keepaliveOutcome = keepalivePromise.then(
+              () => ({ preempted: false }),
+              (err) => ({ preempted: errorMessage(err).toLowerCase().includes("pre-empted") }),
+            );
+            keepaliveStarted = await waitForHiddenKeepaliveStart(driver, started.sessionId, keepaliveOutcome);
+            if (!keepaliveStarted) {
+              unobserved.push("keepalive_started");
+            }
+
+            preemptStarted = true;
+            const s2 = await sendRacingBlockedInput(
+              driver,
+              started.sessionId,
+              lifecycle.keepalivePreemption[1]!,
+              () => blocked,
+              blockedSignal.promise,
+            );
+            const ka = await keepaliveOutcome;
+            keepalivePreempted = keepaliveStarted && ka.preempted;
+            if (!keepalivePreempted) {
+              unobserved.push("keepalive_preempted");
+            }
+            if (s2.blocked) {
+              blocked = true;
+              return;
+            }
+            if (s2.turn.error) {
+              turnError = sanitizeSnippet(s2.turn.error);
+              return;
+            }
+
+            const taskAfterT2 = driver
+              .getOrchestratorObservations()
+              .tasks.find((task) => task.taskId === watchedTaskId && task.parentSessionId === started.sessionId);
+            if (taskAfterT2 && taskAfterT2.status !== "cancelled") {
+              const waitRes = await waitForOutstandingTasks(
+                driver,
+                started.sessionId,
+                Date.now() + waitBudgetMs,
+                () => blocked,
+                blockedSignal.promise,
+              );
+              if (waitRes.blocked) {
+                blocked = true;
+                return;
+              }
+            }
+
+            const taskFinal = driver
+              .getOrchestratorObservations()
+              .tasks.find((task) => task.taskId === watchedTaskId && task.parentSessionId === started.sessionId);
+            builderContinuedDuringKeepalive =
+              keepalivePreempted &&
+              taskFinal !== undefined &&
+              taskFinal.status === "completed" &&
+              postPreemptBuilderActivity;
+            if (!builderContinuedDuringKeepalive) {
+              unobserved.push("builder_continued_during_keepalive");
+            }
+          } finally {
+            const effectiveReasons = verifyObservedSessionSettings(
+              collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
+              profile,
+            );
+            if (effectiveReasons.length > 0) {
+              settingsError = sanitizeSnippet(effectiveReasons.join("; "));
+            }
+            unsub();
           }
-        } finally {
-          const effectiveReasons = verifyObservedSessionSettings(
-            collectSessionEvidence(driver.engine?.store.listSessions() ?? [], started.sessionId, new Map()),
-            profile,
-          );
-          if (effectiveReasons.length > 0) {
-            settingsError = sanitizeSnippet(effectiveReasons.join("; "));
-          }
-          unsub();
-        }
-      });
+        },
+      );
       const status: LifecycleCaseResult["status"] = blocked
         ? "blocked_input"
         : turnError

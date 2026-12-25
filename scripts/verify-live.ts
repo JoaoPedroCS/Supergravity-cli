@@ -33,10 +33,16 @@ export interface CommandExecutionResult {
   readonly stderr: string;
 }
 
+export interface CommandRunnerOptions {
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly interactive?: boolean;
+}
+
 export type CommandRunner = (
   cmd: string,
   args: readonly string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
+  options: CommandRunnerOptions,
 ) => CommandExecutionResult;
 
 export interface VerifyLiveDeps {
@@ -118,7 +124,7 @@ function cleanChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export function defaultCommandRunner(
   cmd: string,
   args: readonly string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
+  options: CommandRunnerOptions,
 ): CommandExecutionResult {
   if (cmd === "npx") {
     const [tool, ...toolArgs] = args;
@@ -140,10 +146,12 @@ export function defaultCommandRunner(
     args = [fileURLToPath(entry), ...toolArgs];
   }
   const windowsNpm = process.platform === "win32" && cmd === "npm";
+  const interactiveTty = Boolean(options.interactive && process.stdin.isTTY && process.stderr.isTTY);
   const res = spawnSync(windowsNpm ? "npm.cmd" : cmd, args, {
     cwd: options.cwd,
     env: cleanChildEnv(options.env),
     encoding: "utf8",
+    stdio: interactiveTty ? ["inherit", "pipe", "inherit"] : "pipe",
     windowsHide: true,
     shell: windowsNpm,
     maxBuffer: 16 * 1024 * 1024,
@@ -519,6 +527,7 @@ function executeScenario(params: {
     const res = params.runCommand("npx", ["tsx", "scripts/probe-agy.ts", "--check-files"], {
       cwd: params.repoRoot,
       env: params.env,
+      interactive: true,
     });
     const parsed = parseJsonTail(res.stdout);
     const report = (
@@ -534,6 +543,7 @@ function executeScenario(params: {
     const res = params.runCommand("npx", ["tsx", "scripts/eval-orchestrator.ts", "--lifecycle"], {
       cwd: params.repoRoot,
       env: params.env,
+      interactive: true,
     });
     const parsed = parseJsonTail(res.stdout);
     const report = (
