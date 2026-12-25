@@ -322,7 +322,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 
 ## 19. Tests can't cover these: check by hand when you touch them
 Format: what → why untestable → how to check. Also do the per-release list in `MANUAL-TESTS.html`.
-- Real agy contract (`agy acp --help` text, ACP messages, `agy usage --json` shape, `remote-control`) → no agy or sign-in in CI; suite uses `tests/fixtures/` and the fake agy → after each agy release run `sgy` once and re-record fixtures.
+- Real agy contract (`agy acp --help` text, ACP messages, `agy usage --json` shape, `remote-control`, local-command collisions) → no agy or sign-in in CI; suite uses `tests/fixtures/` and the fake agy → after each agy release run `npm run probe` and re-record fixtures when needed.
 - Windows processes (`.cmd`/`.bat` via `ComSpec`, `taskkill /T /F` tree kill, `.exe` first) → needs real Windows trees; branches run with injected platform → start `sgy` with a `.cmd` agy shim, Ctrl+C twice, no `agy`/`node` left.
 - Windows rename retry vs real AV/indexer locks → can't force a lock → if users report `EBUSY` on save, add a backoff.
 - Windows file modes → Node maps 0600 to read-only only → nothing to check.
@@ -344,13 +344,11 @@ Format: what → why untestable → how to check. Also do the per-release list i
 - Planner choosing `delegate_task` over `invoke_subagent`; delegation count → a model's choice → with real agy, Custom Orchestrator and `--debug`, count calls over 10 delegation-heavy prompts ([the delegation checks](MANUAL-TESTS.html#orchestrator)); `npm run probe:mcp` checks the shim.
 - `--cwd` on a Windows folder whose ACL denies listing → real ACL/user differs from CI admin → deny listing, `sgy --cwd <folder>` exits 2 with `can't open folder`.
 - Which `AGENTS.md` real agy writes on `/init` (session folder vs git root) → needs real agy → in a subfolder with `AGENTS.md` only at the root, run `/init`, see which file is written.
-- agy file tools resolving relative paths from the session folder (`sgy --cwd Y` run from X) → agy keeps the shell's folder → different `probe.txt` in X and Y: agy must read Y's and write `Y/out.txt`.
+- agy file tools resolving relative paths from the session folder (`sgy --cwd Y` run from X) → agy keeps the shell's folder → `npm run probe -- --check-files` verifies writes across root/subfolder/worktree; check read/list with different `probe.txt` in X and Y.
 - Path keys on case-insensitive volumes (macOS case, drive-letter case, UNC, junctions, `subst`) → no macOS/Windows machine → `~/Code/Repo` vs `~/code/repo`, `C:` vs `c:`: history and open sessions not split.
-- Bidi rendering and OSC 8 destinations in Konsole and GNOME Console → manual §10
-- Windows rotation of a just-closed debug part on the local filesystem → manual §10
-- Compact prompt mouse coordinates inside tmux → manual §10
-- Real agy advertising `/view` → needs real `available_commands_update` → type `/`: `/view` listed once.
-- Last line of a long failing run in chat → real output shapes come from agy → a 500-line command exiting 1: row ends with the real last line; `/view` shows head, marker, tail.
+- Bidi rendering and OSC 8 destinations in Konsole and GNOME Console → manual ([MANUAL-TESTS.html](MANUAL-TESTS.html#chat))
+- Compact prompt mouse coordinates inside tmux → manual ([MANUAL-TESTS.html](MANUAL-TESTS.html#tmux))
+- Last line of a long failing run in chat → real output shapes come from agy → a 300-line command exiting 1: row ends with the real last line; `/view` shows head, marker, tail.
 - `@` past 10,000 files and typing speed → needs a big repo and a person → type `@` + the exact name of a file sorting last: offered first; exact deep path in a big non-git folder appears after `Indexing files…`.
-- Shared checkouts on real folders → real Git layouts, Windows paths, narrow terminals → active sessions in main checkout and subfolder, plus linked worktree: active peers show `⚠ shared` with branch (idle pairs do not warn), worktree not; repeat on Windows and at 40 columns.
+- Shared checkouts on real Windows paths → real drive-letter case (`C:` vs `c:`) differs from POSIX tests → open two sessions in one checkout using `C:` vs `c:` and one in a linked worktree: active peers show `⚠ shared` in Agents view, worktree not.
 - Platform-gated tests skip elsewhere (`runIf`/`skipIf`): PTY (`python3`, POSIX), file modes (POSIX), fake clipboard binaries (POSIX), git tests (`git`) → a green Windows run doesn't prove these → run the suite on Linux too.
