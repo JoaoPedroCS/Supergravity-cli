@@ -193,6 +193,32 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.prompts).toHaveLength(0);
   });
 
+  it("parks an open shell draft on session switch without leaking it to ACP, history, or the queue", async () => {
+    const { server, store, client, sessionId: sessionA, instance } = await mountRealApp();
+    const frame = () => instance.lastFrame() ?? "";
+    const sessionB = await client.createSession(absPath("/workspace/app"));
+    await writeKeys(instance, ["!", "echo parked-cmd"]);
+    await waitForFrame(frame, (f) => f.includes("! echo parked-cmd"));
+
+    await act(async () => {
+      store.setActiveSession(sessionB);
+    });
+    await waitForFrame(frame, (f) => f.includes("> ") && !f.includes("parked-cmd") && !f.includes("! echo"));
+    await writeKeys(instance, ["\u001b[A"]);
+    await flushMicrotasks();
+    expect(frame()).not.toContain("parked-cmd");
+
+    await typeAndSubmit(instance, "real prompt");
+    await waitForFast(() => expect(server.prompts).toHaveLength(1));
+    expect(JSON.stringify(server.prompts)).not.toContain("parked-cmd");
+
+    await act(async () => {
+      store.setActiveSession(sessionA!);
+    });
+    await waitForFrame(frame, (f) => f.includes("! echo parked-cmd"));
+    expect(server.prompts).toHaveLength(1);
+  });
+
   describe("editing session", () => {
     const UP = "\u001b[A";
 
@@ -1726,17 +1752,29 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       }),
     );
     await waitForFrame(frame, (f) => f.includes("response number 29"));
-    await keys("private draft", "\x14", "\t");
-    await waitForFrame(frame, (f) => f.includes("failures") && f.includes("unique failure") && f.includes("▶"));
+    await keys("\u001b[5~");
+    await waitForFrame(frame, (f) => !f.includes("response number 29"));
+    const scrolledLine = frame()
+      .split("\n")
+      .find((line) => /response number \d+/.test(line));
+    expect(scrolledLine).toBeTruthy();
+    await keys("private draft", "\x14", "failure", "\t");
+    await waitForFrame(
+      frame,
+      (f) => f.includes("Find: failure") && f.includes("failures") && f.includes("unique failure") && f.includes("▶"),
+    );
     expect(frame()).not.toContain("unrelated hidden thought");
     await keys("\x0f");
     await waitForFrame(frame, (f) => !f.includes("lost thought"));
     await keys("\x0f", "\x1b[C");
     await waitForFrame(frame, (f) => f.includes("call 1/1") && f.includes("unique failure"));
     await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => f.includes("Find:") && f.includes("unique failure"));
+    await waitForFrame(frame, (f) => f.includes("Find: failure") && f.includes("unique failure"));
     await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => f.includes("private draft") && f.includes("response number 29"));
+    await waitForFrame(
+      frame,
+      (f) => f.includes("private draft") && f.includes(scrolledLine!.trim()) && !f.includes("response number 29"),
+    );
     await keys("\x15");
     await typeAndSubmit(instance, "/find lost thought");
     await waitForFrame(frame, (f) => f.includes("Find: lost thought") && f.includes("▶"));
@@ -1752,6 +1790,103 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
     await waitForFrame(frame, (f) => f.includes("Approval now") && f.includes("kept draft"));
     expect(frame()).not.toContain("Find:");
+    expect(server.prompts).toEqual([]);
+  });
+
+  it.each([
+    ["search", "approval"],
+    ["search", "ask_question"],
+    ["tool_view", "approval"],
+    ["tool_view", "ask_question"],
+    ["context", "approval"],
+    ["context", "ask_question"],
+  ] as const)("preserves or yields %s when %s arrives", async (starting, incoming) => {
+    const localConfigStore = savedConfig((c) => c.setChatDetail("minimal"));
+    const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
+    const frame = () => instance.lastFrame() ?? "";
+    const keys = (...chunks: string[]) => writeKeys(instance, chunks);
+    const failed = assistantEntry({
+      id: "early",
+      toolCalls: [
+        {
+          toolCallId: "bad",
+          name: "run_command",
+          title: "Verify early",
+          status: "failed",
+          locations: [],
+          rawOutput: { output: "unique failure" },
+        },
+      ],
+    });
+    await act(async () =>
+      store.upsertSession({
+        ...store.getActiveSession()!,
+        entries: [failed],
+      }),
+    );
+    await waitForFrame(frame, (f) => f.includes("unique failure"));
+
+    if (starting === "search") {
+      await keys("kept draft", "\x14", "\t");
+      await waitForFrame(frame, (f) => f.includes("Find:") && f.includes("unique failure"));
+    } else if (starting === "tool_view") {
+      await keys("kept draft", "\x14", "\t", "\x1b[C");
+      await waitForFrame(frame, (f) => f.includes("call 1/1") && f.includes("unique failure"));
+    } else {
+      await typeAndSubmit(instance, "/context");
+      await waitForFrame(frame, (f) => f.includes("Context"));
+    }
+
+    if (incoming === "approval") {
+      await act(async () =>
+        server.children[0]!.requestClient(`perm-${starting}`, "session/request_permission", {
+          sessionId,
+          toolCall: { toolCallId: "tc-now", title: "Approval now" },
+          options: [{ optionId: "no", name: "Reject", kind: "reject_once" }],
+        }),
+      );
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
+    } else {
+      await act(async () =>
+        server.children[0]!.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: `tc-ask-${starting}`,
+            name: "ask_question",
+            title: "Ask",
+            status: "pending",
+            args: { questions: [{ question: "Pick one?", options: ["Alpha", "Beta"] }] },
+          },
+        }),
+      );
+      await waitForFast(() =>
+        expect(
+          store.getSession(sessionId!)?.activeTurn?.toolCalls.some((tc) => tc.toolCallId === `tc-ask-${starting}`),
+        ).toBe(true),
+      );
+      await act(async () => {
+        store.completeTurn(sessionId!, "end_turn");
+      });
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_input"));
+    }
+
+    if (starting === "context") {
+      await waitForFrame(frame, (f) => f.includes("Context"));
+      if (incoming === "approval") {
+        await waitForFrame(frame, (f) => f.includes("needs approval"));
+      }
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) =>
+        incoming === "approval" ? f.includes("Approval now") : f.includes("Pick one?"),
+      );
+      expect(frame()).not.toContain("Context usage");
+    } else {
+      const marker = incoming === "approval" ? "Approval now" : "Pick one?";
+      await waitForFrame(frame, (f) => f.includes(marker) && f.includes("kept draft"));
+      expect(frame()).not.toContain("Find:");
+      expect(frame()).not.toContain("call 1/1");
+    }
     expect(server.prompts).toEqual([]);
   });
 
@@ -3597,6 +3732,30 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
   });
 
+  it("keeps Setup and Agents usable without a session while preventing hidden prompt submit", async () => {
+    const localConfigStore = createInMemoryConfigStore({ setupCompleted: false, chrome: "standard" });
+    const { server, instance } = await mountRealApp(
+      {},
+      { localConfigStore, firstLaunch: true, detectedBackground: "light" },
+      { createInitial: false },
+    );
+    const frame = () => instance.lastFrame() ?? "";
+    await waitForFrame(frame, (f) => f.includes("Supergravity · light") && f.includes("Enter save"));
+    await writeKeys(instance, ["hidden", "\x1b[B", " "]);
+    await waitForFrame(frame, (f) => /❯ Chrome +compact/.test(f));
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => f.includes("No active session"));
+    expect(frame()).not.toContain("hidden");
+    expect(localConfigStore.get()).toMatchObject({ setupCompleted: true, chrome: "compact" });
+    expect(server.prompts).toEqual([]);
+
+    await writeKeys(instance, ["\u001b[D"]);
+    await waitForFrame(frame, (f) => f.includes("+ New session") && f.includes("Esc back"));
+    await writeKeys(instance, ["\x1b"]);
+    await flushMicrotasks();
+    expect(server.prompts).toEqual([]);
+  });
+
   it("opens the help overlay without a session from /help, ? and the Agents view", async () => {
     const { server, instance } = await mountRealApp({}, {}, { createInitial: false });
     await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
@@ -4012,6 +4171,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     stopClients.push(async () => {
       await client.stop();
+      expect(server.invariantErrors).toEqual([]);
     });
     await client.start();
     const sessionId = await client.createSession(absPath("/workspace/app"));
@@ -4021,37 +4181,39 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       rows: 24,
     });
     try {
+      await act(async () => {
+        tty.stdin.write("kept draft");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("kept draft"));
       server.children[0]!.requestClient("perm-small", "session/request_permission", {
         sessionId,
         toolCall: { toolCallId: "tc-small", title: "Run shell", name: "bash" },
         options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
       });
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once"));
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once") && f.includes("kept draft"));
       await tty.resize(100, 4);
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+      await waitForFrame(
+        tty.getLastFrame,
+        (f) => f.includes("Terminal too small") && f.includes("approval is pending"),
+      );
       await act(async () => {
         tty.stdin.write("\r");
+        tty.stdin.write("x");
+        tty.stdin.write("\u0003");
+        tty.stdin.write("\u000f");
       });
       await flushMicrotasks();
+      expect(tty.getLastFrame()).not.toContain("transcript details");
       await tty.resize(100, 24);
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once"));
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once") && f.includes("kept draft"));
+      expect(tty.getLastFrame()).not.toContain("kept draftx");
       expect(server.clientResponses.some((r) => r.id === "perm-small")).toBe(false);
       expect(store.getSession(sessionId)?.status).toBe("waiting_approval");
+      expect(prompts).toEqual([]);
 
       await pressEsc(tty.stdin);
       await waitForFast(() => expect(store.getSession(sessionId)?.status).not.toBe("waiting_approval"));
-      await act(async () => {
-        tty.stdin.write("hidden draft");
-      });
-      await tty.resize(100, 4);
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
-      await act(async () => {
-        tty.stdin.write("\r");
-      });
-      await flushMicrotasks();
-      expect(prompts).toEqual([]);
-      await tty.resize(100, 24);
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("hidden draft"));
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("kept draft") && !f.includes("Allow once"));
     } finally {
       await tty.unmount();
     }

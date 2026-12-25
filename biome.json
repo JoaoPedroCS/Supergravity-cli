@@ -32,5 +32,24 @@
         "noShadowRestrictedNames": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "src/ui/AppView.tsx",
+        "src/ui/app/TranscriptSearchHost.tsx",
+        "src/ui/app/use-app-overlay.ts",
+        "src/ui/app/use-ctrl-c-exit.ts",
+        "src/ui/app/use-redraw.ts",
+        "src/ui/app/use-suspend-key.ts"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "useExhaustiveDependencies": "error"
+          }
+        }
+      }
+    }
+  ]
 }

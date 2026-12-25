@@ -84,6 +84,7 @@ import { type AcpClientLike, type AppProps } from "../../src/ui/App.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { defaultSessionNewPayload } from "../helpers/fake-agy.js";
 import { flushMicrotasks } from "../helpers/ui.js";
+import { withPlatform } from "../helpers/env.js";
 import { useAttention } from "../../src/ui/app/use-attention.js";
 
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
@@ -2784,6 +2785,64 @@ describe("transcript scrolling under an overlay", () => {
     await flushMicrotasks();
     expect(tty.getLastFrame()).toContain("Message line 40");
   });
+
+  it("ignores PgUp and the wheel while a permission modal is open or the terminal is too small", async () => {
+    const tty = await mountLayoutApp(80, 40, {
+      status: "waiting_approval",
+      entries: makeLongEntries(40),
+      pendingPermission: perm("s-1", "p-1"),
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Message line 40") && f.includes("Allow once"));
+    await act(async () => {
+      tty.stdin.write("\u001b[5~");
+      tty.stdin.write("\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
+    });
+    await flushMicrotasks();
+    expect(tty.getLastFrame()).toContain("Message line 40");
+
+    await tty.resize(80, 4);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+    await act(async () => {
+      tty.stdin.write("\u001b[5~");
+      tty.stdin.write("\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
+    });
+    await flushMicrotasks();
+    await tty.resize(80, 40);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Message line 40") && f.includes("Allow once"));
+  });
+
+  it("currently keeps PgUp and wheel active while ask_question or search is open", async () => {
+    const askEntry = assistantEntry({
+      id: "ask-entry",
+      toolCalls: [
+        {
+          toolCallId: "tc-ask",
+          name: "ask_question",
+          title: "Ask",
+          status: "pending",
+          locations: [],
+          questions: [{ question: "Pick one?", options: ["Alpha", "Beta"] }],
+        },
+      ],
+    });
+    const askTty = await mountLayoutApp(80, 40, {
+      status: "waiting_input",
+      entries: [...makeLongEntries(40), askEntry],
+    });
+    await waitForFrame(askTty.getLastFrame, (f) => f.includes("Message line 40") && f.includes("Pick one?"));
+    await act(async () => {
+      askTty.stdin.write("\u001b[5~");
+    });
+    await waitForFrame(askTty.getLastFrame, (f) => !f.includes("Message line 40"));
+
+    const searchTty = await mountLayoutApp(80, 40, { entries: makeLongEntries(40) });
+    await typeUntil(searchTty, "\x14", (f) => f.includes("Find:"));
+    await waitForFrame(searchTty.getLastFrame, (f) => f.includes("Message line 40"));
+    await act(async () => {
+      searchTty.stdin.write("\u001b[5~");
+    });
+    await waitForFrame(searchTty.getLastFrame, (f) => !f.includes("Message line 40"));
+  });
 });
 
 describe("token counts", () => {
@@ -2924,6 +2983,58 @@ describe("Ctrl+L redraw", () => {
     }
     expect(written).not.toContain("draft keptl");
   });
+
+  it("clears and repaints while /context is open and handles Ctrl+Z globally on Windows", async () => {
+    await withPlatform("win32", async () => {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(layoutSession({ entries: makeLongEntries(4) }));
+      store.setActiveSession(sid("s-1"));
+      const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+      let written = "";
+      stdout.on("data", (chunk: Buffer) => {
+        written += chunk.toString();
+      });
+      const stdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        setRawMode: () => stdin,
+        ref: () => stdin,
+        unref: () => stdin,
+      });
+      const inst = inkRender(
+        React.createElement(App, { store, client: layoutClient(), workspaceRoot: wsRoot("/workspace/app") }),
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          patchConsole: false,
+          exitOnCtrlC: false,
+          interactive: true,
+        },
+      );
+      try {
+        await vi.waitFor(() => expect(written).toContain("Ctx"));
+        await act(async () => {
+          stdin.write("/context\r");
+        });
+        await vi.waitFor(() => expect(written).toContain("Context usage"));
+        written = "";
+        await act(async () => {
+          stdin.write("\u000c");
+        });
+        await vi.waitFor(() => {
+          const clear = written.indexOf("\u001b[2J");
+          expect(clear).toBeGreaterThanOrEqual(0);
+          expect(written.slice(clear)).toContain("Context usage");
+        });
+        await act(async () => {
+          stdin.write("\u001a");
+        });
+        await vi.waitFor(() => expect(written).toContain("Suspend isn't available on Windows"));
+        expect(written).toContain("Context usage");
+      } finally {
+        inst.unmount();
+      }
+    });
+  });
 });
 
 describe("Ctrl+C exit notice", () => {
@@ -2953,6 +3064,31 @@ describe("Ctrl+C exit notice", () => {
       inst.stdin.write("\u0003");
     });
     expect(inst.lastFrame()).toContain("2 queued");
+  });
+
+  it("arms exit directly without clearing the draft when an overlay is open", async () => {
+    const clear = vi.fn(() => true);
+    const copySelection = vi.fn(() => false);
+    function Probe(): React.JSX.Element {
+      const { exitNotice } = useCtrlCExit({
+        exitWindowMs: 1000,
+        overlayOpen: true,
+        askOpen: false,
+        promptRef: { current: { clear, copySelection } as never },
+        askRef: { current: null },
+      });
+      return <Text>{exitNotice ?? "no notice"}</Text>;
+    }
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<Probe />);
+    });
+    await act(async () => {
+      inst.stdin.write("\u0003");
+    });
+    expect(inst.lastFrame()).toContain("Press Ctrl+C again to exit");
+    expect(copySelection).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
   });
 });
 
