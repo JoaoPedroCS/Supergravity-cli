@@ -67,12 +67,16 @@ export function useShellMode(args: {
     [isActive, setActive],
   );
 
+  const initializedRef = useRef(false);
+
   useEffect(() => {
     const previous = keyRef.current;
     keyRef.current = sessionKey;
-    if (previous === sessionKey) return;
+    const isInitialMount = !initializedRef.current;
+    initializedRef.current = true;
+    if (!isInitialMount && previous === sessionKey) return;
     const { enabled: isEnabled, sessions: currentSessions, resetInput: reset } = latestRef.current;
-    if (isActive()) {
+    if (!isInitialMount && isActive()) {
       const parked = currentSessions.get(previous ?? "");
       if (parked) parked.draft = stateRef.current.value;
       setShellActive(false);
@@ -86,6 +90,19 @@ export function useShellMode(args: {
       returning.draft = null;
     }
   }, [sessionKey, stateRef, isActive, setShellActive]);
+
+  useEffect(
+    () => () => {
+      if (!isActive()) return;
+      const { sessions: currentSessions, onActiveChange: notify } = latestRef.current;
+      const draft = stateRef.current.value;
+      if (draft.length > 0) {
+        getOrCreateShellState(currentSessions, keyRef.current).draft = draft;
+      }
+      notify?.(false);
+    },
+    [isActive, stateRef],
+  );
 
   useEffect(() => {
     if (!enabled && isActive()) {

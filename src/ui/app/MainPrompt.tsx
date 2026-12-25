@@ -2,7 +2,7 @@ import React from "react";
 import type { ClipboardContent } from "../../input/clipboard.js";
 import type { Chrome, FileIconMode } from "../../store/local-config.js";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../../types/acp.js";
-import { type PendingDraft, PromptInput, type PromptInputHandle } from "../PromptInput.js";
+import { type PendingDraft, type PromptChordController, PromptInput, type PromptInputHandle } from "../PromptInput.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { SessionShellState } from "../use-shell-mode.js";
 
@@ -50,8 +50,9 @@ export interface MainPromptProps {
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
   readCanHandleInput?: () => boolean;
+  consumePriorKey?: () => boolean;
   onShellActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
-  onChordChange?: (armed: boolean) => void;
+  chordController?: PromptChordController;
 }
 
 export function MainPrompt({
@@ -73,8 +74,9 @@ export function MainPrompt({
   onRunCommand,
   onEscape,
   readCanHandleInput,
+  consumePriorKey,
   onShellActiveChange,
-  onChordChange,
+  chordController,
 }: MainPromptProps): React.JSX.Element {
   return (
     <PromptInput
@@ -113,8 +115,9 @@ export function MainPrompt({
       {...(onRunCommand ? { onRunCommand } : {})}
       {...(onEscape ? { onEscape } : {})}
       {...(readCanHandleInput ? { readCanHandleInput } : {})}
+      {...(consumePriorKey ? { consumePriorKey } : {})}
       {...(onShellActiveChange ? { onShellActiveChange } : {})}
-      {...(onChordChange ? { onChordChange } : {})}
+      {...(chordController ? { chordController } : {})}
       onAttachError={shared.onAttachError}
       onCopySelection={shared.onCopySelection}
       {...(shared.readClipboardContent ? { readClipboardContent: shared.readClipboardContent } : {})}

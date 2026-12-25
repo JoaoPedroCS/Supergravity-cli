@@ -10,11 +10,7 @@ export interface KeyChord {
   disarm(): void;
 }
 
-export function useKeyChord(
-  enabled: boolean,
-  epoch: string | null,
-  onArmedChange?: (armed: boolean) => void,
-): KeyChord {
+export function useKeyChord(enabled: boolean, epoch: string | null): KeyChord {
   const [armed, isArmed, setArmed] = useChunkSafeState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const armedEpochRef = useRef<string | null>(null);
@@ -22,8 +18,6 @@ export function useKeyChord(
   epochRef.current = epoch;
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
-  const onArmedChangeRef = useRef(onArmedChange);
-  onArmedChangeRef.current = onArmedChange;
 
   const disarm = useCallback((): void => {
     generationRef.current += 1;
@@ -31,7 +25,6 @@ export function useKeyChord(
     timerRef.current = null;
     if (isArmed()) {
       setArmed(false);
-      onArmedChangeRef.current?.(false);
     }
   }, [isArmed, setArmed]);
 
@@ -40,14 +33,12 @@ export function useKeyChord(
     const generation = generationRef.current;
     armedEpochRef.current = epochRef.current;
     setArmed(true);
-    onArmedChangeRef.current?.(true);
     timerRef.current = setTimeout(() => {
       if (!mountedRef.current || generationRef.current !== generation) {
         return;
       }
       timerRef.current = null;
       setArmed(false);
-      onArmedChangeRef.current?.(false);
     }, CHORD_TIMEOUT_MS);
   }, [disarm, setArmed]);
 

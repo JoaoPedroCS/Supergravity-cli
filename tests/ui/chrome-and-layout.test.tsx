@@ -106,7 +106,6 @@ import {
   isEffectStampCurrent,
   isStandaloneShellTrigger,
   transitionInteraction,
-  type UiEffect,
 } from "../../src/ui/app/interaction-state.js";
 import type { Overlay } from "../../src/ui/app/overlay.js";
 
@@ -3596,7 +3595,7 @@ describe("interaction state machine and ownership", () => {
     const opened = transitionInteraction(state, { kind: "toggle_search" }, facts);
     state = opened.state;
     expect(deriveInteractionOwner(state, facts)).toBe("search");
-    expect(opened.effects.map((e) => e.kind)).toEqual(["capture_scroll", "focus_owner"]);
+    expect(opened.effects.map((e) => e.kind)).toEqual(["capture_scroll"]);
 
     const toTool = transitionInteraction(
       state,
@@ -3621,11 +3620,11 @@ describe("interaction state machine and ownership", () => {
 
     const escSearch = transitionInteraction(state, { kind: "close_search", restoreScroll: true }, facts);
     expect(escSearch.state.search).toBeNull();
-    expect(escSearch.effects.map((e) => e.kind)).toEqual(["restore_scroll", "close_search", "focus_owner"]);
+    expect(escSearch.effects.map((e) => e.kind)).toEqual(["restore_scroll", "close_search"]);
 
     const reopened = transitionInteraction(escSearch.state, { kind: "open_search", query: "err" }, facts);
     const toggledOff = transitionInteraction(reopened.state, { kind: "toggle_search" }, facts);
-    expect(toggledOff.effects.map((e) => e.kind)).toEqual(["close_search", "focus_owner"]);
+    expect(toggledOff.effects.map((e) => e.kind)).toEqual(["close_search"]);
 
     const withToolAndSearch = transitionInteraction(
       reopened.state,
@@ -3662,6 +3661,47 @@ describe("interaction state machine and ownership", () => {
     expect(isEffectStampCurrent(stamp, { ...baseTarget, permissionRequestId: "perm-2" })).toBe(false);
     expect(isEffectStampCurrent(stamp, { ...baseTarget, turnId: "turn-2" })).toBe(false);
     expect(isEffectStampCurrent(stamp, { ...baseTarget, turnId: null })).toBe(false);
+
+    const initial = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+    const permFacts = baseFacts({ permissionRequestId: "perm-2" });
+    expect(
+      transitionInteraction(
+        initial,
+        { kind: "permission_select", optionId: "allow_once", sessionId: s1, requestId: "perm-1" },
+        permFacts,
+      ).effects,
+    ).toEqual([]);
+    expect(
+      transitionInteraction(initial, { kind: "permission_cancel", sessionId: s2, requestId: "perm-2" }, permFacts)
+        .effects,
+    ).toEqual([]);
+    expect(
+      transitionInteraction(
+        initial,
+        { kind: "permission_cancel", sessionId: s1, requestId: "perm-2" },
+        permFacts,
+      ).effects.map((e) => e.kind),
+    ).toEqual(["clear_banner_error", "cancel_permission"]);
+
+    const askFacts = baseFacts({ askQuestionId: "ask-2" });
+    expect(
+      transitionInteraction(
+        initial,
+        { kind: "ask_question_submit", answerText: "Yes", sessionId: s1, requestId: "ask-1" },
+        askFacts,
+      ).effects,
+    ).toEqual([]);
+    expect(
+      transitionInteraction(initial, { kind: "ask_question_dismiss", sessionId: s2, requestId: "ask-2" }, askFacts)
+        .effects,
+    ).toEqual([]);
+    expect(
+      transitionInteraction(
+        initial,
+        { kind: "ask_question_dismiss", sessionId: s1, requestId: "ask-2" },
+        askFacts,
+      ).effects.map((e) => e.kind),
+    ).toEqual(["clear_banner_error", "dismiss_ask_question"]);
   });
 
   it("enforces Esc priority with zero fallthrough and standalone ! shell entry", () => {
@@ -3715,7 +3755,7 @@ describe("interaction state machine and ownership", () => {
     const runningFacts = baseFacts({ isTurnRunning: true, turnId: "t-1" });
     let state = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
 
-    const armed = transitionInteraction(state, { kind: "arm_chord", notice: "armed" }, runningFacts);
+    const armed = transitionInteraction(state, { kind: "arm_chord" }, runningFacts);
     state = armed.state;
     expect(state.chord.armed).toBe(true);
     const armStamp = armed.effects[0]!.stamp;
@@ -3759,20 +3799,12 @@ describe("interaction state machine and ownership", () => {
 
     const switched = transitionInteraction(inShell.state, { kind: "reconcile" }, baseFacts({ sessionId: s2 }));
     expect(switched.state.shellSessionId).toBeNull();
-    expect(switched.effects.map((e) => e.kind)).toEqual(["park_shell", "restore_shell", "focus_owner"]);
+    expect(switched.effects).toEqual([]);
   });
 
-  it("matches an independent ownership and effect-order model across generated interleaved input", () => {
-    interface InteractionModel {
+  it("satisfies an independent priority table and declarative invariants across reconciled and pre-reconcile interleavings", () => {
+    interface SpecModel {
       facts: InteractionFacts;
-      sessionId: SessionId | null;
-      overlay: Overlay | null;
-      searchSessionId: SessionId | null;
-      shellSessionId: SessionId | null;
-      chordArmed: boolean;
-      chordSessionId: SessionId | null;
-      chordTurnId: string | null;
-      epoch: number;
       nextId: number;
       lastChordStamp: EffectStamp | null;
       staleStamps: EffectStamp[];
@@ -3784,451 +3816,196 @@ describe("interaction state machine and ownership", () => {
       state: InteractionState;
     }
 
-    const isFullscreen = (overlay: Overlay | null): boolean =>
-      overlay?.kind === "setup" || overlay?.kind === "sessions";
-
     const overlayYields = (overlay: Overlay | null, facts: InteractionFacts): boolean =>
       overlay?.kind === "tool_view" &&
       (facts.permissionRequestId !== null ||
         facts.askQuestionId !== null ||
         overlay.target.sessionId !== facts.sessionId);
 
-    const searchActiveFor = (searchSessionId: SessionId | null, facts: InteractionFacts): boolean =>
-      searchSessionId !== null &&
-      facts.sessionId !== null &&
-      facts.permissionRequestId === null &&
-      facts.askQuestionId === null &&
-      searchSessionId === facts.sessionId;
+    const OWNER_PRIORITY: ReadonlyArray<
+      readonly [InteractionOwner, (s: InteractionState, f: InteractionFacts) => boolean]
+    > = [
+      ["overlay", (s) => s.overlay?.kind === "setup" || s.overlay?.kind === "sessions"],
+      ["too-small", (_s, f) => f.sessionId !== null && f.tooSmall],
+      ["overlay", (s, f) => s.overlay !== null && !overlayYields(s.overlay, f)],
+      ["permission", (_s, f) => f.sessionId !== null && f.permissionRequestId !== null],
+      ["ask-question", (_s, f) => f.sessionId !== null && f.askQuestionId !== null],
+      [
+        "search",
+        (s, f) =>
+          s.search !== null &&
+          f.sessionId !== null &&
+          f.permissionRequestId === null &&
+          f.askQuestionId === null &&
+          s.search.sessionId === f.sessionId,
+      ],
+      ["shell", (s, f) => f.sessionId !== null && s.shellSessionId === f.sessionId],
+      ["prompt", () => true],
+    ];
 
-    const ownerTable = (
-      overlay: Overlay | null,
-      searchSessionId: SessionId | null,
-      shellSessionId: SessionId | null,
-      facts: InteractionFacts,
-    ): InteractionOwner => {
-      const effective = overlayYields(overlay, facts) ? null : overlay;
-      if (isFullscreen(effective)) return "overlay";
-      if (facts.sessionId !== null && facts.tooSmall) return "too-small";
-      if (effective !== null) return "overlay";
-      if (facts.sessionId !== null && facts.permissionRequestId !== null) return "permission";
-      if (facts.sessionId !== null && facts.askQuestionId !== null) return "ask-question";
-      if (searchActiveFor(searchSessionId, facts)) return "search";
-      if (facts.sessionId !== null && shellSessionId === facts.sessionId) return "shell";
-      return "prompt";
-    };
-
-    const capabilityTable = (owner: InteractionOwner, effectiveOverlay: Overlay | null, facts: InteractionFacts) => {
-      const base = {
-        owner,
-        effectiveOverlay,
-        hasBlockingOverlay:
-          effectiveOverlay !== null || facts.permissionRequestId !== null || facts.askQuestionId !== null,
-        showTooSmall: false,
-        showSetup: false,
-        showSessions: false,
-        renderOverlay: null as Overlay | null,
-        renderPermission: false,
-        renderAskQuestion: false,
-        scrollKeysActive: false,
-        mouseScrollActive: false,
-        transcriptShortcutsActive: false,
-        searchBarVisible: false,
+    const CAPABILITY_TABLE: Record<
+      InteractionOwner,
+      {
+        scrollKeys: boolean;
+        mouseScroll: boolean;
+        transcriptShortcuts: boolean;
+        searchBar: boolean;
+        promptActive: boolean;
+        shellActive: boolean;
+        chord: boolean;
+        ctrlCDraft: boolean;
+        ctrlCAskOther: boolean;
+      }
+    > = {
+      "too-small": {
+        scrollKeys: false,
+        mouseScroll: false,
+        transcriptShortcuts: false,
+        searchBar: false,
         promptActive: false,
         shellActive: false,
-        chordEnabled: false,
-        ctrlCClearsDraft: false,
-        ctrlCClearsAskOther: false,
-      };
-      switch (owner) {
-        case "too-small":
-          return { ...base, showTooSmall: true };
-        case "overlay":
-          return {
-            ...base,
-            showSetup: effectiveOverlay?.kind === "setup",
-            showSessions: effectiveOverlay?.kind === "sessions",
-            renderOverlay: effectiveOverlay,
-          };
-        case "permission":
-          return { ...base, renderPermission: true };
-        case "ask-question":
-          return {
-            ...base,
-            renderAskQuestion: true,
-            scrollKeysActive: true,
-            mouseScrollActive: facts.mouseEnabled,
-            ctrlCClearsAskOther: true,
-          };
-        case "search":
-          return {
-            ...base,
-            scrollKeysActive: true,
-            mouseScrollActive: facts.mouseEnabled,
-            transcriptShortcutsActive: true,
-            searchBarVisible: true,
-          };
-        case "shell":
-          return {
-            ...base,
-            scrollKeysActive: true,
-            mouseScrollActive: facts.mouseEnabled,
-            transcriptShortcutsActive: true,
-            promptActive: true,
-            shellActive: true,
-            ctrlCClearsDraft: true,
-          };
-        case "prompt":
-          return {
-            ...base,
-            scrollKeysActive: true,
-            mouseScrollActive: facts.mouseEnabled,
-            transcriptShortcutsActive: true,
-            promptActive: true,
-            chordEnabled: facts.chordKeys && facts.sessionId !== null,
-            ctrlCClearsDraft: true,
-          };
-      }
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      overlay: {
+        scrollKeys: false,
+        mouseScroll: false,
+        transcriptShortcuts: false,
+        searchBar: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      permission: {
+        scrollKeys: false,
+        mouseScroll: false,
+        transcriptShortcuts: false,
+        searchBar: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      "ask-question": {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: false,
+        searchBar: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: true,
+      },
+      search: {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: true,
+        searchBar: true,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      shell: {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: true,
+        searchBar: false,
+        promptActive: true,
+        shellActive: true,
+        chord: false,
+        ctrlCDraft: true,
+        ctrlCAskOther: false,
+      },
+      prompt: {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: true,
+        searchBar: false,
+        promptActive: true,
+        shellActive: false,
+        chord: true,
+        ctrlCDraft: true,
+        ctrlCAskOther: false,
+      },
     };
 
-    const validationTarget = (m: InteractionModel, mounted = true): EffectValidationTarget => ({
-      mounted,
-      epoch: m.epoch,
-      sessionId: m.facts.sessionId,
-      permissionRequestId: m.facts.permissionRequestId,
-      askQuestionId: m.facts.askQuestionId,
-      turnId: m.facts.turnId,
-    });
+    const specOwner = (state: InteractionState, facts: InteractionFacts): InteractionOwner =>
+      OWNER_PRIORITY.find(([, matches]) => matches(state, facts))![0];
 
-    const stampMatches = (stamp: EffectStamp, target: EffectValidationTarget): boolean =>
-      target.mounted &&
-      stamp.epoch === target.epoch &&
-      (stamp.sessionId === null || stamp.sessionId === target.sessionId) &&
-      (stamp.requestId === null ||
-        stamp.requestId === target.permissionRequestId ||
-        stamp.requestId === target.askQuestionId) &&
-      (stamp.turnId === null || stamp.turnId === target.turnId);
+    const checkCapabilitiesAndInvariants = (state: InteractionState, facts: InteractionFacts): InteractionOwner => {
+      const expectedOwner = specOwner(state, facts);
+      const caps = deriveInteractionCapabilities(state, facts);
+      const spec = CAPABILITY_TABLE[expectedOwner];
+      const expectedOverlay = overlayYields(state.overlay, facts) ? null : state.overlay;
 
-    const dispatchAndCheck = (m: InteractionModel, real: RealHarness, event: InteractionEvent): void => {
-      const prevEpoch = m.epoch;
+      assert.equal(deriveInteractionOwner(state, facts), expectedOwner);
+      assert.equal(caps.owner, expectedOwner);
+      assert.deepEqual(caps.effectiveOverlay, expectedOverlay);
+      assert.equal(caps.showTooSmall, expectedOwner === "too-small");
+      assert.equal(caps.showSetup, expectedOwner === "overlay" && expectedOverlay?.kind === "setup");
+      assert.equal(caps.showSessions, expectedOwner === "overlay" && expectedOverlay?.kind === "sessions");
+      assert.deepEqual(caps.renderOverlay, expectedOwner === "overlay" ? expectedOverlay : null);
+      assert.equal(caps.renderPermission, expectedOwner === "permission");
+      assert.equal(caps.renderAskQuestion, expectedOwner === "ask-question");
+      assert.equal(caps.scrollKeysActive, spec.scrollKeys);
+      assert.equal(caps.mouseScrollActive, spec.mouseScroll && facts.mouseEnabled);
+      assert.equal(caps.transcriptShortcutsActive, spec.transcriptShortcuts);
+      assert.equal(caps.searchBarVisible, spec.searchBar);
+      assert.equal(caps.promptActive, spec.promptActive);
+      assert.equal(caps.shellActive, spec.shellActive);
+      assert.equal(caps.chordEnabled, spec.chord && facts.chordKeys && facts.sessionId !== null);
+      assert.equal(caps.ctrlCClearsDraft, spec.ctrlCDraft);
+      assert.equal(caps.ctrlCClearsAskOther, spec.ctrlCAskOther);
+
+      const activeControls = [
+        caps.showTooSmall,
+        caps.renderOverlay !== null,
+        caps.renderPermission,
+        caps.renderAskQuestion,
+        caps.searchBarVisible,
+        caps.promptActive,
+      ].filter(Boolean);
+      assert.equal(activeControls.length, 1);
+      return expectedOwner;
+    };
+
+    const dispatchAndVerify = (m: SpecModel, real: RealHarness, event: InteractionEvent): void => {
       const facts = m.facts;
-      const prevOwner =
-        event.kind === "reconcile" && m.sessionId !== facts.sessionId
-          ? ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, { ...facts, sessionId: m.sessionId })
-          : ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-
-      const expectedKinds: UiEffect["kind"][] = [];
-      let changed = false;
-
-      switch (event.kind) {
-        case "reconcile": {
-          let nextOverlay = m.overlay;
-          if (nextOverlay !== null && overlayYields(nextOverlay, facts)) {
-            nextOverlay = null;
-          } else if (
-            m.sessionId !== null &&
-            facts.sessionId === null &&
-            nextOverlay !== null &&
-            !isFullscreen(nextOverlay)
-          ) {
-            nextOverlay = null;
-          }
-          let nextSearch = m.searchSessionId;
-          let closingSearch = false;
-          if (nextSearch !== null && !searchActiveFor(nextSearch, facts)) {
-            nextSearch = null;
-            closingSearch = true;
-          }
-          let nextShell = m.shellSessionId;
-          let park = false;
-          let restore = false;
-          if (m.sessionId !== facts.sessionId) {
-            if (m.sessionId !== null && m.shellSessionId === m.sessionId) {
-              park = true;
-              nextShell = null;
-            } else if (m.shellSessionId !== null && m.shellSessionId !== facts.sessionId) {
-              nextShell = null;
-            }
-            if (facts.sessionId !== null) restore = true;
-          } else if (facts.sessionId === null && m.shellSessionId !== null) {
-            nextShell = null;
-          }
-          const tentativeOwner = ownerTable(nextOverlay, nextSearch, nextShell, facts);
-          let nextChordArmed = m.chordArmed;
-          let nextChordSession = m.chordSessionId;
-          let nextChordTurn = m.chordTurnId;
-          let disarm = false;
-          if (
-            m.chordArmed &&
-            (!(tentativeOwner === "prompt" && facts.chordKeys) ||
-              m.chordSessionId !== facts.sessionId ||
-              (facts.turnId !== null && facts.turnId !== m.chordTurnId))
-          ) {
-            nextChordArmed = false;
-            nextChordSession = null;
-            nextChordTurn = null;
-            disarm = true;
-          }
-          const stateChanged =
-            m.sessionId !== facts.sessionId ||
-            nextOverlay !== m.overlay ||
-            nextSearch !== m.searchSessionId ||
-            nextShell !== m.shellSessionId ||
-            nextChordArmed !== m.chordArmed;
-          if (stateChanged || closingSearch || park || restore || disarm) {
-            changed = true;
-            m.sessionId = facts.sessionId;
-            m.overlay = nextOverlay;
-            m.searchSessionId = nextSearch;
-            m.shellSessionId = nextShell;
-            m.chordArmed = nextChordArmed;
-            m.chordSessionId = nextChordSession;
-            m.chordTurnId = nextChordTurn;
-            m.epoch += 1;
-            if (closingSearch) expectedKinds.push("close_search");
-            if (park) expectedKinds.push("park_shell");
-            if (restore) expectedKinds.push("restore_shell");
-            if (disarm) expectedKinds.push("disarm_chord");
-            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "open_overlay": {
-          if (!overlayYields(event.overlay, facts)) {
-            changed = true;
-            const disarm = m.chordArmed;
-            m.sessionId = facts.sessionId;
-            m.overlay = event.overlay;
-            if (disarm) {
-              m.chordArmed = false;
-              m.chordSessionId = null;
-              m.chordTurnId = null;
-            }
-            m.epoch += 1;
-            if (event.clearBanner) expectedKinds.push("clear_banner_error");
-            if (disarm) expectedKinds.push("disarm_chord");
-            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "close_overlay": {
-          if (m.overlay !== null || event.clearBanner) {
-            changed = true;
-            m.sessionId = facts.sessionId;
-            m.overlay = null;
-            m.epoch += 1;
-            if (event.clearBanner) expectedKinds.push("clear_banner_error");
-            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "toggle_search": {
-          if (facts.sessionId !== null && (prevOwner === "search" || prevOwner === "shell" || prevOwner === "prompt")) {
-            changed = true;
-            m.sessionId = facts.sessionId;
-            m.epoch += 1;
-            if (prevOwner === "search") {
-              m.searchSessionId = null;
-              expectedKinds.push("close_search");
-            } else {
-              const disarm = m.chordArmed;
-              m.searchSessionId = facts.sessionId;
-              if (disarm) {
-                m.chordArmed = false;
-                m.chordSessionId = null;
-                m.chordTurnId = null;
-                expectedKinds.push("disarm_chord");
-              }
-              expectedKinds.push("capture_scroll");
-            }
-            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "open_search": {
-          if (facts.sessionId !== null && (prevOwner === "search" || prevOwner === "shell" || prevOwner === "prompt")) {
-            changed = true;
-            const disarm = m.chordArmed;
-            m.sessionId = facts.sessionId;
-            m.searchSessionId = facts.sessionId;
-            if (disarm) {
-              m.chordArmed = false;
-              m.chordSessionId = null;
-              m.chordTurnId = null;
-              expectedKinds.push("disarm_chord");
-            }
-            m.epoch += 1;
-            expectedKinds.push("capture_scroll");
-            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "close_search": {
-          if (prevOwner === "search" && m.searchSessionId !== null) {
-            changed = true;
-            m.sessionId = facts.sessionId;
-            m.searchSessionId = null;
-            m.epoch += 1;
-            if (event.restoreScroll) expectedKinds.push("restore_scroll");
-            expectedKinds.push("close_search");
-            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "open_search_tool_view": {
-          if (prevOwner === "search" && !overlayYields(event.overlay, facts)) {
-            changed = true;
-            m.sessionId = facts.sessionId;
-            m.overlay = event.overlay;
-            m.epoch += 1;
-            expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "enter_shell": {
-          if (
-            facts.sessionId !== null &&
-            (event.restore || prevOwner === "prompt") &&
-            m.shellSessionId !== facts.sessionId
-          ) {
-            changed = true;
-            const disarm = m.chordArmed;
-            m.sessionId = facts.sessionId;
-            m.shellSessionId = facts.sessionId;
-            if (disarm) {
-              m.chordArmed = false;
-              m.chordSessionId = null;
-              m.chordTurnId = null;
-              expectedKinds.push("disarm_chord");
-            }
-            m.epoch += 1;
-            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "exit_shell": {
-          if (m.shellSessionId !== null) {
-            changed = true;
-            m.sessionId = facts.sessionId;
-            m.shellSessionId = null;
-            m.epoch += 1;
-            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
-          }
-          break;
-        }
-        case "arm_chord": {
-          if (facts.sessionId !== null && prevOwner === "prompt" && facts.chordKeys) {
-            changed = true;
-            m.sessionId = facts.sessionId;
-            m.chordArmed = true;
-            m.chordSessionId = facts.sessionId;
-            m.chordTurnId = facts.turnId;
-            m.epoch += 1;
-            expectedKinds.push("arm_chord");
-            if (event.notice) expectedKinds.push("show_notice");
-          }
-          break;
-        }
-        case "disarm_chord": {
-          if (m.chordArmed) {
-            changed = true;
-            m.chordArmed = false;
-            m.chordSessionId = null;
-            m.chordTurnId = null;
-            m.epoch += 1;
-            expectedKinds.push("disarm_chord");
-          }
-          break;
-        }
-        case "chord_timeout": {
-          if (m.chordArmed && stampMatches(event.stamp, validationTarget(m, true))) {
-            changed = true;
-            m.chordArmed = false;
-            m.chordSessionId = null;
-            m.chordTurnId = null;
-            m.epoch += 1;
-            expectedKinds.push("disarm_chord");
-          }
-          break;
-        }
-        case "prompt_escape": {
-          if ((prevOwner === "prompt" || prevOwner === "shell") && !event.localConsumed && facts.sessionId !== null) {
-            if (facts.hasRunningLocalCommand) {
-              changed = true;
-              m.epoch += 1;
-              expectedKinds.push("stop_local_command");
-            } else if (facts.isTurnRunning) {
-              changed = true;
-              m.epoch += 1;
-              expectedKinds.push("cancel_turn");
-            } else if (facts.hasActiveBackgroundTasks) {
-              changed = true;
-              m.epoch += 1;
-              expectedKinds.push("cancel_background_tasks");
-            }
-          }
-          break;
-        }
-        case "permission_select": {
-          if (prevOwner === "permission" && facts.sessionId !== null && facts.permissionRequestId !== null) {
-            changed = true;
-            m.epoch += 1;
-            expectedKinds.push("clear_banner_error", "resolve_permission");
-          }
-          break;
-        }
-        case "permission_cancel": {
-          if (prevOwner === "permission" && facts.sessionId !== null && facts.permissionRequestId !== null) {
-            changed = true;
-            m.epoch += 1;
-            expectedKinds.push("clear_banner_error", "cancel_permission");
-          }
-          break;
-        }
-        case "ask_question_submit": {
-          if (prevOwner === "ask-question" && facts.sessionId !== null && facts.askQuestionId !== null) {
-            changed = true;
-            m.epoch += 1;
-            expectedKinds.push("clear_banner_error", "submit_ask_question");
-          }
-          break;
-        }
-        case "ask_question_dismiss": {
-          if (prevOwner === "ask-question" && facts.sessionId !== null && facts.askQuestionId !== null) {
-            changed = true;
-            m.epoch += 1;
-            expectedKinds.push("clear_banner_error", "dismiss_ask_question");
-          }
-          break;
-        }
-      }
-
       const prevState = real.state;
+      const prevOwner = specOwner(prevState, facts);
+
       const result = transitionInteraction(prevState, event, facts);
       real.state = result.state;
+      const nextState = result.state;
+      const effectKinds = result.effects.map((e) => e.kind);
 
-      assert.deepEqual(
-        result.effects.map((e) => e.kind),
-        expectedKinds,
-      );
-      assert.equal(new Set(result.effects.map((e) => e.kind)).size, result.effects.length);
-      if (!changed) {
-        assert.equal(result.state, prevState);
-        assert.equal(result.state.epoch, prevEpoch);
+      assert.equal(new Set(effectKinds).size, effectKinds.length);
+      if (nextState === prevState) {
+        assert.equal(nextState.epoch, prevState.epoch);
+        assert.deepEqual(effectKinds, []);
       } else {
-        assert.equal(result.state.epoch, prevEpoch + 1);
+        assert.equal(nextState.epoch, prevState.epoch + 1);
       }
 
-      const target = validationTarget(m, true);
+      const nextOwner = checkCapabilitiesAndInvariants(nextState, facts);
+
+      const target: EffectValidationTarget = {
+        mounted: true,
+        epoch: nextState.epoch,
+        sessionId: facts.sessionId,
+        permissionRequestId: facts.permissionRequestId,
+        askQuestionId: facts.askQuestionId,
+        turnId: facts.turnId,
+      };
       for (const eff of result.effects) {
-        assert.equal(eff.stamp.epoch, result.state.epoch);
+        assert.equal(eff.stamp.epoch, nextState.epoch);
         assert.equal(isEffectStampCurrent(eff.stamp, target), true);
         assert.equal(isEffectStampCurrent(eff.stamp, { ...target, mounted: false }), false);
         assert.equal(isEffectStampCurrent(eff.stamp, { ...target, epoch: target.epoch + 1 }), false);
@@ -4255,34 +4032,153 @@ describe("interaction state machine and ownership", () => {
         m.staleStamps.push(eff.stamp);
         if (m.staleStamps.length > 8) m.staleStamps.shift();
       }
-
       for (const old of m.staleStamps) {
-        if (old.epoch < m.epoch) {
+        if (old.epoch < nextState.epoch) {
           assert.equal(isEffectStampCurrent(old, target), false);
         }
       }
 
-      const expected = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
-      const effectiveOverlay = overlayYields(m.overlay, facts) ? null : m.overlay;
-      const caps = deriveInteractionCapabilities(real.state, facts);
-      assert.equal(deriveInteractionOwner(real.state, facts), expected);
-      assert.deepEqual(caps, capabilityTable(expected, effectiveOverlay, facts));
+      if (event.kind === "reconcile") {
+        assert.equal(nextState.sessionId, facts.sessionId);
+        assert.equal(overlayYields(nextState.overlay, facts), false);
+        if (facts.permissionRequestId !== null || facts.askQuestionId !== null) {
+          assert.notEqual(nextState.overlay?.kind, "tool_view");
+          assert.equal(nextState.search, null);
+        }
+        if (nextState.chord.armed) {
+          assert.equal(nextOwner, "prompt");
+          assert.equal(facts.chordKeys, true);
+          assert.equal(nextState.chord.sessionId, facts.sessionId);
+          assert.ok(facts.turnId === null || facts.turnId === nextState.chord.turnId);
+        } else if (prevState.chord.armed) {
+          assert.ok(effectKinds.includes("disarm_chord"));
+        }
+      }
 
-      const activeControls = [
-        caps.showTooSmall,
-        caps.renderOverlay !== null,
-        caps.renderPermission,
-        caps.renderAskQuestion,
-        caps.searchBarVisible,
-        caps.promptActive,
-      ].filter(Boolean);
-      assert.equal(activeControls.length, 1);
-      if (caps.shellActive) assert.equal(caps.promptActive, true);
-      if (caps.chordEnabled) assert.equal(caps.owner, "prompt");
-      if (caps.showTooSmall) assert.equal(caps.promptActive, false);
+      if (event.kind === "prompt_escape") {
+        if (event.localConsumed || (prevOwner !== "prompt" && prevOwner !== "shell") || facts.sessionId === null) {
+          assert.deepEqual(effectKinds, []);
+        } else if (facts.hasRunningLocalCommand) {
+          assert.deepEqual(effectKinds, ["stop_local_command"]);
+        } else if (facts.isTurnRunning) {
+          assert.deepEqual(effectKinds, ["cancel_turn"]);
+          assert.equal(result.effects[0]!.stamp.turnId, facts.turnId);
+        } else if (facts.hasActiveBackgroundTasks) {
+          assert.deepEqual(effectKinds, ["cancel_background_tasks"]);
+        } else {
+          assert.deepEqual(effectKinds, []);
+        }
+      }
+
+      if (event.kind === "permission_select" || event.kind === "permission_cancel") {
+        const matchesLive =
+          prevOwner === "permission" &&
+          facts.sessionId !== null &&
+          facts.permissionRequestId !== null &&
+          (event.sessionId === undefined || event.sessionId === facts.sessionId) &&
+          (event.requestId === undefined || event.requestId === facts.permissionRequestId);
+        assert.deepEqual(
+          effectKinds,
+          matchesLive
+            ? ["clear_banner_error", event.kind === "permission_select" ? "resolve_permission" : "cancel_permission"]
+            : [],
+        );
+      }
+
+      if (event.kind === "ask_question_submit" || event.kind === "ask_question_dismiss") {
+        const matchesLive =
+          prevOwner === "ask-question" &&
+          facts.sessionId !== null &&
+          facts.askQuestionId !== null &&
+          (event.sessionId === undefined || event.sessionId === facts.sessionId) &&
+          (event.requestId === undefined || event.requestId === facts.askQuestionId);
+        assert.deepEqual(
+          effectKinds,
+          matchesLive
+            ? [
+                "clear_banner_error",
+                event.kind === "ask_question_submit" ? "submit_ask_question" : "dismiss_ask_question",
+              ]
+            : [],
+        );
+      }
+
+      if (event.kind === "arm_chord") {
+        if (prevOwner === "prompt" && facts.chordKeys && facts.sessionId !== null) {
+          assert.equal(nextState.chord.armed, true);
+          assert.deepEqual(effectKinds, ["arm_chord"]);
+        } else {
+          assert.equal(nextState, prevState);
+          assert.deepEqual(effectKinds, []);
+        }
+      }
+
+      if (event.kind === "chord_timeout") {
+        const validTimeout =
+          prevState.chord.armed &&
+          isEffectStampCurrent(event.stamp, {
+            mounted: true,
+            epoch: prevState.epoch,
+            sessionId: facts.sessionId,
+            permissionRequestId: facts.permissionRequestId,
+            askQuestionId: facts.askQuestionId,
+            turnId: facts.turnId,
+          });
+        assert.equal(nextState.chord.armed, validTimeout ? false : prevState.chord.armed);
+        assert.deepEqual(effectKinds, validTimeout ? ["disarm_chord"] : []);
+      }
+
+      if (event.kind === "open_overlay" && !overlayYields(event.overlay, facts)) {
+        assert.equal(nextState.chord.armed, false);
+        if (prevState.chord.armed) assert.ok(effectKinds.includes("disarm_chord"));
+      }
+
+      if (event.kind === "enter_shell") {
+        if (facts.sessionId === null || (!event.restore && prevOwner !== "prompt")) {
+          assert.equal(nextState, prevState);
+        } else if (prevState.shellSessionId !== facts.sessionId) {
+          assert.equal(nextState.shellSessionId, facts.sessionId);
+          assert.equal(nextState.chord.armed, false);
+          if (prevState.chord.armed) assert.ok(effectKinds.includes("disarm_chord"));
+        }
+      }
+
+      if (event.kind === "open_search_tool_view") {
+        if (prevOwner === "search" && !overlayYields(event.overlay, facts)) {
+          assert.equal(nextOwner, "overlay");
+          assert.deepEqual(nextState.search, prevState.search);
+        } else {
+          assert.equal(nextState, prevState);
+        }
+      }
+
+      if (event.kind === "close_search") {
+        if (prevOwner === "search" && prevState.search !== null) {
+          assert.equal(nextState.search, null);
+          assert.deepEqual(effectKinds, event.restoreScroll ? ["restore_scroll", "close_search"] : ["close_search"]);
+        } else {
+          assert.equal(nextState, prevState);
+        }
+      }
+
+      if (event.kind === "toggle_search" || event.kind === "open_search") {
+        const allowed =
+          facts.sessionId !== null && (prevOwner === "search" || prevOwner === "shell" || prevOwner === "prompt");
+        if (!allowed) {
+          assert.equal(nextState, prevState);
+        } else if (event.kind === "toggle_search" && prevOwner === "search") {
+          assert.equal(nextState.search, null);
+          assert.deepEqual(effectKinds, ["close_search"]);
+        } else {
+          assert.deepEqual(nextState.search, { sessionId: facts.sessionId });
+          assert.equal(nextState.chord.armed, false);
+          assert.equal(effectKinds.at(-1), "capture_scroll");
+          if (prevState.chord.armed) assert.equal(effectKinds[0], "disarm_chord");
+        }
+      }
     };
 
-    const makeCommand = (choice: number, flag: boolean): fc.Command<InteractionModel, RealHarness> => ({
+    const makeCommand = (choice: number, flag: boolean): fc.Command<SpecModel, RealHarness> => ({
       check: () => true,
       toString: () => `op(${choice},${flag ? 1 : 0})`,
       run(m, real) {
@@ -4294,8 +4190,10 @@ describe("interaction state machine and ownership", () => {
         });
         switch (choice) {
           case 0:
+            // Resize without immediate reconcile when flag is false, exercising pre-reconcile reads.
             m.facts = { ...m.facts, tooSmall: !m.facts.tooSmall };
-            dispatchAndCheck(m, real, { kind: "reconcile" });
+            if (flag) dispatchAndVerify(m, real, { kind: "reconcile" });
+            else checkCapabilitiesAndInvariants(real.state, m.facts);
             break;
           case 1: {
             const nextSession = flag ? (m.facts.sessionId === s1 ? s2 : s1) : null;
@@ -4307,7 +4205,7 @@ describe("interaction state machine and ownership", () => {
               turnId: nextSession ? `t-${++m.nextId}` : null,
               isTurnRunning: nextSession !== null && flag,
             };
-            dispatchAndCheck(m, real, { kind: "reconcile" });
+            checkCapabilitiesAndInvariants(real.state, m.facts);
             break;
           }
           case 2:
@@ -4318,36 +4216,39 @@ describe("interaction state machine and ownership", () => {
               hasActiveBackgroundTasks: !flag,
               hasRunningLocalCommand: flag && m.nextId % 2 === 0,
             };
-            dispatchAndCheck(m, real, { kind: "reconcile" });
+            checkCapabilitiesAndInvariants(real.state, m.facts);
             break;
           case 3:
-            dispatchAndCheck(m, real, {
+            dispatchAndVerify(m, real, { kind: "reconcile" });
+            break;
+          case 4:
+            dispatchAndVerify(m, real, {
               kind: "open_overlay",
               overlay: flag ? { kind: "setup", firstLaunch: false } : { kind: "sessions", focus: "open" },
               clearBanner: flag,
             });
             break;
-          case 4:
-            dispatchAndCheck(m, real, {
+          case 5:
+            dispatchAndVerify(m, real, {
               kind: "open_overlay",
               overlay: flag ? { kind: "context" } : toolOverlay(m.facts.sessionId ?? s1),
               clearBanner: !flag,
             });
             break;
-          case 5:
-            dispatchAndCheck(m, real, { kind: "close_overlay", clearBanner: flag });
-            break;
           case 6:
-            dispatchAndCheck(m, real, { kind: "toggle_search" });
+            dispatchAndVerify(m, real, { kind: "close_overlay", clearBanner: flag });
             break;
           case 7:
-            dispatchAndCheck(m, real, { kind: "open_search", query: flag ? "err" : "" });
+            dispatchAndVerify(m, real, { kind: "toggle_search" });
             break;
           case 8:
-            dispatchAndCheck(m, real, { kind: "close_search", restoreScroll: flag });
+            dispatchAndVerify(m, real, { kind: "open_search", query: flag ? "err" : "" });
             break;
           case 9:
-            dispatchAndCheck(m, real, {
+            dispatchAndVerify(m, real, { kind: "close_search", restoreScroll: flag });
+            break;
+          case 10:
+            dispatchAndVerify(m, real, {
               kind: "open_search_tool_view",
               overlay: {
                 kind: "tool_view",
@@ -4355,73 +4256,76 @@ describe("interaction state machine and ownership", () => {
               },
             });
             break;
-          case 10:
-            m.facts = { ...m.facts, permissionRequestId: flag ? `perm-${++m.nextId}` : null };
-            dispatchAndCheck(m, real, { kind: "reconcile" });
-            break;
           case 11:
-            dispatchAndCheck(
+            m.facts = { ...m.facts, permissionRequestId: flag ? `perm-${++m.nextId}` : null };
+            checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          case 12: {
+            const currentId = m.facts.permissionRequestId ?? "perm-missing";
+            const requestId = flag ? currentId : "perm-stale";
+            const sessionId = m.facts.sessionId ?? s1;
+            dispatchAndVerify(
               m,
               real,
-              flag ? { kind: "permission_select", optionId: "allow_once" } : { kind: "permission_cancel" },
+              flag
+                ? { kind: "permission_select", optionId: "allow_once", sessionId, requestId }
+                : { kind: "permission_cancel", sessionId, requestId },
             );
             break;
-          case 12:
-            m.facts = { ...m.facts, askQuestionId: flag ? `ask-${++m.nextId}` : null };
-            dispatchAndCheck(m, real, { kind: "reconcile" });
-            break;
+          }
           case 13:
-            dispatchAndCheck(
+            m.facts = { ...m.facts, askQuestionId: flag ? `ask-${++m.nextId}` : null };
+            checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          case 14: {
+            const currentId = m.facts.askQuestionId ?? "ask-missing";
+            const requestId = flag ? currentId : "ask-stale";
+            const sessionId = m.facts.sessionId ?? s1;
+            dispatchAndVerify(
               m,
               real,
-              flag ? { kind: "ask_question_submit", answerText: "Yes" } : { kind: "ask_question_dismiss" },
+              flag
+                ? { kind: "ask_question_submit", answerText: "Yes", sessionId, requestId }
+                : { kind: "ask_question_dismiss", sessionId, requestId },
             );
             break;
-          case 14:
-            dispatchAndCheck(m, real, flag ? { kind: "enter_shell", restore: false } : { kind: "exit_shell" });
-            break;
+          }
           case 15:
-            dispatchAndCheck(m, real, { kind: "enter_shell", restore: true });
+            dispatchAndVerify(m, real, flag ? { kind: "enter_shell", restore: false } : { kind: "exit_shell" });
             break;
           case 16:
-            dispatchAndCheck(m, real, { kind: "prompt_escape", localConsumed: flag });
+            dispatchAndVerify(m, real, { kind: "enter_shell", restore: true });
             break;
           case 17:
-            dispatchAndCheck(m, real, flag ? { kind: "arm_chord", notice: "Press Ctrl+S" } : { kind: "disarm_chord" });
+            dispatchAndVerify(m, real, { kind: "prompt_escape", localConsumed: flag });
             break;
-          case 18: {
+          case 18:
+            dispatchAndVerify(m, real, flag ? { kind: "arm_chord" } : { kind: "disarm_chord" });
+            break;
+          case 19: {
             const stamp = flag ? m.lastChordStamp : (m.staleStamps[0] ?? m.lastChordStamp);
             if (stamp) {
-              dispatchAndCheck(m, real, { kind: "chord_timeout", stamp });
+              dispatchAndVerify(m, real, { kind: "chord_timeout", stamp });
             }
             break;
           }
-          case 19:
-            m.facts = { ...m.facts, chordKeys: !m.facts.chordKeys, mouseEnabled: flag };
-            dispatchAndCheck(m, real, { kind: "reconcile" });
-            break;
           case 20:
+            m.facts = { ...m.facts, chordKeys: !m.facts.chordKeys, mouseEnabled: flag };
+            checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          case 21:
             if (flag) {
-              dispatchAndCheck(m, real, { kind: "enter_shell" });
-              dispatchAndCheck(m, real, { kind: "arm_chord" });
+              dispatchAndVerify(m, real, { kind: "arm_chord" });
+              dispatchAndVerify(m, real, { kind: "enter_shell" });
             } else {
-              dispatchAndCheck(m, real, { kind: "toggle_search" });
-              dispatchAndCheck(m, real, {
+              dispatchAndVerify(m, real, { kind: "toggle_search" });
+              dispatchAndVerify(m, real, {
                 kind: "open_search_tool_view",
                 overlay: {
                   kind: "tool_view",
                   target: { sessionId: m.facts.sessionId ?? s1, entryId: "e-c", toolCallId: "tc-c" },
                 },
               });
-            }
-            break;
-          case 21:
-            if (flag) {
-              dispatchAndCheck(m, real, { kind: "arm_chord" });
-              dispatchAndCheck(m, real, { kind: "open_overlay", overlay: { kind: "context" } });
-            } else {
-              dispatchAndCheck(m, real, { kind: "open_overlay", overlay: { kind: "context" } });
-              dispatchAndCheck(m, real, { kind: "prompt_escape", localConsumed: false });
             }
             break;
         }
@@ -4435,16 +4339,8 @@ describe("interaction state machine and ownership", () => {
       fc.assert(
         fc.property(longCommands(command), (commands) => {
           const initialFacts = baseFacts();
-          const model: InteractionModel = {
+          const model: SpecModel = {
             facts: initialFacts,
-            sessionId: s1,
-            overlay: null,
-            searchSessionId: null,
-            shellSessionId: null,
-            chordArmed: false,
-            chordSessionId: null,
-            chordTurnId: null,
-            epoch: 0,
             nextId: 0,
             lastChordStamp: null,
             staleStamps: [],

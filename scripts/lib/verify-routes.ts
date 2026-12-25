@@ -142,6 +142,7 @@ const DOCS_ONLY_EXACT = new Set([
 ]);
 
 const LAYOUT_UI_FILES = new Set([
+  "src/ui/app/interaction-state.ts",
   "src/ui/app/use-layout-budget.ts",
   "src/ui/app/OverlayHost.tsx",
   "src/ui/app/SessionsOverlay.tsx",

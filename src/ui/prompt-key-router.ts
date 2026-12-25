@@ -229,7 +229,12 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
         deps.commitState({ ...current, selectionAnchor: null });
         return;
       }
-      if (deps.onEscape?.()) return;
+      if (deps.onEscape) {
+        if (!deps.onEscape()) {
+          deps.onEscapeIdle?.();
+        }
+        return;
+      }
       if (deps.isTurnRunning) {
         deps.onCancel();
       } else {

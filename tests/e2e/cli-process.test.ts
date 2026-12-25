@@ -3165,7 +3165,7 @@ setInterval(() => {}, 10000);
           { timeout: 10_000 },
         );
 
-        const openNew = await pilot.sendKeys({
+        await pilot.sendKeys({
           sessionId: journeyLaunch.sessionId,
           text: "/new",
           keys: ["Enter"],
@@ -3178,7 +3178,6 @@ setInterval(() => {}, 10000);
           },
           { timeout: 10_000 },
         );
-        void openNew;
 
         const sendSecond = await pilot.sendKeys({
           sessionId: journeyLaunch.sessionId,

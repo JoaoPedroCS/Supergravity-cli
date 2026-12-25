@@ -83,21 +83,12 @@ export interface InteractionCapabilities {
 }
 
 export type UiEffect =
-  | {
-      readonly kind: "focus_owner";
-      readonly owner: InteractionOwner;
-      readonly previousOwner: InteractionOwner;
-      readonly stamp: EffectStamp;
-    }
   | { readonly kind: "clear_banner_error"; readonly stamp: EffectStamp }
-  | { readonly kind: "show_notice"; readonly message: string; readonly stamp: EffectStamp }
   | { readonly kind: "capture_scroll"; readonly query: string; readonly stamp: EffectStamp }
   | { readonly kind: "restore_scroll"; readonly stamp: EffectStamp }
   | { readonly kind: "close_search"; readonly restoreScroll: boolean; readonly stamp: EffectStamp }
   | { readonly kind: "arm_chord"; readonly stamp: EffectStamp }
   | { readonly kind: "disarm_chord"; readonly stamp: EffectStamp }
-  | { readonly kind: "park_shell"; readonly fromSessionId: SessionId; readonly stamp: EffectStamp }
-  | { readonly kind: "restore_shell"; readonly toSessionId: SessionId; readonly stamp: EffectStamp }
   | { readonly kind: "stop_local_command"; readonly stamp: EffectStamp }
   | { readonly kind: "cancel_turn"; readonly stamp: EffectStamp }
   | { readonly kind: "cancel_background_tasks"; readonly stamp: EffectStamp }
@@ -116,14 +107,24 @@ export type InteractionEvent =
   | { readonly kind: "open_search_tool_view"; readonly overlay: Extract<Overlay, { kind: "tool_view" }> }
   | { readonly kind: "enter_shell"; readonly restore?: boolean }
   | { readonly kind: "exit_shell" }
-  | { readonly kind: "arm_chord"; readonly notice?: string }
+  | { readonly kind: "arm_chord" }
   | { readonly kind: "disarm_chord" }
   | { readonly kind: "chord_timeout"; readonly stamp: EffectStamp }
   | { readonly kind: "prompt_escape"; readonly localConsumed: boolean }
-  | { readonly kind: "permission_select"; readonly optionId: string }
-  | { readonly kind: "permission_cancel" }
-  | { readonly kind: "ask_question_submit"; readonly answerText: string }
-  | { readonly kind: "ask_question_dismiss" };
+  | {
+      readonly kind: "permission_select";
+      readonly optionId: string;
+      readonly sessionId?: SessionId;
+      readonly requestId?: string;
+    }
+  | { readonly kind: "permission_cancel"; readonly sessionId?: SessionId; readonly requestId?: string }
+  | {
+      readonly kind: "ask_question_submit";
+      readonly answerText: string;
+      readonly sessionId?: SessionId;
+      readonly requestId?: string;
+    }
+  | { readonly kind: "ask_question_dismiss"; readonly sessionId?: SessionId; readonly requestId?: string };
 
 export interface InteractionTransitionResult {
   readonly state: InteractionState;
@@ -406,15 +407,87 @@ function shouldDisarmChord(
   return facts.turnId !== null && facts.turnId !== chord.turnId;
 }
 
+function openSearchTransition(
+  state: InteractionState,
+  facts: InteractionFacts,
+  query: string,
+): InteractionTransitionResult {
+  if (facts.sessionId === null) {
+    return { state, effects: [] };
+  }
+  const nextEpoch = state.epoch + 1;
+  const disarmingChord = state.chord.armed;
+  const nextState: InteractionState = {
+    ...state,
+    sessionId: facts.sessionId,
+    search: { sessionId: facts.sessionId },
+    chord: disarmingChord ? DISARMED_CHORD : state.chord,
+    epoch: nextEpoch,
+  };
+  const stamp = makeStamp(nextEpoch, facts.sessionId);
+  const effects: UiEffect[] = [];
+  if (disarmingChord) {
+    effects.push({ kind: "disarm_chord", stamp });
+  }
+  effects.push({ kind: "capture_scroll", query, stamp });
+  return { state: nextState, effects };
+}
+
+function closeSearchTransition(
+  state: InteractionState,
+  facts: InteractionFacts,
+  restoreScroll: boolean,
+): InteractionTransitionResult {
+  const nextEpoch = state.epoch + 1;
+  const nextState: InteractionState = {
+    ...state,
+    sessionId: facts.sessionId,
+    search: null,
+    epoch: nextEpoch,
+  };
+  const stamp = makeStamp(nextEpoch, facts.sessionId);
+  const effects: UiEffect[] = [];
+  if (restoreScroll) {
+    effects.push({ kind: "restore_scroll", stamp });
+  }
+  effects.push({ kind: "close_search", restoreScroll, stamp });
+  return { state: nextState, effects };
+}
+
+function resolveRequestTransition(
+  state: InteractionState,
+  facts: InteractionFacts,
+  previousOwner: InteractionOwner,
+  expectedOwner: "permission" | "ask-question",
+  activeRequestId: string | null,
+  eventSessionId: SessionId | undefined,
+  eventRequestId: string | undefined,
+  buildEffect: (stamp: EffectStamp) => UiEffect,
+): InteractionTransitionResult {
+  if (previousOwner !== expectedOwner || facts.sessionId === null || activeRequestId === null) {
+    return { state, effects: [] };
+  }
+  if (eventSessionId !== undefined && eventSessionId !== facts.sessionId) {
+    return { state, effects: [] };
+  }
+  if (eventRequestId !== undefined && eventRequestId !== activeRequestId) {
+    return { state, effects: [] };
+  }
+  const nextEpoch = state.epoch + 1;
+  const nextState: InteractionState = { ...state, epoch: nextEpoch };
+  const stamp = makeStamp(nextEpoch, facts.sessionId, activeRequestId, null);
+  return {
+    state: nextState,
+    effects: [{ kind: "clear_banner_error", stamp }, buildEffect(stamp)],
+  };
+}
+
 export function transitionInteraction(
   state: InteractionState,
   event: InteractionEvent,
   facts: InteractionFacts,
 ): InteractionTransitionResult {
-  const previousOwner =
-    event.kind === "reconcile" && state.sessionId !== facts.sessionId
-      ? deriveInteractionOwner(state, { ...facts, sessionId: state.sessionId })
-      : deriveInteractionOwner(state, facts);
+  const previousOwner = deriveInteractionOwner(state, facts);
 
   switch (event.kind) {
     case "reconcile": {
@@ -438,17 +511,9 @@ export function transitionInteraction(
       }
 
       let nextShellSessionId = state.shellSessionId;
-      let parkFromSessionId: SessionId | null = null;
-      let restoreToSessionId: SessionId | null = null;
       if (state.sessionId !== facts.sessionId) {
-        if (state.sessionId !== null && state.shellSessionId === state.sessionId) {
-          parkFromSessionId = state.sessionId;
+        if (state.shellSessionId !== null && state.shellSessionId !== facts.sessionId) {
           nextShellSessionId = null;
-        } else if (state.shellSessionId !== null && state.shellSessionId !== facts.sessionId) {
-          nextShellSessionId = null;
-        }
-        if (facts.sessionId !== null) {
-          restoreToSessionId = facts.sessionId;
         }
       } else if (facts.sessionId === null && state.shellSessionId !== null) {
         nextShellSessionId = null;
@@ -477,7 +542,7 @@ export function transitionInteraction(
         nextShellSessionId !== state.shellSessionId ||
         nextChord !== state.chord;
 
-      if (!stateChanged && !closingSearch && !parkFromSessionId && !restoreToSessionId && !disarmingChord) {
+      if (!stateChanged) {
         return { state, effects: [] };
       }
 
@@ -495,18 +560,8 @@ export function transitionInteraction(
       if (closingSearch) {
         effects.push({ kind: "close_search", restoreScroll: false, stamp });
       }
-      if (parkFromSessionId !== null) {
-        effects.push({ kind: "park_shell", fromSessionId: parkFromSessionId, stamp });
-      }
-      if (restoreToSessionId !== null) {
-        effects.push({ kind: "restore_shell", toSessionId: restoreToSessionId, stamp });
-      }
       if (disarmingChord) {
         effects.push({ kind: "disarm_chord", stamp });
-      }
-      const nextOwner = deriveInteractionOwner(nextState, facts);
-      if (nextOwner !== previousOwner) {
-        effects.push({ kind: "focus_owner", owner: nextOwner, previousOwner, stamp });
       }
       return { state: nextState, effects };
     }
@@ -532,10 +587,6 @@ export function transitionInteraction(
       if (disarmingChord) {
         effects.push({ kind: "disarm_chord", stamp });
       }
-      const nextOwner = deriveInteractionOwner(nextState, facts);
-      if (nextOwner !== previousOwner) {
-        effects.push({ kind: "focus_owner", owner: nextOwner, previousOwner, stamp });
-      }
       return { state: nextState, effects };
     }
 
@@ -551,107 +602,33 @@ export function transitionInteraction(
         epoch: nextEpoch,
       };
       const stamp = makeStamp(nextEpoch, facts.sessionId);
-      const effects: UiEffect[] = [];
-      if (event.clearBanner) {
-        effects.push({ kind: "clear_banner_error", stamp });
-      }
-      const nextOwner = deriveInteractionOwner(nextState, facts);
-      if (nextOwner !== previousOwner) {
-        effects.push({ kind: "focus_owner", owner: nextOwner, previousOwner, stamp });
-      }
-      return { state: nextState, effects };
+      return {
+        state: nextState,
+        effects: event.clearBanner ? [{ kind: "clear_banner_error", stamp }] : [],
+      };
     }
 
     case "toggle_search": {
       if (facts.sessionId === null || !canTranscriptSearchHandleKey(previousOwner)) {
         return { state, effects: [] };
       }
-      if (previousOwner === "search") {
-        const nextEpoch = state.epoch + 1;
-        const nextState: InteractionState = {
-          ...state,
-          sessionId: facts.sessionId,
-          search: null,
-          epoch: nextEpoch,
-        };
-        const stamp = makeStamp(nextEpoch, facts.sessionId);
-        const nextOwner = deriveInteractionOwner(nextState, facts);
-        const effects: UiEffect[] = [{ kind: "close_search", restoreScroll: false, stamp }];
-        if (nextOwner !== previousOwner) {
-          effects.push({ kind: "focus_owner", owner: nextOwner, previousOwner, stamp });
-        }
-        return { state: nextState, effects };
-      }
-      const nextEpoch = state.epoch + 1;
-      const disarmingChord = state.chord.armed;
-      const nextState: InteractionState = {
-        ...state,
-        sessionId: facts.sessionId,
-        search: { sessionId: facts.sessionId },
-        chord: disarmingChord ? DISARMED_CHORD : state.chord,
-        epoch: nextEpoch,
-      };
-      const stamp = makeStamp(nextEpoch, facts.sessionId);
-      const effects: UiEffect[] = [];
-      if (disarmingChord) {
-        effects.push({ kind: "disarm_chord", stamp });
-      }
-      effects.push({ kind: "capture_scroll", query: "", stamp });
-      const nextOwner = deriveInteractionOwner(nextState, facts);
-      if (nextOwner !== previousOwner) {
-        effects.push({ kind: "focus_owner", owner: nextOwner, previousOwner, stamp });
-      }
-      return { state: nextState, effects };
+      return previousOwner === "search"
+        ? closeSearchTransition(state, facts, false)
+        : openSearchTransition(state, facts, "");
     }
 
     case "open_search": {
       if (facts.sessionId === null || !canTranscriptSearchHandleKey(previousOwner)) {
         return { state, effects: [] };
       }
-      const nextEpoch = state.epoch + 1;
-      const disarmingChord = state.chord.armed;
-      const nextState: InteractionState = {
-        ...state,
-        sessionId: facts.sessionId,
-        search: { sessionId: facts.sessionId },
-        chord: disarmingChord ? DISARMED_CHORD : state.chord,
-        epoch: nextEpoch,
-      };
-      const stamp = makeStamp(nextEpoch, facts.sessionId);
-      const effects: UiEffect[] = [];
-      if (disarmingChord) {
-        effects.push({ kind: "disarm_chord", stamp });
-      }
-      effects.push({ kind: "capture_scroll", query: event.query ?? "", stamp });
-      const nextOwner = deriveInteractionOwner(nextState, facts);
-      if (nextOwner !== previousOwner) {
-        effects.push({ kind: "focus_owner", owner: nextOwner, previousOwner, stamp });
-      }
-      return { state: nextState, effects };
+      return openSearchTransition(state, facts, event.query ?? "");
     }
 
     case "close_search": {
       if (previousOwner !== "search" || state.search === null) {
         return { state, effects: [] };
       }
-      const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = {
-        ...state,
-        sessionId: facts.sessionId,
-        search: null,
-        epoch: nextEpoch,
-      };
-      const stamp = makeStamp(nextEpoch, facts.sessionId);
-      const effects: UiEffect[] = [];
-      if (event.restoreScroll) {
-        effects.push({ kind: "restore_scroll", stamp });
-      }
-      effects.push({ kind: "close_search", restoreScroll: event.restoreScroll, stamp });
-      const nextOwner = deriveInteractionOwner(nextState, facts);
-      if (nextOwner !== previousOwner) {
-        effects.push({ kind: "focus_owner", owner: nextOwner, previousOwner, stamp });
-      }
-      return { state: nextState, effects };
+      return closeSearchTransition(state, facts, event.restoreScroll);
     }
 
     case "open_search_tool_view": {
@@ -659,16 +636,14 @@ export function transitionInteraction(
         return { state, effects: [] };
       }
       const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = {
-        ...state,
-        sessionId: facts.sessionId,
-        overlay: event.overlay,
-        epoch: nextEpoch,
-      };
-      const stamp = makeStamp(nextEpoch, facts.sessionId);
       return {
-        state: nextState,
-        effects: [{ kind: "focus_owner", owner: "overlay", previousOwner, stamp }],
+        state: {
+          ...state,
+          sessionId: facts.sessionId,
+          overlay: event.overlay,
+          epoch: nextEpoch,
+        },
+        effects: [],
       };
     }
 
@@ -689,33 +664,24 @@ export function transitionInteraction(
         epoch: nextEpoch,
       };
       const stamp = makeStamp(nextEpoch, facts.sessionId);
-      const effects: UiEffect[] = [];
-      if (disarmingChord) {
-        effects.push({ kind: "disarm_chord", stamp });
-      }
-      const nextOwner = deriveInteractionOwner(nextState, facts);
-      if (nextOwner !== previousOwner) {
-        effects.push({ kind: "focus_owner", owner: nextOwner, previousOwner, stamp });
-      }
-      return { state: nextState, effects };
+      return {
+        state: nextState,
+        effects: disarmingChord ? [{ kind: "disarm_chord", stamp }] : [],
+      };
     }
 
     case "exit_shell": {
       if (state.shellSessionId === null) {
         return { state, effects: [] };
       }
-      const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = {
-        ...state,
-        sessionId: facts.sessionId,
-        shellSessionId: null,
-        epoch: nextEpoch,
-      };
-      const stamp = makeStamp(nextEpoch, facts.sessionId);
-      const nextOwner = deriveInteractionOwner(nextState, facts);
       return {
-        state: nextState,
-        effects: nextOwner !== previousOwner ? [{ kind: "focus_owner", owner: nextOwner, previousOwner, stamp }] : [],
+        state: {
+          ...state,
+          sessionId: facts.sessionId,
+          shellSessionId: null,
+          epoch: state.epoch + 1,
+        },
+        effects: [],
       };
     }
 
@@ -733,11 +699,7 @@ export function transitionInteraction(
       // Leave turnId unstamped on the chord timeout so an ending cancelled turn keeps the chord alive;
       // a newly started turn disarms via reconcile and bumps epoch.
       const stamp = makeStamp(nextEpoch, facts.sessionId);
-      const effects: UiEffect[] = [{ kind: "arm_chord", stamp }];
-      if (event.notice) {
-        effects.push({ kind: "show_notice", message: event.notice, stamp });
-      }
-      return { state: nextState, effects };
+      return { state: nextState, effects: [{ kind: "arm_chord", stamp }] };
     }
 
     case "disarm_chord": {
@@ -745,13 +707,11 @@ export function transitionInteraction(
         return { state, effects: [] };
       }
       const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = {
-        ...state,
-        chord: DISARMED_CHORD,
-        epoch: nextEpoch,
-      };
       const stamp = makeStamp(nextEpoch, facts.sessionId);
-      return { state: nextState, effects: [{ kind: "disarm_chord", stamp }] };
+      return {
+        state: { ...state, chord: DISARMED_CHORD, epoch: nextEpoch },
+        effects: [{ kind: "disarm_chord", stamp }],
+      };
     }
 
     case "chord_timeout": {
@@ -767,13 +727,11 @@ export function transitionInteraction(
         return { state, effects: [] };
       }
       const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = {
-        ...state,
-        chord: DISARMED_CHORD,
-        epoch: nextEpoch,
-      };
       const stamp = makeStamp(nextEpoch, facts.sessionId);
-      return { state: nextState, effects: [{ kind: "disarm_chord", stamp }] };
+      return {
+        state: { ...state, chord: DISARMED_CHORD, epoch: nextEpoch },
+        effects: [{ kind: "disarm_chord", stamp }],
+      };
     }
 
     case "prompt_escape": {
@@ -803,68 +761,52 @@ export function transitionInteraction(
       return { state, effects: [] };
     }
 
-    case "permission_select": {
-      if (previousOwner !== "permission" || facts.sessionId === null || facts.permissionRequestId === null) {
-        return { state, effects: [] };
-      }
-      const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = { ...state, epoch: nextEpoch };
-      const stamp = makeStamp(nextEpoch, facts.sessionId, facts.permissionRequestId, null);
-      return {
-        state: nextState,
-        effects: [
-          { kind: "clear_banner_error", stamp },
-          { kind: "resolve_permission", optionId: event.optionId, stamp },
-        ],
-      };
-    }
+    case "permission_select":
+      return resolveRequestTransition(
+        state,
+        facts,
+        previousOwner,
+        "permission",
+        facts.permissionRequestId,
+        event.sessionId,
+        event.requestId,
+        (stamp) => ({ kind: "resolve_permission", optionId: event.optionId, stamp }),
+      );
 
-    case "permission_cancel": {
-      if (previousOwner !== "permission" || facts.sessionId === null || facts.permissionRequestId === null) {
-        return { state, effects: [] };
-      }
-      const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = { ...state, epoch: nextEpoch };
-      const stamp = makeStamp(nextEpoch, facts.sessionId, facts.permissionRequestId, null);
-      return {
-        state: nextState,
-        effects: [
-          { kind: "clear_banner_error", stamp },
-          { kind: "cancel_permission", stamp },
-        ],
-      };
-    }
+    case "permission_cancel":
+      return resolveRequestTransition(
+        state,
+        facts,
+        previousOwner,
+        "permission",
+        facts.permissionRequestId,
+        event.sessionId,
+        event.requestId,
+        (stamp) => ({ kind: "cancel_permission", stamp }),
+      );
 
-    case "ask_question_submit": {
-      if (previousOwner !== "ask-question" || facts.sessionId === null || facts.askQuestionId === null) {
-        return { state, effects: [] };
-      }
-      const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = { ...state, epoch: nextEpoch };
-      const stamp = makeStamp(nextEpoch, facts.sessionId, facts.askQuestionId, null);
-      return {
-        state: nextState,
-        effects: [
-          { kind: "clear_banner_error", stamp },
-          { kind: "submit_ask_question", answerText: event.answerText, stamp },
-        ],
-      };
-    }
+    case "ask_question_submit":
+      return resolveRequestTransition(
+        state,
+        facts,
+        previousOwner,
+        "ask-question",
+        facts.askQuestionId,
+        event.sessionId,
+        event.requestId,
+        (stamp) => ({ kind: "submit_ask_question", answerText: event.answerText, stamp }),
+      );
 
-    case "ask_question_dismiss": {
-      if (previousOwner !== "ask-question" || facts.sessionId === null || facts.askQuestionId === null) {
-        return { state, effects: [] };
-      }
-      const nextEpoch = state.epoch + 1;
-      const nextState: InteractionState = { ...state, epoch: nextEpoch };
-      const stamp = makeStamp(nextEpoch, facts.sessionId, facts.askQuestionId, null);
-      return {
-        state: nextState,
-        effects: [
-          { kind: "clear_banner_error", stamp },
-          { kind: "dismiss_ask_question", stamp },
-        ],
-      };
-    }
+    case "ask_question_dismiss":
+      return resolveRequestTransition(
+        state,
+        facts,
+        previousOwner,
+        "ask-question",
+        facts.askQuestionId,
+        event.sessionId,
+        event.requestId,
+        (stamp) => ({ kind: "dismiss_ask_question", stamp }),
+      );
   }
 }

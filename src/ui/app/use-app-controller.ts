@@ -1,5 +1,6 @@
 import { type DOMElement, useBoxMetrics } from "ink";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionId } from "../../domain/ids.js";
 import { findPendingAskQuestion } from "../../store/ask-question.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import type { OrchestratorConfig } from "../../store/local-config.js";
@@ -14,7 +15,7 @@ import { Header } from "../Header.js";
 import { MASCOT_MIN_COLUMNS } from "../layout-rect.js";
 import { newSessionDefaultsFromConfig } from "../new-session.js";
 import { buildLiveBuilders, buildOrchestratorArtPair, buildOrchestratorFooterStatus } from "../orchestrator-display.js";
-import type { PromptInputHandle } from "../PromptInput.js";
+import type { PromptChordController, PromptInputHandle } from "../PromptInput.js";
 import { buildPermissionDetailLines } from "../permission-details.js";
 import { queuedPromptRows } from "../QueuedPrompts.js";
 import { resolveValidSessionColor } from "../session-colors.js";
@@ -171,6 +172,7 @@ export function useAppController(props: AppProps) {
 
   const {
     interactionState,
+    readInteractionState,
     readOwner,
     dispatch,
     setEffectHandlers,
@@ -183,6 +185,7 @@ export function useAppController(props: AppProps) {
     handleOpenSwitcher,
   } = useAppOverlayState({ firstLaunch: props.firstLaunch === true, activeSessionId, readLiveFacts });
 
+  const searchConsumedKeyRef = useRef(false);
   const preLayoutFacts = {
     sessionId: activeSessionId,
     permissionRequestId: pendingPermissionRequestId,
@@ -198,6 +201,7 @@ export function useAppController(props: AppProps) {
     readOwner,
     dispatch,
     notice: showStatusNotice,
+    consumedKeyRef: searchConsumedKeyRef,
   });
   const searching = transcript.search !== null;
   const view = { columns, expanded: transcript.expanded, find: transcript.find, overrides: transcript.overrides };
@@ -372,30 +376,40 @@ export function useAppController(props: AppProps) {
   };
   const interaction = deriveInteractionCapabilities(interactionState, interactionFacts);
 
-  const pendingShownPermissionRef = useRef<PendingPermission | null>(null);
   setEffectHandlers({
     clearBannerError: () => setBannerError(null),
-    showNotice: showStatusNotice,
     captureScroll: transcript.captureAndOpen,
     restoreScroll: transcript.restoreScroll,
     closeSearch: transcript.clearSearch,
     stopLocalCommand: (sessionId) => {
       localCommands.handleEscape(sessionId);
     },
-    cancelTurn: submission.handleCancelTurn,
-    cancelBackgroundTasks: () => {
-      submission.handleCancelBackgroundTasks();
+    cancelTurn: (sessionId) => {
+      submission.handleCancelTurn(sessionId);
     },
-    resolvePermission: (optionId) => {
-      const shown = pendingShownPermissionRef.current ?? store.getActiveSession()?.pendingPermission ?? null;
-      pendingShownPermissionRef.current = null;
-      if (shown) {
-        actions.selectPermission(optionId, shown);
+    cancelBackgroundTasks: (sessionId) => {
+      submission.handleCancelBackgroundTasks(sessionId);
+    },
+    resolvePermission: (sessionId, optionId, requestId) => {
+      const livePermission = store.getSession(sessionId)?.pendingPermission ?? null;
+      if (!livePermission || (livePermission.requestId ?? livePermission.toolCallId) !== requestId) {
+        return;
       }
+      actions.selectPermission(optionId, livePermission);
     },
-    cancelPermission: actions.cancelPermission,
-    submitAskQuestion: actions.submitAskQuestion,
-    dismissAskQuestion: actions.dismissAskQuestion,
+    cancelPermission: (sessionId, requestId) => {
+      const livePermission = store.getSession(sessionId)?.pendingPermission ?? null;
+      if (!livePermission || (livePermission.requestId ?? livePermission.toolCallId) !== requestId) {
+        return;
+      }
+      actions.cancelPermission(sessionId, livePermission.requestId);
+    },
+    submitAskQuestion: (sessionId, answerText) => {
+      actions.submitAskQuestion(answerText, sessionId);
+    },
+    dismissAskQuestion: (sessionId) => {
+      actions.dismissAskQuestion(sessionId);
+    },
   });
 
   const reconcileKey = `${activeSessionId ?? ""}\0${pendingPermissionRequestId ?? ""}\0${pendingAskQuestionId ?? ""}\0${activeTurnId ?? ""}\0${layout.tooSmall ? "1" : "0"}\0${isTurnRunning ? "1" : "0"}`;
@@ -409,6 +423,13 @@ export function useAppController(props: AppProps) {
   }, [reconcileKey, dispatch]);
 
   const readCanHandlePromptInput = useCallback(() => canPromptHandleInput(readOwner()), [readOwner]);
+  const consumeSearchKey = useCallback((): boolean => {
+    if (!searchConsumedKeyRef.current) {
+      return false;
+    }
+    searchConsumedKeyRef.current = false;
+    return true;
+  }, []);
   const handleShellActiveChange = useCallback(
     (active: boolean, options?: { restore?: boolean }) => {
       if (active) {
@@ -419,11 +440,17 @@ export function useAppController(props: AppProps) {
     },
     [dispatch],
   );
-  const handleChordChange = useCallback(
-    (armed: boolean) => {
-      dispatch(armed ? { kind: "arm_chord" } : { kind: "disarm_chord" });
-    },
-    [dispatch],
+  const chordController = useMemo<PromptChordController>(
+    () => ({
+      isArmed: () => readInteractionState().chord.armed,
+      arm: () => {
+        dispatch({ kind: "arm_chord" });
+      },
+      disarm: () => {
+        dispatch({ kind: "disarm_chord" });
+      },
+    }),
+    [readInteractionState, dispatch],
   );
   const handlePromptEscape = useCallback(
     (): boolean => dispatch({ kind: "prompt_escape", localConsumed: false }).length > 0,
@@ -438,31 +465,37 @@ export function useAppController(props: AppProps) {
   );
   const handleSelectPermission = useCallback(
     (optionId: string, shown: PendingPermission) => {
-      const livePermission = store.getActiveSession()?.pendingPermission ?? null;
-      if (
-        !livePermission ||
-        livePermission.sessionId !== shown.sessionId ||
-        (livePermission.requestId ?? livePermission.toolCallId) !== (shown.requestId ?? shown.toolCallId)
-      ) {
-        return;
-      }
-      pendingShownPermissionRef.current = shown;
-      dispatch({ kind: "permission_select", optionId });
-    },
-    [store, dispatch],
-  );
-  const handleCancelPermission = useCallback(() => {
-    dispatch({ kind: "permission_cancel" });
-  }, [dispatch]);
-  const handleSubmitAskQuestion = useCallback(
-    (answerText: string) => {
-      dispatch({ kind: "ask_question_submit", answerText });
+      dispatch({
+        kind: "permission_select",
+        optionId,
+        sessionId: shown.sessionId,
+        requestId: shown.requestId ?? shown.toolCallId,
+      });
     },
     [dispatch],
   );
-  const handleDismissAskQuestion = useCallback(() => {
-    dispatch({ kind: "ask_question_dismiss" });
-  }, [dispatch]);
+  const handleCancelPermission = useCallback(
+    (shown: PendingPermission) => {
+      dispatch({
+        kind: "permission_cancel",
+        sessionId: shown.sessionId,
+        requestId: shown.requestId ?? shown.toolCallId,
+      });
+    },
+    [dispatch],
+  );
+  const handleSubmitAskQuestion = useCallback(
+    (answerText: string, sessionId: SessionId, questionId: string) => {
+      dispatch({ kind: "ask_question_submit", answerText, sessionId, requestId: questionId });
+    },
+    [dispatch],
+  );
+  const handleDismissAskQuestion = useCallback(
+    (sessionId: SessionId, questionId: string) => {
+      dispatch({ kind: "ask_question_dismiss", sessionId, requestId: questionId });
+    },
+    [dispatch],
+  );
 
   let queuedPromptCount = 0;
   for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
@@ -646,6 +679,7 @@ export function useAppController(props: AppProps) {
     hasActiveBackgroundTasks,
     pendingPermission,
     permissionDetailLines,
+    pendingAskQuestion,
     pendingAskQuestions,
     searching,
     transcript,
@@ -659,8 +693,9 @@ export function useAppController(props: AppProps) {
     showStatusNotice,
     handleCopySelection: promptWiring.handleCopySelection,
     readCanHandlePromptInput,
+    consumeSearchKey,
     handleShellActiveChange,
-    handleChordChange,
+    chordController,
     handlePromptEscape,
     handleRunLocalCommand,
     handleSelectPermission,

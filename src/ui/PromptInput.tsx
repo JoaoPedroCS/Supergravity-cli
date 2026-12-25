@@ -55,6 +55,12 @@ export interface PendingDraft {
   images?: PromptImage[];
 }
 
+export interface PromptChordController {
+  isArmed(): boolean;
+  arm(): void;
+  disarm(): void;
+}
+
 export interface PromptInputProps {
   chrome?: Chrome;
   clearOnSubmit?: boolean;
@@ -107,8 +113,9 @@ export interface PromptInputProps {
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
   readCanHandleInput?: () => boolean;
+  consumePriorKey?: () => boolean;
   onShellActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
-  onChordChange?: (armed: boolean) => void;
+  chordController?: PromptChordController;
 }
 
 const NO_DROPDOWN = {
@@ -184,8 +191,9 @@ export const PromptInput = React.memo(function PromptInput({
   onRunCommand,
   onEscape,
   readCanHandleInput,
+  consumePriorKey,
   onShellActiveChange,
-  onChordChange,
+  chordController,
   ref,
 }: PromptInputProps): React.JSX.Element {
   const showHints = useShowHints();
@@ -225,6 +233,8 @@ export const PromptInput = React.memo(function PromptInput({
   onValueChangeRef.current = onValueChange;
   const readCanHandleInputRef = useRef(readCanHandleInput);
   readCanHandleInputRef.current = readCanHandleInput;
+  const consumePriorKeyRef = useRef(consumePriorKey);
+  consumePriorKeyRef.current = consumePriorKey;
 
   const commitState = useCallback((next: InputState, preserveDesiredCol = false, preserveHistoryNav = false): void => {
     if (!preserveDesiredCol) {
@@ -275,7 +285,9 @@ export const PromptInput = React.memo(function PromptInput({
     onRun: onRunCommand,
     ...(onShellActiveChange ? { onActiveChange: onShellActiveChange } : {}),
   });
-  const chord = useKeyChord(chordKeys && !disabled && !shell.active, turnKey, onChordChange);
+  const localChord = useKeyChord(chordController ? false : chordKeys && !disabled && !shell.active, turnKey);
+  const chord = chordController ?? localChord;
+  const disarmChord = chord.disarm;
   const prevSessionKeyRef = useRef(sessionKey);
   useEffect(() => {
     if (prevSessionKeyRef.current === sessionKey) {
@@ -283,9 +295,9 @@ export const PromptInput = React.memo(function PromptInput({
     }
     prevSessionKeyRef.current = sessionKey;
     paste.invalidate();
-    chord.disarm();
+    disarmChord();
     if (historySearchRef.current.isActive()) historySearchRef.current.close();
-  }, [sessionKey, paste.invalidate, chord.disarm]);
+  }, [sessionKey, paste.invalidate, disarmChord]);
 
   const historySearch = useHistorySearch({
     entries: shell.active ? shell.memory.recall : historyEntries,
@@ -480,6 +492,9 @@ export const PromptInput = React.memo(function PromptInput({
 
   useInput(
     (input, key) => {
+      if (consumePriorKeyRef.current?.()) {
+        return;
+      }
       if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
         return;
       }

@@ -26,9 +26,10 @@ export interface AskQuestionPickerHandle {
 
 export interface AskQuestionPickerProps {
   ref?: React.Ref<AskQuestionPickerHandle>;
+  questionId?: string;
   questions: AskQuestionItem[];
-  onSubmit: (answerText: string) => void;
-  onDismiss: () => void;
+  onSubmit: (answerText: string, questionId?: string) => void;
+  onDismiss: (questionId?: string) => void;
   maxHeightRows?: number;
   columns?: number;
 }
@@ -259,6 +260,7 @@ function AskQuestionStep({
 
 function AskQuestionPickerBody({
   ref,
+  questionId,
   questions,
   onSubmit,
   onDismiss,
@@ -301,7 +303,20 @@ function AskQuestionPickerBody({
       setOtherText("");
       setIsEditingOther(false);
     } else {
-      onSubmit(nextAnswered.map((step) => step.answer).join("\n"));
+      const answerText = nextAnswered.map((step) => step.answer).join("\n");
+      if (questionId !== undefined) {
+        onSubmit(answerText, questionId);
+      } else {
+        onSubmit(answerText);
+      }
+    }
+  };
+
+  const dismissCurrent = (): void => {
+    if (questionId !== undefined) {
+      onDismiss(questionId);
+    } else {
+      onDismiss();
     }
   };
 
@@ -323,7 +338,7 @@ function AskQuestionPickerBody({
   useInput(
     (_input, key) => {
       if (key.escape) {
-        onDismiss();
+        dismissCurrent();
       }
     },
     { isActive: !currentQuestion },
@@ -355,7 +370,7 @@ function AskQuestionPickerBody({
       shownAtRef={shownAtRef}
       onAnswer={advanceWithAnswer}
       onBack={goBack}
-      onDismiss={onDismiss}
+      onDismiss={dismissCurrent}
     />
   );
 }

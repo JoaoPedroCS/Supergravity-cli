@@ -19,7 +19,7 @@ import { useScrollOffset, useWindowedList } from "./use-windowed-list.js";
 export interface PermissionModalProps {
   permission: PendingPermission;
   onSelect: (optionId: string, shown: PendingPermission) => void;
-  onCancel: () => void;
+  onCancel: (shown: PendingPermission) => void;
   detailLines?: readonly PermissionDetailLine[];
   maxDetailRows?: number;
   cwd?: string;
@@ -95,7 +95,7 @@ export function PermissionModal({
         onSelect(chosen.optionId, permission);
       }
     },
-    onCancel,
+    onCancel: () => onCancel(permission),
   });
 
   const { columns, rows } = useTerminalSize(overrideColumns, overrideRows);

@@ -1,5 +1,5 @@
 import type { Key } from "ink";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionState } from "../../types/acp.js";
 import { stripTerminalControls } from "../../util/terminal-text.js";
 import type { ChatStreamHandle, ScrollAnchor } from "../ChatStream.js";
@@ -36,6 +36,7 @@ export interface UseTranscriptSearchOptions {
   readOwner: () => InteractionOwner;
   dispatch: (event: InteractionEvent) => readonly UiEffect[];
   notice: (message: string) => void;
+  consumedKeyRef?: RefObject<boolean>;
 }
 
 export function useTranscriptSearch({
@@ -45,6 +46,7 @@ export function useTranscriptSearch({
   readOwner,
   dispatch,
   notice,
+  consumedKeyRef,
 }: UseTranscriptSearchOptions) {
   const stream = useRef<ChatStreamHandle>(null);
   const sid = session?.sessionId;
@@ -166,16 +168,25 @@ export function useTranscriptSearch({
     [dispatch],
   );
 
+  const clearConsumedKey = useCallback(() => {
+    if (consumedKeyRef) {
+      consumedKeyRef.current = false;
+    }
+  }, [consumedKeyRef]);
+
   const handleKey = useCallback(
     (input: string, key: Key) => {
+      if (consumedKeyRef) consumedKeyRef.current = false;
       if (key.eventType === "release") return;
       const owner = readOwner();
       if (!canTranscriptSearchHandleKey(owner)) return;
       if (key.ctrl && input === "t") {
+        if (consumedKeyRef) consumedKeyRef.current = true;
         dispatch({ kind: "toggle_search" });
         return;
       }
       if (key.ctrl && input === "o") {
+        if (consumedKeyRef) consumedKeyRef.current = true;
         const current = read();
         if (owner !== "search" || !current) {
           if (sid) {
@@ -200,6 +211,7 @@ export function useTranscriptSearch({
         return;
       }
       if (owner !== "search") return;
+      if (consumedKeyRef) consumedKeyRef.current = true;
       const current = read();
       if (!current) return;
       if (key.escape) {
@@ -236,7 +248,7 @@ export function useTranscriptSearch({
         set({ ...current, query: current.query + stripTerminalControls(input), selected: undefined });
       }
     },
-    [dispatch, expanded, index, match, matches, notice, read, readOwner, set, sid],
+    [consumedKeyRef, dispatch, expanded, index, match, matches, notice, read, readOwner, set, sid],
   );
 
   return {
@@ -247,6 +259,7 @@ export function useTranscriptSearch({
     search,
     find,
     handleKey,
+    clearConsumedKey,
     captureAndOpen,
     restoreScroll,
     clearSearch,

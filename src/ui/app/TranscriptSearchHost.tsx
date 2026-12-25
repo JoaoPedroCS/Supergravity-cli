@@ -1,5 +1,5 @@
 import { Text, useInput } from "ink";
-import React from "react";
+import React, { useEffect } from "react";
 import { useShowHints } from "../hint-preference.js";
 import { fitKeyHints, KeyHints } from "../KeyHints.js";
 import { shortcutHints } from "../shortcuts.js";
@@ -15,8 +15,16 @@ export function TranscriptSearchHost({
   active: boolean;
   columns: number;
 }): React.JSX.Element | null {
-  const { search, handleKey, position, count, wrapped, match } = controller;
+  const { search, handleKey, clearConsumedKey, position, count, wrapped, match } = controller;
   useInput(handleKey, { isActive: active });
+  useEffect(() => {
+    if (!active) {
+      clearConsumedKey();
+    }
+    return () => {
+      clearConsumedKey();
+    };
+  }, [active, clearConsumedKey]);
   const routineHints = useShowHints();
   if (!search || !active) return null;
   const summary = position + "/" + count + " · " + search.scope + (wrapped ? " · wrapped" : "");

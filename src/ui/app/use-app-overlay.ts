@@ -3,6 +3,7 @@ import type { SessionId } from "../../domain/ids.js";
 import type { PromptImage } from "../../types/acp.js";
 import type { CopyTarget } from "../copy-targets.js";
 import { useChunkSafeState } from "../use-chunk-safe-state.js";
+import { CHORD_TIMEOUT_MS } from "../use-key-chord.js";
 import {
   createInitialInteractionState,
   deriveInteractionOwner,
@@ -23,17 +24,16 @@ import type { useSessionActions } from "./use-session-actions.js";
 
 export interface InteractionEffectHandlers {
   clearBannerError: () => void;
-  showNotice: (message: string) => void;
   captureScroll: (query: string) => void;
   restoreScroll: () => void;
   closeSearch: () => void;
   stopLocalCommand: (sessionId: SessionId) => void;
-  cancelTurn: () => void;
-  cancelBackgroundTasks: () => void;
-  resolvePermission: (optionId: string) => void;
-  cancelPermission: () => void;
-  submitAskQuestion: (answerText: string) => void;
-  dismissAskQuestion: () => void;
+  cancelTurn: (sessionId: SessionId) => void;
+  cancelBackgroundTasks: (sessionId: SessionId) => void;
+  resolvePermission: (sessionId: SessionId, optionId: string, requestId: string) => void;
+  cancelPermission: (sessionId: SessionId, requestId: string) => void;
+  submitAskQuestion: (sessionId: SessionId, answerText: string) => void;
+  dismissAskQuestion: (sessionId: SessionId) => void;
 }
 
 export interface UseAppOverlayStateOptions {
@@ -69,13 +69,23 @@ export function useAppOverlayState({
   const readLiveFactsRef = useRef(readLiveFacts);
   readLiveFactsRef.current = readLiveFacts;
   const handlersRef = useRef<InteractionEffectHandlers | null>(null);
+  const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dispatchRef = useRef<(event: InteractionEvent) => readonly UiEffect[]>(() => []);
+
+  const clearChordTimer = useCallback(() => {
+    if (chordTimerRef.current !== null) {
+      clearTimeout(chordTimerRef.current);
+      chordTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearChordTimer();
     };
-  }, []);
+  }, [clearChordTimer]);
 
   const setEffectHandlers = useCallback((handlers: InteractionEffectHandlers) => {
     handlersRef.current = handlers;
@@ -83,10 +93,10 @@ export function useAppOverlayState({
 
   const interpretEffects = useCallback(
     (effects: readonly UiEffect[]) => {
-      const handlers = handlersRef.current;
-      if (!handlers || effects.length === 0) {
+      if (effects.length === 0) {
         return;
       }
+      const handlers = handlersRef.current;
       for (const effect of effects) {
         const liveFacts = readLiveFactsRef.current();
         const target: EffectValidationTarget = {
@@ -101,54 +111,69 @@ export function useAppOverlayState({
           continue;
         }
         switch (effect.kind) {
-          case "focus_owner":
-          case "arm_chord":
+          case "arm_chord": {
+            clearChordTimer();
+            const armStamp = effect.stamp;
+            chordTimerRef.current = setTimeout(() => {
+              chordTimerRef.current = null;
+              dispatchRef.current({ kind: "chord_timeout", stamp: armStamp });
+            }, CHORD_TIMEOUT_MS);
+            break;
+          }
           case "disarm_chord":
-          case "park_shell":
-          case "restore_shell":
+            clearChordTimer();
             break;
           case "clear_banner_error":
-            handlers.clearBannerError();
-            break;
-          case "show_notice":
-            handlers.showNotice(effect.message);
+            handlers?.clearBannerError();
             break;
           case "capture_scroll":
-            handlers.captureScroll(effect.query);
+            handlers?.captureScroll(effect.query);
             break;
           case "restore_scroll":
-            handlers.restoreScroll();
+            handlers?.restoreScroll();
             break;
           case "close_search":
-            handlers.closeSearch();
+            handlers?.closeSearch();
             break;
           case "stop_local_command":
             if (effect.stamp.sessionId !== null) {
-              handlers.stopLocalCommand(effect.stamp.sessionId);
+              handlers?.stopLocalCommand(effect.stamp.sessionId);
             }
             break;
           case "cancel_turn":
-            handlers.cancelTurn();
+            if (effect.stamp.sessionId !== null) {
+              handlers?.cancelTurn(effect.stamp.sessionId);
+            }
             break;
           case "cancel_background_tasks":
-            handlers.cancelBackgroundTasks();
+            if (effect.stamp.sessionId !== null) {
+              handlers?.cancelBackgroundTasks(effect.stamp.sessionId);
+            }
             break;
           case "resolve_permission":
-            handlers.resolvePermission(effect.optionId);
+            if (effect.stamp.sessionId !== null && effect.stamp.requestId !== null) {
+              handlers?.resolvePermission(effect.stamp.sessionId, effect.optionId, effect.stamp.requestId);
+            }
             break;
           case "cancel_permission":
-            handlers.cancelPermission();
+            if (effect.stamp.sessionId !== null && effect.stamp.requestId !== null) {
+              handlers?.cancelPermission(effect.stamp.sessionId, effect.stamp.requestId);
+            }
             break;
           case "submit_ask_question":
-            handlers.submitAskQuestion(effect.answerText);
+            if (effect.stamp.sessionId !== null) {
+              handlers?.submitAskQuestion(effect.stamp.sessionId, effect.answerText);
+            }
             break;
           case "dismiss_ask_question":
-            handlers.dismissAskQuestion();
+            if (effect.stamp.sessionId !== null) {
+              handlers?.dismissAskQuestion(effect.stamp.sessionId);
+            }
             break;
         }
       }
     },
-    [readInteractionState],
+    [readInteractionState, clearChordTimer],
   );
 
   const dispatch = useCallback(
@@ -166,6 +191,7 @@ export function useAppOverlayState({
     },
     [readInteractionState, setInteractionState, interpretEffects],
   );
+  dispatchRef.current = dispatch;
 
   const readOwner = useCallback(
     (): InteractionOwner => deriveInteractionOwner(readInteractionState(), readLiveFactsRef.current()),

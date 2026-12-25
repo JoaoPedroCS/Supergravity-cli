@@ -61,8 +61,9 @@ export function usePromptWiring({
 
   const activeSessionCwd = activeSession?.cwd;
   const activeSessionEntries = activeSession?.entries;
-  const historyEntriesRef = useRef<{ revision: number; entries: string[] }>({ revision: -1, entries: [] });
+  const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
+    void historyRevision;
     const persisted = localHistoryStore?.list(historyReadKeys(activeSessionCwd || launchFolder, workspaceRoot)) ?? [];
     const sessionPrompts: string[] = [];
     if (activeSessionEntries) {
@@ -73,14 +74,12 @@ export function usePromptWiring({
       }
     }
     const next = mergePromptHistory(persisted, sessionPrompts);
-    const prev = historyEntriesRef.current.entries;
+    const prev = historyEntriesRef.current;
     // Streaming replaces `entries` on every chunk; keep the identity so the memoized prompt skips it.
     if (next.length !== prev.length || next.some((entry, i) => entry !== prev[i])) {
-      historyEntriesRef.current = { revision: historyRevision, entries: next };
-    } else {
-      historyEntriesRef.current.revision = historyRevision;
+      historyEntriesRef.current = next;
     }
-    return historyEntriesRef.current.entries;
+    return historyEntriesRef.current;
   }, [activeSessionCwd, activeSessionEntries, localHistoryStore, workspaceRoot, launchFolder, historyRevision]);
 
   const copyTextWithNotice = useCallback(

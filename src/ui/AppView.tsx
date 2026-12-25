@@ -76,7 +76,9 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     hasActiveBackgroundTasks,
     pendingPermission,
     permissionDetailLines,
+    pendingAskQuestion,
     pendingAskQuestions,
+    searching,
     transcript,
     promptInputRef,
     askQuestionRef,
@@ -88,8 +90,9 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     showStatusNotice,
     handleCopySelection,
     readCanHandlePromptInput,
+    consumeSearchKey,
     handleShellActiveChange,
-    handleChordChange,
+    chordController,
     handlePromptEscape,
     handleRunLocalCommand,
     handleSelectPermission,
@@ -277,16 +280,21 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
                 onCancel={handleCancelPermission}
               />
             </React.Suspense>
-          ) : interaction.renderAskQuestion && pendingAskQuestions !== null ? (
+          ) : interaction.renderAskQuestion && pendingAskQuestion !== null ? (
             <React.Suspense fallback={null}>
               <LazyAskQuestionPicker
                 ref={askQuestionRef}
                 key={`ask-${activeSession.sessionId}`}
-                questions={pendingAskQuestions}
+                questionId={pendingAskQuestion.id}
+                questions={pendingAskQuestion.questions}
                 maxHeightRows={layout.overlayBudgetRows}
                 columns={columns}
-                onSubmit={handleSubmitAskQuestion}
-                onDismiss={handleDismissAskQuestion}
+                onSubmit={(answerText, questionId) =>
+                  handleSubmitAskQuestion(answerText, activeSession.sessionId, questionId ?? pendingAskQuestion.id)
+                }
+                onDismiss={(questionId) =>
+                  handleDismissAskQuestion(activeSession.sessionId, questionId ?? pendingAskQuestion.id)
+                }
               />
             </React.Suspense>
           ) : null}
@@ -305,18 +313,14 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
             active={interaction.transcriptShortcutsActive}
             columns={columns}
           />
-          <Box
-            ref={promptBoxRef}
-            display={interaction.searchBarVisible ? "none" : "flex"}
-            flexDirection="column"
-            flexShrink={0}
-          >
+          <Box ref={promptBoxRef} display={searching ? "none" : "flex"} flexDirection="column" flexShrink={0}>
             <MainPrompt
               shared={sharedPromptProps}
               disabled={!interaction.promptActive}
               readCanHandleInput={readCanHandlePromptInput}
+              consumePriorKey={consumeSearchKey}
               onShellActiveChange={handleShellActiveChange}
-              onChordChange={handleChordChange}
+              chordController={chordController}
               isTurnRunning={isTurnRunning}
               availableCommands={activeSession.availableCommands}
               accentColor={activeAccentColor}
