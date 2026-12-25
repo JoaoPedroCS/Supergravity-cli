@@ -257,13 +257,15 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
 
 - `npm run verify` checks changes to verification rules and validates new or edited receipts. `npm run verify:live` selects scenarios by changed path and records results in the milestone review. CI runs offline.
 - [PR #21](https://github.com/JoaoPedroCS/Supergravity-cli/pull/21) (`bd09824`) checks the Node floor flag in each CI job and requires evidence for every part of a verification scenario. The standalone MCP probe measures its own commit and input hash. A source probe cannot satisfy the built probe check.
-- Nine of ten [live scenarios](https://github.com/JoaoPedroCS/Supergravity-cli/blob/bd09824dd632ccc0db0a1fc4a0967b09d10cac3b/docs/workflow/reviews/0.8.7.md#verification-of-the-follow-up) passed. The Orchestrator listed its tools, then stopped at `step5-word-count` with `blocked_input` (exit 3). Its delegation baseline and lifecycle checks remain incomplete.
+- [PR #22](https://github.com/JoaoPedroCS/Supergravity-cli/pull/22) (`212d711`) adds opt-in supervised shell and allowlisted MCP permission handling with one-time 6-hex TTY challenge consent (`scripts/lib/live-session.ts`), least-privilege per-role policies across all Orchestrator evaluation and lifecycle cases (`scripts/eval-orchestrator.ts`, preserving Builder-only writes to `hello.txt` and read-only `README.md` review), and interactive TTY `stdin`/`stderr` passthrough in `verify:live` only for `agy-probe` and `orchestrator-eval` while unattended runs stay fail-closed.
+- Nine of ten [live scenarios](https://github.com/JoaoPedroCS/Supergravity-cli/blob/bd09824dd632ccc0db0a1fc4a0967b09d10cac3b/docs/workflow/reviews/0.8.7.md#verification-of-the-follow-up) passed. The Orchestrator listed its tools, then stopped at `step5-word-count` with `blocked_input` (exit 3). With PR #22 merged, the interactive delegation baseline and lifecycle checks are ready to run in a terminal.
 - Receipts record the commit for provenance and a separate hash of verification inputs. Excluding `docs/workflow/` lets a receipt survive its own commit. An unchanged receipt stays historical.
 - **Difficulties**
   - Vitest counts tests excluded by a name filter as skipped. The aggregate skip count cannot determine whether the selected PTY test ran.
   - The Windows shell splits multi-word test filters, report paths and prompts. The verifier runs the installed tools through Node with separate arguments.
   - Session and Orchestrator invariant checks return diagnostic strings. Counting throws misses those checks.
   - A push can move a branch back to an ancestor. Comparing the new tip with the merge base then hides every reverted change.
+  - Matching a shell regex against `request.title` misclassified `write_file` on `.sh`/`.cmd` files as shell commands, and Windows maps traversal under a regular file (`regular.txt/sub`) to `ENOENT` under `lstatSync(..., { throwIfNoEntry: false })`; checking each intermediate component with `isDirectory()` catches it on all platforms.
 
 ## Next
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.
