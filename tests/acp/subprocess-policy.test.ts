@@ -5236,7 +5236,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
         "os.close(slave)",
         "captured = bytearray()",
         "answered = False",
-        "deadline = time.monotonic() + 30.0",
+        "deadline = time.monotonic() + 20.0",
         "try:",
         "    while True:",
         "        remaining = deadline - time.monotonic()",
@@ -5270,7 +5270,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
         cwd: dir,
         env: process.env,
         encoding: "utf8",
-        timeout: 35_000,
+        timeout: 25_000,
       });
 
       expect(pyRes.status, `${pyRes.stdout}\n${pyRes.stderr}`).toBe(0);

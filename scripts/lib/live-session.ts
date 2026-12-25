@@ -115,14 +115,19 @@ function isValidMcpIdentifier(value: string): boolean {
   return MCP_IDENTIFIER_RE.test(value);
 }
 
-function hasDefinedKeyInSet(rawInput: unknown, keys: ReadonlySet<string>): boolean {
-  if (!isRecord(rawInput)) return false;
+function collectDefinedValues(rawInput: unknown, keys: ReadonlySet<string>): unknown[] {
+  if (!isRecord(rawInput)) return [];
+  const values: unknown[] = [];
   for (const [key, value] of Object.entries(rawInput)) {
     if (value !== undefined && keys.has(key.toLowerCase())) {
-      return true;
+      values.push(value);
     }
   }
-  return false;
+  return values;
+}
+
+function hasDefinedKeyInSet(rawInput: unknown, keys: ReadonlySet<string>): boolean {
+  return collectDefinedValues(rawInput, keys).length > 0;
 }
 
 function hasExplicitMcpKey(rawInput: unknown): boolean {
@@ -237,20 +242,13 @@ function resolveMcpSubject(
   if (typeof name === "string" && (name.startsWith("mcp__") || name.includes(":"))) {
     const isDoubleUnderscore = name.startsWith("mcp__");
     const parts = name.split(isDoubleUnderscore ? "__" : ":");
-    const server = isDoubleUnderscore
+    const [server, tool] = isDoubleUnderscore
       ? parts.length === 3
-        ? parts[1]
-        : undefined
+        ? [parts[1], parts[2]]
+        : [undefined, undefined]
       : parts.length === 2
-        ? parts[0]
-        : undefined;
-    const tool = isDoubleUnderscore
-      ? parts.length === 3
-        ? parts[2]
-        : undefined
-      : parts.length === 2
-        ? parts[1]
-        : undefined;
+        ? [parts[0], parts[1]]
+        : [undefined, undefined];
 
     if (!server || !tool || !isValidMcpIdentifier(server) || !isValidMcpIdentifier(tool)) {
       return { ok: false, reason: "mcp_invalid" };
@@ -305,20 +303,28 @@ function normalizeCandidatePath(rawPath: string, unresolvedWorkspace: string, re
   return path.resolve(realWorkspace, rawPath);
 }
 
-function hasSymlinkComponent(targetPath: string, rootDir: string): boolean {
+function inspectPathComponents(targetPath: string, rootDir: string): "ok" | "linked" | "invalid" {
+  if (targetPath.includes("\0")) {
+    return "invalid";
+  }
   const relative = path.relative(rootDir, targetPath);
   if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
-    return false;
+    return "ok";
   }
   const parts = relative.split(path.sep).filter(Boolean);
   let cursor = rootDir;
   for (const part of parts) {
     cursor = path.join(cursor, part);
-    const stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    } catch {
+      return "invalid";
+    }
     if (!stat) break;
-    if (stat.isSymbolicLink()) return true;
+    if (stat.isSymbolicLink()) return "linked";
   }
-  return false;
+  return "ok";
 }
 
 function resolveRealWorkspace(workspaceDir: string): { unresolved: string; real: string } | null {
@@ -339,29 +345,25 @@ type ExplicitCwdResult =
   | { present: true; ok: true; cwd: string; relativeCwd: string }
   | { present: true; ok: false; reason: "invalid_workspace" | "ambiguous_cwd" | "escaping_cwd" | "linked_cwd" };
 
-function resolveExplicitCwd(request: DriverPermissionProposal, workspaceDir: string): ExplicitCwdResult {
-  if (!isRecord(request.rawInput)) {
-    return { present: false };
-  }
-  const rawCwds: unknown[] = [];
-  for (const [key, value] of Object.entries(request.rawInput)) {
-    if (value !== undefined && CWD_INPUT_KEYS.has(key.toLowerCase())) {
-      rawCwds.push(value);
-    }
-  }
+function resolveExplicitCwd(
+  request: DriverPermissionProposal,
+  workspaceDir: string,
+  resolvedWorkspace?: { unresolved: string; real: string },
+): ExplicitCwdResult {
+  const rawCwds = collectDefinedValues(request.rawInput, CWD_INPUT_KEYS);
   if (rawCwds.length === 0) {
     return { present: false };
   }
 
   const trimmedCwds: string[] = [];
   for (const value of rawCwds) {
-    if (typeof value !== "string" || !value.trim()) {
+    if (typeof value !== "string" || !value.trim() || value.includes("\0")) {
       return { present: true, ok: false, reason: "ambiguous_cwd" };
     }
     trimmedCwds.push(value.trim());
   }
 
-  const workspace = resolveRealWorkspace(workspaceDir);
+  const workspace = resolvedWorkspace ?? resolveRealWorkspace(workspaceDir);
   if (!workspace) {
     return { present: true, ok: false, reason: "invalid_workspace" };
   }
@@ -377,11 +379,20 @@ function resolveExplicitCwd(request: DriverPermissionProposal, workspaceDir: str
   if (!isResolvedPathUnderRoot(resolvedCwd, workspace.real)) {
     return { present: true, ok: false, reason: "escaping_cwd" };
   }
-  if (hasSymlinkComponent(resolvedCwd, workspace.real)) {
+  const componentCheck = inspectPathComponents(resolvedCwd, workspace.real);
+  if (componentCheck === "linked") {
     return { present: true, ok: false, reason: "linked_cwd" };
   }
+  if (componentCheck === "invalid") {
+    return { present: true, ok: false, reason: "ambiguous_cwd" };
+  }
 
-  const stat = fs.lstatSync(resolvedCwd, { throwIfNoEntry: false });
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.lstatSync(resolvedCwd, { throwIfNoEntry: false });
+  } catch {
+    return { present: true, ok: false, reason: "ambiguous_cwd" };
+  }
   if (!stat || !stat.isDirectory()) {
     return { present: true, ok: false, reason: "ambiguous_cwd" };
   }
@@ -411,14 +422,7 @@ function resolveShellSubject(
     return { ok: false, reason: "shell_conflicting_input" };
   }
 
-  const commandValues: unknown[] = [];
-  if (isRecord(request.rawInput)) {
-    for (const [key, value] of Object.entries(request.rawInput)) {
-      if (value !== undefined && SHELL_INPUT_KEYS.has(key.toLowerCase())) {
-        commandValues.push(value);
-      }
-    }
-  }
+  const commandValues = collectDefinedValues(request.rawInput, SHELL_INPUT_KEYS);
 
   if (commandValues.length > 1) {
     return { ok: false, reason: "shell_conflicting_command" };
@@ -475,7 +479,7 @@ function extractFilePaths(request: DriverPermissionProposal): { paths: string[];
     for (const item of request.content) {
       if (item.kind === "diff") {
         const trimmed = item.path.trim();
-        if (!trimmed) {
+        if (!trimmed || trimmed.includes("\0")) {
           hasInvalid = true;
         } else {
           paths.push(trimmed);
@@ -484,14 +488,11 @@ function extractFilePaths(request: DriverPermissionProposal): { paths: string[];
     }
   }
 
-  if (isRecord(request.rawInput)) {
-    for (const [key, value] of Object.entries(request.rawInput)) {
-      if (value === undefined || !PATH_INPUT_KEYS.has(key.toLowerCase())) continue;
-      if (typeof value !== "string" || !value.trim()) {
-        hasInvalid = true;
-      } else {
-        paths.push(value.trim());
-      }
+  for (const value of collectDefinedValues(request.rawInput, PATH_INPUT_KEYS)) {
+    if (typeof value !== "string" || !value.trim() || value.includes("\0")) {
+      hasInvalid = true;
+    } else {
+      paths.push(value.trim());
     }
   }
 
@@ -528,7 +529,7 @@ function resolveFileTargetInternal(
     return { ok: false, reason: "invalid_workspace" };
   }
 
-  const cwdResult = resolveExplicitCwd(request, workspaceDir);
+  const cwdResult = resolveExplicitCwd(request, workspaceDir, workspace);
   if (cwdResult.present) {
     if (!cwdResult.ok) {
       return { ok: false, reason: cwdResult.reason };
@@ -555,8 +556,12 @@ function resolveFileTargetInternal(
     return { ok: false, reason: "ambiguous_path" };
   }
 
-  if (hasSymlinkComponent(resolvedPath, workspace.real)) {
+  const componentCheck = inspectPathComponents(resolvedPath, workspace.real);
+  if (componentCheck === "linked") {
     return { ok: false, reason: "linked_path" };
+  }
+  if (componentCheck === "invalid") {
+    return { ok: false, reason: "ambiguous_path" };
   }
 
   let existingParent = path.dirname(resolvedPath);

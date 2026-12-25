@@ -2162,6 +2162,27 @@ describe("probe workspace and permission target checks", () => {
       ).toEqual({ ok: false, reason: "ambiguous_cwd" });
       expect(
         resolveSupervisedPermissionSubject(
+          makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "regular.txt/sub" } }),
+          ws,
+          { allowShell: true },
+        ),
+      ).toEqual({ ok: false, reason: "ambiguous_cwd" });
+      expect(
+        resolveSupervisedPermissionSubject(
+          makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "bad\0dir" } }),
+          ws,
+          { allowShell: true },
+        ),
+      ).toEqual({ ok: false, reason: "ambiguous_cwd" });
+      expect(
+        resolvePermissionTarget(makeReq({ name: "write_file", rawInput: { path: "regular.txt/sub/file.txt" } }), ws),
+      ).toEqual({ ok: false, reason: "ambiguous_path" });
+      expect(resolvePermissionTarget(makeReq({ name: "write_file", rawInput: { path: "bad\0.txt" } }), ws)).toEqual({
+        ok: false,
+        reason: "ambiguous_path",
+      });
+      expect(
+        resolveSupervisedPermissionSubject(
           makeReq({ name: "search_web", rawInput: { query: "x", cwd: "linked-dir" } }),
           ws,
           { allowedTools: ["search_web"] },
