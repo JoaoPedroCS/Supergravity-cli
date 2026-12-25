@@ -269,7 +269,7 @@ function classifySinglePath(rawPath: string): {
       list.push("orchestrator-eval");
     } else if (rel === "scripts/mcp-probe.mjs") {
       list.push("mcp-probe");
-    } else if (rel === "scripts/test-shard.mjs") {
+    } else if (rel === "scripts/test-shard.mjs" || rel === "scripts/lib/async-pool.ts") {
       list.push("policy-harness-tests");
     } else if (
       rel === "scripts/headless-runner.ts" ||

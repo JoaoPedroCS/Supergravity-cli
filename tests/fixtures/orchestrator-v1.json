@@ -53,12 +53,12 @@
   ],
   "lifecycle": {
     "backgroundFollowUp": [
-      "Use delegate_task in background mode to have a Builder run sleep 30 and then report READY. Return the task ID immediately without waiting.",
+      "Use delegate_task in background mode to have a Builder run sleep 12 and then report READY. Return the task ID immediately without waiting.",
       "Reply only with PARENT. Leave the Builder running.",
       "Use task_status for that task ID and tell me the Builder's result."
     ],
     "backgroundCancel": [
-      "Use delegate_task in background mode to have a Builder run sleep 30 and then report READY. Return the task ID immediately without waiting."
+      "Use delegate_task in background mode to have a Builder run sleep 12 and then report READY. Return the task ID immediately without waiting."
     ],
     "keepalivePreemption": [
       "Delegate a read-only review of README.md to a Builder.",

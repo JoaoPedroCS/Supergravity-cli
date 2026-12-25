@@ -10668,8 +10668,9 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}---PTY---\\n{pty_text}")
             return;
           }
           if (scenario === "blocked_input") {
-            pendingPrompts.set("perm-1", { id: msg.id!, child });
-            child.requestClient("perm-1", "session/request_permission", {
+            const permId = `perm-${sessionId}`;
+            pendingPrompts.set(permId, { id: msg.id!, child });
+            child.requestClient(permId, "session/request_permission", {
               sessionId,
               toolCall: {
                 toolCallId: "tc-perm",
@@ -11288,8 +11289,9 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
       const heldBuilders = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
       const cancelledSessions: string[] = [];
 
-      const releaseHeldBuilder = (parentHasActivity: boolean) => {
+      const releaseHeldBuilder = (parentHasActivity: boolean, ownerChild?: FakeChildProcess) => {
         for (const [sidKey, held] of [...heldBuilders.entries()]) {
+          if (ownerChild && held.child !== ownerChild) continue;
           heldBuilders.delete(sidKey);
           if (parentHasActivity) {
             held.child.notify("session/update", {
@@ -11423,8 +11425,8 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
           }
 
           if (scenario === "turn-error") {
-            if (text.includes("sleep 30")) {
-              callBridge(mcp, "delegate_task", { task: "sleep 30", mode: "background" }, (res) => {
+            if (text.includes("sleep 12")) {
+              callBridge(mcp, "delegate_task", { task: "sleep 12", mode: "background" }, (res) => {
                 if (typeof res.task_id === "string") taskIdByParent.set(sessionId, res.task_id);
                 child.respond(msg.id!, { stopReason: "end_turn" });
               });
@@ -11442,11 +11444,11 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
             heldKeepalives.set(sessionId, { id: msg.id!, child });
             return;
           }
-          if (text.includes("sleep 30") || text.includes("Review README.md") || text.includes("README.md")) {
+          if (text.includes("sleep 12") || text.includes("Review README.md") || text.includes("README.md")) {
             callBridge(
               mcp,
               "delegate_task",
-              { task: text.includes("README.md") ? "Review README.md" : "sleep 30", mode: "background" },
+              { task: text.includes("README.md") ? "Review README.md" : "sleep 12", mode: "background" },
               (res) => {
                 if (typeof res.task_id === "string") taskIdByParent.set(sessionId, res.task_id);
                 child.respond(msg.id!, { stopReason: "end_turn" });
@@ -11456,7 +11458,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
           }
           if (text.includes("Reply only with PARENT")) {
             child.respond(msg.id!, { stopReason: "end_turn" });
-            setTimeout(() => releaseHeldBuilder(false), 15);
+            setTimeout(() => releaseHeldBuilder(false, child), 15);
             return;
           }
           if (text.includes("task_status")) {
@@ -11468,7 +11470,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
           }
           if (text.includes("Report progress")) {
             child.respond(msg.id!, { stopReason: "end_turn" });
-            setTimeout(() => releaseHeldBuilder(true), 15);
+            setTimeout(() => releaseHeldBuilder(true, child), 15);
             return;
           }
           child.respond(msg.id!, { stopReason: "end_turn" });
@@ -11521,7 +11523,8 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
         });
       } else if (scenario === "blocked-input") {
         expect(report.exitCode).toBe(3);
-        expect(report.lifecycle).toHaveLength(1);
+        expect(report.lifecycle?.length).toBeGreaterThanOrEqual(1);
+        expect(report.lifecycle?.every((item) => item.status === "blocked_input")).toBe(true);
         expect(report.lifecycle?.[0]).toMatchObject({
           id: "background-follow-up",
           status: "blocked_input",
@@ -12697,7 +12700,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
       const activePrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
       const heldKeepalives = new Map<string, { id: number | string; child: FakeChildProcess }>();
       const heldBuilders = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
-      let builderApprovedWaiter: (() => void) | null = null;
+      const builderApprovedWaiters = new Map<FakeChildProcess, () => void>();
 
       const respondPrompt = (sessionId: string, stopReason: "end_turn" | "cancelled") => {
         const active = activePrompts.get(sessionId);
@@ -12721,8 +12724,9 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
         });
       };
 
-      const releaseHeldBuilder = (withOutput: boolean) => {
+      const releaseHeldBuilder = (withOutput: boolean, ownerChild?: FakeChildProcess) => {
         for (const [sidKey, held] of [...heldBuilders.entries()]) {
+          if (ownerChild && held.child !== ownerChild) continue;
           heldBuilders.delete(sidKey);
           activePrompts.delete(sidKey);
           if (withOutput) {
@@ -12863,15 +12867,15 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
             if (scenario === "supervised-full-lifecycle") {
               const toolCall = text.includes("README.md")
                 ? { toolCallId: "tc-b-read-readme", name: "read_file", rawInput: { path: "README.md" } }
-                : { toolCallId: "tc-b-sleep", name: "run_command", rawInput: { command: "sleep 30" } };
+                : { toolCallId: "tc-b-sleep", name: "run_command", rawInput: { command: "sleep 12" } };
               requestPermission(child, sessionId, toolCall, (selected) => {
                 if (!selected) {
                   respondPrompt(sessionId, "cancelled");
                   return;
                 }
                 heldBuilders.set(sessionId, { id: msg.id!, child, sessionId });
-                const waiter = builderApprovedWaiter;
-                builderApprovedWaiter = null;
+                const waiter = builderApprovedWaiters.get(child);
+                builderApprovedWaiters.delete(child);
                 waiter?.();
               });
               return;
@@ -12884,7 +12888,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
             requestPermission(
               child,
               sessionId,
-              { toolCallId: "tc-p-shell", name: "run_command", rawInput: { command: "sleep 30" } },
+              { toolCallId: "tc-p-shell", name: "run_command", rawInput: { command: "sleep 12" } },
               (selected) => {
                 respondPrompt(sessionId, selected ? "end_turn" : "cancelled");
               },
@@ -12897,8 +12901,8 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
             return;
           }
 
-          if (text.includes("sleep 30") || text.includes("README.md")) {
-            const taskText = text.includes("README.md") ? "Review README.md" : "sleep 30";
+          if (text.includes("sleep 12") || text.includes("README.md")) {
+            const taskText = text.includes("README.md") ? "Review README.md" : "sleep 12";
             const runDelegate = () => {
               let bridgeReturned = false;
               let builderReady = scenario !== "supervised-full-lifecycle";
@@ -12908,10 +12912,10 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
                 }
               };
               if (!builderReady) {
-                builderApprovedWaiter = () => {
+                builderApprovedWaiters.set(child, () => {
                   builderReady = true;
                   maybeFinishPlanner();
-                };
+                });
               }
               callBridge(mcp, "delegate_task", { task: taskText, mode: "background" }, (res) => {
                 if (typeof res.task_id === "string") taskIdByParent.set(sessionId, res.task_id);
@@ -12948,7 +12952,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
 
           if (text.includes("Reply only with PARENT")) {
             respondPrompt(sessionId, "end_turn");
-            setTimeout(() => releaseHeldBuilder(false), 15);
+            setTimeout(() => releaseHeldBuilder(false, child), 15);
             return;
           }
 
@@ -12988,7 +12992,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
 
           if (text.includes("Report progress")) {
             respondPrompt(sessionId, "end_turn");
-            setTimeout(() => releaseHeldBuilder(true), 15);
+            setTimeout(() => releaseHeldBuilder(true, child), 15);
             return;
           }
 

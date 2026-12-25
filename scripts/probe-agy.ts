@@ -128,16 +128,26 @@ export async function runAgyProbe(argv: readonly string[], options: ProbeOptions
   const version = availability.version;
   const cwd = await mkdtemp(path.join(os.tmpdir(), "sgy-probe-"));
   try {
-    const acp = await probeSession(cwd, options);
-    const quota = await probeQuotaSummary(quotaEnabled, version, options.spawnFn);
-    const remote = await (options.remote ?? probeRemoteSummary)();
-    const fileChecks = checkFiles
-      ? await runFileWriteChecks({
-          ...(options.spawnFn ? { spawnFn: options.spawnFn } : {}),
-          ...(version ? { agyVersion: version } : {}),
-          ...options.fileCheckOptions,
-        })
-      : undefined;
+    const [acpRes, quotaRes, remoteRes, fileChecksRes] = await Promise.allSettled([
+      probeSession(cwd, options),
+      probeQuotaSummary(quotaEnabled, version, options.spawnFn),
+      (options.remote ?? probeRemoteSummary)(),
+      checkFiles
+        ? runFileWriteChecks({
+            ...(options.spawnFn ? { spawnFn: options.spawnFn } : {}),
+            ...(version ? { agyVersion: version } : {}),
+            ...options.fileCheckOptions,
+          })
+        : Promise.resolve(undefined),
+    ]);
+    if (acpRes.status === "rejected") throw acpRes.reason;
+    if (quotaRes.status === "rejected") throw quotaRes.reason;
+    if (remoteRes.status === "rejected") throw remoteRes.reason;
+    if (fileChecksRes.status === "rejected") throw fileChecksRes.reason;
+    const acp = acpRes.value;
+    const quota = quotaRes.value;
+    const remote = remoteRes.value;
+    const fileChecks = fileChecksRes.value;
     const failed = ["error", "auth", "timeout"].includes(quota.state) || remote === "timeout";
     const exitCode =
       fileChecks?.status === "blocked_input" ? 3 : failed || (fileChecks && fileChecks.status !== "ok") ? 1 : 0;

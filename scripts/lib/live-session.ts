@@ -761,6 +761,7 @@ export interface TerminalPermissionSupervisorOptions {
   allowedRelativePaths?: readonly string[];
   permissionPolicy?: SupervisedPermissionPolicyResolver;
   isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
+  permissionLock?: { run<T>(fn: () => Promise<T>): Promise<T> };
   input?: TtyReadable;
   output?: TtyWritable;
   timeoutMs?: number;
@@ -827,75 +828,82 @@ export function createTerminalPermissionSupervisor(
       return { action: "refuse", reason: `Rejected permission target: ${resolution.reason}` };
     }
 
-    if (input.destroyed || input.readableEnded) {
-      emitAutoRefusal(output, request, "input_closed");
-      return { action: "refuse", reason: "Terminal input closed before permission decision" };
-    }
+    const promptUser = async (): Promise<DriverPermissionDecision> => {
+      if (options.signal?.aborted) {
+        return { action: "refuse", reason: "Permission supervisor aborted" };
+      }
+      if (input.destroyed || input.readableEnded) {
+        emitAutoRefusal(output, request, "input_closed");
+        return { action: "refuse", reason: "Terminal input closed before permission decision" };
+      }
 
-    drainBufferedInput(input);
-    const challenge = crypto.randomBytes(3).toString("hex");
-    const wasFlowing = input.readableFlowing === true;
+      drainBufferedInput(input);
+      const challenge = crypto.randomBytes(3).toString("hex");
+      const wasFlowing = input.readableFlowing === true;
 
-    return await new Promise<DriverPermissionDecision>((resolve) => {
-      let buffer = "";
-      let settled = false;
+      return await new Promise<DriverPermissionDecision>((resolve) => {
+        let buffer = "";
+        let settled = false;
 
-      const finish = (decision: DriverPermissionDecision) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        input.removeListener("data", onData);
-        input.removeListener("end", onClose);
-        input.removeListener("close", onClose);
-        input.removeListener("error", onClose);
-        options.signal?.removeEventListener("abort", onAbort);
+        const finish = (decision: DriverPermissionDecision) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          input.removeListener("data", onData);
+          input.removeListener("end", onClose);
+          input.removeListener("close", onClose);
+          input.removeListener("error", onClose);
+          options.signal?.removeEventListener("abort", onAbort);
+          if (!wasFlowing) {
+            input.pause?.();
+            input.unref?.();
+          }
+          resolve(decision);
+        };
+
+        const onData = (chunk: Buffer | string) => {
+          buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+          const nl = buffer.indexOf("\n");
+          if (nl === -1) return;
+          const answer = buffer.slice(0, nl).replace(/\r$/, "").trim().toLowerCase();
+          if (answer === challenge) {
+            finish({ action: "approve", optionId: allowOnce.optionId });
+          } else {
+            finish({ action: "refuse", reason: "Permission request refused by terminal supervisor" });
+          }
+        };
+
+        const onClose = () => {
+          finish({ action: "refuse", reason: "Terminal input closed before permission decision" });
+        };
+
+        const onAbort = () => {
+          finish({ action: "refuse", reason: "Permission supervisor aborted" });
+        };
+
+        const timer = setTimeout(() => {
+          finish({ action: "refuse", reason: `Terminal permission prompt timed out after ${timeoutMs}ms` });
+        }, timeoutMs);
+        timer.unref?.();
+
+        input.on("data", onData);
+        input.once("end", onClose);
+        input.once("close", onClose);
+        input.once("error", onClose);
+        options.signal?.addEventListener("abort", onAbort, { once: true });
         if (!wasFlowing) {
-          input.pause?.();
-          input.unref?.();
+          input.ref?.();
         }
-        resolve(decision);
-      };
-
-      const onData = (chunk: Buffer | string) => {
-        buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-        const nl = buffer.indexOf("\n");
-        if (nl === -1) return;
-        const answer = buffer.slice(0, nl).replace(/\r$/, "").trim().toLowerCase();
-        if (answer === challenge) {
-          finish({ action: "approve", optionId: allowOnce.optionId });
-        } else {
-          finish({ action: "refuse", reason: "Permission request refused by terminal supervisor" });
+        input.resume?.();
+        try {
+          output.write(formatPermissionPrompt(request, resolution.subject, challenge));
+        } catch {
+          finish({ action: "refuse", reason: "Terminal output closed before permission decision" });
         }
-      };
+      });
+    };
 
-      const onClose = () => {
-        finish({ action: "refuse", reason: "Terminal input closed before permission decision" });
-      };
-
-      const onAbort = () => {
-        finish({ action: "refuse", reason: "Permission supervisor aborted" });
-      };
-
-      const timer = setTimeout(() => {
-        finish({ action: "refuse", reason: `Terminal permission prompt timed out after ${timeoutMs}ms` });
-      }, timeoutMs);
-      timer.unref?.();
-
-      input.on("data", onData);
-      input.once("end", onClose);
-      input.once("close", onClose);
-      input.once("error", onClose);
-      options.signal?.addEventListener("abort", onAbort, { once: true });
-      if (!wasFlowing) {
-        input.ref?.();
-      }
-      input.resume?.();
-      try {
-        output.write(formatPermissionPrompt(request, resolution.subject, challenge));
-      } catch {
-        finish({ action: "refuse", reason: "Terminal output closed before permission decision" });
-      }
-    });
+    return options.permissionLock ? await options.permissionLock.run(promptUser) : await promptUser();
   };
 
   return (request) => {
@@ -913,6 +921,7 @@ export interface LiveDriverBuildOptions extends SessionDriverOptions {
   allowedRelativePaths?: readonly string[];
   permissionPolicy?: SupervisedPermissionPolicyResolver;
   isSessionAllowed?: (request: DriverPermissionProposal) => boolean;
+  permissionLock?: { run<T>(fn: () => Promise<T>): Promise<T> };
   input?: TtyReadable;
   output?: TtyWritable;
   supervisorSignal?: AbortSignal;
@@ -931,6 +940,7 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
     allowedRelativePaths,
     permissionPolicy,
     isSessionAllowed,
+    permissionLock,
     input,
     output,
     supervisorSignal,
@@ -950,6 +960,7 @@ export function buildLiveDriverOptions(options: LiveDriverBuildOptions = {}): Se
           ...(allowedRelativePaths ? { allowedRelativePaths } : {}),
           ...(permissionPolicy !== undefined ? { permissionPolicy } : {}),
           ...(isSessionAllowed ? { isSessionAllowed } : {}),
+          ...(permissionLock ? { permissionLock } : {}),
           ...(input ? { input } : {}),
           ...(output ? { output } : {}),
           ...(supervisorSignal ? { signal: supervisorSignal } : {}),

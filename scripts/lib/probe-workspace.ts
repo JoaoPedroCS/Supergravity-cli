@@ -7,6 +7,7 @@ import { AcpClient } from "../../src/acp/client.js";
 import { resolveLaunchFolders } from "../../src/acp/workspace.js";
 import { runGit } from "../../src/git/git-command.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
+import { createAsyncLock, runWithConcurrency } from "./async-pool.js";
 import { withLiveDriver, type TtyReadable, type TtyWritable } from "./live-session.js";
 import type { DriverPermissionDecisionCallback } from "./session-driver.js";
 
@@ -201,99 +202,121 @@ export interface FileWriteCheckOptions {
   waitTimeoutMs?: number;
   permissionDecisionTimeoutMs?: number;
   agyVersion?: string;
+  concurrency?: number;
 }
 
 export async function runFileWriteChecks(options: FileWriteCheckOptions = {}): Promise<FileWriteCheckReport> {
-  const cases: FileCheckCaseResult[] = [];
   const locations: readonly ProbeLocation[] = ["root", "subfolder", "worktree"];
+  const concurrency = options.concurrency ?? locations.length;
+  const envLock = createAsyncLock();
+  const ttyLock = createAsyncLock();
+  let gitUnavailable = false;
+  let blockedInputSeen = false;
 
-  for (const caseId of locations) {
-    const fixture = await createProbeGitFixture(options.runGitImpl ? { runGitImpl: options.runGitImpl } : {});
-    if (!fixture.available) {
-      return { status: "git_unavailable", cases: [] };
-    }
-
-    const { rootDir, subDir, worktreeDir, inheritedGitEnv } = fixture;
-    const targetDir = caseId === "root" ? rootDir : caseId === "subfolder" ? subDir : worktreeDir;
-    const expectedProjectRoot = caseId === "worktree" ? worktreeDir : rootDir;
-
-    try {
-      const resolved = await resolveWithInheritedGitEnv(targetDir, inheritedGitEnv);
-      let driverLaunchFolderMatches = false;
-      let sessionCwdMatches = false;
-      let blockedInput = false;
-      let caseError: string | undefined;
-
-      await withLiveDriver(
-        {
-          cwd: rootDir,
-          env: inheritedGitEnv,
-          workspaceDir: targetDir,
-          allowedRelativePaths: [PROBE_FILE_NAME],
-          ...(options.input ? { input: options.input } : {}),
-          ...(options.output ? { output: options.output } : {}),
-          ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
-          bounds: {
-            ...(options.waitTimeoutMs !== undefined ? { waitTimeoutMs: options.waitTimeoutMs } : {}),
-            ...(options.permissionDecisionTimeoutMs !== undefined
-              ? { permissionDecisionTimeoutMs: options.permissionDecisionTimeoutMs }
-              : {}),
-          },
-          bootstrapDeps: {
-            checkAgyAvailability: async () => ({
-              ok: true as const,
-              ...(options.agyVersion ? { version: options.agyVersion } : {}),
-            }),
-            ...(options.spawnFn
-              ? { createClient: (clientOpts) => new AcpClient({ ...clientOpts, spawnFn: options.spawnFn! }) }
-              : {}),
-          },
-        },
-        async (driver, started) => {
-          driverLaunchFolderMatches = started.launchFolder === rootDir && started.workspaceRoot === rootDir;
-          let targetSessionId = started.sessionId;
-          if (caseId !== "root") {
-            targetSessionId = await driver.createSession({ cwd: targetDir });
-          }
-          const session = driver.getSession(targetSessionId);
-          sessionCwdMatches = session?.cwd === targetDir;
-
-          const turn = await driver.send(PROBE_FILE_PROMPT, { sessionId: targetSessionId });
-          if (turn.blockedInput || driver.getBlockedInput()) {
-            blockedInput = true;
-          } else if (turn.error) {
-            caseError = sanitizeProbeError(turn.error);
-          }
-        },
-      );
-
-      const disk = inspectProbeDiskLocations({ rootDir, subDir, worktreeDir });
-      const expectedWritten = disk.observedWrites.some(
-        (entry) => entry.location === caseId && entry.regularFile && entry.matchesWord,
-      );
-      const misplaced = disk.observedWrites.filter((entry) => entry.location !== caseId).map((entry) => entry.location);
-
-      cases.push({
-        caseId,
-        resolution: {
-          expectedSessionFolderMatches: resolved.sessionFolder === targetDir,
-          expectedProjectRootMatches: resolved.projectRoot === expectedProjectRoot,
-          driverLaunchFolderMatches,
-          sessionCwdMatches,
-        },
-        expectedWritten,
-        observedWrites: disk.observedWrites,
-        misplaced,
-        ...(blockedInput ? { blockedInput: true } : {}),
-        ...(caseError ? { error: caseError } : {}),
-      });
-
-      if (blockedInput) {
-        return { status: "blocked_input", cases };
+  const rawResults = await runWithConcurrency(
+    locations,
+    concurrency,
+    async (caseId): Promise<FileCheckCaseResult | null> => {
+      const fixture = await createProbeGitFixture(options.runGitImpl ? { runGitImpl: options.runGitImpl } : {});
+      if (!fixture.available) {
+        gitUnavailable = true;
+        return null;
       }
-    } finally {
-      await fixture.cleanup();
-    }
+
+      const { rootDir, subDir, worktreeDir, inheritedGitEnv } = fixture;
+      const targetDir = caseId === "root" ? rootDir : caseId === "subfolder" ? subDir : worktreeDir;
+      const expectedProjectRoot = caseId === "worktree" ? worktreeDir : rootDir;
+
+      try {
+        const resolved = await envLock.run(() => resolveWithInheritedGitEnv(targetDir, inheritedGitEnv));
+        let driverLaunchFolderMatches = false;
+        let sessionCwdMatches = false;
+        let blockedInput = false;
+        let caseError: string | undefined;
+
+        await withLiveDriver(
+          {
+            cwd: rootDir,
+            env: inheritedGitEnv,
+            workspaceDir: targetDir,
+            allowedRelativePaths: [PROBE_FILE_NAME],
+            permissionLock: ttyLock,
+            ...(options.input ? { input: options.input } : {}),
+            ...(options.output ? { output: options.output } : {}),
+            ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
+            bounds: {
+              ...(options.waitTimeoutMs !== undefined ? { waitTimeoutMs: options.waitTimeoutMs } : {}),
+              ...(options.permissionDecisionTimeoutMs !== undefined
+                ? { permissionDecisionTimeoutMs: options.permissionDecisionTimeoutMs }
+                : {}),
+            },
+            bootstrapDeps: {
+              checkAgyAvailability: async () => ({
+                ok: true as const,
+                ...(options.agyVersion ? { version: options.agyVersion } : {}),
+              }),
+              ...(options.spawnFn
+                ? { createClient: (clientOpts) => new AcpClient({ ...clientOpts, spawnFn: options.spawnFn! }) }
+                : {}),
+            },
+          },
+          async (driver, started) => {
+            driverLaunchFolderMatches = started.launchFolder === rootDir && started.workspaceRoot === rootDir;
+            let targetSessionId = started.sessionId;
+            if (caseId !== "root") {
+              targetSessionId = await driver.createSession({ cwd: targetDir });
+            }
+            const session = driver.getSession(targetSessionId);
+            sessionCwdMatches = session?.cwd === targetDir;
+
+            const turn = await driver.send(PROBE_FILE_PROMPT, { sessionId: targetSessionId });
+            if (turn.blockedInput || driver.getBlockedInput()) {
+              blockedInput = true;
+            } else if (turn.error) {
+              caseError = sanitizeProbeError(turn.error);
+            }
+          },
+        );
+
+        const disk = inspectProbeDiskLocations({ rootDir, subDir, worktreeDir });
+        const expectedWritten = disk.observedWrites.some(
+          (entry) => entry.location === caseId && entry.regularFile && entry.matchesWord,
+        );
+        const misplaced = disk.observedWrites
+          .filter((entry) => entry.location !== caseId)
+          .map((entry) => entry.location);
+
+        if (blockedInput) {
+          blockedInputSeen = true;
+        }
+
+        return {
+          caseId,
+          resolution: {
+            expectedSessionFolderMatches: resolved.sessionFolder === targetDir,
+            expectedProjectRootMatches: resolved.projectRoot === expectedProjectRoot,
+            driverLaunchFolderMatches,
+            sessionCwdMatches,
+          },
+          expectedWritten,
+          observedWrites: disk.observedWrites,
+          misplaced,
+          ...(blockedInput ? { blockedInput: true } : {}),
+          ...(caseError ? { error: caseError } : {}),
+        };
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+    { shouldStop: () => gitUnavailable || blockedInputSeen },
+  );
+
+  if (gitUnavailable) {
+    return { status: "git_unavailable", cases: [] };
+  }
+  const cases = rawResults.filter((c): c is FileCheckCaseResult => c !== undefined && c !== null);
+  if (cases.some((c) => c.blockedInput)) {
+    return { status: "blocked_input", cases };
   }
 
   if (cases.some((c) => c.error)) {

@@ -25,6 +25,7 @@ import type {
 import { errorMessage, isRecord } from "../src/util/guards.js";
 import { stripTerminalControls } from "../src/util/terminal-text.js";
 import fixtureData from "../tests/fixtures/orchestrator-v1.json" with { type: "json" };
+import { createAsyncLock, orderByLpt, runWithConcurrency, type AsyncLock } from "./lib/async-pool.js";
 import {
   LIVE_WAIT_TIMEOUT_MS,
   resolvePermissionTarget,
@@ -131,6 +132,8 @@ export interface LifecycleCaseResult {
   error?: string;
 }
 
+export const DEFAULT_EVAL_CONCURRENCY = 4;
+
 export interface OrchestratorEvalOptions {
   check?: typeof checkAgyAvailability;
   spawnFn?: typeof spawn;
@@ -140,6 +143,7 @@ export interface OrchestratorEvalOptions {
   onPermissionRequest?: DriverPermissionDecisionCallback;
   waitTimeoutMs?: number;
   permissionDecisionTimeoutMs?: number;
+  concurrency?: number;
 }
 
 export interface OrchestratorEvalReport {
@@ -608,11 +612,18 @@ async function waitForOutstandingTasks(
   return { blocked: true };
 }
 
+function evalCaseWeight(entry: FixtureCase): number {
+  if (entry.group === "explicit") return 3;
+  if (entry.group === "six_prompts") return 2;
+  return 1;
+}
+
 async function runSingleCase(
   entry: FixtureCase,
   profile: EvalProfile,
   agyVersion: string | undefined,
   options: OrchestratorEvalOptions,
+  ttyLock: AsyncLock,
 ): Promise<CaseEvidence> {
   const startedAt = Date.now();
   const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), `sgy-eval-${entry.id}-`)));
@@ -673,6 +684,7 @@ async function runSingleCase(
         ...(options.input ? { input: options.input } : {}),
         ...(options.output ? { output: options.output } : {}),
         ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
+        permissionLock: ttyLock,
         settings: {
           role: "planner",
           modelId: profile.plannerModel,
@@ -904,10 +916,12 @@ async function runLifecycleCases(
   profile: EvalProfile,
   agyVersion: string | undefined,
   options: OrchestratorEvalOptions,
+  ttyLock: AsyncLock,
+  concurrency: number,
 ): Promise<LifecycleCaseResult[]> {
-  const results: LifecycleCaseResult[] = [];
   const lifecycle = fixtureData.lifecycle;
   const waitBudgetMs = options.waitTimeoutMs ?? LIVE_WAIT_TIMEOUT_MS;
+  let anyBlocked = false;
 
   const makeDriverOpts = (
     caseDir: string,
@@ -917,6 +931,7 @@ async function runLifecycleCases(
     cwd: caseDir,
     workspaceDir: caseDir,
     permissionPolicy,
+    permissionLock: ttyLock,
     ...(options.input ? { input: options.input } : {}),
     ...(options.output ? { output: options.output } : {}),
     ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
@@ -952,7 +967,7 @@ async function runLifecycleCases(
     },
   });
 
-  {
+  const runFollowUp = async (): Promise<LifecycleCaseResult> => {
     const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), "sgy-eval-bg-followup-")));
     const unobserved: string[] = [];
     let blocked = false;
@@ -1116,6 +1131,7 @@ async function runLifecycleCases(
           }
         },
       );
+      if (blocked) anyBlocked = true;
       const status: LifecycleCaseResult["status"] = blocked
         ? "blocked_input"
         : turnError
@@ -1125,7 +1141,7 @@ async function runLifecycleCases(
             : unobserved.length > 0
               ? "incomplete"
               : "ok";
-      results.push({
+      return {
         id: "background-follow-up",
         status,
         parentReleasedBeforeFollowUp,
@@ -1134,10 +1150,10 @@ async function runLifecycleCases(
         taskStatusMatchedId,
         unobservedTransitions: unobserved,
         ...(turnError ? { error: turnError } : settingsError ? { error: settingsError } : {}),
-      });
-      if (blocked) return results;
+      };
     } catch (error) {
-      results.push({
+      if (blocked) anyBlocked = true;
+      return {
         id: "background-follow-up",
         status: blocked
           ? "blocked_input"
@@ -1146,14 +1162,13 @@ async function runLifecycleCases(
             : "error",
         unobservedTransitions: unobserved,
         ...(blocked ? {} : { error: sanitizeSnippet(errorMessage(error)) }),
-      });
-      if (blocked) return results;
+      };
     } finally {
       await rm(caseDir, { recursive: true, force: true });
     }
-  }
+  };
 
-  {
+  const runCancel = async (): Promise<LifecycleCaseResult> => {
     const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), "sgy-eval-bg-cancel-")));
     const unobserved: string[] = [];
     let blocked = false;
@@ -1241,6 +1256,7 @@ async function runLifecycleCases(
           }
         },
       );
+      if (blocked) anyBlocked = true;
       const status: LifecycleCaseResult["status"] = blocked
         ? "blocked_input"
         : turnError
@@ -1250,16 +1266,16 @@ async function runLifecycleCases(
             : unobserved.length > 0
               ? "incomplete"
               : "ok";
-      results.push({
+      return {
         id: "background-cancel",
         status,
         cancelledTerminalStatus,
         unobservedTransitions: unobserved,
         ...(turnError ? { error: turnError } : settingsError ? { error: settingsError } : {}),
-      });
-      if (blocked) return results;
+      };
     } catch (error) {
-      results.push({
+      if (blocked) anyBlocked = true;
+      return {
         id: "background-cancel",
         status: blocked
           ? "blocked_input"
@@ -1268,14 +1284,13 @@ async function runLifecycleCases(
             : "error",
         unobservedTransitions: unobserved,
         ...(blocked ? {} : { error: sanitizeSnippet(errorMessage(error)) }),
-      });
-      if (blocked) return results;
+      };
     } finally {
       await rm(caseDir, { recursive: true, force: true });
     }
-  }
+  };
 
-  {
+  const runKeepalive = async (): Promise<LifecycleCaseResult> => {
     const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), "sgy-eval-keepalive-")));
     fs.writeFileSync(path.join(caseDir, "README.md"), "# Keepalive probe\n", "utf8");
     const unobserved: string[] = [];
@@ -1450,6 +1465,7 @@ async function runLifecycleCases(
           }
         },
       );
+      if (blocked) anyBlocked = true;
       const status: LifecycleCaseResult["status"] = blocked
         ? "blocked_input"
         : turnError
@@ -1459,7 +1475,7 @@ async function runLifecycleCases(
             : unobserved.length > 0
               ? "incomplete"
               : "ok";
-      results.push({
+      return {
         id: "keepalive-preemption",
         status,
         keepaliveStarted,
@@ -1467,9 +1483,10 @@ async function runLifecycleCases(
         builderContinuedDuringKeepalive,
         unobservedTransitions: unobserved,
         ...(turnError ? { error: turnError } : settingsError ? { error: settingsError } : {}),
-      });
+      };
     } catch (error) {
-      results.push({
+      if (blocked) anyBlocked = true;
+      return {
         id: "keepalive-preemption",
         status: blocked
           ? "blocked_input"
@@ -1478,13 +1495,15 @@ async function runLifecycleCases(
             : "error",
         unobservedTransitions: unobserved,
         ...(blocked ? {} : { error: sanitizeSnippet(errorMessage(error)) }),
-      });
+      };
     } finally {
       await rm(caseDir, { recursive: true, force: true });
     }
-  }
+  };
 
-  return results;
+  const tasks = [runFollowUp, runCancel, runKeepalive];
+  const raw = await runWithConcurrency(tasks, concurrency, (task) => task(), { shouldStop: () => anyBlocked });
+  return raw.filter((item): item is LifecycleCaseResult => item !== undefined);
 }
 
 export async function runOrchestratorEval(
@@ -1495,8 +1514,10 @@ export async function runOrchestratorEval(
   let checkReadiness = false;
   let includeLifecycle = false;
   let emitReceipt = false;
+  let cliConcurrency: number | undefined;
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
     if (arg === "--hydrogen-high" && !hydrogenHigh) {
       hydrogenHigh = true;
     } else if (arg === "--check-readiness" && !checkReadiness) {
@@ -1505,9 +1526,21 @@ export async function runOrchestratorEval(
       includeLifecycle = true;
     } else if (arg === "--receipt" && !emitReceipt) {
       emitReceipt = true;
+    } else if (arg === "--concurrency" || arg.startsWith("--concurrency=")) {
+      const raw = arg === "--concurrency" ? argv[++i] : arg.slice("--concurrency=".length);
+      const parsed = raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isInteger(parsed) || parsed < 1 || cliConcurrency !== undefined) {
+        return { exitCode: 2, error: "invalid_invocation" };
+      }
+      cliConcurrency = parsed;
     } else {
       return { exitCode: 2, error: "invalid_invocation" };
     }
+  }
+
+  const concurrency = options.concurrency ?? cliConcurrency ?? DEFAULT_EVAL_CONCURRENCY;
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    return { exitCode: 2, error: "invalid_invocation" };
   }
 
   const availability = await (options.check ?? checkAgyAvailability)();
@@ -1539,22 +1572,38 @@ export async function runOrchestratorEval(
       : allCases;
 
   const agyVersion = availability.version ? sanitizeSnippet(availability.version) : "unknown";
-  const results: CaseEvidence[] = [];
-  for (const entry of selectedCases) {
-    const evidence = await runSingleCase(entry, profile, availability.version, options);
-    results.push(evidence);
-    if (evidence.blockedInput) {
-      return {
-        exitCode: 3,
-        profile: profile.name,
-        agyVersion,
-        score: scoreRun(results),
-        cases: results,
-      };
-    }
+  const ttyLock = createAsyncLock();
+  let anyBlocked = false;
+  const ordered = orderByLpt(selectedCases, evalCaseWeight);
+  const unorderedResults = await runWithConcurrency(
+    ordered,
+    concurrency,
+    async ({ item }) => {
+      const evidence = await runSingleCase(item, profile, availability.version, options, ttyLock);
+      if (evidence.blockedInput) anyBlocked = true;
+      return evidence;
+    },
+    { shouldStop: () => anyBlocked },
+  );
+
+  const byIndex = new Array<CaseEvidence | undefined>(selectedCases.length);
+  for (let i = 0; i < ordered.length; i += 1) {
+    byIndex[ordered[i]!.index] = unorderedResults[i];
+  }
+  const results = byIndex.filter((item): item is CaseEvidence => item !== undefined);
+  if (anyBlocked) {
+    return {
+      exitCode: 3,
+      profile: profile.name,
+      agyVersion,
+      score: scoreRun(results),
+      cases: results,
+    };
   }
 
-  const lifecycle = includeLifecycle ? await runLifecycleCases(profile, availability.version, options) : undefined;
+  const lifecycle = includeLifecycle
+    ? await runLifecycleCases(profile, availability.version, options, ttyLock, concurrency)
+    : undefined;
   if (lifecycle?.some((item) => item.status === "blocked_input")) {
     return {
       exitCode: 3,
