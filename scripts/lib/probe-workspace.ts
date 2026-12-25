@@ -8,7 +8,7 @@ import { resolveLaunchFolders } from "../../src/acp/workspace.js";
 import { runGit } from "../../src/git/git-command.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { createAsyncLock, runWithConcurrency } from "./async-pool.js";
-import { withLiveDriver, type TtyReadable, type TtyWritable } from "./live-session.js";
+import { resolveSharedPermissionTimeouts, withLiveDriver, type TtyReadable, type TtyWritable } from "./live-session.js";
 import type { DriverPermissionDecisionCallback } from "./session-driver.js";
 
 export const PROBE_FILE_NAME = "sgy-probe.txt";
@@ -185,6 +185,9 @@ export interface FileWriteCheckOptions {
 export async function runFileWriteChecks(options: FileWriteCheckOptions = {}): Promise<FileWriteCheckReport> {
   const locations: readonly ProbeLocation[] = ["root", "subfolder", "worktree"];
   const concurrency = options.concurrency ?? locations.length;
+  const activeConcurrency =
+    Number.isInteger(concurrency) && concurrency > 0 ? Math.min(concurrency, locations.length) : 1;
+  const permissionTimeouts = resolveSharedPermissionTimeouts(options.permissionDecisionTimeoutMs, activeConcurrency);
   const ttyLock = createAsyncLock();
   let gitUnavailable = false;
   let blockedInputSeen = false;
@@ -217,14 +220,13 @@ export async function runFileWriteChecks(options: FileWriteCheckOptions = {}): P
             workspaceDir: targetDir,
             allowedRelativePaths: [PROBE_FILE_NAME],
             permissionLock: ttyLock,
+            permissionPromptTimeoutMs: permissionTimeouts.promptTimeoutMs,
             ...(options.input ? { input: options.input } : {}),
             ...(options.output ? { output: options.output } : {}),
             ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
             bounds: {
               ...(options.waitTimeoutMs !== undefined ? { waitTimeoutMs: options.waitTimeoutMs } : {}),
-              ...(options.permissionDecisionTimeoutMs !== undefined
-                ? { permissionDecisionTimeoutMs: options.permissionDecisionTimeoutMs }
-                : {}),
+              permissionDecisionTimeoutMs: permissionTimeouts.decisionTimeoutMs,
             },
             bootstrapDeps: {
               checkAgyAvailability: async () => ({

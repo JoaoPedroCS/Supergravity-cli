@@ -1,17 +1,23 @@
 export interface AsyncLock {
   run<T>(fn: () => Promise<T>): Promise<T>;
+  isLocked?(): boolean;
 }
 
 export function createAsyncLock(): AsyncLock {
   let tail: Promise<void> = Promise.resolve();
+  let pending = 0;
   return {
     run<T>(fn: () => Promise<T>): Promise<T> {
+      pending += 1;
       const next = tail.then(fn, fn);
-      tail = next.then(
-        () => {},
-        () => {},
-      );
+      const release = () => {
+        pending -= 1;
+      };
+      tail = next.then(release, release);
       return next;
+    },
+    isLocked(): boolean {
+      return pending > 0;
     },
   };
 }

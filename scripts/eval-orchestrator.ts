@@ -29,6 +29,7 @@ import { createAsyncLock, orderByLpt, runWithConcurrency, type AsyncLock } from 
 import {
   LIVE_WAIT_TIMEOUT_MS,
   resolvePermissionTarget,
+  resolveSharedPermissionTimeouts,
   withLiveDriver,
   type McpPermissionAllowlist,
   type SupervisedPermissionPolicy,
@@ -624,7 +625,9 @@ async function runSingleCase(
   agyVersion: string | undefined,
   options: OrchestratorEvalOptions,
   ttyLock: AsyncLock,
+  activeConcurrency: number,
 ): Promise<CaseEvidence> {
+  const permissionTimeouts = resolveSharedPermissionTimeouts(options.permissionDecisionTimeoutMs, activeConcurrency);
   const startedAt = Date.now();
   const caseDir = fs.realpathSync(await mkdtemp(path.join(os.tmpdir(), `sgy-eval-${entry.id}-`)));
   const toolCalls: ObservedToolCall[] = [];
@@ -685,6 +688,7 @@ async function runSingleCase(
         ...(options.output ? { output: options.output } : {}),
         ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
         permissionLock: ttyLock,
+        permissionPromptTimeoutMs: permissionTimeouts.promptTimeoutMs,
         settings: {
           role: "planner",
           modelId: profile.plannerModel,
@@ -698,9 +702,7 @@ async function runSingleCase(
         bounds: {
           teardownOnTimeout: false,
           ...(options.waitTimeoutMs !== undefined ? { waitTimeoutMs: options.waitTimeoutMs } : {}),
-          ...(options.permissionDecisionTimeoutMs !== undefined
-            ? { permissionDecisionTimeoutMs: options.permissionDecisionTimeoutMs }
-            : {}),
+          permissionDecisionTimeoutMs: permissionTimeouts.decisionTimeoutMs,
         },
         bootstrapDeps: {
           checkAgyAvailability: async () => ({
@@ -921,6 +923,8 @@ async function runLifecycleCases(
 ): Promise<LifecycleCaseResult[]> {
   const lifecycle = fixtureData.lifecycle;
   const waitBudgetMs = options.waitTimeoutMs ?? LIVE_WAIT_TIMEOUT_MS;
+  const activeConcurrency = Math.max(1, Math.min(concurrency, REQUIRED_LIFECYCLE_IDS.length));
+  const permissionTimeouts = resolveSharedPermissionTimeouts(options.permissionDecisionTimeoutMs, activeConcurrency);
   let anyBlocked = false;
 
   const makeDriverOpts = (
@@ -932,6 +936,7 @@ async function runLifecycleCases(
     workspaceDir: caseDir,
     permissionPolicy,
     permissionLock: ttyLock,
+    permissionPromptTimeoutMs: permissionTimeouts.promptTimeoutMs,
     ...(options.input ? { input: options.input } : {}),
     ...(options.output ? { output: options.output } : {}),
     ...(options.onPermissionRequest ? { onPermissionRequest: options.onPermissionRequest } : {}),
@@ -949,9 +954,7 @@ async function runLifecycleCases(
     bounds: {
       teardownOnTimeout: false,
       ...(options.waitTimeoutMs !== undefined ? { waitTimeoutMs: options.waitTimeoutMs } : {}),
-      ...(options.permissionDecisionTimeoutMs !== undefined
-        ? { permissionDecisionTimeoutMs: options.permissionDecisionTimeoutMs }
-        : {}),
+      permissionDecisionTimeoutMs: permissionTimeouts.decisionTimeoutMs,
     },
     bootstrapDeps: {
       checkAgyAvailability: async () => ({
@@ -1575,11 +1578,19 @@ export async function runOrchestratorEval(
   const ttyLock = createAsyncLock();
   let anyBlocked = false;
   const ordered = orderByLpt(selectedCases, evalCaseWeight);
+  const activeCaseConcurrency = Math.max(1, Math.min(concurrency, selectedCases.length));
   const unorderedResults = await runWithConcurrency(
     ordered,
     concurrency,
     async ({ item }) => {
-      const evidence = await runSingleCase(item, profile, availability.version, options, ttyLock);
+      const evidence = await runSingleCase(
+        item,
+        profile,
+        availability.version,
+        options,
+        ttyLock,
+        activeCaseConcurrency,
+      );
       if (evidence.blockedInput) anyBlocked = true;
       return evidence;
     },

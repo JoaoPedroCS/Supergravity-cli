@@ -104,7 +104,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.mocked(execFile).mockReset();
   vi.mocked(execFileSync).mockReset();
-  for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe("runAgyCommand", () => {

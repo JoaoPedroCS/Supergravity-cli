@@ -33,7 +33,7 @@ jobs:
         run: |
           if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
             $npmCache = npm config get cache
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache -ErrorAction SilentlyContinue
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache, $env:TEMP -ErrorAction SilentlyContinue
           }
       - uses: actions/checkout@v4
         with:
@@ -177,7 +177,7 @@ jobs:
         run: |
           if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
             $npmCache = npm config get cache
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache -ErrorAction SilentlyContinue
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache, $env:TEMP -ErrorAction SilentlyContinue
           }
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

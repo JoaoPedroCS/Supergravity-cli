@@ -1,11 +1,14 @@
 import { runAgyProbe } from "../../scripts/probe-agy.js";
 import { compareAgyBaseline } from "../../scripts/lib/agy-baseline.js";
+import { createAsyncLock } from "../../scripts/lib/async-pool.js";
 import {
   buildLiveDriverOptions,
   createTerminalPermissionSupervisor,
   LIVE_PERMISSION_DECISION_TIMEOUT_MS,
   LIVE_WAIT_TIMEOUT_MS,
+  resolveSharedPermissionTimeouts,
 } from "../../scripts/lib/live-session.js";
+import { runFileWriteChecks } from "../../scripts/lib/probe-workspace.js";
 import {
   classifyEvalSession,
   isReadOnlyFileRequest,
@@ -10766,6 +10769,422 @@ sys.stdout.write(f"RC={rc}\\nOUT={out}---PTY---\\n{pty_text}")
       });
     },
   );
+
+  it("aborted queued permission request skips stale prompt and lock hold, and active abort releases permissionLock immediately", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-sup-lock-abort-"));
+    onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+
+    const ttyLock = createAsyncLock();
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    const chunks: string[] = [];
+    output.on("data", (c) => chunks.push(String(c)));
+
+    const extractChallenges = () =>
+      [...chunks.join("").matchAll(/Approve allow_once\? Enter ([a-f0-9]{6}) to approve/g)].map((m) => m[1]!);
+
+    const makeSupervisor = () =>
+      createTerminalPermissionSupervisor({
+        workspaceDir: ws,
+        allowedRelativePaths: ["allowed.txt"],
+        permissionLock: ttyLock,
+        input,
+        output,
+        timeoutMs: 5_000,
+      })!;
+
+    const supA = makeSupervisor();
+    const supB = makeSupervisor();
+    const supC = makeSupervisor();
+    const supAuto = makeSupervisor();
+
+    const makeReq = (requestId: string, toolCallId: string, targetPath = "allowed.txt"): DriverPermissionProposal => ({
+      sessionId: `sess-${requestId}`,
+      requestId,
+      toolCallId,
+      name: "write_file",
+      rawInput: { path: targetPath },
+      options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      proposal: {
+        sessionId: sid(`sess-${requestId}`),
+        toolCallId,
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+
+    const abortA = new AbortController();
+    const abortB = new AbortController();
+    const abortC = new AbortController();
+
+    const pA = supA(makeReq("a", "tc-a"), abortA.signal);
+    await vi.waitFor(() => expect(extractChallenges()).toHaveLength(1));
+    expect(chunks.join("")).toContain("id=tc-a");
+    expect(ttyLock.isLocked?.()).toBe(true);
+
+    const pB = supB(makeReq("b", "tc-b"), abortB.signal);
+    const pC = supC(makeReq("c", "tc-c"), abortC.signal);
+
+    await expect(supAuto(makeReq("auto", "tc-auto", "blocked.txt"))).resolves.toMatchObject({
+      action: "refuse",
+      reason: expect.stringContaining("disallowed_path"),
+    });
+    expect(chunks.join("")).not.toContain("auto-refused");
+
+    abortB.abort();
+    await expect(pB).resolves.toEqual({ action: "refuse", reason: "Permission supervisor aborted" });
+    expect(chunks.join("")).not.toContain("id=tc-b");
+
+    input.write(`${extractChallenges()[0]!}\n`);
+    await expect(pA).resolves.toEqual({ action: "approve", optionId: "once" });
+
+    await vi.waitFor(() => expect(extractChallenges()).toHaveLength(2));
+    const afterA = chunks.join("");
+    expect(afterA).toContain("id=tc-c");
+    expect(afterA).not.toContain("id=tc-b");
+    expect(afterA).not.toContain("auto-refused");
+
+    abortC.abort();
+    await expect(pC).resolves.toEqual({ action: "refuse", reason: "Permission supervisor aborted" });
+    await vi.waitFor(() => expect(ttyLock.isLocked?.()).toBe(false));
+    const afterC = chunks.join("");
+    expect(afterC).toContain("auto-refused session=sess-auto tool=write_file id=tc-auto reason=disallowed_path\n");
+    expect(afterC.indexOf("auto-refused")).toBeGreaterThan(afterC.lastIndexOf("Enter "));
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.readableFlowing).toBe(false);
+
+    const driverLock = createAsyncLock();
+    const driverInput = Object.assign(new PassThrough(), { isTTY: true });
+    const driverOutput = Object.assign(new PassThrough(), { isTTY: true });
+    const driverChunks: string[] = [];
+    driverOutput.on("data", (c) => driverChunks.push(String(c)));
+    const driverChallenges = () =>
+      [...driverChunks.join("").matchAll(/Approve allow_once\? Enter ([a-f0-9]{6}) to approve/g)].map((m) => m[1]!);
+
+    const pendingPrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
+    let seq = 0;
+    const server = new FakeAgyServer({
+      onSessionNew(msg, child) {
+        child.respond(msg.id!, defaultSessionNewPayload(`lock-s-${++seq}`));
+      },
+      onSessionPrompt(msg, child) {
+        const sessionId = String(msg.params?.sessionId ?? "");
+        const promptText = String((msg.params?.prompt as Array<{ text?: string }> | undefined)?.[0]?.text ?? "");
+        const permId = `perm-${promptText}`;
+        pendingPrompts.set(permId, { id: msg.id!, child });
+        child.requestClient(permId, "session/request_permission", {
+          sessionId,
+          toolCall: {
+            toolCallId: `tc-${promptText}`,
+            name: "write_file",
+            rawInput: { path: "allowed.txt" },
+          },
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        });
+      },
+      onMessage(msg) {
+        if (msg.method !== undefined || msg.id === undefined) return;
+        const pending = pendingPrompts.get(String(msg.id));
+        if (!pending) return;
+        pendingPrompts.delete(String(msg.id));
+        const outcome = (msg.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome;
+        pending.child.respond(pending.id, { stopReason: outcome === "selected" ? "end_turn" : "cancelled" });
+      },
+    });
+
+    const createDriverFor = (decisionTimeoutMs: number) =>
+      createSessionDriver(
+        buildLiveDriverOptions({
+          cwd: ws,
+          workspaceDir: ws,
+          allowedRelativePaths: ["allowed.txt"],
+          permissionLock: driverLock,
+          permissionPromptTimeoutMs: 5_000,
+          input: driverInput,
+          output: driverOutput,
+          signals: false,
+          bounds: { waitTimeoutMs: 5_000, permissionDecisionTimeoutMs: decisionTimeoutMs, teardownOnTimeout: false },
+          bootstrapDeps: {
+            checkAgyAvailability: async () => ({ ok: true as const, version: "1.5.25" }),
+            createClient: (clientOpts) => new AcpClient({ ...clientOpts, spawnFn: server.spawnFn }),
+          },
+        }),
+      );
+
+    const d1 = createDriverFor(5_000);
+    const d2 = createDriverFor(60);
+    const d3 = createDriverFor(5_000);
+    onTestFinished(async () => {
+      await Promise.all([d1.stop().catch(() => {}), d2.stop().catch(() => {}), d3.stop().catch(() => {})]);
+    });
+
+    await Promise.all([d1.start(), d2.start(), d3.start()]);
+
+    const t1 = d1.send("d1");
+    await vi.waitFor(() => expect(driverChallenges()).toHaveLength(1));
+    expect(driverChunks.join("")).toContain("id=tc-d1");
+
+    const t2 = d2.send("d2");
+    const r2 = await t2;
+    expect(r2.blockedInput).toMatchObject({ reason: "permission", toolCallId: "tc-d2" });
+    expect(server.clientResponses.find((r) => r.id === "perm-d2")?.result).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+
+    const t3 = d3.send("d3");
+    driverInput.write(`${driverChallenges()[0]!}\n`);
+    const r1 = await t1;
+    expect(r1.status).toBe("done");
+
+    await vi.waitFor(() => expect(driverChallenges()).toHaveLength(2));
+    expect(driverChunks.join("")).toContain("id=tc-d3");
+    expect(driverChunks.join("")).not.toContain("id=tc-d2");
+
+    driverInput.write(`${driverChallenges()[1]!}\n`);
+    const r3 = await t3;
+    expect(r3.status).toBe("done");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("scales driver decision bound by concurrency for shared permissionLock while keeping per-prompt TTY timeout", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-sup-scale-"));
+    onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
+
+    expect(resolveSharedPermissionTimeouts(undefined, 1)).toEqual({
+      promptTimeoutMs: LIVE_PERMISSION_DECISION_TIMEOUT_MS,
+      decisionTimeoutMs: LIVE_PERMISSION_DECISION_TIMEOUT_MS,
+    });
+    expect(resolveSharedPermissionTimeouts(undefined, 3)).toEqual({
+      promptTimeoutMs: LIVE_PERMISSION_DECISION_TIMEOUT_MS,
+      decisionTimeoutMs: LIVE_PERMISSION_DECISION_TIMEOUT_MS * 3,
+    });
+    expect(resolveSharedPermissionTimeouts(250, 4)).toEqual({
+      promptTimeoutMs: 250,
+      decisionTimeoutMs: 1_000,
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const ttyInput = Object.assign(new PassThrough(), { isTTY: true });
+    const ttyOutput = Object.assign(new PassThrough(), { isTTY: true });
+    const liveOpts = buildLiveDriverOptions({
+      workspaceDir: ws,
+      permissionLock: createAsyncLock(),
+      permissionPromptTimeoutMs: 250,
+      bounds: { permissionDecisionTimeoutMs: 750 },
+      input: ttyInput,
+      output: ttyOutput,
+    });
+    expect(liveOpts.bounds?.permissionDecisionTimeoutMs).toBe(750);
+
+    const promptPromise = liveOpts.onPermissionRequest!({
+      sessionId: "s-scale",
+      requestId: "r-scale",
+      toolCallId: "tc-scale",
+      name: "write_file",
+      rawInput: { path: "sgy-probe.txt" },
+      options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      proposal: {
+        sessionId: sid("s-scale"),
+        toolCallId: "tc-scale",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(promptPromise).resolves.toMatchObject({
+      action: "refuse",
+      reason: "Terminal permission prompt timed out after 250ms",
+    });
+
+    const makeChallengeTracker = (stream: PassThrough) => {
+      const seen: string[] = [];
+      const waiters: Array<{ target: number; resolve: (challenge: string) => void }> = [];
+      let buf = "";
+      stream.on("data", (chunk) => {
+        buf += String(chunk);
+        while (true) {
+          const match = /Approve allow_once\? Enter ([a-f0-9]{6}) to approve/.exec(buf);
+          if (!match) break;
+          buf = buf.slice(match.index + match[0].length);
+          seen.push(match[1]!);
+          for (let i = waiters.length - 1; i >= 0; i -= 1) {
+            if (seen.length > waiters[i]!.target) {
+              const waiter = waiters.splice(i, 1)[0]!;
+              waiter.resolve(seen[waiter.target]!);
+            }
+          }
+        }
+      });
+      return {
+        waitForChallenge: (index: number): Promise<string> =>
+          seen.length > index
+            ? Promise.resolve(seen[index]!)
+            : new Promise<string>((resolve) => {
+                waiters.push({ target: index, resolve });
+              }),
+      };
+    };
+
+    const evalInput = Object.assign(new PassThrough(), { isTTY: true });
+    const evalOutput = Object.assign(new PassThrough(), { isTTY: true });
+    const evalTracker = makeChallengeTracker(evalOutput);
+
+    const pendingEvalPrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
+    const allEvalPromptsSent = Promise.withResolvers<void>();
+    let evalPromptCount = 0;
+    let evalSeq = 0;
+    const evalServer = new FakeAgyServer({
+      onSessionNew(msg, child) {
+        const id = `scale-s-${++evalSeq}`;
+        child.respond(msg.id!, {
+          ...defaultSessionNewPayload(id),
+          models: {
+            currentModelId: "gemini-4-neon",
+            availableModels: [
+              { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+            ],
+          },
+          configOptions: [
+            {
+              id: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+            {
+              id: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              currentValue: "low",
+              options: [{ value: "low", name: "Low" }],
+            },
+          ],
+        });
+      },
+      onSessionPrompt(msg, child) {
+        const sessionId = String(msg.params?.sessionId ?? "");
+        const permId = `perm-${sessionId}`;
+        pendingEvalPrompts.set(permId, { id: msg.id!, child });
+        child.requestClient(permId, "session/request_permission", {
+          sessionId,
+          toolCall: {
+            toolCallId: `tc-${sessionId}`,
+            name: "run_command",
+            rawInput: { command: "echo ok" },
+          },
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        });
+        evalPromptCount += 1;
+        if (evalPromptCount === 3) allEvalPromptsSent.resolve();
+      },
+      onMessage(msg) {
+        if (msg.method !== undefined || msg.id === undefined) return;
+        const pending = pendingEvalPrompts.get(String(msg.id));
+        if (!pending) return;
+        pendingEvalPrompts.delete(String(msg.id));
+        const outcome = (msg.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome;
+        pending.child.respond(pending.id, { stopReason: outcome === "selected" ? "end_turn" : "cancelled" });
+      },
+    });
+
+    const evalPromise = runOrchestratorEval([], {
+      check: async () => ({ ok: true as const, version: "1.5.25" }),
+      spawnFn: evalServer.spawnFn,
+      caseIds: STEP5_CASE_IDS.slice(0, 3),
+      concurrency: 3,
+      input: evalInput,
+      output: evalOutput,
+      waitTimeoutMs: 10_000,
+      permissionDecisionTimeoutMs: 1_000,
+    });
+
+    await allEvalPromptsSent.promise;
+    await vi.advanceTimersByTimeAsync(50);
+
+    for (let i = 0; i < 3; i += 1) {
+      const challenge = await evalTracker.waitForChallenge(i);
+      await vi.advanceTimersByTimeAsync(750);
+      evalInput.write(`${challenge}\n`);
+    }
+
+    const evalReport = await evalPromise;
+    expect(evalServer.invariantErrors).toEqual([]);
+    expect(evalReport.exitCode).toBe(0);
+    expect(evalReport.cases?.map((c) => c.status)).toEqual(["ok", "ok", "ok"]);
+
+    const probeInput = Object.assign(new PassThrough(), { isTTY: true });
+    const probeOutput = Object.assign(new PassThrough(), { isTTY: true });
+    const probeTracker = makeChallengeTracker(probeOutput);
+
+    const probeCwds = new Map<string, string>();
+    const pendingProbePrompts = new Map<string, { id: number | string; child: FakeChildProcess; cwd: string }>();
+    const allProbePromptsSent = Promise.withResolvers<void>();
+    let probePromptCount = 0;
+    let probeSeq = 0;
+    const probeServer = new FakeAgyServer({
+      onSessionNew(msg, child) {
+        const id = `probe-scale-${++probeSeq}`;
+        probeCwds.set(id, String(msg.params?.cwd ?? ""));
+        child.respond(msg.id!, defaultSessionNewPayload(id));
+      },
+      onSessionPrompt(msg, child) {
+        const sessionId = String(msg.params?.sessionId ?? "");
+        const cwd = probeCwds.get(sessionId)!;
+        const permId = `perm-${sessionId}`;
+        pendingProbePrompts.set(permId, { id: msg.id!, child, cwd });
+        child.requestClient(permId, "session/request_permission", {
+          sessionId,
+          toolCall: {
+            toolCallId: `tc-${sessionId}`,
+            name: "write_file",
+            rawInput: { path: "sgy-probe.txt" },
+          },
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        });
+        probePromptCount += 1;
+        if (probePromptCount === 3) allProbePromptsSent.resolve();
+      },
+      onMessage(msg) {
+        if (msg.method !== undefined || msg.id === undefined) return;
+        const pending = pendingProbePrompts.get(String(msg.id));
+        if (!pending) return;
+        pendingProbePrompts.delete(String(msg.id));
+        const outcome = (msg.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome;
+        if (outcome === "selected") {
+          fs.writeFileSync(path.join(pending.cwd, "sgy-probe.txt"), "PROBE\n", "utf8");
+          pending.child.respond(pending.id, { stopReason: "end_turn" });
+        } else {
+          pending.child.respond(pending.id, { stopReason: "cancelled" });
+        }
+      },
+    });
+
+    const probePromise = runFileWriteChecks({
+      spawnFn: probeServer.spawnFn,
+      concurrency: 3,
+      input: probeInput,
+      output: probeOutput,
+      waitTimeoutMs: 10_000,
+      permissionDecisionTimeoutMs: 1_000,
+    });
+
+    await allProbePromptsSent.promise;
+    await vi.advanceTimersByTimeAsync(50);
+
+    for (let i = 0; i < 3; i += 1) {
+      const challenge = await probeTracker.waitForChallenge(i);
+      await vi.advanceTimersByTimeAsync(750);
+      probeInput.write(`${challenge}\n`);
+    }
+
+    const probeReport = await probePromise;
+    expect(probeServer.invariantErrors).toEqual([]);
+    expect(probeReport.status).toBe("ok");
+  });
 });
 
 describe("orchestrator evaluation runner and bridge diagnostics", () => {

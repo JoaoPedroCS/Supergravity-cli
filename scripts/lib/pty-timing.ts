@@ -75,9 +75,6 @@ export function paceResizeStep(delayMs: number = DEFAULT_RESIZE_PACE_MS): Promis
   return delay(delayMs);
 }
 
-/**
- * Polls `fn` until it returns a defined value or `timeoutMs` elapses.
- */
 function delayOrWake(
   ms: number,
   signal: AbortSignal | undefined,
@@ -104,6 +101,9 @@ function delayOrWake(
   });
 }
 
+/**
+ * Polls `fn` until it returns a defined value or `timeoutMs` elapses.
+ */
 export async function pollUntil<T>(
   fn: () => Promise<T | undefined> | T | undefined,
   options: PollUntilOptions,
