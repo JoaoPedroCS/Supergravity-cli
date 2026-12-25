@@ -29,6 +29,16 @@ export const DEFAULT_TEST_WEIGHTS = {
   "tests/store/local-stats.test.ts": 1_000,
 };
 
+export function getDefaultTestWeights(platform = process.platform) {
+  if (platform === "win32") {
+    return {
+      ...DEFAULT_TEST_WEIGHTS,
+      "tests/e2e/cli-process.test.ts": 25_000,
+    };
+  }
+  return DEFAULT_TEST_WEIGHTS;
+}
+
 export function discoverTestFiles(rootDir = process.cwd()) {
   const testsRoot = path.join(rootDir, "tests");
   const entries = fs.readdirSync(testsRoot, { recursive: true, withFileTypes: true });
@@ -92,7 +102,7 @@ export function parseShardArgs(argv) {
 
 export function computeTestShards(
   totalShards,
-  { rootDir = process.cwd(), weights = DEFAULT_TEST_WEIGHTS } = {},
+  { rootDir = process.cwd(), platform = process.platform, weights = getDefaultTestWeights(platform) } = {},
 ) {
   const files = discoverTestFiles(rootDir);
   const weighted = files.map((relPath) => {

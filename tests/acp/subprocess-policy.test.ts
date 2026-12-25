@@ -5328,11 +5328,6 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     }
     expect(allFiles.sort()).toEqual(actualFiles.sort());
 
-    const top4Shard1 = ["tests/e2e/cli-process.test.ts", "tests/acp/protocol.test.ts"];
-    const top4Shard2 = ["tests/acp/subprocess-policy.test.ts", "tests/e2e/tui-acp.test.tsx"];
-    expect(top4Shard1.every((f) => files1.includes(f))).toBe(true);
-    expect(top4Shard2.every((f) => files2.includes(f))).toBe(true);
-
     const invalidShard = runShardDryRun("3", "2");
     expect(invalidShard.status).toBe(2);
 
@@ -5342,7 +5337,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
         "--input-type=module",
         "-e",
         [
-          `import { assignLptShards } from ${JSON.stringify(pathToFileURL(scriptPath).href)};`,
+          `import { assignLptShards, computeTestShards } from ${JSON.stringify(pathToFileURL(scriptPath).href)};`,
           "const items = [",
           '  { path: "a.test.ts", weight: 10 },',
           '  { path: "b.test.ts", weight: 8 },',
@@ -5351,16 +5346,37 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
           '  { path: "e.test.ts", weight: 2 },',
           "];",
           "const out = assignLptShards(items, 2);",
-          "console.log(JSON.stringify(out));",
+          "const current = computeTestShards(2);",
+          'const linux = computeTestShards(2, { platform: "linux" });',
+          'const win32 = computeTestShards(2, { platform: "win32" });',
+          "console.log(JSON.stringify({ out, current, linux, win32 }));",
         ].join("\n"),
       ],
       { cwd: REPO_ROOT, encoding: "utf8" },
     );
     expect(lptCheck.status, lptCheck.stderr).toBe(0);
-    expect(JSON.parse(lptCheck.stdout)).toEqual([
+    const parsedCheck = JSON.parse(lptCheck.stdout) as {
+      out: string[][];
+      current: string[][];
+      linux: string[][];
+      win32: string[][];
+    };
+    expect([files1, files2]).toEqual(parsedCheck.current);
+    expect(parsedCheck.linux[0]).toEqual(
+      expect.arrayContaining(["tests/e2e/cli-process.test.ts", "tests/acp/protocol.test.ts"]),
+    );
+    expect(parsedCheck.linux[1]).toEqual(
+      expect.arrayContaining(["tests/acp/subprocess-policy.test.ts", "tests/e2e/tui-acp.test.tsx"]),
+    );
+    expect(parsedCheck.out).toEqual([
       ["a.test.ts", "d.test.ts", "e.test.ts"],
       ["b.test.ts", "c.test.ts"],
     ]);
+    const policyWin32Shard = parsedCheck.win32.findIndex((s) => s.includes("tests/acp/subprocess-policy.test.ts"));
+    const tuiWin32Shard = parsedCheck.win32.findIndex((s) => s.includes("tests/e2e/tui-acp.test.tsx"));
+    expect(policyWin32Shard).toBeGreaterThanOrEqual(0);
+    expect(tuiWin32Shard).toBeGreaterThanOrEqual(0);
+    expect(policyWin32Shard).not.toBe(tuiWin32Shard);
 
     const routePlan = planVerificationRoutes([{ status: "A", path: "scripts/test-shard.mjs" }]);
     expect(routePlan.unmatchedExecutablePaths).toEqual([]);

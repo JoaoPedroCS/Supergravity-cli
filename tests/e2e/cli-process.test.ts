@@ -2806,14 +2806,15 @@ setInterval(() => {}, 10000);
         expect(permSnap.text).toContain("Allow always");
         for (const line of permSnap.lines) expect(cellWidth(line)).toBeLessThanOrEqual(80);
 
-        const dismissPerm = await driver.sendKeys({ sessionId: permSession.sessionId, keys: ["Escape"] });
-        const postDismiss = await driver.waitForIdle({
-          sessionId: permSession.sessionId,
-          regex: "> +(?:\\/ *commands|\\? for help)",
-          afterMark: dismissPerm.mark,
-          timeoutMs: 10_000,
-        });
-        expect(postDismiss.text).not.toContain("Allow once");
+        await driver.sendKeys({ sessionId: permSession.sessionId, keys: ["Escape"] });
+        await vi.waitFor(
+          async () => {
+            const postDismiss = await driver.snapshot({ sessionId: permSession.sessionId });
+            expect(postDismiss.text).not.toContain("Allow once");
+            expect(postDismiss.text).toMatch(PROMPT_PLACEHOLDER_RE);
+          },
+          { timeout: 10_000 },
+        );
         await driver.signal({ sessionId: permSession.sessionId, signal: "SIGTERM" });
         await driver.assertCleanExit({
           sessionId: permSession.sessionId,
@@ -2914,12 +2915,14 @@ setInterval(() => {}, 10000);
           sessionId: launched.sessionId,
           keys: ["Right", "Enter"],
         });
-        await pilot.waitForText({
+        const effortApplied = await pilot.waitForText({
           sessionId: launched.sessionId,
-          regex: "> +(?:\\/ *commands|\\? for help)",
+          text: "Gemini 4 Neon · high",
           afterMark: pickHigh.mark,
+          region: { top: 0, left: 0, height: 4, width: 80 },
           timeoutMs: 5_000,
         });
+        expect(effortApplied.text).not.toContain("Effort —");
 
         const termTurnStart = performance.now();
         const sendPrompt = await pilot.sendKeys({
