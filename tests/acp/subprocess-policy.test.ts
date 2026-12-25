@@ -3640,6 +3640,8 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
 
     const nonLayoutUi = planVerificationRoutes([{ status: "M", path: "src/ui/shortcuts.ts" }]);
     expect(nonLayoutUi.scenarios).toEqual(["pilot-screens"]);
+    const interactionStateRoute = planVerificationRoutes([{ status: "M", path: "src/ui/app/interaction-state.ts" }]);
+    expect(interactionStateRoute.scenarios).toEqual(["pilot-screens", "pilot-screens-compact"]);
 
     const docsOnly = planVerificationRoutes([
       { status: "M", path: "README.md" },

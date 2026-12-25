@@ -32,5 +32,43 @@
         "noShadowRestrictedNames": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "src/ui/AppView.tsx",
+        "src/ui/AskQuestionPicker.tsx",
+        "src/ui/PermissionModal.tsx",
+        "src/ui/PromptInput.tsx",
+        "src/ui/app/MainPrompt.tsx",
+        "src/ui/app/TranscriptSearchHost.tsx",
+        "src/ui/app/interaction-state.ts",
+        "src/ui/app/use-app-controller.ts",
+        "src/ui/app/use-app-overlay.ts",
+        "src/ui/app/use-ctrl-c-exit.ts",
+        "src/ui/app/use-local-commands.ts",
+        "src/ui/app/use-prompt-queue.ts",
+        "src/ui/app/use-prompt-submission.ts",
+        "src/ui/app/use-prompt-wiring.ts",
+        "src/ui/app/use-redraw.ts",
+        "src/ui/app/use-session-actions.ts",
+        "src/ui/app/use-suspend-key.ts",
+        "src/ui/app/use-transcript-search.ts",
+        "src/ui/use-chunk-safe-state.ts",
+        "src/ui/use-external-editor.ts",
+        "src/ui/use-history-search.ts",
+        "src/ui/use-key-chord.ts",
+        "src/ui/use-prompt-dropdown.ts",
+        "src/ui/use-prompt-paste.ts",
+        "src/ui/use-shell-mode.ts"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "useExhaustiveDependencies": "error"
+          }
+        }
+      }
+    }
+  ]
 }

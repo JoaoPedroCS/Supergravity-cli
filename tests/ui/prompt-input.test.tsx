@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import React, { act } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { flushMicrotasks, pressEsc } from "../helpers/ui.js";
 import type { ClipboardContent } from "../../src/input/clipboard.js";
 import type { EditorResult } from "../../src/input/external-editor.js";
 import { ClipboardImageError, IMAGES_UNSUPPORTED_MESSAGE } from "../../src/input/clipboard.js";
@@ -155,10 +156,12 @@ async function renderInput(overrides: Partial<PromptInputProps> = {}, element?: 
           else await act(async () => step.run(h));
           continue;
         }
+        if (step === ESC) {
+          await pressEsc(instance.stdin);
+          continue;
+        }
         await act(async () => {
           for (const part of [step].flat()) instance.stdin.write(part);
-          // A lone Esc is held by Ink until it knows no sequence follows.
-          if (step === ESC) await new Promise((r) => setTimeout(r, 35));
         });
       }
     },
@@ -632,8 +635,8 @@ describe("PromptInput late clipboard results", () => {
       await h.press(...clear.map((s) => (typeof s === "object" && "run" in s ? { run: () => s.run(h) } : s)));
       await act(async () => {
         h.resolve(PNG_A);
-        await new Promise((r) => setTimeout(r, 50));
       });
+      await flushMicrotasks();
       expect(h.submits()).toHaveLength(submits);
       for (const call of h.submits()) expect(call).toHaveLength(1);
       expect(h.frame()).not.toContain("[Image #1]");
@@ -1553,9 +1556,7 @@ describe("PromptInput @ mentions", () => {
     listWorkspaceEntries.mockClear();
     const email = await mount();
     await email.press("email user@domain.com");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 35));
-    });
+    await flushMicrotasks();
     expect(email.frame()).toContain("> email user@domain.com");
     expect(listWorkspaceEntries).not.toHaveBeenCalled();
   });
@@ -2025,12 +2026,6 @@ async function renderPrompt(overrides?: Partial<React.ComponentProps<typeof Prom
   return { instance, onSubmit, onCancel, listWorkspaceEntries };
 }
 
-async function flushAsync(ms = 35): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
-}
-
 describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", () => {
   it("Ctrl+C closes history search and stashes the cleared draft where ↑ finds it", async () => {
     const ref = React.createRef<PromptInputHandle>();
@@ -2385,8 +2380,7 @@ describe("prompt caret without colour", () => {
       const { instance } = await renderPrompt();
       await act(async () => instance.stdin.write("abcdef"));
       await act(async () => instance.stdin.write("\u001b[D"));
-      await flushAsync();
-      expect(instance.lastFrame() ?? "").toContain("\u001b[7mf");
+      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("\u001b[7mf"));
     } finally {
       chalk.level = prevLevel;
       if (prevNoColor === undefined) delete process.env.NO_COLOR;
@@ -2443,14 +2437,11 @@ describe("Ctrl+R search with keys batched in one chunk", () => {
   });
 
   it("does not put xterm Shift+Enter into the hidden draft", async () => {
-    const { type, submit } = await renderInput({ historyEntries: ["alpha"] });
+    const { type, submit, instance } = await renderInput({ historyEntries: ["alpha"] });
     await type("dr");
     await type("\x12");
     await type("\u001b[27;2;13~");
-    await type("\u001b");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 40));
-    });
+    await pressEsc(instance.stdin);
     expect(await submit()).toBe("dr");
   });
 
@@ -2461,10 +2452,7 @@ describe("Ctrl+R search with keys batched in one chunk", () => {
     await type("\u001b[200~bet\u001b[201~");
     await act(async () => {});
     expect(instance.lastFrame() ?? "").toContain("reverse-i-search `bet`");
-    await type("\u001b");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 40));
-    });
+    await pressEsc(instance.stdin);
     expect(instance.lastFrame() ?? "").toContain("> draft");
     expect(instance.lastFrame() ?? "").not.toContain("draftbet");
   });

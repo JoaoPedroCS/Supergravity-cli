@@ -59,12 +59,15 @@ export function usePromptWiring({
     setPendingDraft((prev) => (prev?.id === id ? null : prev));
   }, []);
 
+  const activeSessionCwd = activeSession?.cwd;
+  const activeSessionEntries = activeSession?.entries;
   const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
-    const persisted = localHistoryStore?.list(historyReadKeys(activeSession?.cwd || launchFolder, workspaceRoot)) ?? [];
+    void historyRevision;
+    const persisted = localHistoryStore?.list(historyReadKeys(activeSessionCwd || launchFolder, workspaceRoot)) ?? [];
     const sessionPrompts: string[] = [];
-    if (activeSession) {
-      for (const entry of activeSession.entries) {
+    if (activeSessionEntries) {
+      for (const entry of activeSessionEntries) {
         if (entry.role === "user" && !entry.hidden) {
           sessionPrompts.push(entry.text);
         }
@@ -77,7 +80,7 @@ export function usePromptWiring({
       historyEntriesRef.current = next;
     }
     return historyEntriesRef.current;
-  }, [activeSession?.cwd, activeSession?.entries, localHistoryStore, workspaceRoot, launchFolder, historyRevision]);
+  }, [activeSessionCwd, activeSessionEntries, localHistoryStore, workspaceRoot, launchFolder, historyRevision]);
 
   const copyTextWithNotice = useCallback(
     (text: string, notice: string) => {

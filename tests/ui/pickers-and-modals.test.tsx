@@ -91,11 +91,13 @@ async function mount(node: React.ReactElement, callbacks: Mock[] = []) {
   const run = async (...steps: Step[]) => {
     for (const step of steps) {
       if (typeof step === "string") {
-        await act(async () => {
-          instance.stdin.write(step);
-          // A lone ESC is only reported after Ink's escape timeout.
-          if (step === ESC) await new Promise((resolve) => setTimeout(resolve, 35));
-        });
+        if (step === ESC) {
+          await pressEsc(instance.stdin);
+        } else {
+          await act(async () => {
+            instance.stdin.write(step);
+          });
+        }
         continue;
       }
       for (const s of step.sees ?? []) {

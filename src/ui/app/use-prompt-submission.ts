@@ -78,8 +78,8 @@ export interface PromptSubmissionActions {
   handleForceSend: (text: string, attachments?: PromptAttachments) => void;
   handleSubmitEmpty: () => void;
   handleRecallQueued: () => boolean;
-  handleCancelTurn: () => void;
-  handleCancelBackgroundTasks: () => boolean;
+  handleCancelTurn: (targetSessionId?: SessionId) => void;
+  handleCancelBackgroundTasks: (targetSessionId?: SessionId) => boolean;
   handleOpenHelp: () => void;
   runSessionlessSlash: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
@@ -381,7 +381,6 @@ export function usePromptSubmission({
     [
       activeSessionRef,
       store,
-      setOverlay,
       setBannerError,
       buildSlashContext,
       sendPromptNow,
@@ -427,42 +426,59 @@ export function usePromptSubmission({
     return true;
   }, [activeSessionRef, promptInputRef, promptQueue.popLast, promptQueue.enqueue]);
 
-  const handleCancelTurn = useCallback(() => {
-    const session = activeSessionRef.current;
-    const sessionId = session?.sessionId;
-    if (!sessionId) {
-      return;
-    }
-    interruptRef.current = { sessionId, turnId: session.activeTurn?.id ?? null, head: promptQueue.peekHead(sessionId) };
-    promptQueue.clearPendingForceSend(sessionId);
-    pendingCompactRef.current.delete(sessionId);
-    setBannerError(null);
-    showStatusNotice("Interrupting…");
-    void client.cancelTurn(sessionId).catch(() => {});
-    // A hidden keepalive's `cancelTurn` intentionally preserves Builders during prompt preemption;
-    // an explicit user Esc/Ctrl+X during a hidden refresh still cancels active background Builders.
-    if (session.activeTurn?.hidden && hasActiveBackgroundTasks(session)) {
-      void client.orchestrator?.cancelChildrenOf(sessionId).catch(() => {});
-    }
-  }, [
-    activeSessionRef,
-    client,
-    promptQueue.clearPendingForceSend,
-    promptQueue.peekHead,
-    setBannerError,
-    showStatusNotice,
-  ]);
+  const handleCancelTurn = useCallback(
+    (targetSessionId?: SessionId) => {
+      const session =
+        targetSessionId !== undefined
+          ? (store.getSession(targetSessionId) ?? null)
+          : (store.getActiveSession() ?? activeSessionRef.current);
+      if (!session || !isSessionTurnRunning(session.status)) {
+        return;
+      }
+      const sessionId = session.sessionId;
+      interruptRef.current = {
+        sessionId,
+        turnId: session.activeTurn?.id ?? null,
+        head: promptQueue.peekHead(sessionId),
+      };
+      promptQueue.clearPendingForceSend(sessionId);
+      pendingCompactRef.current.delete(sessionId);
+      setBannerError(null);
+      showStatusNotice("Interrupting…");
+      void client.cancelTurn(sessionId).catch(() => {});
+      // A hidden keepalive's `cancelTurn` intentionally preserves Builders during prompt preemption;
+      // an explicit user Esc/Ctrl+X during a hidden refresh still cancels active background Builders.
+      if (session.activeTurn?.hidden && hasActiveBackgroundTasks(session)) {
+        void client.orchestrator?.cancelChildrenOf(sessionId).catch(() => {});
+      }
+    },
+    [
+      activeSessionRef,
+      client,
+      promptQueue.clearPendingForceSend,
+      promptQueue.peekHead,
+      setBannerError,
+      showStatusNotice,
+      store,
+    ],
+  );
 
-  const handleCancelBackgroundTasks = useCallback((): boolean => {
-    const session = activeSessionRef.current;
-    if (!session || isSessionTurnRunning(session.status) || !hasActiveBackgroundTasks(session)) {
-      return false;
-    }
-    setBannerError(null);
-    showStatusNotice("Cancelling background builders…");
-    void client.orchestrator?.cancelChildrenOf(session.sessionId).catch(() => {});
-    return true;
-  }, [activeSessionRef, client, setBannerError, showStatusNotice]);
+  const handleCancelBackgroundTasks = useCallback(
+    (targetSessionId?: SessionId): boolean => {
+      const session =
+        targetSessionId !== undefined
+          ? (store.getSession(targetSessionId) ?? null)
+          : (store.getActiveSession() ?? activeSessionRef.current);
+      if (!session || isSessionTurnRunning(session.status) || !hasActiveBackgroundTasks(session)) {
+        return false;
+      }
+      setBannerError(null);
+      showStatusNotice("Cancelling background builders…");
+      void client.orchestrator?.cancelChildrenOf(session.sessionId).catch(() => {});
+      return true;
+    },
+    [activeSessionRef, client, setBannerError, showStatusNotice, store],
+  );
 
   const handleOpenHelp = useCallback(() => {
     const slash: ParsedSlashCommand = { name: "help", args: "", raw: "/help" };

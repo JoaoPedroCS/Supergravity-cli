@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import type { PromptImage } from "../types/acp.js";
 import {
   IMAGES_UNSUPPORTED_MESSAGE,
@@ -131,12 +131,14 @@ export function usePromptPaste({
     );
   };
 
+  const invalidate = useCallback((): void => {
+    genRef.current += 1;
+  }, []);
+
   return {
     pasteClipboard,
     insertCommandText,
     insertPastedText,
-    invalidate: () => {
-      genRef.current += 1;
-    },
+    invalidate,
   };
 }

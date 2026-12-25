@@ -38,7 +38,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     bannerHeight,
     footerNotice,
     overlay,
-    hasOverlay,
+    interaction,
     overlayHandlers,
     sessionsRows,
     imagesSupported,
@@ -76,6 +76,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     hasActiveBackgroundTasks,
     pendingPermission,
     permissionDetailLines,
+    pendingAskQuestion,
     pendingAskQuestions,
     searching,
     transcript,
@@ -88,6 +89,17 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     localCommands,
     showStatusNotice,
     handleCopySelection,
+    readCanHandlePromptInput,
+    readIsTurnRunning,
+    consumeSearchKey,
+    handleShellActiveChange,
+    chordController,
+    handlePromptEscape,
+    handleRunLocalCommand,
+    handleSelectPermission,
+    handleCancelPermission,
+    handleSubmitAskQuestion,
+    handleDismissAskQuestion,
   } = vm;
 
   const exitNoticeLine = footerNotice ? (
@@ -97,7 +109,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
   ) : null;
 
   const setup =
-    overlay?.kind === "setup" ? (
+    interaction.showSetup && overlay?.kind === "setup" ? (
       <WelcomeSetup
         columns={columns}
         rows={rows}
@@ -148,7 +160,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
       />
     );
 
-  if (overlay?.kind === "sessions") {
+  if (interaction.showSessions && interaction.renderOverlay !== null) {
     return (
       <ThemeProvider
         modelId={themeModelId}
@@ -158,7 +170,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
       >
         <Box flexDirection="column" width={columns} height={rows}>
           {banner ? <ErrorBanner banner={banner} columns={columns} /> : null}
-          {renderOverlay(overlay)}
+          {renderOverlay(interaction.renderOverlay)}
           {exitNoticeLine}
         </Box>
       </ThemeProvider>
@@ -170,13 +182,14 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
       <ThemeProvider modelId="" effort={undefined} background={themeBackground} colorblind={themeColorblind}>
         <Box flexDirection="column" width={columns} height={rows}>
           {setup}
-          <Box flexDirection="column" display={setup ? "none" : "flex"}>
+          <Box flexDirection="column" display={interaction.showSetup ? "none" : "flex"}>
             {banner ? <ErrorBanner banner={banner} columns={columns} fixedHeight={false} /> : null}
             <NoSessionBanner />
-            {overlay !== null ? renderOverlay(overlay) : null}
+            {interaction.renderOverlay !== null ? renderOverlay(interaction.renderOverlay) : null}
             <MainPrompt
               shared={sharedPromptProps}
-              disabled={hasOverlay}
+              disabled={!interaction.promptActive}
+              readCanHandleInput={readCanHandlePromptInput}
               isTurnRunning={false}
               availableCommands={EMPTY_COMMANDS}
               maxRows={Math.max(
@@ -200,14 +213,19 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     >
       <Box flexDirection="column" width={columns} height={rows}>
         {setup}
-        {setup ? null : layout.tooSmall ? (
+        {interaction.showTooSmall ? (
           <Box flexGrow={1} paddingX={1}>
             <Text wrap="truncate">
               {pendingPermission !== null ? "Terminal too small · an approval is pending" : "Terminal too small"}
             </Text>
           </Box>
         ) : null}
-        <Box display={setup || layout.tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1} overflow="hidden">
+        <Box
+          display={interaction.showSetup || interaction.showTooSmall ? "none" : "flex"}
+          flexDirection="column"
+          flexGrow={1}
+          overflow="hidden"
+        >
           {headerScrollsWithChat ? null : headerElement}
 
           {banner ? <ErrorBanner banner={banner} columns={columns} oneLine={layout.bannerForm === "line"} /> : null}
@@ -219,8 +237,8 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
               activeTurn={activeSession.activeTurn}
               hideTrailingChoices={pendingAskQuestions !== null}
               headerNode={headerScrollsWithChat ? headerElement : undefined}
-              scrollKeysActive={!layout.tooSmall && overlay === null && pendingPermission === null}
-              mouseScrollActive={mouseEnabled && overlay === null}
+              scrollKeysActive={interaction.scrollKeysActive}
+              mouseScrollActive={interaction.mouseScrollActive}
               workspaceRoot={sessionFolder}
               fileIcons={localConfig.fileIcons}
               chatDetail={localConfig.chatDetail}
@@ -247,9 +265,9 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
             />
           )}
 
-          {layout.tooSmall ? null : overlay !== null ? (
-            renderOverlay(overlay)
-          ) : pendingPermission !== null ? (
+          {interaction.renderOverlay !== null ? (
+            renderOverlay(interaction.renderOverlay)
+          ) : interaction.renderPermission && pendingPermission !== null ? (
             <React.Suspense fallback={null}>
               <LazyPermissionModal
                 permission={pendingPermission}
@@ -259,20 +277,25 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
                 columns={columns}
                 rows={rows}
                 hasPromptDraft={promptInputRef.current?.hasDraft() ?? false}
-                onSelect={actions.selectPermission}
-                onCancel={actions.cancelPermission}
+                onSelect={handleSelectPermission}
+                onCancel={handleCancelPermission}
               />
             </React.Suspense>
-          ) : pendingAskQuestions !== null ? (
+          ) : interaction.renderAskQuestion && pendingAskQuestion !== null ? (
             <React.Suspense fallback={null}>
               <LazyAskQuestionPicker
                 ref={askQuestionRef}
                 key={`ask-${activeSession.sessionId}`}
-                questions={pendingAskQuestions}
+                questionId={pendingAskQuestion.id}
+                questions={pendingAskQuestion.questions}
                 maxHeightRows={layout.overlayBudgetRows}
                 columns={columns}
-                onSubmit={actions.submitAskQuestion}
-                onDismiss={actions.dismissAskQuestion}
+                onSubmit={(answerText, questionId) =>
+                  handleSubmitAskQuestion(answerText, activeSession.sessionId, questionId ?? pendingAskQuestion.id)
+                }
+                onDismiss={(questionId) =>
+                  handleDismissAskQuestion(activeSession.sessionId, questionId ?? pendingAskQuestion.id)
+                }
               />
             </React.Suspense>
           ) : null}
@@ -286,11 +309,20 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
 
           <QueuedPrompts prompts={activeQueue} paused={queuePaused} maxRows={queueRows} />
 
-          <TranscriptSearchHost controller={transcript} active={!layout.tooSmall && !hasOverlay} columns={columns} />
+          <TranscriptSearchHost
+            controller={transcript}
+            active={interaction.transcriptShortcutsActive}
+            columns={columns}
+          />
           <Box ref={promptBoxRef} display={searching ? "none" : "flex"} flexDirection="column" flexShrink={0}>
             <MainPrompt
               shared={sharedPromptProps}
-              disabled={hasOverlay || searching || layout.tooSmall}
+              disabled={!interaction.promptActive}
+              readCanHandleInput={readCanHandlePromptInput}
+              readIsTurnRunning={readIsTurnRunning}
+              consumePriorKey={consumeSearchKey}
+              onShellActiveChange={handleShellActiveChange}
+              chordController={chordController}
               isTurnRunning={isTurnRunning}
               availableCommands={activeSession.availableCommands}
               accentColor={activeAccentColor}
@@ -300,19 +332,17 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
               onSubmitEmpty={submission.handleSubmitEmpty}
               onRecallQueued={submission.handleRecallQueued}
               onCycleMode={actions.cycleMode}
-              chordKeys
+              chordKeys={interaction.chordEnabled}
               turnKey={activeSession.activeTurn?.id ?? null}
               onNotice={showStatusNotice}
               shellSessions={localCommands.sessions}
-              onRunCommand={(command) => localCommands.run(activeSession.sessionId, command)}
-              onEscape={() =>
-                localCommands.handleEscape(activeSession.sessionId) || submission.handleCancelBackgroundTasks()
-              }
+              onRunCommand={handleRunLocalCommand}
+              onEscape={handlePromptEscape}
             />
           </Box>
         </Box>
 
-        {setup ? null : (
+        {interaction.showSetup ? null : (
           <Footer
             modeId={activeSession.modeId}
             availableModes={activeSession.availableModes}

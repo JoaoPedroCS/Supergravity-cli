@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AvailableCommand, PromptAttachments } from "../types/acp.js";
 import {
   findActiveMention,
@@ -118,36 +118,44 @@ export function usePromptDropdown({
     result: MentionMatchResult;
   } | null>(null);
 
-  const indexFor = (idx: WorkspaceIndex | null): WorkspaceIndex | null =>
-    idx !== null && idx.root === workspaceRoot ? idx : null;
+  const indexFor = useCallback(
+    (idx: WorkspaceIndex | null): WorkspaceIndex | null => (idx !== null && idx.root === workspaceRoot ? idx : null),
+    [workspaceRoot],
+  );
 
-  const matchesFor = (idx: WorkspaceIndex | null, query: string): MentionMatchResult => {
-    const current = indexFor(idx);
-    const cached = matchCacheRef.current;
-    if (cached && cached.index === current && cached.query === query && cached.probe === probeResult) {
-      return cached.result;
-    }
-    const listing = current?.listing ?? NO_LISTING;
-    const parsed = parseMentionRange(query);
-    const hasRangeSyntax = parsed.range !== undefined || parsed.partialRange === true;
-    const exactLiteralInListing = hasRangeSyntax && hasExactListingPath(listing, parsed.literalQuery);
-    let matches = matchWorkspaceListing(listing, query, MAX_MENTION_RESULTS);
-    let literalProbeHit = false;
-    if (current && wantsProbe(listing, parsed.literalQuery)) {
-      const key = probeKeyOf(current.root, current.revision, parsed.literalQuery);
-      const hit = probeResult?.key === key ? probeResult.hit : null;
-      if (hit) {
-        literalProbeHit = hasRangeSyntax && probeResult!.literal;
-        matches = literalProbeHit
-          ? [hit]
-          : [hit, ...matches.filter((m) => m.path !== hit.path || m.isDir !== hit.isDir)].slice(0, MAX_MENTION_RESULTS);
+  const matchesFor = useCallback(
+    (idx: WorkspaceIndex | null, query: string): MentionMatchResult => {
+      const current = indexFor(idx);
+      const cached = matchCacheRef.current;
+      if (cached && cached.index === current && cached.query === query && cached.probe === probeResult) {
+        return cached.result;
       }
-    }
-    const range = exactLiteralInListing || literalProbeHit ? undefined : parsed.range;
-    const result: MentionMatchResult = range ? { matches, range } : { matches };
-    matchCacheRef.current = { index: current, query, probe: probeResult, result };
-    return result;
-  };
+      const listing = current?.listing ?? NO_LISTING;
+      const parsed = parseMentionRange(query);
+      const hasRangeSyntax = parsed.range !== undefined || parsed.partialRange === true;
+      const exactLiteralInListing = hasRangeSyntax && hasExactListingPath(listing, parsed.literalQuery);
+      let matches = matchWorkspaceListing(listing, query, MAX_MENTION_RESULTS);
+      let literalProbeHit = false;
+      if (current && wantsProbe(listing, parsed.literalQuery)) {
+        const key = probeKeyOf(current.root, current.revision, parsed.literalQuery);
+        const hit = probeResult?.key === key ? probeResult.hit : null;
+        if (hit) {
+          literalProbeHit = hasRangeSyntax && probeResult!.literal;
+          matches = literalProbeHit
+            ? [hit]
+            : [hit, ...matches.filter((m) => m.path !== hit.path || m.isDir !== hit.isDir)].slice(
+                0,
+                MAX_MENTION_RESULTS,
+              );
+        }
+      }
+      const range = exactLiteralInListing || literalProbeHit ? undefined : parsed.range;
+      const result: MentionMatchResult = range ? { matches, range } : { matches };
+      matchCacheRef.current = { index: current, query, probe: probeResult, result };
+      return result;
+    },
+    [indexFor, probeResult],
+  );
 
   const suggestions = useMemo(
     () => getSlashSuggestions(state.value, availableCommands, slashFilter),
@@ -158,7 +166,7 @@ export function usePromptDropdown({
       suggestions.length > 0
         ? null
         : getActiveMention(state.value, state.cursor, workspaceRoot, (q) => matchesFor(index, q)),
-    [suggestions.length, state.value, state.cursor, workspaceRoot, index, probeResult],
+    [suggestions.length, state.value, state.cursor, workspaceRoot, index, matchesFor],
   );
 
   const parsedMention = mentionState && !state.dropdownDismissed ? parseMentionRange(mentionState.mention.query) : null;

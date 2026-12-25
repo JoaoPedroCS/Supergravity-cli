@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { gitEnvForFolder } from "../../acp/workspace.js";
 import type { AbsolutePath, SessionId } from "../../domain/ids.js";
 import {
@@ -17,6 +17,7 @@ const LOCAL_OUTPUT_FLUSH_MS = 100;
 export interface LocalCommands {
   sessions: Map<string, SessionShellState>;
   run(sessionId: SessionId, command: string): boolean;
+  isRunning(sessionId: SessionId | null): boolean;
   handleEscape(sessionId: SessionId): boolean;
   footer(sessionId: SessionId | null): string | null;
 }
@@ -51,7 +52,7 @@ export function useLocalCommands(
   const sessions = useRef(new Map<string, SessionShellState>());
   const runningRef = useRef(new Map<SessionId, Running>());
   const [, setVersion] = useState(0);
-  const bump = (): void => setVersion((v) => v + 1);
+  const bump = useCallback((): void => setVersion((v) => v + 1), []);
   const latest = useRef({ launchFolder, notify, deps });
   latest.current = { launchFolder, notify, deps };
 
@@ -149,6 +150,9 @@ export function useLocalCommands(
         void launch(sessionId, command, record);
         return true;
       },
+      isRunning(sessionId) {
+        return sessionId !== null && runningRef.current.has(sessionId);
+      },
       handleEscape(sessionId) {
         const record = runningRef.current.get(sessionId);
         if (!record) return false;
@@ -165,5 +169,5 @@ export function useLocalCommands(
         return record.stopRequested ? "Stopping the command…" : "! command running — Esc stops it";
       },
     };
-  }, [store]);
+  }, [store, bump]);
 }

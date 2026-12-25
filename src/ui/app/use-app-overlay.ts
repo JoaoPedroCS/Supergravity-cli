@@ -1,20 +1,55 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef } from "react";
+import type { SessionId } from "../../domain/ids.js";
 import type { PromptImage } from "../../types/acp.js";
 import type { CopyTarget } from "../copy-targets.js";
+import { useChunkSafeState } from "../use-chunk-safe-state.js";
+import { CHORD_TIMEOUT_MS } from "../use-key-chord.js";
+import {
+  createInitialInteractionState,
+  deriveInteractionOwner,
+  type EffectValidationTarget,
+  type InteractionEvent,
+  type InteractionFacts,
+  type InteractionOwner,
+  type InteractionState,
+  isChordArmedForFacts,
+  isEffectStampCurrent,
+  transitionInteraction,
+  type UiEffect,
+} from "./interaction-state.js";
 import type { OverlayHandlers } from "./OverlayHost.js";
 import type { Overlay } from "./overlay.js";
 import type { LocalConfigActions } from "./use-local-config.js";
 import type { PromptSubmissionActions } from "./use-prompt-submission.js";
 import type { useSessionActions } from "./use-session-actions.js";
 
+export interface InteractionEffectHandlers {
+  clearBannerError: () => void;
+  captureScroll: (sessionId: SessionId, query: string) => void;
+  restoreScroll: () => void;
+  closeSearch: () => void;
+  stopLocalCommand: (sessionId: SessionId) => void;
+  cancelTurn: (sessionId: SessionId) => void;
+  cancelBackgroundTasks: (sessionId: SessionId) => void;
+  resolvePermission: (sessionId: SessionId, optionId: string, requestId: string) => void;
+  cancelPermission: (sessionId: SessionId, requestId: string) => void;
+  submitAskQuestion: (sessionId: SessionId, answerText: string) => void;
+  dismissAskQuestion: (sessionId: SessionId) => void;
+}
+
 export interface UseAppOverlayStateOptions {
   firstLaunch: boolean;
-  activeSessionId: string | null;
-  askingUser: boolean;
-  setBannerError: (message: string | null) => void;
+  activeSessionId: SessionId | null;
+  readLiveFacts: () => InteractionFacts;
 }
 
 export interface AppOverlayState {
+  interactionState: InteractionState;
+  readInteractionState: () => InteractionState;
+  readOwner: () => InteractionOwner;
+  readChordArmed: () => boolean;
+  dispatch: (event: InteractionEvent) => readonly UiEffect[];
+  setEffectHandlers: (handlers: InteractionEffectHandlers) => void;
   overlay: Overlay | null;
   setOverlay: Dispatch<SetStateAction<Overlay | null>>;
   closeOverlay: () => void;
@@ -27,47 +62,192 @@ export interface AppOverlayState {
 export function useAppOverlayState({
   firstLaunch,
   activeSessionId,
-  askingUser,
-  setBannerError,
+  readLiveFacts,
 }: UseAppOverlayStateOptions): AppOverlayState {
-  const [overlay, setOverlay] = useState<Overlay | null>(firstLaunch ? { kind: "setup", firstLaunch } : null);
+  const [interactionState, readInteractionState, setInteractionState] = useChunkSafeState<InteractionState>(() =>
+    createInitialInteractionState({ firstLaunch, sessionId: activeSessionId }),
+  );
+  const mountedRef = useRef(true);
+  const readLiveFactsRef = useRef(readLiveFacts);
+  readLiveFactsRef.current = readLiveFacts;
+  const handlersRef = useRef<InteractionEffectHandlers | null>(null);
+  const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dispatchRef = useRef<(event: InteractionEvent) => readonly UiEffect[]>(() => []);
 
-  const viewedSessionId = overlay?.kind === "tool_view" ? overlay.target.sessionId : null;
-  useEffect(() => {
-    if (viewedSessionId !== null && (askingUser || viewedSessionId !== activeSessionId)) {
-      setOverlay((current) => (current?.kind === "tool_view" ? null : current));
+  const clearChordTimer = useCallback(() => {
+    if (chordTimerRef.current !== null) {
+      clearTimeout(chordTimerRef.current);
+      chordTimerRef.current = null;
     }
-  }, [viewedSessionId, askingUser, activeSessionId]);
-
-  useEffect(() => {
-    if (!activeSessionId) {
-      setOverlay((current) => (current?.kind === "sessions" || current?.kind === "setup" ? current : null));
-    }
-  }, [activeSessionId]);
-
-  const closeOverlay = useCallback(() => {
-    setBannerError(null);
-    setOverlay(null);
-  }, [setBannerError]);
-
-  const closeOverlayKeepBanner = useCallback(() => setOverlay(null), []);
-
-  const openDefaultModelPicker = useCallback(() => {
-    setBannerError(null);
-    setOverlay({ kind: "default_model_picker" });
-  }, [setBannerError]);
-
-  const reopenConfigSettings = useCallback(() => {
-    setOverlay({ kind: "settings", tab: "config" });
   }, []);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearChordTimer();
+    };
+  }, [clearChordTimer]);
+
+  const setEffectHandlers = useCallback((handlers: InteractionEffectHandlers) => {
+    handlersRef.current = handlers;
+  }, []);
+
+  const interpretEffects = useCallback(
+    (effects: readonly UiEffect[]) => {
+      if (effects.length === 0) {
+        return;
+      }
+      const handlers = handlersRef.current;
+      for (const effect of effects) {
+        const liveFacts = readLiveFactsRef.current();
+        const target: EffectValidationTarget = {
+          mounted: mountedRef.current,
+          epoch: readInteractionState().epoch,
+          sessionId: liveFacts.sessionId,
+          permissionRequestId: liveFacts.permissionRequestId,
+          askQuestionId: liveFacts.askQuestionId,
+          turnId: liveFacts.turnId,
+        };
+        if (!isEffectStampCurrent(effect.stamp, target)) {
+          continue;
+        }
+        switch (effect.kind) {
+          case "arm_chord": {
+            clearChordTimer();
+            const armStamp = effect.stamp;
+            chordTimerRef.current = setTimeout(() => {
+              chordTimerRef.current = null;
+              dispatchRef.current({ kind: "chord_timeout", stamp: armStamp });
+            }, CHORD_TIMEOUT_MS);
+            break;
+          }
+          case "disarm_chord":
+            clearChordTimer();
+            break;
+          case "clear_banner_error":
+            handlers?.clearBannerError();
+            break;
+          case "capture_scroll":
+            if (effect.stamp.sessionId !== null) {
+              handlers?.captureScroll(effect.stamp.sessionId, effect.query);
+            }
+            break;
+          case "restore_scroll":
+            handlers?.restoreScroll();
+            break;
+          case "close_search":
+            handlers?.closeSearch();
+            break;
+          case "stop_local_command":
+            if (effect.stamp.sessionId !== null) {
+              handlers?.stopLocalCommand(effect.stamp.sessionId);
+            }
+            break;
+          case "cancel_turn":
+            if (effect.stamp.sessionId !== null) {
+              handlers?.cancelTurn(effect.stamp.sessionId);
+            }
+            break;
+          case "cancel_background_tasks":
+            if (effect.stamp.sessionId !== null) {
+              handlers?.cancelBackgroundTasks(effect.stamp.sessionId);
+            }
+            break;
+          case "resolve_permission":
+            if (effect.stamp.sessionId !== null && effect.stamp.requestId !== null) {
+              handlers?.resolvePermission(effect.stamp.sessionId, effect.optionId, effect.stamp.requestId);
+            }
+            break;
+          case "cancel_permission":
+            if (effect.stamp.sessionId !== null && effect.stamp.requestId !== null) {
+              handlers?.cancelPermission(effect.stamp.sessionId, effect.stamp.requestId);
+            }
+            break;
+          case "submit_ask_question":
+            if (effect.stamp.sessionId !== null) {
+              handlers?.submitAskQuestion(effect.stamp.sessionId, effect.answerText);
+            }
+            break;
+          case "dismiss_ask_question":
+            if (effect.stamp.sessionId !== null) {
+              handlers?.dismissAskQuestion(effect.stamp.sessionId);
+            }
+            break;
+        }
+      }
+    },
+    [readInteractionState, clearChordTimer],
+  );
+
+  const dispatch = useCallback(
+    (event: InteractionEvent): readonly UiEffect[] => {
+      const current = readInteractionState();
+      const liveFacts = readLiveFactsRef.current();
+      const result = transitionInteraction(current, event, liveFacts);
+      if (result.state !== current) {
+        setInteractionState(result.state);
+      }
+      if (result.effects.length > 0) {
+        interpretEffects(result.effects);
+      }
+      return result.effects;
+    },
+    [readInteractionState, setInteractionState, interpretEffects],
+  );
+  dispatchRef.current = dispatch;
+
+  const readOwner = useCallback(
+    (): InteractionOwner => deriveInteractionOwner(readInteractionState(), readLiveFactsRef.current()),
+    [readInteractionState],
+  );
+
+  const readChordArmed = useCallback(
+    (): boolean => isChordArmedForFacts(readInteractionState(), readLiveFactsRef.current()),
+    [readInteractionState],
+  );
+
+  const setOverlay = useCallback<Dispatch<SetStateAction<Overlay | null>>>(
+    (next) => {
+      const currentOverlay = readInteractionState().overlay;
+      const resolved = typeof next === "function" ? next(currentOverlay) : next;
+      if (resolved === null) {
+        dispatch({ kind: "close_overlay", clearBanner: false });
+      } else {
+        dispatch({ kind: "open_overlay", overlay: resolved, clearBanner: false });
+      }
+    },
+    [readInteractionState, dispatch],
+  );
+
+  const closeOverlay = useCallback(() => {
+    dispatch({ kind: "close_overlay", clearBanner: true });
+  }, [dispatch]);
+
+  const closeOverlayKeepBanner = useCallback(() => {
+    dispatch({ kind: "close_overlay", clearBanner: false });
+  }, [dispatch]);
+
+  const openDefaultModelPicker = useCallback(() => {
+    dispatch({ kind: "open_overlay", overlay: { kind: "default_model_picker" }, clearBanner: true });
+  }, [dispatch]);
+
+  const reopenConfigSettings = useCallback(() => {
+    dispatch({ kind: "open_overlay", overlay: { kind: "settings", tab: "config" }, clearBanner: false });
+  }, [dispatch]);
+
   const handleOpenSwitcher = useCallback(() => {
-    setBannerError(null);
-    setOverlay({ kind: "sessions", focus: "open" });
-  }, [setBannerError]);
+    dispatch({ kind: "open_overlay", overlay: { kind: "sessions", focus: "open" }, clearBanner: true });
+  }, [dispatch]);
 
   return {
-    overlay,
+    interactionState,
+    readInteractionState,
+    readOwner,
+    readChordArmed,
+    dispatch,
+    setEffectHandlers,
+    overlay: interactionState.overlay,
     setOverlay,
     closeOverlay,
     closeOverlayKeepBanner,

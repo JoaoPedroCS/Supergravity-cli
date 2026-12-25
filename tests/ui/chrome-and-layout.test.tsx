@@ -1,4 +1,7 @@
+import assert from "node:assert/strict";
+import fc from "fast-check";
 import { absPath, builderSid, plannerSid, sid, tid, wsRoot } from "../helpers/ids.js";
+import { longCommands, modelRunOptions } from "../helpers/model-runs.js";
 import type { SessionId } from "../../src/domain/ids.js";
 import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
@@ -84,7 +87,28 @@ import { type AcpClientLike, type AppProps } from "../../src/ui/App.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { defaultSessionNewPayload } from "../helpers/fake-agy.js";
 import { flushMicrotasks } from "../helpers/ui.js";
+import { withPlatform } from "../helpers/env.js";
 import { useAttention } from "../../src/ui/app/use-attention.js";
+import {
+  ALL_INTERACTION_OWNERS,
+  canPromptHandleInput,
+  canTranscriptSearchHandleKey,
+  createInitialInteractionState,
+  deriveInteractionCapabilities,
+  deriveInteractionOwner,
+  type EffectStamp,
+  type EffectValidationTarget,
+  type InteractionEvent,
+  type InteractionFacts,
+  type InteractionOwner,
+  type InteractionState,
+  isChordAllowedForOwner,
+  isChordArmedForFacts,
+  isEffectStampCurrent,
+  isStandaloneShellTrigger,
+  transitionInteraction,
+} from "../../src/ui/app/interaction-state.js";
+import type { Overlay } from "../../src/ui/app/overlay.js";
 
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
 const tick = (ms: number) =>
@@ -2784,6 +2808,64 @@ describe("transcript scrolling under an overlay", () => {
     await flushMicrotasks();
     expect(tty.getLastFrame()).toContain("Message line 40");
   });
+
+  it("ignores PgUp and the wheel while a permission modal is open or the terminal is too small", async () => {
+    const tty = await mountLayoutApp(80, 40, {
+      status: "waiting_approval",
+      entries: makeLongEntries(40),
+      pendingPermission: perm("s-1", "p-1"),
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Message line 40") && f.includes("Allow once"));
+    await act(async () => {
+      tty.stdin.write("\u001b[5~");
+      tty.stdin.write("\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
+    });
+    await flushMicrotasks();
+    expect(tty.getLastFrame()).toContain("Message line 40");
+
+    await tty.resize(80, 4);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+    await act(async () => {
+      tty.stdin.write("\u001b[5~");
+      tty.stdin.write("\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
+    });
+    await flushMicrotasks();
+    await tty.resize(80, 40);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Message line 40") && f.includes("Allow once"));
+  });
+
+  it("currently keeps PgUp and wheel active while ask_question or search is open", async () => {
+    const askEntry = assistantEntry({
+      id: "ask-entry",
+      toolCalls: [
+        {
+          toolCallId: "tc-ask",
+          name: "ask_question",
+          title: "Ask",
+          status: "pending",
+          locations: [],
+          questions: [{ question: "Pick one?", options: ["Alpha", "Beta"] }],
+        },
+      ],
+    });
+    const askTty = await mountLayoutApp(80, 40, {
+      status: "waiting_input",
+      entries: [...makeLongEntries(40), askEntry],
+    });
+    await waitForFrame(askTty.getLastFrame, (f) => f.includes("Message line 40") && f.includes("Pick one?"));
+    await act(async () => {
+      askTty.stdin.write("\u001b[5~");
+    });
+    await waitForFrame(askTty.getLastFrame, (f) => !f.includes("Message line 40"));
+
+    const searchTty = await mountLayoutApp(80, 40, { entries: makeLongEntries(40) });
+    await typeUntil(searchTty, "\x14", (f) => f.includes("Find:"));
+    await waitForFrame(searchTty.getLastFrame, (f) => f.includes("Message line 40"));
+    await act(async () => {
+      searchTty.stdin.write("\u001b[5~");
+    });
+    await waitForFrame(searchTty.getLastFrame, (f) => !f.includes("Message line 40"));
+  });
 });
 
 describe("token counts", () => {
@@ -2924,6 +3006,58 @@ describe("Ctrl+L redraw", () => {
     }
     expect(written).not.toContain("draft keptl");
   });
+
+  it("clears and repaints while /context is open and handles Ctrl+Z globally on Windows", async () => {
+    await withPlatform("win32", async () => {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(layoutSession({ entries: makeLongEntries(4) }));
+      store.setActiveSession(sid("s-1"));
+      const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+      let written = "";
+      stdout.on("data", (chunk: Buffer) => {
+        written += chunk.toString();
+      });
+      const stdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        setRawMode: () => stdin,
+        ref: () => stdin,
+        unref: () => stdin,
+      });
+      const inst = inkRender(
+        React.createElement(App, { store, client: layoutClient(), workspaceRoot: wsRoot("/workspace/app") }),
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          patchConsole: false,
+          exitOnCtrlC: false,
+          interactive: true,
+        },
+      );
+      try {
+        await vi.waitFor(() => expect(written).toContain("Ctx"));
+        await act(async () => {
+          stdin.write("/context\r");
+        });
+        await vi.waitFor(() => expect(written).toContain("Context usage"));
+        written = "";
+        await act(async () => {
+          stdin.write("\u000c");
+        });
+        await vi.waitFor(() => {
+          const clear = written.indexOf("\u001b[2J");
+          expect(clear).toBeGreaterThanOrEqual(0);
+          expect(written.slice(clear)).toContain("Context usage");
+        });
+        await act(async () => {
+          stdin.write("\u001a");
+        });
+        await vi.waitFor(() => expect(written).toContain("Suspend isn't available on Windows"));
+        expect(written).toContain("Context usage");
+      } finally {
+        inst.unmount();
+      }
+    });
+  });
 });
 
 describe("Ctrl+C exit notice", () => {
@@ -2953,6 +3087,31 @@ describe("Ctrl+C exit notice", () => {
       inst.stdin.write("\u0003");
     });
     expect(inst.lastFrame()).toContain("2 queued");
+  });
+
+  it("arms exit directly without clearing the draft when an overlay is open", async () => {
+    const clear = vi.fn(() => true);
+    const copySelection = vi.fn(() => false);
+    function Probe(): React.JSX.Element {
+      const { exitNotice } = useCtrlCExit({
+        exitWindowMs: 1000,
+        overlayOpen: true,
+        askOpen: false,
+        promptRef: { current: { clear, copySelection } as never },
+        askRef: { current: null },
+      });
+      return <Text>{exitNotice ?? "no notice"}</Text>;
+    }
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<Probe />);
+    });
+    await act(async () => {
+      inst.stdin.write("\u0003");
+    });
+    expect(inst.lastFrame()).toContain("Press Ctrl+C again to exit");
+    expect(copySelection).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
   });
 });
 
@@ -3280,5 +3439,960 @@ describe("KeyHints", () => {
     expect(fitKeyHints(sampleHints, 12)).toEqual([{ keys: "↑/↓", action: "navigate" }]);
     expect(fitKeyHints(sampleHints, 11)).toEqual([]);
     expect(fitKeyHints(sampleHints)).toHaveLength(4);
+  });
+});
+
+describe("interaction state machine and ownership", () => {
+  const s1 = sid("s-1");
+  const s2 = sid("s-2");
+  const baseFacts = (overrides: Partial<InteractionFacts> = {}): InteractionFacts => ({
+    sessionId: s1,
+    turnId: null,
+    tooSmall: false,
+    permissionRequestId: null,
+    askQuestionId: null,
+    isTurnRunning: false,
+    hasActiveBackgroundTasks: false,
+    hasRunningLocalCommand: false,
+    mouseEnabled: true,
+    chordKeys: true,
+    ...overrides,
+  });
+
+  it("derives all 7 owners exhaustively and enforces overlap priority", () => {
+    const initial = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+    const toolOverlay = {
+      kind: "tool_view" as const,
+      target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-1" },
+    };
+
+    const cases: Array<
+      [string, Parameters<typeof deriveInteractionCapabilities>[0], InteractionFacts, InteractionOwner]
+    > = [
+      ["idle prompt", initial, baseFacts(), "prompt"],
+      ["shell active", { ...initial, shellSessionId: s1 }, baseFacts(), "shell"],
+      ["search beats shell", { ...initial, search: { sessionId: s1 }, shellSessionId: s1 }, baseFacts(), "search"],
+      [
+        "ask-question beats search",
+        { ...initial, search: { sessionId: s1 } },
+        baseFacts({ askQuestionId: "e-1:ask" }),
+        "ask-question",
+      ],
+      [
+        "permission beats ask-question and search",
+        { ...initial, search: { sessionId: s1 } },
+        baseFacts({ permissionRequestId: "perm-1", askQuestionId: "e-1:ask" }),
+        "permission",
+      ],
+      [
+        "context overlay keeps priority over permission",
+        { ...initial, overlay: { kind: "context" } },
+        baseFacts({ permissionRequestId: "perm-1" }),
+        "overlay",
+      ],
+      [
+        "tool_view yields to permission",
+        { ...initial, overlay: toolOverlay },
+        baseFacts({ permissionRequestId: "perm-1" }),
+        "permission",
+      ],
+      [
+        "tool_view yields to ask-question",
+        { ...initial, overlay: toolOverlay },
+        baseFacts({ askQuestionId: "e-1:ask" }),
+        "ask-question",
+      ],
+      [
+        "too-small beats context overlay and permission",
+        { ...initial, overlay: { kind: "context" } },
+        baseFacts({ tooSmall: true, permissionRequestId: "perm-1" }),
+        "too-small",
+      ],
+      [
+        "setup stays overlay even when too-small or sessionless",
+        { ...initial, overlay: { kind: "setup", firstLaunch: true } },
+        baseFacts({ sessionId: null, tooSmall: true }),
+        "overlay",
+      ],
+      [
+        "sessions stays overlay even when too-small or sessionless",
+        { ...initial, overlay: { kind: "sessions", focus: "open" } },
+        baseFacts({ sessionId: null, tooSmall: true }),
+        "overlay",
+      ],
+    ];
+
+    const seen = new Set<InteractionOwner>();
+    for (const [_label, state, facts, expected] of cases) {
+      const caps = deriveInteractionCapabilities(state, facts);
+      expect(caps.owner).toBe(expected);
+      expect(deriveInteractionOwner(state, facts)).toBe(expected);
+      seen.add(caps.owner);
+    }
+    expect([...seen].sort()).toEqual([...ALL_INTERACTION_OWNERS].sort());
+
+    const promptCaps = deriveInteractionCapabilities(initial, baseFacts());
+    expect(promptCaps).toMatchObject({
+      promptActive: true,
+      chordEnabled: true,
+      scrollKeysActive: true,
+      mouseScrollActive: true,
+      transcriptShortcutsActive: true,
+      ctrlCClearsDraft: true,
+      ctrlCClearsAskOther: false,
+    });
+
+    const shellCaps = deriveInteractionCapabilities({ ...initial, shellSessionId: s1 }, baseFacts());
+    expect(shellCaps).toMatchObject({
+      promptActive: true,
+      shellActive: true,
+      chordEnabled: false,
+      ctrlCClearsDraft: true,
+    });
+
+    const askCaps = deriveInteractionCapabilities(initial, baseFacts({ askQuestionId: "e-1:ask" }));
+    expect(askCaps).toMatchObject({
+      renderAskQuestion: true,
+      scrollKeysActive: true,
+      mouseScrollActive: true,
+      transcriptShortcutsActive: false,
+      promptActive: false,
+      ctrlCClearsDraft: false,
+      ctrlCClearsAskOther: true,
+    });
+
+    const permCaps = deriveInteractionCapabilities(initial, baseFacts({ permissionRequestId: "perm-1" }));
+    expect(permCaps).toMatchObject({
+      renderPermission: true,
+      scrollKeysActive: false,
+      mouseScrollActive: false,
+      promptActive: false,
+      ctrlCClearsDraft: false,
+    });
+
+    const searchCaps = deriveInteractionCapabilities({ ...initial, search: { sessionId: s1 } }, baseFacts());
+    expect(searchCaps).toMatchObject({
+      searchBarVisible: true,
+      scrollKeysActive: true,
+      mouseScrollActive: true,
+      transcriptShortcutsActive: true,
+      promptActive: false,
+      ctrlCClearsDraft: false,
+    });
+
+    expect(canPromptHandleInput("prompt")).toBe(true);
+    expect(canPromptHandleInput("shell")).toBe(true);
+    expect(canPromptHandleInput("overlay")).toBe(false);
+    expect(canTranscriptSearchHandleKey("search")).toBe(true);
+    expect(canTranscriptSearchHandleKey("permission")).toBe(false);
+    expect(isChordAllowedForOwner("prompt", true)).toBe(true);
+    expect(isChordAllowedForOwner("shell", true)).toBe(false);
+  });
+
+  it("preserves search behind tool_view, restores scroll only on Esc, and yields on incoming requests", () => {
+    const facts = baseFacts();
+    let state = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+
+    const opened = transitionInteraction(state, { kind: "toggle_search" }, facts);
+    state = opened.state;
+    expect(deriveInteractionOwner(state, facts)).toBe("search");
+    expect(opened.effects.map((e) => e.kind)).toEqual(["capture_scroll"]);
+
+    const toTool = transitionInteraction(
+      state,
+      {
+        kind: "open_search_tool_view",
+        overlay: { kind: "tool_view", target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-1" } },
+      },
+      facts,
+    );
+    state = toTool.state;
+    expect(deriveInteractionOwner(state, facts)).toBe("overlay");
+    expect(state.search).toEqual({ sessionId: s1 });
+
+    const staleCloseSearch = transitionInteraction(state, { kind: "close_search", restoreScroll: true }, facts);
+    expect(staleCloseSearch.state).toBe(state);
+    expect(staleCloseSearch.effects).toEqual([]);
+
+    const backToSearch = transitionInteraction(state, { kind: "close_overlay", clearBanner: true }, facts);
+    state = backToSearch.state;
+    expect(deriveInteractionOwner(state, facts)).toBe("search");
+    expect(state.search).toEqual({ sessionId: s1 });
+
+    const escSearch = transitionInteraction(state, { kind: "close_search", restoreScroll: true }, facts);
+    expect(escSearch.state.search).toBeNull();
+    expect(escSearch.effects.map((e) => e.kind)).toEqual(["restore_scroll", "close_search"]);
+
+    const reopened = transitionInteraction(escSearch.state, { kind: "open_search", query: "err" }, facts);
+    const toggledOff = transitionInteraction(reopened.state, { kind: "toggle_search" }, facts);
+    expect(toggledOff.effects.map((e) => e.kind)).toEqual(["close_search"]);
+
+    const withToolAndSearch = transitionInteraction(
+      reopened.state,
+      {
+        kind: "open_search_tool_view",
+        overlay: { kind: "tool_view", target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-1" } },
+      },
+      facts,
+    ).state;
+    const permArrives = transitionInteraction(
+      withToolAndSearch,
+      { kind: "reconcile" },
+      baseFacts({ permissionRequestId: "perm-9" }),
+    );
+    expect(permArrives.state.overlay).toBeNull();
+    expect(permArrives.state.search).toBeNull();
+    expect(permArrives.effects.map((e) => e.kind)).toContain("close_search");
+  });
+
+  it("drops stale stamped effects after unmount, replacement, session switch, or request/turn change", () => {
+    const baseTarget = {
+      mounted: true,
+      epoch: 4,
+      sessionId: s1,
+      permissionRequestId: "perm-1",
+      askQuestionId: null,
+      turnId: "turn-1",
+    };
+    const stamp = { epoch: 4, sessionId: s1, requestId: "perm-1", turnId: "turn-1" };
+    expect(isEffectStampCurrent(stamp, baseTarget)).toBe(true);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, mounted: false })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, epoch: 5 })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, sessionId: s2 })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, permissionRequestId: "perm-2" })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, turnId: "turn-2" })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, turnId: null })).toBe(false);
+
+    const initial = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+    const permFacts = baseFacts({ permissionRequestId: "perm-2" });
+    expect(
+      transitionInteraction(
+        initial,
+        { kind: "permission_select", optionId: "allow_once", sessionId: s1, requestId: "perm-1" },
+        permFacts,
+      ).effects,
+    ).toEqual([]);
+    expect(
+      transitionInteraction(initial, { kind: "permission_cancel", sessionId: s2, requestId: "perm-2" }, permFacts)
+        .effects,
+    ).toEqual([]);
+    expect(
+      transitionInteraction(
+        initial,
+        { kind: "permission_cancel", sessionId: s1, requestId: "perm-2" },
+        permFacts,
+      ).effects.map((e) => e.kind),
+    ).toEqual(["clear_banner_error", "cancel_permission"]);
+
+    const askFacts = baseFacts({ askQuestionId: "ask-2" });
+    expect(
+      transitionInteraction(
+        initial,
+        { kind: "ask_question_submit", answerText: "Yes", sessionId: s1, requestId: "ask-1" },
+        askFacts,
+      ).effects,
+    ).toEqual([]);
+    expect(
+      transitionInteraction(initial, { kind: "ask_question_dismiss", sessionId: s2, requestId: "ask-2" }, askFacts)
+        .effects,
+    ).toEqual([]);
+    expect(
+      transitionInteraction(
+        initial,
+        { kind: "ask_question_dismiss", sessionId: s1, requestId: "ask-2" },
+        askFacts,
+      ).effects.map((e) => e.kind),
+    ).toEqual(["clear_banner_error", "dismiss_ask_question"]);
+  });
+
+  it("enforces Esc priority with zero fallthrough and standalone ! shell entry", () => {
+    const initial = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+
+    expect(isStandaloneShellTrigger("!", {}, true, "prompt", true)).toBe(true);
+    expect(isStandaloneShellTrigger("!echo", {}, true, "prompt", true)).toBe(false);
+    expect(isStandaloneShellTrigger("!echo\r", {}, true, "prompt", true)).toBe(false);
+    expect(isStandaloneShellTrigger("!", {}, false, "prompt", true)).toBe(false);
+    expect(isStandaloneShellTrigger("!", { ctrl: true }, true, "prompt", true)).toBe(false);
+    expect(isStandaloneShellTrigger("!", {}, true, "shell", true)).toBe(false);
+
+    const localFirst = transitionInteraction(
+      initial,
+      { kind: "prompt_escape", localConsumed: true },
+      baseFacts({ hasRunningLocalCommand: true, isTurnRunning: true, turnId: "t-1", hasActiveBackgroundTasks: true }),
+    );
+    expect(localFirst.effects).toEqual([]);
+
+    const commandBeforeTurn = transitionInteraction(
+      initial,
+      { kind: "prompt_escape", localConsumed: false },
+      baseFacts({ hasRunningLocalCommand: true, isTurnRunning: true, turnId: "t-1", hasActiveBackgroundTasks: true }),
+    );
+    expect(commandBeforeTurn.effects.map((e) => e.kind)).toEqual(["stop_local_command"]);
+
+    const turnBeforeBackground = transitionInteraction(
+      initial,
+      { kind: "prompt_escape", localConsumed: false },
+      baseFacts({ isTurnRunning: true, turnId: "t-1", hasActiveBackgroundTasks: true }),
+    );
+    expect(turnBeforeBackground.effects.map((e) => e.kind)).toEqual(["cancel_turn"]);
+    expect(turnBeforeBackground.effects[0]?.stamp.turnId).toBe("t-1");
+
+    const backgroundWhenIdle = transitionInteraction(
+      initial,
+      { kind: "prompt_escape", localConsumed: false },
+      baseFacts({ isTurnRunning: false, hasActiveBackgroundTasks: true }),
+    );
+    expect(backgroundWhenIdle.effects.map((e) => e.kind)).toEqual(["cancel_background_tasks"]);
+
+    const blockedByOverlay = transitionInteraction(
+      { ...initial, overlay: { kind: "context" } },
+      { kind: "prompt_escape", localConsumed: false },
+      baseFacts({ isTurnRunning: true, turnId: "t-1" }),
+    );
+    expect(blockedByOverlay.effects).toEqual([]);
+  });
+
+  it("handles chunk-safe transitions and chord disarming across shell, turn change, session switch, and timeout", () => {
+    const runningFacts = baseFacts({ isTurnRunning: true, turnId: "t-1" });
+    let state = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+
+    const armed = transitionInteraction(state, { kind: "arm_chord" }, runningFacts);
+    state = armed.state;
+    expect(state.chord.armed).toBe(true);
+    const armStamp = armed.effects[0]!.stamp;
+
+    const afterTurnEnded = transitionInteraction(
+      state,
+      { kind: "reconcile" },
+      baseFacts({ isTurnRunning: false, turnId: null }),
+    );
+    expect(afterTurnEnded.state.chord.armed).toBe(true);
+
+    const afterNewTurn = transitionInteraction(
+      afterTurnEnded.state,
+      { kind: "reconcile" },
+      baseFacts({ isTurnRunning: true, turnId: "t-2" }),
+    );
+    expect(afterNewTurn.state.chord.armed).toBe(false);
+    expect(afterNewTurn.effects.map((e) => e.kind)).toContain("disarm_chord");
+
+    const staleTimeout = transitionInteraction(
+      afterNewTurn.state,
+      { kind: "chord_timeout", stamp: armStamp },
+      baseFacts({ isTurnRunning: true, turnId: "t-2" }),
+    );
+    expect(staleTimeout.effects).toEqual([]);
+
+    const rearmed = transitionInteraction(afterNewTurn.state, { kind: "arm_chord" }, baseFacts({ turnId: "t-2" }));
+    const liveTimeout = transitionInteraction(
+      rearmed.state,
+      { kind: "chord_timeout", stamp: rearmed.effects[0]!.stamp },
+      baseFacts({ turnId: "t-2" }),
+    );
+    expect(liveTimeout.state.chord.armed).toBe(false);
+    expect(liveTimeout.effects.map((e) => e.kind)).toEqual(["disarm_chord"]);
+
+    const inShell = transitionInteraction(liveTimeout.state, { kind: "enter_shell" }, baseFacts());
+    expect(deriveInteractionOwner(inShell.state, baseFacts())).toBe("shell");
+    const chordInShell = transitionInteraction(inShell.state, { kind: "arm_chord" }, baseFacts());
+    expect(chordInShell.state.chord.armed).toBe(false);
+    expect(chordInShell.effects).toEqual([]);
+
+    const switched = transitionInteraction(inShell.state, { kind: "reconcile" }, baseFacts({ sessionId: s2 }));
+    expect(switched.state.shellSessionId).toBeNull();
+    expect(switched.effects).toEqual([]);
+  });
+
+  it("evaluates isChordArmedForFacts against live session, turn, and owner before reconcile", () => {
+    const runningFacts = baseFacts({ isTurnRunning: true, turnId: "t-1" });
+    const initial = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+    expect(isChordArmedForFacts(initial, runningFacts)).toBe(false);
+
+    const armed = transitionInteraction(initial, { kind: "arm_chord" }, runningFacts).state;
+    expect(isChordArmedForFacts(armed, runningFacts)).toBe(true);
+    expect(isChordArmedForFacts(armed, baseFacts({ isTurnRunning: false, turnId: null }))).toBe(true);
+
+    // Session switch before reconcile disarms live chord view.
+    expect(isChordArmedForFacts(armed, baseFacts({ sessionId: s2, isTurnRunning: true, turnId: "t-1" }))).toBe(false);
+
+    // New turn start before reconcile disarms live chord view.
+    expect(isChordArmedForFacts(armed, baseFacts({ isTurnRunning: true, turnId: "t-2" }))).toBe(false);
+
+    // Owner changes (overlay, search, shell, permission, ask-question, too-small) or chordKeys=false disarm live view.
+    expect(isChordArmedForFacts({ ...armed, overlay: { kind: "context" } }, runningFacts)).toBe(false);
+    expect(isChordArmedForFacts({ ...armed, search: { sessionId: s1 } }, runningFacts)).toBe(false);
+    expect(isChordArmedForFacts({ ...armed, shellSessionId: s1 }, runningFacts)).toBe(false);
+    expect(isChordArmedForFacts(armed, { ...runningFacts, permissionRequestId: "perm-1" })).toBe(false);
+    expect(isChordArmedForFacts(armed, { ...runningFacts, askQuestionId: "ask-1" })).toBe(false);
+    expect(isChordArmedForFacts(armed, { ...runningFacts, tooSmall: true })).toBe(false);
+    expect(isChordArmedForFacts(armed, { ...runningFacts, chordKeys: false })).toBe(false);
+  });
+
+  it("satisfies an independent priority table and declarative invariants across reconciled and pre-reconcile interleavings", () => {
+    interface SpecModel {
+      facts: InteractionFacts;
+      nextId: number;
+      lastChordStamp: EffectStamp | null;
+      staleStamps: EffectStamp[];
+      executed: number;
+      trace: string[];
+    }
+
+    interface RealHarness {
+      state: InteractionState;
+    }
+
+    const overlayYields = (overlay: Overlay | null, facts: InteractionFacts): boolean =>
+      overlay?.kind === "tool_view" &&
+      (facts.permissionRequestId !== null ||
+        facts.askQuestionId !== null ||
+        overlay.target.sessionId !== facts.sessionId);
+
+    const OWNER_PRIORITY: ReadonlyArray<
+      readonly [InteractionOwner, (s: InteractionState, f: InteractionFacts) => boolean]
+    > = [
+      ["overlay", (s) => s.overlay?.kind === "setup" || s.overlay?.kind === "sessions"],
+      ["too-small", (_s, f) => f.sessionId !== null && f.tooSmall],
+      ["overlay", (s, f) => s.overlay !== null && !overlayYields(s.overlay, f)],
+      ["permission", (_s, f) => f.sessionId !== null && f.permissionRequestId !== null],
+      ["ask-question", (_s, f) => f.sessionId !== null && f.askQuestionId !== null],
+      [
+        "search",
+        (s, f) =>
+          s.search !== null &&
+          f.sessionId !== null &&
+          f.permissionRequestId === null &&
+          f.askQuestionId === null &&
+          s.search.sessionId === f.sessionId,
+      ],
+      ["shell", (s, f) => f.sessionId !== null && s.shellSessionId === f.sessionId],
+      ["prompt", () => true],
+    ];
+
+    const CAPABILITY_TABLE: Record<
+      InteractionOwner,
+      {
+        scrollKeys: boolean;
+        mouseScroll: boolean;
+        transcriptShortcuts: boolean;
+        searchBar: boolean;
+        promptActive: boolean;
+        shellActive: boolean;
+        chord: boolean;
+        ctrlCDraft: boolean;
+        ctrlCAskOther: boolean;
+      }
+    > = {
+      "too-small": {
+        scrollKeys: false,
+        mouseScroll: false,
+        transcriptShortcuts: false,
+        searchBar: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      overlay: {
+        scrollKeys: false,
+        mouseScroll: false,
+        transcriptShortcuts: false,
+        searchBar: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      permission: {
+        scrollKeys: false,
+        mouseScroll: false,
+        transcriptShortcuts: false,
+        searchBar: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      "ask-question": {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: false,
+        searchBar: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: true,
+      },
+      search: {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: true,
+        searchBar: true,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      shell: {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: true,
+        searchBar: false,
+        promptActive: true,
+        shellActive: true,
+        chord: false,
+        ctrlCDraft: true,
+        ctrlCAskOther: false,
+      },
+      prompt: {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: true,
+        searchBar: false,
+        promptActive: true,
+        shellActive: false,
+        chord: true,
+        ctrlCDraft: true,
+        ctrlCAskOther: false,
+      },
+    };
+
+    const specOwner = (state: InteractionState, facts: InteractionFacts): InteractionOwner =>
+      OWNER_PRIORITY.find(([, matches]) => matches(state, facts))![0];
+
+    const checkCapabilitiesAndInvariants = (state: InteractionState, facts: InteractionFacts): InteractionOwner => {
+      const expectedOwner = specOwner(state, facts);
+      const caps = deriveInteractionCapabilities(state, facts);
+      const spec = CAPABILITY_TABLE[expectedOwner];
+      const expectedOverlay = overlayYields(state.overlay, facts) ? null : state.overlay;
+
+      assert.equal(deriveInteractionOwner(state, facts), expectedOwner);
+      assert.equal(caps.owner, expectedOwner);
+      assert.deepEqual(caps.effectiveOverlay, expectedOverlay);
+      assert.equal(caps.showTooSmall, expectedOwner === "too-small");
+      assert.equal(caps.showSetup, expectedOwner === "overlay" && expectedOverlay?.kind === "setup");
+      assert.equal(caps.showSessions, expectedOwner === "overlay" && expectedOverlay?.kind === "sessions");
+      assert.deepEqual(caps.renderOverlay, expectedOwner === "overlay" ? expectedOverlay : null);
+      assert.equal(caps.renderPermission, expectedOwner === "permission");
+      assert.equal(caps.renderAskQuestion, expectedOwner === "ask-question");
+      assert.equal(caps.scrollKeysActive, spec.scrollKeys);
+      assert.equal(caps.mouseScrollActive, spec.mouseScroll && facts.mouseEnabled);
+      assert.equal(caps.transcriptShortcutsActive, spec.transcriptShortcuts);
+      assert.equal(caps.searchBarVisible, spec.searchBar);
+      assert.equal(caps.promptActive, spec.promptActive);
+      assert.equal(caps.shellActive, spec.shellActive);
+      assert.equal(caps.chordEnabled, spec.chord && facts.chordKeys && facts.sessionId !== null);
+      assert.equal(caps.ctrlCClearsDraft, spec.ctrlCDraft);
+      assert.equal(caps.ctrlCClearsAskOther, spec.ctrlCAskOther);
+
+      const activeControls = [
+        caps.showTooSmall,
+        caps.renderOverlay !== null,
+        caps.renderPermission,
+        caps.renderAskQuestion,
+        caps.searchBarVisible,
+        caps.promptActive,
+      ].filter(Boolean);
+      assert.equal(activeControls.length, 1);
+      return expectedOwner;
+    };
+
+    const dispatchAndVerify = (m: SpecModel, real: RealHarness, event: InteractionEvent): void => {
+      const facts = m.facts;
+      const prevState = real.state;
+      const prevOwner = specOwner(prevState, facts);
+
+      const result = transitionInteraction(prevState, event, facts);
+      real.state = result.state;
+      const nextState = result.state;
+      const effectKinds = result.effects.map((e) => e.kind);
+
+      assert.equal(new Set(effectKinds).size, effectKinds.length);
+      if (nextState === prevState) {
+        assert.equal(nextState.epoch, prevState.epoch);
+        assert.deepEqual(effectKinds, []);
+      } else {
+        assert.equal(nextState.epoch, prevState.epoch + 1);
+      }
+
+      const nextOwner = checkCapabilitiesAndInvariants(nextState, facts);
+
+      const target: EffectValidationTarget = {
+        mounted: true,
+        epoch: nextState.epoch,
+        sessionId: facts.sessionId,
+        permissionRequestId: facts.permissionRequestId,
+        askQuestionId: facts.askQuestionId,
+        turnId: facts.turnId,
+      };
+      for (const eff of result.effects) {
+        assert.equal(eff.stamp.epoch, nextState.epoch);
+        assert.equal(isEffectStampCurrent(eff.stamp, target), true);
+        assert.equal(isEffectStampCurrent(eff.stamp, { ...target, mounted: false }), false);
+        assert.equal(isEffectStampCurrent(eff.stamp, { ...target, epoch: target.epoch + 1 }), false);
+        if (eff.stamp.sessionId !== null) {
+          const otherSession = eff.stamp.sessionId === s1 ? s2 : s1;
+          assert.equal(isEffectStampCurrent(eff.stamp, { ...target, sessionId: otherSession }), false);
+        }
+        if (eff.stamp.requestId !== null) {
+          assert.equal(
+            isEffectStampCurrent(eff.stamp, {
+              ...target,
+              permissionRequestId: "replaced-perm",
+              askQuestionId: "replaced-ask",
+            }),
+            false,
+          );
+        }
+        if (eff.stamp.turnId !== null) {
+          assert.equal(isEffectStampCurrent(eff.stamp, { ...target, turnId: "replaced-turn" }), false);
+        }
+        if (eff.kind === "arm_chord") {
+          m.lastChordStamp = eff.stamp;
+        }
+        m.staleStamps.push(eff.stamp);
+        if (m.staleStamps.length > 8) m.staleStamps.shift();
+      }
+      for (const old of m.staleStamps) {
+        if (old.epoch < nextState.epoch) {
+          assert.equal(isEffectStampCurrent(old, target), false);
+        }
+      }
+
+      if (event.kind === "reconcile") {
+        assert.equal(nextState.sessionId, facts.sessionId);
+        assert.equal(overlayYields(nextState.overlay, facts), false);
+        if (facts.permissionRequestId !== null || facts.askQuestionId !== null) {
+          assert.notEqual(nextState.overlay?.kind, "tool_view");
+          assert.equal(nextState.search, null);
+        }
+        if (nextState.chord.armed) {
+          assert.equal(nextOwner, "prompt");
+          assert.equal(facts.chordKeys, true);
+          assert.equal(nextState.chord.sessionId, facts.sessionId);
+          assert.ok(facts.turnId === null || facts.turnId === nextState.chord.turnId);
+        } else if (prevState.chord.armed) {
+          assert.ok(effectKinds.includes("disarm_chord"));
+        }
+      }
+
+      if (event.kind === "prompt_escape") {
+        if (event.localConsumed || (prevOwner !== "prompt" && prevOwner !== "shell") || facts.sessionId === null) {
+          assert.deepEqual(effectKinds, []);
+        } else if (facts.hasRunningLocalCommand) {
+          assert.deepEqual(effectKinds, ["stop_local_command"]);
+        } else if (facts.isTurnRunning) {
+          assert.deepEqual(effectKinds, ["cancel_turn"]);
+          assert.equal(result.effects[0]!.stamp.turnId, facts.turnId);
+        } else if (facts.hasActiveBackgroundTasks) {
+          assert.deepEqual(effectKinds, ["cancel_background_tasks"]);
+        } else {
+          assert.deepEqual(effectKinds, []);
+        }
+      }
+
+      if (event.kind === "permission_select" || event.kind === "permission_cancel") {
+        const matchesLive =
+          prevOwner === "permission" &&
+          facts.sessionId !== null &&
+          facts.permissionRequestId !== null &&
+          (event.sessionId === undefined || event.sessionId === facts.sessionId) &&
+          (event.requestId === undefined || event.requestId === facts.permissionRequestId);
+        assert.deepEqual(
+          effectKinds,
+          matchesLive
+            ? ["clear_banner_error", event.kind === "permission_select" ? "resolve_permission" : "cancel_permission"]
+            : [],
+        );
+      }
+
+      if (event.kind === "ask_question_submit" || event.kind === "ask_question_dismiss") {
+        const matchesLive =
+          prevOwner === "ask-question" &&
+          facts.sessionId !== null &&
+          facts.askQuestionId !== null &&
+          (event.sessionId === undefined || event.sessionId === facts.sessionId) &&
+          (event.requestId === undefined || event.requestId === facts.askQuestionId);
+        assert.deepEqual(
+          effectKinds,
+          matchesLive
+            ? [
+                "clear_banner_error",
+                event.kind === "ask_question_submit" ? "submit_ask_question" : "dismiss_ask_question",
+              ]
+            : [],
+        );
+      }
+
+      if (event.kind === "arm_chord") {
+        if (prevOwner === "prompt" && facts.chordKeys && facts.sessionId !== null) {
+          assert.equal(nextState.chord.armed, true);
+          assert.deepEqual(effectKinds, ["arm_chord"]);
+        } else {
+          assert.equal(nextState, prevState);
+          assert.deepEqual(effectKinds, []);
+        }
+      }
+
+      if (event.kind === "chord_timeout") {
+        const validTimeout =
+          prevState.chord.armed &&
+          isEffectStampCurrent(event.stamp, {
+            mounted: true,
+            epoch: prevState.epoch,
+            sessionId: facts.sessionId,
+            permissionRequestId: facts.permissionRequestId,
+            askQuestionId: facts.askQuestionId,
+            turnId: facts.turnId,
+          });
+        assert.equal(nextState.chord.armed, validTimeout ? false : prevState.chord.armed);
+        assert.deepEqual(effectKinds, validTimeout ? ["disarm_chord"] : []);
+      }
+
+      if (event.kind === "open_overlay" && !overlayYields(event.overlay, facts)) {
+        assert.equal(nextState.chord.armed, false);
+        if (prevState.chord.armed) assert.ok(effectKinds.includes("disarm_chord"));
+      }
+
+      if (event.kind === "enter_shell") {
+        if (facts.sessionId === null || (!event.restore && prevOwner !== "prompt")) {
+          assert.equal(nextState, prevState);
+        } else if (prevState.shellSessionId !== facts.sessionId) {
+          assert.equal(nextState.shellSessionId, facts.sessionId);
+          assert.equal(nextState.chord.armed, false);
+          if (prevState.chord.armed) assert.ok(effectKinds.includes("disarm_chord"));
+        }
+      }
+
+      if (event.kind === "open_search_tool_view") {
+        if (prevOwner === "search" && !overlayYields(event.overlay, facts)) {
+          assert.equal(nextOwner, "overlay");
+          assert.deepEqual(nextState.search, prevState.search);
+        } else {
+          assert.equal(nextState, prevState);
+        }
+      }
+
+      if (event.kind === "close_search") {
+        if (prevOwner === "search" && prevState.search !== null) {
+          assert.equal(nextState.search, null);
+          assert.deepEqual(effectKinds, event.restoreScroll ? ["restore_scroll", "close_search"] : ["close_search"]);
+        } else {
+          assert.equal(nextState, prevState);
+        }
+      }
+
+      if (event.kind === "toggle_search" || event.kind === "open_search") {
+        const allowed =
+          facts.sessionId !== null && (prevOwner === "search" || prevOwner === "shell" || prevOwner === "prompt");
+        if (!allowed) {
+          assert.equal(nextState, prevState);
+        } else if (event.kind === "toggle_search" && prevOwner === "search") {
+          assert.equal(nextState.search, null);
+          assert.deepEqual(effectKinds, ["close_search"]);
+        } else {
+          assert.deepEqual(nextState.search, { sessionId: facts.sessionId });
+          assert.equal(nextState.chord.armed, false);
+          assert.equal(effectKinds.at(-1), "capture_scroll");
+          if (prevState.chord.armed) assert.equal(effectKinds[0], "disarm_chord");
+        }
+      }
+    };
+
+    const makeCommand = (choice: number, flag: boolean, stale = false): fc.Command<SpecModel, RealHarness> => ({
+      check: () => true,
+      toString: () => `op(${choice},${flag ? 1 : 0},${stale ? 1 : 0})`,
+      run(m, real) {
+        m.executed += 1;
+        m.trace.push(`${choice}:${flag ? 1 : 0}:${stale ? 1 : 0}`);
+        const toolOverlay = (targetSession: SessionId): Overlay => ({
+          kind: "tool_view",
+          target: { sessionId: targetSession, entryId: `e-${m.nextId}`, toolCallId: `tc-${m.nextId}` },
+        });
+        switch (choice) {
+          case 0:
+            // Resize without immediate reconcile when flag is false, exercising pre-reconcile reads.
+            m.facts = { ...m.facts, tooSmall: !m.facts.tooSmall };
+            if (flag) dispatchAndVerify(m, real, { kind: "reconcile" });
+            else checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          case 1: {
+            const nextSession = flag ? (m.facts.sessionId === s1 ? s2 : s1) : null;
+            m.facts = {
+              ...m.facts,
+              sessionId: nextSession,
+              permissionRequestId: null,
+              askQuestionId: null,
+              turnId: nextSession ? `t-${++m.nextId}` : null,
+              isTurnRunning: nextSession !== null && flag,
+            };
+            checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          }
+          case 2:
+            m.facts = {
+              ...m.facts,
+              isTurnRunning: flag,
+              turnId: flag ? `t-${++m.nextId}` : null,
+              hasActiveBackgroundTasks: !flag,
+              hasRunningLocalCommand: flag && m.nextId % 2 === 0,
+            };
+            checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          case 3:
+            dispatchAndVerify(m, real, { kind: "reconcile" });
+            break;
+          case 4:
+            dispatchAndVerify(m, real, {
+              kind: "open_overlay",
+              overlay: flag ? { kind: "setup", firstLaunch: false } : { kind: "sessions", focus: "open" },
+              clearBanner: flag,
+            });
+            break;
+          case 5:
+            dispatchAndVerify(m, real, {
+              kind: "open_overlay",
+              overlay: flag ? { kind: "context" } : toolOverlay(m.facts.sessionId ?? s1),
+              clearBanner: !flag,
+            });
+            break;
+          case 6:
+            dispatchAndVerify(m, real, { kind: "close_overlay", clearBanner: flag });
+            break;
+          case 7:
+            dispatchAndVerify(m, real, { kind: "toggle_search" });
+            break;
+          case 8:
+            dispatchAndVerify(m, real, { kind: "open_search", query: flag ? "err" : "" });
+            break;
+          case 9:
+            dispatchAndVerify(m, real, { kind: "close_search", restoreScroll: flag });
+            break;
+          case 10:
+            dispatchAndVerify(m, real, {
+              kind: "open_search_tool_view",
+              overlay: {
+                kind: "tool_view",
+                target: { sessionId: m.facts.sessionId ?? s1, entryId: "e-s", toolCallId: "tc-s" },
+              },
+            });
+            break;
+          case 11:
+            m.facts = { ...m.facts, permissionRequestId: flag ? `perm-${++m.nextId}` : null };
+            checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          case 12: {
+            const currentId = m.facts.permissionRequestId ?? "perm-missing";
+            const requestId = stale ? "perm-stale" : currentId;
+            const sessionId = m.facts.sessionId ?? s1;
+            dispatchAndVerify(
+              m,
+              real,
+              flag
+                ? { kind: "permission_select", optionId: "allow_once", sessionId, requestId }
+                : { kind: "permission_cancel", sessionId, requestId },
+            );
+            break;
+          }
+          case 13:
+            m.facts = { ...m.facts, askQuestionId: flag ? `ask-${++m.nextId}` : null };
+            checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          case 14: {
+            const currentId = m.facts.askQuestionId ?? "ask-missing";
+            const requestId = stale ? "ask-stale" : currentId;
+            const sessionId = m.facts.sessionId ?? s1;
+            dispatchAndVerify(
+              m,
+              real,
+              flag
+                ? { kind: "ask_question_submit", answerText: "Yes", sessionId, requestId }
+                : { kind: "ask_question_dismiss", sessionId, requestId },
+            );
+            break;
+          }
+          case 15:
+            dispatchAndVerify(m, real, flag ? { kind: "enter_shell", restore: false } : { kind: "exit_shell" });
+            break;
+          case 16:
+            dispatchAndVerify(m, real, { kind: "enter_shell", restore: true });
+            break;
+          case 17:
+            dispatchAndVerify(m, real, { kind: "prompt_escape", localConsumed: flag });
+            break;
+          case 18:
+            dispatchAndVerify(m, real, flag ? { kind: "arm_chord" } : { kind: "disarm_chord" });
+            break;
+          case 19: {
+            const stamp = flag ? m.lastChordStamp : (m.staleStamps[0] ?? m.lastChordStamp);
+            if (stamp) {
+              dispatchAndVerify(m, real, { kind: "chord_timeout", stamp });
+            }
+            break;
+          }
+          case 20:
+            m.facts = { ...m.facts, chordKeys: !m.facts.chordKeys, mouseEnabled: flag };
+            checkCapabilitiesAndInvariants(real.state, m.facts);
+            break;
+          case 21:
+            if (flag) {
+              dispatchAndVerify(m, real, { kind: "arm_chord" });
+              dispatchAndVerify(m, real, { kind: "enter_shell" });
+            } else {
+              dispatchAndVerify(m, real, { kind: "toggle_search" });
+              dispatchAndVerify(m, real, {
+                kind: "open_search_tool_view",
+                overlay: {
+                  kind: "tool_view",
+                  target: { sessionId: m.facts.sessionId ?? s1, entryId: "e-c", toolCallId: "tc-c" },
+                },
+              });
+            }
+            break;
+        }
+      },
+    });
+
+    const command = fc
+      .tuple(fc.nat(21), fc.boolean(), fc.boolean())
+      .map(([choice, flag, stale]) => makeCommand(choice, flag, stale));
+    const counts: number[] = [];
+    const traces: string[][] = [];
+    const runModel = (options: ReturnType<typeof modelRunOptions>) =>
+      fc.assert(
+        fc.property(longCommands(command), (commands) => {
+          const initialFacts = baseFacts();
+          const model: SpecModel = {
+            facts: initialFacts,
+            nextId: 0,
+            lastChordStamp: null,
+            staleStamps: [],
+            executed: 0,
+            trace: [],
+          };
+          const real: RealHarness = {
+            state: createInitialInteractionState({ firstLaunch: false, sessionId: s1 }),
+          };
+          fc.modelRun(() => ({ model, real }), commands);
+          counts.push(model.executed);
+          traces.push(model.trace);
+        }),
+        options,
+      );
+
+    runModel(modelRunOptions());
+    if (!process.env.FC_PATH) {
+      expect(Math.min(...counts)).toBeGreaterThanOrEqual(50);
+      expect(Math.max(...counts)).toBeLessThanOrEqual(100);
+      const firstTrace = traces[0];
+      traces.length = 0;
+      runModel(modelRunOptions({ numRuns: 1 }));
+      expect(traces[0]).toEqual(firstTrace);
+    }
   });
 });

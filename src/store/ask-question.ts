@@ -49,7 +49,12 @@ export function findLastPendingAskQuestion(toolCalls: ToolCallRecord[]): ToolCal
   return asPendingWithQuestions(findLastAskQuestion(toolCalls));
 }
 
-export function findPendingAskQuestions(session: SessionState | null): AskQuestionItem[] | null {
+export interface PendingAskQuestion {
+  readonly id: string;
+  readonly questions: AskQuestionItem[];
+}
+
+export function findPendingAskQuestion(session: SessionState | null): PendingAskQuestion | null {
   if (!session || session.status !== "waiting_input") {
     return null;
   }
@@ -61,8 +66,13 @@ export function findPendingAskQuestions(session: SessionState | null): AskQuesti
     }
     const latest = findLastAskQuestion(entry.toolCalls);
     if (latest) {
-      return asPendingWithQuestions(latest)?.questions ?? null;
+      const pending = asPendingWithQuestions(latest);
+      return pending?.questions ? { id: `${entry.id}:${pending.toolCallId}`, questions: pending.questions } : null;
     }
   }
   return null;
+}
+
+export function findPendingAskQuestions(session: SessionState | null): AskQuestionItem[] | null {
+  return findPendingAskQuestion(session)?.questions ?? null;
 }

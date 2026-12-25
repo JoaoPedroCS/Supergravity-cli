@@ -1,6 +1,6 @@
 import { useShowHints } from "./hint-preference.js";
 import type { Chrome } from "../store/local-config.js";
-import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import { writeClipboardText as defaultWriteClipboardText, type ClipboardContent } from "../input/clipboard.js";
@@ -55,6 +55,12 @@ export interface PendingDraft {
   images?: PromptImage[];
 }
 
+export interface PromptChordController {
+  isArmed(): boolean;
+  arm(): void;
+  disarm(): void;
+}
+
 export interface PromptInputProps {
   chrome?: Chrome;
   clearOnSubmit?: boolean;
@@ -106,6 +112,11 @@ export interface PromptInputProps {
   shellSessions?: Map<string, SessionShellState>;
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
+  readCanHandleInput?: () => boolean;
+  readIsTurnRunning?: () => boolean;
+  consumePriorKey?: () => boolean;
+  onShellActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
+  chordController?: PromptChordController;
 }
 
 const NO_DROPDOWN = {
@@ -180,6 +191,11 @@ export const PromptInput = React.memo(function PromptInput({
   shellSessions,
   onRunCommand,
   onEscape,
+  readCanHandleInput,
+  readIsTurnRunning,
+  consumePriorKey,
+  onShellActiveChange,
+  chordController,
   ref,
 }: PromptInputProps): React.JSX.Element {
   const showHints = useShowHints();
@@ -215,7 +231,14 @@ export const PromptInput = React.memo(function PromptInput({
     return rows;
   };
 
-  const commitState = (next: InputState, preserveDesiredCol = false, preserveHistoryNav = false): void => {
+  const onValueChangeRef = useRef(onValueChange);
+  onValueChangeRef.current = onValueChange;
+  const readCanHandleInputRef = useRef(readCanHandleInput);
+  readCanHandleInputRef.current = readCanHandleInput;
+  const consumePriorKeyRef = useRef(consumePriorKey);
+  consumePriorKeyRef.current = consumePriorKey;
+
+  const commitState = useCallback((next: InputState, preserveDesiredCol = false, preserveHistoryNav = false): void => {
     if (!preserveDesiredCol) {
       desiredColRef.current = null;
     }
@@ -232,8 +255,8 @@ export const PromptInput = React.memo(function PromptInput({
     }
     stateRef.current = next;
     setState(next);
-    if (changed) onValueChange?.(next.value);
-  };
+    if (changed) onValueChangeRef.current?.(next.value);
+  }, []);
   const paste = usePromptPaste({
     stateRef,
     commitState,
@@ -244,6 +267,15 @@ export const PromptInput = React.memo(function PromptInput({
     loadPastedImage,
     ...(workspaceRoot ? { cwd: workspaceRoot } : {}),
   });
+  const resetInput = useCallback(
+    (next: InputState): void => {
+      paste.invalidate();
+      desiredColRef.current = null;
+      historyNavRef.current = IDLE_HISTORY_NAV;
+      commitState({ ...next, dropdownDismissed: false, suggestionNavigated: false });
+    },
+    [commitState, paste.invalidate],
+  );
   const shell = useShellMode({
     sessions: shellSessions,
     insertCommandText: paste.insertCommandText,
@@ -251,21 +283,23 @@ export const PromptInput = React.memo(function PromptInput({
     sessionKey,
     stateRef,
     commitState,
-    resetInput: (next) => resetInput(next),
+    resetInput,
     onRun: onRunCommand,
+    ...(onShellActiveChange ? { onActiveChange: onShellActiveChange } : {}),
   });
-  const chord = useKeyChord(chordKeys && !disabled && !shell.active, turnKey);
+  const localChord = useKeyChord(chordController ? false : chordKeys && !disabled && !shell.active, turnKey);
+  const chord = chordController ?? localChord;
+  const disarmChord = chord.disarm;
+  const prevSessionKeyRef = useRef(sessionKey);
   useEffect(() => {
+    if (prevSessionKeyRef.current === sessionKey) {
+      return;
+    }
+    prevSessionKeyRef.current = sessionKey;
     paste.invalidate();
-    chord.disarm();
+    disarmChord();
     if (historySearchRef.current.isActive()) historySearchRef.current.close();
-  }, [sessionKey]);
-  const resetInput = (next: InputState): void => {
-    paste.invalidate();
-    desiredColRef.current = null;
-    historyNavRef.current = IDLE_HISTORY_NAV;
-    commitState({ ...next, dropdownDismissed: false, suggestionNavigated: false });
-  };
+  }, [sessionKey, paste.invalidate, disarmChord]);
 
   const historySearch = useHistorySearch({
     entries: shell.active ? shell.memory.recall : historyEntries,
@@ -316,7 +350,7 @@ export const PromptInput = React.memo(function PromptInput({
       resetInput(draftToState(pendingDraft.text, pendingDraft.images ?? []));
     }
     onPendingDraftConsumed?.(pendingDraft.id);
-  }, [pendingDraft, onPendingDraftConsumed]);
+  }, [pendingDraft, onPendingDraftConsumed, resetInput, shell.yieldToPrompt]);
 
   useImperativeHandle(ref, () => ({
     clear: () => {
@@ -428,6 +462,9 @@ export const PromptInput = React.memo(function PromptInput({
       return undefined;
     }
     const onData = (raw: Buffer | string) => {
+      if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
+        return;
+      }
       const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
       if (historySearchRef.current.isActive()) {
         if (chunk.includes("\u001b[27;5;13~")) {
@@ -453,10 +490,16 @@ export const PromptInput = React.memo(function PromptInput({
     return () => {
       stdin.off("data", onData);
     };
-  }, [disabled, stdin]);
+  }, [disabled, stdin, commitState]);
 
   useInput(
     (input, key) => {
+      if (consumePriorKeyRef.current?.()) {
+        return;
+      }
+      if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
+        return;
+      }
       const current = stateRef.current;
       if (key.eventType === "release" || isEnterReleaseSequence(input)) {
         return;
@@ -497,6 +540,7 @@ export const PromptInput = React.memo(function PromptInput({
         stashRef,
         innerWidth,
         isTurnRunning,
+        ...(readIsTurnRunning ? { readIsTurnRunning } : {}),
         chordKeys,
         historyArrows,
         historyEntries,
@@ -541,6 +585,9 @@ export const PromptInput = React.memo(function PromptInput({
 
   usePaste(
     (text) => {
+      if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
+        return;
+      }
       chord.disarm();
       if (historySearch.isActive()) {
         historySearch.appendQuery(text);

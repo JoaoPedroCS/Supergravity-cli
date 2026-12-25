@@ -2,7 +2,7 @@ import React from "react";
 import type { ClipboardContent } from "../../input/clipboard.js";
 import type { Chrome, FileIconMode } from "../../store/local-config.js";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../../types/acp.js";
-import { type PendingDraft, PromptInput, type PromptInputHandle } from "../PromptInput.js";
+import { type PendingDraft, type PromptChordController, PromptInput, type PromptInputHandle } from "../PromptInput.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { SessionShellState } from "../use-shell-mode.js";
 
@@ -49,6 +49,11 @@ export interface MainPromptProps {
   shellSessions?: Map<string, SessionShellState>;
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
+  readCanHandleInput?: () => boolean;
+  readIsTurnRunning?: () => boolean;
+  consumePriorKey?: () => boolean;
+  onShellActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
+  chordController?: PromptChordController;
 }
 
 export function MainPrompt({
@@ -69,6 +74,11 @@ export function MainPrompt({
   shellSessions,
   onRunCommand,
   onEscape,
+  readCanHandleInput,
+  readIsTurnRunning,
+  consumePriorKey,
+  onShellActiveChange,
+  chordController,
 }: MainPromptProps): React.JSX.Element {
   return (
     <PromptInput
@@ -106,6 +116,11 @@ export function MainPrompt({
       {...(shellSessions ? { shellSessions } : {})}
       {...(onRunCommand ? { onRunCommand } : {})}
       {...(onEscape ? { onEscape } : {})}
+      {...(readCanHandleInput ? { readCanHandleInput } : {})}
+      {...(readIsTurnRunning ? { readIsTurnRunning } : {})}
+      {...(consumePriorKey ? { consumePriorKey } : {})}
+      {...(onShellActiveChange ? { onShellActiveChange } : {})}
+      {...(chordController ? { chordController } : {})}
       onAttachError={shared.onAttachError}
       onCopySelection={shared.onCopySelection}
       {...(shared.readClipboardContent ? { readClipboardContent: shared.readClipboardContent } : {})}

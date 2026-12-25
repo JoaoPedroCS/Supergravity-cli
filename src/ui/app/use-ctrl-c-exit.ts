@@ -2,6 +2,7 @@ import { useApp, useInput } from "ink";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
 import type { PromptInputHandle } from "../PromptInput.js";
+import { canPromptHandleInput, type InteractionOwner } from "./interaction-state.js";
 
 export const CTRL_C_EXIT_NOTICE = "Press Ctrl+C again to exit";
 
@@ -9,6 +10,7 @@ export interface UseCtrlCExitOptions {
   exitWindowMs: number;
   overlayOpen: boolean;
   askOpen: boolean;
+  readOwner?: () => InteractionOwner;
   queuedPromptCount?: number;
   activeBackgroundTaskCount?: number;
   promptRef: RefObject<PromptInputHandle | null>;
@@ -19,14 +21,15 @@ export function useCtrlCExit({
   exitWindowMs,
   overlayOpen,
   askOpen,
+  readOwner,
   queuedPromptCount = 0,
   activeBackgroundTaskCount = 0,
   promptRef,
   askRef,
 }: UseCtrlCExitOptions): { exitNotice: string | null } {
   const { exit } = useApp();
-  const contextRef = useRef({ overlayOpen, askOpen });
-  contextRef.current = { overlayOpen, askOpen };
+  const contextRef = useRef({ overlayOpen, askOpen, readOwner });
+  contextRef.current = { overlayOpen, askOpen, readOwner };
   const [noticeVisible, setNoticeVisible] = useState(false);
   const armedUntilRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -43,13 +46,16 @@ export function useCtrlCExit({
     if (!(key.ctrl && !key.shift && !key.meta && input === "c")) {
       return;
     }
-    const { overlayOpen: overlay, askOpen: ask } = contextRef.current;
-    if (ask) {
+    const { overlayOpen: overlay, askOpen: ask, readOwner: getOwner } = contextRef.current;
+    const owner = getOwner?.();
+    const clearsAsk = owner !== undefined ? owner === "ask-question" : ask;
+    const clearsDraft = owner !== undefined ? canPromptHandleInput(owner) : !overlay;
+    if (clearsAsk) {
       if (askRef.current?.clearOther()) {
         disarm();
         return;
       }
-    } else if (!overlay) {
+    } else if (clearsDraft) {
       // Terminals that send legacy \x03 for Ctrl+Shift+C: a selection means "copy".
       if (promptRef.current?.copySelection() || promptRef.current?.clear()) {
         disarm();

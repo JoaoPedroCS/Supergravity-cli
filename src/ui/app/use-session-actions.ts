@@ -1,4 +1,5 @@
 import { useCallback, useRef } from "react";
+import type { SessionId } from "../../domain/ids.js";
 import { isValidEffortLevel } from "../../domain/models.js";
 import type { LocalConfigPatch } from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
@@ -154,19 +155,22 @@ export function useSessionActions({
     [client, setBannerError],
   );
 
-  const cancelPermission = useCallback(() => {
-    const sessionId = activeSessionRef.current?.sessionId;
-    if (!sessionId) {
-      return;
-    }
-    setBannerError(null);
-    client.resolvePermission(sessionId, { outcome: "cancelled" });
-    void client.cancelTurn(sessionId).catch(() => {});
-  }, [client, setBannerError]);
+  const cancelPermission = useCallback(
+    (targetSessionId?: SessionId, requestId?: string) => {
+      const sessionId = targetSessionId ?? activeSessionRef.current?.sessionId;
+      if (!sessionId) {
+        return;
+      }
+      setBannerError(null);
+      client.resolvePermission(sessionId, { outcome: "cancelled" }, requestId);
+      void client.cancelTurn(sessionId).catch(() => {});
+    },
+    [client, setBannerError],
+  );
 
   const submitAskQuestion = useCallback(
-    (answerText: string) => {
-      const sessionId = activeSessionRef.current?.sessionId;
+    (answerText: string, targetSessionId?: SessionId) => {
+      const sessionId = targetSessionId ?? activeSessionRef.current?.sessionId;
       if (!sessionId) {
         return;
       }
@@ -179,14 +183,17 @@ export function useSessionActions({
     [client, store, setBannerError],
   );
 
-  const dismissAskQuestion = useCallback(() => {
-    const sessionId = activeSessionRef.current?.sessionId;
-    if (!sessionId) {
-      return;
-    }
-    setBannerError(null);
-    store.restoreAskQuestionChoices(sessionId);
-  }, [store, setBannerError]);
+  const dismissAskQuestion = useCallback(
+    (targetSessionId?: SessionId) => {
+      const sessionId = targetSessionId ?? activeSessionRef.current?.sessionId;
+      if (!sessionId) {
+        return;
+      }
+      setBannerError(null);
+      store.restoreAskQuestionChoices(sessionId);
+    },
+    [store, setBannerError],
+  );
 
   const applyCustomOrchestratorConfig = useCallback(
     (selection: CustomOrchestratorSelection, saveAsDefault: boolean): string => {

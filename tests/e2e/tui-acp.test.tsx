@@ -193,6 +193,459 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.prompts).toHaveLength(0);
   });
 
+  it("parks an open shell draft on session switch without leaking it to ACP, history, or the queue", async () => {
+    const { server, store, client, sessionId: sessionA, instance } = await mountRealApp();
+    const frame = () => instance.lastFrame() ?? "";
+    const sessionB = await client.createSession(absPath("/workspace/app"));
+    await writeKeys(instance, ["!", "echo parked-cmd"]);
+    await waitForFrame(frame, (f) => f.includes("! echo parked-cmd"));
+
+    await act(async () => {
+      store.setActiveSession(sessionB);
+    });
+    await waitForFrame(frame, (f) => f.includes("> ") && !f.includes("parked-cmd") && !f.includes("! echo"));
+    await writeKeys(instance, ["\u001b[A"]);
+    await flushMicrotasks();
+    expect(frame()).not.toContain("parked-cmd");
+
+    await typeAndSubmit(instance, "real prompt");
+    await waitForFast(() => expect(server.prompts).toHaveLength(1));
+    expect(JSON.stringify(server.prompts)).not.toContain("parked-cmd");
+
+    await act(async () => {
+      store.setActiveSession(sessionA!);
+    });
+    await waitForFrame(frame, (f) => f.includes("! echo parked-cmd"));
+    expect(server.prompts).toHaveLength(1);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("prevents same-chunk search Esc fallthrough into running turns or shell mode", async () => {
+    let resolveTurn: (() => void) | null = null;
+    const { server, store, sessionId, instance } = await mountRealApp({
+      onSessionPrompt: (msg, child) => {
+        resolveTurn = () => child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    const frame = () => instance.lastFrame() ?? "";
+    await typeAndSubmit(instance, "keep running");
+    await waitForFast(() => expect(resolveTurn).not.toBeNull());
+    await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("thinking"));
+
+    await act(async () => {
+      instance.stdin.write("\x14\x1b[27u");
+    });
+    await flushMicrotasks();
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
+    expect(frame()).not.toContain("Find:");
+
+    await act(async () => {
+      instance.stdin.write("\x14\x14");
+    });
+    await flushMicrotasks();
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
+
+    await writeKeys(instance, ["!"]);
+    await waitForFrame(frame, (f) => f.includes("a local shell command"));
+    await act(async () => {
+      instance.stdin.write("\x14\x1b[27u");
+    });
+    await flushMicrotasks();
+    expect(frame()).toContain("a local shell command");
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
+
+    await act(async () => {
+      resolveTurn?.();
+    });
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("hides MainPrompt without row-budget overflow when tool_view opens from transcript search", async () => {
+    const localConfigStore = savedConfig((c) => c.setChatDetail("minimal"));
+    const { server, store, client } = createConnectedClient({});
+    stopClients.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    await client.start();
+    const sessionId = await client.createSession(absPath("/workspace/app"));
+    store.setActiveSession(sessionId);
+    const failed = assistantEntry({
+      id: "early",
+      text: "summary",
+      toolCalls: [
+        {
+          toolCallId: "bad",
+          name: "run_command",
+          title: "Verify early",
+          status: "failed",
+          locations: [],
+          rawOutput: { output: "unique failure" },
+        },
+      ],
+    });
+    store.upsertSession({ ...store.getActiveSession()!, entries: [failed] });
+
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/app"), localConfigStore }),
+      { columns: 80, rows: 16 },
+    );
+    try {
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("unique failure"));
+      await act(async () => {
+        tty.stdin.write("private draft");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("private draft"));
+      await act(async () => {
+        tty.stdin.write("\x14");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Find:"));
+      await act(async () => {
+        tty.stdin.write("\t");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("failures"));
+      await act(async () => {
+        tty.stdin.write("\x1b[C");
+      });
+      const viewerFrame = await waitForFrame(
+        tty.getLastFrame,
+        (f) => f.includes("call 1/1") && f.includes("unique failure"),
+      );
+      expect(viewerFrame.split("\n").length).toBeLessThanOrEqual(16);
+      expect(viewerFrame).not.toContain("private draft");
+      expect(viewerFrame).toContain("Ctx:");
+
+      await pressEsc(tty.stdin);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Find:") && !f.includes("call 1/1"));
+      await pressEsc(tty.stdin);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("private draft") && !f.includes("Find:"));
+    } finally {
+      await tty.unmount();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("clears shell ownership when Agents unmounts MainPrompt and restores parked shell drafts on remount", async () => {
+    const { server, store, client, sessionId: sessionA, instance } = await mountRealApp();
+    const frame = () => instance.lastFrame() ?? "";
+
+    await writeKeys(instance, ["!"]);
+    await waitForFrame(frame, (f) => f.includes("a local shell command"));
+    await writeKeys(instance, ["\u001b[D"]);
+    await waitForFrame(frame, (f) => f.includes("Supergravity · Agents"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Supergravity · Agents") && f.includes("> "));
+
+    await writeKeys(instance, ["after agents", "\x18", "\x13"]);
+    await waitForFast(() => expect(server.prompts).toHaveLength(1));
+    expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "after agents" }]);
+
+    const sessionB = await client.createSession(absPath("/workspace/app"));
+    await writeKeys(instance, ["!", "echo parked-across-agents"]);
+    await waitForFrame(frame, (f) => f.includes("! echo parked-across-agents"));
+    await act(async () => {
+      store.setActiveSession(sessionB);
+    });
+    await waitForFrame(frame, (f) => f.includes("> ") && !f.includes("parked-across-agents"));
+    await writeKeys(instance, ["\u001b[D"]);
+    await waitForFrame(frame, (f) => f.includes("Supergravity · Agents"));
+    await act(async () => {
+      store.setActiveSession(sessionA!);
+    });
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("! echo parked-across-agents"));
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("disarms Ctrl+X chord synchronously across same-chunk search and shell transitions", async () => {
+    let finishTurn: ((reason: "end_turn" | "cancelled") => void) | null = null;
+    const { server, store, sessionId, instance } = await mountRealApp({
+      onSessionPrompt: (msg, child) => {
+        finishTurn = (stopReason) => child.respond(msg.id!, { stopReason });
+      },
+    });
+    const frame = () => instance.lastFrame() ?? "";
+
+    await writeKeys(instance, ["stay-draft"]);
+    await waitForFrame(frame, (f) => f.includes("stay-draft"));
+    await act(async () => {
+      instance.stdin.write("\x18\x14\x14\x13");
+    });
+    await flushMicrotasks();
+    expect(server.prompts).toHaveLength(0);
+    expect(frame()).toContain("stay-draft");
+
+    await writeKeys(instance, ["\x15"]);
+    await typeAndSubmit(instance, "turn-1");
+    await waitForFast(() => expect(finishTurn).not.toBeNull());
+    await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("thinking"));
+    await typeAndSubmit(instance, "queued-after-shell-disarm");
+    await waitForFrame(frame, (f) => f.includes("queued-after-shell-disarm"));
+
+    await act(async () => {
+      instance.stdin.write("\x18!\x7f\x13");
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      finishTurn?.("cancelled");
+    });
+    await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
+    await flushMicrotasks();
+    expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["turn-1"]);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("validates live store session, turn, permission, and ask_question identity before React re-renders", async () => {
+    const heldTurns = new Map<string, () => void>();
+    const {
+      server,
+      store,
+      client,
+      sessionId: sessionA,
+      instance,
+    } = await mountRealApp({
+      onSessionPrompt: (msg, child) => {
+        const sidKey = String(msg.params?.sessionId ?? "");
+        heldTurns.set(sidKey, () => child.respond(msg.id!, { stopReason: "end_turn" }));
+      },
+    });
+    const frame = () => instance.lastFrame() ?? "";
+    const sessionB = await client.createSession(absPath("/workspace/app"));
+
+    await typeAndSubmit(instance, "running on A");
+    await waitForFast(() => expect(heldTurns.has(sessionA!)).toBe(true));
+    await waitForFast(() => expect(store.getSession(sessionA!)?.status).toBe("thinking"));
+
+    // Pre-render turn completion: Esc must not fall through to render-stale deps.isTurnRunning.
+    await act(async () => {
+      store.completeTurn(sessionA!, "end_turn");
+      instance.stdin.write("\x1b[27u");
+    });
+    await flushMicrotasks();
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
+    await act(async () => {
+      heldTurns.get(sessionA!)?.();
+    });
+    heldTurns.clear();
+
+    // Pre-render session switch: Esc targets live store session, not stale activeSessionRef.
+    const pA = client.sendPrompt(sessionA!, "held A").catch(() => {});
+    await waitForFast(() => expect(heldTurns.has(sessionA!)).toBe(true));
+    await waitForFast(() => expect(store.getSession(sessionA!)?.status).toBe("thinking"));
+    await act(async () => {
+      store.setActiveSession(sessionB);
+      instance.stdin.write("\x1b[27u");
+    });
+    await flushMicrotasks();
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
+
+    const pB = client.sendPrompt(sessionB, "held B").catch(() => {});
+    await waitForFast(() => expect(heldTurns.has(sessionB)).toBe(true));
+    await act(async () => {
+      store.setActiveSession(sessionA!);
+    });
+    await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe(sessionA));
+    await act(async () => {
+      store.setActiveSession(sessionB);
+      instance.stdin.write("\x1b[27u");
+    });
+    await waitForFast(() =>
+      expect(server.notifications.filter((n) => n.method === "session/cancel").map((n) => n.params?.sessionId)).toEqual(
+        [sessionB],
+      ),
+    );
+    await act(async () => {
+      heldTurns.get(sessionA!)?.();
+      heldTurns.get(sessionB)?.();
+    });
+    await Promise.all([pA, pB]);
+
+    // Pre-render FIFO permission replacement: Enter/Esc on stale perm-1 must not touch perm-2.
+    let now = performance.now();
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      await act(async () => {
+        store.setActiveSession(sessionA!);
+        server.children[0]!.requestClient("rpc-perm-1", "session/request_permission", {
+          sessionId: sessionA,
+          toolCall: { toolCallId: "tc-p1", title: "First approval" },
+          options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+        });
+        server.children[0]!.requestClient("rpc-perm-2", "session/request_permission", {
+          sessionId: sessionA,
+          toolCall: { toolCallId: "tc-p2", title: "Second approval" },
+          options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+        });
+      });
+      await waitForFrame(frame, (f) => f.includes("First approval"));
+      const firstRequestId = store.getSession(sessionA!)?.pendingPermission?.requestId;
+      expect(firstRequestId).toBeTruthy();
+      now += PERMISSION_ENTER_GUARD_MS + 10;
+
+      const cancelsBefore = server.notifications.filter((n) => n.method === "session/cancel").length;
+      await act(async () => {
+        client.resolvePermission(sessionA!, { outcome: "selected", optionId: "allow_once" }, firstRequestId);
+        instance.stdin.write("\x1b[27u");
+      });
+      await waitForFrame(frame, (f) => f.includes("Second approval"));
+      expect(server.clientResponses.map((r) => r.id)).toEqual(["rpc-perm-1"]);
+      expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(cancelsBefore);
+
+      // Resolve second permission cleanly so session A returns to idle.
+      const secondRequestId = store.getSession(sessionA!)?.pendingPermission?.requestId;
+      await act(async () => {
+        client.resolvePermission(sessionA!, { outcome: "selected", optionId: "allow_once" }, secondRequestId);
+      });
+      await waitForFast(() => expect(store.getSession(sessionA!)?.pendingPermission).toBeNull());
+
+      // Pre-render ask_question session switch: Enter on stale picker must not send an answer.
+      await act(async () => {
+        server.children[0]!.notify("session/update", {
+          sessionId: sessionA,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-ask-stale",
+            name: "ask_question",
+            title: "Ask",
+            status: "pending",
+            args: { questions: [{ question: "Pick one", options: ["Alpha", "Beta"] }] },
+          },
+        });
+      });
+      await waitForFast(() =>
+        expect(store.getSession(sessionA!)?.activeTurn?.toolCalls.some((tc) => tc.toolCallId === "tc-ask-stale")).toBe(
+          true,
+        ),
+      );
+      await act(async () => {
+        store.completeTurn(sessionA!, "end_turn");
+      });
+      await waitForFrame(frame, (f) => f.includes("Pick one"));
+      now += ASK_QUESTION_ENTER_GUARD_MS + 10;
+
+      const promptsBefore = server.prompts.length;
+      await act(async () => {
+        store.setActiveSession(sessionB);
+        instance.stdin.write("\r");
+      });
+      await flushMicrotasks();
+      expect(server.prompts).toHaveLength(promptsBefore);
+      expect(store.getSession(sessionA!)?.status).toBe("waiting_input");
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("handles pre-render session switch for Ctrl+T search, Ctrl+X Ctrl+S chord, and Ctrl+X cancel without deadlocks or stale actions", async () => {
+    const heldTurns = new Map<string, (stopReason?: string) => void>();
+    const {
+      server,
+      store,
+      client,
+      sessionId: sessionA,
+      instance,
+    } = await mountRealApp({
+      onSessionPrompt: (msg, child) => {
+        const sidKey = String(msg.params?.sessionId ?? "");
+        heldTurns.set(sidKey, (stopReason = "end_turn") => child.respond(msg.id!, { stopReason }));
+      },
+    });
+    const frame = () => instance.lastFrame() ?? "";
+    const sessionB = await client.createSession(absPath("/workspace/app"));
+    store.appendSystemMessage(sessionB, "beta-needle-marker");
+
+    // 1. Pre-render session switch + Ctrl+T: Find opens on sessionB (no deadlock), typing searches, Esc restores prompt.
+    await act(async () => {
+      store.setActiveSession(sessionB);
+      instance.stdin.write("\x14");
+    });
+    await waitForFrame(frame, (f) => f.includes("Find:"));
+    await writeKeys(instance, ["beta-needle"]);
+    await waitForFrame(frame, (f) => f.includes("Find: beta-needle") && f.includes("1/1"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Find:"));
+    await writeKeys(instance, ["after-esc"]);
+    await waitForFrame(frame, (f) => f.includes("after-esc"));
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("after-esc"));
+
+    // 2. Pre-render session switch after arming Ctrl+X: Ctrl+S must not force-send on the new session.
+    await act(async () => {
+      store.setActiveSession(sessionA!);
+    });
+    await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe(sessionA));
+    await writeKeys(instance, ["draft-on-a"]);
+    await waitForFrame(frame, (f) => f.includes("draft-on-a"));
+    const promptsBeforeChordSwitch = server.prompts.length;
+    await writeKeys(instance, ["\x18"]);
+    await waitForFrame(frame, (f) => f.includes("Ctrl+X pressed"));
+    await act(async () => {
+      store.setActiveSession(sessionB);
+      instance.stdin.write("\x13");
+    });
+    await flushMicrotasks();
+    expect(server.prompts).toHaveLength(promptsBeforeChordSwitch);
+
+    // 2b. Pre-render new turn start after arming Ctrl+X: Ctrl+S must not force-send on the new turn.
+    await writeKeys(instance, ["\x18"]);
+    await waitForFrame(frame, (f) => f.includes("Ctrl+X pressed"));
+    const promptsBeforeNewTurnChord = server.prompts.length;
+    await act(async () => {
+      store.beginTurn(sessionB, "new-turn-started-before-render");
+      instance.stdin.write("\x13");
+    });
+    await flushMicrotasks();
+    expect(server.prompts).toHaveLength(promptsBeforeNewTurnChord);
+    await act(async () => {
+      store.completeTurn(sessionB, "end_turn");
+    });
+    await waitForFast(() => expect(store.getSession(sessionB)?.status).toBe("done"));
+
+    // 3. Pre-render turn completion + Ctrl+X: zero session/cancel RPCs and no "Interrupting…" notice.
+    await act(async () => {
+      store.setActiveSession(sessionA!);
+    });
+    await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe(sessionA));
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("draft-on-a"));
+
+    await typeAndSubmit(instance, "running-turn-a");
+    await waitForFast(() => expect(heldTurns.has(sessionA!)).toBe(true));
+    await waitForFast(() => expect(store.getSession(sessionA!)?.status).toBe("thinking"));
+    const cancelsBeforeDone = server.notifications.filter((n) => n.method === "session/cancel").length;
+    await act(async () => {
+      store.completeTurn(sessionA!, "end_turn");
+      instance.stdin.write("\x18");
+    });
+    await waitForFrame(frame, (f) => f.includes("Ctrl+X pressed"));
+    expect(frame()).not.toContain("Interrupting…");
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(cancelsBeforeDone);
+    await act(async () => {
+      heldTurns.get(sessionA!)?.("end_turn");
+    });
+    heldTurns.clear();
+
+    // 3b. Pre-render switch from running sessionA to idle sessionB + Ctrl+X: zero session/cancel and no "Interrupting…".
+    const pA = client.sendPrompt(sessionA!, "held-turn-a").catch(() => {});
+    await waitForFast(() => expect(heldTurns.has(sessionA!)).toBe(true));
+    await waitForFast(() => expect(store.getSession(sessionA!)?.status).toBe("thinking"));
+    const cancelsBeforeSwitch = server.notifications.filter((n) => n.method === "session/cancel").length;
+    await act(async () => {
+      store.setActiveSession(sessionB);
+      instance.stdin.write("\x18");
+    });
+    await waitForFrame(frame, (f) => f.includes("Ctrl+X pressed"));
+    expect(frame()).not.toContain("Interrupting…");
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(cancelsBeforeSwitch);
+
+    await act(async () => {
+      heldTurns.get(sessionA!)?.("end_turn");
+    });
+    await pA;
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   describe("editing session", () => {
     const UP = "\u001b[A";
 
@@ -1090,12 +1543,20 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     vi.stubEnv("NO_COLOR", "1");
     const localConfigStore = createInMemoryConfigStore({ showHints: false });
     const before = localConfigStore.get();
-    const { instance, server } = await mountRealApp({}, { localConfigStore });
+    let failPrompt: (() => void) | null = null;
+    const { instance, server } = await mountRealApp(
+      {
+        onSessionPrompt: (msg, child) => {
+          failPrompt = () => child.respondError(msg.id!, -32000, "temporary failure");
+        },
+      },
+      { localConfigStore },
+    );
     const frame = () => instance.lastFrame() ?? "";
     await act(async () => {
       instance.stdin.write("/config");
       instance.stdin.write("\r");
-      instance.stdin.write("keep my draft");
+      instance.stdin.write("ignored hidden draft");
     });
     await waitForFrame(frame, (f) => f.includes("Quota polling"));
     await writeKeys(instance, ["setup", "\r"]);
@@ -1105,9 +1566,25 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\x1b[B", " "]);
     await waitForFrame(frame, (f) => f.includes("compact"));
     await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => f.includes("Ctx:") && f.includes("keep my draft"));
+    await waitForFrame(frame, (f) => f.includes("Ctx:"));
+    expect(frame()).not.toContain("ignored hidden draft");
     expect(localConfigStore.get()).toBe(before);
     expect(server.prompts).toEqual([]);
+
+    await typeAndSubmit(instance, "keep my draft");
+    await waitForFast(() => expect(failPrompt).not.toBeNull());
+    await typeAndSubmit(instance, "/config");
+    await waitForFrame(frame, (f) => f.includes("Quota polling"));
+    await act(async () => {
+      failPrompt?.();
+    });
+    await waitForFrame(frame, (f) => f.includes("keep my draft"));
+    await writeKeys(instance, ["setup", "\r"]);
+    await waitForFrame(frame, (f) => /Esc.*cancel/.test(f));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("Ctx:") && f.includes("keep my draft"));
+    expect(localConfigStore.get()).toBe(before);
+    expect(server.invariantErrors).toEqual([]);
   });
 
   it("toggles routine hints live while keeping help searchable, interrupts and queued text visible", async () => {
@@ -1726,22 +2203,42 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       }),
     );
     await waitForFrame(frame, (f) => f.includes("response number 29"));
-    await keys("private draft", "\x14", "\t");
-    await waitForFrame(frame, (f) => f.includes("failures") && f.includes("unique failure") && f.includes("▶"));
+    await keys("\u001b[5~");
+    await waitForFrame(frame, (f) => !f.includes("response number 29"));
+    const scrolledLine = frame()
+      .split("\n")
+      .find((line) => /response number \d+/.test(line));
+    expect(scrolledLine).toBeTruthy();
+    await keys("private draft", "\x14", "failure", "\t");
+    await waitForFrame(
+      frame,
+      (f) => f.includes("Find: failure") && f.includes("failures") && f.includes("unique failure") && f.includes("▶"),
+    );
     expect(frame()).not.toContain("unrelated hidden thought");
     await keys("\x0f");
     await waitForFrame(frame, (f) => !f.includes("lost thought"));
     await keys("\x0f", "\x1b[C");
     await waitForFrame(frame, (f) => f.includes("call 1/1") && f.includes("unique failure"));
     await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => f.includes("Find:") && f.includes("unique failure"));
+    await waitForFrame(frame, (f) => f.includes("Find: failure") && f.includes("unique failure"));
     await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => f.includes("private draft") && f.includes("response number 29"));
+    await waitForFrame(
+      frame,
+      (f) => f.includes("private draft") && f.includes(scrolledLine!.trim()) && !f.includes("response number 29"),
+    );
     await keys("\x15");
     await typeAndSubmit(instance, "/find lost thought");
     await waitForFrame(frame, (f) => f.includes("Find: lost thought") && f.includes("▶"));
     await keys("\x14");
     await waitForFrame(frame, (f) => !f.includes("Find:") && f.includes("lost thought"));
+    await act(async () => {
+      instance.stdin.write("\x14");
+      instance.stdin.write("unique");
+    });
+    await waitForFrame(frame, (f) => f.includes("Find: unique"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Find:"));
+    expect(frame()).not.toContain("> unique");
     await keys("kept draft", "\x14", "failure");
     await act(async () =>
       server.children[0]!.requestClient("approval", "session/request_permission", {
@@ -1752,6 +2249,103 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
     await waitForFrame(frame, (f) => f.includes("Approval now") && f.includes("kept draft"));
     expect(frame()).not.toContain("Find:");
+    expect(server.prompts).toEqual([]);
+  });
+
+  it.each([
+    ["search", "approval"],
+    ["search", "ask_question"],
+    ["tool_view", "approval"],
+    ["tool_view", "ask_question"],
+    ["context", "approval"],
+    ["context", "ask_question"],
+  ] as const)("preserves or yields %s when %s arrives", async (starting, incoming) => {
+    const localConfigStore = savedConfig((c) => c.setChatDetail("minimal"));
+    const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
+    const frame = () => instance.lastFrame() ?? "";
+    const keys = (...chunks: string[]) => writeKeys(instance, chunks);
+    const failed = assistantEntry({
+      id: "early",
+      toolCalls: [
+        {
+          toolCallId: "bad",
+          name: "run_command",
+          title: "Verify early",
+          status: "failed",
+          locations: [],
+          rawOutput: { output: "unique failure" },
+        },
+      ],
+    });
+    await act(async () =>
+      store.upsertSession({
+        ...store.getActiveSession()!,
+        entries: [failed],
+      }),
+    );
+    await waitForFrame(frame, (f) => f.includes("unique failure"));
+
+    if (starting === "search") {
+      await keys("kept draft", "\x14", "\t");
+      await waitForFrame(frame, (f) => f.includes("Find:") && f.includes("unique failure"));
+    } else if (starting === "tool_view") {
+      await keys("kept draft", "\x14", "\t", "\x1b[C");
+      await waitForFrame(frame, (f) => f.includes("call 1/1") && f.includes("unique failure"));
+    } else {
+      await typeAndSubmit(instance, "/context");
+      await waitForFrame(frame, (f) => f.includes("Context"));
+    }
+
+    if (incoming === "approval") {
+      await act(async () =>
+        server.children[0]!.requestClient(`perm-${starting}`, "session/request_permission", {
+          sessionId,
+          toolCall: { toolCallId: "tc-now", title: "Approval now" },
+          options: [{ optionId: "no", name: "Reject", kind: "reject_once" }],
+        }),
+      );
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
+    } else {
+      await act(async () =>
+        server.children[0]!.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: `tc-ask-${starting}`,
+            name: "ask_question",
+            title: "Ask",
+            status: "pending",
+            args: { questions: [{ question: "Pick one?", options: ["Alpha", "Beta"] }] },
+          },
+        }),
+      );
+      await waitForFast(() =>
+        expect(
+          store.getSession(sessionId!)?.activeTurn?.toolCalls.some((tc) => tc.toolCallId === `tc-ask-${starting}`),
+        ).toBe(true),
+      );
+      await act(async () => {
+        store.completeTurn(sessionId!, "end_turn");
+      });
+      await waitForFast(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_input"));
+    }
+
+    if (starting === "context") {
+      await waitForFrame(frame, (f) => f.includes("Context"));
+      if (incoming === "approval") {
+        await waitForFrame(frame, (f) => f.includes("needs approval"));
+      }
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) =>
+        incoming === "approval" ? f.includes("Approval now") : f.includes("Pick one?"),
+      );
+      expect(frame()).not.toContain("Context usage");
+    } else {
+      const marker = incoming === "approval" ? "Approval now" : "Pick one?";
+      await waitForFrame(frame, (f) => f.includes(marker) && f.includes("kept draft"));
+      expect(frame()).not.toContain("Find:");
+      expect(frame()).not.toContain("call 1/1");
+    }
     expect(server.prompts).toEqual([]);
   });
 
@@ -3597,6 +4191,30 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
   });
 
+  it("keeps Setup and Agents usable without a session while preventing hidden prompt submit", async () => {
+    const localConfigStore = createInMemoryConfigStore({ setupCompleted: false, chrome: "standard" });
+    const { server, instance } = await mountRealApp(
+      {},
+      { localConfigStore, firstLaunch: true, detectedBackground: "light" },
+      { createInitial: false },
+    );
+    const frame = () => instance.lastFrame() ?? "";
+    await waitForFrame(frame, (f) => f.includes("Supergravity · light") && f.includes("Enter save"));
+    await writeKeys(instance, ["hidden", "\x1b[B", " "]);
+    await waitForFrame(frame, (f) => /❯ Chrome +compact/.test(f));
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => f.includes("No active session"));
+    expect(frame()).not.toContain("hidden");
+    expect(localConfigStore.get()).toMatchObject({ setupCompleted: true, chrome: "compact" });
+    expect(server.prompts).toEqual([]);
+
+    await writeKeys(instance, ["\u001b[D"]);
+    await waitForFrame(frame, (f) => f.includes("+ New session") && f.includes("Esc back"));
+    await writeKeys(instance, ["\x1b"]);
+    await flushMicrotasks();
+    expect(server.prompts).toEqual([]);
+  });
+
   it("opens the help overlay without a session from /help, ? and the Agents view", async () => {
     const { server, instance } = await mountRealApp({}, {}, { createInitial: false });
     await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
@@ -4012,6 +4630,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     stopClients.push(async () => {
       await client.stop();
+      expect(server.invariantErrors).toEqual([]);
     });
     await client.start();
     const sessionId = await client.createSession(absPath("/workspace/app"));
@@ -4021,37 +4640,39 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       rows: 24,
     });
     try {
+      await act(async () => {
+        tty.stdin.write("kept draft");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("kept draft"));
       server.children[0]!.requestClient("perm-small", "session/request_permission", {
         sessionId,
         toolCall: { toolCallId: "tc-small", title: "Run shell", name: "bash" },
         options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
       });
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once"));
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once") && f.includes("kept draft"));
       await tty.resize(100, 4);
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+      await waitForFrame(
+        tty.getLastFrame,
+        (f) => f.includes("Terminal too small") && f.includes("approval is pending"),
+      );
       await act(async () => {
         tty.stdin.write("\r");
+        tty.stdin.write("x");
+        tty.stdin.write("\u0003");
+        tty.stdin.write("\u000f");
       });
       await flushMicrotasks();
+      expect(tty.getLastFrame()).not.toContain("transcript details");
       await tty.resize(100, 24);
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once"));
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once") && f.includes("kept draft"));
+      expect(tty.getLastFrame()).not.toContain("kept draftx");
       expect(server.clientResponses.some((r) => r.id === "perm-small")).toBe(false);
       expect(store.getSession(sessionId)?.status).toBe("waiting_approval");
+      expect(prompts).toEqual([]);
 
       await pressEsc(tty.stdin);
       await waitForFast(() => expect(store.getSession(sessionId)?.status).not.toBe("waiting_approval"));
-      await act(async () => {
-        tty.stdin.write("hidden draft");
-      });
-      await tty.resize(100, 4);
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
-      await act(async () => {
-        tty.stdin.write("\r");
-      });
-      await flushMicrotasks();
-      expect(prompts).toEqual([]);
-      await tty.resize(100, 24);
-      await waitForFrame(tty.getLastFrame, (f) => f.includes("hidden draft"));
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("kept draft") && !f.includes("Allow once"));
     } finally {
       await tty.unmount();
     }
