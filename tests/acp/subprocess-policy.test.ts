@@ -5289,4 +5289,70 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       });
     },
   );
+
+  it("partitions test files deterministically with LPT weighted sharding and classifies scripts/test-shard.mjs", () => {
+    const scriptPath = path.join(REPO_ROOT, "scripts/test-shard.mjs");
+    const runShardDryRun = (shardIndex: string, totalShards: string) =>
+      spawnSync(process.execPath, [scriptPath, shardIndex, totalShards, "--dry-run"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+
+    const shard1 = runShardDryRun("1", "2");
+    const shard2 = runShardDryRun("2", "2");
+    expect(shard1.status, shard1.stderr).toBe(0);
+    expect(shard2.status, shard2.stderr).toBe(0);
+
+    const files1 = JSON.parse(shard1.stdout) as string[];
+    const files2 = JSON.parse(shard2.stdout) as string[];
+    const repeat1 = JSON.parse(runShardDryRun("1", "2").stdout) as string[];
+    expect(files1).toEqual(repeat1);
+
+    const allFiles = [...files1, ...files2];
+    expect(new Set(allFiles).size).toBe(allFiles.length);
+    expect(files1.length).toBeGreaterThan(0);
+    expect(files2.length).toBeGreaterThan(0);
+
+    const actualFiles: string[] = [];
+    const testsRoot = path.join(REPO_ROOT, "tests");
+    for (const entry of fs.readdirSync(testsRoot, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile() && /\.test\.tsx?$/.test(entry.name)) {
+        actualFiles.push(path.relative(REPO_ROOT, path.join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
+      }
+    }
+    expect(allFiles.sort()).toEqual(actualFiles.sort());
+
+    const invalidShard = runShardDryRun("3", "2");
+    expect(invalidShard.status).toBe(2);
+
+    const lptCheck = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        [
+          `import { assignLptShards } from ${JSON.stringify(pathToFileURL(scriptPath).href)};`,
+          "const items = [",
+          '  { path: "a.test.ts", weight: 10 },',
+          '  { path: "b.test.ts", weight: 8 },',
+          '  { path: "c.test.ts", weight: 6 },',
+          '  { path: "d.test.ts", weight: 4 },',
+          '  { path: "e.test.ts", weight: 2 },',
+          "];",
+          "const out = assignLptShards(items, 2);",
+          "console.log(JSON.stringify(out));",
+        ].join("\n"),
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    expect(lptCheck.status, lptCheck.stderr).toBe(0);
+    expect(JSON.parse(lptCheck.stdout)).toEqual([
+      ["a.test.ts", "d.test.ts", "e.test.ts"],
+      ["b.test.ts", "c.test.ts"],
+    ]);
+
+    const routePlan = planVerificationRoutes([{ status: "A", path: "scripts/test-shard.mjs" }]);
+    expect(routePlan.unmatchedExecutablePaths).toEqual([]);
+    expect(routePlan.scenarios).toEqual(["policy-harness-tests"]);
+  });
 });

@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [master]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     strategy:
@@ -23,6 +27,14 @@ jobs:
       # Linux and macOS must run the PTY tests: a missing python3 fails instead of skipping.
       SGY_REQUIRE_PTY: ${{ matrix.os != 'windows-latest' && '1' || '' }}
     steps:
+      - name: Configure Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            $npmCache = npm config get cache
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache
+          }
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -50,41 +62,53 @@ jobs:
           cache: npm
       - if: matrix.floor
         run: test "$(node -v)" = v22.15.0
-      - run: npm ci ${{ matrix.floor && '--engine-strict' || '' }}
-      # Reuse `npm run verify` on POSIX cells; Ubuntu/24 substitutes `npm run coverage` for
-      # `npm test` so the suite is not run twice, and Windows skips Biome's LF format check.
+      - name: Cache node_modules
+        if: "!matrix.floor"
+        id: node-modules-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-${{ matrix.node }}-modules-${{ hashFiles('package-lock.json') }}
+      - name: Cache TypeScript build info
+        if: "!matrix.floor"
+        uses: actions/cache@v4
+        with:
+          path: "*.tsbuildinfo"
+          key: ${{ runner.os }}-node-${{ matrix.node }}-tsbuildinfo-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-node-${{ matrix.node }}-tsbuildinfo-
+      - name: Install dependencies (floor)
+        if: matrix.floor
+        run: npm ci --engine-strict
+      - name: Install dependencies
+        if: "!matrix.floor && steps.node-modules-cache.outputs.cache-hit != 'true'"
+        run: npm ci
+      # Reuse `npm run verify` on Ubuntu 22/floor; Ubuntu 24 substitutes `npm run coverage`
+      # and runs NO_COLOR=1 in a parallel job. macOS/Windows run tests via parallel shards.
       - name: Verify
-        if: matrix.os != 'windows-latest' && !(matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        if: matrix.os == 'ubuntu-latest' && matrix.node != 24
         run: npm run verify
       - name: Check guardrails and receipts
-        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        if: matrix.os != 'ubuntu-latest' || matrix.node == 24
         run: npm run check:guardrails
       - name: Lint and check formatting
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        if: (matrix.os == 'ubuntu-latest' && matrix.node == 24) || matrix.os == 'macos-latest'
         run: npm run lint
       - name: Typecheck
-        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        if: matrix.os != 'ubuntu-latest' || matrix.node == 24
         run: npm run typecheck
       - name: Build
-        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        if: matrix.os != 'ubuntu-latest' || matrix.node == 24
         run: npm run build
-      - name: Test
-        if: matrix.os == 'windows-latest'
-        run: npm test
       - name: Check coverage
         if: matrix.os == 'ubuntu-latest' && matrix.node == 24
         run: npm run coverage
       - name: Probe built MCP shim
-        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        if: matrix.os != 'ubuntu-latest' || matrix.node == 24
         run: npm run probe:mcp
       - name: Smoke compiled pilot
-        if: matrix.os == 'windows-latest' || (matrix.os == 'ubuntu-latest' && matrix.node == 24)
+        if: matrix.os != 'ubuntu-latest' || matrix.node == 24
         run: npm run smoke:pilot
-      - name: Tests under an inherited NO_COLOR
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
-        run: npm test
-        env:
-          NO_COLOR: "1"
       - name: Smoke the built CLI
         shell: bash
         run: |
@@ -110,3 +134,68 @@ jobs:
           ./node_modules/.bin/sgy --help > /dev/null
           set +e; ./node_modules/.bin/sgy < /dev/null > /dev/null 2>&1; code=$?; set -e
           test "$code" -eq 2
+
+  no-color:
+    runs-on: ubuntu-latest
+    name: ubuntu-latest / node 24 (NO_COLOR)
+    env:
+      SGY_REQUIRE_PTY: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Cache node_modules
+        id: node-modules-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-24-modules-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        if: steps.node-modules-cache.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Tests under an inherited NO_COLOR
+        run: npm test
+
+  test-shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        node: [22, 24]
+        shard: [1, 2]
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.os }} / node ${{ matrix.node }} (shard ${{ matrix.shard }}/2)
+    env:
+      SGY_REQUIRE_PTY: ${{ matrix.os != 'windows-latest' && '1' || '' }}
+    steps:
+      - name: Configure Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            $npmCache = npm config get cache
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $npmCache
+          }
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Cache node_modules
+        id: node-modules-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-${{ matrix.node }}-modules-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        if: steps.node-modules-cache.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Run test shard
+        run: node scripts/test-shard.mjs ${{ matrix.shard }} 2
