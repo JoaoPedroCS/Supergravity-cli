@@ -62,6 +62,7 @@ import {
   startLocalCommand,
 } from "../../src/input/local-shell.js";
 import { expectedAgyCommand, gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
+import { ensureBuiltCli } from "../helpers/built-cli.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 
 vi.mock(import("node:child_process"), { spy: true });
@@ -1379,13 +1380,7 @@ describe("mcp probe", () => {
 
     const installedRoot = tmpDir("sgy-probe-installed-root-");
     fs.writeFileSync(path.join(installedRoot, "package.json"), JSON.stringify({ type: "module" }));
-    const tscBin = path.join(REPO_ROOT, "node_modules/typescript/bin/tsc");
-    const build = spawnSync(
-      process.execPath,
-      [tscBin, "-p", path.join(REPO_ROOT, "tsconfig.json"), "--outDir", path.join(installedRoot, "dist")],
-      { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
-    );
-    expect(build.status).toBe(0);
+    fs.cpSync(ensureBuiltCli().distDir, path.join(installedRoot, "dist"), { recursive: true });
 
     const installedResult = spawnSync(
       process.execPath,
@@ -1415,14 +1410,7 @@ describe("mcp probe", () => {
   it.runIf(hasCommand("git"))(
     "emits offline-valid built receipts with real gitHead and workingTreeHash, isolates --src receipts, and fails closed without git context",
     async () => {
-      const builtDist = path.join(tmpDir("sgy-probe-receipt-dist-"), "dist");
-      const tscBin = path.join(REPO_ROOT, "node_modules/typescript/bin/tsc");
-      const build = spawnSync(
-        process.execPath,
-        [tscBin, "-p", path.join(REPO_ROOT, "tsconfig.json"), "--outDir", builtDist],
-        { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
-      );
-      expect(build.status).toBe(0);
+      const builtDist = ensureBuiltCli().distDir;
 
       const cleanGitEnv = (root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
         ...gitEnvFor(root),

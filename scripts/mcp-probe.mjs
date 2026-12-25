@@ -126,10 +126,17 @@ async function main() {
   }
 
   const events = [];
+  const waiters = new Set();
+  const notify = () => {
+    for (const wake of [...waiters]) wake();
+  };
   const server = new mod.OrchestratorMcpServer({
     toolOptions: { builderModel: "default", builderEffort: "medium", maxParallel: 1, availableModels: [] },
     onDelegateTask: () => ({ status: "error", error: "probe only" }),
-    onEvent: (event) => events.push(event),
+    onEvent: (event) => {
+      events.push(event);
+      notify();
+    },
   });
   await server.start();
   const entry = server.buildMcpServerEntry("probe");
@@ -149,9 +156,11 @@ async function main() {
   });
   shim.on("exit", (code, signal) => {
     exitInfo = signal ? `signal ${signal}` : `exit code ${code}`;
+    notify();
   });
   shim.on("error", (error) => {
     exitInfo = `spawn error: ${error.message}`;
+    notify();
   });
 
   const responses = new Map();
@@ -166,7 +175,10 @@ async function main() {
       if (line) {
         try {
           const message = JSON.parse(line);
-          if (message.id !== undefined) responses.set(message.id, message);
+          if (message.id !== undefined) {
+            responses.set(message.id, message);
+            notify();
+          }
         } catch {
           logLine(`shim wrote a non-JSON line: ${clean(line).slice(0, 200)}`);
         }
@@ -180,14 +192,29 @@ async function main() {
   }
 
   async function until(check) {
-    const deadline = Date.now() + STAGE_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      const value = check();
-      if (value) return value;
-      if (exitInfo) return null;
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    return null;
+    const immediate = check();
+    if (immediate) return immediate;
+    if (exitInfo) return null;
+    return await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        waiters.delete(onWake);
+        resolve(check() ?? null);
+      }, STAGE_TIMEOUT_MS);
+      timer.unref?.();
+      function onWake() {
+        const value = check();
+        if (value) {
+          clearTimeout(timer);
+          waiters.delete(onWake);
+          resolve(value);
+        } else if (exitInfo) {
+          clearTimeout(timer);
+          waiters.delete(onWake);
+          resolve(null);
+        }
+      }
+      waiters.add(onWake);
+    });
   }
 
   async function run() {

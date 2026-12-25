@@ -1089,10 +1089,21 @@ describe("local-history (history.json)", () => {
       "third prompt",
     ]);
 
-    for (let i = 0; i < MAX_HISTORY_ENTRIES_PER_CWD + 25; i++) {
-      reloaded.record(`entry-${i}`, "/ws/cap");
+    const totalCapEntries = MAX_HISTORY_ENTRIES_PER_CWD + 25;
+    const seededCapCount = MAX_HISTORY_ENTRIES_PER_CWD - 3;
+    const seededEntries = [
+      ...reloaded.list(),
+      ...Array.from({ length: seededCapCount }, (_, idx) => {
+        const i = idx + (totalCapEntries - MAX_HISTORY_ENTRIES_PER_CWD - 3);
+        return { text: `entry-${i}`, ts: 2000 + i, cwd: "/ws/cap" };
+      }),
+    ];
+    fs.writeFileSync(file, JSON.stringify(seededEntries));
+    const boundary = createLocalHistoryStore(file, () => ++now);
+    for (let i = totalCapEntries - 6; i < totalCapEntries; i += 1) {
+      boundary.record(`entry-${i}`, "/ws/cap");
     }
-    reloaded.record("third prompt", "/ws/a");
+    boundary.record("third prompt", "/ws/a");
     const capped = loadPromptHistory(file);
     const capEntries = capped.filter((e) => e.cwd === "/ws/cap");
     expect(capEntries).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
@@ -1348,10 +1359,17 @@ describe("local-history (history.json)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-bytes-"));
     try {
       const file = path.join(dir, "history.json");
-      const history = createLocalHistoryStore(file);
       const big = "y".repeat(MAX_HISTORY_ENTRY_LENGTH - 10);
       const recorded = Math.ceil(MAX_HISTORY_BYTES / big.length) + 10;
-      for (let i = 0; i < recorded; i += 1) {
+      const seededCount = Math.max(0, Math.floor(MAX_HISTORY_BYTES / (big.length + 5)) - 2);
+      const seeded = Array.from({ length: seededCount }, (_, i) => ({
+        text: `${i} ${big}`,
+        ts: i + 1,
+        cwd: `/ws/${i}`,
+      }));
+      fs.writeFileSync(file, JSON.stringify(seeded));
+      const history = createLocalHistoryStore(file);
+      for (let i = seededCount; i < recorded; i += 1) {
         history.record(`${i} ${big}`, `/ws/${i}`);
       }
 
@@ -1360,6 +1378,7 @@ describe("local-history (history.json)", () => {
         .map((entry) => entry.text);
       const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
       expect(bytes).toBeLessThanOrEqual(MAX_HISTORY_BYTES);
+      expect(texts[0]?.startsWith("0 ")).toBe(false);
       expect(texts.at(-1)?.startsWith(`${recorded - 1} `)).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -1370,16 +1389,26 @@ describe("local-history (history.json)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-cap-"));
     try {
       const file = path.join(dir, "history.json");
-      const history = createLocalHistoryStore(file);
-      history.record("kept elsewhere", "/b");
       const recorded = MAX_HISTORY_ENTRIES_PER_CWD + 100;
-      for (let i = 0; i < recorded; i += 1) {
+      const liveStart = recorded - 6;
+      const seedStart = liveStart - (MAX_HISTORY_ENTRIES_PER_CWD - 2);
+      const seeded = [
+        { text: "kept elsewhere", ts: 1, cwd: "/b" },
+        ...Array.from({ length: liveStart - seedStart }, (_, idx) => {
+          const i = seedStart + idx;
+          return { text: `prompt ${i}`, ts: i + 2, cwd: "/a" };
+        }),
+      ];
+      fs.writeFileSync(file, JSON.stringify(seeded));
+      const history = createLocalHistoryStore(file);
+      for (let i = liveStart; i < recorded; i += 1) {
         history.record(`prompt ${i}`, "/a");
       }
       history.record("x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1), "/a");
 
       const reloaded = createLocalHistoryStore(file);
       expect(reloaded.list("/a")).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
+      expect(reloaded.list("/a")[0]?.text).toBe(`prompt ${recorded - MAX_HISTORY_ENTRIES_PER_CWD}`);
       expect(reloaded.list("/a").at(-1)?.text).toBe(`prompt ${recorded - 1}`);
       expect(reloaded.list("/b").map((entry) => entry.text)).toEqual(["kept elsewhere"]);
     } finally {

@@ -8,6 +8,8 @@ export interface PollUntilOptions {
   timeoutMs: number;
   intervalMs?: number;
   signal?: AbortSignal;
+  subscribe?: (wake: () => void) => () => void;
+  nextDelayMs?: (defaultIntervalMs: number) => number;
   onTimeout: () => Error;
   onAbort?: () => Error;
 }
@@ -76,6 +78,32 @@ export function paceResizeStep(delayMs: number = DEFAULT_RESIZE_PACE_MS): Promis
 /**
  * Polls `fn` until it returns a defined value or `timeoutMs` elapses.
  */
+function delayOrWake(
+  ms: number,
+  signal: AbortSignal | undefined,
+  setWake: (fn: (() => void) | null) => void,
+): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      setWake(null);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.max(0, ms));
+    timer.unref?.();
+    setWake(finish);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
 export async function pollUntil<T>(
   fn: () => Promise<T | undefined> | T | undefined,
   options: PollUntilOptions,
@@ -87,22 +115,39 @@ export async function pollUntil<T>(
     if (options.signal?.reason instanceof Error) return options.signal.reason;
     return new Error("Polling aborted");
   };
-  while (true) {
-    if (options.signal?.aborted) {
-      throw abortError();
+  let woken = false;
+  let wakeCurrentWait: (() => void) | null = null;
+  const unsubscribe = options.subscribe?.(() => {
+    woken = true;
+    wakeCurrentWait?.();
+  });
+  try {
+    while (true) {
+      if (options.signal?.aborted) {
+        throw abortError();
+      }
+      woken = false;
+      const result = await fn();
+      if (result !== undefined) {
+        return result;
+      }
+      if (options.signal?.aborted) {
+        throw abortError();
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw options.onTimeout();
+      }
+      if (woken) {
+        continue;
+      }
+      const stepMs = options.nextDelayMs ? options.nextDelayMs(intervalMs) : intervalMs;
+      await delayOrWake(Math.min(stepMs, remaining), options.signal, (fnWake) => {
+        wakeCurrentWait = fnWake;
+      });
     }
-    const result = await fn();
-    if (result !== undefined) {
-      return result;
-    }
-    if (options.signal?.aborted) {
-      throw abortError();
-    }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw options.onTimeout();
-    }
-    await delay(Math.min(intervalMs, remaining), options.signal);
+  } finally {
+    unsubscribe?.();
   }
 }
 

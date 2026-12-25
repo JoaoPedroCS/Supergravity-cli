@@ -55,11 +55,14 @@ export async function flushMicrotasks(rounds = 3): Promise<void> {
   });
 }
 
+const frameSubscribers = new WeakMap<() => string, (listener: () => void) => () => void>();
+
 export async function waitForFrame(
   readFrame: () => string,
   predicate: (frame: string) => boolean,
   timeoutMs = 1500,
 ): Promise<string> {
+  const subscribe = frameSubscribers.get(readFrame);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const frame = readFrame();
@@ -67,7 +70,19 @@ export async function waitForFrame(
       return frame;
     }
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        let unsubscribe: (() => void) | undefined;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          unsubscribe?.();
+          resolve();
+        };
+        const timer = setTimeout(finish, 5);
+        unsubscribe = subscribe?.(finish);
+      });
     });
   }
   const last = readFrame();
@@ -95,13 +110,37 @@ export async function renderTty(
   });
   let lastFrame = "";
   let lastRawFrame = "";
+  const frameListeners = new Set<() => void>();
+  let resolveFirstFrame: (() => void) | null = null;
+  const firstFramePromise = new Promise<void>((resolve) => {
+    resolveFirstFrame = resolve;
+  });
   stdout.on("data", (chunk: Buffer) => {
     const text = stripVTControlCharacters(chunk.toString());
     if (text.trim().length > 0) {
       lastFrame = text;
       lastRawFrame = chunk.toString();
+      if (resolveFirstFrame) {
+        const done = resolveFirstFrame;
+        resolveFirstFrame = null;
+        done();
+      }
+      for (const listener of [...frameListeners]) {
+        listener();
+      }
     }
   });
+  const subscribeFrame = (listener: () => void): (() => void) => {
+    frameListeners.add(listener);
+    return () => {
+      frameListeners.delete(listener);
+    };
+  };
+  const getLastFrame = () => lastFrame;
+  const getLastRawFrame = () => lastRawFrame;
+  frameSubscribers.set(getLastFrame, subscribeFrame);
+  frameSubscribers.set(getLastRawFrame, subscribeFrame);
+
   const stdin = Object.assign(new PassThrough(), {
     isTTY: true,
     setRawMode: () => stdin,
@@ -118,13 +157,26 @@ export async function renderTty(
       exitOnCtrlC: false,
       patchConsole: false,
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (!lastFrame) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 100);
+        void firstFramePromise.then(finish);
+      });
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
   });
 
   return {
     stdin,
-    getLastFrame: () => lastFrame,
-    getLastRawFrame: () => lastRawFrame,
+    getLastFrame,
+    getLastRawFrame,
     rerender: (node) => instance.rerender(node),
     resize: async (nextColumns, nextRows) => {
       await act(async () => {

@@ -17,7 +17,7 @@ import {
 } from "./xterm-terminal.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10_000;
-const DEFAULT_POLL_INTERVAL_MS = 25;
+const DEFAULT_POLL_INTERVAL_MS = 10;
 const DEFAULT_IDLE_QUIET_MS = 150;
 const DEFAULT_NO_CONDITION_QUIET_MS = 200;
 const DEFAULT_IDLE_STABLE_MS = 150;
@@ -207,19 +207,34 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     return lastOp ? `${userStep} > ${lastOp}` : userStep;
   };
 
+  const outputListeners = new Set<() => void>();
+  const notifyOutput = (): void => {
+    for (const wake of [...outputListeners]) {
+      wake();
+    }
+  };
+  const subscribeOutput = (wake: () => void): (() => void) => {
+    outputListeners.add(wake);
+    return () => {
+      outputListeners.delete(wake);
+    };
+  };
+
   const relay = spawnPtyRelay({
     ...options,
     cols,
     rows,
     onStdoutChunk: (chunk) => {
       rawOutputBytes += chunk.byteLength;
-      void terminal.write(chunk).catch(() => {});
+      notifyOutput();
+      void terminal.write(chunk).then(notifyOutput, notifyOutput);
       options.onStdoutChunk?.(chunk);
     },
   });
 
   void relay.exited.then((result) => {
     exitState = result;
+    notifyOutput();
   });
 
   const sanitize = (text: string, keepLayout = false): string =>
@@ -319,6 +334,7 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
         timeoutMs,
         intervalMs,
         signal: waitOptions.signal,
+        subscribe: subscribeOutput,
         onTimeout: () =>
           new PtyTimeoutError(
             formatSnapshotDiagnostics(
@@ -354,8 +370,11 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
     let lastText = initialSnap.text;
     let lastTextChangedAt = Date.now();
 
+    let pendingIdleWindowMs: number | undefined;
+
     return pollUntil(
       async () => {
+        pendingIdleWindowMs = undefined;
         await terminal.drain();
         const now = Date.now();
         const snap = terminal.snapshot();
@@ -385,17 +404,28 @@ export function createPtySession(options: CreatePtySessionOptions): PtySession {
           return snap;
         }
 
-        const quietReached = now - lastBytesChangedAt >= quietMs;
-        const stableReached = stableMs !== undefined && now - lastTextChangedAt >= stableMs;
+        const quietElapsed = now - lastBytesChangedAt;
+        const stableElapsed = stableMs !== undefined ? now - lastTextChangedAt : undefined;
+        const quietReached = quietElapsed >= quietMs;
+        const stableReached = stableMs !== undefined && stableElapsed !== undefined && stableElapsed >= stableMs;
         if (quietReached || stableReached) {
           return snap;
         }
+        const quietRemaining = Math.max(1, quietMs - quietElapsed);
+        const stableRemaining =
+          stableMs !== undefined && stableElapsed !== undefined
+            ? Math.max(1, stableMs - stableElapsed)
+            : quietRemaining;
+        pendingIdleWindowMs = Math.min(quietRemaining, stableRemaining);
         return undefined;
       },
       {
         timeoutMs,
         intervalMs,
         signal: waitOptions.signal,
+        subscribe: subscribeOutput,
+        nextDelayMs: (defaultMs) =>
+          pendingIdleWindowMs !== undefined ? Math.min(defaultMs, pendingIdleWindowMs) : defaultMs,
         onTimeout: () =>
           new PtyTimeoutError(
             formatSnapshotDiagnostics(`Timed out after ${timeoutMs} ms waiting for terminal idle`, terminal.snapshot()),
