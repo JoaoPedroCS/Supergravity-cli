@@ -286,7 +286,7 @@ function AskQuestionPickerBody({
         return true;
       },
     }),
-    [],
+    [readOtherText, setOtherText],
   );
 
   const advanceWithAnswer = (answer: string, focus: number): void => {

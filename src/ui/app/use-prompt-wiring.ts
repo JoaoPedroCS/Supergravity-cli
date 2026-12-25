@@ -59,25 +59,29 @@ export function usePromptWiring({
     setPendingDraft((prev) => (prev?.id === id ? null : prev));
   }, []);
 
-  const historyEntriesRef = useRef<string[]>([]);
+  const activeSessionCwd = activeSession?.cwd;
+  const activeSessionEntries = activeSession?.entries;
+  const historyEntriesRef = useRef<{ revision: number; entries: string[] }>({ revision: -1, entries: [] });
   const historyEntries = useMemo(() => {
-    const persisted = localHistoryStore?.list(historyReadKeys(activeSession?.cwd || launchFolder, workspaceRoot)) ?? [];
+    const persisted = localHistoryStore?.list(historyReadKeys(activeSessionCwd || launchFolder, workspaceRoot)) ?? [];
     const sessionPrompts: string[] = [];
-    if (activeSession) {
-      for (const entry of activeSession.entries) {
+    if (activeSessionEntries) {
+      for (const entry of activeSessionEntries) {
         if (entry.role === "user" && !entry.hidden) {
           sessionPrompts.push(entry.text);
         }
       }
     }
     const next = mergePromptHistory(persisted, sessionPrompts);
-    const prev = historyEntriesRef.current;
+    const prev = historyEntriesRef.current.entries;
     // Streaming replaces `entries` on every chunk; keep the identity so the memoized prompt skips it.
     if (next.length !== prev.length || next.some((entry, i) => entry !== prev[i])) {
-      historyEntriesRef.current = next;
+      historyEntriesRef.current = { revision: historyRevision, entries: next };
+    } else {
+      historyEntriesRef.current.revision = historyRevision;
     }
-    return historyEntriesRef.current;
-  }, [activeSession?.cwd, activeSession?.entries, localHistoryStore, workspaceRoot, launchFolder, historyRevision]);
+    return historyEntriesRef.current.entries;
+  }, [activeSessionCwd, activeSessionEntries, localHistoryStore, workspaceRoot, launchFolder, historyRevision]);
 
   const copyTextWithNotice = useCallback(
     (text: string, notice: string) => {

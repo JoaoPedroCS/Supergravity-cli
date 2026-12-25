@@ -74,7 +74,15 @@ export function PermissionModal({
   const options = permission.options;
   const requestKey = permission.requestId ?? permission;
   const [armed, isArmed, setArmed] = useChunkSafeState(!hasPromptDraft);
-  useEffect(() => setArmed(!hasPromptDraft), [requestKey, hasPromptDraft]);
+  const shownAtRef = useRef(performance.now());
+  const lastRequestKeyRef = useRef<unknown>(undefined);
+  useEffect(() => {
+    if (lastRequestKeyRef.current !== requestKey) {
+      lastRequestKeyRef.current = requestKey;
+      shownAtRef.current = performance.now();
+    }
+    setArmed(!hasPromptDraft);
+  }, [requestKey, hasPromptDraft, setArmed]);
   const nav = useWindowedList({
     itemCount: options.length,
     maxVisible: options.length,
@@ -106,10 +114,6 @@ export function PermissionModal({
   });
   const shownRows = overflows && splitIndicators && clampedScroll === 0 ? visibleRows + 1 : visibleRows;
   const linesBelow = detailLines.length - clampedScroll - shownRows;
-  const shownAtRef = useRef(performance.now());
-  useEffect(() => {
-    shownAtRef.current = performance.now();
-  }, [requestKey]);
 
   useInput((input, key) => {
     if (scrollDetails(key)) {

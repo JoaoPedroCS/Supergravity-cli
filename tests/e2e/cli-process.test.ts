@@ -3007,6 +3007,236 @@ setInterval(() => {}, 10000);
         expect(Number.isFinite(value) && value >= 0).toBe(true);
       }
     });
+
+    it("exercises persistent PTY pilot through shrink/restore during approval, viewer round trip, Ctrl+X Ctrl+S chord, and session switches with zero duplicate submits or cancellations", {
+      timeout: 45_000,
+    }, async () => {
+      const parseOutboundDebug = (raw: string) =>
+        raw
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => {
+            try {
+              return JSON.parse(line) as {
+                direction?: string;
+                payload?: {
+                  id?: string | number;
+                  method?: string;
+                  params?: Record<string, unknown>;
+                  result?: { outcome?: unknown };
+                };
+              };
+            } catch {
+              return null;
+            }
+          })
+          .filter((entry): entry is { direction: "out"; payload: NonNullable<NonNullable<typeof entry>["payload"]> } =>
+            Boolean(entry && entry.direction === "out" && entry.payload),
+          )
+          .map((entry) => entry.payload);
+
+      const pilot = createPilotDriver();
+      try {
+        const permLaunch = await pilot.launch({
+          cols: 80,
+          rows: 24,
+          debug: true,
+          fakeAgyEnv: { FAKE_AGY_REQUEST_PERMISSION: "1" },
+        });
+        await pilot.waitForText({
+          sessionId: permLaunch.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          timeoutMs: 10_000,
+        });
+
+        const askPerm = await pilot.sendKeys({
+          sessionId: permLaunch.sessionId,
+          text: "run cleanup",
+          keys: ["Enter"],
+        });
+        await pilot.waitForIdle({
+          sessionId: permLaunch.sessionId,
+          text: "Allow once",
+          afterMark: askPerm.mark,
+          quietMs: 300,
+          timeoutMs: 10_000,
+        });
+
+        const shrinkMark = await pilot.resize({ sessionId: permLaunch.sessionId, cols: 60, rows: 6 });
+        await pilot.waitForText({
+          sessionId: permLaunch.sessionId,
+          text: "too small",
+          afterMark: shrinkMark.mark,
+          timeoutMs: 10_000,
+        });
+
+        await pilot.sendKeys({ sessionId: permLaunch.sessionId, keys: ["Enter", "Escape"] });
+
+        const restoreMark = await pilot.resize({ sessionId: permLaunch.sessionId, cols: 80, rows: 24 });
+        await pilot.waitForText({
+          sessionId: permLaunch.sessionId,
+          text: "Allow once",
+          afterMark: restoreMark.mark,
+          timeoutMs: 10_000,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+
+        await pilot.sendKeys({ sessionId: permLaunch.sessionId, keys: ["Enter"] });
+        await vi.waitFor(
+          async () => {
+            const snap = await pilot.snapshot({ sessionId: permLaunch.sessionId });
+            expect(snap.text).not.toContain("Allow once");
+            expect(snap.text).toMatch(PROMPT_PLACEHOLDER_RE);
+          },
+          { timeout: 10_000 },
+        );
+
+        const permDebug = (await pilot.readDebugLog({ sessionId: permLaunch.sessionId, maxBytes: 128 * 1024 })).content;
+        await pilot.signal({ sessionId: permLaunch.sessionId, signal: "SIGTERM" });
+        await pilot.assertCleanExit({
+          sessionId: permLaunch.sessionId,
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          checkAttrs: true,
+          timeoutMs: 10_000,
+        });
+
+        const permOutbound = parseOutboundDebug(permDebug);
+        expect(permOutbound.filter((p) => p.method === "session/prompt")).toHaveLength(1);
+        expect(permOutbound.filter((p) => p.method === "session/cancel")).toHaveLength(0);
+        expect(permOutbound.filter((p) => p.result?.outcome !== undefined)).toHaveLength(1);
+
+        const journeyLaunch = await pilot.launch({
+          cols: 80,
+          rows: 24,
+          debug: true,
+          fakeAgyEnv: { FAKE_AGY_TOOL_CALL: "1", FAKE_AGY_PROMPT_REPLY: "pilot-viewer-reply-77" },
+        });
+        await pilot.waitForText({
+          sessionId: journeyLaunch.sessionId,
+          regex: "> +(?:\\/ *commands|\\? for help)",
+          timeoutMs: 10_000,
+        });
+
+        const draftMark = await pilot.sendKeys({ sessionId: journeyLaunch.sessionId, text: "chord-prompt-s1" });
+        await pilot.waitForText({
+          sessionId: journeyLaunch.sessionId,
+          text: "chord-prompt-s1",
+          afterMark: draftMark.mark,
+          timeoutMs: 5_000,
+        });
+
+        const armChord = await pilot.sendKeys({ sessionId: journeyLaunch.sessionId, text: "\u0018" });
+        await pilot.waitForText({
+          sessionId: journeyLaunch.sessionId,
+          text: "Ctrl+X pressed",
+          afterMark: armChord.mark,
+          timeoutMs: 5_000,
+        });
+
+        const fireChord = await pilot.sendKeys({ sessionId: journeyLaunch.sessionId, text: "\u0013" });
+        await pilot.waitForText({
+          sessionId: journeyLaunch.sessionId,
+          text: "pilot-viewer-reply-77",
+          afterMark: fireChord.mark,
+          timeoutMs: 10_000,
+        });
+
+        const openView = await pilot.sendKeys({
+          sessionId: journeyLaunch.sessionId,
+          text: "/view",
+          keys: ["Enter"],
+        });
+        await pilot.waitForText({
+          sessionId: journeyLaunch.sessionId,
+          text: "call 1/1 · completed",
+          afterMark: openView.mark,
+          timeoutMs: 10_000,
+        });
+
+        await pilot.sendKeys({ sessionId: journeyLaunch.sessionId, keys: ["Escape"] });
+        await vi.waitFor(
+          async () => {
+            const snap = await pilot.snapshot({ sessionId: journeyLaunch.sessionId });
+            expect(snap.text).not.toContain("call 1/1 · completed");
+            expect(snap.text).toMatch(PROMPT_PLACEHOLDER_RE);
+          },
+          { timeout: 10_000 },
+        );
+
+        const openNew = await pilot.sendKeys({
+          sessionId: journeyLaunch.sessionId,
+          text: "/new",
+          keys: ["Enter"],
+        });
+        await vi.waitFor(
+          async () => {
+            const snap = await pilot.snapshot({ sessionId: journeyLaunch.sessionId });
+            expect(snap.text).not.toContain("pilot-viewer-reply-77");
+            expect(snap.text).toMatch(PROMPT_PLACEHOLDER_RE);
+          },
+          { timeout: 10_000 },
+        );
+        void openNew;
+
+        const sendSecond = await pilot.sendKeys({
+          sessionId: journeyLaunch.sessionId,
+          text: "second-session-prompt",
+          keys: ["Enter"],
+        });
+        await pilot.waitForText({
+          sessionId: journeyLaunch.sessionId,
+          text: "pilot-viewer-reply-77",
+          afterMark: sendSecond.mark,
+          timeoutMs: 10_000,
+        });
+
+        const openAgents = await pilot.sendKeys({
+          sessionId: journeyLaunch.sessionId,
+          keys: ["Left"],
+        });
+        await pilot.waitForText({
+          sessionId: journeyLaunch.sessionId,
+          text: "chord-prompt-s1",
+          afterMark: openAgents.mark,
+          timeoutMs: 10_000,
+        });
+        const pickFirst = await pilot.sendKeys({
+          sessionId: journeyLaunch.sessionId,
+          keys: ["Enter"],
+        });
+        await pilot.waitForText({
+          sessionId: journeyLaunch.sessionId,
+          text: "chord-prompt-s1",
+          afterMark: pickFirst.mark,
+          region: { top: 0, left: 0, height: 10, width: 80 },
+          timeoutMs: 10_000,
+        });
+
+        const journeyDebug = (await pilot.readDebugLog({ sessionId: journeyLaunch.sessionId, maxBytes: 128 * 1024 }))
+          .content;
+        await pilot.signal({ sessionId: journeyLaunch.sessionId, signal: "SIGTERM" });
+        await pilot.assertCleanExit({
+          sessionId: journeyLaunch.sessionId,
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          checkAttrs: true,
+          timeoutMs: 10_000,
+        });
+
+        const journeyOutbound = parseOutboundDebug(journeyDebug);
+        const promptTexts = journeyOutbound
+          .filter((p) => p.method === "session/prompt")
+          .map((p) => (p.params?.prompt as Array<{ text?: string }> | undefined)?.[0]?.text);
+        expect(journeyOutbound.filter((p) => p.method === "session/new")).toHaveLength(2);
+        expect(promptTexts).toEqual(["chord-prompt-s1", "second-session-prompt"]);
+        expect(journeyOutbound.filter((p) => p.method === "session/cancel")).toHaveLength(0);
+      } finally {
+        await pilot.disposeAll();
+      }
+    });
   });
 
   it("Pilot harness rejects non-project targets, unsafe env/signals, handles Windows/python3 smoke gates, and stays outside package.json files", async () => {

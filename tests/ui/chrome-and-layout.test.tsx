@@ -1,4 +1,7 @@
+import assert from "node:assert/strict";
+import fc from "fast-check";
 import { absPath, builderSid, plannerSid, sid, tid, wsRoot } from "../helpers/ids.js";
+import { longCommands, modelRunOptions } from "../helpers/model-runs.js";
 import type { SessionId } from "../../src/domain/ids.js";
 import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
@@ -93,13 +96,19 @@ import {
   createInitialInteractionState,
   deriveInteractionCapabilities,
   deriveInteractionOwner,
+  type EffectStamp,
+  type EffectValidationTarget,
+  type InteractionEvent,
   type InteractionFacts,
   type InteractionOwner,
+  type InteractionState,
   isChordAllowedForOwner,
   isEffectStampCurrent,
   isStandaloneShellTrigger,
   transitionInteraction,
+  type UiEffect,
 } from "../../src/ui/app/interaction-state.js";
+import type { Overlay } from "../../src/ui/app/overlay.js";
 
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
 const tick = (ms: number) =>
@@ -3751,5 +3760,715 @@ describe("interaction state machine and ownership", () => {
     const switched = transitionInteraction(inShell.state, { kind: "reconcile" }, baseFacts({ sessionId: s2 }));
     expect(switched.state.shellSessionId).toBeNull();
     expect(switched.effects.map((e) => e.kind)).toEqual(["park_shell", "restore_shell", "focus_owner"]);
+  });
+
+  it("matches an independent ownership and effect-order model across generated interleaved input", () => {
+    interface InteractionModel {
+      facts: InteractionFacts;
+      sessionId: SessionId | null;
+      overlay: Overlay | null;
+      searchSessionId: SessionId | null;
+      shellSessionId: SessionId | null;
+      chordArmed: boolean;
+      chordSessionId: SessionId | null;
+      chordTurnId: string | null;
+      epoch: number;
+      nextId: number;
+      lastChordStamp: EffectStamp | null;
+      staleStamps: EffectStamp[];
+      executed: number;
+      trace: string[];
+    }
+
+    interface RealHarness {
+      state: InteractionState;
+    }
+
+    const isFullscreen = (overlay: Overlay | null): boolean =>
+      overlay?.kind === "setup" || overlay?.kind === "sessions";
+
+    const overlayYields = (overlay: Overlay | null, facts: InteractionFacts): boolean =>
+      overlay?.kind === "tool_view" &&
+      (facts.permissionRequestId !== null ||
+        facts.askQuestionId !== null ||
+        overlay.target.sessionId !== facts.sessionId);
+
+    const searchActiveFor = (searchSessionId: SessionId | null, facts: InteractionFacts): boolean =>
+      searchSessionId !== null &&
+      facts.sessionId !== null &&
+      facts.permissionRequestId === null &&
+      facts.askQuestionId === null &&
+      searchSessionId === facts.sessionId;
+
+    const ownerTable = (
+      overlay: Overlay | null,
+      searchSessionId: SessionId | null,
+      shellSessionId: SessionId | null,
+      facts: InteractionFacts,
+    ): InteractionOwner => {
+      const effective = overlayYields(overlay, facts) ? null : overlay;
+      if (isFullscreen(effective)) return "overlay";
+      if (facts.sessionId !== null && facts.tooSmall) return "too-small";
+      if (effective !== null) return "overlay";
+      if (facts.sessionId !== null && facts.permissionRequestId !== null) return "permission";
+      if (facts.sessionId !== null && facts.askQuestionId !== null) return "ask-question";
+      if (searchActiveFor(searchSessionId, facts)) return "search";
+      if (facts.sessionId !== null && shellSessionId === facts.sessionId) return "shell";
+      return "prompt";
+    };
+
+    const capabilityTable = (owner: InteractionOwner, effectiveOverlay: Overlay | null, facts: InteractionFacts) => {
+      const base = {
+        owner,
+        effectiveOverlay,
+        hasBlockingOverlay:
+          effectiveOverlay !== null || facts.permissionRequestId !== null || facts.askQuestionId !== null,
+        showTooSmall: false,
+        showSetup: false,
+        showSessions: false,
+        renderOverlay: null as Overlay | null,
+        renderPermission: false,
+        renderAskQuestion: false,
+        scrollKeysActive: false,
+        mouseScrollActive: false,
+        transcriptShortcutsActive: false,
+        searchBarVisible: false,
+        promptActive: false,
+        shellActive: false,
+        chordEnabled: false,
+        ctrlCClearsDraft: false,
+        ctrlCClearsAskOther: false,
+      };
+      switch (owner) {
+        case "too-small":
+          return { ...base, showTooSmall: true };
+        case "overlay":
+          return {
+            ...base,
+            showSetup: effectiveOverlay?.kind === "setup",
+            showSessions: effectiveOverlay?.kind === "sessions",
+            renderOverlay: effectiveOverlay,
+          };
+        case "permission":
+          return { ...base, renderPermission: true };
+        case "ask-question":
+          return {
+            ...base,
+            renderAskQuestion: true,
+            scrollKeysActive: true,
+            mouseScrollActive: facts.mouseEnabled,
+            ctrlCClearsAskOther: true,
+          };
+        case "search":
+          return {
+            ...base,
+            scrollKeysActive: true,
+            mouseScrollActive: facts.mouseEnabled,
+            transcriptShortcutsActive: true,
+            searchBarVisible: true,
+          };
+        case "shell":
+          return {
+            ...base,
+            scrollKeysActive: true,
+            mouseScrollActive: facts.mouseEnabled,
+            transcriptShortcutsActive: true,
+            promptActive: true,
+            shellActive: true,
+            ctrlCClearsDraft: true,
+          };
+        case "prompt":
+          return {
+            ...base,
+            scrollKeysActive: true,
+            mouseScrollActive: facts.mouseEnabled,
+            transcriptShortcutsActive: true,
+            promptActive: true,
+            chordEnabled: facts.chordKeys && facts.sessionId !== null,
+            ctrlCClearsDraft: true,
+          };
+      }
+    };
+
+    const validationTarget = (m: InteractionModel, mounted = true): EffectValidationTarget => ({
+      mounted,
+      epoch: m.epoch,
+      sessionId: m.facts.sessionId,
+      permissionRequestId: m.facts.permissionRequestId,
+      askQuestionId: m.facts.askQuestionId,
+      turnId: m.facts.turnId,
+    });
+
+    const stampMatches = (stamp: EffectStamp, target: EffectValidationTarget): boolean =>
+      target.mounted &&
+      stamp.epoch === target.epoch &&
+      (stamp.sessionId === null || stamp.sessionId === target.sessionId) &&
+      (stamp.requestId === null ||
+        stamp.requestId === target.permissionRequestId ||
+        stamp.requestId === target.askQuestionId) &&
+      (stamp.turnId === null || stamp.turnId === target.turnId);
+
+    const dispatchAndCheck = (m: InteractionModel, real: RealHarness, event: InteractionEvent): void => {
+      const prevEpoch = m.epoch;
+      const facts = m.facts;
+      const prevOwner =
+        event.kind === "reconcile" && m.sessionId !== facts.sessionId
+          ? ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, { ...facts, sessionId: m.sessionId })
+          : ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+
+      const expectedKinds: UiEffect["kind"][] = [];
+      let changed = false;
+
+      switch (event.kind) {
+        case "reconcile": {
+          let nextOverlay = m.overlay;
+          if (nextOverlay !== null && overlayYields(nextOverlay, facts)) {
+            nextOverlay = null;
+          } else if (
+            m.sessionId !== null &&
+            facts.sessionId === null &&
+            nextOverlay !== null &&
+            !isFullscreen(nextOverlay)
+          ) {
+            nextOverlay = null;
+          }
+          let nextSearch = m.searchSessionId;
+          let closingSearch = false;
+          if (nextSearch !== null && !searchActiveFor(nextSearch, facts)) {
+            nextSearch = null;
+            closingSearch = true;
+          }
+          let nextShell = m.shellSessionId;
+          let park = false;
+          let restore = false;
+          if (m.sessionId !== facts.sessionId) {
+            if (m.sessionId !== null && m.shellSessionId === m.sessionId) {
+              park = true;
+              nextShell = null;
+            } else if (m.shellSessionId !== null && m.shellSessionId !== facts.sessionId) {
+              nextShell = null;
+            }
+            if (facts.sessionId !== null) restore = true;
+          } else if (facts.sessionId === null && m.shellSessionId !== null) {
+            nextShell = null;
+          }
+          const tentativeOwner = ownerTable(nextOverlay, nextSearch, nextShell, facts);
+          let nextChordArmed = m.chordArmed;
+          let nextChordSession = m.chordSessionId;
+          let nextChordTurn = m.chordTurnId;
+          let disarm = false;
+          if (
+            m.chordArmed &&
+            (!(tentativeOwner === "prompt" && facts.chordKeys) ||
+              m.chordSessionId !== facts.sessionId ||
+              (facts.turnId !== null && facts.turnId !== m.chordTurnId))
+          ) {
+            nextChordArmed = false;
+            nextChordSession = null;
+            nextChordTurn = null;
+            disarm = true;
+          }
+          const stateChanged =
+            m.sessionId !== facts.sessionId ||
+            nextOverlay !== m.overlay ||
+            nextSearch !== m.searchSessionId ||
+            nextShell !== m.shellSessionId ||
+            nextChordArmed !== m.chordArmed;
+          if (stateChanged || closingSearch || park || restore || disarm) {
+            changed = true;
+            m.sessionId = facts.sessionId;
+            m.overlay = nextOverlay;
+            m.searchSessionId = nextSearch;
+            m.shellSessionId = nextShell;
+            m.chordArmed = nextChordArmed;
+            m.chordSessionId = nextChordSession;
+            m.chordTurnId = nextChordTurn;
+            m.epoch += 1;
+            if (closingSearch) expectedKinds.push("close_search");
+            if (park) expectedKinds.push("park_shell");
+            if (restore) expectedKinds.push("restore_shell");
+            if (disarm) expectedKinds.push("disarm_chord");
+            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "open_overlay": {
+          if (!overlayYields(event.overlay, facts)) {
+            changed = true;
+            const disarm = m.chordArmed;
+            m.sessionId = facts.sessionId;
+            m.overlay = event.overlay;
+            if (disarm) {
+              m.chordArmed = false;
+              m.chordSessionId = null;
+              m.chordTurnId = null;
+            }
+            m.epoch += 1;
+            if (event.clearBanner) expectedKinds.push("clear_banner_error");
+            if (disarm) expectedKinds.push("disarm_chord");
+            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "close_overlay": {
+          if (m.overlay !== null || event.clearBanner) {
+            changed = true;
+            m.sessionId = facts.sessionId;
+            m.overlay = null;
+            m.epoch += 1;
+            if (event.clearBanner) expectedKinds.push("clear_banner_error");
+            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "toggle_search": {
+          if (facts.sessionId !== null && (prevOwner === "search" || prevOwner === "shell" || prevOwner === "prompt")) {
+            changed = true;
+            m.sessionId = facts.sessionId;
+            m.epoch += 1;
+            if (prevOwner === "search") {
+              m.searchSessionId = null;
+              expectedKinds.push("close_search");
+            } else {
+              const disarm = m.chordArmed;
+              m.searchSessionId = facts.sessionId;
+              if (disarm) {
+                m.chordArmed = false;
+                m.chordSessionId = null;
+                m.chordTurnId = null;
+                expectedKinds.push("disarm_chord");
+              }
+              expectedKinds.push("capture_scroll");
+            }
+            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "open_search": {
+          if (facts.sessionId !== null && (prevOwner === "search" || prevOwner === "shell" || prevOwner === "prompt")) {
+            changed = true;
+            const disarm = m.chordArmed;
+            m.sessionId = facts.sessionId;
+            m.searchSessionId = facts.sessionId;
+            if (disarm) {
+              m.chordArmed = false;
+              m.chordSessionId = null;
+              m.chordTurnId = null;
+              expectedKinds.push("disarm_chord");
+            }
+            m.epoch += 1;
+            expectedKinds.push("capture_scroll");
+            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "close_search": {
+          if (prevOwner === "search" && m.searchSessionId !== null) {
+            changed = true;
+            m.sessionId = facts.sessionId;
+            m.searchSessionId = null;
+            m.epoch += 1;
+            if (event.restoreScroll) expectedKinds.push("restore_scroll");
+            expectedKinds.push("close_search");
+            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "open_search_tool_view": {
+          if (prevOwner === "search" && !overlayYields(event.overlay, facts)) {
+            changed = true;
+            m.sessionId = facts.sessionId;
+            m.overlay = event.overlay;
+            m.epoch += 1;
+            expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "enter_shell": {
+          if (
+            facts.sessionId !== null &&
+            (event.restore || prevOwner === "prompt") &&
+            m.shellSessionId !== facts.sessionId
+          ) {
+            changed = true;
+            const disarm = m.chordArmed;
+            m.sessionId = facts.sessionId;
+            m.shellSessionId = facts.sessionId;
+            if (disarm) {
+              m.chordArmed = false;
+              m.chordSessionId = null;
+              m.chordTurnId = null;
+              expectedKinds.push("disarm_chord");
+            }
+            m.epoch += 1;
+            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "exit_shell": {
+          if (m.shellSessionId !== null) {
+            changed = true;
+            m.sessionId = facts.sessionId;
+            m.shellSessionId = null;
+            m.epoch += 1;
+            const nextOwner = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+            if (nextOwner !== prevOwner) expectedKinds.push("focus_owner");
+          }
+          break;
+        }
+        case "arm_chord": {
+          if (facts.sessionId !== null && prevOwner === "prompt" && facts.chordKeys) {
+            changed = true;
+            m.sessionId = facts.sessionId;
+            m.chordArmed = true;
+            m.chordSessionId = facts.sessionId;
+            m.chordTurnId = facts.turnId;
+            m.epoch += 1;
+            expectedKinds.push("arm_chord");
+            if (event.notice) expectedKinds.push("show_notice");
+          }
+          break;
+        }
+        case "disarm_chord": {
+          if (m.chordArmed) {
+            changed = true;
+            m.chordArmed = false;
+            m.chordSessionId = null;
+            m.chordTurnId = null;
+            m.epoch += 1;
+            expectedKinds.push("disarm_chord");
+          }
+          break;
+        }
+        case "chord_timeout": {
+          if (m.chordArmed && stampMatches(event.stamp, validationTarget(m, true))) {
+            changed = true;
+            m.chordArmed = false;
+            m.chordSessionId = null;
+            m.chordTurnId = null;
+            m.epoch += 1;
+            expectedKinds.push("disarm_chord");
+          }
+          break;
+        }
+        case "prompt_escape": {
+          if ((prevOwner === "prompt" || prevOwner === "shell") && !event.localConsumed && facts.sessionId !== null) {
+            if (facts.hasRunningLocalCommand) {
+              changed = true;
+              m.epoch += 1;
+              expectedKinds.push("stop_local_command");
+            } else if (facts.isTurnRunning) {
+              changed = true;
+              m.epoch += 1;
+              expectedKinds.push("cancel_turn");
+            } else if (facts.hasActiveBackgroundTasks) {
+              changed = true;
+              m.epoch += 1;
+              expectedKinds.push("cancel_background_tasks");
+            }
+          }
+          break;
+        }
+        case "permission_select": {
+          if (prevOwner === "permission" && facts.sessionId !== null && facts.permissionRequestId !== null) {
+            changed = true;
+            m.epoch += 1;
+            expectedKinds.push("clear_banner_error", "resolve_permission");
+          }
+          break;
+        }
+        case "permission_cancel": {
+          if (prevOwner === "permission" && facts.sessionId !== null && facts.permissionRequestId !== null) {
+            changed = true;
+            m.epoch += 1;
+            expectedKinds.push("clear_banner_error", "cancel_permission");
+          }
+          break;
+        }
+        case "ask_question_submit": {
+          if (prevOwner === "ask-question" && facts.sessionId !== null && facts.askQuestionId !== null) {
+            changed = true;
+            m.epoch += 1;
+            expectedKinds.push("clear_banner_error", "submit_ask_question");
+          }
+          break;
+        }
+        case "ask_question_dismiss": {
+          if (prevOwner === "ask-question" && facts.sessionId !== null && facts.askQuestionId !== null) {
+            changed = true;
+            m.epoch += 1;
+            expectedKinds.push("clear_banner_error", "dismiss_ask_question");
+          }
+          break;
+        }
+      }
+
+      const prevState = real.state;
+      const result = transitionInteraction(prevState, event, facts);
+      real.state = result.state;
+
+      assert.deepEqual(
+        result.effects.map((e) => e.kind),
+        expectedKinds,
+      );
+      assert.equal(new Set(result.effects.map((e) => e.kind)).size, result.effects.length);
+      if (!changed) {
+        assert.equal(result.state, prevState);
+        assert.equal(result.state.epoch, prevEpoch);
+      } else {
+        assert.equal(result.state.epoch, prevEpoch + 1);
+      }
+
+      const target = validationTarget(m, true);
+      for (const eff of result.effects) {
+        assert.equal(eff.stamp.epoch, result.state.epoch);
+        assert.equal(isEffectStampCurrent(eff.stamp, target), true);
+        assert.equal(isEffectStampCurrent(eff.stamp, { ...target, mounted: false }), false);
+        assert.equal(isEffectStampCurrent(eff.stamp, { ...target, epoch: target.epoch + 1 }), false);
+        if (eff.stamp.sessionId !== null) {
+          const otherSession = eff.stamp.sessionId === s1 ? s2 : s1;
+          assert.equal(isEffectStampCurrent(eff.stamp, { ...target, sessionId: otherSession }), false);
+        }
+        if (eff.stamp.requestId !== null) {
+          assert.equal(
+            isEffectStampCurrent(eff.stamp, {
+              ...target,
+              permissionRequestId: "replaced-perm",
+              askQuestionId: "replaced-ask",
+            }),
+            false,
+          );
+        }
+        if (eff.stamp.turnId !== null) {
+          assert.equal(isEffectStampCurrent(eff.stamp, { ...target, turnId: "replaced-turn" }), false);
+        }
+        if (eff.kind === "arm_chord") {
+          m.lastChordStamp = eff.stamp;
+        }
+        m.staleStamps.push(eff.stamp);
+        if (m.staleStamps.length > 8) m.staleStamps.shift();
+      }
+
+      for (const old of m.staleStamps) {
+        if (old.epoch < m.epoch) {
+          assert.equal(isEffectStampCurrent(old, target), false);
+        }
+      }
+
+      const expected = ownerTable(m.overlay, m.searchSessionId, m.shellSessionId, facts);
+      const effectiveOverlay = overlayYields(m.overlay, facts) ? null : m.overlay;
+      const caps = deriveInteractionCapabilities(real.state, facts);
+      assert.equal(deriveInteractionOwner(real.state, facts), expected);
+      assert.deepEqual(caps, capabilityTable(expected, effectiveOverlay, facts));
+
+      const activeControls = [
+        caps.showTooSmall,
+        caps.renderOverlay !== null,
+        caps.renderPermission,
+        caps.renderAskQuestion,
+        caps.searchBarVisible,
+        caps.promptActive,
+      ].filter(Boolean);
+      assert.equal(activeControls.length, 1);
+      if (caps.shellActive) assert.equal(caps.promptActive, true);
+      if (caps.chordEnabled) assert.equal(caps.owner, "prompt");
+      if (caps.showTooSmall) assert.equal(caps.promptActive, false);
+    };
+
+    const makeCommand = (choice: number, flag: boolean): fc.Command<InteractionModel, RealHarness> => ({
+      check: () => true,
+      toString: () => `op(${choice},${flag ? 1 : 0})`,
+      run(m, real) {
+        m.executed += 1;
+        m.trace.push(`${choice}:${flag ? 1 : 0}`);
+        const toolOverlay = (targetSession: SessionId): Overlay => ({
+          kind: "tool_view",
+          target: { sessionId: targetSession, entryId: `e-${m.nextId}`, toolCallId: `tc-${m.nextId}` },
+        });
+        switch (choice) {
+          case 0:
+            m.facts = { ...m.facts, tooSmall: !m.facts.tooSmall };
+            dispatchAndCheck(m, real, { kind: "reconcile" });
+            break;
+          case 1: {
+            const nextSession = flag ? (m.facts.sessionId === s1 ? s2 : s1) : null;
+            m.facts = {
+              ...m.facts,
+              sessionId: nextSession,
+              permissionRequestId: null,
+              askQuestionId: null,
+              turnId: nextSession ? `t-${++m.nextId}` : null,
+              isTurnRunning: nextSession !== null && flag,
+            };
+            dispatchAndCheck(m, real, { kind: "reconcile" });
+            break;
+          }
+          case 2:
+            m.facts = {
+              ...m.facts,
+              isTurnRunning: flag,
+              turnId: flag ? `t-${++m.nextId}` : null,
+              hasActiveBackgroundTasks: !flag,
+              hasRunningLocalCommand: flag && m.nextId % 2 === 0,
+            };
+            dispatchAndCheck(m, real, { kind: "reconcile" });
+            break;
+          case 3:
+            dispatchAndCheck(m, real, {
+              kind: "open_overlay",
+              overlay: flag ? { kind: "setup", firstLaunch: false } : { kind: "sessions", focus: "open" },
+              clearBanner: flag,
+            });
+            break;
+          case 4:
+            dispatchAndCheck(m, real, {
+              kind: "open_overlay",
+              overlay: flag ? { kind: "context" } : toolOverlay(m.facts.sessionId ?? s1),
+              clearBanner: !flag,
+            });
+            break;
+          case 5:
+            dispatchAndCheck(m, real, { kind: "close_overlay", clearBanner: flag });
+            break;
+          case 6:
+            dispatchAndCheck(m, real, { kind: "toggle_search" });
+            break;
+          case 7:
+            dispatchAndCheck(m, real, { kind: "open_search", query: flag ? "err" : "" });
+            break;
+          case 8:
+            dispatchAndCheck(m, real, { kind: "close_search", restoreScroll: flag });
+            break;
+          case 9:
+            dispatchAndCheck(m, real, {
+              kind: "open_search_tool_view",
+              overlay: {
+                kind: "tool_view",
+                target: { sessionId: m.facts.sessionId ?? s1, entryId: "e-s", toolCallId: "tc-s" },
+              },
+            });
+            break;
+          case 10:
+            m.facts = { ...m.facts, permissionRequestId: flag ? `perm-${++m.nextId}` : null };
+            dispatchAndCheck(m, real, { kind: "reconcile" });
+            break;
+          case 11:
+            dispatchAndCheck(
+              m,
+              real,
+              flag ? { kind: "permission_select", optionId: "allow_once" } : { kind: "permission_cancel" },
+            );
+            break;
+          case 12:
+            m.facts = { ...m.facts, askQuestionId: flag ? `ask-${++m.nextId}` : null };
+            dispatchAndCheck(m, real, { kind: "reconcile" });
+            break;
+          case 13:
+            dispatchAndCheck(
+              m,
+              real,
+              flag ? { kind: "ask_question_submit", answerText: "Yes" } : { kind: "ask_question_dismiss" },
+            );
+            break;
+          case 14:
+            dispatchAndCheck(m, real, flag ? { kind: "enter_shell", restore: false } : { kind: "exit_shell" });
+            break;
+          case 15:
+            dispatchAndCheck(m, real, { kind: "enter_shell", restore: true });
+            break;
+          case 16:
+            dispatchAndCheck(m, real, { kind: "prompt_escape", localConsumed: flag });
+            break;
+          case 17:
+            dispatchAndCheck(m, real, flag ? { kind: "arm_chord", notice: "Press Ctrl+S" } : { kind: "disarm_chord" });
+            break;
+          case 18: {
+            const stamp = flag ? m.lastChordStamp : (m.staleStamps[0] ?? m.lastChordStamp);
+            if (stamp) {
+              dispatchAndCheck(m, real, { kind: "chord_timeout", stamp });
+            }
+            break;
+          }
+          case 19:
+            m.facts = { ...m.facts, chordKeys: !m.facts.chordKeys, mouseEnabled: flag };
+            dispatchAndCheck(m, real, { kind: "reconcile" });
+            break;
+          case 20:
+            if (flag) {
+              dispatchAndCheck(m, real, { kind: "enter_shell" });
+              dispatchAndCheck(m, real, { kind: "arm_chord" });
+            } else {
+              dispatchAndCheck(m, real, { kind: "toggle_search" });
+              dispatchAndCheck(m, real, {
+                kind: "open_search_tool_view",
+                overlay: {
+                  kind: "tool_view",
+                  target: { sessionId: m.facts.sessionId ?? s1, entryId: "e-c", toolCallId: "tc-c" },
+                },
+              });
+            }
+            break;
+          case 21:
+            if (flag) {
+              dispatchAndCheck(m, real, { kind: "arm_chord" });
+              dispatchAndCheck(m, real, { kind: "open_overlay", overlay: { kind: "context" } });
+            } else {
+              dispatchAndCheck(m, real, { kind: "open_overlay", overlay: { kind: "context" } });
+              dispatchAndCheck(m, real, { kind: "prompt_escape", localConsumed: false });
+            }
+            break;
+        }
+      },
+    });
+
+    const command = fc.tuple(fc.nat(21), fc.boolean()).map(([choice, flag]) => makeCommand(choice, flag));
+    const counts: number[] = [];
+    const traces: string[][] = [];
+    const runModel = (options: ReturnType<typeof modelRunOptions>) =>
+      fc.assert(
+        fc.property(longCommands(command), (commands) => {
+          const initialFacts = baseFacts();
+          const model: InteractionModel = {
+            facts: initialFacts,
+            sessionId: s1,
+            overlay: null,
+            searchSessionId: null,
+            shellSessionId: null,
+            chordArmed: false,
+            chordSessionId: null,
+            chordTurnId: null,
+            epoch: 0,
+            nextId: 0,
+            lastChordStamp: null,
+            staleStamps: [],
+            executed: 0,
+            trace: [],
+          };
+          const real: RealHarness = {
+            state: createInitialInteractionState({ firstLaunch: false, sessionId: s1 }),
+          };
+          fc.modelRun(() => ({ model, real }), commands);
+          counts.push(model.executed);
+          traces.push(model.trace);
+        }),
+        options,
+      );
+
+    runModel(modelRunOptions());
+    if (!process.env.FC_PATH) {
+      expect(Math.min(...counts)).toBeGreaterThanOrEqual(50);
+      expect(Math.max(...counts)).toBeLessThanOrEqual(100);
+      const firstTrace = traces[0];
+      traces.length = 0;
+      runModel(modelRunOptions({ numRuns: 1 }));
+      expect(traces[0]).toEqual(firstTrace);
+    }
   });
 });

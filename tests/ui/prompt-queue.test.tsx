@@ -7,7 +7,7 @@ import { absPath, wsRoot } from "../helpers/ids.js";
 import { QueuedPrompts, queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
 import { createConnectedClient, type FakeChildProcess } from "../helpers/fake-agy.js";
 import { SHORTCUTS } from "../../src/ui/shortcuts.js";
-import { flushMicrotasks, renderTty, waitForFrame } from "../helpers/ui.js";
+import { flushMicrotasks, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 
 const UP = "\u001b[A";
 const ESC = "\u001b";
@@ -40,20 +40,15 @@ async function mountQueue(sessions = 1) {
   await act(async () => {
     instance = render(<App store={store} client={client} workspaceRoot={wsRoot("/workspace/app")} />);
   });
-  const settle = async (ms = 20) => {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, ms));
-    });
-  };
   const key = async (text: string) => {
+    if (text === ESC) {
+      await pressEsc(instance.stdin);
+      return;
+    }
     await act(async () => {
       instance.stdin.write(text);
     });
-    if (text === ESC) {
-      await settle(50);
-    } else {
-      await flushMicrotasks();
-    }
+    await flushMicrotasks();
   };
   const submit = async (text: string) => {
     await key(text);
@@ -63,13 +58,13 @@ async function mountQueue(sessions = 1) {
     const turn = open.get(sessionId);
     open.delete(sessionId);
     turn?.child.respond(turn.id, { stopReason });
-    await settle(5);
+    await flushMicrotasks();
   };
   const failTurn = async (sessionId = ids[0]!) => {
     const turn = open.get(sessionId);
     open.delete(sessionId);
     turn?.child.respondError(turn.id, -32603, "turn blew up");
-    await settle(5);
+    await flushMicrotasks();
   };
   const sent = (sessionId = ids[0]!) => server.prompts.filter((p) => p.sessionId === sessionId).map((p) => p.prompt);
   const frame = () => instance.lastFrame() ?? "";
@@ -319,7 +314,7 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.sent(b)).toHaveLength(1);
 
     await q.finish(a);
-    expect(q.sent(a)[1]).toEqual([{ type: "text", text: "queued for a" }]);
+    await vi.waitFor(() => expect(q.sent(a)[1]).toEqual([{ type: "text", text: "queued for a" }]), { interval: 5 });
     expect(q.frame()).not.toContain("queued");
   });
 
@@ -393,8 +388,8 @@ describe("prompt queue title", () => {
     const prompts = [{ text: "first" }, { text: "second" }];
     for (const paused of [false, true]) {
       const tty = await renderTty(React.createElement(QueuedPrompts, { prompts, paused, maxRows: 4 }), { columns: 32 });
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      const title = tty.getLastFrame().split("\n")[0] ?? "";
+      const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("2 queued"));
+      const title = frame.split("\n")[0] ?? "";
       expect(title).toContain("2 queued");
       expect(title).not.toContain("…");
       await tty.unmount();
