@@ -2107,7 +2107,7 @@ describe("probe workspace and permission target checks", () => {
   });
 
   it.runIf(isPosix)(
-    "resolvePermissionTarget and resolveSupervisedPermissionSubject reject symlinked targets, symlinked cwd, and regular-file cwd",
+    "resolvePermissionTarget and resolveSupervisedPermissionSubject reject symlinked targets and symlinked cwd",
     () => {
       const ws = makeTempDir("sgy-perm-link-");
       const outside = makeTempDir("sgy-perm-outside-");
@@ -2155,34 +2155,6 @@ describe("probe workspace and permission target checks", () => {
       ).toEqual({ ok: false, reason: "linked_cwd" });
       expect(
         resolveSupervisedPermissionSubject(
-          makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "regular.txt" } }),
-          ws,
-          { allowShell: true },
-        ),
-      ).toEqual({ ok: false, reason: "ambiguous_cwd" });
-      expect(
-        resolveSupervisedPermissionSubject(
-          makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "regular.txt/sub" } }),
-          ws,
-          { allowShell: true },
-        ),
-      ).toEqual({ ok: false, reason: "ambiguous_cwd" });
-      expect(
-        resolveSupervisedPermissionSubject(
-          makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "bad\0dir" } }),
-          ws,
-          { allowShell: true },
-        ),
-      ).toEqual({ ok: false, reason: "ambiguous_cwd" });
-      expect(
-        resolvePermissionTarget(makeReq({ name: "write_file", rawInput: { path: "regular.txt/sub/file.txt" } }), ws),
-      ).toEqual({ ok: false, reason: "ambiguous_path" });
-      expect(resolvePermissionTarget(makeReq({ name: "write_file", rawInput: { path: "bad\0.txt" } }), ws)).toEqual({
-        ok: false,
-        reason: "ambiguous_path",
-      });
-      expect(
-        resolveSupervisedPermissionSubject(
           makeReq({ name: "search_web", rawInput: { query: "x", cwd: "linked-dir" } }),
           ws,
           { allowedTools: ["search_web"] },
@@ -2190,4 +2162,51 @@ describe("probe workspace and permission target checks", () => {
       ).toEqual({ ok: false, reason: "linked_cwd" });
     },
   );
+
+  it("rejects regular-file ancestor components and NUL bytes across path and cwd checks", () => {
+    const ws = makeTempDir("sgy-perm-path-");
+    fs.writeFileSync(path.join(ws, "regular.txt"), "ok\n", "utf8");
+
+    const makeReq = (overrides: Record<string, unknown>) => ({
+      sessionId: "s1",
+      requestId: "r1",
+      toolCallId: "t1",
+      options: [{ optionId: "once", name: "Allow once", kind: "allow_once" as const }],
+      proposal: {
+        sessionId: "s1" as never,
+        toolCallId: "t1",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" as const }],
+      },
+      ...overrides,
+    });
+
+    expect(
+      resolveSupervisedPermissionSubject(
+        makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "regular.txt" } }),
+        ws,
+        { allowShell: true },
+      ),
+    ).toEqual({ ok: false, reason: "ambiguous_cwd" });
+    expect(
+      resolveSupervisedPermissionSubject(
+        makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "regular.txt/sub" } }),
+        ws,
+        { allowShell: true },
+      ),
+    ).toEqual({ ok: false, reason: "ambiguous_cwd" });
+    expect(
+      resolveSupervisedPermissionSubject(
+        makeReq({ name: "run_command", rawInput: { command: "ls", cwd: "bad\0dir" } }),
+        ws,
+        { allowShell: true },
+      ),
+    ).toEqual({ ok: false, reason: "ambiguous_cwd" });
+    expect(
+      resolvePermissionTarget(makeReq({ name: "write_file", rawInput: { path: "regular.txt/sub/file.txt" } }), ws),
+    ).toEqual({ ok: false, reason: "ambiguous_path" });
+    expect(resolvePermissionTarget(makeReq({ name: "write_file", rawInput: { path: "bad\0.txt" } }), ws)).toEqual({
+      ok: false,
+      reason: "ambiguous_path",
+    });
+  });
 });

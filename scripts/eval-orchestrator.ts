@@ -321,6 +321,12 @@ export function isReadOnlyFileRequest(request: DriverPermissionProposal): boolea
   if (!label) {
     return false;
   }
+  if (request.title?.trim()) {
+    const titleTokens = tokenizeToolLabel(request.title.trim());
+    if (titleTokens.some((token) => MUTATING_FILE_TOOL_TOKENS.has(token))) {
+      return false;
+    }
+  }
   const tokens = tokenizeToolLabel(label);
   if (tokens.length === 0 || tokens.some((token) => MUTATING_FILE_TOOL_TOKENS.has(token))) {
     return false;

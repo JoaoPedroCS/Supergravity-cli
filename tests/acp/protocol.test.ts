@@ -10554,7 +10554,6 @@ import os, pty, re, select, subprocess, sys, time
 
 master, slave = pty.openpty()
 os.write(master, b"y\\n")
-time.sleep(0.2)
 
 proc = subprocess.Popen(
     sys.argv[1:],
@@ -10584,6 +10583,9 @@ while time.monotonic() < deadline:
                     os.write(master, matches[idx] + b"\\n")
     if proc.poll() is not None:
         break
+
+if proc.poll() is None:
+    proc.kill()
 
 while True:
     r, _, _ = select.select([master], [], [], 0.05)
@@ -12007,6 +12009,11 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
     expect(
       isReadOnlyFileRequest(makeProposal({ name: "   ", title: "Inspect README.md", rawInput: { path: "README.md" } })),
     ).toBe(true);
+    expect(
+      isReadOnlyFileRequest(
+        makeProposal({ name: "read_file", title: "Write README.md", rawInput: { path: "README.md" } }),
+      ),
+    ).toBe(false);
     expect(
       isReadOnlyFileRequest(
         makeProposal({

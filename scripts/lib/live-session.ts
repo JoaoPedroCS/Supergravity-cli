@@ -313,8 +313,8 @@ function inspectPathComponents(targetPath: string, rootDir: string): "ok" | "lin
   }
   const parts = relative.split(path.sep).filter(Boolean);
   let cursor = rootDir;
-  for (const part of parts) {
-    cursor = path.join(cursor, part);
+  for (let i = 0; i < parts.length; i += 1) {
+    cursor = path.join(cursor, parts[i]!);
     let stat: fs.Stats | undefined;
     try {
       stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
@@ -323,6 +323,7 @@ function inspectPathComponents(targetPath: string, rootDir: string): "ok" | "lin
     }
     if (!stat) break;
     if (stat.isSymbolicLink()) return "linked";
+    if (i < parts.length - 1 && !stat.isDirectory()) return "invalid";
   }
   return "ok";
 }
