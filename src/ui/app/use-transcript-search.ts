@@ -1,12 +1,17 @@
 import type { Key } from "ink";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionState } from "../../types/acp.js";
 import { stripTerminalControls } from "../../util/terminal-text.js";
 import type { ChatStreamHandle, ScrollAnchor } from "../ChatStream.js";
 import { isSgrMouseSequence, supportsHyperlinks } from "../terminal.js";
 import { findTranscriptMatches, SEARCH_SCOPES, SearchCache, type SearchScope } from "../transcript-search.js";
 import { useChunkSafeState } from "../use-chunk-safe-state.js";
-import type { Overlay } from "./overlay.js";
+import {
+  canTranscriptSearchHandleKey,
+  type InteractionEvent,
+  type InteractionOwner,
+  type UiEffect,
+} from "./interaction-state.js";
 
 export interface Search {
   sessionId: string;
@@ -24,137 +29,215 @@ interface Expansion {
 
 const collapsed: Expansion = { expanded: false, overrides: new Map() };
 
-export function useTranscriptSearch(
-  session: SessionState | null,
-  workspaceRoot: string,
-  asking: boolean,
-  setOverlay: (overlay: Overlay) => void,
-  notice: (message: string) => void,
-) {
+export interface UseTranscriptSearchOptions {
+  session: SessionState | null;
+  workspaceRoot: string;
+  searchActive: boolean;
+  readOwner: () => InteractionOwner;
+  dispatch: (event: InteractionEvent) => readonly UiEffect[];
+  notice: (message: string) => void;
+}
+
+export function useTranscriptSearch({
+  session,
+  workspaceRoot,
+  searchActive,
+  readOwner,
+  dispatch,
+  notice,
+}: UseTranscriptSearchOptions) {
   const stream = useRef<ChatStreamHandle>(null);
   const sid = session?.sessionId;
   const [state, read, set] = useChunkSafeState<Search | null>(null);
-  const search = state && state.sessionId === sid && !asking ? state : null;
+  const search = state && state.sessionId === sid && searchActive ? state : null;
   const [bySession, setBySession] = useState(() => new Map<string, Expansion>());
   const { expanded, overrides } = (sid && bySession.get(sid)) || collapsed;
-  const cache = useMemo(() => new SearchCache(), [sid]);
+  const cacheRef = useRef<{ sid: string | undefined; cache: SearchCache }>({ sid, cache: new SearchCache() });
+  if (cacheRef.current.sid !== sid) {
+    cacheRef.current = { sid, cache: new SearchCache() };
+  }
+  const cache = cacheRef.current.cache;
+
   useEffect(() => {
     if (state && !search) set(null);
-  }, [state, search]);
+  }, [state, search, set]);
+
+  const sessionEntries = session?.entries;
+  const sessionActiveTurn = session?.activeTurn;
+  const searchQuery = search?.query;
+  const searchScope = search?.scope;
+  const searchEnd = search?.end;
 
   const matches = useMemo(
     () =>
-      !session || !search
+      !sessionEntries || searchQuery === undefined || searchScope === undefined
         ? []
-        : findTranscriptMatches(session.entries, search.query, search.scope, {
-            activeTurn: session.activeTurn,
+        : findTranscriptMatches(sessionEntries, searchQuery, searchScope, {
+            activeTurn: sessionActiveTurn ?? null,
             workspaceRoot,
             hyperlinksEnabled: supportsHyperlinks(),
             cache,
           }),
-    [session?.entries, session?.activeTurn, search?.query, search?.scope, workspaceRoot, cache],
+    [sessionEntries, sessionActiveTurn, searchQuery, searchScope, workspaceRoot, cache],
   );
 
   const last = useMemo(() => {
-    if (!search) return -1;
-    const { index, prefix } = search.end;
-    const last = matches.findLastIndex((m) => m.entryIndex <= index);
-    const hit = matches[last];
-    if (!prefix || !hit?.needle || hit.entryIndex !== index) return last;
+    if (!searchEnd) return -1;
+    const { index, prefix } = searchEnd;
+    const lastHit = matches.findLastIndex((m) => m.entryIndex <= index);
+    const hit = matches[lastHit];
+    if (!prefix || !hit?.needle || hit.entryIndex !== index) return lastHit;
     const first = matches.findIndex((m) => m.entryIndex === index);
     let cursor = 0;
-    for (let i = first; i <= last; i++) {
+    for (let i = first; i <= lastHit; i++) {
       const needle = matches[i]!.needle;
       const start = prefix.indexOf(needle, cursor);
       if (start < 0) return i - 1;
       cursor = start + needle.length;
     }
-    return last;
-  }, [matches, search?.end]);
+    return lastHit;
+  }, [matches, searchEnd]);
   const selected = search?.selected ? matches.findIndex((m) => m.key === search.selected) : -1;
   const index = selected >= 0 ? selected : last >= 0 ? last : matches.length - 1;
   const match = matches[index];
 
-  function updateExpansion(next: Expansion) {
-    if (sid) setBySession((prior) => new Map(prior).set(sid, next));
-  }
+  const matchKey = match?.key;
+  const matchPart = match?.part;
+  const matchEntryId = match?.entryId;
+  const revealToken =
+    search && matchKey !== undefined ? `${sid ?? ""}\0${searchScope}\0${searchQuery}\0${matchKey}` : null;
+  const lastRevealRef = useRef<string | null>(null);
 
   // Keep the same occurrence as the live turn grows. Reveal hidden content
   // once on arrival so a manual Ctrl+O collapse sticks until the next jump.
   useEffect(() => {
-    if (!search || !match) return;
-    set((current) => current && { ...current, selected: match.key });
-    if (match.part !== "text" && !(overrides.get(match.entryId) ?? expanded)) {
-      updateExpansion({ expanded, overrides: new Map(overrides).set(match.entryId, true) });
-    }
-  }, [match?.key, search?.scope, search?.query]);
-
-  function find(query: string) {
-    if (!sid || asking) return;
-    set({
-      sessionId: sid,
-      query,
-      scope: "text",
-      saved: stream.current?.getScroll() ?? null,
-      end: stream.current?.viewEnd() ?? { index: 0 },
-    });
-  }
-
-  function handleKey(input: string, key: Key) {
-    const current = read();
-    if (key.eventType === "release") return;
-    if (key.ctrl && input === "t") {
-      if (current) set(null);
-      else find("");
+    if (!revealToken || !sid || !matchKey || !matchEntryId) {
+      lastRevealRef.current = null;
       return;
     }
-    if (key.ctrl && input === "o") {
-      if (!current) {
-        updateExpansion({ expanded: !expanded, overrides: new Map() });
-        notice(
-          expanded
-            ? "Collapsed transcript details (Ctrl+O to expand)"
-            : "Expanded transcript details (Ctrl+O to collapse)",
-        );
-      } else if (match) {
-        const next = new Map(overrides);
-        next.set(match.entryId, !(next.get(match.entryId) ?? expanded));
-        updateExpansion({ expanded, overrides: next });
-      }
+    set((current) => (current && current.selected !== matchKey ? { ...current, selected: matchKey } : current));
+    if (lastRevealRef.current === revealToken) {
       return;
     }
-    if (!current) return;
-    if (key.escape) {
-      stream.current?.setScroll(current.saved);
-      set(null);
-    } else if (key.tab) {
-      const scope = SEARCH_SCOPES[(SEARCH_SCOPES.indexOf(current.scope) + (key.shift ? 2 : 1)) % SEARCH_SCOPES.length]!;
-      set({ ...current, scope, selected: undefined });
-    } else if (key.return || key.upArrow || key.downArrow) {
-      if (!match) return;
-      const from = matches.findIndex((m) => m.key === current.selected);
-      const start = from < 0 ? index : from;
-      const next = (start + (key.downArrow ? 1 : -1) + matches.length) % matches.length;
-      set({ ...current, selected: matches[next]!.key });
-    } else if (key.rightArrow && match?.toolCallId) {
-      setOverlay({
-        kind: "tool_view",
-        target: {
-          sessionId: current.sessionId,
-          entryId: match.entryId,
-          toolCallId: match.toolCallId,
-          initialLine: match.line,
-          initialOffset: match.offset,
-        },
+    lastRevealRef.current = revealToken;
+    if (matchPart !== "text") {
+      setBySession((prior) => {
+        const current = prior.get(sid) ?? collapsed;
+        if (current.overrides.get(matchEntryId) ?? current.expanded) {
+          return prior;
+        }
+        const nextOverrides = new Map(current.overrides).set(matchEntryId, true);
+        return new Map(prior).set(sid, { expanded: current.expanded, overrides: nextOverrides });
       });
-    } else if (key.backspace || key.delete) {
-      set({ ...current, query: Array.from(current.query).slice(0, -1).join(""), selected: undefined });
-    } else if (key.ctrl && input === "u") {
-      set({ ...current, query: "", selected: undefined });
-    } else if (!key.ctrl && !key.meta && input && !input.startsWith("\x1b") && !isSgrMouseSequence(input)) {
-      set({ ...current, query: current.query + stripTerminalControls(input), selected: undefined });
     }
-  }
+  }, [revealToken, sid, matchKey, matchPart, matchEntryId, set]);
+
+  const captureAndOpen = useCallback(
+    (query: string) => {
+      if (!sid) return;
+      set({
+        sessionId: sid,
+        query,
+        scope: "text",
+        saved: stream.current?.getScroll() ?? null,
+        end: stream.current?.viewEnd() ?? { index: 0 },
+      });
+    },
+    [sid, set],
+  );
+
+  const restoreScroll = useCallback(() => {
+    const current = read();
+    if (current) {
+      stream.current?.setScroll(current.saved);
+    }
+  }, [read]);
+
+  const clearSearch = useCallback(() => {
+    if (read() !== null) {
+      set(null);
+    }
+  }, [read, set]);
+
+  const find = useCallback(
+    (query: string) => {
+      dispatch({ kind: "open_search", query });
+    },
+    [dispatch],
+  );
+
+  const handleKey = useCallback(
+    (input: string, key: Key) => {
+      if (key.eventType === "release") return;
+      const owner = readOwner();
+      if (!canTranscriptSearchHandleKey(owner)) return;
+      if (key.ctrl && input === "t") {
+        dispatch({ kind: "toggle_search" });
+        return;
+      }
+      if (key.ctrl && input === "o") {
+        const current = read();
+        if (owner !== "search" || !current) {
+          if (sid) {
+            setBySession((prior) => {
+              const prev = prior.get(sid) ?? collapsed;
+              return new Map(prior).set(sid, { expanded: !prev.expanded, overrides: new Map() });
+            });
+          }
+          notice(
+            expanded
+              ? "Collapsed transcript details (Ctrl+O to expand)"
+              : "Expanded transcript details (Ctrl+O to collapse)",
+          );
+        } else if (match && sid) {
+          setBySession((prior) => {
+            const prev = prior.get(sid) ?? collapsed;
+            const nextOverrides = new Map(prev.overrides);
+            nextOverrides.set(match.entryId, !(nextOverrides.get(match.entryId) ?? prev.expanded));
+            return new Map(prior).set(sid, { expanded: prev.expanded, overrides: nextOverrides });
+          });
+        }
+        return;
+      }
+      if (owner !== "search") return;
+      const current = read();
+      if (!current) return;
+      if (key.escape) {
+        dispatch({ kind: "close_search", restoreScroll: true });
+      } else if (key.tab) {
+        const scope =
+          SEARCH_SCOPES[(SEARCH_SCOPES.indexOf(current.scope) + (key.shift ? 2 : 1)) % SEARCH_SCOPES.length]!;
+        set({ ...current, scope, selected: undefined });
+      } else if (key.return || key.upArrow || key.downArrow) {
+        if (!match) return;
+        const from = matches.findIndex((m) => m.key === current.selected);
+        const start = from < 0 ? index : from;
+        const next = (start + (key.downArrow ? 1 : -1) + matches.length) % matches.length;
+        set({ ...current, selected: matches[next]!.key });
+      } else if (key.rightArrow && match?.toolCallId) {
+        dispatch({
+          kind: "open_search_tool_view",
+          overlay: {
+            kind: "tool_view",
+            target: {
+              sessionId: current.sessionId,
+              entryId: match.entryId,
+              toolCallId: match.toolCallId,
+              initialLine: match.line,
+              initialOffset: match.offset,
+            },
+          },
+        });
+      } else if (key.backspace || key.delete) {
+        set({ ...current, query: Array.from(current.query).slice(0, -1).join(""), selected: undefined });
+      } else if (key.ctrl && input === "u") {
+        set({ ...current, query: "", selected: undefined });
+      } else if (!key.ctrl && !key.meta && input && !input.startsWith("\x1b") && !isSgrMouseSequence(input)) {
+        set({ ...current, query: current.query + stripTerminalControls(input), selected: undefined });
+      }
+    },
+    [dispatch, expanded, index, match, matches, notice, read, readOwner, set, sid],
+  );
 
   return {
     stream,
@@ -164,6 +247,9 @@ export function useTranscriptSearch(
     search,
     find,
     handleKey,
+    captureAndOpen,
+    restoreScroll,
+    clearSearch,
     count: matches.length,
     position: index + 1,
     wrapped: last < 0 && !!match,

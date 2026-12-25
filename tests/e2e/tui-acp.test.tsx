@@ -1121,7 +1121,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await act(async () => {
       instance.stdin.write("/config");
       instance.stdin.write("\r");
-      instance.stdin.write("keep my draft");
+      instance.stdin.write("ignored hidden draft");
     });
     await waitForFrame(frame, (f) => f.includes("Quota polling"));
     await writeKeys(instance, ["setup", "\r"]);
@@ -1131,7 +1131,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\x1b[B", " "]);
     await waitForFrame(frame, (f) => f.includes("compact"));
     await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => f.includes("Ctx:") && f.includes("keep my draft"));
+    await waitForFrame(frame, (f) => f.includes("Ctx:"));
+    expect(frame()).not.toContain("ignored hidden draft");
     expect(localConfigStore.get()).toBe(before);
     expect(server.prompts).toEqual([]);
   });
@@ -1780,6 +1781,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await waitForFrame(frame, (f) => f.includes("Find: lost thought") && f.includes("▶"));
     await keys("\x14");
     await waitForFrame(frame, (f) => !f.includes("Find:") && f.includes("lost thought"));
+    await act(async () => {
+      instance.stdin.write("\x14");
+      instance.stdin.write("unique");
+    });
+    await waitForFrame(frame, (f) => f.includes("Find: unique"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Find:"));
+    expect(frame()).not.toContain("> unique");
     await keys("kept draft", "\x14", "failure");
     await act(async () =>
       server.children[0]!.requestClient("approval", "session/request_permission", {

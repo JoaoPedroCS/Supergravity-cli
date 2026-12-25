@@ -49,6 +49,9 @@ export interface MainPromptProps {
   shellSessions?: Map<string, SessionShellState>;
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
+  readCanHandleInput?: () => boolean;
+  onShellActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
+  onChordChange?: (armed: boolean) => void;
 }
 
 export function MainPrompt({
@@ -69,6 +72,9 @@ export function MainPrompt({
   shellSessions,
   onRunCommand,
   onEscape,
+  readCanHandleInput,
+  onShellActiveChange,
+  onChordChange,
 }: MainPromptProps): React.JSX.Element {
   return (
     <PromptInput
@@ -106,6 +112,9 @@ export function MainPrompt({
       {...(shellSessions ? { shellSessions } : {})}
       {...(onRunCommand ? { onRunCommand } : {})}
       {...(onEscape ? { onEscape } : {})}
+      {...(readCanHandleInput ? { readCanHandleInput } : {})}
+      {...(onShellActiveChange ? { onShellActiveChange } : {})}
+      {...(onChordChange ? { onChordChange } : {})}
       onAttachError={shared.onAttachError}
       onCopySelection={shared.onCopySelection}
       {...(shared.readClipboardContent ? { readClipboardContent: shared.readClipboardContent } : {})}

@@ -1,6 +1,7 @@
 import type { Key } from "ink";
 import type React from "react";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { isStandaloneShellTrigger } from "./app/interaction-state.js";
 import { EMPTY_STATE, insertAt, sanitizeInput, type InputState } from "./prompt-editing.js";
 import { isCtrlEnterSequence, splitTrailingEnter } from "./prompt-keys.js";
 import { extractPrintableInput } from "./terminal.js";
@@ -23,6 +24,19 @@ export interface ShellMode {
   yieldToPrompt(): boolean;
 }
 
+function getOrCreateShellState(sessions: Map<string, SessionShellState>, key = ""): SessionShellState {
+  let state = sessions.get(key);
+  if (!state) {
+    state = { recall: [], draft: null, stash: null, kill: { current: "" } };
+    sessions.set(key, state);
+  }
+  return state;
+}
+
+function isEmptyInput(current: InputState): boolean {
+  return current.value.length === 0 && current.images.length === 0;
+}
+
 export function useShellMode(args: {
   enabled: boolean;
   sessions?: Map<string, SessionShellState>;
@@ -32,82 +46,93 @@ export function useShellMode(args: {
   commitState: (next: InputState) => void;
   resetInput: (next: InputState) => void;
   onRun: ((command: string) => boolean) | undefined;
+  onActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
 }): ShellMode {
-  const { enabled, sessionKey, stateRef, commitState, resetInput, onRun } = args;
+  const { enabled, sessionKey, stateRef, commitState, resetInput, onRun, onActiveChange } = args;
   const [active, isActive, setActive] = useChunkSafeState(false);
   const sessionsRef = useRef(new Map<string, SessionShellState>());
   const sessions = args.sessions ?? sessionsRef.current;
   const keyRef = useRef(sessionKey);
+  const latestRef = useRef({ enabled, sessions, resetInput, onActiveChange });
+  latestRef.current = { enabled, sessions, resetInput, onActiveChange };
 
-  const stateFor = (key = ""): SessionShellState => {
-    let state = sessions.get(key);
-    if (!state) {
-      state = { recall: [], draft: null, stash: null, kill: { current: "" } };
-      sessions.set(key, state);
-    }
-    return state;
-  };
+  const setShellActive = useCallback(
+    (next: boolean, options?: { restore?: boolean }): void => {
+      const changed = isActive() !== next;
+      setActive(next);
+      if (changed) {
+        latestRef.current.onActiveChange?.(next, options);
+      }
+    },
+    [isActive, setActive],
+  );
 
   useEffect(() => {
     const previous = keyRef.current;
     keyRef.current = sessionKey;
     if (previous === sessionKey) return;
+    const { enabled: isEnabled, sessions: currentSessions, resetInput: reset } = latestRef.current;
     if (isActive()) {
-      const parked = sessions.get(previous ?? "");
+      const parked = currentSessions.get(previous ?? "");
       if (parked) parked.draft = stateRef.current.value;
-      setActive(false);
-      resetInput(EMPTY_STATE);
+      setShellActive(false);
+      reset(EMPTY_STATE);
     }
-    const returning = stateFor(sessionKey);
+    const returning = getOrCreateShellState(currentSessions, sessionKey);
     const current = stateRef.current;
-    if (enabled && returning.draft != null && current.value.length === 0 && current.images.length === 0) {
-      setActive(true);
-      resetInput({ ...EMPTY_STATE, value: returning.draft, cursor: returning.draft.length });
+    if (isEnabled && returning.draft != null && isEmptyInput(current)) {
+      setShellActive(true, { restore: true });
+      reset({ ...EMPTY_STATE, value: returning.draft, cursor: returning.draft.length });
       returning.draft = null;
     }
-  }, [sessionKey]);
+  }, [sessionKey, stateRef, isActive, setShellActive]);
 
   useEffect(() => {
     if (!enabled && isActive()) {
-      resetInput(EMPTY_STATE);
-      setActive(false);
+      latestRef.current.resetInput(EMPTY_STATE);
+      setShellActive(false);
     }
-  }, [enabled]);
+  }, [enabled, isActive, setShellActive]);
+
+  const yieldToPrompt = useCallback((): boolean => {
+    if (!isActive()) return true;
+    if (!isEmptyInput(stateRef.current)) return false;
+    setShellActive(false);
+    return true;
+  }, [isActive, setShellActive, stateRef]);
 
   const run = (current: InputState): void => {
     const command = current.value;
     if (command.trim().length === 0 || !onRun) return;
     if (!onRun(command)) return;
-    const state = stateFor(sessionKey);
+    const state = getOrCreateShellState(sessions, sessionKey);
     state.stash = null;
     if (state.recall.at(-1) !== command) state.recall.push(command);
-    setActive(false);
+    setShellActive(false);
     resetInput(EMPTY_STATE);
   };
 
-  const isEmpty = (current: InputState): boolean => current.value.length === 0 && current.images.length === 0;
-
   return {
     active,
-    memory: stateFor(sessionKey),
+    memory: getOrCreateShellState(sessions, sessionKey),
     isActive,
     handleKey(input, key, current) {
       if (!enabled) return false;
       if (!isActive()) {
-        if (!isEmpty(current) || key.ctrl || key.meta) return false;
-        if (input === "!") {
+        if (isStandaloneShellTrigger(input, key, isEmptyInput(current), "prompt", enabled)) {
           resetInput(EMPTY_STATE);
-          setActive(true);
+          setShellActive(true);
           return true;
         }
+        if (!isEmptyInput(current) || key.ctrl || key.meta) return false;
         const line = input.length > 1 && input.startsWith("!") ? splitTrailingEnter(input) : null;
         if (line === null) return false;
         commitState(insertAt(current, sanitizeInput(extractPrintableInput(line))));
         return true;
       }
       if (key.escape || ((key.backspace || key.delete) && !key.ctrl && !key.meta)) {
-        if (!isEmpty(current)) return false;
-        setActive(false);
+        if (!isEmptyInput(current)) return false;
+        setShellActive(false);
         return true;
       }
       if ((key.return && key.ctrl) || isCtrlEnterSequence(input) || key.tab) return true;
@@ -131,16 +156,11 @@ export function useShellMode(args: {
     },
     clear() {
       if (!isActive()) return false;
-      stateFor(sessionKey).stash = stateRef.current.value || null;
-      setActive(false);
+      getOrCreateShellState(sessions, sessionKey).stash = stateRef.current.value || null;
+      setShellActive(false);
       resetInput(EMPTY_STATE);
       return true;
     },
-    yieldToPrompt() {
-      if (!isActive()) return true;
-      if (!isEmpty(stateRef.current)) return false;
-      setActive(false);
-      return true;
-    },
+    yieldToPrompt,
   };
 }

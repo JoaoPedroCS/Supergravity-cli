@@ -1,4 +1,5 @@
 import type { Key } from "ink";
+import { isChordAllowedForOwner } from "./app/interaction-state.js";
 import {
   getSelectionRange,
   handleEditingKey,
@@ -237,7 +238,7 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       return;
     case "ctrl_x":
       if (deps.isTurnRunning) deps.onCancel();
-      if (deps.chordKeys && !deps.shellActive) {
+      if (isChordAllowedForOwner(deps.shellActive ? "shell" : "prompt", deps.chordKeys)) {
         deps.armChord();
         deps.onNotice?.(deps.isTurnRunning ? deps.chordHintRunning : deps.chordHint);
       }

@@ -37,11 +37,21 @@
     {
       "includes": [
         "src/ui/AppView.tsx",
+        "src/ui/PromptInput.tsx",
+        "src/ui/app/MainPrompt.tsx",
         "src/ui/app/TranscriptSearchHost.tsx",
+        "src/ui/app/interaction-state.ts",
+        "src/ui/app/use-app-controller.ts",
         "src/ui/app/use-app-overlay.ts",
         "src/ui/app/use-ctrl-c-exit.ts",
+        "src/ui/app/use-local-commands.ts",
         "src/ui/app/use-redraw.ts",
-        "src/ui/app/use-suspend-key.ts"
+        "src/ui/app/use-suspend-key.ts",
+        "src/ui/app/use-transcript-search.ts",
+        "src/ui/use-chunk-safe-state.ts",
+        "src/ui/use-key-chord.ts",
+        "src/ui/use-prompt-paste.ts",
+        "src/ui/use-shell-mode.ts"
       ],
       "linter": {
         "rules": {

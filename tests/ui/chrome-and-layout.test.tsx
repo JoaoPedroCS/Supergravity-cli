@@ -86,6 +86,20 @@ import { defaultSessionNewPayload } from "../helpers/fake-agy.js";
 import { flushMicrotasks } from "../helpers/ui.js";
 import { withPlatform } from "../helpers/env.js";
 import { useAttention } from "../../src/ui/app/use-attention.js";
+import {
+  ALL_INTERACTION_OWNERS,
+  canPromptHandleInput,
+  canTranscriptSearchHandleKey,
+  createInitialInteractionState,
+  deriveInteractionCapabilities,
+  deriveInteractionOwner,
+  type InteractionFacts,
+  type InteractionOwner,
+  isChordAllowedForOwner,
+  isEffectStampCurrent,
+  isStandaloneShellTrigger,
+  transitionInteraction,
+} from "../../src/ui/app/interaction-state.js";
 
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
 const tick = (ms: number) =>
@@ -3416,5 +3430,326 @@ describe("KeyHints", () => {
     expect(fitKeyHints(sampleHints, 12)).toEqual([{ keys: "↑/↓", action: "navigate" }]);
     expect(fitKeyHints(sampleHints, 11)).toEqual([]);
     expect(fitKeyHints(sampleHints)).toHaveLength(4);
+  });
+});
+
+describe("interaction state machine and ownership", () => {
+  const s1 = sid("s-1");
+  const s2 = sid("s-2");
+  const baseFacts = (overrides: Partial<InteractionFacts> = {}): InteractionFacts => ({
+    sessionId: s1,
+    turnId: null,
+    tooSmall: false,
+    permissionRequestId: null,
+    askQuestionId: null,
+    isTurnRunning: false,
+    hasActiveBackgroundTasks: false,
+    hasRunningLocalCommand: false,
+    mouseEnabled: true,
+    chordKeys: true,
+    ...overrides,
+  });
+
+  it("derives all 7 owners exhaustively and enforces overlap priority", () => {
+    const initial = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+    const toolOverlay = {
+      kind: "tool_view" as const,
+      target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-1" },
+    };
+
+    const cases: Array<
+      [string, Parameters<typeof deriveInteractionCapabilities>[0], InteractionFacts, InteractionOwner]
+    > = [
+      ["idle prompt", initial, baseFacts(), "prompt"],
+      ["shell active", { ...initial, shellSessionId: s1 }, baseFacts(), "shell"],
+      ["search beats shell", { ...initial, search: { sessionId: s1 }, shellSessionId: s1 }, baseFacts(), "search"],
+      [
+        "ask-question beats search",
+        { ...initial, search: { sessionId: s1 } },
+        baseFacts({ askQuestionId: "e-1:ask" }),
+        "ask-question",
+      ],
+      [
+        "permission beats ask-question and search",
+        { ...initial, search: { sessionId: s1 } },
+        baseFacts({ permissionRequestId: "perm-1", askQuestionId: "e-1:ask" }),
+        "permission",
+      ],
+      [
+        "context overlay keeps priority over permission",
+        { ...initial, overlay: { kind: "context" } },
+        baseFacts({ permissionRequestId: "perm-1" }),
+        "overlay",
+      ],
+      [
+        "tool_view yields to permission",
+        { ...initial, overlay: toolOverlay },
+        baseFacts({ permissionRequestId: "perm-1" }),
+        "permission",
+      ],
+      [
+        "tool_view yields to ask-question",
+        { ...initial, overlay: toolOverlay },
+        baseFacts({ askQuestionId: "e-1:ask" }),
+        "ask-question",
+      ],
+      [
+        "too-small beats context overlay and permission",
+        { ...initial, overlay: { kind: "context" } },
+        baseFacts({ tooSmall: true, permissionRequestId: "perm-1" }),
+        "too-small",
+      ],
+      [
+        "setup stays overlay even when too-small or sessionless",
+        { ...initial, overlay: { kind: "setup", firstLaunch: true } },
+        baseFacts({ sessionId: null, tooSmall: true }),
+        "overlay",
+      ],
+      [
+        "sessions stays overlay even when too-small or sessionless",
+        { ...initial, overlay: { kind: "sessions", focus: "open" } },
+        baseFacts({ sessionId: null, tooSmall: true }),
+        "overlay",
+      ],
+    ];
+
+    const seen = new Set<InteractionOwner>();
+    for (const [_label, state, facts, expected] of cases) {
+      const caps = deriveInteractionCapabilities(state, facts);
+      expect(caps.owner).toBe(expected);
+      expect(deriveInteractionOwner(state, facts)).toBe(expected);
+      seen.add(caps.owner);
+    }
+    expect([...seen].sort()).toEqual([...ALL_INTERACTION_OWNERS].sort());
+
+    const promptCaps = deriveInteractionCapabilities(initial, baseFacts());
+    expect(promptCaps).toMatchObject({
+      promptActive: true,
+      chordEnabled: true,
+      scrollKeysActive: true,
+      mouseScrollActive: true,
+      transcriptShortcutsActive: true,
+      ctrlCClearsDraft: true,
+      ctrlCClearsAskOther: false,
+    });
+
+    const shellCaps = deriveInteractionCapabilities({ ...initial, shellSessionId: s1 }, baseFacts());
+    expect(shellCaps).toMatchObject({
+      promptActive: true,
+      shellActive: true,
+      chordEnabled: false,
+      ctrlCClearsDraft: true,
+    });
+
+    const askCaps = deriveInteractionCapabilities(initial, baseFacts({ askQuestionId: "e-1:ask" }));
+    expect(askCaps).toMatchObject({
+      renderAskQuestion: true,
+      scrollKeysActive: true,
+      mouseScrollActive: true,
+      transcriptShortcutsActive: false,
+      promptActive: false,
+      ctrlCClearsDraft: false,
+      ctrlCClearsAskOther: true,
+    });
+
+    const permCaps = deriveInteractionCapabilities(initial, baseFacts({ permissionRequestId: "perm-1" }));
+    expect(permCaps).toMatchObject({
+      renderPermission: true,
+      scrollKeysActive: false,
+      mouseScrollActive: false,
+      promptActive: false,
+      ctrlCClearsDraft: false,
+    });
+
+    const searchCaps = deriveInteractionCapabilities({ ...initial, search: { sessionId: s1 } }, baseFacts());
+    expect(searchCaps).toMatchObject({
+      searchBarVisible: true,
+      scrollKeysActive: true,
+      mouseScrollActive: true,
+      transcriptShortcutsActive: true,
+      promptActive: false,
+      ctrlCClearsDraft: false,
+    });
+
+    expect(canPromptHandleInput("prompt")).toBe(true);
+    expect(canPromptHandleInput("shell")).toBe(true);
+    expect(canPromptHandleInput("overlay")).toBe(false);
+    expect(canTranscriptSearchHandleKey("search")).toBe(true);
+    expect(canTranscriptSearchHandleKey("permission")).toBe(false);
+    expect(isChordAllowedForOwner("prompt", true)).toBe(true);
+    expect(isChordAllowedForOwner("shell", true)).toBe(false);
+  });
+
+  it("preserves search behind tool_view, restores scroll only on Esc, and yields on incoming requests", () => {
+    const facts = baseFacts();
+    let state = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+
+    const opened = transitionInteraction(state, { kind: "toggle_search" }, facts);
+    state = opened.state;
+    expect(deriveInteractionOwner(state, facts)).toBe("search");
+    expect(opened.effects.map((e) => e.kind)).toEqual(["capture_scroll", "focus_owner"]);
+
+    const toTool = transitionInteraction(
+      state,
+      {
+        kind: "open_search_tool_view",
+        overlay: { kind: "tool_view", target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-1" } },
+      },
+      facts,
+    );
+    state = toTool.state;
+    expect(deriveInteractionOwner(state, facts)).toBe("overlay");
+    expect(state.search).toEqual({ sessionId: s1 });
+
+    const staleCloseSearch = transitionInteraction(state, { kind: "close_search", restoreScroll: true }, facts);
+    expect(staleCloseSearch.state).toBe(state);
+    expect(staleCloseSearch.effects).toEqual([]);
+
+    const backToSearch = transitionInteraction(state, { kind: "close_overlay", clearBanner: true }, facts);
+    state = backToSearch.state;
+    expect(deriveInteractionOwner(state, facts)).toBe("search");
+    expect(state.search).toEqual({ sessionId: s1 });
+
+    const escSearch = transitionInteraction(state, { kind: "close_search", restoreScroll: true }, facts);
+    expect(escSearch.state.search).toBeNull();
+    expect(escSearch.effects.map((e) => e.kind)).toEqual(["restore_scroll", "close_search", "focus_owner"]);
+
+    const reopened = transitionInteraction(escSearch.state, { kind: "open_search", query: "err" }, facts);
+    const toggledOff = transitionInteraction(reopened.state, { kind: "toggle_search" }, facts);
+    expect(toggledOff.effects.map((e) => e.kind)).toEqual(["close_search", "focus_owner"]);
+
+    const withToolAndSearch = transitionInteraction(
+      reopened.state,
+      {
+        kind: "open_search_tool_view",
+        overlay: { kind: "tool_view", target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-1" } },
+      },
+      facts,
+    ).state;
+    const permArrives = transitionInteraction(
+      withToolAndSearch,
+      { kind: "reconcile" },
+      baseFacts({ permissionRequestId: "perm-9" }),
+    );
+    expect(permArrives.state.overlay).toBeNull();
+    expect(permArrives.state.search).toBeNull();
+    expect(permArrives.effects.map((e) => e.kind)).toContain("close_search");
+  });
+
+  it("drops stale stamped effects after unmount, replacement, session switch, or request/turn change", () => {
+    const baseTarget = {
+      mounted: true,
+      epoch: 4,
+      sessionId: s1,
+      permissionRequestId: "perm-1",
+      askQuestionId: null,
+      turnId: "turn-1",
+    };
+    const stamp = { epoch: 4, sessionId: s1, requestId: "perm-1", turnId: "turn-1" };
+    expect(isEffectStampCurrent(stamp, baseTarget)).toBe(true);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, mounted: false })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, epoch: 5 })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, sessionId: s2 })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, permissionRequestId: "perm-2" })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, turnId: "turn-2" })).toBe(false);
+    expect(isEffectStampCurrent(stamp, { ...baseTarget, turnId: null })).toBe(false);
+  });
+
+  it("enforces Esc priority with zero fallthrough and standalone ! shell entry", () => {
+    const initial = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+
+    expect(isStandaloneShellTrigger("!", {}, true, "prompt", true)).toBe(true);
+    expect(isStandaloneShellTrigger("!echo", {}, true, "prompt", true)).toBe(false);
+    expect(isStandaloneShellTrigger("!echo\r", {}, true, "prompt", true)).toBe(false);
+    expect(isStandaloneShellTrigger("!", {}, false, "prompt", true)).toBe(false);
+    expect(isStandaloneShellTrigger("!", { ctrl: true }, true, "prompt", true)).toBe(false);
+    expect(isStandaloneShellTrigger("!", {}, true, "shell", true)).toBe(false);
+
+    const localFirst = transitionInteraction(
+      initial,
+      { kind: "prompt_escape", localConsumed: true },
+      baseFacts({ hasRunningLocalCommand: true, isTurnRunning: true, turnId: "t-1", hasActiveBackgroundTasks: true }),
+    );
+    expect(localFirst.effects).toEqual([]);
+
+    const commandBeforeTurn = transitionInteraction(
+      initial,
+      { kind: "prompt_escape", localConsumed: false },
+      baseFacts({ hasRunningLocalCommand: true, isTurnRunning: true, turnId: "t-1", hasActiveBackgroundTasks: true }),
+    );
+    expect(commandBeforeTurn.effects.map((e) => e.kind)).toEqual(["stop_local_command"]);
+
+    const turnBeforeBackground = transitionInteraction(
+      initial,
+      { kind: "prompt_escape", localConsumed: false },
+      baseFacts({ isTurnRunning: true, turnId: "t-1", hasActiveBackgroundTasks: true }),
+    );
+    expect(turnBeforeBackground.effects.map((e) => e.kind)).toEqual(["cancel_turn"]);
+    expect(turnBeforeBackground.effects[0]?.stamp.turnId).toBe("t-1");
+
+    const backgroundWhenIdle = transitionInteraction(
+      initial,
+      { kind: "prompt_escape", localConsumed: false },
+      baseFacts({ isTurnRunning: false, hasActiveBackgroundTasks: true }),
+    );
+    expect(backgroundWhenIdle.effects.map((e) => e.kind)).toEqual(["cancel_background_tasks"]);
+
+    const blockedByOverlay = transitionInteraction(
+      { ...initial, overlay: { kind: "context" } },
+      { kind: "prompt_escape", localConsumed: false },
+      baseFacts({ isTurnRunning: true, turnId: "t-1" }),
+    );
+    expect(blockedByOverlay.effects).toEqual([]);
+  });
+
+  it("handles chunk-safe transitions and chord disarming across shell, turn change, session switch, and timeout", () => {
+    const runningFacts = baseFacts({ isTurnRunning: true, turnId: "t-1" });
+    let state = createInitialInteractionState({ firstLaunch: false, sessionId: s1 });
+
+    const armed = transitionInteraction(state, { kind: "arm_chord", notice: "armed" }, runningFacts);
+    state = armed.state;
+    expect(state.chord.armed).toBe(true);
+    const armStamp = armed.effects[0]!.stamp;
+
+    const afterTurnEnded = transitionInteraction(
+      state,
+      { kind: "reconcile" },
+      baseFacts({ isTurnRunning: false, turnId: null }),
+    );
+    expect(afterTurnEnded.state.chord.armed).toBe(true);
+
+    const afterNewTurn = transitionInteraction(
+      afterTurnEnded.state,
+      { kind: "reconcile" },
+      baseFacts({ isTurnRunning: true, turnId: "t-2" }),
+    );
+    expect(afterNewTurn.state.chord.armed).toBe(false);
+    expect(afterNewTurn.effects.map((e) => e.kind)).toContain("disarm_chord");
+
+    const staleTimeout = transitionInteraction(
+      afterNewTurn.state,
+      { kind: "chord_timeout", stamp: armStamp },
+      baseFacts({ isTurnRunning: true, turnId: "t-2" }),
+    );
+    expect(staleTimeout.effects).toEqual([]);
+
+    const rearmed = transitionInteraction(afterNewTurn.state, { kind: "arm_chord" }, baseFacts({ turnId: "t-2" }));
+    const liveTimeout = transitionInteraction(
+      rearmed.state,
+      { kind: "chord_timeout", stamp: rearmed.effects[0]!.stamp },
+      baseFacts({ turnId: "t-2" }),
+    );
+    expect(liveTimeout.state.chord.armed).toBe(false);
+    expect(liveTimeout.effects.map((e) => e.kind)).toEqual(["disarm_chord"]);
+
+    const inShell = transitionInteraction(liveTimeout.state, { kind: "enter_shell" }, baseFacts());
+    expect(deriveInteractionOwner(inShell.state, baseFacts())).toBe("shell");
+    const chordInShell = transitionInteraction(inShell.state, { kind: "arm_chord" }, baseFacts());
+    expect(chordInShell.state.chord.armed).toBe(false);
+    expect(chordInShell.effects).toEqual([]);
+
+    const switched = transitionInteraction(inShell.state, { kind: "reconcile" }, baseFacts({ sessionId: s2 }));
+    expect(switched.state.shellSessionId).toBeNull();
+    expect(switched.effects.map((e) => e.kind)).toEqual(["park_shell", "restore_shell", "focus_owner"]);
   });
 });
