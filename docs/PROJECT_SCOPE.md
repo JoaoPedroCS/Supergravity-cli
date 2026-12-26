@@ -280,6 +280,7 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
   - Unmounting `MainPrompt` when Agents opened left `interactionState.shellSessionId` set, disabling `Ctrl+X Ctrl+S` after returning to a normal prompt; parking non-empty shell drafts and dispatching `exit_shell` on `useShellMode` unmount (and restoring with `{ restore: true }` on mount) keeps ownership in sync.
   - Validating effect stamps against live `store` while executing handlers against render-stale refs or props let pre-render session switches and turn endings deadlock `capture_scroll`, fire stale `Ctrl+S` force-sends, or emit spurious `session/cancel` RPCs on `Esc`/`Ctrl+X`; passing validated `stamp.sessionId`/`stamp.requestId` through every handler, evaluating `isChordArmedForFacts` against live facts, and gating `Ctrl+X` cancellation on live `isSessionTurnRunning` closed those races.
   - Keeping `AppView`'s prompt bar hidden with `display={searching ? "none" : "flex"}` matched `useLayoutBudget({ searching })` when `tool_view` overlays active search, avoiding a 2+ row overflow.
+  - The 0.8.8 push included both the `verify-routes.ts` change and the deletion of its scoped review. CI compares the endpoints of a push, so retire the review in a separate push after the guardrail check passes.
 
 ## Next
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.
