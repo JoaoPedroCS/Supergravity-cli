@@ -5334,7 +5334,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           });
           await waitForFrame(tty.getLastFrame, (f) => /Shared checkout warning:\s*off/.test(f));
           await pressEsc(tty.stdin);
+          await waitForFrame(tty.getLastFrame, (f) => f.includes("Default model"));
           await pressEsc(tty.stdin);
+          await waitForFrame(tty.getLastFrame, (f) => !f.includes("Default model") && !f.includes("switch tab"));
 
           const p1 = client.sendPrompt(s1, "work A").catch(() => {});
           const p2 = client.sendPrompt(s2, "work B").catch(() => {});
