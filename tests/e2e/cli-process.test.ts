@@ -3084,7 +3084,15 @@ setInterval(() => {}, 10000);
           { timeout: 10_000 },
         );
 
-        const permDebug = (await pilot.readDebugLog({ sessionId: permLaunch.sessionId, maxBytes: 128 * 1024 })).content;
+        const permOutbound = await vi.waitFor(
+          async () => {
+            const log = await pilot.readDebugLog({ sessionId: permLaunch.sessionId, maxBytes: 128 * 1024 });
+            const outbound = parseOutboundDebug(log.content);
+            expect(outbound.filter((p) => p.result?.outcome !== undefined)).toHaveLength(1);
+            return outbound;
+          },
+          { timeout: 5_000 },
+        );
         await pilot.signal({ sessionId: permLaunch.sessionId, signal: "SIGTERM" });
         await pilot.assertCleanExit({
           sessionId: permLaunch.sessionId,
@@ -3095,10 +3103,8 @@ setInterval(() => {}, 10000);
           timeoutMs: 10_000,
         });
 
-        const permOutbound = parseOutboundDebug(permDebug);
         expect(permOutbound.filter((p) => p.method === "session/prompt")).toHaveLength(1);
         expect(permOutbound.filter((p) => p.method === "session/cancel")).toHaveLength(0);
-        expect(permOutbound.filter((p) => p.result?.outcome !== undefined)).toHaveLength(1);
 
         const journeyLaunch = await pilot.launch({
           cols: 80,
