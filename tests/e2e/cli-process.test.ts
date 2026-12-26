@@ -4607,8 +4607,10 @@ describe("CLI signals and crash teardown (in-process main)", () => {
           expect(t.written()).toContain("Starting agy acp");
           handlerFor(signal)(signal);
           await t.done;
-          await vi.waitFor(() => expect(t.exits).toEqual([code]));
-          expect(spawned.exitCode !== null || spawned.signalCode !== null).toBe(true);
+          await vi.waitFor(() => {
+            expect(t.exits).toEqual([code]);
+            expect(spawned.exitCode !== null || spawned.signalCode !== null).toBe(true);
+          });
           if (spawned.pid !== undefined) expect(isAlive(spawned.pid)).toBe(false);
         } else {
           await initReady;
