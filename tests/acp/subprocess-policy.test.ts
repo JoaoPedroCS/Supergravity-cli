@@ -1079,8 +1079,12 @@ describe("debug-log", () => {
       const dir = tmpDir("af-excl-");
       const existing = path.join(dir, "existing.jsonl");
       const target = path.join(dir, "target");
-      if (kind === "file") fs.writeFileSync(existing, "", { mode: 0o644 });
-      else fs.symlinkSync(target, existing);
+      if (kind === "file") {
+        fs.writeFileSync(existing, "");
+        fs.chmodSync(existing, 0o644);
+      } else {
+        fs.symlinkSync(target, existing);
+      }
       expect(() => withPlatform(platform, () => createDebugLogger({ enabled: true, filePath: existing }))).toThrow(
         /EEXIST/,
       );
@@ -2749,8 +2753,9 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     const env = cleanTestGitEnv(root);
     const git = (...args: string[]) => {
       const res = spawnSync("git", args, { cwd: root, env, encoding: "utf8", windowsHide: true });
+      if (res.error) throw res.error;
       if (res.status !== 0) {
-        throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+        throw new Error(`git ${args.join(" ")} failed (${res.signal ?? res.status}): ${res.stderr || res.stdout}`);
       }
       return res.stdout.trim();
     };
@@ -2785,8 +2790,8 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     for (const [rel, content] of Object.entries(extraFiles)) write(rel, content);
 
     git("add", "-A");
-    git("commit", "-m", "initial");
-    const baseSha = git("rev-parse", "HEAD");
+    const baseSha = git("commit-tree", git("write-tree"), "-m", "initial");
+    git("update-ref", "HEAD", baseSha);
     git("update-ref", "refs/remotes/origin/master", baseSha);
     git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
     return { root, env, git, write, baseSha };

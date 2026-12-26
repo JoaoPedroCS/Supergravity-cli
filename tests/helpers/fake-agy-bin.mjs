@@ -9,6 +9,12 @@ const recordFile = process.env.FAKE_AGY_RECORD_FILE;
 const record = (entry) => {
   if (recordFile) {
     fs.appendFileSync(recordFile, `${JSON.stringify(entry)}\n`);
+    // A PID from the suite's spawn log can belong to another process by teardown.
+    if (entry.event === "spawn") {
+      fs.watchFile(recordFile, { persistent: false, interval: 250 }, (stat) => {
+        if (stat.nlink === 0) process.exit(0);
+      });
+    }
   }
 };
 const seenEnv = () => ({

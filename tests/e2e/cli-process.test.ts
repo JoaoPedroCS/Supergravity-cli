@@ -85,19 +85,6 @@ function isAlive(pid: number): boolean {
   }
 }
 
-function killRecordedFakeAgys(recordFile: string): void {
-  if (!fs.existsSync(recordFile)) return;
-  for (const line of fs.readFileSync(recordFile, "utf8").split("\n")) {
-    if (!line) continue;
-    const entry = JSON.parse(line) as { event: string; pid?: number };
-    if (entry.event === "spawn" && typeof entry.pid === "number" && isAlive(entry.pid)) {
-      try {
-        process.kill(entry.pid, "SIGKILL");
-      } catch {}
-    }
-  }
-}
-
 function createSuiteCleanup() {
   const disposers = new Set<() => void>();
   const dirs = new Set<string>();
@@ -142,7 +129,6 @@ function createSuiteCleanup() {
       }
       disposers.clear();
       for (const dir of [...dirs]) {
-        killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
       }
       dirs.clear();
@@ -2907,8 +2893,15 @@ setInterval(() => {}, 10000);
         });
         await pilot.waitForText({
           sessionId: launched.sessionId,
-          text: "Effort",
+          text: "Effort — Gemini 4 Neon",
           afterMark: openEffort.mark,
+          timeoutMs: 5_000,
+        });
+        // Ink can paint the first picker frame before its useInput effect subscribes.
+        await pilot.waitForIdle({
+          sessionId: launched.sessionId,
+          regex: "medium · .*current",
+          allowStale: true,
           timeoutMs: 5_000,
         });
         const pickHigh = await pilot.sendKeys({
@@ -3091,7 +3084,15 @@ setInterval(() => {}, 10000);
           { timeout: 10_000 },
         );
 
-        const permDebug = (await pilot.readDebugLog({ sessionId: permLaunch.sessionId, maxBytes: 128 * 1024 })).content;
+        const permOutbound = await vi.waitFor(
+          async () => {
+            const log = await pilot.readDebugLog({ sessionId: permLaunch.sessionId, maxBytes: 128 * 1024 });
+            const outbound = parseOutboundDebug(log.content);
+            expect(outbound.filter((p) => p.result?.outcome !== undefined)).toHaveLength(1);
+            return outbound;
+          },
+          { timeout: 5_000 },
+        );
         await pilot.signal({ sessionId: permLaunch.sessionId, signal: "SIGTERM" });
         await pilot.assertCleanExit({
           sessionId: permLaunch.sessionId,
@@ -3102,10 +3103,8 @@ setInterval(() => {}, 10000);
           timeoutMs: 10_000,
         });
 
-        const permOutbound = parseOutboundDebug(permDebug);
         expect(permOutbound.filter((p) => p.method === "session/prompt")).toHaveLength(1);
         expect(permOutbound.filter((p) => p.method === "session/cancel")).toHaveLength(0);
-        expect(permOutbound.filter((p) => p.result?.outcome !== undefined)).toHaveLength(1);
 
         const journeyLaunch = await pilot.launch({
           cols: 80,
@@ -4600,8 +4599,10 @@ describe("CLI signals and crash teardown (in-process main)", () => {
           expect(t.written()).toContain("Starting agy acp");
           handlerFor(signal)(signal);
           await t.done;
-          await vi.waitFor(() => expect(t.exits).toEqual([code]));
-          expect(spawned.exitCode !== null || spawned.signalCode !== null).toBe(true);
+          await vi.waitFor(() => {
+            expect(t.exits).toEqual([code]);
+            expect(spawned.exitCode !== null || spawned.signalCode !== null).toBe(true);
+          });
           if (spawned.pid !== undefined) expect(isAlive(spawned.pid)).toBe(false);
         } else {
           await initReady;
