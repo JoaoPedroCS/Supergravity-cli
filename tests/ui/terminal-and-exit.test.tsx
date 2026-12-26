@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 import React from "react";
 import { act, createRef } from "react";
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
+import { createXtermTerminal } from "../../scripts/lib/xterm-terminal.js";
 import { INK_RENDER_OPTIONS } from "../../src/cli.js";
 import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
@@ -192,9 +193,12 @@ describe("createSmoothResizeStdout", () => {
       columns: 100,
       rows: 30,
     });
+    const terminal = createXtermTerminal({ cols: realStdout.columns, rows: realStdout.rows });
     const origWrite = realStdout.write.bind(realStdout);
     realStdout.write = ((chunk: unknown, ...args: unknown[]) => {
-      rawChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8"));
+      const data = typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
+      rawChunks.push(data);
+      void terminal.write(data);
       return (origWrite as (...a: unknown[]) => boolean)(chunk, ...args);
     }) as typeof realStdout.write;
 
@@ -226,13 +230,22 @@ describe("createSmoothResizeStdout", () => {
     });
     controller.attach(instance);
 
-    try {
-      await vi.waitFor(() => {
-        const joined = stripVTControlCharacters(rawChunks.join(""));
-        expect(joined).toContain("HEADER 100x30");
-        expect(joined).toContain("FOOTER 100x30");
+    const resize = (columns: number, rows: number) => {
+      void terminal.resize(columns, rows);
+      realStdout.columns = columns;
+      realStdout.rows = rows;
+      realStdout.emit("resize");
+    };
+    const waitForSize = (size: string) =>
+      vi.waitFor(async () => {
+        await terminal.drain();
+        const { text } = terminal.snapshot();
+        expect(text).toContain(`HEADER ${size}`);
+        expect(text).toContain(`FOOTER ${size}`);
       });
 
+    try {
+      await waitForSize("100x30");
       rawChunks.length = 0;
 
       for (const [cols, rows] of [
@@ -240,40 +253,25 @@ describe("createSmoothResizeStdout", () => {
         [88, 26],
         [80, 24],
       ] as const) {
-        realStdout.columns = cols;
-        realStdout.rows = rows;
-        realStdout.emit("resize");
+        resize(cols, rows);
         await new Promise((r) => setTimeout(r, 8));
       }
 
-      await vi.waitFor(() => {
-        const joined = stripVTControlCharacters(rawChunks.join(""));
-        expect(joined).toContain("HEADER 80x24");
-        expect(joined).toContain("FOOTER 80x24");
-      });
+      await waitForSize("80x24");
 
       for (const [cols, rows] of [
         [92, 27],
         [104, 31],
         [110, 32],
       ] as const) {
-        realStdout.columns = cols;
-        realStdout.rows = rows;
-        realStdout.emit("resize");
+        resize(cols, rows);
         await new Promise((r) => setTimeout(r, 8));
       }
 
-      await vi.waitFor(() => {
-        const joined = stripVTControlCharacters(rawChunks.join(""));
-        expect(joined).toContain("HEADER 110x32");
-        expect(joined).toContain("FOOTER 110x32");
-      });
+      await waitForSize("110x32");
 
-      realStdout.rows = 33;
-      realStdout.emit("resize");
-      await vi.waitFor(() => {
-        expect(stripVTControlCharacters(rawChunks.join(""))).toContain("FOOTER 110x33");
-      });
+      resize(110, 33);
+      await waitForSize("110x33");
 
       const frameWrites = rawChunks.filter((c) => c.length > 0);
       expect(frameWrites.length).toBeGreaterThan(0);
@@ -295,6 +293,8 @@ describe("createSmoothResizeStdout", () => {
       controller.dispose();
       instance.unmount();
       await instance.waitUntilExit().catch(() => {});
+      await terminal.drain();
+      terminal.dispose();
     }
   });
 });
