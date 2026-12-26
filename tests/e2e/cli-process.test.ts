@@ -2907,8 +2907,15 @@ setInterval(() => {}, 10000);
         });
         await pilot.waitForText({
           sessionId: launched.sessionId,
-          text: "Effort",
+          text: "Effort — Gemini 4 Neon",
           afterMark: openEffort.mark,
+          timeoutMs: 5_000,
+        });
+        // Ink can paint the first picker frame before its useInput effect subscribes.
+        await pilot.waitForIdle({
+          sessionId: launched.sessionId,
+          regex: "medium · .*current",
+          allowStale: true,
           timeoutMs: 5_000,
         });
         const pickHigh = await pilot.sendKeys({
