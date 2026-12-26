@@ -1079,8 +1079,12 @@ describe("debug-log", () => {
       const dir = tmpDir("af-excl-");
       const existing = path.join(dir, "existing.jsonl");
       const target = path.join(dir, "target");
-      if (kind === "file") fs.writeFileSync(existing, "", { mode: 0o644 });
-      else fs.symlinkSync(target, existing);
+      if (kind === "file") {
+        fs.writeFileSync(existing, "");
+        fs.chmodSync(existing, 0o644);
+      } else {
+        fs.symlinkSync(target, existing);
+      }
       expect(() => withPlatform(platform, () => createDebugLogger({ enabled: true, filePath: existing }))).toThrow(
         /EEXIST/,
       );
