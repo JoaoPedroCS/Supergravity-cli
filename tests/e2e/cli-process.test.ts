@@ -85,19 +85,6 @@ function isAlive(pid: number): boolean {
   }
 }
 
-function killRecordedFakeAgys(recordFile: string): void {
-  if (!fs.existsSync(recordFile)) return;
-  for (const line of fs.readFileSync(recordFile, "utf8").split("\n")) {
-    if (!line) continue;
-    const entry = JSON.parse(line) as { event: string; pid?: number };
-    if (entry.event === "spawn" && typeof entry.pid === "number" && isAlive(entry.pid)) {
-      try {
-        process.kill(entry.pid, "SIGKILL");
-      } catch {}
-    }
-  }
-}
-
 function createSuiteCleanup() {
   const disposers = new Set<() => void>();
   const dirs = new Set<string>();
@@ -142,7 +129,6 @@ function createSuiteCleanup() {
       }
       disposers.clear();
       for (const dir of [...dirs]) {
-        killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
       }
       dirs.clear();
