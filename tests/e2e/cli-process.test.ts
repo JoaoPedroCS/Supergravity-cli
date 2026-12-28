@@ -19,7 +19,7 @@ import { parseNdjsonEvents, type HeadlessResultEvent } from "../../scripts/lib/h
 import { runHeadless } from "../../scripts/headless-runner.js";
 import { resolveProjectCliTarget, spawnPtyRelay } from "../../scripts/lib/pty-relay.js";
 import { checkTerminalRestoration, createPtySession, type PtySession } from "../../scripts/lib/pty-session.js";
-import { paceResizeStep, waitForQuietOutput } from "../../scripts/lib/pty-timing.js";
+import { paceResizeStep, waitForQuietOutput, withControlDeadline } from "../../scripts/lib/pty-timing.js";
 import { createXtermTerminal, type TerminalSnapshot } from "../../scripts/lib/xterm-terminal.js";
 import { cellWidth } from "../../src/ui/text-layout.js";
 import { errorMessage } from "../../src/util/guards.js";
@@ -52,7 +52,7 @@ import {
 } from "../../src/ui/terminal.js";
 import { defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { COLOR_SGR, makeSession } from "../helpers/ui.js";
-import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
+import { armProcessKillDeadline, gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 import { ensureBuiltCli } from "../helpers/built-cli.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
@@ -663,29 +663,20 @@ describe("CLI real subprocess & terminal contract", () => {
     return new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>(
       (resolve, reject) => {
         let settled = false;
-        let killTimer: NodeJS.Timeout | undefined;
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          try {
-            child.kill("SIGTERM");
-          } catch {}
-          killTimer = setTimeout(() => {
-            if (child.exitCode === null && child.signalCode === null) {
-              try {
-                child.kill("SIGKILL");
-              } catch {}
-            }
-          }, 500);
-          killTimer.unref?.();
-          reject(new Error(`Node probe timed out after ${timeoutMs}ms\nstdout:\n${stdout}\nstderr:\n${stderr}`));
-        }, timeoutMs);
-        timer.unref?.();
+        const disarm = armProcessKillDeadline(child, {
+          timeoutMs,
+          signal: "SIGTERM",
+          graceKillMs: 500,
+          onTimeout: () => {
+            if (settled) return;
+            settled = true;
+            reject(new Error(`Node probe timed out after ${timeoutMs}ms\nstdout:\n${stdout}\nstderr:\n${stderr}`));
+          },
+        });
         const finish = (fn: () => void): void => {
           if (settled) return;
           settled = true;
-          clearTimeout(timer);
-          if (killTimer) clearTimeout(killTimer);
+          disarm();
           fn();
         };
         child.once("error", (error) => finish(() => reject(error)));
@@ -2407,12 +2398,7 @@ setInterval(() => {}, 10000);
       await vi.waitFor(() => expect(stdout).toContain('"id":1'), { timeout: 10_000 });
 
       child.kill("SIGTERM");
-      const result = await Promise.race([
-        exited,
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("sgy-pilot mcp hung on SIGTERM with open stdin")), 5_000),
-        ),
-      ]);
+      const result = await withControlDeadline(exited, 5_000, "sgy-pilot mcp hung on SIGTERM with open stdin");
       expect(result).toEqual({ code: 0, signal: null });
     });
 
@@ -3072,7 +3058,13 @@ setInterval(() => {}, 10000);
           afterMark: restoreMark.mark,
           timeoutMs: 10_000,
         });
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await pilot.waitForIdle({
+          sessionId: permLaunch.sessionId,
+          allowNoCondition: true,
+          allowStale: true,
+          quietMs: 300,
+          timeoutMs: 5_000,
+        });
 
         await pilot.sendKeys({ sessionId: permLaunch.sessionId, keys: ["Enter"] });
         await vi.waitFor(
@@ -3901,10 +3893,11 @@ setInterval(() => {}, 10000);
           () => {
             const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
             expect(text).toContain("session/new");
+            expect(proc.getStdout()).toContain("\x1b[?1049h");
+            expect(stripVTControlCharacters(proc.getStdout())).toMatch(PROMPT_PLACEHOLDER_RE);
           },
           { timeout: 8000 },
         );
-        await new Promise((resolve) => setTimeout(resolve, 500));
         proc.child.kill("SIGTERM");
         expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
         expect(proc.getStdout()).toContain("\x1b[?1049h");
@@ -5593,20 +5586,15 @@ describe.concurrent("headless runner command (scripts/headless-runner.ts)", () =
       trackChild(child);
       const outChunks: Buffer[] = [];
       const errChunks: Buffer[] = [];
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {}
-      }, 25_000);
-      timer.unref?.();
+      const disarm = armProcessKillDeadline(child, { timeoutMs: 25_000, signal: "SIGKILL" });
       child.stdout?.on("data", (chunk: Buffer) => outChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
       child.stderr?.on("data", (chunk: Buffer) => errChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
       child.once("error", (error) => {
-        clearTimeout(timer);
+        disarm();
         reject(error);
       });
       child.once("close", (status) => {
-        clearTimeout(timer);
+        disarm();
         resolve({ status, stdout: Buffer.concat(outChunks), stderr: Buffer.concat(errChunks) });
       });
     });

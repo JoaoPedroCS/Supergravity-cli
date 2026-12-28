@@ -11877,7 +11877,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
           }
           if (text.includes("Reply only with PARENT")) {
             child.respond(msg.id!, { stopReason: "end_turn" });
-            setTimeout(() => releaseHeldBuilder(false, child), 15);
+            setImmediate(() => setImmediate(() => releaseHeldBuilder(false, child)));
             return;
           }
           if (text.includes("task_status")) {
@@ -11889,7 +11889,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
           }
           if (text.includes("Report progress")) {
             child.respond(msg.id!, { stopReason: "end_turn" });
-            setTimeout(() => releaseHeldBuilder(true, child), 15);
+            setImmediate(() => setImmediate(() => releaseHeldBuilder(true, child)));
             return;
           }
           child.respond(msg.id!, { stopReason: "end_turn" });
@@ -13371,7 +13371,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
 
           if (text.includes("Reply only with PARENT")) {
             respondPrompt(sessionId, "end_turn");
-            setTimeout(() => releaseHeldBuilder(false, child), 15);
+            setImmediate(() => setImmediate(() => releaseHeldBuilder(false, child)));
             return;
           }
 
@@ -13411,7 +13411,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
 
           if (text.includes("Report progress")) {
             respondPrompt(sessionId, "end_turn");
-            setTimeout(() => releaseHeldBuilder(true, child), 15);
+            setImmediate(() => setImmediate(() => releaseHeldBuilder(true, child)));
             return;
           }
 

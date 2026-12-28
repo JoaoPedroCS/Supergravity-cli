@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import fc from "fast-check";
 import { vi } from "vitest";
+import { withControlDeadline } from "../../scripts/lib/pty-timing.js";
 import type { AcpClient } from "../../src/acp/client.js";
 import type { OrchestratorTaskLimits } from "../../src/acp/orchestrator-tasks.js";
 import {
@@ -970,22 +971,11 @@ async function drainModelQueue(model: OrchestratorStateModel, harness: Orchestra
 async function flushPendingBlockingChecks(model: OrchestratorStateModel): Promise<void> {
   while (model.pendingBlockingChecks.length > 0) {
     const check = model.pendingBlockingChecks.shift()!;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let settled: SettledCallOutcome;
-    try {
-      settled = await Promise.race([
-        check.promise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`Stranded blocking waiter ${check.reqTag} (expected ${check.expected})`)),
-            1000,
-          );
-          timer.unref();
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    const settled: SettledCallOutcome = await withControlDeadline(
+      check.promise,
+      1000,
+      `Stranded blocking waiter ${check.reqTag} (expected ${check.expected})`,
+    );
     if (check.expected === "cancelled_or_closed") {
       if (settled.ok) {
         assert.equal(settled.value?.status, "cancelled", `Blocking ${check.reqTag} expected cancelled`);
@@ -2249,18 +2239,7 @@ export function makeOrchestratorCommand(spec: CommandSpec): OrchestratorModelCom
         }
         assertModelMatchesReal(model, harness);
       };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          execute(),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error(`Command timed out: ${label}`)), 2500);
-            timer.unref();
-          }),
-        ]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+      await withControlDeadline(execute(), 2500, `Command ${label}`);
     },
   };
 }

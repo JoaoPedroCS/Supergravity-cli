@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 import React from "react";
 import { act, createRef } from "react";
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
+import { paceResizeStep } from "../../scripts/lib/pty-timing.js";
 import { createXtermTerminal } from "../../scripts/lib/xterm-terminal.js";
 import { INK_RENDER_OPTIONS } from "../../src/cli.js";
 import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
@@ -254,7 +255,7 @@ describe("createSmoothResizeStdout", () => {
         [80, 24],
       ] as const) {
         resize(cols, rows);
-        await new Promise((r) => setTimeout(r, 8));
+        await paceResizeStep(8);
       }
 
       await waitForSize("80x24");
@@ -265,7 +266,7 @@ describe("createSmoothResizeStdout", () => {
         [110, 32],
       ] as const) {
         resize(cols, rows);
-        await new Promise((r) => setTimeout(r, 8));
+        await paceResizeStep(8);
       }
 
       await waitForSize("110x32");
