@@ -196,7 +196,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `Ctrl+T` and `/find` search text, failures and edits. Tab changes scope, arrows and Enter navigate, → opens the call at a wrapped offset → CS "transcript search", "opens a search hit" and A "searches old failures"
 - Search keeps a draft and a stable hit as output arrives. Esc restores an entry anchor or tail. `Ctrl+O` toggles just that entry during search → CS "restores a pinned entry", "starts at the latest hit" and A "searches old failures"
 - Detail levels `minimal`/`balanced`/`detailed`, `/focus`, `Ctrl+O` per session → CS "streams thought, text, reads"; CS "minimal (focused) and detailed tool activity"; CS "balanced view grouping"; CS "minimal tool summary"
-- Tool rows: one-row header, non-zero exit failed, ≤3 result lines, `Ctrl+O` up to 200 lines → CS "tool row header"; CS "tool call outcomes"; CS "failure reasons under tool rows"; CS "collapsed command labels"
+- Tool rows: one-row header, non-zero exit failed, ≤3 result lines, `Ctrl+O` up to 200 lines → CS "tool row header"; CS "tool call pills"; CS "failure reasons under tool rows"; CS "collapsed command labels"
 - `fileIcons` `unicode`|`nerd`|`off` → PS "local-config"; CS "tool call pills"
 - Inline diffs → CS "inline diffs"; PM "diffLines computes minimal diffs"
 - Large diffs: past Myers' 2,000-edit cap a patience pass anchors lines unique on both sides and diffs the gaps, all under one work budget; past the budget, gaps show as replaced but anchors stay unchanged; both sides always rebuild from the ops, removals before additions → PM "diffLines reconstructs both sides"; timing in `npm run bench` (`scatteredDiffMs`)

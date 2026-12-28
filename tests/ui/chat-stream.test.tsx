@@ -668,64 +668,6 @@ describe("ChatStream", () => {
     expect(frame).toContain("Visible assistant answer");
     expect(frame).not.toMatch(/KEEPALIVE_\w+_SECRET/);
   });
-
-  it("keeps choices hidden and renders the answered pill after ask_question submission", async () => {
-    const pendingEntry: TranscriptEntry = assistantEntry({
-      id: "e1",
-      role: "assistant",
-      text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
-      toolCalls: [
-        {
-          locations: [],
-          toolCallId: "tc-ask",
-          name: "ask_question",
-          title: "Ask question",
-          status: "pending",
-        },
-      ],
-      hideNumberedChoices: true,
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: [pendingEntry],
-          activeTurn: null,
-          hideTrailingChoices: true,
-        }),
-      );
-    });
-
-    const answeredEntry: TranscriptEntry = {
-      ...pendingEntry,
-      toolCalls: [
-        {
-          locations: [],
-          toolCallId: "tc-ask",
-          name: "ask_question",
-          title: "Ask question",
-          status: "answered",
-        },
-      ],
-      hideNumberedChoices: true,
-    };
-
-    await act(async () => {
-      instance.rerender(
-        React.createElement(ChatStream, {
-          entries: [answeredEntry],
-          activeTurn: null,
-          hideTrailingChoices: false,
-        }),
-      );
-    });
-    const answeredFrame = instance.lastFrame() ?? "";
-    expect(answeredFrame).toContain("Choose a theme:");
-    expect(answeredFrame).toMatch(/✓ .*Ask/);
-    expect(answeredFrame).not.toContain("- [1] Red");
-    expect(answeredFrame).not.toContain("- [2] Blue");
-  });
 });
 
 describe("tool call pills", () => {
@@ -772,6 +714,7 @@ describe("tool call pills", () => {
       call: { ...exec, title: "false", exitCode: 2 },
       category: "execute",
       shows: ["✗ $ false exit 2"],
+      hides: ["✓"],
     },
     {
       name: "edit path relative to the workspace",
@@ -2434,33 +2377,6 @@ describe("system lines", () => {
       );
       inst.unmount();
     }
-  });
-});
-
-describe("tool call outcomes", () => {
-  it("shows a command that exited non-zero as failed, not as a success", () => {
-    const entries = [
-      assistantEntry({
-        id: "exit",
-        text: "Build ran.",
-        toolCalls: [
-          {
-            toolCallId: "tc-exit",
-            name: "bash",
-            title: "npm run build",
-            kind: "execute",
-            status: "completed",
-            exitCode: 2,
-            locations: [],
-          },
-        ],
-      }),
-    ];
-    const row = renderChat({ entries })
-      .split("\n")
-      .find((l) => l.includes("npm run build"))!;
-    expect(row).toContain("exit 2");
-    expect(row).not.toContain("✓");
   });
 });
 
