@@ -31,7 +31,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
-import { traverseFast, type Node } from "@babel/types";
+import { traverseFast, VISITOR_KEYS, type Node } from "@babel/types";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   checkAgyAvailability,
@@ -2509,6 +2509,506 @@ describe("policy static checks over src/", () => {
     expect(badResult.status).not.toBe(0);
     expect(`${badResult.stdout}\n${badResult.stderr}`).toMatch(/TS2345/);
     const goodResult = runTsc(goodFixture);
+    expect(goodResult.error).toBeUndefined();
+    expect(goodResult.status).toBe(0);
+  });
+});
+
+describe("policy static checks over tests/ and biome.json", () => {
+  const TESTS_DIR = path.join(REPO_ROOT, "tests");
+  const SCRIPTS_DIR = path.join(REPO_ROOT, "scripts");
+  const SRC_DIR = path.join(REPO_ROOT, "src");
+  const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/;
+  const JSX_EXT_RE = /\.[jt]sx$/;
+
+  function readTreeFiles(rootDir: string, prefix = ""): Array<{ rel: string; text: string }> {
+    return fs
+      .readdirSync(rootDir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.relative(rootDir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"))
+      .filter((rel) => CODE_FILE_RE.test(rel))
+      .sort()
+      .map((rel) => ({
+        rel: prefix ? `${prefix}/${rel}` : rel,
+        text: fs.readFileSync(path.join(rootDir, rel), "utf8"),
+      }));
+  }
+
+  const testFiles = readTreeFiles(TESTS_DIR);
+  const allCodeFiles = [
+    ...readTreeFiles(SRC_DIR, "src"),
+    ...readTreeFiles(TESTS_DIR, "tests"),
+    ...readTreeFiles(SCRIPTS_DIR, "scripts"),
+  ];
+
+  function unwrapExpr(node: Node | null | undefined): Node | undefined {
+    let current = node ?? undefined;
+    while (
+      current &&
+      (current.type === "ParenthesizedExpression" ||
+        current.type === "TSAsExpression" ||
+        current.type === "TSSatisfiesExpression" ||
+        current.type === "TSTypeAssertion" ||
+        current.type === "TSNonNullExpression")
+    ) {
+      current = current.expression;
+    }
+    return current;
+  }
+
+  function evalStaticString(node: Node | null | undefined): string | null {
+    const inner = unwrapExpr(node);
+    if (!inner) return null;
+    if (inner.type === "StringLiteral") return inner.value;
+    if (inner.type === "TemplateLiteral") {
+      return inner.expressions.length === 0 ? (inner.quasis[0]?.value.cooked ?? null) : null;
+    }
+    if (inner.type === "BinaryExpression" && inner.operator === "+") {
+      const left = evalStaticString(inner.left);
+      const right = evalStaticString(inner.right);
+      return left !== null && right !== null ? left + right : null;
+    }
+    return null;
+  }
+
+  function memberPropName(node: Node, computed: boolean): string | null {
+    if (!computed && node.type === "Identifier") return node.name;
+    if (computed) return evalStaticString(node);
+    return null;
+  }
+
+  function parseFileAst(text: string, rel: string) {
+    return parse(text, {
+      sourceFilename: rel,
+      sourceType: "unambiguous",
+      createImportExpressions: true,
+      plugins: JSX_EXT_RE.test(rel) ? ["typescript", "jsx"] : ["typescript"],
+    });
+  }
+
+  const INK_MOCK_TARGETS = /^(?:ink|ink-testing-library)(?:\/|$)/;
+  const MOCK_HOSTS = new Set(["vi", "vitest", "jest"]);
+  const MOCK_MODULE_METHODS = new Set(["mock", "doMock", "unmock", "doUnmock", "importMock"]);
+
+  function findInkMockViolations(entries: readonly { rel: string; text: string }[]): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parseFileAst(text, rel);
+      traverseFast(ast, (node) => {
+        if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return;
+        const callee = unwrapExpr(node.callee);
+        if (!callee || (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression")) return;
+        const obj = unwrapExpr(callee.object);
+        if (!obj || obj.type !== "Identifier" || !MOCK_HOSTS.has(obj.name)) return;
+        const method = memberPropName(callee.property, callee.computed);
+        if (!method || !MOCK_MODULE_METHODS.has(method)) return;
+        const firstArg = unwrapExpr(node.arguments[0]);
+        if (!firstArg) return;
+        const specifier =
+          firstArg.type === "ImportExpression" ? evalStaticString(firstArg.source) : evalStaticString(firstArg);
+        if (specifier !== null && INK_MOCK_TARGETS.test(specifier)) {
+          violations.push(`${rel} -> ${obj.name}.${method}(${JSON.stringify(specifier)})`);
+        }
+      });
+    }
+    return violations;
+  }
+
+  const SPAWNED_FIXTURE_FILES = new Set([
+    "helpers/fake-agy-bin.mjs",
+    "helpers/import-trace.mjs",
+    "helpers/react-rollback.mjs",
+  ]);
+  const ALLOWED_TIMER_HELPERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+    ["helpers/ui.ts", new Set(["pressEsc", "waitForFrame", "renderTty"])],
+    ["helpers/env.ts", new Set(["armProcessKillDeadline"])],
+  ]);
+  const TIMER_CALL_NAMES = new Set(["setTimeout", "setInterval"]);
+  const GLOBAL_TIMER_HOSTS = new Set(["globalThis", "global", "window", "self"]);
+  const TIMER_MODULE_RE = /^(?:node:)?timers(?:\/promises)?$/;
+
+  function findDirectSleepViolations(entries: readonly { rel: string; text: string }[]): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      if (SPAWNED_FIXTURE_FILES.has(rel)) continue;
+      const allowedFns = ALLOWED_TIMER_HELPERS.get(rel);
+      const ast = parseFileAst(text, rel);
+      const importedTimerFns = new Set<string>();
+      const importedTimerNamespaces = new Set<string>();
+      for (const stmt of ast.program.body) {
+        if (stmt.type !== "ImportDeclaration" || !TIMER_MODULE_RE.test(stmt.source.value)) continue;
+        for (const spec of stmt.specifiers) {
+          if (spec.type === "ImportSpecifier") {
+            const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+            if (TIMER_CALL_NAMES.has(imported)) importedTimerFns.add(spec.local.name);
+          } else if (spec.type === "ImportNamespaceSpecifier" || spec.type === "ImportDefaultSpecifier") {
+            importedTimerNamespaces.add(spec.local.name);
+          }
+        }
+      }
+
+      const enclosingFunctions: string[] = [];
+      const walk = (node: Node | null | undefined): void => {
+        if (!node) return;
+        let pushedFn = false;
+        if (node.type === "FunctionDeclaration" && node.id?.name) {
+          enclosingFunctions.push(node.id.name);
+          pushedFn = true;
+        } else if (
+          node.type === "VariableDeclarator" &&
+          node.id.type === "Identifier" &&
+          node.init &&
+          (node.init.type === "ArrowFunctionExpression" || node.init.type === "FunctionExpression")
+        ) {
+          enclosingFunctions.push(node.id.name);
+          pushedFn = true;
+        } else if (node.type === "ObjectMethod" || node.type === "ClassMethod") {
+          const name = memberPropName(node.key, node.computed);
+          if (name) {
+            enclosingFunctions.push(name);
+            pushedFn = true;
+          }
+        }
+
+        if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+          const callee = unwrapExpr(node.callee);
+          let matchedCall: string | null = null;
+          if (callee?.type === "Identifier") {
+            if (TIMER_CALL_NAMES.has(callee.name) || importedTimerFns.has(callee.name)) {
+              matchedCall = callee.name;
+            }
+          } else if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
+            const prop = memberPropName(callee.property, callee.computed);
+            if (prop && TIMER_CALL_NAMES.has(prop)) {
+              const obj = unwrapExpr(callee.object);
+              if (
+                obj?.type === "Identifier" &&
+                (GLOBAL_TIMER_HOSTS.has(obj.name) || importedTimerNamespaces.has(obj.name))
+              ) {
+                matchedCall = `${obj.name}.${prop}`;
+              } else if (
+                obj?.type === "CallExpression" &&
+                obj.callee.type === "Identifier" &&
+                obj.callee.name === "require" &&
+                TIMER_MODULE_RE.test(evalStaticString(obj.arguments[0]) ?? "")
+              ) {
+                matchedCall = `require(timers).${prop}`;
+              }
+            }
+          }
+
+          if (matchedCall !== null) {
+            const inAllowedHelper = allowedFns !== undefined && enclosingFunctions.some((fn) => allowedFns.has(fn));
+            if (!inAllowedHelper) {
+              violations.push(`${rel} -> direct ${matchedCall}`);
+            }
+          }
+        }
+
+        const keys = VISITOR_KEYS[node.type] ?? [];
+        for (const key of keys) {
+          const child = (node as unknown as Record<string, unknown>)[key];
+          if (Array.isArray(child)) {
+            for (const item of child) {
+              if (item && typeof item === "object" && typeof (item as { type?: unknown }).type === "string") {
+                walk(item as Node);
+              }
+            }
+          } else if (child && typeof child === "object" && typeof (child as { type?: unknown }).type === "string") {
+            walk(child as Node);
+          }
+        }
+
+        if (pushedFn) enclosingFunctions.pop();
+      };
+      walk(ast.program);
+    }
+    return violations;
+  }
+
+  const BIOME_SUPPRESSION_RE = /\bbiome-ignore(?:-(?:all|start|end))?\b([^\n]*)/;
+  const GENERIC_SUPPRESSION_REASON_RE = /^(?:skip|ignore|ignored|needed|disable|disabled|lint|todo|fixme|ok|temp)$/i;
+
+  function findUnjustifiedSuppressions(entries: readonly { rel: string; text: string }[]): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parseFileAst(text, rel);
+      for (const comment of ast.comments ?? []) {
+        const match = BIOME_SUPPRESSION_RE.exec(comment.value);
+        if (!match) continue;
+        const tail = match[1] ?? "";
+        const colon = tail.indexOf(":");
+        const reason = colon === -1 ? "" : tail.slice(colon + 1).trim();
+        if (reason.length < 10 || GENERIC_SUPPRESSION_REASON_RE.test(reason)) {
+          violations.push(`${rel} -> unjustified biome-ignore (${reason || "missing reason"})`);
+        }
+      }
+    }
+    return violations;
+  }
+
+  it("rejects Ink mocks across tests/", () => {
+    expect(testFiles.length).toBeGreaterThan(20);
+    expect(findInkMockViolations(testFiles)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects vi.mock, vi.doMock, dynamic import(), computed keys, concatenation, and ink-testing-library mocks",
+      entries: [
+        {
+          rel: "ui/bad-ink.test.tsx",
+          text: [
+            'vi.mock("ink", () => ({}));',
+            'vi.doMock("ink/build/index.js", () => ({}));',
+            'vi.mock(import("ink"), { spy: true });',
+            'vi["mock"]("i" + "nk");',
+            "vi.mock(`ink-testing-library`);",
+            'vi.mock("ink" as const);',
+            'vi.unmock("ink");',
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/bad-ink.test.tsx -> vi.mock("ink")',
+        'ui/bad-ink.test.tsx -> vi.doMock("ink/build/index.js")',
+        'ui/bad-ink.test.tsx -> vi.mock("ink")',
+        'ui/bad-ink.test.tsx -> vi.mock("ink")',
+        'ui/bad-ink.test.tsx -> vi.mock("ink-testing-library")',
+        'ui/bad-ink.test.tsx -> vi.mock("ink")',
+        'ui/bad-ink.test.tsx -> vi.unmock("ink")',
+      ],
+    },
+    {
+      name: "allows non-Ink mocks, vi.mocked, comments, strings, templates, and JSX text",
+      entries: [
+        {
+          rel: "ui/ok-ink.test.tsx",
+          text: [
+            'vi.mock(import("node:child_process"), { spy: true });',
+            "vi.mocked(fn);",
+            '// vi.mock("ink")',
+            '/* vi.doMock("ink-testing-library") */',
+            "const note = 'vi.mock(\"ink\")';",
+            "const tpl = `vi.mock('ink')`;",
+            'export const View = () => <Text>vi.mock("ink")</Text>;',
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("Ink mock checker: $name", ({ entries, expected }) => {
+    expect(findInkMockViolations(entries)).toEqual(expected);
+  });
+
+  it("rejects direct sleeps and timers outside named helpers across tests/", () => {
+    expect(findDirectSleepViolations(testFiles)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects direct setTimeout/setInterval, globalThis/window timers, timers/promises aliases, and unallowlisted functions inside helper files",
+      entries: [
+        {
+          rel: "ui/bad-sleep.test.tsx",
+          text: [
+            'import { setTimeout as sleep } from "node:timers/promises";',
+            'import * as tp from "node:timers/promises";',
+            "export async function run() {",
+            "  await new Promise((r) => setTimeout(r, 25));",
+            "  setInterval(() => {}, 50);",
+            "  globalThis.setTimeout(() => {}, 10);",
+            '  global["setInterval"](() => {}, 10);',
+            "  window.setTimeout?.(() => {}, 10);",
+            "  await sleep(10);",
+            "  await tp.setTimeout(10);",
+            '  require("node:timers/promises").setTimeout(10);',
+            "}",
+          ].join("\n"),
+        },
+        {
+          rel: "helpers/ui.ts",
+          text: "export async function rogueSleep() { await new Promise((r) => setTimeout(r, 10)); }",
+        },
+      ],
+      expected: [
+        "ui/bad-sleep.test.tsx -> direct setTimeout",
+        "ui/bad-sleep.test.tsx -> direct setInterval",
+        "ui/bad-sleep.test.tsx -> direct globalThis.setTimeout",
+        "ui/bad-sleep.test.tsx -> direct global.setInterval",
+        "ui/bad-sleep.test.tsx -> direct window.setTimeout",
+        "ui/bad-sleep.test.tsx -> direct sleep",
+        "ui/bad-sleep.test.tsx -> direct tp.setTimeout",
+        "ui/bad-sleep.test.tsx -> direct require(timers).setTimeout",
+        "helpers/ui.ts -> direct setTimeout",
+      ],
+    },
+    {
+      name: "allows named UI/process helpers, spawned fixture programs, fake timers, spies, comments, strings, and child script fixtures",
+      entries: [
+        {
+          rel: "helpers/ui.ts",
+          text: [
+            "export async function pressEsc() { await new Promise((r) => setTimeout(r, 35)); }",
+            "export async function waitForFrame() { const t = setTimeout(() => {}, 5); clearTimeout(t); }",
+            "export async function renderTty() { const t = setTimeout(() => {}, 100); clearTimeout(t); }",
+          ].join("\n"),
+        },
+        {
+          rel: "helpers/env.ts",
+          text: "export function armProcessKillDeadline() { const t = setTimeout(() => {}, 1000); clearTimeout(t); }",
+        },
+        {
+          rel: "helpers/fake-agy-bin.mjs",
+          text: "setInterval(() => {}, 1 << 30);",
+        },
+        {
+          rel: "e2e/ok-timers.test.ts",
+          text: [
+            'vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });',
+            "const realSetTimeout = globalThis.setTimeout;",
+            'vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => realSetTimeout(fn, ms));',
+            "// setTimeout(() => {}, 50)",
+            "/* setInterval(() => {}, 100) */",
+            'const childCode = "setTimeout(() => {}, 30000); setInterval(() => {}, 1000);";',
+            'const sh = `exec node -e "setInterval(() => {}, 1000)"`;',
+            "await paceResizeStep(8);",
+            'await withControlDeadline(exited, 5000, "shutdown");',
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("direct sleep checker: $name", ({ entries, expected }) => {
+    expect(findDirectSleepViolations(entries)).toEqual(expected);
+  });
+
+  it("requires a specific inline justification on any biome-ignore suppression", () => {
+    expect(findUnjustifiedSuppressions(allCodeFiles)).toEqual([]);
+    expect(
+      findUnjustifiedSuppressions([
+        {
+          rel: "src/ui/Bad.tsx",
+          text: [
+            "// biome-ignore lint/correctness/useExhaustiveDependencies",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: skip",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: needed",
+            "export const x = 1;",
+          ].join("\n"),
+        },
+        {
+          rel: "src/ui/Good.tsx",
+          text: [
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: intentional mount-only subscription to stable ref",
+            'const fixtureText = "// biome-ignore lint/correctness/noUnusedVariables: skip";',
+            "export const y = fixtureText;",
+          ].join("\n"),
+        },
+      ]),
+    ).toEqual([
+      "src/ui/Bad.tsx -> unjustified biome-ignore (missing reason)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (skip)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (needed)",
+    ]);
+  });
+
+  it("keeps preset: none with all five targeted Biome rules enabled globally and exercises violations and valid fixtures", () => {
+    const biomeConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "biome.json"), "utf8")) as {
+      linter?: { rules?: Record<string, unknown> };
+      overrides?: unknown[];
+    };
+    const rules = biomeConfig.linter?.rules ?? {};
+    expect(rules.preset).toBe("none");
+    expect((rules.nursery as Record<string, unknown> | undefined)?.noFloatingPromises).toBe("error");
+    const correctness = (rules.correctness as Record<string, unknown> | undefined) ?? {};
+    expect(correctness.noUnusedImports).toBe("error");
+    expect(correctness.noUnusedVariables).toBe("error");
+    expect(correctness.useHookAtTopLevel).toBe("error");
+    expect(correctness.useExhaustiveDependencies).toBe("error");
+    expect(biomeConfig.overrides ?? []).toEqual([]);
+
+    const biomeBin = path.join(REPO_ROOT, "node_modules", "@biomejs", "biome", "bin", "biome");
+    const runBiomeDir = (fixtureFiles: Record<string, string>) => {
+      const dir = tmpDir("sgy-biome-rules-");
+      fs.copyFileSync(path.join(REPO_ROOT, "biome.json"), path.join(dir, "biome.json"));
+      for (const [rel, content] of Object.entries(fixtureFiles)) {
+        const abs = path.join(dir, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, content, "utf8");
+      }
+      return spawnSync(process.execPath, [biomeBin, "lint"], { cwd: dir, encoding: "utf8" });
+    };
+
+    const badResult = runBiomeDir({
+      "src/ui/PromptInput.tsx": [
+        'import { useEffect } from "react";',
+        "export function PreviouslyScoped({ value }: { value: number }) {",
+        "  useEffect(() => { console.log(value); }, []);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/ui/DiffOverlay.tsx": [
+        'import { useEffect } from "react";',
+        "export function GloballyCovered({ folder }: { folder: string }) {",
+        "  useEffect(() => { console.log(folder); }, []);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/ui/violations.tsx": [
+        'import fs from "node:fs";',
+        'import { useState } from "react";',
+        "export function Violations({ flag }: { flag: boolean }) {",
+        "  const unused = 1;",
+        "  if (flag) { useState(0); }",
+        "  Promise.resolve(1);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+    });
+    expect(badResult.error).toBeUndefined();
+    expect(badResult.status).not.toBe(0);
+    const badOut = `${badResult.stdout}\n${badResult.stderr}`;
+    expect(badOut).toMatch(/PromptInput\.tsx[\s\S]*useExhaustiveDependencies/);
+    expect(badOut).toMatch(/DiffOverlay\.tsx[\s\S]*useExhaustiveDependencies/);
+    expect(badOut).toMatch(/lint\/correctness\/noUnusedImports/);
+    expect(badOut).toMatch(/lint\/correctness\/noUnusedVariables/);
+    expect(badOut).toMatch(/lint\/correctness\/useHookAtTopLevel/);
+    expect(badOut).toMatch(/lint\/nursery\/noFloatingPromises/);
+
+    const goodResult = runBiomeDir({
+      "src/ui/PromptInput.tsx": [
+        'import { useEffect } from "react";',
+        "export function PreviouslyScoped({ value }: { value: number }) {",
+        "  useEffect(() => { console.log(value); }, [value]);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/ui/DiffOverlay.tsx": [
+        'import { useEffect } from "react";',
+        "export function GloballyCovered({ folder }: { folder: string }) {",
+        "  useEffect(() => { console.log(folder); }, [folder]);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/ui/valid.tsx": [
+        'import path from "node:path";',
+        'import { useState } from "react";',
+        "export function Valid() {",
+        '  let label = path.basename("/a/b");',
+        "  const [count] = useState(0);",
+        "  void Promise.resolve(count);",
+        "  return `${label}:${count}`;",
+        "}",
+      ].join("\n"),
+    });
     expect(goodResult.error).toBeUndefined();
     expect(goodResult.status).toBe(0);
   });
