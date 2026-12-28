@@ -3,7 +3,7 @@ import type { SessionId } from "../../domain/ids.js";
 import { isValidEffortLevel } from "../../domain/models.js";
 import type { LocalConfigPatch } from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
-import type { PendingPermission, SessionState } from "../../types/acp.js";
+import type { PendingPermission } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
@@ -13,7 +13,6 @@ import type { SessionAccentColor } from "../session-colors.js";
 export interface SessionActionsDeps {
   client: AcpClientLike;
   store: SessionStore;
-  activeSession: SessionState | null;
   setBannerError: (message: string | null) => void;
   closeOverlay: () => void;
   updateConfig: (patch: LocalConfigPatch) => void;
@@ -24,21 +23,17 @@ export interface SessionActionsDeps {
 export function useSessionActions({
   client,
   store,
-  activeSession,
   setBannerError,
   closeOverlay,
   updateConfig,
   showStatusNotice,
   reopenConfigSettings,
 }: SessionActionsDeps) {
-  const activeSessionRef = useRef<SessionState | null>(activeSession);
-  activeSessionRef.current = activeSession;
-
   const selectModelAndEffort = useCallback(
     async (modelId: string, effort?: string) => {
       setBannerError(null);
       closeOverlay();
-      const session = activeSessionRef.current;
+      const session = store.getActiveSession();
       if (!session) {
         return;
       }
@@ -52,7 +47,11 @@ export function useSessionActions({
           return;
         }
       }
-      if ((session.role ?? store.getSessionLocalMeta(sessionId)?.role) !== undefined) {
+      const current = store.getSession(sessionId);
+      if (!current) {
+        return;
+      }
+      if ((current.role ?? store.getSessionLocalMeta(sessionId)?.role) !== undefined) {
         try {
           store.setSessionRole(sessionId, undefined);
         } catch (error) {
@@ -74,7 +73,7 @@ export function useSessionActions({
     (configId: string, value: string) => {
       setBannerError(null);
       closeOverlay();
-      const sessionId = activeSessionRef.current?.sessionId;
+      const sessionId = store.getActiveSession()?.sessionId;
       if (!sessionId) {
         return;
       }
@@ -82,14 +81,14 @@ export function useSessionActions({
         setBannerError(`Failed to change ${configId}: ${errorMessage(error)}`);
       });
     },
-    [client, setBannerError, closeOverlay],
+    [client, store, setBannerError, closeOverlay],
   );
 
   const selectEffort = useCallback(
     (level: string, options: { saveAsDefault: boolean }) => {
       setBannerError(null);
       closeOverlay();
-      const sessionId = activeSessionRef.current?.sessionId;
+      const sessionId = store.getActiveSession()?.sessionId;
       if (!sessionId) {
         return;
       }
@@ -100,14 +99,14 @@ export function useSessionActions({
         updateConfig({ defaultEffort: level });
       }
     },
-    [client, setBannerError, closeOverlay, updateConfig],
+    [client, store, setBannerError, closeOverlay, updateConfig],
   );
 
   const selectColor = useCallback(
     (color: SessionAccentColor | "default") => {
       setBannerError(null);
       closeOverlay();
-      const sessionId = activeSessionRef.current?.sessionId;
+      const sessionId = store.getActiveSession()?.sessionId;
       if (!sessionId) {
         return;
       }
@@ -122,7 +121,7 @@ export function useSessionActions({
 
   const modeCyclingRef = useRef<Set<string>>(new Set());
   const cycleMode = useCallback(() => {
-    const session = activeSessionRef.current;
+    const session = store.getActiveSession();
     if (!session) {
       return;
     }
@@ -145,7 +144,7 @@ export function useSessionActions({
       .finally(() => {
         modeCyclingRef.current.delete(sessionId);
       });
-  }, [client, setBannerError]);
+  }, [client, store, setBannerError]);
 
   const selectPermission = useCallback(
     (optionId: string, shown: PendingPermission) => {
@@ -157,7 +156,7 @@ export function useSessionActions({
 
   const cancelPermission = useCallback(
     (targetSessionId?: SessionId, requestId?: string) => {
-      const sessionId = targetSessionId ?? activeSessionRef.current?.sessionId;
+      const sessionId = targetSessionId ?? store.getActiveSession()?.sessionId;
       if (!sessionId) {
         return;
       }
@@ -165,12 +164,12 @@ export function useSessionActions({
       client.resolvePermission(sessionId, { outcome: "cancelled" }, requestId);
       void client.cancelTurn(sessionId).catch(() => {});
     },
-    [client, setBannerError],
+    [client, store, setBannerError],
   );
 
   const submitAskQuestion = useCallback(
     (answerText: string, targetSessionId?: SessionId) => {
-      const sessionId = targetSessionId ?? activeSessionRef.current?.sessionId;
+      const sessionId = targetSessionId ?? store.getActiveSession()?.sessionId;
       if (!sessionId) {
         return;
       }
@@ -185,7 +184,7 @@ export function useSessionActions({
 
   const dismissAskQuestion = useCallback(
     (targetSessionId?: SessionId) => {
-      const sessionId = targetSessionId ?? activeSessionRef.current?.sessionId;
+      const sessionId = targetSessionId ?? store.getActiveSession()?.sessionId;
       if (!sessionId) {
         return;
       }
@@ -217,12 +216,12 @@ export function useSessionActions({
             }
           : {}),
       });
-      const availableModels = activeSessionRef.current?.availableModels;
+      const availableModels = store.getActiveSession()?.availableModels;
       const plannerLabel = formatModelWithEffort(selection.plannerModelId, selection.plannerEffort, availableModels);
       const builderLabel = formatModelWithEffort(selection.builderModelId, selection.builderEffort, availableModels);
       return `Orchestrator: ${plannerLabel} → ${builderLabel}${saveAsDefault ? " (saved as default)" : ""}`;
     },
-    [updateConfig],
+    [store, updateConfig],
   );
 
   const selectCustomOrchestrator = useCallback(
@@ -248,10 +247,10 @@ export function useSessionActions({
         ...(isValidEffortLevel(effort) ? { defaultEffort: effort } : {}),
       });
       reopenConfigSettings?.();
-      const label = formatModelWithEffort(modelId, effort, activeSessionRef.current?.availableModels);
+      const label = formatModelWithEffort(modelId, effort, store.getActiveSession()?.availableModels);
       showStatusNotice?.(`Default model: ${label}`);
     },
-    [setBannerError, updateConfig, reopenConfigSettings, showStatusNotice],
+    [store, setBannerError, updateConfig, reopenConfigSettings, showStatusNotice],
   );
 
   const selectDefaultCustomOrchestrator = useCallback(

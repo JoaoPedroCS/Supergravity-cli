@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Text, useInput } from "ink";
-import type { SessionState } from "../types/acp.js";
+import type { ViewableSession } from "./tool-call-view.js";
 import { truncateCells } from "./text-layout.js";
 import { useTheme, type SemanticPalette } from "./theme.js";
 import { oneLine, toolCallHeader, toolCallStatusWord } from "./ToolCallRow.js";
@@ -22,7 +22,7 @@ import { PickerFrame, ScrollIndicators } from "./use-windowed-list.js";
 import { shortcutHints } from "./shortcuts.js";
 
 export interface ToolCallViewerProps {
-  session: SessionState | null;
+  session: ViewableSession | null;
   target: ToolViewTarget;
   columns: number;
   maxHeightRows: number;

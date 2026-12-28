@@ -5365,5 +5365,113 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         }
       });
     });
+
+    it("streams text, checklist, native tool, permission, usage, viewer, search, and session switch updates cleanly over fake agy", async () => {
+      const heldPrompt = Promise.withResolvers<void>();
+      let promptChild: { notify: (method: string, params: Record<string, unknown>) => void } | null = null;
+      const { store, client, server, sessionId, instance } = await mountRealApp({
+        onSessionPrompt: (msg, child) => {
+          promptChild = child;
+          const sidValue = (msg.params as { sessionId: string }).sessionId;
+          child.notify("session/update", {
+            sessionId: sidValue,
+            update: {
+              sessionUpdate: "plan",
+              entries: [{ content: "Inspect module", status: "in_progress", priority: "high" }],
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sidValue,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-run",
+              title: "run_command",
+              status: "in_progress",
+              rawInput: { command: "npm test" },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sidValue,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Streaming needle output." },
+            },
+          });
+          void heldPrompt.promise.then(() => {
+            child.notify("session/update", {
+              sessionId: sidValue,
+              update: {
+                sessionUpdate: "usage_update",
+                used: 32000,
+                size: 1000000,
+              },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          });
+        },
+      });
+
+      await typeAndSubmit(instance, "run check");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Streaming needle output.") && f.includes("Inspect module"),
+      );
+
+      await writeKeys(instance, ["draft stays"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("draft stays"),
+      );
+
+      await writeKeys(instance, ["\u0014", "needle"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("1/1") && f.includes("needle"),
+      );
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("draft stays"),
+      );
+
+      await act(async () => {
+        promptChild?.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "tc-run",
+            status: "completed",
+            rawOutput: { output: "ALL_TESTS_OK" },
+          },
+        });
+      });
+
+      await writeKeys(instance, ["\u0015", "/view", "\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("ALL_TESTS_OK") && f.includes("Esc close"),
+      );
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => !f.includes("Esc close"),
+      );
+
+      heldPrompt.resolve();
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Ctx: 32k"),
+      );
+
+      const s2 = await client.createSession(absPath("/workspace/app"));
+      await act(async () => {
+        store.setActiveSession(s2);
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => !f.includes("Streaming needle output."),
+      );
+      expect(server.invariantErrors).toEqual([]);
+    });
   });
 });

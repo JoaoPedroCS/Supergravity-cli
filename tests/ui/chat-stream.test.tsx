@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionState, ToolCallRecord, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { renderTty, waitForFrame } from "../helpers/ui.js";
+import { flushMicrotasks, renderTty, waitForFrame } from "../helpers/ui.js";
 import { cellWidth as cellWidthOf } from "../../src/ui/text-layout.js";
 import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
@@ -3044,7 +3044,7 @@ describe("transcript viewport and markdown", () => {
     });
   });
 
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const tick = () => flushMicrotasks();
 
   const userEntry = (id: string, text: string): TranscriptEntry => ({
     id,
@@ -3065,20 +3065,27 @@ describe("transcript viewport and markdown", () => {
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(view(history, null));
-      await tick();
     });
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (f) => f.includes("message 19"),
+    );
     await act(async () => {
       instance.stdin.write("\u001b[5~");
-      await tick();
     });
-    expect(instance.lastFrame() ?? "").toMatch(/↓ \d+ more lines/);
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (f) => /↓ \d+ more lines/.test(f),
+    );
 
     const reply = assistantEntry({ id: "a1", text: "streamed reply", toolCalls: [] });
     await act(async () => {
       instance.rerender(view([...history, userEntry("new", "NEW PROMPT")], reply));
-      await tick();
     });
-    const frame = instance.lastFrame() ?? "";
+    const frame = await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (f) => f.includes("NEW PROMPT") && f.includes("streamed reply") && !/more lines/.test(f),
+    );
     expect(frame).toContain("NEW PROMPT");
     expect(frame).toContain("streamed reply");
     expect(frame).not.toMatch(/more lines/);
@@ -3180,13 +3187,23 @@ describe("transcript viewport and markdown", () => {
           <Text>FOOTER</Text>
         </Box>,
       );
-      await new Promise((resolve) => setTimeout(resolve, 150));
     });
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (f) =>
+        f.includes("FOOTER") &&
+        (chatRows < 3
+          ? f
+              .split("\n")
+              .slice(0, chatRows)
+              .every((line) => line.trim() === "")
+          : f.includes("Thinking")),
+    );
     if (mouseInput) {
       await act(async () => {
         instance.stdin.write(mouseInput);
-        await tick();
       });
+      await flushMicrotasks();
     }
     return (instance.lastFrame() ?? "").split("\n");
   };

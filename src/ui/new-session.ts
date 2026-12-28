@@ -100,20 +100,20 @@ export function pickCatalogSession(
   return { source, fallback: source ?? sessions[0] ?? null };
 }
 
-export function buildDefaultsTemplateSession(source: SessionState, defaults: NewSessionDefaults | null): SessionState {
+export function buildDefaultsTemplateSession<
+  T extends Pick<
+    SessionState,
+    "modelId" | "thoughtLevel" | "availableModels" | "availableThoughtLevels" | "modelThoughtLevels" | "role"
+  >,
+>(source: T, defaults: NewSessionDefaults | null): T {
   const modelId =
     defaults?.modelId && source.availableModels.some((m) => m.modelId === defaults.modelId)
       ? defaults.modelId
       : source.modelId;
-  const { role: _sourceRole, parentSessionId: _sourceParent, ...rest } = source;
   return {
-    ...rest,
+    ...source,
+    role: undefined,
     modelId,
     thoughtLevel: defaults?.effort ?? source.thoughtLevel,
-    entries: [],
-    activeTurn: null,
-    pendingPermission: null,
-    turnUsage: null,
-    contextUsage: null,
   };
 }

@@ -30,8 +30,13 @@ import { KEYS } from "./shortcuts.js";
 import { PickerFrame } from "./use-windowed-list.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
+export type EffortPickerSession = Pick<
+  SessionState,
+  "modelId" | "thoughtLevel" | "availableModels" | "availableThoughtLevels" | "modelThoughtLevels"
+>;
+
 export interface EffortPickerProps {
-  session: SessionState;
+  session: EffortPickerSession;
   savedDefaultEffort?: EffortLevel;
   statsTurns?: readonly TurnStatRecord[];
   statsStore?: LocalStatsStore | undefined;

@@ -18,6 +18,16 @@ import {
 import { createLocalHistoryStore, loadPromptHistory, type PromptHistoryEntry } from "../src/store/local-history.js";
 import { filterWorkspaceEntries, type WorkspaceEntry } from "../src/input/workspace-files.js";
 import { App, type AcpClientLike } from "../src/ui/App.js";
+import { AppView } from "../src/ui/AppView.js";
+import { AppActionsProvider } from "../src/ui/app/app-context.js";
+import { useAppController } from "../src/ui/app/use-app-controller.js";
+import {
+  useActiveSessionActivity,
+  useActiveSessionChrome,
+  useActiveSessionTranscript,
+  useOrchestratorFooterStatus,
+  useSessionCheckout,
+} from "../src/ui/app/use-store-snapshots.js";
 import { SearchCache, findTranscriptMatches } from "../src/ui/transcript-search.js";
 import { ChatStream } from "../src/ui/ChatStream.js";
 import { buildPermissionDetailLines } from "../src/ui/permission-details.js";
@@ -75,6 +85,21 @@ interface FileLineCount {
   lines: number;
 }
 
+interface StreamRenderCounts {
+  appRoot: number;
+  header: number;
+  footer: number;
+  activityDock: number;
+  unrelatedOverlay: number;
+  chatStream: number;
+}
+
+interface StreamingRenderBenchmark {
+  chunks: number;
+  textOnlyStream: StreamRenderCounts;
+  legitimateUpdates: StreamRenderCounts;
+}
+
 interface BenchmarkReport {
   machine: MachineInfo;
   warmupRuns: number;
@@ -88,6 +113,7 @@ interface BenchmarkReport {
     maxBytes: number;
     samplesBytes: number[];
   };
+  streamingRenderCounts: StreamingRenderBenchmark;
   longChatScrollAndDragMs: BenchStats;
   transcriptSearchMs: Record<string, BenchStats>;
   atMention10kMs: BenchStats;
@@ -410,6 +436,156 @@ async function benchStreaming500Chunks(): Promise<{
       samplesBytes: byteSamples,
     },
   };
+}
+
+async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
+  const chunks = buildStreamingChunks(500);
+  const benchSessionId = requireSessionId("bench-render-counts");
+  const benchRoot = requireWorkspaceRoot(ROOT_DIR);
+  const client = createStubClient();
+  const store = new SessionStore({ badgeThrottleMs: 100, activeEmitIntervalMs: 0 });
+  store.upsertSession(createPrePopulatedSession(benchSessionId, 40, 14));
+  store.setActiveSession(benchSessionId);
+
+  const counts: StreamRenderCounts = {
+    appRoot: 0,
+    header: 0,
+    footer: 0,
+    activityDock: 0,
+    unrelatedOverlay: 0,
+    chatStream: 0,
+  };
+  const resetCounts = () => {
+    counts.appRoot = 0;
+    counts.header = 0;
+    counts.footer = 0;
+    counts.activityDock = 0;
+    counts.unrelatedOverlay = 0;
+    counts.chatStream = 0;
+  };
+  const snapshotCounts = (): StreamRenderCounts => ({ ...counts });
+
+  function ProfiledApp(): React.JSX.Element {
+    const controller = useAppController({
+      store,
+      client,
+      workspaceRoot: benchRoot,
+      mouseEnabled: false,
+    });
+    counts.appRoot += 1;
+    return React.createElement(
+      AppActionsProvider,
+      { value: controller.actionsContext },
+      React.createElement(AppView, {
+        sessionSlice: controller.sessionSlice,
+        chromeSlice: controller.chromeSlice,
+        layoutSlice: controller.layoutSlice,
+        overlaySlice: controller.overlaySlice,
+        promptSlice: controller.promptSlice,
+      }),
+    );
+  }
+
+  const HeaderProbe = React.memo(function HeaderProbe() {
+    const chrome = useActiveSessionChrome(store);
+    useSessionCheckout(store, chrome?.cwd);
+    counts.header += 1;
+    return null;
+  });
+
+  const FooterProbe = React.memo(function FooterProbe() {
+    const chrome = useActiveSessionChrome(store);
+    useSessionCheckout(store, chrome?.cwd);
+    useOrchestratorFooterStatus(store, undefined, undefined, chrome);
+    counts.footer += 1;
+    return null;
+  });
+
+  const ActivityDockProbe = React.memo(function ActivityDockProbe() {
+    useActiveSessionActivity(store);
+    counts.activityDock += 1;
+    return null;
+  });
+
+  const UnrelatedOverlayProbe = React.memo(function UnrelatedOverlayProbe() {
+    counts.unrelatedOverlay += 1;
+    return null;
+  });
+
+  const ChatStreamProbe = React.memo(function ChatStreamProbe() {
+    useActiveSessionTranscript(store, true);
+    counts.chatStream += 1;
+    return null;
+  });
+
+  const tty = createInMemoryTty(120, 40);
+  const instance = inkRender(
+    React.createElement(
+      Box,
+      { flexDirection: "column" },
+      React.createElement(ProfiledApp),
+      React.createElement(HeaderProbe),
+      React.createElement(FooterProbe),
+      React.createElement(ActivityDockProbe),
+      React.createElement(UnrelatedOverlayProbe),
+      React.createElement(ChatStreamProbe),
+    ),
+    {
+      stdout: tty.stdout,
+      stdin: tty.stdin,
+      debug: false,
+      interactive: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    },
+  );
+
+  try {
+    await instance.waitUntilRenderFlush();
+    store.beginTurn(benchSessionId, "Explain the render pipeline.");
+    await instance.waitUntilRenderFlush();
+    resetCounts();
+
+    for (let i = 0; i < chunks.length; i += 10) {
+      const end = Math.min(chunks.length, i + 10);
+      for (let j = i; j < end; j += 1) {
+        store.applySessionUpdate(benchSessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: chunks[j]! },
+        });
+      }
+      await yieldImmediate();
+    }
+    await instance.waitUntilRenderFlush();
+    const textOnlyStream = snapshotCounts();
+
+    resetCounts();
+    store.applySessionUpdate(benchSessionId, {
+      sessionUpdate: "plan",
+      entries: [{ content: "Measure dock height", status: "in_progress", priority: "high" }],
+    });
+    await yieldImmediate();
+    store.applySessionUpdate(benchSessionId, {
+      sessionUpdate: "usage_update",
+      used: 64_000,
+      size: 1_000_000,
+    });
+    await yieldImmediate();
+    store.completeTurn(benchSessionId, "end_turn");
+    await instance.waitUntilRenderFlush();
+    const legitimateUpdates = snapshotCounts();
+
+    return {
+      chunks: chunks.length,
+      textOnlyStream,
+      legitimateUpdates,
+    };
+  } finally {
+    instance.unmount();
+    await instance.waitUntilExit().catch(() => {});
+    store.dispose();
+    tty.destroy();
+  }
 }
 
 function benchTranscriptSearch(): Record<string, BenchStats> {
@@ -830,6 +1006,16 @@ function formatMarkdownTable(report: BenchmarkReport): string {
       `${report.streamingStdoutBytes.minBytes}..${report.streamingStdoutBytes.maxBytes} B`,
     ],
     [
+      "streamingRenderCounts (text-only)",
+      `chat=${report.streamingRenderCounts.textOnlyStream.chatStream}`,
+      `appRoot=${report.streamingRenderCounts.textOnlyStream.appRoot}, header=${report.streamingRenderCounts.textOnlyStream.header}, footer=${report.streamingRenderCounts.textOnlyStream.footer}, dock=${report.streamingRenderCounts.textOnlyStream.activityDock}, overlay=${report.streamingRenderCounts.textOnlyStream.unrelatedOverlay}`,
+    ],
+    [
+      "streamingRenderCounts (legitimate)",
+      `chat=${report.streamingRenderCounts.legitimateUpdates.chatStream}`,
+      `appRoot=${report.streamingRenderCounts.legitimateUpdates.appRoot}, header=${report.streamingRenderCounts.legitimateUpdates.header}, footer=${report.streamingRenderCounts.legitimateUpdates.footer}, dock=${report.streamingRenderCounts.legitimateUpdates.activityDock}, overlay=${report.streamingRenderCounts.legitimateUpdates.unrelatedOverlay}`,
+    ],
+    [
       "longChatScrollAndDragMs",
       `${report.longChatScrollAndDragMs.medianMs} ms`,
       `${report.longChatScrollAndDragMs.minMs}..${report.longChatScrollAndDragMs.maxMs} ms`,
@@ -912,6 +1098,7 @@ async function main(): Promise<void> {
   };
 
   const streaming = await benchStreaming500Chunks();
+  const streamingRenderCounts = await benchStreamingRenderCounts();
   const longChatScrollAndDragMs = await benchLongChatScrollAndDrag();
   const atMention10kMs = benchAtMention10k();
   const permissionDiffMs = benchPermissionDiff();
@@ -928,6 +1115,7 @@ async function main(): Promise<void> {
     moduleImportMs,
     streaming500ChunksMs: streaming.stats,
     streamingStdoutBytes: streaming.bytes,
+    streamingRenderCounts,
     longChatScrollAndDragMs,
     transcriptSearchMs: benchTranscriptSearch(),
     atMention10kMs,

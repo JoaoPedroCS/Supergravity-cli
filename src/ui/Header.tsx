@@ -20,8 +20,24 @@ export const HEADER_LINE_ROWS = 1;
 
 export type HeaderMode = "full" | "compact" | "line";
 
+export type HeaderSession = Pick<
+  SessionState,
+  | "sessionId"
+  | "cwd"
+  | "title"
+  | "firstPrompt"
+  | "status"
+  | "modelId"
+  | "thoughtLevel"
+  | "availableModels"
+  | "additionalDirectories"
+  | "errorMessage"
+> & {
+  readonly entries?: SessionState["entries"];
+};
+
 export interface HeaderProps {
-  session: SessionState;
+  session: HeaderSession;
   agyVersion?: string;
   overrideTitle?: string;
   accentColor?: string;
@@ -157,7 +173,7 @@ export const Header = React.memo(function Header({
   const displayTitle = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
     title: session.title,
-    firstPrompt: session.firstPrompt ?? getFirstUserPrompt(session.entries),
+    firstPrompt: session.firstPrompt ?? (session.entries ? getFirstUserPrompt(session.entries) : undefined),
     overrideTitle,
   });
 

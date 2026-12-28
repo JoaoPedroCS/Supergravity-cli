@@ -1,6 +1,7 @@
 import { useInput } from "ink";
 import React from "react";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
+import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
@@ -11,7 +12,7 @@ import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
-import type { MascotState, PromptImage, SessionState } from "../../types/acp.js";
+import type { MascotState, PromptImage } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
 import type { CopyTarget } from "../copy-targets.js";
@@ -21,6 +22,7 @@ import type { ParsedSlashCommand } from "../slash-commands.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { Overlay } from "./overlay.js";
+import { type ActiveSessionChrome, useActiveSessionTranscript } from "./use-store-snapshots.js";
 
 const LazyHelpOverlay = React.lazy(() =>
   import("../HelpOverlay.js").then(({ HelpOverlay }) => ({ default: HelpOverlay })),
@@ -110,7 +112,7 @@ export interface OverlayHandlers {
 
 export interface OverlayHostProps {
   overlay: Exclude<Overlay, { kind: "setup" }>;
-  session: SessionState | null;
+  session: ActiveSessionChrome | null;
   store: SessionStore;
   client: AcpClientLike;
   workspaceRoot: WorkspaceRoot;
@@ -134,6 +136,8 @@ export interface OverlayHostProps {
   statsStore?: LocalStatsStore | undefined;
   appVersion?: string | undefined;
   agyVersion?: string | undefined;
+  agentInfo: AgentInfo | null;
+  accountTier: AccountTier | null;
   localHistoryStore?: LocalHistoryStore | undefined;
   imagesSupported?: boolean;
   editDraft?: EditDraft;
@@ -166,6 +170,8 @@ function OverlayHostContent({
   statsStore,
   appVersion,
   agyVersion,
+  agentInfo,
+  accountTier,
   localHistoryStore,
   imagesSupported = false,
   editDraft,
@@ -189,7 +195,7 @@ function OverlayHostContent({
           focus={overlay.focus}
           resumeFilter={overlay.resumeFilter}
           agyVersion={agyVersion}
-          accountTier={store.getAccountTier()}
+          accountTier={accountTier}
           quotaState={quotaState}
           localMeta={localMeta}
           {...(persistedSessions ? { persistedSessions } : {})}
@@ -359,12 +365,12 @@ function OverlayHostContent({
       );
     case "tool_view":
       return (
-        <LazyToolCallViewer
-          session={session}
+        <ToolViewOverlay
+          store={store}
           target={overlay.target}
           columns={columns}
           maxHeightRows={overlayBudgetRows}
-          workspaceRoot={session?.cwd || launchFolder}
+          fallbackWorkspaceRoot={session?.cwd || launchFolder}
           onClose={handlers.onClose}
           onNavigate={handlers.onNavigateToolView}
         />
@@ -389,8 +395,8 @@ function OverlayHostContent({
           launchFolder={launchFolder}
           appVersion={appVersion}
           agyVersion={agyVersion}
-          agentInfo={store.getAgentInfo()}
-          accountTier={store.getAccountTier()}
+          agentInfo={agentInfo}
+          accountTier={accountTier}
           localConfig={localConfig}
           launchAutoCompact={launchAutoCompact}
           quotaState={quotaState}
@@ -407,6 +413,37 @@ function OverlayHostContent({
         />
       );
   }
+}
+
+function ToolViewOverlay({
+  store,
+  target,
+  columns,
+  maxHeightRows,
+  fallbackWorkspaceRoot,
+  onClose,
+  onNavigate,
+}: {
+  store: SessionStore;
+  target: ToolViewTarget;
+  columns: number;
+  maxHeightRows: number;
+  fallbackWorkspaceRoot: AbsolutePath;
+  onClose: () => void;
+  onNavigate: (target: ToolViewTarget) => void;
+}): React.JSX.Element {
+  const transcript = useActiveSessionTranscript(store, true);
+  return (
+    <LazyToolCallViewer
+      session={transcript}
+      target={target}
+      columns={columns}
+      maxHeightRows={maxHeightRows}
+      workspaceRoot={transcript?.cwd || fallbackWorkspaceRoot}
+      onClose={onClose}
+      onNavigate={onNavigate}
+    />
+  );
 }
 
 export function SuspenseEscFallback({ onClose }: { onClose: () => void }): null {

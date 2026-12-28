@@ -1,106 +1,83 @@
-import React from "react";
 import { Box, Text } from "ink";
+import React from "react";
 import type { AvailableCommand } from "../types/acp.js";
 import { ActivityDock } from "./ActivityDock.js";
-import { ChatStream } from "./ChatStream.js";
 import { ErrorBanner, NoSessionBanner, noSessionBannerRows } from "./ErrorBanner.js";
 import { Footer } from "./Footer.js";
 import { formatWorkspaceFolderName } from "./Header.js";
 import { QueuedPrompts } from "./QueuedPrompts.js";
 import { ThemeProvider } from "./theme.js";
-import { WelcomeSetup } from "./WelcomeSetup.js";
 import { Welcome } from "./Welcome.js";
+import { WelcomeSetup } from "./WelcomeSetup.js";
+import { useAppActions } from "./app/app-context.js";
+import { ChatTranscriptArea } from "./app/ChatTranscriptArea.js";
 import { MainPrompt } from "./app/MainPrompt.js";
 import type { Overlay } from "./app/overlay.js";
 import { OverlayHost } from "./app/OverlayHost.js";
-import { TranscriptSearchHost } from "./app/TranscriptSearchHost.js";
-import { loadAskQuestionPicker, loadPermissionModal, type AppViewModel } from "./app/use-app-controller.js";
+import { type AppControllerState, loadAskQuestionPicker, loadPermissionModal } from "./app/use-app-controller.js";
 import { promptRestRows } from "./app/use-layout-budget.js";
 
 const LazyAskQuestionPicker = React.lazy(loadAskQuestionPicker);
 const LazyPermissionModal = React.lazy(loadPermissionModal);
 const EMPTY_COMMANDS: AvailableCommand[] = [];
 
-export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
+export interface AppViewProps {
+  readonly sessionSlice: AppControllerState["sessionSlice"];
+  readonly chromeSlice: AppControllerState["chromeSlice"];
+  readonly layoutSlice: AppControllerState["layoutSlice"];
+  readonly overlaySlice: AppControllerState["overlaySlice"];
+  readonly promptSlice: AppControllerState["promptSlice"];
+}
+
+export function AppView({
+  sessionSlice,
+  chromeSlice,
+  layoutSlice,
+  overlaySlice,
+  promptSlice,
+}: AppViewProps): React.JSX.Element {
+  const ctx = useAppActions();
   const {
-    store,
-    client,
-    workspaceRoot,
-    launchFolder,
+    chrome,
+    agentMeta,
+    activity,
     sessionFolder,
-    mouseEnabled,
-    columns,
-    rows,
-    activeSession,
     activeAccentColor,
     activeMascotState,
-    banner,
-    bannerHeight,
-    footerNotice,
-    overlay,
-    interaction,
-    overlayHandlers,
-    sessionsRows,
-    imagesSupported,
-    editDraft,
-    localConfig,
     localMeta,
     persistedSessions,
-    onRemovePersistedSession,
-    activeAutoCompact,
-    quotaState,
-    remoteControl,
-    remoteStatus,
-    newSessionDefaults,
-    statsStore,
-    appVersion,
-    agyVersion,
-    localHistoryStore,
-    themeModelId,
-    themeEffort,
-    themeBackground,
-    themeColorblind,
     orchestratorPair,
-    effortBorderLabel,
-    headerScrollsWithChat,
-    headerElement,
-    hasMessages,
-    layout,
-    queueRows,
-    activeQueue,
-    queuePaused,
-    liveBuilders,
     orchestratorStatus,
-    backgroundAttention,
+    hasMessages,
     isTurnRunning,
     hasActiveBackgroundTasks,
+    activeTurnId,
     pendingPermission,
     permissionDetailLines,
     pendingAskQuestion,
     pendingAskQuestions,
-    searching,
-    transcript,
-    promptInputRef,
-    askQuestionRef,
-    promptBoxRef,
-    sharedPromptProps,
-    actions,
-    submission,
-    localCommands,
-    showStatusNotice,
-    handleCopySelection,
-    readCanHandlePromptInput,
-    readIsTurnRunning,
-    consumeSearchKey,
-    handleShellActiveChange,
-    chordController,
-    handlePromptEscape,
-    handleRunLocalCommand,
-    handleSelectPermission,
-    handleCancelPermission,
-    handleSubmitAskQuestion,
-    handleDismissAskQuestion,
-  } = vm;
+  } = sessionSlice;
+  const {
+    localConfig,
+    activeAutoCompact,
+    quotaState,
+    remoteStatus,
+    newSessionDefaults,
+    themeModelId,
+    themeEffort,
+    themeBackground,
+    themeColorblind,
+    effortBorderLabel,
+    headerScrollsWithChat,
+    headerElement,
+    backgroundAttention,
+    banner,
+    bannerHeight,
+    footerNotice,
+  } = chromeSlice;
+  const { columns, rows, sessionsRows, layout, queueRows, promptBoxRef } = layoutSlice;
+  const { overlay, interaction, searchActive } = overlaySlice;
+  const { sharedPromptProps, activeQueue, queuePaused, shellSessions } = promptSlice;
 
   const exitNoticeLine = footerNotice ? (
     <Box flexShrink={0} paddingX={1}>
@@ -115,12 +92,12 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
         rows={rows}
         config={localConfig}
         modelId={themeModelId}
-        detectedBackground={vm.detectedBackground}
+        detectedBackground={ctx.detectedBackground}
         firstLaunch={overlay.firstLaunch}
         notice={footerNotice}
         onFinish={(patch) => {
-          vm.closeOverlayKeepBanner();
-          if (patch) overlayHandlers.onUpdateConfig(patch);
+          ctx.closeOverlayKeepBanner();
+          if (patch) ctx.overlayHandlers.onUpdateConfig(patch);
         }}
       />
     ) : null;
@@ -128,35 +105,37 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
   const renderOverlay = (open: Overlay): React.JSX.Element | null =>
     open.kind === "setup" ? null : (
       <OverlayHost
-        imagesSupported={imagesSupported}
-        editDraft={editDraft}
+        imagesSupported={ctx.imagesSupported}
+        editDraft={ctx.editDraft}
         overlay={open}
-        session={activeSession}
-        store={store}
-        client={client}
-        workspaceRoot={workspaceRoot}
-        launchFolder={launchFolder}
+        session={chrome}
+        store={ctx.store}
+        client={ctx.client}
+        workspaceRoot={ctx.workspaceRoot}
+        launchFolder={ctx.launchFolder}
         columns={columns}
         sessionsRows={sessionsRows}
         mascotState={activeMascotState}
-        mouseEnabled={mouseEnabled}
+        mouseEnabled={ctx.mouseEnabled}
         overlayBudgetRows={layout.overlayBudgetRows}
         hasMessages={hasMessages}
         localConfig={localConfig}
         localMeta={localMeta}
         persistedSessions={persistedSessions}
-        onRemovePersistedSession={onRemovePersistedSession}
+        onRemovePersistedSession={ctx.onRemovePersistedSession}
         accentColor={activeAccentColor}
         launchAutoCompact={activeAutoCompact}
         quotaState={quotaState}
-        remoteControl={remoteControl}
+        remoteControl={ctx.remoteControl}
         remoteStatus={remoteStatus}
         newSessionDefaults={newSessionDefaults}
-        statsStore={statsStore}
-        appVersion={appVersion}
-        agyVersion={agyVersion}
-        localHistoryStore={localHistoryStore}
-        handlers={overlayHandlers}
+        statsStore={ctx.statsStore}
+        appVersion={ctx.appVersion}
+        agyVersion={ctx.agyVersion}
+        agentInfo={agentMeta.agentInfo}
+        accountTier={agentMeta.accountTier}
+        localHistoryStore={ctx.localHistoryStore}
+        handlers={ctx.overlayHandlers}
       />
     );
 
@@ -177,7 +156,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
     );
   }
 
-  if (!activeSession) {
+  if (!chrome) {
     return (
       <ThemeProvider modelId="" effort={undefined} background={themeBackground} colorblind={themeColorblind}>
         <Box flexDirection="column" width={columns} height={rows}>
@@ -189,7 +168,7 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
             <MainPrompt
               shared={sharedPromptProps}
               disabled={!interaction.promptActive}
-              readCanHandleInput={readCanHandlePromptInput}
+              readCanHandleInput={ctx.readCanHandlePromptInput}
               isTurnRunning={false}
               availableCommands={EMPTY_COMMANDS}
               maxRows={Math.max(
@@ -203,6 +182,99 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
       </ThemeProvider>
     );
   }
+
+  const welcomeSlot = (
+    <Welcome
+      modelId={chrome.modelId}
+      modelName={chrome.availableModels.find((m) => m.modelId === chrome.modelId)?.name}
+      effort={chrome.thoughtLevel}
+      availableModels={chrome.availableModels}
+      {...(orchestratorPair ? { orchestratorPair } : {})}
+      workspaceName={formatWorkspaceFolderName(chrome.cwd)}
+      columns={columns}
+      mascotState={activeMascotState}
+      showMascot={true}
+      mouseEnabled={ctx.mouseEnabled}
+      showModelLine={layout.headerMode === "line" || layout.headerMode === "hidden"}
+    />
+  );
+
+  const middleSlot = (
+    <>
+      {interaction.renderOverlay !== null ? (
+        renderOverlay(interaction.renderOverlay)
+      ) : interaction.renderPermission && pendingPermission !== null ? (
+        <React.Suspense fallback={null}>
+          <LazyPermissionModal
+            permission={pendingPermission}
+            detailLines={permissionDetailLines}
+            maxDetailRows={layout.permissionDetailRows}
+            form={layout.permissionForm}
+            columns={columns}
+            rows={rows}
+            hasPromptDraft={ctx.promptInputRef.current?.hasDraft() ?? false}
+            onSelect={ctx.handleSelectPermission}
+            onCancel={ctx.handleCancelPermission}
+          />
+        </React.Suspense>
+      ) : interaction.renderAskQuestion && pendingAskQuestion !== null ? (
+        <React.Suspense fallback={null}>
+          <LazyAskQuestionPicker
+            ref={ctx.askQuestionRef}
+            key={`ask-${chrome.sessionId}`}
+            questionId={pendingAskQuestion.id}
+            questions={pendingAskQuestion.questions}
+            maxHeightRows={layout.overlayBudgetRows}
+            columns={columns}
+            onSubmit={(answerText, questionId) =>
+              ctx.handleSubmitAskQuestion(answerText, chrome.sessionId, questionId ?? pendingAskQuestion.id)
+            }
+            onDismiss={(questionId) =>
+              ctx.handleDismissAskQuestion(chrome.sessionId, questionId ?? pendingAskQuestion.id)
+            }
+          />
+        </React.Suspense>
+      ) : null}
+
+      {activity ? (
+        <ActivityDock
+          session={activity}
+          liveBuilders={activity.liveBuilders}
+          maxRows={layout.dockMaxRows - queueRows}
+          {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
+        />
+      ) : null}
+
+      <QueuedPrompts prompts={activeQueue} paused={queuePaused} maxRows={queueRows} />
+    </>
+  );
+
+  const promptSlot = (
+    <MainPrompt
+      shared={sharedPromptProps}
+      disabled={!interaction.promptActive}
+      readCanHandleInput={ctx.readCanHandlePromptInput}
+      readIsTurnRunning={ctx.readIsTurnRunning}
+      consumePriorKey={ctx.consumeSearchKey}
+      onShellActiveChange={ctx.handleShellActiveChange}
+      chordController={ctx.chordController}
+      isTurnRunning={isTurnRunning}
+      availableCommands={chrome.availableCommands}
+      accentColor={activeAccentColor}
+      {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
+      maxRows={layout.promptMaxRows}
+      onForceSend={ctx.onForceSend}
+      onSubmitEmpty={ctx.onSubmitEmpty}
+      onRecallQueued={ctx.onRecallQueued}
+      onCycleMode={ctx.onCycleMode}
+      chordKeys={interaction.chordEnabled}
+      turnKey={activeTurnId}
+      onNotice={ctx.showStatusNotice}
+      shellSessions={shellSessions}
+      onRunCommand={ctx.handleRunLocalCommand}
+      onEscape={ctx.handlePromptEscape}
+    />
+  );
 
   return (
     <ThemeProvider
@@ -230,124 +302,31 @@ export function AppView({ vm }: { vm: AppViewModel }): React.JSX.Element {
 
           {banner ? <ErrorBanner banner={banner} columns={columns} oneLine={layout.bannerForm === "line"} /> : null}
 
-          {hasMessages ? (
-            <ChatStream
-              key={activeSession.sessionId}
-              entries={activeSession.entries}
-              activeTurn={activeSession.activeTurn}
-              hideTrailingChoices={pendingAskQuestions !== null}
-              headerNode={headerScrollsWithChat ? headerElement : undefined}
-              scrollKeysActive={interaction.scrollKeysActive}
-              mouseScrollActive={interaction.mouseScrollActive}
-              workspaceRoot={sessionFolder}
-              fileIcons={localConfig.fileIcons}
-              chatDetail={localConfig.chatDetail}
-              ref={transcript.stream}
-              match={transcript.match}
-              transcriptExpanded={transcript.expanded}
-              expansionOverrides={transcript.overrides}
-              columns={columns}
-              onCopySelection={handleCopySelection}
-            />
-          ) : (
-            <Welcome
-              modelId={activeSession.modelId}
-              modelName={activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name}
-              effort={activeSession.thoughtLevel}
-              availableModels={activeSession.availableModels}
-              {...(orchestratorPair ? { orchestratorPair } : {})}
-              workspaceName={formatWorkspaceFolderName(activeSession.cwd)}
-              columns={columns}
-              mascotState={activeMascotState}
-              showMascot={true}
-              mouseEnabled={mouseEnabled}
-              showModelLine={layout.headerMode === "line" || layout.headerMode === "hidden"}
-            />
-          )}
-
-          {interaction.renderOverlay !== null ? (
-            renderOverlay(interaction.renderOverlay)
-          ) : interaction.renderPermission && pendingPermission !== null ? (
-            <React.Suspense fallback={null}>
-              <LazyPermissionModal
-                permission={pendingPermission}
-                detailLines={permissionDetailLines}
-                maxDetailRows={layout.permissionDetailRows}
-                form={layout.permissionForm}
-                columns={columns}
-                rows={rows}
-                hasPromptDraft={promptInputRef.current?.hasDraft() ?? false}
-                onSelect={handleSelectPermission}
-                onCancel={handleCancelPermission}
-              />
-            </React.Suspense>
-          ) : interaction.renderAskQuestion && pendingAskQuestion !== null ? (
-            <React.Suspense fallback={null}>
-              <LazyAskQuestionPicker
-                ref={askQuestionRef}
-                key={`ask-${activeSession.sessionId}`}
-                questionId={pendingAskQuestion.id}
-                questions={pendingAskQuestion.questions}
-                maxHeightRows={layout.overlayBudgetRows}
-                columns={columns}
-                onSubmit={(answerText, questionId) =>
-                  handleSubmitAskQuestion(answerText, activeSession.sessionId, questionId ?? pendingAskQuestion.id)
-                }
-                onDismiss={(questionId) =>
-                  handleDismissAskQuestion(activeSession.sessionId, questionId ?? pendingAskQuestion.id)
-                }
-              />
-            </React.Suspense>
-          ) : null}
-
-          <ActivityDock
-            session={activeSession}
-            liveBuilders={liveBuilders}
-            maxRows={layout.dockMaxRows - queueRows}
-            {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
-          />
-
-          <QueuedPrompts prompts={activeQueue} paused={queuePaused} maxRows={queueRows} />
-
-          <TranscriptSearchHost
-            controller={transcript}
-            active={interaction.transcriptShortcutsActive}
+          <ChatTranscriptArea
+            sessionFolder={sessionFolder}
+            hasMessages={hasMessages}
+            hideTrailingChoices={pendingAskQuestions !== null}
+            headerNode={headerScrollsWithChat ? headerElement : undefined}
+            scrollKeysActive={interaction.scrollKeysActive}
+            mouseScrollActive={interaction.mouseScrollActive}
+            searchActive={searchActive}
+            transcriptShortcutsActive={interaction.transcriptShortcutsActive}
+            fileIcons={localConfig.fileIcons}
+            chatDetail={localConfig.chatDetail}
             columns={columns}
+            promptBoxRef={promptBoxRef}
+            welcomeSlot={welcomeSlot}
+            middleSlot={middleSlot}
+            promptSlot={promptSlot}
           />
-          <Box ref={promptBoxRef} display={searching ? "none" : "flex"} flexDirection="column" flexShrink={0}>
-            <MainPrompt
-              shared={sharedPromptProps}
-              disabled={!interaction.promptActive}
-              readCanHandleInput={readCanHandlePromptInput}
-              readIsTurnRunning={readIsTurnRunning}
-              consumePriorKey={consumeSearchKey}
-              onShellActiveChange={handleShellActiveChange}
-              chordController={chordController}
-              isTurnRunning={isTurnRunning}
-              availableCommands={activeSession.availableCommands}
-              accentColor={activeAccentColor}
-              {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
-              maxRows={layout.promptMaxRows}
-              onForceSend={submission.handleForceSend}
-              onSubmitEmpty={submission.handleSubmitEmpty}
-              onRecallQueued={submission.handleRecallQueued}
-              onCycleMode={actions.cycleMode}
-              chordKeys={interaction.chordEnabled}
-              turnKey={activeSession.activeTurn?.id ?? null}
-              onNotice={showStatusNotice}
-              shellSessions={localCommands.sessions}
-              onRunCommand={handleRunLocalCommand}
-              onEscape={handlePromptEscape}
-            />
-          </Box>
         </Box>
 
         {interaction.showSetup ? null : (
           <Footer
-            modeId={activeSession.modeId}
-            availableModes={activeSession.availableModes}
-            contextUsage={activeSession.contextUsage}
-            modelId={activeSession.modelId}
+            modeId={chrome.modeId}
+            availableModes={chrome.availableModes}
+            contextUsage={chrome.contextUsage}
+            modelId={chrome.modelId}
             notice={footerNotice}
             isTurnRunning={isTurnRunning}
             hasActiveBackgroundTasks={hasActiveBackgroundTasks}

@@ -18,6 +18,27 @@ const STATUS_LABELS: Record<SessionStatus, string> = {
   error: "Error",
 };
 
+export type StatusTabSession = Pick<
+  SessionState,
+  | "sessionId"
+  | "cwd"
+  | "title"
+  | "firstPrompt"
+  | "status"
+  | "errorMessage"
+  | "modelId"
+  | "thoughtLevel"
+  | "modeId"
+  | "availableModels"
+  | "availableThoughtLevels"
+  | "availableModes"
+  | "additionalDirectories"
+  | "role"
+  | "orchestratorLink"
+> & {
+  readonly entries?: SessionState["entries"];
+};
+
 export function StatusTabView({
   session,
   overrideTitle,
@@ -30,7 +51,7 @@ export function StatusTabView({
   orchestratorText,
   contentBudget,
 }: {
-  session: SessionState | null;
+  session: StatusTabSession | null;
   overrideTitle?: string;
   launchFolder: string;
   appVersion?: string;
@@ -45,7 +66,7 @@ export function StatusTabView({
     ? resolveSessionDisplayTitle({
         sessionId: session.sessionId,
         title: session.title,
-        firstPrompt: getFirstUserPrompt(session.entries),
+        firstPrompt: session.firstPrompt ?? (session.entries ? getFirstUserPrompt(session.entries) : undefined),
         overrideTitle,
       })
     : null;

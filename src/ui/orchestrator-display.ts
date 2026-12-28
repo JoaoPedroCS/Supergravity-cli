@@ -48,7 +48,7 @@ export function formatOrchestratorPairLabel(
 }
 
 export function buildOrchestratorArtPair(
-  activeSession: SessionState | null,
+  activeSession: Pick<SessionState, "role" | "modelId" | "thoughtLevel"> | null,
   config: OrchestratorConfig | undefined,
 ): OrchestratorArtPair | undefined {
   if (!activeSession || activeSession.role !== "planner") {
@@ -64,7 +64,10 @@ export function buildOrchestratorArtPair(
 
 export function buildOrchestratorFooterStatus(options: {
   config: OrchestratorConfig | undefined;
-  activeSession: SessionState | null;
+  activeSession: Pick<
+    SessionState,
+    "sessionId" | "role" | "modelId" | "thoughtLevel" | "availableModels" | "orchestratorLink"
+  > | null;
   orchestrator: OrchestratorManager | undefined;
 }): OrchestratorFooterStatus | undefined {
   const { config, activeSession, orchestrator } = options;
@@ -92,7 +95,10 @@ export function buildOrchestratorFooterStatus(options: {
   };
 }
 
-export function describeOrchestratorLink(session: SessionState | null, enabled: boolean): string | null {
+export function describeOrchestratorLink(
+  session: Pick<SessionState, "role" | "orchestratorLink"> | null,
+  enabled: boolean,
+): string | null {
   if (!session || (session.role !== "planner" && session.orchestratorLink === undefined)) {
     return null;
   }
@@ -110,7 +116,7 @@ export function describeOrchestratorLink(session: SessionState | null, enabled: 
 }
 
 export function buildLiveBuilders(options: {
-  activeSession: SessionState | null;
+  activeSession: Pick<SessionState, "sessionId" | "role" | "backgroundTasks" | "availableModels"> | null;
   orchestrator: OrchestratorManager | undefined;
   store: SessionStore;
 }): LiveBuilderItem[] {

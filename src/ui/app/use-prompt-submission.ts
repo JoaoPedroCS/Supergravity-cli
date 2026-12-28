@@ -45,7 +45,6 @@ export function recordPromptHistory(
 export interface PromptSubmissionDeps {
   store: SessionStore;
   client: AcpClientLike;
-  activeSessionRef: React.RefObject<SessionState | null>;
   localConfigRef: React.RefObject<LocalConfig>;
   newSessionDefaultsRef: React.RefObject<NewSessionDefaults>;
   workspaceRoot: WorkspaceRoot;
@@ -87,7 +86,6 @@ export interface PromptSubmissionActions {
 export function usePromptSubmission({
   store,
   client,
-  activeSessionRef,
   localConfigRef,
   newSessionDefaultsRef,
   workspaceRoot,
@@ -120,7 +118,7 @@ export function usePromptSubmission({
   }, []);
 
   const sendInitPrompt = useCallback(() => {
-    const session = activeSessionRef.current;
+    const session = store.getActiveSession();
     if (!session) {
       return;
     }
@@ -133,7 +131,7 @@ export function usePromptSubmission({
         setBannerError(`Failed to send /init: ${errorMessage(error)}`);
       }
     });
-  }, [activeSessionRef, client, setBannerError]);
+  }, [store, client, setBannerError]);
 
   const restartBackend = useCallback(() => {
     if (!client.restart) {
@@ -151,7 +149,7 @@ export function usePromptSubmission({
         if (!mountedRef.current) return;
         onAutoCompactApplied?.(nextAutoCompact);
         showStatusNotice("Restarted agy acp");
-        const activeId = activeSessionRef.current?.sessionId;
+        const activeId = store.getActiveSession()?.sessionId;
         if (activeId) {
           store.appendSystemMessage(activeId, "Restarted agy acp.");
         }
@@ -162,7 +160,6 @@ export function usePromptSubmission({
         }
       });
   }, [
-    activeSessionRef,
     client,
     hasLocalConfigStore,
     launchAutoCompact,
@@ -303,7 +300,7 @@ export function usePromptSubmission({
 
   const dispatchUserPrompt = useCallback(
     (text: string, attachments: PromptAttachments | undefined, force: boolean) => {
-      const session = activeSessionRef.current;
+      const session = store.getActiveSession();
       const sessionId = session?.sessionId ?? null;
       const interrupt = force ? interruptRef.current : null;
       if (force) interruptRef.current = null;
@@ -379,7 +376,6 @@ export function usePromptSubmission({
       void sendPromptNow(sessionId, text, attachments, true);
     },
     [
-      activeSessionRef,
       store,
       setBannerError,
       buildSlashContext,
@@ -409,12 +405,12 @@ export function usePromptSubmission({
   );
 
   const handleSubmitEmpty = useCallback(() => {
-    const sessionId = activeSessionRef.current?.sessionId;
+    const sessionId = store.getActiveSession()?.sessionId;
     if (sessionId) promptQueue.resume(sessionId);
-  }, [activeSessionRef, promptQueue.resume]);
+  }, [store, promptQueue.resume]);
 
   const handleRecallQueued = useCallback((): boolean => {
-    const sessionId = activeSessionRef.current?.sessionId;
+    const sessionId = store.getActiveSession()?.sessionId;
     if (!sessionId) return false;
     const last = promptQueue.popLast(sessionId);
     if (!last) return false;
@@ -424,14 +420,12 @@ export function usePromptSubmission({
     });
     if (!restored) promptQueue.enqueue(sessionId, last);
     return true;
-  }, [activeSessionRef, promptInputRef, promptQueue.popLast, promptQueue.enqueue]);
+  }, [store, promptInputRef, promptQueue.popLast, promptQueue.enqueue]);
 
   const handleCancelTurn = useCallback(
     (targetSessionId?: SessionId) => {
       const session =
-        targetSessionId !== undefined
-          ? (store.getSession(targetSessionId) ?? null)
-          : (store.getActiveSession() ?? activeSessionRef.current);
+        targetSessionId !== undefined ? (store.getSession(targetSessionId) ?? null) : store.getActiveSession();
       if (!session || !isSessionTurnRunning(session.status)) {
         return;
       }
@@ -452,23 +446,13 @@ export function usePromptSubmission({
         void client.orchestrator?.cancelChildrenOf(sessionId).catch(() => {});
       }
     },
-    [
-      activeSessionRef,
-      client,
-      promptQueue.clearPendingForceSend,
-      promptQueue.peekHead,
-      setBannerError,
-      showStatusNotice,
-      store,
-    ],
+    [client, promptQueue.clearPendingForceSend, promptQueue.peekHead, setBannerError, showStatusNotice, store],
   );
 
   const handleCancelBackgroundTasks = useCallback(
     (targetSessionId?: SessionId): boolean => {
       const session =
-        targetSessionId !== undefined
-          ? (store.getSession(targetSessionId) ?? null)
-          : (store.getActiveSession() ?? activeSessionRef.current);
+        targetSessionId !== undefined ? (store.getSession(targetSessionId) ?? null) : store.getActiveSession();
       if (!session || isSessionTurnRunning(session.status) || !hasActiveBackgroundTasks(session)) {
         return false;
       }
@@ -477,15 +461,15 @@ export function usePromptSubmission({
       void client.orchestrator?.cancelChildrenOf(session.sessionId).catch(() => {});
       return true;
     },
-    [activeSessionRef, client, setBannerError, showStatusNotice, store],
+    [client, setBannerError, showStatusNotice, store],
   );
 
   const handleOpenHelp = useCallback(() => {
     const slash: ParsedSlashCommand = { name: "help", args: "", raw: "/help" };
     setBannerError(null);
-    const session = activeSessionRef.current;
+    const session = store.getActiveSession();
     dispatchSlash(buildSlashContext(session), slash);
-  }, [activeSessionRef, setBannerError, buildSlashContext]);
+  }, [store, setBannerError, buildSlashContext]);
 
   const runSessionlessSlash = useCallback(
     (slash: ParsedSlashCommand) => {

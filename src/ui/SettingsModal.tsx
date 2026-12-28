@@ -7,7 +7,6 @@ import type { QuotaViewState } from "../acp/quota.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { resolveOrchestratorConfig, type LocalConfig, type LocalConfigPatch } from "../store/local-config.js";
 import { summarizeStats, type LocalStatsStore, type StatsRange, type TurnStatRecord } from "../store/local-stats.js";
-import type { SessionState } from "../types/acp.js";
 import { useStatsTurns } from "./app/use-store-snapshots.js";
 import { describeOrchestratorLink } from "./orchestrator-display.js";
 import { KeyHints, type KeyHint } from "./KeyHints.js";
@@ -18,14 +17,16 @@ import { resolveOuterLayout } from "./settings/outer-layout.js";
 import { ConfigTabView } from "./settings/ConfigTab.js";
 import { useConfigTab } from "./settings/use-config-tab.js";
 import { StatsTabView } from "./settings/StatsTab.js";
-import { StatusTabView } from "./settings/StatusTab.js";
+import { StatusTabView, type StatusTabSession } from "./settings/StatusTab.js";
 import { UsageTabView, type UsageTabSession } from "./settings/UsageTab.js";
 
 export type SettingsTab = "status" | "config" | "usage" | "stats";
 
+export type SettingsModalSession = StatusTabSession & UsageTabSession;
+
 export interface SettingsModalProps {
   initialTab: SettingsTab;
-  session: SessionState | null;
+  session: SettingsModalSession | null;
   overrideTitle?: string;
   launchFolder: string;
   appVersion?: string;

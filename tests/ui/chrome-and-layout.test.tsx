@@ -38,6 +38,21 @@ import { App } from "../../src/ui/App.js";
 import { PromptInput } from "../../src/ui/PromptInput.js";
 import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
+import { useSessionController } from "../../src/ui/app/use-session-controller.js";
+import {
+  useActiveSessionActivity,
+  useActiveSessionChrome,
+  useActiveSessionTranscript,
+  useActiveSessionTurnStatus,
+  useOrchestratorFooterStatus,
+  useSessionCheckout,
+  useSessionLocalMeta,
+  type ActiveSessionActivity,
+  type ActiveSessionChrome,
+  type ActiveSessionTranscript,
+  type ActiveSessionTurnStatus,
+  type SessionLocalMetaSlice,
+} from "../../src/ui/app/use-store-snapshots.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
@@ -111,10 +126,6 @@ import {
 import type { Overlay } from "../../src/ui/app/overlay.js";
 
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
-const tick = (ms: number) =>
-  act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -239,11 +250,11 @@ function useAppHarness() {
       if (dir) fs.rmSync(dir, { recursive: true, force: true });
       expect(server.invariantErrors).toEqual([]);
     });
-    const send = async (keys: string, waitMs = 120) => {
+    const send = async (keys: string) => {
       await act(async () => {
         tty.stdin.write(keys);
       });
-      if (waitMs > 0) await tick(waitMs);
+      await flushMicrotasks();
     };
     return { ...tty, store, sessionId, send };
   };
@@ -551,11 +562,11 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
         const headerTop = lines[0];
         expect(lines.slice(0, 6).join("\n")).toContain("Supergravity");
         expect(frame).not.toMatch(/Message 1\b/);
-        for (let i = 0; i < 10; i += 1) await h.send("\u001b[5~", 30);
+        for (let i = 0; i < 10; i += 1) await h.send("\u001b[5~");
         const up = expectChrome(await waitForFrame(h.getLastFrame, (f) => /Message 1\b/.test(f)), 100, 31);
         expect(up[0]).toBe(headerTop);
         expect(up.slice(0, 6).join("\n")).toContain("Supergravity");
-        for (let i = 0; i < 10; i += 1) await h.send("\u001b[6~", 30);
+        for (let i = 0; i < 10; i += 1) await h.send("\u001b[6~");
         const down = expectChrome(await waitForFrame(h.getLastFrame, (f) => f.includes("Reply 20")), 100, 31);
         expect(down[0]).toBe(headerTop);
         expect(down.join("\n")).toContain("Reply 20");
@@ -608,7 +619,7 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
         row.setup!(h.store, h.sessionId);
       });
     }
-    for (const keys of row.keys ?? []) await h.send(keys, 40);
+    for (const keys of row.keys ?? []) await h.send(keys);
     const frame = await waitForFrame(h.getLastFrame, (f) => f.includes(row.waitFor));
     const lines =
       row.config?.chrome === "compact"
@@ -748,8 +759,8 @@ describe("background attention (real <App />)", () => {
       vi.setSystemTime(time);
       await act(async () => {
         change();
-        for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
       });
+      await flushMicrotasks();
     };
     return { store, ids, alerts, tty, at };
   }
@@ -2172,7 +2183,6 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
     const actions = useSessionActions({
       client,
       store,
-      activeSession,
       setBannerError: noop,
       closeOverlay: noop,
       updateConfig: config.updateConfig,
@@ -3375,11 +3385,17 @@ describe("agent-supplied names and errors on screen", () => {
     });
     await act(async () => inst.stdin.write("go"));
     await act(async () => inst.stdin.write("\r"));
-    await flushMicrotasks();
-    await new Promise((r) => setTimeout(r, 300));
+    await waitForFrame(
+      () => inst.lastFrame() ?? "",
+      (f) => f.includes("errmsg"),
+    );
+    await act(async () => inst.stdin.write("\u0015"));
     await act(async () => inst.stdin.write("/model"));
     await act(async () => inst.stdin.write("\r"));
-    await new Promise((r) => setTimeout(r, 300));
+    await waitForFrame(
+      () => inst.lastFrame() ?? "",
+      (f) => f.includes("Select model") || f.includes("modelname"),
+    );
     const frames = inst.frames.join("\n");
     expect(frames).toContain("errmsg");
     expect(frames).not.toMatch(/\u001b\]52|\u001b\]8;;http|\u001b\[8m/);
@@ -4394,5 +4410,275 @@ describe("interaction state machine and ownership", () => {
       runModel(modelRunOptions({ numRuns: 1 }));
       expect(traces[0]).toEqual(firstTrace);
     }
+  });
+});
+
+describe("cached store snapshot selectors", () => {
+  it("keeps non-transcript snapshots referentially stable across text deltas while updating on selected changes, null, switch, and store swap", async () => {
+    const storeA = new SessionStore({ badgeThrottleMs: 0 });
+    const storeB = new SessionStore({ badgeThrottleMs: 0 });
+    const s1 = sid("sel-1");
+    const s2 = sid("sel-2");
+    const s3 = sid("sel-3");
+
+    storeA.upsertSession(createSessionState(s1, absPath("/workspace/a")));
+    storeA.upsertSession(createSessionState(s2, absPath("/workspace/a")));
+    storeA.setActiveSession(s1);
+
+    storeB.upsertSession(createSessionState(s3, absPath("/workspace/b")));
+    storeB.setActiveSession(s3);
+
+    const latest: {
+      chrome: ActiveSessionChrome | null;
+      activity: ActiveSessionActivity | null;
+      turnStatus: ActiveSessionTurnStatus | null;
+      transcript: ActiveSessionTranscript | null;
+      branch: string | undefined;
+      meta: SessionLocalMetaSlice | undefined;
+      orchStatus: ReturnType<typeof useOrchestratorFooterStatus>;
+    } = {
+      chrome: null,
+      activity: null,
+      turnStatus: null,
+      transcript: null,
+      branch: undefined,
+      meta: undefined,
+      orchStatus: undefined,
+    };
+    let chromeRenders = 0;
+    let transcriptRenders = 0;
+
+    function ChromeProbe({ store }: { store: SessionStore }): React.JSX.Element {
+      chromeRenders += 1;
+      latest.chrome = useActiveSessionChrome(store);
+      latest.activity = useActiveSessionActivity(store);
+      latest.turnStatus = useActiveSessionTurnStatus(store);
+      latest.branch = useSessionCheckout(store, latest.chrome?.cwd);
+      latest.meta = useSessionLocalMeta(store, latest.chrome?.sessionId ?? null);
+      latest.orchStatus = useOrchestratorFooterStatus(store, undefined, undefined, latest.chrome);
+      return React.createElement(Box);
+    }
+
+    function TranscriptProbe({ store, enabled }: { store: SessionStore; enabled: boolean }): React.JSX.Element {
+      transcriptRenders += 1;
+      latest.transcript = useActiveSessionTranscript(store, enabled);
+      return React.createElement(Box);
+    }
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        React.createElement(
+          Box,
+          null,
+          React.createElement(ChromeProbe, { store: storeA }),
+          React.createElement(TranscriptProbe, { store: storeA, enabled: true }),
+        ),
+      );
+    });
+
+    await act(async () => {
+      storeA.beginTurn(s1, "Hello");
+    });
+
+    const chromeBefore = latest.chrome;
+    const activityBefore = latest.activity;
+    const turnStatusBefore = latest.turnStatus;
+    const transcriptBefore = latest.transcript;
+    const rendersBefore = chromeRenders;
+    const transcriptRendersBefore = transcriptRenders;
+
+    await act(async () => {
+      for (let i = 0; i < 8; i += 1) {
+        storeA.applySessionUpdate(s1, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `delta-${i} ` },
+        });
+      }
+    });
+
+    expect(latest.chrome).toBe(chromeBefore);
+    expect(latest.activity).toBe(activityBefore);
+    expect(latest.turnStatus).toBe(turnStatusBefore);
+    expect(chromeRenders).toBe(rendersBefore);
+    expect(latest.transcript).not.toBe(transcriptBefore);
+    expect(latest.transcript?.activeTurn?.text).toContain("delta-7");
+    expect(transcriptRenders).toBeGreaterThan(transcriptRendersBefore);
+    expect(latest.orchStatus).toBeUndefined();
+    expect(latest.branch).toBeUndefined();
+
+    await act(async () => {
+      storeA.setAgentInfo({
+        version: "1.5.25",
+        authMethods: [],
+        canLogout: false,
+        sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+      });
+    });
+    expect(latest.chrome).not.toBe(chromeBefore);
+    expect(latest.chrome?.agentInfoVersion).toBe("1.5.25");
+
+    const activityBeforeSteps = latest.activity;
+    await act(async () => {
+      storeA.applySessionUpdate(s1, {
+        sessionUpdate: "plan",
+        entries: [{ content: "Step one", status: "in_progress", priority: "high" }],
+      });
+    });
+    expect(latest.activity).not.toBe(activityBeforeSteps);
+    expect(latest.activity?.taskSteps).toHaveLength(1);
+
+    const metaBefore = latest.meta;
+    await act(async () => {
+      storeA.setSessionLocalTitle(s1, "Renamed");
+    });
+    expect(latest.meta).not.toBe(metaBefore);
+    expect(latest.meta?.title).toBe("Renamed");
+
+    await act(async () => {
+      storeA.setActiveSession(s2);
+    });
+    expect(latest.chrome?.sessionId).toBe(s2);
+
+    await act(async () => {
+      storeA.removeSession(s1);
+      storeA.removeSession(s2);
+    });
+    expect(latest.chrome).toBeNull();
+    expect(latest.activity).toBeNull();
+    expect(latest.turnStatus).toBeNull();
+    expect(latest.transcript).toBeNull();
+
+    await act(async () => {
+      inst.rerender(
+        React.createElement(
+          Box,
+          null,
+          React.createElement(ChromeProbe, { store: storeB }),
+          React.createElement(TranscriptProbe, { store: storeB, enabled: false }),
+        ),
+      );
+    });
+    expect(latest.chrome?.sessionId).toBe(s3);
+    expect(latest.transcript).toBeNull();
+
+    const closedRenders = transcriptRenders;
+    await act(async () => {
+      storeB.beginTurn(s3, "Disabled transcript");
+      storeB.applySessionUpdate(s3, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "ignored while closed" },
+      });
+    });
+    expect(transcriptRenders).toBe(closedRenders);
+
+    storeA.dispose();
+    storeB.dispose();
+  });
+
+  it("owns refreshCheckout per (store, sessionId, cwd) and leaves zero duplicate subscriptions after remount", async () => {
+    const readCheckout = vi.fn(async (cwd: string) => ({
+      kind: "git" as const,
+      cwd,
+      toplevel: cwd,
+      commonDir: `${cwd}/.git`,
+      branch: "main",
+      head: "abc1234",
+    }));
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+    const s1 = sid("rc-1");
+    const s2 = sid("rc-2");
+    store.upsertSession(createSessionState(s1, absPath("/workspace/one")));
+    store.upsertSession(createSessionState(s2, absPath("/workspace/two")));
+    store.setActiveSession(s1);
+
+    const activeListeners = new Set<() => void>();
+    const origSubscribeActive = store.subscribeActive.bind(store);
+    vi.spyOn(store, "subscribeActive").mockImplementation((listener) => {
+      activeListeners.add(listener);
+      const unsub = origSubscribeActive(listener);
+      return () => {
+        activeListeners.delete(listener);
+        unsub();
+      };
+    });
+
+    const noop = () => {};
+    const stubClient = {
+      createSession: async () => s1,
+      listSessions: async () => [],
+      loadSession: async () => {},
+      reloadSession: async () => {},
+      forkSession: async () => s2,
+      addDirectory: async () => {},
+      sendPrompt: async () => {},
+      cancelTurn: async () => {},
+      closeSession: async () => {},
+      setModel: async () => {},
+      setConfigOption: async () => {},
+      resolvePermission: noop,
+      supportsImagePrompts: () => false,
+      isLoggedOut: () => false,
+    };
+
+    function ControllerProbe(): React.JSX.Element {
+      useSessionController({
+        store,
+        client: stubClient,
+        workspaceRoot: wsRoot("/workspace/one"),
+        quotaManager: undefined,
+        openSessionsStore: undefined,
+        orchestratorConfig: undefined,
+        setBannerError: noop,
+        closeOverlayKeepBanner: noop,
+        updateConfig: noop,
+        showStatusNotice: noop,
+        reopenConfigSettings: noop,
+      });
+      return React.createElement(Box);
+    }
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(React.createElement(ControllerProbe));
+    });
+    await flushMicrotasks();
+    expect(readCheckout).toHaveBeenCalledTimes(1);
+    const firstMountListenerCount = activeListeners.size;
+    expect(firstMountListenerCount).toBeGreaterThan(0);
+
+    await act(async () => {
+      store.beginTurn(s1, "stream");
+      for (let i = 0; i < 5; i += 1) {
+        store.applySessionUpdate(s1, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `chunk-${i}` },
+        });
+      }
+    });
+    await flushMicrotasks();
+    expect(readCheckout).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      store.setActiveSession(s2);
+    });
+    await flushMicrotasks();
+    expect(readCheckout).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      inst.unmount();
+    });
+    expect(activeListeners.size).toBe(0);
+
+    await act(async () => {
+      inst = render(React.createElement(ControllerProbe));
+    });
+    expect(activeListeners.size).toBe(firstMountListenerCount);
+
+    await act(async () => {
+      inst.unmount();
+    });
+    expect(activeListeners.size).toBe(0);
+    store.dispose();
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { DOMElement } from "ink";
 import {
   clipContentSelectionToViewport,
@@ -113,12 +113,13 @@ export function useChatMouseSelection({
 }: UseChatMouseSelectionOptions): ChatMouseSelectionResult {
   const [result, setResultState] = useState<ChatMouseSelectionResult>(IDLE_RESULT);
   const resultRef = useRef(result);
-  const setResult = (update: (prev: ChatMouseSelectionResult) => ChatMouseSelectionResult): void => {
+  const setResult = useCallback((update: (prev: ChatMouseSelectionResult) => ChatMouseSelectionResult): void => {
     const next = update(resultRef.current);
     if (next === resultRef.current) return;
     resultRef.current = next;
     setResultState(next);
-  };
+  }, []);
+  const lastCacheKeyRef = useRef(cacheKey);
   const dragRef = useRef<DragState>({ ...IDLE_DRAG });
   const visibleLinesRef = useRef<readonly SelectionLine[] | null>(null);
   const visibleLinesOffsetRef = useRef<number>(scrollOffset);
@@ -139,6 +140,9 @@ export function useChatMouseSelection({
   };
 
   useEffect(() => {
+    if (lastCacheKeyRef.current !== cacheKey) {
+      lastCacheKeyRef.current = cacheKey;
+    }
     visibleLinesRef.current = null;
     const state = dragRef.current;
     if (state.anchor !== null) {
@@ -168,7 +172,7 @@ export function useChatMouseSelection({
         setResult((prev) => reconcileSelectionResult(prev, clipped, nextLines));
       }
     }
-  }, [cacheKey, scrollOffset]);
+  }, [cacheKey, scrollOffset, setResult]);
 
   useEffect(() => {
     if (!enabled || !stdin) {
@@ -375,7 +379,7 @@ export function useChatMouseSelection({
     };
 
     return subscribeSgrMouse(stdin, onData);
-  }, [enabled, stdin, viewportRef]);
+  }, [enabled, stdin, viewportRef, setResult]);
 
   return result;
 }

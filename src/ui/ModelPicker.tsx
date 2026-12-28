@@ -28,8 +28,19 @@ import { ModelListView, type ModelPickerItem } from "./ModelListView.js";
 export type { CustomOrchestratorSelection };
 export const DEFAULT_MAX_VISIBLE_MODELS = 6;
 
+export type ModelPickerSession = Pick<
+  SessionState,
+  | "sessionId"
+  | "modelId"
+  | "thoughtLevel"
+  | "availableModels"
+  | "availableThoughtLevels"
+  | "modelThoughtLevels"
+  | "role"
+>;
+
 export interface ModelPickerProps {
-  session: SessionState;
+  session: ModelPickerSession;
   hasHistory: boolean;
   title?: string;
   orchestratorConfig?: OrchestratorConfig;
@@ -82,7 +93,7 @@ function buildModelPickerItems(
 }
 
 function resolveInitialEffortIndex(
-  session: SessionState,
+  session: ModelPickerSession,
   modelId: string,
   levels: readonly AvailableThoughtLevel[],
 ): number {

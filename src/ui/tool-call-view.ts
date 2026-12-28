@@ -44,7 +44,9 @@ interface ViewableCall {
   toolCall: ToolCallRecord;
 }
 
-export function listViewableCalls(session: SessionState): ViewableCall[] {
+export type ViewableSession = Pick<SessionState, "sessionId" | "entries" | "activeTurn">;
+
+export function listViewableCalls(session: Pick<SessionState, "entries" | "activeTurn">): ViewableCall[] {
   const out: ViewableCall[] = [];
   const entries = session.activeTurn ? [...session.entries, session.activeTurn] : session.entries;
   for (const entry of entries) {
@@ -115,7 +117,7 @@ export function pickViewTarget(session: SessionState, view: TranscriptView): Too
 }
 
 export function resolveViewTarget(
-  session: SessionState | null,
+  session: ViewableSession | null,
   target: ToolViewTarget,
 ): { toolCall: ToolCallRecord; index: number; calls: ViewableCall[] } | null {
   if (!session || session.sessionId !== target.sessionId) return null;

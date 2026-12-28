@@ -23,21 +23,24 @@ export interface Search {
   selected?: string;
 }
 
-interface Expansion {
+export interface SessionExpansion {
   expanded: boolean;
   overrides: ReadonlyMap<string, boolean>;
 }
 
-const collapsed: Expansion = { expanded: false, overrides: new Map() };
+const collapsed: SessionExpansion = { expanded: false, overrides: new Map() };
+
+export type TranscriptSearchSession = Pick<SessionState, "sessionId" | "entries" | "activeTurn">;
 
 export interface UseTranscriptSearchOptions {
-  session: SessionState | null;
+  session: TranscriptSearchSession | null;
   workspaceRoot: string;
   searchActive: boolean;
   readOwner: () => InteractionOwner;
   dispatch: (event: InteractionEvent) => readonly UiEffect[];
   notice: (message: string) => void;
   consumedKeyRef?: RefObject<boolean>;
+  expansionStoreRef?: RefObject<Map<string, SessionExpansion>>;
 }
 
 export function useTranscriptSearch({
@@ -48,12 +51,27 @@ export function useTranscriptSearch({
   dispatch,
   notice,
   consumedKeyRef,
+  expansionStoreRef,
 }: UseTranscriptSearchOptions) {
   const stream = useRef<ChatStreamHandle>(null);
   const sid = session?.sessionId;
   const [state, read, set] = useChunkSafeState<Search | null>(null);
   const search = state && state.sessionId === sid && searchActive ? state : null;
-  const [bySession, setBySession] = useState(() => new Map<string, Expansion>());
+  const [bySession, setBySessionState] = useState<Map<string, SessionExpansion>>(() =>
+    expansionStoreRef ? new Map(expansionStoreRef.current) : new Map(),
+  );
+  const setBySession = useCallback(
+    (updater: (prev: Map<string, SessionExpansion>) => Map<string, SessionExpansion>) => {
+      setBySessionState((prev) => {
+        const next = updater(prev);
+        if (expansionStoreRef) {
+          expansionStoreRef.current = next;
+        }
+        return next;
+      });
+    },
+    [expansionStoreRef],
+  );
   const { expanded, overrides } = (sid && bySession.get(sid)) || collapsed;
   const cacheRef = useRef<{ sid: string | undefined; cache: SearchCache }>({ sid, cache: new SearchCache() });
   if (cacheRef.current.sid !== sid) {
@@ -133,7 +151,7 @@ export function useTranscriptSearch({
         return new Map(prior).set(sid, { expanded: current.expanded, overrides: nextOverrides });
       });
     }
-  }, [revealToken, sid, matchKey, matchPart, matchEntryId, set]);
+  }, [revealToken, sid, matchKey, matchPart, matchEntryId, set, setBySession]);
 
   const captureAndOpen = useCallback(
     (sessionId: SessionId, query: string) => {
@@ -250,7 +268,7 @@ export function useTranscriptSearch({
         set({ ...current, query: current.query + stripTerminalControls(input), selected: undefined });
       }
     },
-    [consumedKeyRef, dispatch, expanded, index, match, matches, notice, read, readOwner, set, sid],
+    [consumedKeyRef, dispatch, expanded, index, match, matches, notice, read, readOwner, set, setBySession, sid],
   );
 
   return {
