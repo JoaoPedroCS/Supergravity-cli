@@ -33,10 +33,10 @@ import fc from "fast-check";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createSessionDriver,
+  SessionDriver,
   SessionDriverError,
   type DriverPermissionDecision,
   type DriverPermissionProposal,
-  type SessionDriver,
   type SessionDriverOptions,
 } from "../../scripts/lib/session-driver.js";
 import { parseNdjsonEvents, type HeadlessEvent, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
@@ -11706,6 +11706,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
       const pendingPerms = new Map<string, { id: number | string; child: FakeChildProcess }>();
       const heldKeepalives = new Map<string, { id: number | string; child: FakeChildProcess }>();
       const heldBuilders = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
+      const pendingBuilderReleases = new Map<string, () => void>();
       const cancelledSessions: string[] = [];
 
       const releaseHeldBuilder = (parentHasActivity: boolean, ownerChild?: FakeChildProcess) => {
@@ -11876,8 +11877,8 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
             return;
           }
           if (text.includes("Reply only with PARENT")) {
+            pendingBuilderReleases.set(sessionId, () => releaseHeldBuilder(false, child));
             child.respond(msg.id!, { stopReason: "end_turn" });
-            setImmediate(() => setImmediate(() => releaseHeldBuilder(false, child)));
             return;
           }
           if (text.includes("task_status")) {
@@ -11888,8 +11889,8 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
             return;
           }
           if (text.includes("Report progress")) {
+            pendingBuilderReleases.set(sessionId, () => releaseHeldBuilder(true, child));
             child.respond(msg.id!, { stopReason: "end_turn" });
-            setImmediate(() => setImmediate(() => releaseHeldBuilder(true, child)));
             return;
           }
           child.respond(msg.id!, { stopReason: "end_turn" });
@@ -11918,14 +11919,38 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
         },
       });
 
-      const report = await runOrchestratorEval(["--lifecycle"], {
-        check: async () => ({ ok: true as const, version: "1.5.25" }),
-        spawnFn: server.spawnFn,
-        caseIds: [],
-        input: Object.assign(new PassThrough(), { isTTY: false }),
-        output: Object.assign(new PassThrough(), { isTTY: false }),
-        waitTimeoutMs: 5000,
+      const realWaitFor = SessionDriver.prototype.waitFor;
+      const waitForSpy = vi.spyOn(SessionDriver.prototype, "waitFor").mockImplementation(function (
+        this: SessionDriver,
+        types,
+        opts,
+      ) {
+        const promise = realWaitFor.call(this, types, opts);
+        const typeList = Array.isArray(types) ? types : [types];
+        if (typeList.includes("child_completed")) {
+          for (const session of this.engine?.store.listSessions() ?? []) {
+            const release = pendingBuilderReleases.get(session.sessionId);
+            if (release) {
+              pendingBuilderReleases.delete(session.sessionId);
+              queueMicrotask(release);
+            }
+          }
+        }
+        return promise;
       });
+      let report: Awaited<ReturnType<typeof runOrchestratorEval>>;
+      try {
+        report = await runOrchestratorEval(["--lifecycle"], {
+          check: async () => ({ ok: true as const, version: "1.5.25" }),
+          spawnFn: server.spawnFn,
+          caseIds: [],
+          input: Object.assign(new PassThrough(), { isTTY: false }),
+          output: Object.assign(new PassThrough(), { isTTY: false }),
+          waitTimeoutMs: 5000,
+        });
+      } finally {
+        waitForSpy.mockRestore();
+      }
 
       expect(server.invariantErrors).toEqual([]);
       if (scenario === "no-transitions") {
@@ -13119,6 +13144,7 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
       const activePrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
       const heldKeepalives = new Map<string, { id: number | string; child: FakeChildProcess }>();
       const heldBuilders = new Map<string, { id: number | string; child: FakeChildProcess; sessionId: string }>();
+      const pendingBuilderReleases = new Map<string, () => void>();
       const builderApprovedWaiters = new Map<FakeChildProcess, () => void>();
 
       const respondPrompt = (sessionId: string, stopReason: "end_turn" | "cancelled") => {
@@ -13370,8 +13396,8 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
           }
 
           if (text.includes("Reply only with PARENT")) {
+            pendingBuilderReleases.set(sessionId, () => releaseHeldBuilder(false, child));
             respondPrompt(sessionId, "end_turn");
-            setImmediate(() => setImmediate(() => releaseHeldBuilder(false, child)));
             return;
           }
 
@@ -13410,8 +13436,8 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
           }
 
           if (text.includes("Report progress")) {
+            pendingBuilderReleases.set(sessionId, () => releaseHeldBuilder(true, child));
             respondPrompt(sessionId, "end_turn");
-            setImmediate(() => setImmediate(() => releaseHeldBuilder(true, child)));
             return;
           }
 
@@ -13462,15 +13488,39 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
         }
       });
 
-      const report = await runOrchestratorEval(["--lifecycle"], {
-        check: async () => ({ ok: true as const, version: "1.5.25" }),
-        spawnFn: server.spawnFn,
-        caseIds: [],
-        input,
-        output,
-        waitTimeoutMs: 5000,
-        permissionDecisionTimeoutMs: 2000,
+      const realWaitFor = SessionDriver.prototype.waitFor;
+      const waitForSpy = vi.spyOn(SessionDriver.prototype, "waitFor").mockImplementation(function (
+        this: SessionDriver,
+        types,
+        opts,
+      ) {
+        const promise = realWaitFor.call(this, types, opts);
+        const typeList = Array.isArray(types) ? types : [types];
+        if (typeList.includes("child_completed")) {
+          for (const session of this.engine?.store.listSessions() ?? []) {
+            const release = pendingBuilderReleases.get(session.sessionId);
+            if (release) {
+              pendingBuilderReleases.delete(session.sessionId);
+              queueMicrotask(release);
+            }
+          }
+        }
+        return promise;
       });
+      let report: Awaited<ReturnType<typeof runOrchestratorEval>>;
+      try {
+        report = await runOrchestratorEval(["--lifecycle"], {
+          check: async () => ({ ok: true as const, version: "1.5.25" }),
+          spawnFn: server.spawnFn,
+          caseIds: [],
+          input,
+          output,
+          waitTimeoutMs: 5000,
+          permissionDecisionTimeoutMs: 2000,
+        });
+      } finally {
+        waitForSpy.mockRestore();
+      }
 
       expect(server.invariantErrors).toEqual([]);
       if (scenario === "supervised-full-lifecycle") {
