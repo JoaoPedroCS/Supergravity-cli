@@ -18,6 +18,7 @@ export function useAttention(
   notifications: boolean | undefined,
   activeHidden: boolean,
 ): BackgroundAttention {
+  const attentionRef = useRef<BackgroundAttention>({ needsApproval: 0, needsInput: 0 });
   const attention = useMemo<BackgroundAttention>(() => {
     let needsApproval = 0;
     let needsInput = 0;
@@ -26,7 +27,13 @@ export function useAttention(
       if (badge.status === "waiting_approval") needsApproval += 1;
       else if (badge.status === "waiting_input" || badge.status === "error") needsInput += 1;
     }
-    return { needsApproval, needsInput };
+    const prev = attentionRef.current;
+    if (prev.needsApproval === needsApproval && prev.needsInput === needsInput) {
+      return prev;
+    }
+    const next = { needsApproval, needsInput };
+    attentionRef.current = next;
+    return next;
   }, [badges, activeHidden]);
 
   const prevStatusRef = useRef<Map<string, SessionStatus>>(new Map());

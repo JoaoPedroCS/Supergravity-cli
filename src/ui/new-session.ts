@@ -100,18 +100,32 @@ export function pickCatalogSession(
   return { source, fallback: source ?? sessions[0] ?? null };
 }
 
-export function buildDefaultsTemplateSession<
-  T extends Pick<
-    SessionState,
-    "modelId" | "thoughtLevel" | "availableModels" | "availableThoughtLevels" | "modelThoughtLevels" | "role"
-  >,
->(source: T, defaults: NewSessionDefaults | null): T {
+export type DefaultsTemplateSession = Pick<
+  SessionState,
+  | "sessionId"
+  | "modelId"
+  | "thoughtLevel"
+  | "availableModels"
+  | "availableModes"
+  | "availableThoughtLevels"
+  | "modelThoughtLevels"
+  | "role"
+>;
+
+export function buildDefaultsTemplateSession(
+  source: DefaultsTemplateSession,
+  defaults: NewSessionDefaults | null,
+): DefaultsTemplateSession {
   const modelId =
     defaults?.modelId && source.availableModels.some((m) => m.modelId === defaults.modelId)
       ? defaults.modelId
       : source.modelId;
   return {
-    ...source,
+    sessionId: source.sessionId,
+    availableModels: source.availableModels,
+    availableModes: source.availableModes,
+    availableThoughtLevels: source.availableThoughtLevels,
+    modelThoughtLevels: source.modelThoughtLevels,
     role: undefined,
     modelId,
     thoughtLevel: defaults?.effort ?? source.thoughtLevel,

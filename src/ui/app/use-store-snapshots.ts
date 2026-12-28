@@ -14,6 +14,7 @@ import type {
   AvailableCommand,
   AvailableMode,
   AvailableModel,
+  AvailableThoughtLevel,
   BackgroundTaskSummary,
   BadgeSummary,
   ContextUsage,
@@ -31,15 +32,17 @@ import { refLabel } from "../checkout-sharing.js";
 import type { OrchestratorFooterStatus } from "../Footer.js";
 import { buildLiveBuilders, buildOrchestratorFooterStatus } from "../orchestrator-display.js";
 import { resolveValidSessionColor } from "../session-colors.js";
-import type { LiveBuilderItem } from "../SubagentStrip.js";
+import { type LiveBuilderItem, runningSubagents, swarmSubagents } from "../SubagentStrip.js";
 import { hasActiveBackgroundTasks as sessionHasActiveBackgroundTasks } from "./use-background-task-notices.js";
 
 const EMPTY_STATS_TURNS: readonly TurnStatRecord[] = [];
 const EMPTY_TOOL_CALLS: readonly ToolCallRecord[] = [];
 const EMPTY_LIVE_BUILDERS: readonly LiveBuilderItem[] = [];
+const EMPTY_PROMPTS: readonly string[] = [];
 const EMPTY_COMMANDS: AvailableCommand[] = [];
 const EMPTY_MODELS: AvailableModel[] = [];
 const EMPTY_MODES: AvailableMode[] = [];
+const EMPTY_THOUGHT_LEVELS: AvailableThoughtLevel[] = [];
 const EMPTY_DIRS: AbsolutePath[] = [];
 const NOOP_SUBSCRIBE = () => () => {};
 
@@ -60,13 +63,17 @@ export interface ActiveSessionChrome {
   readonly availableModes: SessionState["availableModes"];
   readonly availableCommands: SessionState["availableCommands"];
   readonly additionalDirectories: SessionState["additionalDirectories"];
-  readonly contextUsage: ContextUsage | null;
-  readonly turnUsage: TurnUsage | null;
-  readonly sessionUsage?: SessionUsageTotals;
   readonly orchestratorLink?: OrchestratorLink;
   readonly errorMessage?: string;
   readonly agentInfoVersion?: string;
   readonly accountTier: AccountTier | null;
+}
+
+export interface ActiveSessionUsage {
+  readonly sessionId: SessionId;
+  readonly contextUsage: ContextUsage | null;
+  readonly turnUsage: TurnUsage | null;
+  readonly sessionUsage?: SessionUsageTotals;
 }
 
 export interface ActiveSessionActivity {
@@ -99,10 +106,10 @@ export interface ActiveSessionTranscript {
   readonly activeTurn: TranscriptEntry | null;
 }
 
-export interface ActiveSessionEntries {
+export interface ActiveSessionUserPrompts {
   readonly sessionId: SessionId;
   readonly cwd: AbsolutePath;
-  readonly entries: SessionState["entries"];
+  readonly prompts: readonly string[];
 }
 
 export interface SessionLocalMetaSlice {
@@ -146,6 +153,34 @@ function liveBuildersEqual(a: readonly LiveBuilderItem[], b: readonly LiveBuilde
     }
   }
   return true;
+}
+
+function toolCallsEqual(a: readonly ToolCallRecord[], b: readonly ToolCallRecord[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function stringsEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function collectDockToolCalls(rawToolCalls: readonly ToolCallRecord[] | undefined): readonly ToolCallRecord[] {
+  if (!rawToolCalls || rawToolCalls.length === 0) return EMPTY_TOOL_CALLS;
+  const running = runningSubagents(rawToolCalls);
+  const swarm = swarmSubagents(rawToolCalls);
+  if (running.length === 0 && swarm.length === 0) return EMPTY_TOOL_CALLS;
+  if (swarm.length === 0) return running;
+  if (running.length === 0) return swarm;
+  return [...running, ...swarm];
 }
 
 function pendingAskQuestionEqual(a: PendingAskQuestion | null, b: PendingAskQuestion | null): boolean {
@@ -202,14 +237,12 @@ export function useActiveSessionChrome(store: SessionStore): ActiveSessionChrome
       thoughtLevel: session.thoughtLevel,
       modeId: session.modeId,
       availableModels: session.availableModels.length > 0 ? session.availableModels : EMPTY_MODELS,
-      availableThoughtLevels: session.availableThoughtLevels,
+      availableThoughtLevels:
+        session.availableThoughtLevels.length > 0 ? session.availableThoughtLevels : EMPTY_THOUGHT_LEVELS,
       modelThoughtLevels: session.modelThoughtLevels,
       availableModes: session.availableModes.length > 0 ? session.availableModes : EMPTY_MODES,
       availableCommands: session.availableCommands.length > 0 ? session.availableCommands : EMPTY_COMMANDS,
       additionalDirectories: session.additionalDirectories.length > 0 ? session.additionalDirectories : EMPTY_DIRS,
-      contextUsage: session.contextUsage,
-      turnUsage: session.turnUsage,
-      sessionUsage: session.sessionUsage,
       orchestratorLink: session.orchestratorLink,
       errorMessage: session.errorMessage,
       agentInfoVersion: store.getAgentInfo()?.version,
@@ -218,6 +251,33 @@ export function useActiveSessionChrome(store: SessionStore): ActiveSessionChrome
   }, [store]);
 
   return useCachedSnapshot(subscribe, store, read, chromeEqual);
+}
+
+function usageEqual(a: ActiveSessionUsage | null, b: ActiveSessionUsage | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.sessionId === b.sessionId &&
+    a.contextUsage === b.contextUsage &&
+    a.turnUsage === b.turnUsage &&
+    a.sessionUsage === b.sessionUsage
+  );
+}
+
+export function useActiveSessionUsage(store: SessionStore): ActiveSessionUsage | null {
+  const subscribe = useCallback((listener: () => void) => store.subscribeActive(listener), [store]);
+  const read = useCallback((): ActiveSessionUsage | null => {
+    const session = store.getActiveSession();
+    if (!session) return null;
+    return {
+      sessionId: session.sessionId,
+      contextUsage: session.contextUsage,
+      turnUsage: session.turnUsage,
+      sessionUsage: session.sessionUsage,
+    };
+  }, [store]);
+
+  return useCachedSnapshot(subscribe, store, read, usageEqual);
 }
 
 function activityEqual(a: ActiveSessionActivity | null, b: ActiveSessionActivity | null): boolean {
@@ -229,7 +289,7 @@ function activityEqual(a: ActiveSessionActivity | null, b: ActiveSessionActivity
     a.status === b.status &&
     a.taskSteps === b.taskSteps &&
     a.backgroundTasks === b.backgroundTasks &&
-    a.toolCalls === b.toolCalls &&
+    toolCallsEqual(a.toolCalls, b.toolCalls) &&
     liveBuildersEqual(a.liveBuilders, b.liveBuilders)
   );
 }
@@ -257,8 +317,7 @@ export function useActiveSessionActivity(
   const read = useCallback((): ActiveSessionActivity | null => {
     const session = store.getActiveSession();
     if (!session) return null;
-    const rawToolCalls = session.activeTurn?.toolCalls;
-    const toolCalls = rawToolCalls && rawToolCalls.length > 0 ? rawToolCalls : EMPTY_TOOL_CALLS;
+    const toolCalls = collectDockToolCalls(session.activeTurn?.toolCalls);
     const built = buildLiveBuilders({ activeSession: session, orchestrator, store });
     const liveBuilders = built.length > 0 ? built : EMPTY_LIVE_BUILDERS;
     return {
@@ -340,25 +399,32 @@ export function useActiveSessionTranscript(store: SessionStore, enabled = true):
   return useCachedSnapshot(subscribe, store, read, transcriptEqual);
 }
 
-function entriesEqual(a: ActiveSessionEntries | null, b: ActiveSessionEntries | null): boolean {
+function userPromptsEqual(a: ActiveSessionUserPrompts | null, b: ActiveSessionUserPrompts | null): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
-  return a.sessionId === b.sessionId && a.cwd === b.cwd && a.entries === b.entries;
+  return a.sessionId === b.sessionId && a.cwd === b.cwd && stringsEqual(a.prompts, b.prompts);
 }
 
-export function useActiveSessionEntries(store: SessionStore): ActiveSessionEntries | null {
+export function useActiveSessionUserPrompts(store: SessionStore): ActiveSessionUserPrompts | null {
   const subscribe = useCallback((listener: () => void) => store.subscribeActive(listener), [store]);
-  const read = useCallback((): ActiveSessionEntries | null => {
+  const read = useCallback((): ActiveSessionUserPrompts | null => {
     const session = store.getActiveSession();
     if (!session) return null;
+    let prompts: string[] | null = null;
+    for (const entry of session.entries) {
+      if (entry.role === "user" && !entry.hidden) {
+        if (!prompts) prompts = [];
+        prompts.push(entry.text);
+      }
+    }
     return {
       sessionId: session.sessionId,
       cwd: session.cwd,
-      entries: session.entries,
+      prompts: prompts ?? EMPTY_PROMPTS,
     };
   }, [store]);
 
-  return useCachedSnapshot(subscribe, store, read, entriesEqual);
+  return useCachedSnapshot(subscribe, store, read, userPromptsEqual);
 }
 
 export function useSessionCheckout(store: SessionStore, cwd: AbsolutePath | undefined): string | undefined {

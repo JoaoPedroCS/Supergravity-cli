@@ -11,7 +11,7 @@ import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import { stepProgress } from "../../store/task-steps.js";
-import type { BadgeSummary, MascotState, PromptImage, SessionState } from "../../types/acp.js";
+import type { BadgeSummary, MascotState, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { latestActivity, rowText, WIDE_AGENTS_COLUMNS } from "../agent-activity.js";
@@ -20,6 +20,7 @@ import { type CustomOrchestratorSelection, ModelPicker } from "../ModelPicker.js
 import {
   buildDefaultsTemplateSession,
   createAndActivateSession,
+  type DefaultsTemplateSession,
   type NewSessionDefaults,
   pickCatalogSession,
   resolveNewSessionPreview,
@@ -249,7 +250,7 @@ export function SessionsOverlay({
 
   const [creatingNewSession, setCreatingNewSession] = useState(false);
   const lastSelectedKeyRef = useRef<string | undefined>(undefined);
-  const lastTemplateRef = useRef<SessionState | null>(null);
+  const lastTemplateRef = useRef<DefaultsTemplateSession | null>(null);
   const handleSelectedKeyChange = useCallback((key: string) => {
     lastSelectedKeyRef.current = key;
   }, []);

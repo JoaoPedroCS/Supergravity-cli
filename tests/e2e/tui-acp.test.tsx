@@ -5368,7 +5368,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     it("streams text, checklist, native tool, permission, usage, viewer, search, and session switch updates cleanly over fake agy", async () => {
       const heldPrompt = Promise.withResolvers<void>();
-      let promptChild: { notify: (method: string, params: Record<string, unknown>) => void } | null = null;
+      let promptChild: {
+        notify: (method: string, params: Record<string, unknown>) => void;
+        requestClient: (id: number | string, method: string, params: Record<string, unknown>) => void;
+      } | null = null;
       const { store, client, server, sessionId, instance } = await mountRealApp({
         onSessionPrompt: (msg, child) => {
           promptChild = child;
@@ -5411,6 +5414,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         },
       });
 
+      const s2 = await client.createSession(absPath("/workspace/app"));
+      await act(async () => {
+        store.setActiveSession(sessionId!);
+      });
+
       await typeAndSubmit(instance, "run check");
       await waitForFrame(
         () => instance.lastFrame() ?? "",
@@ -5434,44 +5442,96 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (f) => f.includes("draft stays"),
       );
 
-      await act(async () => {
-        promptChild?.notify("session/update", {
-          sessionId,
-          update: {
-            sessionUpdate: "tool_call_update",
-            toolCallId: "tc-run",
-            status: "completed",
-            rawOutput: { output: "ALL_TESTS_OK" },
-          },
+      let nowMs = 10_000;
+      const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+      try {
+        await act(async () => {
+          promptChild?.requestClient("fg-perm-1", "session/request_permission", {
+            sessionId,
+            toolCall: { toolCallId: "tc-perm", title: "Approve test command" },
+            options: [
+              { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+            ],
+          });
         });
-      });
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("Approve test command") && f.includes("Allow once"),
+        );
+        nowMs += 1_000;
+        await writeKeys(instance, ["\u001b[B", "\r"]);
+        await waitForFast(() => {
+          const permReply = server.clientResponses.find((r) => r.id === "fg-perm-1");
+          expect(permReply?.result).toEqual({
+            outcome: { outcome: "selected", optionId: "allow_once" },
+          });
+        });
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => !f.includes("Approve test command") && f.includes("draft stays"),
+        );
 
-      await writeKeys(instance, ["\u0015", "/view", "\r"]);
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("ALL_TESTS_OK") && f.includes("Esc close"),
-      );
-      await pressEsc(instance.stdin);
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => !f.includes("Esc close"),
-      );
+        await act(async () => {
+          promptChild?.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc-run",
+              status: "completed",
+              rawOutput: { output: "ALL_TESTS_OK" },
+            },
+          });
+        });
 
-      heldPrompt.resolve();
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("Ctx: 32k"),
-      );
+        await writeKeys(instance, ["\u0015", "/view", "\r"]);
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("ALL_TESTS_OK") && f.includes("Esc close"),
+        );
+        await pressEsc(instance.stdin);
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => !f.includes("Esc close"),
+        );
 
-      const s2 = await client.createSession(absPath("/workspace/app"));
-      await act(async () => {
-        store.setActiveSession(s2);
-      });
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => !f.includes("Streaming needle output."),
-      );
-      expect(server.invariantErrors).toEqual([]);
+        await act(async () => {
+          server.children[0]!.requestClient("bg-perm-1", "session/request_permission", {
+            sessionId: s2,
+            toolCall: { toolCallId: "tc-bg", title: "Background approval" },
+            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          });
+        });
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("◆ 1 needs approval"),
+        );
+
+        heldPrompt.resolve();
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("Ctx: 32k") && f.includes("◆ 1 needs approval"),
+        );
+
+        await act(async () => {
+          store.setActiveSession(s2);
+        });
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("Background approval") && !f.includes("Streaming needle output."),
+        );
+        nowMs += 1_000;
+        await writeKeys(instance, ["\r"]);
+        await waitForFast(() => {
+          const bgReply = server.clientResponses.find((r) => r.id === "bg-perm-1");
+          expect(bgReply?.result).toEqual({
+            outcome: { outcome: "selected", optionId: "allow_once" },
+          });
+        });
+        expect(server.invariantErrors).toEqual([]);
+      } finally {
+        perfSpy.mockRestore();
+      }
     });
   });
 });

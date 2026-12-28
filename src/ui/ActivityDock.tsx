@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import type { SessionState, TaskStep, ToolCallRecord } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
 import type { AnimationClock } from "./animation-clock.js";
+import { noteRender } from "./app/render-observer.js";
 import { TaskChecklist } from "./TaskChecklist.js";
 import {
   pendingBackgroundTasks,
@@ -107,6 +108,7 @@ export const ActivityDock = React.memo(function ActivityDock({
   accentColor,
   clock,
 }: ActivityDockProps): React.JSX.Element | null {
+  noteRender("activityDock");
   const { stepCount, pending, running, swarm, subagents, wanted } = dockContent(session, liveBuilders);
   if (maxRows < 1 || wanted === 0) return null;
   const fits = wanted <= maxRows;

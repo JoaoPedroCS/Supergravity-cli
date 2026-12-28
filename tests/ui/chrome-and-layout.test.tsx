@@ -44,14 +44,21 @@ import {
   useActiveSessionChrome,
   useActiveSessionTranscript,
   useActiveSessionTurnStatus,
+  useActiveSessionUsage,
+  useActiveSessionUserPrompts,
+  useBadges,
   useOrchestratorFooterStatus,
   useSessionCheckout,
   useSessionLocalMeta,
+  useStoreAgentMeta,
   type ActiveSessionActivity,
   type ActiveSessionChrome,
   type ActiveSessionTranscript,
   type ActiveSessionTurnStatus,
+  type ActiveSessionUsage,
+  type ActiveSessionUserPrompts,
   type SessionLocalMetaSlice,
+  type StoreAgentMeta,
 } from "../../src/ui/app/use-store-snapshots.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
@@ -4679,6 +4686,98 @@ describe("cached store snapshot selectors", () => {
       inst.unmount();
     });
     expect(activeListeners.size).toBe(0);
+    store.dispose();
+  });
+
+  it("isolates usage, non-subagent tools, user prompts, attention counts, and null-session agentMeta", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0, activeEmitIntervalMs: 0 });
+    const s1 = sid("iso-1");
+
+    let agentMeta: StoreAgentMeta | null = null;
+    let chrome: ActiveSessionChrome | null = null;
+    let usage: ActiveSessionUsage | null = null;
+    let activity: ActiveSessionActivity | null = null;
+    let userPrompts: ActiveSessionUserPrompts | null = null;
+    let attention: ReturnType<typeof useAttention> | null = null;
+
+    function Probe(): React.JSX.Element {
+      agentMeta = useStoreAgentMeta(store);
+      chrome = useActiveSessionChrome(store);
+      usage = useActiveSessionUsage(store);
+      activity = useActiveSessionActivity(store);
+      userPrompts = useActiveSessionUserPrompts(store);
+      const badges = useBadges(store);
+      attention = useAttention(badges, false, false);
+      return React.createElement(Box);
+    }
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(React.createElement(Probe));
+    });
+
+    expect(chrome).toBeNull();
+    expect(agentMeta!.agentInfo).toBeNull();
+    await act(async () => {
+      store.setAgentInfo({
+        version: "1.6.0",
+        authMethods: [],
+        canLogout: false,
+        sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+      });
+    });
+    expect(agentMeta!.agentInfo?.version).toBe("1.6.0");
+
+    await act(async () => {
+      store.upsertSession(createSessionState(s1, absPath("/workspace/iso")));
+      store.setActiveSession(s1);
+      store.beginTurn(s1, "Check isolation");
+    });
+
+    const chromeBeforeUsage = chrome;
+    const usageBefore = usage;
+    await act(async () => {
+      store.applySessionUpdate(s1, { sessionUpdate: "usage_update", used: 12_000, size: 400_000 });
+    });
+    expect(chrome).toBe(chromeBeforeUsage);
+    expect(usage).not.toBe(usageBefore);
+    expect(usage!.contextUsage?.used).toBe(12_000);
+
+    await act(async () => {
+      store.applySessionUpdate(s1, {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-regular-1",
+        title: "run_command",
+        status: "in_progress",
+      });
+    });
+    const activityBeforeRegularTool = activity;
+    await act(async () => {
+      store.applySessionUpdate(s1, {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-regular-2",
+        title: "read_file",
+        status: "in_progress",
+      });
+    });
+    expect(activity).toBe(activityBeforeRegularTool);
+    expect(activity!.toolCalls).toEqual([]);
+
+    const attentionBeforePlan = attention;
+    const promptsBeforeSystem = userPrompts;
+    await act(async () => {
+      store.applySessionUpdate(s1, {
+        sessionUpdate: "plan",
+        entries: [{ content: "Only checklist", status: "in_progress", priority: "high" }],
+      });
+      store.appendSystemMessage(s1, "local system note");
+    });
+    expect(attention).toBe(attentionBeforePlan);
+    expect(userPrompts).toBe(promptsBeforeSystem);
+
+    await act(async () => {
+      inst.unmount();
+    });
     store.dispose();
   });
 });

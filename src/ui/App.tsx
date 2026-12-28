@@ -19,6 +19,7 @@ import type { EditDraft } from "./use-external-editor.js";
 import type { InternalErrorChannel } from "./app/internal-errors.js";
 import type { LocalCommandDeps } from "./app/use-local-commands.js";
 import { AppActionsProvider } from "./app/app-context.js";
+import { noteRender } from "./app/render-observer.js";
 import { useAppController } from "./app/use-app-controller.js";
 import { AppView } from "./AppView.js";
 
@@ -74,6 +75,7 @@ export interface AppProps {
 
 export function App(props: AppProps): React.JSX.Element {
   const state = useAppController(props);
+  noteRender("appRoot");
   return (
     <HintPreference value={state.showHints}>
       <AppActionsProvider value={state.actionsContext}>

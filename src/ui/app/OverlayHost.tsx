@@ -22,7 +22,8 @@ import type { ParsedSlashCommand } from "../slash-commands.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { Overlay } from "./overlay.js";
-import { type ActiveSessionChrome, useActiveSessionTranscript } from "./use-store-snapshots.js";
+import { noteRender } from "./render-observer.js";
+import { type ActiveSessionChrome, useActiveSessionTranscript, useActiveSessionUsage } from "./use-store-snapshots.js";
 
 const LazyHelpOverlay = React.lazy(() =>
   import("../HelpOverlay.js").then(({ HelpOverlay }) => ({ default: HelpOverlay })),
@@ -177,6 +178,7 @@ function OverlayHostContent({
   editDraft,
   handlers,
 }: OverlayHostProps): React.JSX.Element {
+  noteRender("overlay");
   switch (overlay.kind) {
     case "sessions":
       return (
@@ -345,8 +347,9 @@ function OverlayHostContent({
         return <></>;
       }
       return (
-        <LazyContextPanel
+        <ContextPanelOverlay
           key="context"
+          store={store}
           session={session}
           launchAutoCompact={launchAutoCompact}
           maxHeightRows={overlayBudgetRows}
@@ -387,8 +390,9 @@ function OverlayHostContent({
       );
     case "settings":
       return (
-        <LazySettingsModal
+        <SettingsModalOverlay
           key="settings"
+          store={store}
           initialTab={overlay.tab}
           session={session}
           overrideTitle={session ? localMeta[session.sessionId]?.title : undefined}
@@ -413,6 +417,66 @@ function OverlayHostContent({
         />
       );
   }
+}
+
+function ContextPanelOverlay({
+  store,
+  session,
+  launchAutoCompact,
+  maxHeightRows,
+  columns,
+  onClose,
+}: {
+  store: SessionStore;
+  session: ActiveSessionChrome;
+  launchAutoCompact: ParsedAutoCompactOverride | null;
+  maxHeightRows: number;
+  columns: number;
+  onClose: () => void;
+}): React.JSX.Element {
+  const usage = useActiveSessionUsage(store);
+  const fullSession = React.useMemo(
+    () => ({
+      ...session,
+      contextUsage: usage?.contextUsage ?? null,
+      turnUsage: usage?.turnUsage ?? null,
+      sessionUsage: usage?.sessionUsage,
+    }),
+    [session, usage],
+  );
+  return (
+    <LazyContextPanel
+      session={fullSession}
+      launchAutoCompact={launchAutoCompact}
+      maxHeightRows={maxHeightRows}
+      columns={columns}
+      onClose={onClose}
+    />
+  );
+}
+
+function SettingsModalOverlay({
+  store,
+  session,
+  ...rest
+}: Omit<React.ComponentProps<typeof LazySettingsModal>, "session"> & {
+  store: SessionStore;
+  session: ActiveSessionChrome | null;
+}): React.JSX.Element {
+  const usage = useActiveSessionUsage(store);
+  const fullSession = React.useMemo(
+    () =>
+      session
+        ? {
+            ...session,
+            contextUsage: usage?.contextUsage ?? null,
+            turnUsage: usage?.turnUsage ?? null,
+            sessionUsage: usage?.sessionUsage,
+          }
+        : null,
+    [session, usage],
+  );
+  return <LazySettingsModal {...rest} session={fullSession} />;
 }
 
 function ToolViewOverlay({

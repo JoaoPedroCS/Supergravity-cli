@@ -3,7 +3,7 @@ import React from "react";
 import type { AvailableCommand } from "../types/acp.js";
 import { ActivityDock } from "./ActivityDock.js";
 import { ErrorBanner, NoSessionBanner, noSessionBannerRows } from "./ErrorBanner.js";
-import { Footer } from "./Footer.js";
+import { type FooterProps, Footer } from "./Footer.js";
 import { formatWorkspaceFolderName } from "./Header.js";
 import { QueuedPrompts } from "./QueuedPrompts.js";
 import { ThemeProvider } from "./theme.js";
@@ -14,12 +14,19 @@ import { ChatTranscriptArea } from "./app/ChatTranscriptArea.js";
 import { MainPrompt } from "./app/MainPrompt.js";
 import type { Overlay } from "./app/overlay.js";
 import { OverlayHost } from "./app/OverlayHost.js";
+import { useActiveSessionUsage } from "./app/use-store-snapshots.js";
 import { type AppControllerState, loadAskQuestionPicker, loadPermissionModal } from "./app/use-app-controller.js";
 import { promptRestRows } from "./app/use-layout-budget.js";
 
 const LazyAskQuestionPicker = React.lazy(loadAskQuestionPicker);
 const LazyPermissionModal = React.lazy(loadPermissionModal);
 const EMPTY_COMMANDS: AvailableCommand[] = [];
+
+const SessionFooter = React.memo(function SessionFooter(props: Omit<FooterProps, "contextUsage">): React.JSX.Element {
+  const { store } = useAppActions();
+  const usage = useActiveSessionUsage(store);
+  return <Footer {...props} contextUsage={usage?.contextUsage ?? null} />;
+});
 
 export interface AppViewProps {
   readonly sessionSlice: AppControllerState["sessionSlice"];
@@ -322,10 +329,9 @@ export function AppView({
         </Box>
 
         {interaction.showSetup ? null : (
-          <Footer
+          <SessionFooter
             modeId={chrome.modeId}
             availableModes={chrome.availableModes}
-            contextUsage={chrome.contextUsage}
             modelId={chrome.modelId}
             notice={footerNotice}
             isTurnRunning={isTurnRunning}

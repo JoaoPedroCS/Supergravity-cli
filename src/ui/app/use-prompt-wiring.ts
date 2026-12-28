@@ -1,14 +1,14 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
 import { historyReadKeys, type LocalHistoryStore, mergePromptHistory } from "../../store/local-history.js";
-import type { PromptImage, TranscriptEntry } from "../../types/acp.js";
+import type { PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import { type ClipboardTextWriter, type CopyTarget, copyNotice } from "../copy-targets.js";
 import type { PendingDraft } from "../PromptInput.js";
 
 export interface UsePromptWiringOptions {
   activeSessionCwd: string | undefined;
-  activeSessionEntries: readonly TranscriptEntry[] | undefined;
+  activeSessionPrompts: readonly string[] | undefined;
   launchFolder: string;
   workspaceRoot: string;
   localHistoryStore: LocalHistoryStore | undefined;
@@ -31,7 +31,7 @@ export interface PromptWiring {
 
 export function usePromptWiring({
   activeSessionCwd,
-  activeSessionEntries,
+  activeSessionPrompts,
   launchFolder,
   workspaceRoot,
   localHistoryStore,
@@ -67,21 +67,13 @@ export function usePromptWiring({
       historyRevision >= 0 && localHistoryStore
         ? localHistoryStore.list(historyReadKeys(activeSessionCwd || launchFolder, workspaceRoot))
         : [];
-    const sessionPrompts: string[] = [];
-    if (activeSessionEntries) {
-      for (const entry of activeSessionEntries) {
-        if (entry.role === "user" && !entry.hidden) {
-          sessionPrompts.push(entry.text);
-        }
-      }
-    }
-    const next = mergePromptHistory(persisted, sessionPrompts);
+    const next = mergePromptHistory(persisted, activeSessionPrompts ?? []);
     const prev = historyEntriesRef.current;
     if (next.length !== prev.length || next.some((entry, i) => entry !== prev[i])) {
       historyEntriesRef.current = next;
     }
     return historyEntriesRef.current;
-  }, [activeSessionCwd, activeSessionEntries, localHistoryStore, workspaceRoot, launchFolder, historyRevision]);
+  }, [activeSessionCwd, activeSessionPrompts, localHistoryStore, workspaceRoot, launchFolder, historyRevision]);
 
   const copyTextWithNotice = useCallback(
     (text: string, notice: string) => {

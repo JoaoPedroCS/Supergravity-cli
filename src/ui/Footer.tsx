@@ -1,6 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { useShowHints } from "./hint-preference.js";
+import { noteRender } from "./app/render-observer.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { AvailableMode, ContextUsage } from "../types/acp.js";
 import {
@@ -269,6 +270,7 @@ export const Footer = React.memo(function Footer({
   launchAutoCompact,
   columns: overrideColumns,
 }: FooterProps): React.JSX.Element {
+  noteRender("footer");
   const theme = useTheme();
   const columns = useTerminalColumns(overrideColumns);
   const display = formatModeDisplay(modeId, availableModes, {

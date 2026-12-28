@@ -20,7 +20,7 @@ import type { Overlay } from "./overlay.js";
 import { type LocalCommandDeps, useLocalCommands } from "./use-local-commands.js";
 import { usePromptSubmission } from "./use-prompt-submission.js";
 import { usePromptWiring } from "./use-prompt-wiring.js";
-import { useActiveSessionEntries } from "./use-store-snapshots.js";
+import { useActiveSessionUserPrompts } from "./use-store-snapshots.js";
 
 export interface TranscriptViewState {
   columns: number;
@@ -106,11 +106,11 @@ export function usePromptController({
 }: PromptControllerOptions) {
   const editDraft = useExternalEditor(terminalModes, editText);
   const localCommands = useLocalCommands(store, launchFolder, showStatusNotice, localCommandDeps);
-  const activeEntries = useActiveSessionEntries(store);
+  const activePrompts = useActiveSessionUserPrompts(store);
 
   const promptWiring = usePromptWiring({
-    activeSessionCwd: activeEntries?.cwd,
-    activeSessionEntries: activeEntries?.entries,
+    activeSessionCwd: activePrompts?.cwd,
+    activeSessionPrompts: activePrompts?.prompts,
     launchFolder,
     workspaceRoot,
     localHistoryStore,

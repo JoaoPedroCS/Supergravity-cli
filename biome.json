@@ -51,6 +51,7 @@
         "src/ui/app/TranscriptSearchHost.tsx",
         "src/ui/app/app-context.tsx",
         "src/ui/app/interaction-state.ts",
+        "src/ui/app/render-observer.ts",
         "src/ui/app/use-app-controller.ts",
         "src/ui/app/use-app-overlay.ts",
         "src/ui/app/use-attention.ts",

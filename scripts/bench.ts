@@ -18,16 +18,7 @@ import {
 import { createLocalHistoryStore, loadPromptHistory, type PromptHistoryEntry } from "../src/store/local-history.js";
 import { filterWorkspaceEntries, type WorkspaceEntry } from "../src/input/workspace-files.js";
 import { App, type AcpClientLike } from "../src/ui/App.js";
-import { AppView } from "../src/ui/AppView.js";
-import { AppActionsProvider } from "../src/ui/app/app-context.js";
-import { useAppController } from "../src/ui/app/use-app-controller.js";
-import {
-  useActiveSessionActivity,
-  useActiveSessionChrome,
-  useActiveSessionTranscript,
-  useOrchestratorFooterStatus,
-  useSessionCheckout,
-} from "../src/ui/app/use-store-snapshots.js";
+import { type RenderObserverTarget, setRenderObserver } from "../src/ui/app/render-observer.js";
 import { SearchCache, findTranscriptMatches } from "../src/ui/transcript-search.js";
 import { ChatStream } from "../src/ui/ChatStream.js";
 import { buildPermissionDetailLines } from "../src/ui/permission-details.js";
@@ -90,14 +81,17 @@ interface StreamRenderCounts {
   header: number;
   footer: number;
   activityDock: number;
-  unrelatedOverlay: number;
+  overlay: number;
   chatStream: number;
 }
 
 interface StreamingRenderBenchmark {
   chunks: number;
   textOnlyStream: StreamRenderCounts;
-  legitimateUpdates: StreamRenderCounts;
+  textOnlyWithHelpOverlay: StreamRenderCounts;
+  planDockUpdate: StreamRenderCounts;
+  usageUpdate: StreamRenderCounts;
+  statusUpdate: StreamRenderCounts;
 }
 
 interface BenchmarkReport {
@@ -443,7 +437,7 @@ async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
   const benchSessionId = requireSessionId("bench-render-counts");
   const benchRoot = requireWorkspaceRoot(ROOT_DIR);
   const client = createStubClient();
-  const store = new SessionStore({ badgeThrottleMs: 100, activeEmitIntervalMs: 0 });
+  const store = new SessionStore({ badgeThrottleMs: 0, activeEmitIntervalMs: 0 });
   store.upsertSession(createPrePopulatedSession(benchSessionId, 40, 14));
   store.setActiveSession(benchSessionId);
 
@@ -452,7 +446,7 @@ async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
     header: 0,
     footer: 0,
     activityDock: 0,
-    unrelatedOverlay: 0,
+    overlay: 0,
     chatStream: 0,
   };
   const resetCounts = () => {
@@ -460,92 +454,39 @@ async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
     counts.header = 0;
     counts.footer = 0;
     counts.activityDock = 0;
-    counts.unrelatedOverlay = 0;
+    counts.overlay = 0;
     counts.chatStream = 0;
   };
   const snapshotCounts = (): StreamRenderCounts => ({ ...counts });
 
-  function ProfiledApp(): React.JSX.Element {
-    const controller = useAppController({
+  setRenderObserver((target: RenderObserverTarget) => {
+    counts[target] += 1;
+  });
+
+  const tty = createInMemoryTty(120, 40);
+  let lastStdout = "";
+  tty.stdout.on("data", (chunk: Buffer | string) => {
+    lastStdout += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+  });
+
+  const appElement = () =>
+    React.createElement(App, {
       store,
       client,
       workspaceRoot: benchRoot,
       mouseEnabled: false,
     });
-    counts.appRoot += 1;
-    return React.createElement(
-      AppActionsProvider,
-      { value: controller.actionsContext },
-      React.createElement(AppView, {
-        sessionSlice: controller.sessionSlice,
-        chromeSlice: controller.chromeSlice,
-        layoutSlice: controller.layoutSlice,
-        overlaySlice: controller.overlaySlice,
-        promptSlice: controller.promptSlice,
-      }),
-    );
-  }
 
-  const HeaderProbe = React.memo(function HeaderProbe() {
-    const chrome = useActiveSessionChrome(store);
-    useSessionCheckout(store, chrome?.cwd);
-    counts.header += 1;
-    return null;
+  const instance = inkRender(appElement(), {
+    stdout: tty.stdout,
+    stdin: tty.stdin,
+    debug: false,
+    interactive: true,
+    exitOnCtrlC: false,
+    patchConsole: false,
   });
 
-  const FooterProbe = React.memo(function FooterProbe() {
-    const chrome = useActiveSessionChrome(store);
-    useSessionCheckout(store, chrome?.cwd);
-    useOrchestratorFooterStatus(store, undefined, undefined, chrome);
-    counts.footer += 1;
-    return null;
-  });
-
-  const ActivityDockProbe = React.memo(function ActivityDockProbe() {
-    useActiveSessionActivity(store);
-    counts.activityDock += 1;
-    return null;
-  });
-
-  const UnrelatedOverlayProbe = React.memo(function UnrelatedOverlayProbe() {
-    counts.unrelatedOverlay += 1;
-    return null;
-  });
-
-  const ChatStreamProbe = React.memo(function ChatStreamProbe() {
-    useActiveSessionTranscript(store, true);
-    counts.chatStream += 1;
-    return null;
-  });
-
-  const tty = createInMemoryTty(120, 40);
-  const instance = inkRender(
-    React.createElement(
-      Box,
-      { flexDirection: "column" },
-      React.createElement(ProfiledApp),
-      React.createElement(HeaderProbe),
-      React.createElement(FooterProbe),
-      React.createElement(ActivityDockProbe),
-      React.createElement(UnrelatedOverlayProbe),
-      React.createElement(ChatStreamProbe),
-    ),
-    {
-      stdout: tty.stdout,
-      stdin: tty.stdin,
-      debug: false,
-      interactive: true,
-      exitOnCtrlC: false,
-      patchConsole: false,
-    },
-  );
-
-  try {
-    await instance.waitUntilRenderFlush();
-    store.beginTurn(benchSessionId, "Explain the render pipeline.");
-    await instance.waitUntilRenderFlush();
-    resetCounts();
-
+  const streamTextBatches = async () => {
     for (let i = 0; i < chunks.length; i += 10) {
       const end = Math.min(chunks.length, i + 10);
       for (let j = i; j < end; j += 1) {
@@ -557,30 +498,70 @@ async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
       await yieldImmediate();
     }
     await instance.waitUntilRenderFlush();
+  };
+
+  try {
+    await instance.waitUntilRenderFlush();
+    store.beginTurn(benchSessionId, "Explain the render pipeline.");
+    await instance.waitUntilRenderFlush();
+    resetCounts();
+
+    await streamTextBatches();
     const textOnlyStream = snapshotCounts();
 
+    lastStdout = "";
+    tty.stdin.write("?");
+    await sleep(40);
+    instance.rerender(appElement());
+    await sleep(40);
+    await instance.waitUntilRenderFlush();
+    if (!lastStdout.includes("Help") || counts.overlay === 0) {
+      throw new Error("Expected /help overlay to commit before text-only overlay benchmark");
+    }
     resetCounts();
-    store.applySessionUpdate(benchSessionId, {
-      sessionUpdate: "plan",
-      entries: [{ content: "Measure dock height", status: "in_progress", priority: "high" }],
-    });
-    await yieldImmediate();
+
+    await streamTextBatches();
+    const textOnlyWithHelpOverlay = snapshotCounts();
+
+    resetCounts();
     store.applySessionUpdate(benchSessionId, {
       sessionUpdate: "usage_update",
       used: 64_000,
       size: 1_000_000,
     });
     await yieldImmediate();
-    store.completeTurn(benchSessionId, "end_turn");
     await instance.waitUntilRenderFlush();
-    const legitimateUpdates = snapshotCounts();
+    const usageUpdate = snapshotCounts();
+
+    tty.stdin.write("\u001b");
+    await sleep(30);
+    await instance.waitUntilRenderFlush();
+    resetCounts();
+
+    store.applySessionUpdate(benchSessionId, {
+      sessionUpdate: "plan",
+      entries: [{ content: "Measure dock height", status: "in_progress", priority: "high" }],
+    });
+    await yieldImmediate();
+    await instance.waitUntilRenderFlush();
+    const planDockUpdate = snapshotCounts();
+
+    resetCounts();
+    store.completeTurn(benchSessionId, "end_turn");
+    await yieldImmediate();
+    await instance.waitUntilRenderFlush();
+    const statusUpdate = snapshotCounts();
 
     return {
       chunks: chunks.length,
       textOnlyStream,
-      legitimateUpdates,
+      textOnlyWithHelpOverlay,
+      planDockUpdate,
+      usageUpdate,
+      statusUpdate,
     };
   } finally {
+    setRenderObserver(null);
     instance.unmount();
     await instance.waitUntilExit().catch(() => {});
     store.dispose();
@@ -1008,12 +989,27 @@ function formatMarkdownTable(report: BenchmarkReport): string {
     [
       "streamingRenderCounts (text-only)",
       `chat=${report.streamingRenderCounts.textOnlyStream.chatStream}`,
-      `appRoot=${report.streamingRenderCounts.textOnlyStream.appRoot}, header=${report.streamingRenderCounts.textOnlyStream.header}, footer=${report.streamingRenderCounts.textOnlyStream.footer}, dock=${report.streamingRenderCounts.textOnlyStream.activityDock}, overlay=${report.streamingRenderCounts.textOnlyStream.unrelatedOverlay}`,
+      `appRoot=${report.streamingRenderCounts.textOnlyStream.appRoot}, header=${report.streamingRenderCounts.textOnlyStream.header}, footer=${report.streamingRenderCounts.textOnlyStream.footer}, dock=${report.streamingRenderCounts.textOnlyStream.activityDock}, overlay=${report.streamingRenderCounts.textOnlyStream.overlay}`,
     ],
     [
-      "streamingRenderCounts (legitimate)",
-      `chat=${report.streamingRenderCounts.legitimateUpdates.chatStream}`,
-      `appRoot=${report.streamingRenderCounts.legitimateUpdates.appRoot}, header=${report.streamingRenderCounts.legitimateUpdates.header}, footer=${report.streamingRenderCounts.legitimateUpdates.footer}, dock=${report.streamingRenderCounts.legitimateUpdates.activityDock}, overlay=${report.streamingRenderCounts.legitimateUpdates.unrelatedOverlay}`,
+      "streamingRenderCounts (text-only + /help)",
+      `chat=${report.streamingRenderCounts.textOnlyWithHelpOverlay.chatStream}`,
+      `appRoot=${report.streamingRenderCounts.textOnlyWithHelpOverlay.appRoot}, header=${report.streamingRenderCounts.textOnlyWithHelpOverlay.header}, footer=${report.streamingRenderCounts.textOnlyWithHelpOverlay.footer}, dock=${report.streamingRenderCounts.textOnlyWithHelpOverlay.activityDock}, overlay=${report.streamingRenderCounts.textOnlyWithHelpOverlay.overlay}`,
+    ],
+    [
+      "streamingRenderCounts (plan dock)",
+      `dock=${report.streamingRenderCounts.planDockUpdate.activityDock}`,
+      `appRoot=${report.streamingRenderCounts.planDockUpdate.appRoot}, header=${report.streamingRenderCounts.planDockUpdate.header}, footer=${report.streamingRenderCounts.planDockUpdate.footer}, overlay=${report.streamingRenderCounts.planDockUpdate.overlay}, chat=${report.streamingRenderCounts.planDockUpdate.chatStream}`,
+    ],
+    [
+      "streamingRenderCounts (usage + /help)",
+      `footer=${report.streamingRenderCounts.usageUpdate.footer}`,
+      `appRoot=${report.streamingRenderCounts.usageUpdate.appRoot}, header=${report.streamingRenderCounts.usageUpdate.header}, dock=${report.streamingRenderCounts.usageUpdate.activityDock}, overlay=${report.streamingRenderCounts.usageUpdate.overlay}, chat=${report.streamingRenderCounts.usageUpdate.chatStream}`,
+    ],
+    [
+      "streamingRenderCounts (status)",
+      `appRoot=${report.streamingRenderCounts.statusUpdate.appRoot}`,
+      `header=${report.streamingRenderCounts.statusUpdate.header}, footer=${report.streamingRenderCounts.statusUpdate.footer}, dock=${report.streamingRenderCounts.statusUpdate.activityDock}, overlay=${report.streamingRenderCounts.statusUpdate.overlay}, chat=${report.streamingRenderCounts.statusUpdate.chatStream}`,
     ],
     [
       "longChatScrollAndDragMs",

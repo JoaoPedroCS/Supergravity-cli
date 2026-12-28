@@ -57,18 +57,21 @@ export function useTranscriptSearch({
   const sid = session?.sessionId;
   const [state, read, set] = useChunkSafeState<Search | null>(null);
   const search = state && state.sessionId === sid && searchActive ? state : null;
-  const [bySession, setBySessionState] = useState<Map<string, SessionExpansion>>(() =>
+  const bySessionRef = useRef<Map<string, SessionExpansion>>(
     expansionStoreRef ? new Map(expansionStoreRef.current) : new Map(),
   );
+  const [bySession, setBySessionState] = useState<Map<string, SessionExpansion>>(() => bySessionRef.current);
   const setBySession = useCallback(
     (updater: (prev: Map<string, SessionExpansion>) => Map<string, SessionExpansion>) => {
-      setBySessionState((prev) => {
-        const next = updater(prev);
-        if (expansionStoreRef) {
-          expansionStoreRef.current = next;
-        }
-        return next;
-      });
+      const next = updater(bySessionRef.current);
+      if (next === bySessionRef.current) {
+        return;
+      }
+      bySessionRef.current = next;
+      if (expansionStoreRef) {
+        expansionStoreRef.current = next;
+      }
+      setBySessionState(next);
     },
     [expansionStoreRef],
   );

@@ -26,6 +26,7 @@ import {
   parseSlashCommand,
 } from "../slash-commands.js";
 import type { Overlay } from "./overlay.js";
+import type { TranscriptViewState } from "./use-prompt-controller.js";
 import { dispatchSlash, type SessionlessSlashContext } from "./slash-dispatch.js";
 import { hasActiveBackgroundTasks } from "./use-background-task-notices.js";
 import { type PromptQueues, type QueuedPrompt, usePromptQueue } from "./use-prompt-queue.js";
@@ -49,7 +50,7 @@ export interface PromptSubmissionDeps {
   newSessionDefaultsRef: React.RefObject<NewSessionDefaults>;
   workspaceRoot: WorkspaceRoot;
   launchFolder: AbsolutePath;
-  transcriptViewRef?: React.RefObject<{ columns: number; expanded: boolean }>;
+  transcriptViewRef?: React.RefObject<TranscriptViewState>;
   quotaManager?: QuotaManager | undefined;
   remoteControl?: RemoteControl | undefined;
   launchAutoCompact: ParsedAutoCompactOverride | null;

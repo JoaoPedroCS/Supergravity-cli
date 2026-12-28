@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, useStdout, type DOMElement } from "ink";
 import { useShowHints } from "./hint-preference.js";
+import { noteRender } from "./app/render-observer.js";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMouseWheelEvents } from "./terminal.js";
@@ -194,6 +195,7 @@ export const ChatStream = memo(function ChatStream({
   columns,
   onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
+  noteRender("chatStream");
   const visibleTranscriptEntries = useMemo(() => entries.filter((entry) => !entry.hidden), [entries]);
   const visibleActiveTurn = activeTurn && !activeTurn.hidden ? activeTurn : null;
   const linkOptions = useMemo<LinkRenderOptions>(
@@ -396,19 +398,11 @@ export const ChatStream = memo(function ChatStream({
   const matchEntryId = match?.entryId;
   const matchKey = match?.key;
   const matchNeedle = match?.needle;
-  const matchRelocateRef = useRef<{
-    key: string | undefined;
-    needle: string | undefined;
-    width: number;
-    overrides: ReadonlyMap<string, boolean> | undefined;
-  } | null>(null);
   useLayoutEffect(() => {
-    matchRelocateRef.current = {
-      key: matchKey,
-      needle: matchNeedle,
-      width: contentWidth,
-      overrides: expansionOverrides,
-    };
+    void matchKey;
+    void matchNeedle;
+    void contentWidth;
+    void expansionOverrides;
     setMark(null);
     if (matchEntryId !== undefined) setJump({ entryId: matchEntryId, rowOffset: 0 });
   }, [matchEntryId, matchKey, matchNeedle, contentWidth, expansionOverrides]);

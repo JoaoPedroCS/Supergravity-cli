@@ -10,6 +10,7 @@ import type { SessionState, SessionStatus } from "../types/acp.js";
 import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
+import { noteRender } from "./app/render-observer.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { cellWidth } from "./text-layout.js";
 import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
@@ -161,6 +162,7 @@ export const Header = React.memo(function Header({
   branch,
   chrome = "standard",
 }: HeaderProps): React.JSX.Element {
+  noteRender("header");
   const { accent, dimAccent, semantic, colorMode } = useTheme();
   const tileAllowed = colorMode !== "none";
   const validAccentColor = resolveValidSessionColor(accentColor);
