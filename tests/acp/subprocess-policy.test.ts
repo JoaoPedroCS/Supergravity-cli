@@ -3102,42 +3102,105 @@ describe("policy static checks over tests/ and biome.json", () => {
     ["helpers/env.ts", new Set(["armProcessKillDeadline"])],
   ]);
   const TIMER_CALL_NAMES = new Set(["setTimeout", "setInterval"]);
+  const TIMER_CORE_MODULE_RE = /^(?:node:)?timers$/;
+  const TIMER_PROMISES_MODULE_RE = /^(?:node:)?timers\/promises$/;
   const TIMER_MODULE_RE = /^(?:node:)?timers(?:\/promises)?$/;
   const SPY_IMPL_METHODS = new Set(["mockImplementation", "mockImplementationOnce"]);
 
   type TimerBinding =
-    | { kind: "namespace"; label: string }
-    | { kind: "timer"; label: string }
+    | { kind: "globalHost"; label: string }
+    | { kind: "timersMod"; label: string }
+    | { kind: "timersPromisesMod"; label: string }
+    | { kind: "scheduler"; label: string }
+    | { kind: "timer"; label: string; timerName: string; source: "global" | "savedGlobal" | "module" }
     | { kind: "mockNs"; label: string }
     | { kind: "mockHost"; label: string }
     | { kind: "object"; label: string; props: ReadonlyMap<string, TimerBinding> }
     | { kind: "fn"; label: string; returns: TimerBinding }
     | { kind: "other" };
 
-  function isTimerSpyImplementationCall(node: Node, scopes: readonly LexicalScope<TimerBinding>[]): boolean {
-    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return false;
+  type ForwardingSpyInfo = {
+    timerName: string;
+    paramNames: ReadonlySet<string>;
+    restParamName: string | null;
+  };
+
+  function isFunctionLikeNode(node: Node): boolean {
+    return (
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "ObjectMethod" ||
+      node.type === "ClassMethod"
+    );
+  }
+
+  function extractTimerSpyCallback(
+    node: Node,
+    scopes: readonly LexicalScope<TimerBinding>[],
+    classifyTimerExpr: (
+      node: Node | null | undefined,
+      scopes: readonly LexicalScope<TimerBinding>[],
+    ) => TimerBinding | null,
+  ): { callback: Node; info: ForwardingSpyInfo } | null {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return null;
     const callee = unwrapExpr(node.callee);
-    if (!callee || (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression")) return false;
+    if (!callee || (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression")) return null;
     const method = memberPropName(callee.property, callee.computed);
-    if (!method || !SPY_IMPL_METHODS.has(method)) return false;
+    if (!method || !SPY_IMPL_METHODS.has(method)) return null;
     const spyCall = unwrapExpr(callee.object);
-    if (!spyCall || spyCall.type !== "CallExpression") return false;
+    if (!spyCall || (spyCall.type !== "CallExpression" && spyCall.type !== "OptionalCallExpression")) return null;
     const spyCallee = unwrapExpr(spyCall.callee);
     if (!spyCallee || (spyCallee.type !== "MemberExpression" && spyCallee.type !== "OptionalMemberExpression")) {
-      return false;
+      return null;
     }
-    if (memberPropName(spyCallee.property, spyCallee.computed) !== "spyOn") return false;
-    const targetObj = unwrapExpr(spyCall.arguments[0]);
-    if (
-      !targetObj ||
-      targetObj.type !== "Identifier" ||
-      !GLOBAL_HOSTS.has(targetObj.name) ||
-      lookupScopeBinding(scopes, targetObj.name) !== undefined
-    ) {
-      return false;
-    }
+    if (memberPropName(spyCallee.property, spyCallee.computed) !== "spyOn") return null;
+    if (classifyTimerExpr(spyCallee.object, scopes)?.kind !== "mockHost") return null;
+    if (classifyTimerExpr(spyCall.arguments[0], scopes)?.kind !== "globalHost") return null;
     const propName = evalStaticString(spyCall.arguments[1]);
-    return propName !== null && TIMER_CALL_NAMES.has(propName);
+    if (propName === null || !TIMER_CALL_NAMES.has(propName)) return null;
+    const callback = unwrapExpr(node.arguments[0]);
+    if (!callback || (callback.type !== "ArrowFunctionExpression" && callback.type !== "FunctionExpression")) {
+      return null;
+    }
+    const paramNames = new Set<string>();
+    let restParamName: string | null = null;
+    for (const param of callback.params) {
+      if (param.type === "Identifier") {
+        paramNames.add(param.name);
+      } else if (param.type === "AssignmentPattern" && param.left.type === "Identifier") {
+        paramNames.add(param.left.name);
+      } else if (param.type === "RestElement" && param.argument.type === "Identifier") {
+        restParamName = param.argument.name;
+      }
+    }
+    return { callback, info: { timerName: propName, paramNames, restParamName } };
+  }
+
+  function isForwardingSpyCall(
+    node: Extract<Node, { type: "CallExpression" | "OptionalCallExpression" }>,
+    calleeClass: Extract<TimerBinding, { kind: "timer" }>,
+    currentFn: Node | undefined,
+    spyCallbacks: WeakMap<Node, ForwardingSpyInfo>,
+  ): boolean {
+    if (!currentFn) return false;
+    const spyInfo = spyCallbacks.get(currentFn);
+    if (!spyInfo) return false;
+    const callee = unwrapExpr(node.callee);
+    if (!callee || callee.type !== "Identifier") return false;
+    if (calleeClass.source !== "savedGlobal" || calleeClass.timerName !== spyInfo.timerName) return false;
+    if (node.arguments.length === 0) return false;
+    return node.arguments.every((arg) => {
+      if (arg.type === "SpreadElement") {
+        const spreadArg = unwrapExpr(arg.argument);
+        return (
+          spreadArg?.type === "Identifier" &&
+          (spreadArg.name === spyInfo.restParamName || spyInfo.paramNames.has(spreadArg.name))
+        );
+      }
+      const plainArg = unwrapExpr(arg);
+      return plainArg?.type === "Identifier" && spyInfo.paramNames.has(plainArg.name);
+    });
   }
 
   function findDirectSleepViolations(entries: readonly { rel: string; text: string }[]): string[] {
@@ -3146,12 +3209,44 @@ describe("policy static checks over tests/ and biome.json", () => {
 
     const renameTimerBinding = (value: TimerBinding, label: string): TimerBinding => {
       if (value.kind === "other") return otherBinding;
+      if (value.kind === "timer") {
+        return {
+          ...value,
+          label,
+          source: value.source === "global" ? "savedGlobal" : value.source,
+        };
+      }
       return { ...value, label };
     };
 
     const resolveTimerProperty = (value: TimerBinding, prop: string): TimerBinding | null => {
-      if (value.kind === "namespace") {
-        if (TIMER_CALL_NAMES.has(prop)) return { kind: "timer", label: `${value.label}.${prop}` };
+      if (value.kind === "globalHost") {
+        if (TIMER_CALL_NAMES.has(prop)) {
+          return { kind: "timer", label: `${value.label}.${prop}`, timerName: prop, source: "global" };
+        }
+        if (GLOBAL_HOSTS.has(prop)) return { kind: "globalHost", label: `${value.label}.${prop}` };
+        return null;
+      }
+      if (value.kind === "timersMod") {
+        if (prop === "default") return { kind: "timersMod", label: `${value.label}.default` };
+        if (prop === "promises") return { kind: "timersPromisesMod", label: `${value.label}.promises` };
+        if (TIMER_CALL_NAMES.has(prop)) {
+          return { kind: "timer", label: `${value.label}.${prop}`, timerName: prop, source: "module" };
+        }
+        return null;
+      }
+      if (value.kind === "timersPromisesMod") {
+        if (prop === "default") return { kind: "timersPromisesMod", label: `${value.label}.default` };
+        if (prop === "scheduler") return { kind: "scheduler", label: `${value.label}.scheduler` };
+        if (TIMER_CALL_NAMES.has(prop)) {
+          return { kind: "timer", label: `${value.label}.${prop}`, timerName: prop, source: "module" };
+        }
+        return null;
+      }
+      if (value.kind === "scheduler") {
+        if (prop === "wait") {
+          return { kind: "timer", label: `${value.label}.wait`, timerName: "wait", source: "module" };
+        }
         return null;
       }
       if (value.kind === "mockNs") {
@@ -3172,9 +3267,9 @@ describe("policy static checks over tests/ and biome.json", () => {
       const ast = parseFileAst(text, rel);
       const enclosingFunctions: string[] = [];
       const pushedFnNodes = new WeakSet<Node>();
-      const spyImplNodes = new WeakSet<Node>();
+      const fnNodeStack: Node[] = [];
+      const spyCallbacks = new WeakMap<Node, ForwardingSpyInfo>();
       const fnReturnBindings = new WeakMap<Node, TimerBinding>();
-      let timerSpyDepth = 0;
 
       const classifyTimerExpr = (
         node: Node | null | undefined,
@@ -3185,7 +3280,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         const dynamicMod = extractModuleSource(inner, (s) => TIMER_MODULE_RE.test(s));
         if (dynamicMod !== null) {
           return {
-            kind: "namespace",
+            kind: TIMER_PROMISES_MODULE_RE.test(dynamicMod) ? "timersPromisesMod" : "timersMod",
             label: inner.type === "AwaitExpression" ? "import(timers)" : "require(timers)",
           };
         }
@@ -3203,8 +3298,10 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (inner.type === "Identifier") {
           const bound = lookupScopeBinding(scopes, inner.name);
           if (bound) return bound.kind === "other" ? null : bound;
-          if (TIMER_CALL_NAMES.has(inner.name)) return { kind: "timer", label: inner.name };
-          if (GLOBAL_HOSTS.has(inner.name)) return { kind: "namespace", label: inner.name };
+          if (TIMER_CALL_NAMES.has(inner.name)) {
+            return { kind: "timer", label: inner.name, timerName: inner.name, source: "global" };
+          }
+          if (GLOBAL_HOSTS.has(inner.name)) return { kind: "globalHost", label: inner.name };
           if (MOCK_HOSTS.has(inner.name)) return { kind: "mockHost", label: inner.name };
           return null;
         }
@@ -3284,10 +3381,11 @@ describe("policy static checks over tests/ and biome.json", () => {
           if (value && value.kind !== "other") fnReturnBindings.set(fnNode, value);
         },
         bindImport(stmt, scopes) {
-          const isTimerModule = TIMER_MODULE_RE.test(stmt.source.value);
+          const isTimersCore = TIMER_CORE_MODULE_RE.test(stmt.source.value);
+          const isTimersPromises = TIMER_PROMISES_MODULE_RE.test(stmt.source.value);
           const isMockModule = MOCK_MODULES.has(stmt.source.value);
           for (const spec of stmt.specifiers) {
-            if (!isTimerModule && !isMockModule) {
+            if (!isTimersCore && !isTimersPromises && !isMockModule) {
               defineScopeBinding(scopes, spec.local.name, otherBinding);
               continue;
             }
@@ -3306,17 +3404,32 @@ describe("policy static checks over tests/ and biome.json", () => {
             }
             if (spec.type === "ImportSpecifier") {
               const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
-              defineScopeBinding(
-                scopes,
-                spec.local.name,
-                TIMER_CALL_NAMES.has(imported) ? { kind: "timer", label: spec.local.name } : otherBinding,
-              );
+              if (isTimersCore && imported === "promises") {
+                defineScopeBinding(scopes, spec.local.name, { kind: "timersPromisesMod", label: spec.local.name });
+              } else if (isTimersPromises && imported === "scheduler") {
+                defineScopeBinding(scopes, spec.local.name, { kind: "scheduler", label: spec.local.name });
+              } else if (TIMER_CALL_NAMES.has(imported)) {
+                defineScopeBinding(scopes, spec.local.name, {
+                  kind: "timer",
+                  label: spec.local.name,
+                  timerName: imported,
+                  source: "module",
+                });
+              } else {
+                defineScopeBinding(scopes, spec.local.name, otherBinding);
+              }
             } else {
-              defineScopeBinding(scopes, spec.local.name, { kind: "namespace", label: spec.local.name });
+              defineScopeBinding(scopes, spec.local.name, {
+                kind: isTimersPromises ? "timersPromisesMod" : "timersMod",
+                label: spec.local.name,
+              });
             }
           }
         },
         onEnter(node, scopes) {
+          if (isFunctionLikeNode(node)) {
+            fnNodeStack.push(node);
+          }
           if (node.type === "FunctionDeclaration" && node.id?.name) {
             enclosingFunctions.push(node.id.name);
             pushedFnNodes.add(node);
@@ -3336,24 +3449,30 @@ describe("policy static checks over tests/ and biome.json", () => {
             }
           }
 
-          if (isTimerSpyImplementationCall(node, scopes)) {
-            spyImplNodes.add(node);
-            timerSpyDepth += 1;
+          const spyEntry = extractTimerSpyCallback(node, scopes, classifyTimerExpr);
+          if (spyEntry) {
+            spyCallbacks.set(spyEntry.callback, spyEntry.info);
           }
 
           if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
             const calleeClass = classifyTimerExpr(node.callee, scopes);
-            if (calleeClass?.kind === "timer" && timerSpyDepth === 0) {
+            if (calleeClass?.kind === "timer") {
               const inAllowedHelper = allowedFns !== undefined && enclosingFunctions.some((fn) => allowedFns.has(fn));
-              if (!inAllowedHelper) {
+              const forwardingSpy = isForwardingSpyCall(
+                node,
+                calleeClass,
+                fnNodeStack[fnNodeStack.length - 1],
+                spyCallbacks,
+              );
+              if (!inAllowedHelper && !forwardingSpy) {
                 violations.push(`${rel} -> direct ${calleeClass.label}`);
               }
             }
           }
         },
         onExit(node) {
-          if (spyImplNodes.has(node)) {
-            timerSpyDepth -= 1;
+          if (isFunctionLikeNode(node)) {
+            fnNodeStack.pop();
           }
           if (pushedFnNodes.has(node)) {
             enclosingFunctions.pop();
@@ -3720,6 +3839,71 @@ describe("policy static checks over tests/ and biome.json", () => {
       ],
     },
     {
+      name: "rejects node:timers promises, .default, scheduler.wait, and unrelated sleeps inside forwarding spies",
+      entries: [
+        {
+          rel: "ui/timers-promises-sleep.test.tsx",
+          text: [
+            'import { promises } from "node:timers";',
+            'import * as timers from "node:timers";',
+            'import timersDefault from "node:timers";',
+            'import { scheduler } from "node:timers/promises";',
+            'import { scheduler as tpSched } from "timers/promises";',
+            "export async function run() {",
+            "  await promises.setTimeout(1);",
+            "  await timers.promises.setTimeout(1);",
+            "  for await (const _ of timers.promises.setInterval(1)) break;",
+            "  await timersDefault.promises.scheduler.wait(1);",
+            '  await (await import("node:timers/promises")).default.setTimeout(1);',
+            '  await (await import("node:timers/promises")).default.scheduler.wait(1);',
+            "  await scheduler.wait(1);",
+            '  const { "wait": schedWait } = tpSched;',
+            "  await schedWait(1);",
+            '  const { "promises": pNs } = await import("timers");',
+            "  await pNs.scheduler.wait(1);",
+            '  const { default: tpDef } = await import("node:timers/promises");',
+            '  await tpDef["setTimeout"](1);',
+            "  const realSetTimeout = globalThis.setTimeout;",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    setTimeout(() => {}, 10);",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    realSetTimeout(() => {}, 20);",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    setInterval(() => {}, 10);",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    const h = realSetTimeout(fn, ms);",
+            "    const later = () => realSetTimeout(fn, ms);",
+            "    later();",
+            "    return h;",
+            "  });",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/timers-promises-sleep.test.tsx -> direct promises.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct timers.promises.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct timers.promises.setInterval",
+        "ui/timers-promises-sleep.test.tsx -> direct timersDefault.promises.scheduler.wait",
+        "ui/timers-promises-sleep.test.tsx -> direct import(timers).default.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct import(timers).default.scheduler.wait",
+        "ui/timers-promises-sleep.test.tsx -> direct scheduler.wait",
+        "ui/timers-promises-sleep.test.tsx -> direct schedWait",
+        "ui/timers-promises-sleep.test.tsx -> direct pNs.scheduler.wait",
+        "ui/timers-promises-sleep.test.tsx -> direct tpDef.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct setInterval",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+      ],
+    },
+    {
       name: "allows named UI/process helpers, spawned fixture programs, fake timers, spies, shadowed identifiers, comments, strings, and child script fixtures",
       entries: [
         {
@@ -3741,9 +3925,13 @@ describe("policy static checks over tests/ and biome.json", () => {
         {
           rel: "e2e/ok-timers.test.ts",
           text: [
+            'import { promises as tpAllowed, setImmediate as imm } from "node:timers";',
+            'import { scheduler as schedAllowed, setImmediate as immP } from "node:timers/promises";',
             'vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });',
             "const realSetTimeout = globalThis.setTimeout;",
             'vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => realSetTimeout(fn, ms));',
+            'vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn, ms, ...args) => realSetTimeout(fn, ms, ...args)) as typeof setTimeout);',
+            "export async function allowedTimerApis() { imm(() => {}); await immP(); await tpAllowed.setImmediate(); await schedAllowed.yield(); }",
             "export function withLocalParam(setTimeout: (cb: () => void) => void) { setTimeout(() => {}); }",
             "export function withLocalConst() { const setInterval = () => {}; setInterval(); }",
             "export function withLocalFn() { function setTimeout() {} setTimeout(); }",
