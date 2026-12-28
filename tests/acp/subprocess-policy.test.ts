@@ -2955,104 +2955,191 @@ describe("policy static checks over tests/ and biome.json", () => {
     ["helpers/env.ts", new Set(["armProcessKillDeadline"])],
   ]);
   const TIMER_CALL_NAMES = new Set(["setTimeout", "setInterval"]);
-  const GLOBAL_TIMER_HOSTS = new Set(["globalThis", "global", "window", "self"]);
   const TIMER_MODULE_RE = /^(?:node:)?timers(?:\/promises)?$/;
+  const SPY_IMPL_METHODS = new Set(["mockImplementation", "mockImplementationOnce"]);
+
+  type TimerBinding = { kind: "namespace"; label: string } | { kind: "timer"; label: string } | { kind: "other" };
+
+  function isTimerSpyImplementationCall(node: Node, scopes: readonly LexicalScope<TimerBinding>[]): boolean {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return false;
+    const callee = unwrapExpr(node.callee);
+    if (!callee || (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression")) return false;
+    const method = memberPropName(callee.property, callee.computed);
+    if (!method || !SPY_IMPL_METHODS.has(method)) return false;
+    const spyCall = unwrapExpr(callee.object);
+    if (!spyCall || spyCall.type !== "CallExpression") return false;
+    const spyCallee = unwrapExpr(spyCall.callee);
+    if (!spyCallee || (spyCallee.type !== "MemberExpression" && spyCallee.type !== "OptionalMemberExpression")) {
+      return false;
+    }
+    if (memberPropName(spyCallee.property, spyCallee.computed) !== "spyOn") return false;
+    const targetObj = unwrapExpr(spyCall.arguments[0]);
+    if (
+      !targetObj ||
+      targetObj.type !== "Identifier" ||
+      !GLOBAL_HOSTS.has(targetObj.name) ||
+      lookupScopeBinding(scopes, targetObj.name) !== undefined
+    ) {
+      return false;
+    }
+    const propName = evalStaticString(spyCall.arguments[1]);
+    return propName !== null && TIMER_CALL_NAMES.has(propName);
+  }
 
   function findDirectSleepViolations(entries: readonly { rel: string; text: string }[]): string[] {
     const violations: string[] = [];
+    const otherBinding: TimerBinding = { kind: "other" };
+
+    const classifyTimerExpr = (
+      node: Node | null | undefined,
+      scopes: readonly LexicalScope<TimerBinding>[],
+    ): TimerBinding | null => {
+      const inner = unwrapExpr(node);
+      if (!inner) return null;
+      const dynamicMod = extractModuleSource(inner, (s) => TIMER_MODULE_RE.test(s));
+      if (dynamicMod !== null) {
+        return {
+          kind: "namespace",
+          label: inner.type === "AwaitExpression" ? "import(timers)" : "require(timers)",
+        };
+      }
+      if (inner.type === "Identifier") {
+        const bound = lookupScopeBinding(scopes, inner.name);
+        if (bound) return bound.kind === "other" ? null : bound;
+        if (TIMER_CALL_NAMES.has(inner.name)) return { kind: "timer", label: inner.name };
+        if (GLOBAL_HOSTS.has(inner.name)) return { kind: "namespace", label: inner.name };
+        return null;
+      }
+      if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
+        const prop = memberPropName(inner.property, inner.computed);
+        if (!prop || !TIMER_CALL_NAMES.has(prop)) return null;
+        const objClass = classifyTimerExpr(inner.object, scopes);
+        if (objClass?.kind === "namespace") {
+          return { kind: "timer", label: `${objClass.label}.${prop}` };
+        }
+      }
+      return null;
+    };
+
+    const bindTimerPattern = (
+      pattern: Node | null | undefined,
+      value: TimerBinding | null,
+      hoisted: boolean,
+      scopes: LexicalScope<TimerBinding>[],
+    ): void => {
+      if (!pattern) return;
+      if (pattern.type === "Identifier") {
+        if (!value || value.kind === "other") {
+          defineScopeBinding(scopes, pattern.name, otherBinding, hoisted);
+        } else {
+          defineScopeBinding(scopes, pattern.name, { kind: value.kind, label: pattern.name }, hoisted);
+        }
+        return;
+      }
+      if (pattern.type === "AssignmentPattern") {
+        bindTimerPattern(pattern.left, value, hoisted, scopes);
+        return;
+      }
+      if (pattern.type === "ObjectPattern") {
+        for (const prop of pattern.properties) {
+          if (prop.type === "RestElement") {
+            const names: string[] = [];
+            collectPatternNames(prop.argument, names);
+            for (const name of names) defineScopeBinding(scopes, name, otherBinding, hoisted);
+            continue;
+          }
+          const propName = memberPropName(prop.key, prop.computed);
+          const propBinding: TimerBinding | null =
+            propName && value?.kind === "namespace" && TIMER_CALL_NAMES.has(propName)
+              ? { kind: "timer", label: propName }
+              : null;
+          bindTimerPattern(prop.value, propBinding, hoisted, scopes);
+        }
+        return;
+      }
+      const names: string[] = [];
+      collectPatternNames(pattern, names);
+      for (const name of names) defineScopeBinding(scopes, name, otherBinding, hoisted);
+    };
+
     for (const { rel, text } of entries) {
       if (SPAWNED_FIXTURE_FILES.has(rel)) continue;
       const allowedFns = ALLOWED_TIMER_HELPERS.get(rel);
       const ast = parseFileAst(text, rel);
-      const importedTimerFns = new Set<string>();
-      const importedTimerNamespaces = new Set<string>();
-      for (const stmt of ast.program.body) {
-        if (stmt.type !== "ImportDeclaration" || !TIMER_MODULE_RE.test(stmt.source.value)) continue;
-        for (const spec of stmt.specifiers) {
-          if (spec.type === "ImportSpecifier") {
-            const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
-            if (TIMER_CALL_NAMES.has(imported)) importedTimerFns.add(spec.local.name);
-          } else if (spec.type === "ImportNamespaceSpecifier" || spec.type === "ImportDefaultSpecifier") {
-            importedTimerNamespaces.add(spec.local.name);
-          }
-        }
-      }
-
       const enclosingFunctions: string[] = [];
-      const walk = (node: Node | null | undefined): void => {
-        if (!node) return;
-        let pushedFn = false;
-        if (node.type === "FunctionDeclaration" && node.id?.name) {
-          enclosingFunctions.push(node.id.name);
-          pushedFn = true;
-        } else if (
-          node.type === "VariableDeclarator" &&
-          node.id.type === "Identifier" &&
-          node.init &&
-          (node.init.type === "ArrowFunctionExpression" || node.init.type === "FunctionExpression")
-        ) {
-          enclosingFunctions.push(node.id.name);
-          pushedFn = true;
-        } else if (node.type === "ObjectMethod" || node.type === "ClassMethod") {
-          const name = memberPropName(node.key, node.computed);
-          if (name) {
-            enclosingFunctions.push(name);
-            pushedFn = true;
-          }
-        }
+      const pushedFnNodes = new WeakSet<Node>();
+      const spyImplNodes = new WeakSet<Node>();
+      let timerSpyDepth = 0;
 
-        if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
-          const callee = unwrapExpr(node.callee);
-          let matchedCall: string | null = null;
-          if (callee?.type === "Identifier") {
-            if (TIMER_CALL_NAMES.has(callee.name) || importedTimerFns.has(callee.name)) {
-              matchedCall = callee.name;
+      walkScopedAst<TimerBinding>(ast.program, {
+        otherBinding,
+        bindImport(stmt, scopes) {
+          const isTimerModule = TIMER_MODULE_RE.test(stmt.source.value);
+          for (const spec of stmt.specifiers) {
+            if (!isTimerModule) {
+              defineScopeBinding(scopes, spec.local.name, otherBinding);
+              continue;
             }
-          } else if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
-            const prop = memberPropName(callee.property, callee.computed);
-            if (prop && TIMER_CALL_NAMES.has(prop)) {
-              const obj = unwrapExpr(callee.object);
-              if (
-                obj?.type === "Identifier" &&
-                (GLOBAL_TIMER_HOSTS.has(obj.name) || importedTimerNamespaces.has(obj.name))
-              ) {
-                matchedCall = `${obj.name}.${prop}`;
-              } else if (
-                obj?.type === "CallExpression" &&
-                obj.callee.type === "Identifier" &&
-                obj.callee.name === "require" &&
-                TIMER_MODULE_RE.test(evalStaticString(obj.arguments[0]) ?? "")
-              ) {
-                matchedCall = `require(timers).${prop}`;
+            if (spec.type === "ImportSpecifier") {
+              const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+              defineScopeBinding(
+                scopes,
+                spec.local.name,
+                TIMER_CALL_NAMES.has(imported) ? { kind: "timer", label: spec.local.name } : otherBinding,
+              );
+            } else {
+              defineScopeBinding(scopes, spec.local.name, { kind: "namespace", label: spec.local.name });
+            }
+          }
+        },
+        bindDeclarator(decl, hoisted, scopes) {
+          const initClass = classifyTimerExpr(decl.init, scopes);
+          bindTimerPattern(decl.id, initClass, hoisted, scopes);
+        },
+        onEnter(node, scopes) {
+          if (node.type === "FunctionDeclaration" && node.id?.name) {
+            enclosingFunctions.push(node.id.name);
+            pushedFnNodes.add(node);
+          } else if (
+            node.type === "VariableDeclarator" &&
+            node.id.type === "Identifier" &&
+            node.init &&
+            (node.init.type === "ArrowFunctionExpression" || node.init.type === "FunctionExpression")
+          ) {
+            enclosingFunctions.push(node.id.name);
+            pushedFnNodes.add(node);
+          } else if (node.type === "ObjectMethod" || node.type === "ClassMethod") {
+            const name = memberPropName(node.key, node.computed);
+            if (name) {
+              enclosingFunctions.push(name);
+              pushedFnNodes.add(node);
+            }
+          }
+
+          if (isTimerSpyImplementationCall(node, scopes)) {
+            spyImplNodes.add(node);
+            timerSpyDepth += 1;
+          }
+
+          if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+            const calleeClass = classifyTimerExpr(node.callee, scopes);
+            if (calleeClass?.kind === "timer" && timerSpyDepth === 0) {
+              const inAllowedHelper = allowedFns !== undefined && enclosingFunctions.some((fn) => allowedFns.has(fn));
+              if (!inAllowedHelper) {
+                violations.push(`${rel} -> direct ${calleeClass.label}`);
               }
             }
           }
-
-          if (matchedCall !== null) {
-            const inAllowedHelper = allowedFns !== undefined && enclosingFunctions.some((fn) => allowedFns.has(fn));
-            if (!inAllowedHelper) {
-              violations.push(`${rel} -> direct ${matchedCall}`);
-            }
+        },
+        onExit(node) {
+          if (spyImplNodes.has(node)) {
+            timerSpyDepth -= 1;
           }
-        }
-
-        const keys = VISITOR_KEYS[node.type] ?? [];
-        for (const key of keys) {
-          const child = (node as unknown as Record<string, unknown>)[key];
-          if (Array.isArray(child)) {
-            for (const item of child) {
-              if (item && typeof item === "object" && typeof (item as { type?: unknown }).type === "string") {
-                walk(item as Node);
-              }
-            }
-          } else if (child && typeof child === "object" && typeof (child as { type?: unknown }).type === "string") {
-            walk(child as Node);
+          if (pushedFnNodes.has(node)) {
+            enclosingFunctions.pop();
           }
-        }
-
-        if (pushedFn) enclosingFunctions.pop();
-      };
-      walk(ast.program);
+        },
+      });
     }
     return violations;
   }
@@ -3195,7 +3282,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     expected: string[];
   }>([
     {
-      name: "rejects direct setTimeout/setInterval, globalThis/window timers, timers/promises aliases, and unallowlisted functions inside helper files",
+      name: "rejects direct setTimeout/setInterval, globalThis/window timers, dynamic imports, destructured aliases, and unallowlisted functions inside helper files",
       entries: [
         {
           rel: "ui/bad-sleep.test.tsx",
@@ -3211,6 +3298,17 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  await sleep(10);",
             "  await tp.setTimeout(10);",
             '  require("node:timers/promises").setTimeout(10);',
+            '  await (await import("node:timers/promises")).setTimeout(1);',
+            '  const { setTimeout: pause } = await import("node:timers/promises");',
+            "  await pause(1);",
+            '  const timersMod = await import("timers");',
+            "  timersMod.setInterval(() => {}, 10);",
+            '  const { setTimeout: reqPause } = require("node:timers");',
+            "  reqPause(() => {}, 10);",
+            "  const { setTimeout: gPause } = globalThis;",
+            "  gPause(() => {}, 10);",
+            "  const directAlias = globalThis.setTimeout;",
+            "  directAlias(() => {}, 10);",
             "}",
           ].join("\n"),
         },
@@ -3228,11 +3326,17 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/bad-sleep.test.tsx -> direct sleep",
         "ui/bad-sleep.test.tsx -> direct tp.setTimeout",
         "ui/bad-sleep.test.tsx -> direct require(timers).setTimeout",
+        "ui/bad-sleep.test.tsx -> direct import(timers).setTimeout",
+        "ui/bad-sleep.test.tsx -> direct pause",
+        "ui/bad-sleep.test.tsx -> direct timersMod.setInterval",
+        "ui/bad-sleep.test.tsx -> direct reqPause",
+        "ui/bad-sleep.test.tsx -> direct gPause",
+        "ui/bad-sleep.test.tsx -> direct directAlias",
         "helpers/ui.ts -> direct setTimeout",
       ],
     },
     {
-      name: "allows named UI/process helpers, spawned fixture programs, fake timers, spies, comments, strings, and child script fixtures",
+      name: "allows named UI/process helpers, spawned fixture programs, fake timers, spies, shadowed identifiers, comments, strings, and child script fixtures",
       entries: [
         {
           rel: "helpers/ui.ts",
@@ -3256,6 +3360,10 @@ describe("policy static checks over tests/ and biome.json", () => {
             'vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });',
             "const realSetTimeout = globalThis.setTimeout;",
             'vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => realSetTimeout(fn, ms));',
+            "export function withLocalParam(setTimeout: (cb: () => void) => void) { setTimeout(() => {}); }",
+            "export function withLocalConst() { const setInterval = () => {}; setInterval(); }",
+            "export function withLocalFn() { function setTimeout() {} setTimeout(); }",
+            "export function withShadowedGlobal(globalThis: { setTimeout: () => void }) { globalThis.setTimeout(); }",
             "// setTimeout(() => {}, 50)",
             "/* setInterval(() => {}, 100) */",
             'const childCode = "setTimeout(() => {}, 30000); setInterval(() => {}, 1000);";',
