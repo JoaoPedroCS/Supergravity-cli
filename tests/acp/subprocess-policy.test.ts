@@ -3068,7 +3068,11 @@ describe("policy static checks over tests/ and biome.json", () => {
               defineScopeBinding(
                 scopes,
                 spec.local.name,
-                MOCK_HOSTS.has(imported) ? { kind: "host", label: spec.local.name } : otherBinding,
+                imported === "default"
+                  ? { kind: "namespace", label: spec.local.name }
+                  : MOCK_HOSTS.has(imported)
+                    ? { kind: "host", label: spec.local.name }
+                    : otherBinding,
               );
             } else {
               defineScopeBinding(scopes, spec.local.name, { kind: "namespace", label: spec.local.name });
@@ -3395,7 +3399,11 @@ describe("policy static checks over tests/ and biome.json", () => {
                 defineScopeBinding(
                   scopes,
                   spec.local.name,
-                  MOCK_HOSTS.has(imported) ? { kind: "mockHost", label: spec.local.name } : otherBinding,
+                  imported === "default"
+                    ? { kind: "mockNs", label: spec.local.name }
+                    : MOCK_HOSTS.has(imported)
+                      ? { kind: "mockHost", label: spec.local.name }
+                      : otherBinding,
                 );
               } else {
                 defineScopeBinding(scopes, spec.local.name, { kind: "mockNs", label: spec.local.name });
@@ -3404,7 +3412,12 @@ describe("policy static checks over tests/ and biome.json", () => {
             }
             if (spec.type === "ImportSpecifier") {
               const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
-              if (isTimersCore && imported === "promises") {
+              if (imported === "default") {
+                defineScopeBinding(scopes, spec.local.name, {
+                  kind: isTimersPromises ? "timersPromisesMod" : "timersMod",
+                  label: spec.local.name,
+                });
+              } else if (isTimersCore && imported === "promises") {
                 defineScopeBinding(scopes, spec.local.name, { kind: "timersPromisesMod", label: spec.local.name });
               } else if (isTimersPromises && imported === "scheduler") {
                 defineScopeBinding(scopes, spec.local.name, { kind: "scheduler", label: spec.local.name });
@@ -3610,11 +3623,12 @@ describe("policy static checks over tests/ and biome.json", () => {
         {
           rel: "ui/alias-ink.test.tsx",
           text: [
-            'import { vi as v, vitest as vtAlias } from "vitest";',
+            'import { vi as v, vitest as vtAlias, default as vtDefNamed } from "vitest";',
             'import * as vtNs from "vitest";',
             'import { jest as j } from "@jest/globals";',
             'v.mock("ink", () => ({ sentinel: 19 }));',
             'vtAlias.doMock("ink/build/index.js", () => ({}));',
+            'vtDefNamed.vi.mock("ink", () => ({}));',
             'vtNs.vi.mock("ink", () => ({}));',
             'j.setMock("ink", {});',
             "export async function run() {",
@@ -3634,6 +3648,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       expected: [
         'ui/alias-ink.test.tsx -> v.mock("ink")',
         'ui/alias-ink.test.tsx -> vtAlias.doMock("ink/build/index.js")',
+        'ui/alias-ink.test.tsx -> vtDefNamed.vi.mock("ink")',
         'ui/alias-ink.test.tsx -> vtNs.vi.mock("ink")',
         'ui/alias-ink.test.tsx -> j.setMock("ink")',
         'ui/alias-ink.test.tsx -> dynVi.mock("ink")',
@@ -3845,12 +3860,16 @@ describe("policy static checks over tests/ and biome.json", () => {
           rel: "ui/timers-promises-sleep.test.tsx",
           text: [
             'import { promises } from "node:timers";',
+            'import { default as timersDefNamed } from "node:timers";',
+            'import { default as tpDefNamed } from "node:timers/promises";',
             'import * as timers from "node:timers";',
             'import timersDefault from "node:timers";',
             'import { scheduler } from "node:timers/promises";',
             'import { scheduler as tpSched } from "timers/promises";',
             "export async function run() {",
             "  await promises.setTimeout(1);",
+            "  await timersDefNamed.promises.setTimeout(1);",
+            "  await tpDefNamed.setTimeout(1);",
             "  await timers.promises.setTimeout(1);",
             "  for await (const _ of timers.promises.setInterval(1)) break;",
             "  await timersDefault.promises.scheduler.wait(1);",
@@ -3888,6 +3907,8 @@ describe("policy static checks over tests/ and biome.json", () => {
       ],
       expected: [
         "ui/timers-promises-sleep.test.tsx -> direct promises.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct timersDefNamed.promises.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct tpDefNamed.setTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct timers.promises.setTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct timers.promises.setInterval",
         "ui/timers-promises-sleep.test.tsx -> direct timersDefault.promises.scheduler.wait",
