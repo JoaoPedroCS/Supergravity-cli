@@ -9,7 +9,6 @@ import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { type LocalConfig, type LocalConfigPatch, resolveOrchestratorConfig } from "../../store/local-config.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
-import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { MascotState, PromptImage } from "../../types/acp.js";
@@ -125,7 +124,7 @@ export interface OverlayHostProps {
   overlayBudgetRows: number;
   hasMessages: boolean;
   localConfig: LocalConfig;
-  localMeta: SessionLocalMetaMap;
+  overrideTitle?: string | undefined;
   persistedSessions?: readonly PersistedOpenSession[];
   onRemovePersistedSession?: (sessionId: SessionId) => void;
   accentColor: SessionAccentColor | undefined;
@@ -159,7 +158,7 @@ function OverlayHostContent({
   overlayBudgetRows,
   hasMessages,
   localConfig,
-  localMeta,
+  overrideTitle,
   persistedSessions,
   onRemovePersistedSession,
   accentColor,
@@ -199,7 +198,6 @@ function OverlayHostContent({
           agyVersion={agyVersion}
           accountTier={accountTier}
           quotaState={quotaState}
-          localMeta={localMeta}
           {...(persistedSessions ? { persistedSessions } : {})}
           {...(onRemovePersistedSession ? { onRemovePersistedSession } : {})}
           newSessionDefaults={newSessionDefaults}
@@ -395,7 +393,7 @@ function OverlayHostContent({
           store={store}
           initialTab={overlay.tab}
           session={session}
-          overrideTitle={session ? localMeta[session.sessionId]?.title : undefined}
+          overrideTitle={overrideTitle}
           launchFolder={launchFolder}
           appVersion={appVersion}
           agyVersion={agyVersion}

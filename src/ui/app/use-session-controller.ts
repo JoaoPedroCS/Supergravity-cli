@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { WorkspaceRoot } from "../../domain/ids.js";
-import type { LocalConfigPatch, OrchestratorConfig } from "../../store/local-config.js";
+import type { LocalConfigPatch } from "../../store/local-config.js";
 import type { LocalOpenSessionsStore } from "../../store/local-open-sessions.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { AcpClientLike } from "../App.js";
@@ -13,9 +13,6 @@ import {
   useActiveSessionActivity,
   useActiveSessionChrome,
   useActiveSessionTurnStatus,
-  useBadges,
-  useLocalMeta,
-  useOrchestratorFooterStatus,
   useSessionCheckout,
   useSessionLocalMeta,
   useStoreAgentMeta,
@@ -27,7 +24,6 @@ export interface SessionControllerOptions {
   workspaceRoot: WorkspaceRoot;
   quotaManager: QuotaManager | undefined;
   openSessionsStore: LocalOpenSessionsStore | undefined;
-  orchestratorConfig: OrchestratorConfig | undefined;
   setBannerError: (message: string | null) => void;
   closeOverlayKeepBanner: () => void;
   updateConfig: (patch: LocalConfigPatch) => void;
@@ -41,7 +37,6 @@ export function useSessionController({
   workspaceRoot,
   quotaManager,
   openSessionsStore,
-  orchestratorConfig,
   setBannerError,
   closeOverlayKeepBanner,
   updateConfig,
@@ -52,13 +47,10 @@ export function useSessionController({
   const agentMeta = useStoreAgentMeta(store);
   const turnStatus = useActiveSessionTurnStatus(store);
   const activity = useActiveSessionActivity(store, client.orchestrator);
-  const badges = useBadges(store);
-  const localMeta = useLocalMeta(store);
   const activeSessionId = chrome?.sessionId ?? null;
   const activeSessionCwd = chrome?.cwd;
   const branch = useSessionCheckout(store, activeSessionCwd);
   const activeMeta = useSessionLocalMeta(store, activeSessionId);
-  const orchestratorStatus = useOrchestratorFooterStatus(store, client.orchestrator, orchestratorConfig, chrome);
 
   useEffect(() => {
     if (activeSessionId && activeSessionCwd) {
@@ -96,11 +88,8 @@ export function useSessionController({
     agentMeta,
     turnStatus,
     activity,
-    badges,
-    localMeta,
     branch,
     activeMeta,
-    orchestratorStatus,
     openSessions,
     actions,
   };

@@ -1,5 +1,6 @@
 import { Box, Text } from "ink";
 import React from "react";
+import type { OrchestratorConfig } from "../store/local-config.js";
 import type { AvailableCommand } from "../types/acp.js";
 import { ActivityDock } from "./ActivityDock.js";
 import { ErrorBanner, NoSessionBanner, noSessionBannerRows } from "./ErrorBanner.js";
@@ -14,7 +15,7 @@ import { ChatTranscriptArea } from "./app/ChatTranscriptArea.js";
 import { MainPrompt } from "./app/MainPrompt.js";
 import type { Overlay } from "./app/overlay.js";
 import { OverlayHost } from "./app/OverlayHost.js";
-import { useActiveSessionUsage } from "./app/use-store-snapshots.js";
+import { useActiveSessionUsage, useOrchestratorFooterStatus } from "./app/use-store-snapshots.js";
 import { type AppControllerState, loadAskQuestionPicker, loadPermissionModal } from "./app/use-app-controller.js";
 import { promptRestRows } from "./app/use-layout-budget.js";
 
@@ -22,10 +23,16 @@ const LazyAskQuestionPicker = React.lazy(loadAskQuestionPicker);
 const LazyPermissionModal = React.lazy(loadPermissionModal);
 const EMPTY_COMMANDS: AvailableCommand[] = [];
 
-const SessionFooter = React.memo(function SessionFooter(props: Omit<FooterProps, "contextUsage">): React.JSX.Element {
-  const { store } = useAppActions();
+const SessionFooter = React.memo(function SessionFooter({
+  orchestratorConfig,
+  ...props
+}: Omit<FooterProps, "contextUsage" | "orchestratorStatus"> & {
+  orchestratorConfig: OrchestratorConfig | undefined;
+}): React.JSX.Element {
+  const { store, client } = useAppActions();
   const usage = useActiveSessionUsage(store);
-  return <Footer {...props} contextUsage={usage?.contextUsage ?? null} />;
+  const orchestratorStatus = useOrchestratorFooterStatus(store, client.orchestrator, orchestratorConfig);
+  return <Footer {...props} contextUsage={usage?.contextUsage ?? null} orchestratorStatus={orchestratorStatus} />;
 });
 
 export interface AppViewProps {
@@ -50,11 +57,10 @@ export function AppView({
     activity,
     sessionFolder,
     activeAccentColor,
+    activeTitle,
     activeMascotState,
-    localMeta,
     persistedSessions,
     orchestratorPair,
-    orchestratorStatus,
     hasMessages,
     isTurnRunning,
     hasActiveBackgroundTasks,
@@ -127,7 +133,7 @@ export function AppView({
         overlayBudgetRows={layout.overlayBudgetRows}
         hasMessages={hasMessages}
         localConfig={localConfig}
-        localMeta={localMeta}
+        overrideTitle={activeTitle}
         persistedSessions={persistedSessions}
         onRemovePersistedSession={ctx.onRemovePersistedSession}
         accentColor={activeAccentColor}
@@ -339,7 +345,7 @@ export function AppView({
             quotaState={quotaState}
             remoteActive={remoteStatus?.state === "active"}
             backgroundAttention={backgroundAttention}
-            orchestratorStatus={orchestratorStatus}
+            orchestratorConfig={localConfig.orchestrator}
             launchAutoCompact={activeAutoCompact}
             columns={columns}
           />

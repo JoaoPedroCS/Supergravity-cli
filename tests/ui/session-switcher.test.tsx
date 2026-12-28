@@ -1022,7 +1022,6 @@ describe("SessionsOverlay", () => {
           mascotState="idle"
           columns={110}
           rows={24}
-          localMeta={{}}
           onClose={onClose}
           onError={onError}
           {...over}
@@ -1501,7 +1500,6 @@ describe("Agents view input, scrolling and loading", () => {
           mascotState: "idle",
           columns: 110,
           rows: 24,
-          localMeta: {},
           persistedSessions: [{ sessionId: sid("persisted-1"), cwd: absPath("/work/repo"), title: "Saved API work" }],
           onClose,
           onError: vi.fn(),
@@ -1930,7 +1928,6 @@ describe("Agents rows that share a checkout", () => {
           mascotState="idle"
           columns={110}
           rows={30}
-          localMeta={store.getAllLocalMeta()}
           persistedSessions={[
             { sessionId: sid("saved-1"), cwd: absPath("/work/repo"), title: "Saved one" },
             { sessionId: sid("saved-2"), cwd: absPath("/elsewhere"), title: "Far one" },

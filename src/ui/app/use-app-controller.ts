@@ -155,7 +155,6 @@ export function useAppController(props: AppProps) {
     workspaceRoot,
     quotaManager,
     openSessionsStore,
-    orchestratorConfig,
     setBannerError,
     closeOverlayKeepBanner: stableCloseOverlayKeepBanner,
     updateConfig: config.updateConfig,
@@ -163,19 +162,7 @@ export function useAppController(props: AppProps) {
     reopenConfigSettings: stableReopenConfigSettings,
   });
 
-  const {
-    chrome,
-    agentMeta,
-    turnStatus,
-    activity,
-    badges,
-    localMeta,
-    branch,
-    activeMeta,
-    orchestratorStatus,
-    openSessions,
-    actions,
-  } = sessionCtrl;
+  const { chrome, agentMeta, turnStatus, activity, branch, activeMeta, openSessions, actions } = sessionCtrl;
 
   const activeSessionId = chrome?.sessionId ?? null;
   const sessionFolder = chrome?.cwd || launchFolder;
@@ -254,7 +241,7 @@ export function useAppController(props: AppProps) {
     [colorMode, themeBackground, themeColorblind],
   );
 
-  const backgroundAttention = useAttention(badges, localConfig.notifications, effectiveOverlay !== null);
+  const backgroundAttention = useAttention(store, localConfig.notifications, effectiveOverlay !== null);
 
   const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
 
@@ -667,11 +654,10 @@ export function useAppController(props: AppProps) {
       activity,
       sessionFolder,
       activeAccentColor,
+      activeTitle,
       activeMascotState,
-      localMeta,
       persistedSessions: openSessions.persistedSessions,
       orchestratorPair,
-      orchestratorStatus,
       hasMessages,
       isTurnRunning,
       hasActiveBackgroundTasks,

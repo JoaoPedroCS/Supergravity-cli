@@ -1,4 +1,4 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
 import type { OrchestratorManager } from "../../acp/orchestrator.js";
 import type { QuotaManager, QuotaViewState } from "../../acp/quota.js";
@@ -32,7 +32,7 @@ import { refLabel } from "../checkout-sharing.js";
 import type { OrchestratorFooterStatus } from "../Footer.js";
 import { buildLiveBuilders, buildOrchestratorFooterStatus } from "../orchestrator-display.js";
 import { resolveValidSessionColor } from "../session-colors.js";
-import { type LiveBuilderItem, runningSubagents, swarmSubagents } from "../SubagentStrip.js";
+import { formatRemainingTtl, type LiveBuilderItem, runningSubagents, swarmSubagents } from "../SubagentStrip.js";
 import { hasActiveBackgroundTasks as sessionHasActiveBackgroundTasks } from "./use-background-task-notices.js";
 
 const EMPTY_STATS_TURNS: readonly TurnStatRecord[] = [];
@@ -66,7 +66,6 @@ export interface ActiveSessionChrome {
   readonly orchestratorLink?: OrchestratorLink;
   readonly errorMessage?: string;
   readonly agentInfoVersion?: string;
-  readonly accountTier: AccountTier | null;
 }
 
 export interface ActiveSessionUsage {
@@ -133,6 +132,32 @@ function shallowEqualObject<T extends object>(a: T, b: T): boolean {
   return true;
 }
 
+function isBuilderBusy(builder: LiveBuilderItem): boolean {
+  return (
+    builder.active ||
+    builder.status === "thinking" ||
+    builder.status === "working" ||
+    builder.status === "waiting_approval"
+  );
+}
+
+function nextIdleBuilderTtlDelayMs(activity: ActiveSessionActivity | null): number | null {
+  if (!activity) return null;
+  let minMs: number | null = null;
+  for (const builder of activity.liveBuilders) {
+    if (builder.cold || builder.remainingSeconds <= 0 || isBuilderBusy(builder)) {
+      continue;
+    }
+    const sec = builder.remainingSeconds;
+    const deltaSec = sec > 60 ? ((sec - 1) % 60) + 1 : 1;
+    const delayMs = deltaSec * 1_000;
+    if (minMs === null || delayMs < minMs) {
+      minMs = delayMs;
+    }
+  }
+  return minMs;
+}
+
 function liveBuildersEqual(a: readonly LiveBuilderItem[], b: readonly LiveBuilderItem[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -146,8 +171,13 @@ function liveBuildersEqual(a: readonly LiveBuilderItem[], b: readonly LiveBuilde
       left.status !== right.status ||
       left.active !== right.active ||
       left.cold !== right.cold ||
-      left.remainingSeconds !== right.remainingSeconds ||
       left.taskPreview !== right.taskPreview
+    ) {
+      return false;
+    }
+    if (
+      !isBuilderBusy(left) &&
+      formatRemainingTtl(left.remainingSeconds, left.cold) !== formatRemainingTtl(right.remainingSeconds, right.cold)
     ) {
       return false;
     }
@@ -214,6 +244,87 @@ function useCachedSnapshot<T>(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+function subscribePlannerUpdates(
+  store: SessionStore,
+  orchestrator: OrchestratorManager | undefined,
+  listener: () => void,
+  target: "activity" | "footer",
+): () => void {
+  if (!orchestrator) return store.subscribeActive(listener);
+  let plannerSubscriptions: Array<() => void> = [];
+  const clear = () => {
+    for (const unsubscribe of plannerSubscriptions) unsubscribe();
+    plannerSubscriptions = [];
+  };
+  const sync = () => {
+    const planner = store.getActiveSession()?.role === "planner";
+    const subscribed = plannerSubscriptions.length > 0;
+    if (planner === subscribed) return;
+    if (!planner) {
+      clear();
+      return;
+    }
+    plannerSubscriptions.push(store.subscribeBadges(listener), orchestrator.onBackgroundTaskEvent(listener));
+    if (target === "activity") {
+      plannerSubscriptions.push(store.subscribeActivity(listener), store.subscribeLocalMeta(listener));
+    } else {
+      plannerSubscriptions.push(orchestrator.onBridgeEvent(listener));
+    }
+  };
+  sync();
+  const unsubscribeActive = store.subscribeActive(() => {
+    sync();
+    listener();
+  });
+  return () => {
+    unsubscribeActive();
+    clear();
+  };
+}
+
+function useTimedSnapshot<T>(
+  subscribe: (listener: () => void) => () => void,
+  read: () => T,
+  isEqual: (prev: T, next: T) => boolean,
+  nextDelay: (value: T) => number | null,
+): T {
+  const source = useMemo(() => {
+    let value = read();
+    return {
+      getSnapshot: () => value,
+      subscribe(listener: () => void) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const refresh = () => {
+          const next = read();
+          const changed = !isEqual(value, next);
+          if (!changed && timer) return;
+          clearTimeout(timer);
+          timer = undefined;
+          const delay = nextDelay(next);
+          if (delay !== null) {
+            timer = setTimeout(() => {
+              timer = undefined;
+              refresh();
+            }, delay);
+            timer.unref?.();
+          }
+          if (changed) {
+            value = next;
+            listener();
+          }
+        };
+        const unsubscribe = subscribe(refresh);
+        refresh();
+        return () => {
+          unsubscribe();
+          clearTimeout(timer);
+        };
+      },
+    };
+  }, [subscribe, read, isEqual, nextDelay]);
+  return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+}
+
 function chromeEqual(a: ActiveSessionChrome | null, b: ActiveSessionChrome | null): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
@@ -246,7 +357,6 @@ export function useActiveSessionChrome(store: SessionStore): ActiveSessionChrome
       orchestratorLink: session.orchestratorLink,
       errorMessage: session.errorMessage,
       agentInfoVersion: store.getAgentInfo()?.version,
-      accountTier: store.getAccountTier(),
     };
   }, [store]);
 
@@ -304,18 +414,7 @@ export function useActiveSessionActivity(
   }>({ raw: undefined, dock: EMPTY_TOOL_CALLS });
 
   const subscribe = useCallback(
-    (listener: () => void) => {
-      const unsubActive = store.subscribeActive(listener);
-      const unsubBadges = store.subscribeBadges(listener);
-      const unsubActivity = store.subscribeActivity(listener);
-      const unsubTasks = orchestrator?.onBackgroundTaskEvent(listener) ?? (() => {});
-      return () => {
-        unsubActive();
-        unsubBadges();
-        unsubActivity();
-        unsubTasks();
-      };
-    },
+    (listener: () => void) => subscribePlannerUpdates(store, orchestrator, listener, "activity"),
     [store, orchestrator],
   );
 
@@ -343,7 +442,7 @@ export function useActiveSessionActivity(
     };
   }, [store, orchestrator]);
 
-  return useCachedSnapshot(subscribe, store, read, activityEqual);
+  return useTimedSnapshot(subscribe, read, activityEqual, nextIdleBuilderTtlDelayMs);
 }
 
 function turnStatusEqual(a: ActiveSessionTurnStatus | null, b: ActiveSessionTurnStatus | null): boolean {
@@ -521,36 +620,26 @@ function orchestratorFooterEqual(
   return shallowEqualObject(a, b);
 }
 
+function nextCacheRefreshMs(status: OrchestratorFooterStatus | undefined): number | null {
+  return status?.cacheStatus === "warm" || status?.cacheStatus === "expiring" ? 1_000 : null;
+}
+
 export function useOrchestratorFooterStatus(
   store: SessionStore,
   orchestrator: OrchestratorManager | undefined,
   config: OrchestratorConfig | undefined,
-  chrome: ActiveSessionChrome | null,
 ): OrchestratorFooterStatus | undefined {
-  const hasChrome = chrome !== null;
+  const enabled = config?.enabled;
   const subscribe = useCallback(
-    (listener: () => void) => {
-      if (!config?.enabled || !hasChrome) return NOOP_SUBSCRIBE();
-      const unsubActive = store.subscribeActive(listener);
-      const unsubBadges = store.subscribeBadges(listener);
-      const unsubTasks = orchestrator?.onBackgroundTaskEvent(listener) ?? (() => {});
-      const unsubBridge = orchestrator?.onBridgeEvent(listener) ?? (() => {});
-      return () => {
-        unsubActive();
-        unsubBadges();
-        unsubTasks();
-        unsubBridge();
-      };
-    },
-    [store, orchestrator, config?.enabled, hasChrome],
+    (listener: () => void) =>
+      enabled ? subscribePlannerUpdates(store, orchestrator, listener, "footer") : NOOP_SUBSCRIBE(),
+    [store, orchestrator, enabled],
   );
   const read = useCallback(
-    (): OrchestratorFooterStatus | undefined =>
-      buildOrchestratorFooterStatus({ config, activeSession: chrome, orchestrator }),
-    [config, chrome, orchestrator],
+    () => buildOrchestratorFooterStatus({ config, activeSession: store.getActiveSession(), orchestrator }),
+    [store, config, orchestrator],
   );
-
-  return useCachedSnapshot(subscribe, store, read, orchestratorFooterEqual);
+  return useTimedSnapshot(subscribe, read, orchestratorFooterEqual, nextCacheRefreshMs);
 }
 
 export function useQuotaState(quotaManager: QuotaManager | undefined): QuotaViewState | null {

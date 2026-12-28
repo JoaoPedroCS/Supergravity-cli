@@ -46,7 +46,6 @@ import {
   useActiveSessionTurnStatus,
   useActiveSessionUsage,
   useActiveSessionUserPrompts,
-  useBadges,
   useOrchestratorFooterStatus,
   useSessionCheckout,
   useSessionLocalMeta,
@@ -102,7 +101,6 @@ import { render as inkRender, Text } from "ink";
 import { PassThrough } from "node:stream";
 import { resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
 import { formatAutoCompactLine, formatModelWindow, formatTokenCount } from "../../src/ui/token-format.js";
-import { type BadgeSummary } from "../../src/types/acp.js";
 import { KeyHints, fitKeyHints, type KeyHint } from "../../src/ui/KeyHints.js";
 import { KEYS } from "../../src/ui/shortcuts.js";
 import { type AcpClientLike, type AppProps } from "../../src/ui/App.js";
@@ -111,6 +109,8 @@ import { defaultSessionNewPayload } from "../helpers/fake-agy.js";
 import { flushMicrotasks } from "../helpers/ui.js";
 import { withPlatform } from "../helpers/env.js";
 import { useAttention } from "../../src/ui/app/use-attention.js";
+import type { BuilderRecord } from "../../src/acp/orchestrator.js";
+import { getBuilderWarmRemainingSeconds as computeBuilderWarmRemainingSeconds } from "../../src/acp/orchestrator-reaper.js";
 import {
   ALL_INTERACTION_OWNERS,
   canPromptHandleInput,
@@ -2913,27 +2913,104 @@ describe("background attention bell", () => {
       writes.push(String(chunk));
       return true;
     });
-    const badge = (status: BadgeSummary["status"]): BadgeSummary => ({
-      sessionId: sid("bg"),
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const session = {
+      ...createSessionState(sid("bg"), absPath("/workspace/app")),
       title: "evil\x1b]0;pwned\x07\x1b[2Jtitle",
-      cwd: absPath("/workspace/app"),
-      status,
-      badge: "Idle",
-      isActive: false,
-    });
-    function Probe({ badges }: { badges: BadgeSummary[] }) {
-      useAttention(badges, true, false);
+    };
+    function Probe() {
+      useAttention(store, true, false);
       return null;
     }
     try {
-      const inst = render(<Probe badges={[badge("working")]} />);
-      inst.rerender(<Probe badges={[badge("waiting_approval")]} />);
-      await flushMicrotasks();
+      store.upsertSession({ ...session, status: "working" });
+      const inst = render(<Probe />);
+      await act(async () => {
+        const notified = new Promise<void>((resolve) => {
+          const off = store.subscribeBadges(() => {
+            off();
+            resolve();
+          });
+        });
+        store.upsertSession({ ...session, status: "waiting_approval" });
+        await notified;
+      });
+      inst.unmount();
       const alerts = writes.filter((w) => w.includes("]9;"));
       expect(alerts).toHaveLength(1);
       expect(alerts[0]).toContain("title");
       expect(alerts[0]).toMatch(/^\x07\x1b\]9;[^\x00-\x1f]*\x07$/);
     } finally {
+      store.dispose();
+      Object.defineProperty(process.stdout, "isTTY", { value: isTTY, configurable: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("rings from the store listener even when attention counts stay equal without re-rendering the consumer", async () => {
+    const writes: string[] = [];
+    const isTTY = process.stdout.isTTY;
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    vi.useFakeTimers();
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const active = sid("att-active");
+    const bg1 = sid("att-bg-1");
+    const bg2 = sid("att-bg-2");
+    store.upsertSession({ ...createSessionState(active, absPath("/workspace/a")), status: "working" });
+    store.upsertSession({
+      ...createSessionState(bg1, absPath("/workspace/a")),
+      title: "First bg",
+      status: "waiting_approval",
+    });
+    store.upsertSession({
+      ...createSessionState(bg2, absPath("/workspace/a")),
+      title: "Second bg",
+      status: "working",
+    });
+    store.setActiveSession(active);
+
+    let renders = 0;
+    let latest: ReturnType<typeof useAttention> | null = null;
+    function Probe() {
+      renders += 1;
+      latest = useAttention(store, true, false);
+      return null;
+    }
+
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(<Probe />);
+      });
+      expect(latest).toEqual({ needsApproval: 1, needsInput: 0 });
+      writes.length = 0;
+      const rendersBefore = renders;
+
+      vi.setSystemTime(new Date("2026-01-01T00:00:10Z"));
+      await act(async () => {
+        store.upsertSession({ ...store.getSession(bg1)!, status: "idle" });
+        store.upsertSession({ ...store.getSession(bg2)!, status: "waiting_approval" });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await flushMicrotasks();
+
+      const alerts = writes.filter((w) => w.includes("]9;"));
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toContain("Second bg needs approval");
+      expect(latest).toEqual({ needsApproval: 1, needsInput: 0 });
+      expect(renders).toBe(rendersBefore);
+
+      await act(async () => {
+        inst.unmount();
+      });
+    } finally {
+      vi.useRealTimers();
+      store.dispose();
       Object.defineProperty(process.stdout, "isTTY", { value: isTTY, configurable: true });
       vi.restoreAllMocks();
     }
@@ -4420,6 +4497,23 @@ describe("interaction state machine and ownership", () => {
   });
 });
 
+function trackStoreListeners(
+  store: SessionStore,
+  method: "subscribeActive" | "subscribeBadges" | "subscribeActivity" | "subscribeLocalMeta",
+) {
+  const listeners = new Set<() => void>();
+  const subscribe = store[method].bind(store);
+  vi.spyOn(store, method).mockImplementation((listener) => {
+    listeners.add(listener);
+    const unsubscribe = subscribe(listener);
+    return () => {
+      listeners.delete(listener);
+      unsubscribe();
+    };
+  });
+  return listeners;
+}
+
 describe("cached store snapshot selectors", () => {
   it("keeps non-transcript snapshots referentially stable across text deltas while updating on selected changes, null, switch, and store swap", async () => {
     const storeA = new SessionStore({ badgeThrottleMs: 0 });
@@ -4462,7 +4556,7 @@ describe("cached store snapshot selectors", () => {
       latest.turnStatus = useActiveSessionTurnStatus(store);
       latest.branch = useSessionCheckout(store, latest.chrome?.cwd);
       latest.meta = useSessionLocalMeta(store, latest.chrome?.sessionId ?? null);
-      latest.orchStatus = useOrchestratorFooterStatus(store, undefined, undefined, latest.chrome);
+      latest.orchStatus = useOrchestratorFooterStatus(store, undefined, undefined);
       return React.createElement(Box);
     }
 
@@ -4599,16 +4693,9 @@ describe("cached store snapshot selectors", () => {
     store.upsertSession(createSessionState(s2, absPath("/workspace/two")));
     store.setActiveSession(s1);
 
-    const activeListeners = new Set<() => void>();
-    const origSubscribeActive = store.subscribeActive.bind(store);
-    vi.spyOn(store, "subscribeActive").mockImplementation((listener) => {
-      activeListeners.add(listener);
-      const unsub = origSubscribeActive(listener);
-      return () => {
-        activeListeners.delete(listener);
-        unsub();
-      };
-    });
+    const activeListeners = trackStoreListeners(store, "subscribeActive");
+    const badgeListeners = trackStoreListeners(store, "subscribeBadges");
+    const metaListeners = trackStoreListeners(store, "subscribeLocalMeta");
 
     const noop = () => {};
     const stubClient = {
@@ -4635,7 +4722,6 @@ describe("cached store snapshot selectors", () => {
         workspaceRoot: wsRoot("/workspace/one"),
         quotaManager: undefined,
         openSessionsStore: undefined,
-        orchestratorConfig: undefined,
         setBannerError: noop,
         closeOverlayKeepBanner: noop,
         updateConfig: noop,
@@ -4653,6 +4739,8 @@ describe("cached store snapshot selectors", () => {
     expect(readCheckout).toHaveBeenCalledTimes(1);
     const firstMountListenerCount = activeListeners.size;
     expect(firstMountListenerCount).toBeGreaterThan(0);
+    expect(badgeListeners.size).toBe(2);
+    expect(metaListeners.size).toBe(2);
 
     await act(async () => {
       store.beginTurn(s1, "stream");
@@ -4676,6 +4764,8 @@ describe("cached store snapshot selectors", () => {
       inst.unmount();
     });
     expect(activeListeners.size).toBe(0);
+    expect(badgeListeners.size).toBe(0);
+    expect(metaListeners.size).toBe(0);
 
     await act(async () => {
       inst = render(React.createElement(ControllerProbe));
@@ -4686,6 +4776,8 @@ describe("cached store snapshot selectors", () => {
       inst.unmount();
     });
     expect(activeListeners.size).toBe(0);
+    expect(badgeListeners.size).toBe(0);
+    expect(metaListeners.size).toBe(0);
     store.dispose();
   });
 
@@ -4706,8 +4798,7 @@ describe("cached store snapshot selectors", () => {
       usage = useActiveSessionUsage(store);
       activity = useActiveSessionActivity(store);
       userPrompts = useActiveSessionUserPrompts(store);
-      const badges = useBadges(store);
-      attention = useAttention(badges, false, false);
+      attention = useAttention(store, false, false);
       return React.createElement(Box);
     }
 
@@ -4779,6 +4870,193 @@ describe("cached store snapshot selectors", () => {
       inst.unmount();
     });
     store.dispose();
+  });
+
+  it("gates Builder listeners to active planners, keeps TTL/cache snapshots pure until notified, and observes background Builder effort updates", async () => {
+    vi.useFakeTimers();
+    try {
+      let nowMs = 1_000_000;
+      const store = new SessionStore({ badgeThrottleMs: 0, activeEmitIntervalMs: 0, now: () => nowMs });
+      const ordinary = sid("gate-ordinary");
+      const planner = plannerSid("gate-planner");
+      const builder = builderSid("gate-builder");
+      const orchConfig = { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, builderIdleTtlSeconds: 300 };
+
+      store.upsertSession({ ...createSessionState(ordinary, absPath("/workspace/gate")), status: "idle" });
+      store.upsertSession({
+        ...createSessionState(planner, absPath("/workspace/gate")),
+        role: "planner",
+        modelId: "gemini-4-neon",
+        status: "idle",
+        lastActivityAt: nowMs,
+      });
+      store.upsertSession({
+        ...createSessionState(builder, absPath("/workspace/gate")),
+        role: "builder",
+        parentSessionId: planner,
+        modelId: "gemini-4-helium",
+        thoughtLevel: "low",
+        status: "idle",
+        lastActivityAt: nowMs,
+      });
+      store.setActiveSession(ordinary);
+
+      const builderRecord: BuilderRecord = {
+        turns: 0,
+        consecutiveFailures: 0,
+        sessionId: builder,
+        parentSessionId: planner,
+        lastActivityAt: nowMs,
+        cold: false,
+        active: false,
+        modelId: "gemini-4-helium",
+        effort: "low",
+      };
+      const builders = new Map([[builder, builderRecord]]);
+
+      const { client, server } = createConnectedClient({}, { store, orchestratorConfig: orchConfig, now: () => nowMs });
+      const orchestrator = client.orchestrator;
+      const taskListeners = new Set<Parameters<typeof orchestrator.onBackgroundTaskEvent>[0]>();
+      const bridgeListeners = new Set<Parameters<typeof orchestrator.onBridgeEvent>[0]>();
+      const badgeListeners = trackStoreListeners(store, "subscribeBadges");
+      const activityListeners = trackStoreListeners(store, "subscribeActivity");
+      const metaListeners = trackStoreListeners(store, "subscribeLocalMeta");
+      vi.spyOn(orchestrator, "getBuildersForParent").mockImplementation((id) =>
+        id === planner ? [builderRecord] : [],
+      );
+      vi.spyOn(orchestrator, "getBuilderWarmRemainingSeconds").mockImplementation((id) =>
+        computeBuilderWarmRemainingSeconds(store, builders, orchConfig, () => nowMs, id),
+      );
+      vi.spyOn(orchestrator, "onBackgroundTaskEvent").mockImplementation((listener) => {
+        taskListeners.add(listener);
+        return () => taskListeners.delete(listener);
+      });
+      vi.spyOn(orchestrator, "onBridgeEvent").mockImplementation((listener) => {
+        bridgeListeners.add(listener);
+        return () => bridgeListeners.delete(listener);
+      });
+
+      const latest: {
+        activity: ActiveSessionActivity | null;
+        orch: ReturnType<typeof useOrchestratorFooterStatus>;
+      } = {
+        activity: null,
+        orch: undefined,
+      };
+      let renders = 0;
+
+      function Probe({ tick }: { tick: number }): React.JSX.Element {
+        void tick;
+        renders += 1;
+        latest.activity = useActiveSessionActivity(store, orchestrator);
+        latest.orch = useOrchestratorFooterStatus(store, orchestrator, orchConfig);
+        return React.createElement(Box);
+      }
+
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(React.createElement(Probe, { tick: 0 }));
+      });
+
+      expect(badgeListeners.size).toBe(0);
+      expect(activityListeners.size).toBe(0);
+      expect(metaListeners.size).toBe(0);
+      expect(taskListeners.size).toBe(0);
+      expect(bridgeListeners.size).toBe(0);
+      expect(latest.orch).toBeUndefined();
+
+      await act(async () => {
+        store.setActiveSession(planner);
+      });
+      expect(badgeListeners.size).toBeGreaterThan(0);
+      expect(activityListeners.size).toBeGreaterThan(0);
+      expect(metaListeners.size).toBeGreaterThan(0);
+      expect(taskListeners.size).toBeGreaterThan(0);
+      expect(bridgeListeners.size).toBeGreaterThan(0);
+      expect(latest.activity?.liveBuilders[0]?.remainingSeconds).toBe(270);
+      expect(latest.orch?.cacheStatus).toBe("warm");
+
+      const activityInitial = latest.activity;
+      const orchInitial = latest.orch;
+      nowMs += 1_000;
+      await act(async () => {
+        inst.rerender(React.createElement(Probe, { tick: 1 }));
+      });
+      expect(latest.activity).toBe(activityInitial);
+      expect(latest.activity?.liveBuilders[0]?.remainingSeconds).toBe(270);
+      expect(latest.orch).toBe(orchInitial);
+      expect(latest.orch?.cacheStatus).toBe("warm");
+
+      await act(async () => {
+        store.beginTurn(planner, "stream without visible ttl change");
+      });
+      const activityAfterTurnStart = latest.activity;
+      const rendersAfterTurnStart = renders;
+      nowMs += 1_000;
+      await act(async () => {
+        store.applySessionUpdate(planner, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "hello" },
+        });
+      });
+      expect(latest.activity).toBe(activityAfterTurnStart);
+      expect(renders).toBe(rendersAfterTurnStart);
+
+      nowMs += 28_000;
+      await act(async () => {
+        inst.rerender(React.createElement(Probe, { tick: 2 }));
+      });
+      expect(latest.activity).toBe(activityAfterTurnStart);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(latest.activity?.liveBuilders[0]?.remainingSeconds).toBe(240);
+      expect(formatRemainingTtl(latest.activity!.liveBuilders[0]!.remainingSeconds, false)).toBe("4m left");
+
+      const orchBeforeExpiring = latest.orch;
+      const plannerBase = store.getSession(planner)!.lastActivityAt!;
+      nowMs = plannerBase + 210_000;
+      await act(async () => {
+        inst.rerender(React.createElement(Probe, { tick: 3 }));
+      });
+      expect(latest.orch).toBe(orchBeforeExpiring);
+      expect(latest.orch?.cacheStatus).toBe("warm");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(latest.orch?.cacheStatus).toBe("expiring");
+
+      nowMs = plannerBase + 270_000;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(latest.orch?.cacheStatus).toBe("cold");
+
+      await act(async () => {
+        store.applyConfig(builder, { thoughtLevel: "high" });
+      });
+      expect(latest.activity?.liveBuilders[0]?.effort).toBe("high");
+
+      await act(async () => {
+        store.setActiveSession(ordinary);
+      });
+      expect(badgeListeners.size).toBe(0);
+      expect(activityListeners.size).toBe(0);
+      expect(metaListeners.size).toBe(0);
+      expect(taskListeners.size).toBe(0);
+      expect(bridgeListeners.size).toBe(0);
+
+      await act(async () => {
+        inst.unmount();
+      });
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("memoizes user prompt and dock tool derivations by input reference across text deltas", async () => {
