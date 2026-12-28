@@ -2800,6 +2800,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     program: Node,
     hooks: {
       otherBinding: T;
+      safeNonNullish: T;
       isSensitive: (value: T) => boolean;
       isDefined: (value: T) => boolean;
       isNonNullish: (value: T) => boolean;
@@ -2866,11 +2867,11 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (stmt.type === "ImportDeclaration") {
           hooks.bindImport(stmt, scopes);
         } else if (stmt.type === "FunctionDeclaration" && stmt.id?.name) {
-          defineScopeBinding(scopes, stmt.id.name, hooks.otherBinding);
+          defineScopeBinding(scopes, stmt.id.name, hooks.safeNonNullish);
           if (!currentScope.fnDecls) currentScope.fnDecls = new Map();
           currentScope.fnDecls.set(stmt.id.name, stmt);
         } else if (stmt.type === "ClassDeclaration" && stmt.id?.name) {
-          defineScopeBinding(scopes, stmt.id.name, hooks.otherBinding);
+          defineScopeBinding(scopes, stmt.id.name, hooks.safeNonNullish);
         }
       }
     };
@@ -3040,7 +3041,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         const fnFrame = { node, returnValue: null as T | null };
         functionStack.push(fnFrame);
         if (node.type === "FunctionExpression" && node.id?.name) {
-          defineScopeBinding(scopes, node.id.name, hooks.otherBinding);
+          defineScopeBinding(scopes, node.id.name, hooks.safeNonNullish);
         }
         for (const param of node.params) {
           bindOrAssignPattern(param, null, { kind: "define", hoisted: false, paramKind: "param" });
@@ -3410,6 +3411,14 @@ describe("policy static checks over tests/ and biome.json", () => {
               } else {
                 props.delete(key);
               }
+            } else if (prop.type === "ObjectMethod") {
+              const key = memberPropName(prop.key, prop.computed);
+              if (!key) continue;
+              if (prop.kind === "method") {
+                props.set(key, safeNonNullish);
+              } else {
+                props.delete(key);
+              }
             } else if (prop.type === "SpreadElement") {
               const spreadClass = classifyExpr(prop.argument, scopes, resolveFnReturn);
               if (spreadClass?.kind === "object") {
@@ -3521,6 +3530,7 @@ describe("policy static checks over tests/ and biome.json", () => {
 
       walkScopedAst<MockBinding>(ast.program, {
         otherBinding,
+        safeNonNullish,
         isSensitive: isSensitiveMock,
         isDefined: isDefinedMock,
         isNonNullish: isNonNullishMock,
@@ -3857,6 +3867,14 @@ describe("policy static checks over tests/ and biome.json", () => {
               } else {
                 props.delete(key);
               }
+            } else if (prop.type === "ObjectMethod") {
+              const key = memberPropName(prop.key, prop.computed);
+              if (!key) continue;
+              if (prop.kind === "method") {
+                props.set(key, safeNonNullish);
+              } else {
+                props.delete(key);
+              }
             } else if (prop.type === "SpreadElement") {
               const spreadClass = classifyTimerExpr(prop.argument, scopes, resolveFnReturn);
               if (spreadClass?.kind === "object") {
@@ -3976,6 +3994,7 @@ describe("policy static checks over tests/ and biome.json", () => {
 
       walkScopedAst<TimerBinding>(ast.program, {
         otherBinding,
+        safeNonNullish,
         isSensitive: isSensitiveTimer,
         isDefined: isDefinedTimer,
         isNonNullish: isNonNullishTimer,
@@ -4333,6 +4352,8 @@ describe("policy static checks over tests/ and biome.json", () => {
             '  undefMock("ink", () => ({}));',
             "  const { voidMock = vi.mock } = { voidMock: void 0 };",
             '  voidMock("ink", () => ({}));',
+            "  const { getterMock = vi.mock } = { getterMock: vi.fn(), get getterMock() { return undefined; } };",
+            '  getterMock("ink", () => ({}));',
             "  let nullMock: any = null;",
             "  nullMock ??= vi.mock;",
             '  nullMock("ink", () => ({}));',
@@ -4374,6 +4395,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/walker-ink.test.tsx -> fallbackMock("ink")',
         'ui/walker-ink.test.tsx -> undefMock("ink")',
         'ui/walker-ink.test.tsx -> voidMock("ink")',
+        'ui/walker-ink.test.tsx -> getterMock("ink")',
         'ui/walker-ink.test.tsx -> nullMock("ink")',
         'ui/walker-ink.test.tsx -> clearedMock("ink")',
         'ui/walker-ink.test.tsx -> vi.doMock("ink")',
@@ -4459,7 +4481,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             'export function shadowedBlock() { const vi = { mock: (_m: string) => {} }; vi.mock("ink"); }',
             'export function shadowedAlias(v: { mock: (m: string) => void }) { v.mock("ink"); }',
             'export function straightLineOverwrite() { let alias: any = vi; alias = { mock: (_m: string) => {} }; alias.mock("ink"); }',
-            'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); }',
+            'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); const { mock: methodMock = vi.mock } = { mock() {} }; methodMock("ink", () => ({})); function fakeMock() {} const { mock: fnMock = vi.mock } = { mock: fakeMock }; fnMock("ink", () => ({})); }',
             '// vi.mock("ink")',
             '/* vi.doMock("ink-testing-library") */',
             "const note = 'vi.mock(\"ink\")';",
@@ -4583,6 +4605,8 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  undefSchedule(() => {}, 1);",
             "  const { voidSchedule = setTimeout } = { voidSchedule: void 0 };",
             "  voidSchedule(() => {}, 1);",
+            "  const { getterSchedule = setTimeout } = { getterSchedule: vi.fn(), get getterSchedule() { return undefined; } };",
+            "  getterSchedule(() => {}, 1);",
             "  const [missingArrSchedule = setTimeout] = [];",
             "  missingArrSchedule(() => {}, 1);",
             "  let undefTimer: any = undefined;",
@@ -4620,6 +4644,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/walker-sleep.test.tsx -> direct missingSchedule",
         "ui/walker-sleep.test.tsx -> direct undefSchedule",
         "ui/walker-sleep.test.tsx -> direct voidSchedule",
+        "ui/walker-sleep.test.tsx -> direct getterSchedule",
         "ui/walker-sleep.test.tsx -> direct missingArrSchedule",
         "ui/walker-sleep.test.tsx -> direct undefTimer",
         "ui/walker-sleep.test.tsx -> direct nullTimer",
@@ -4833,7 +4858,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             "export function withLocalFn() { function setTimeout() {} setTimeout(); }",
             "export function withShadowedGlobal(globalThis: { setTimeout: () => void }) { globalThis.setTimeout(); }",
             "export function straightLineOverwrite() { let alias: any = setTimeout; alias = () => {}; alias(() => {}, 1); }",
-            "export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); }",
+            "export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); const { schedule: methodSchedule = setTimeout } = { schedule() {} }; methodSchedule(() => {}, 1); const fake = { ...globalThis, setTimeout() {} }; fake.setTimeout(() => {}, 1); function fakeSchedule() {} const { schedule: fnSchedule = setTimeout } = { schedule: fakeSchedule }; fnSchedule(() => {}, 1); let fn2: any = fakeSchedule; fn2 ??= setTimeout; fn2(() => {}, 1); const selfFn = function namedDouble() { const { schedule: selfSchedule = setTimeout } = { schedule: namedDouble }; selfSchedule(() => {}, 1); }; void selfFn; }",
             "// setTimeout(() => {}, 50)",
             "/* setInterval(() => {}, 100) */",
             'const childCode = "setTimeout(() => {}, 30000); setInterval(() => {}, 1000);";',
