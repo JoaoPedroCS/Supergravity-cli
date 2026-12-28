@@ -54,13 +54,16 @@ export function DiffOverlay({
 }: DiffOverlayProps): React.JSX.Element {
   const { semantic } = useTheme();
   const showHints = useShowHints();
+  const [load, setLoad] = useState(() => ({ folder, reader, generation: 0 }));
+  const activeLoad =
+    load.folder === folder && load.reader === reader ? load : { folder, reader, generation: load.generation + 1 };
+  if (activeLoad !== load) {
+    setLoad(activeLoad);
+  }
   const [statusState, setStatusState] = useState<{
-    folder: string;
-    reader: DiffReader;
-    request: number;
+    generation: number;
     value: WorkingTreeStatus;
   } | null>(null);
-  const [statusRequest, setStatusRequest] = useState(0);
   const [selected, setSelected] = useState(0);
   const [focus, setFocus] = useState<"list" | "diff">("list");
   const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff } | null>(null);
@@ -68,23 +71,19 @@ export function DiffOverlay({
   const [hunkLine, setHunkLine] = useState<number | null>(null);
   const closedRef = useRef(false);
 
+  const { generation } = activeLoad;
+
   useEffect(() => {
     let live = true;
     void reader.readStatus(folder).then((value) => {
-      if (live) setStatusState({ folder, reader, request: statusRequest, value });
+      if (live) setStatusState({ generation, value });
     });
     return () => {
       live = false;
     };
-  }, [reader, folder, statusRequest]);
+  }, [reader, folder, generation]);
 
-  const status =
-    statusState &&
-    statusState.folder === folder &&
-    statusState.reader === reader &&
-    statusState.request === statusRequest
-      ? statusState.value
-      : null;
+  const status = statusState && statusState.generation === generation ? statusState.value : null;
 
   const { ordered, rows: listRows } = useMemo(
     () => buildFileList(status?.kind === "repo" ? status.files : []),
@@ -160,7 +159,7 @@ export function DiffOverlay({
       return;
     }
     if (input === "r") {
-      setStatusRequest((n) => n + 1);
+      setLoad((current) => ({ ...current, generation: current.generation + 1 }));
       return;
     }
     if (key.home || key.end) {

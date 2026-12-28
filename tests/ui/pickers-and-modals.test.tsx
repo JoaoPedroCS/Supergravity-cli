@@ -4080,6 +4080,70 @@ describe("/diff overlay", () => {
         inst.unmount();
       });
     }
+
+    const folderPending: Array<{ folder: string; resolve: (status: WorkingTreeStatus) => void }> = [];
+    const folderReadStatus = vi.fn(
+      (folder: string) =>
+        new Promise<WorkingTreeStatus>((resolve) => {
+          folderPending.push({ folder, resolve });
+        }),
+    );
+    const folderReadDiff = vi.fn(async (_folder: string, file: ChangedFile) => DIFFS[`${file.side}:${file.path}`]!);
+    const folderReader: DiffReader = {
+      readStatus: folderReadStatus,
+      readDiff: folderReadDiff,
+    };
+    let setHarnessFolder!: (next: string) => void;
+    function FolderSwitchHarness() {
+      const [currentFolder, setCurrentFolder] = React.useState("/work/repo-a");
+      setHarnessFolder = setCurrentFolder;
+      return (
+        <DiffOverlay folder={currentFolder} columns={120} maxHeightRows={20} onClose={vi.fn()} reader={folderReader} />
+      );
+    }
+
+    const switchTty = await renderTty(<FolderSwitchHarness />, { columns: 120, rows: 24 });
+    try {
+      await vi.waitFor(() => expect(folderReadStatus).toHaveBeenCalledTimes(1));
+      expect(folderPending[0]?.folder).toBe("/work/repo-a");
+      folderPending.shift()!.resolve({ ...REPO, root: "/work/repo-a", branch: "stale-a-branch" });
+      await waitForFrame(switchTty.getLastFrame, (f) => f.includes("stale-a-branch") && f.includes("+ staged-one"));
+      expect(folderReadDiff).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        setHarnessFolder("/work/repo-b");
+      });
+      await vi.waitFor(() => expect(folderReadStatus).toHaveBeenCalledTimes(2));
+      const pendingB = folderPending.shift()!;
+      expect(pendingB.folder).toBe("/work/repo-b");
+      await waitForFrame(switchTty.getLastFrame, (f) => f.includes("Reading changes…"));
+
+      await act(async () => {
+        setHarnessFolder("/work/repo-a");
+      });
+      await vi.waitFor(() => expect(folderReadStatus).toHaveBeenCalledTimes(3));
+      const freshA = folderPending.shift()!;
+      expect(freshA.folder).toBe("/work/repo-a");
+      await flushMicrotasks();
+      expect(switchTty.getLastFrame()).toContain("Reading changes…");
+      expect(switchTty.getLastFrame()).not.toContain("stale-a-branch");
+      expect(folderReadDiff).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        pendingB.resolve({ ...REPO, root: "/work/repo-b", branch: "stale-b-branch" });
+      });
+      await flushMicrotasks();
+      expect(switchTty.getLastFrame()).toContain("Reading changes…");
+      expect(switchTty.getLastFrame()).not.toContain("stale-b-branch");
+      expect(folderReadDiff).toHaveBeenCalledTimes(1);
+
+      freshA.resolve({ ...REPO, root: "/work/repo-a", branch: "fresh-a-branch" });
+      await waitForFrame(switchTty.getLastFrame, (f) => f.includes("fresh-a-branch") && f.includes("+ staged-one"));
+      expect(switchTty.getLastFrame()).not.toContain("stale-a-branch");
+      expect(folderReadDiff).toHaveBeenCalledTimes(2);
+    } finally {
+      await switchTty.unmount();
+    }
   });
 
   it("labels catalog facts by verified agy version in EffortPicker, OrchestratorPresetView, and StatusTab", async () => {
