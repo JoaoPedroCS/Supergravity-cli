@@ -146,6 +146,7 @@ const LAYOUT_UI_FILES = new Set([
   "src/ui/app/use-layout-budget.ts",
   "src/ui/app/OverlayHost.tsx",
   "src/ui/app/SessionsOverlay.tsx",
+  "src/ui/app/ChatTranscriptArea.tsx",
   "src/ui/AppView.tsx",
   "src/ui/App.tsx",
   "src/ui/Header.tsx",
