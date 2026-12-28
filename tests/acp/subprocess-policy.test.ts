@@ -2586,29 +2586,360 @@ describe("policy static checks over tests/ and biome.json", () => {
     });
   }
 
+  type LexicalScope<T> = { kind: "function" | "block"; bindings: Map<string, T> };
+
+  function lookupScopeBinding<T>(scopes: readonly LexicalScope<T>[], name: string): T | undefined {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      const bindings = scopes[i]!.bindings;
+      if (bindings.has(name)) return bindings.get(name);
+    }
+    return undefined;
+  }
+
+  function defineScopeBinding<T>(scopes: readonly LexicalScope<T>[], name: string, value: T, hoisted = false): void {
+    if (hoisted) {
+      for (let i = scopes.length - 1; i >= 0; i -= 1) {
+        if (scopes[i]!.kind === "function") {
+          scopes[i]!.bindings.set(name, value);
+          return;
+        }
+      }
+    }
+    scopes[scopes.length - 1]!.bindings.set(name, value);
+  }
+
+  function collectPatternNames(node: Node | null | undefined, out: string[]): void {
+    if (!node) return;
+    switch (node.type) {
+      case "Identifier":
+        out.push(node.name);
+        return;
+      case "AssignmentPattern":
+        collectPatternNames(node.left, out);
+        return;
+      case "RestElement":
+        collectPatternNames(node.argument, out);
+        return;
+      case "TSParameterProperty":
+        collectPatternNames(node.parameter, out);
+        return;
+      case "ArrayPattern":
+        for (const elem of node.elements) collectPatternNames(elem, out);
+        return;
+      case "ObjectPattern":
+        for (const prop of node.properties) {
+          if (prop.type === "RestElement") collectPatternNames(prop.argument, out);
+          else collectPatternNames(prop.value, out);
+        }
+        return;
+    }
+  }
+
+  function walkScopedAst<T>(
+    program: Node,
+    hooks: {
+      otherBinding: T;
+      bindImport: (node: Extract<Node, { type: "ImportDeclaration" }>, scopes: LexicalScope<T>[]) => void;
+      bindDeclarator: (
+        node: Extract<Node, { type: "VariableDeclarator" }>,
+        hoisted: boolean,
+        scopes: LexicalScope<T>[],
+      ) => void;
+      onEnter?: (node: Node, scopes: LexicalScope<T>[]) => void;
+      onExit?: (node: Node, scopes: LexicalScope<T>[]) => void;
+    },
+  ): void {
+    const scopes: LexicalScope<T>[] = [];
+    const bindNamesAsOther = (node: Node | null | undefined, hoisted = false) => {
+      const names: string[] = [];
+      collectPatternNames(node, names);
+      for (const name of names) defineScopeBinding(scopes, name, hooks.otherBinding, hoisted);
+    };
+
+    const prebindStatements = (stmts: readonly Node[]) => {
+      for (const stmt of stmts) {
+        if (stmt.type === "ImportDeclaration") {
+          hooks.bindImport(stmt, scopes);
+        } else if (stmt.type === "FunctionDeclaration" && stmt.id?.name) {
+          defineScopeBinding(scopes, stmt.id.name, hooks.otherBinding);
+        } else if (stmt.type === "ClassDeclaration" && stmt.id?.name) {
+          defineScopeBinding(scopes, stmt.id.name, hooks.otherBinding);
+        }
+      }
+    };
+
+    const walkChildren = (node: Node, skipKeys?: ReadonlySet<string>) => {
+      const keys = VISITOR_KEYS[node.type] ?? [];
+      for (const key of keys) {
+        if (skipKeys?.has(key)) continue;
+        const child = (node as unknown as Record<string, unknown>)[key];
+        if (Array.isArray(child)) {
+          for (const item of child) {
+            if (item && typeof item === "object" && typeof (item as { type?: unknown }).type === "string") {
+              walk(item as Node);
+            }
+          }
+        } else if (child && typeof child === "object" && typeof (child as { type?: unknown }).type === "string") {
+          walk(child as Node);
+        }
+      }
+    };
+
+    const walk = (node: Node | null | undefined): void => {
+      if (!node) return;
+      if (node.type === "Program") {
+        scopes.push({ kind: "function", bindings: new Map() });
+        prebindStatements(node.body);
+        hooks.onEnter?.(node, scopes);
+        walkChildren(node);
+        hooks.onExit?.(node, scopes);
+        scopes.pop();
+        return;
+      }
+      if (node.type === "BlockStatement") {
+        scopes.push({ kind: "block", bindings: new Map() });
+        prebindStatements(node.body);
+        hooks.onEnter?.(node, scopes);
+        walkChildren(node);
+        hooks.onExit?.(node, scopes);
+        scopes.pop();
+        return;
+      }
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression" ||
+        node.type === "ObjectMethod" ||
+        node.type === "ClassMethod"
+      ) {
+        hooks.onEnter?.(node, scopes);
+        scopes.push({ kind: "function", bindings: new Map() });
+        if (node.type === "FunctionExpression" && node.id?.name) {
+          defineScopeBinding(scopes, node.id.name, hooks.otherBinding);
+        }
+        for (const param of node.params) {
+          bindNamesAsOther(param);
+        }
+        walkChildren(node, new Set(["id"]));
+        scopes.pop();
+        hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "CatchClause") {
+        hooks.onEnter?.(node, scopes);
+        scopes.push({ kind: "block", bindings: new Map() });
+        if (node.param) bindNamesAsOther(node.param);
+        walkChildren(node);
+        scopes.pop();
+        hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (
+        node.type === "ForStatement" ||
+        node.type === "ForInStatement" ||
+        node.type === "ForOfStatement" ||
+        node.type === "SwitchStatement"
+      ) {
+        hooks.onEnter?.(node, scopes);
+        scopes.push({ kind: "block", bindings: new Map() });
+        walkChildren(node);
+        scopes.pop();
+        hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "VariableDeclaration") {
+        hooks.onEnter?.(node, scopes);
+        const hoisted = node.kind === "var";
+        for (const decl of node.declarations) {
+          hooks.onEnter?.(decl, scopes);
+          walk(decl.init);
+          hooks.bindDeclarator(decl, hoisted, scopes);
+          hooks.onExit?.(decl, scopes);
+        }
+        hooks.onExit?.(node, scopes);
+        return;
+      }
+
+      hooks.onEnter?.(node, scopes);
+      walkChildren(node);
+      hooks.onExit?.(node, scopes);
+    };
+
+    walk(program);
+  }
+
   const INK_MOCK_TARGETS = /^(?:ink|ink-testing-library)(?:\/|$)/;
+  const MOCK_MODULES = new Set(["vitest", "@jest/globals"]);
   const MOCK_HOSTS = new Set(["vi", "vitest", "jest"]);
-  const MOCK_MODULE_METHODS = new Set(["mock", "doMock", "unmock", "doUnmock", "importMock"]);
+  const MOCK_MODULE_METHODS = new Set([
+    "mock",
+    "doMock",
+    "setMock",
+    "importMock",
+    "createMockFromModule",
+    "genMockFromModule",
+  ]);
+  const GLOBAL_HOSTS = new Set(["globalThis", "global", "window", "self"]);
+
+  type MockBinding =
+    | { kind: "namespace"; label: string }
+    | { kind: "host"; label: string }
+    | { kind: "method"; label: string; method: string }
+    | { kind: "other" };
+
+  function extractModuleSource(node: Node | null | undefined, valid: (specifier: string) => boolean): string | null {
+    const inner = unwrapExpr(node);
+    if (!inner) return null;
+    if (inner.type === "AwaitExpression") {
+      const awaited = unwrapExpr(inner.argument);
+      if (awaited?.type === "ImportExpression") {
+        const src = evalStaticString(awaited.source);
+        return src !== null && valid(src) ? src : null;
+      }
+    }
+    if (inner.type === "CallExpression" && inner.callee.type === "Identifier" && inner.callee.name === "require") {
+      const src = evalStaticString(inner.arguments[0]);
+      return src !== null && valid(src) ? src : null;
+    }
+    return null;
+  }
 
   function findInkMockViolations(entries: readonly { rel: string; text: string }[]): string[] {
     const violations: string[] = [];
+    const otherBinding: MockBinding = { kind: "other" };
+
+    const classifyExpr = (
+      node: Node | null | undefined,
+      scopes: readonly LexicalScope<MockBinding>[],
+    ): MockBinding | null => {
+      const inner = unwrapExpr(node);
+      if (!inner) return null;
+      const dynamicMod = extractModuleSource(inner, (s) => MOCK_MODULES.has(s));
+      if (dynamicMod !== null) {
+        const label =
+          inner.type === "AwaitExpression"
+            ? `import(${JSON.stringify(dynamicMod)})`
+            : `require(${JSON.stringify(dynamicMod)})`;
+        return { kind: "namespace", label };
+      }
+      if (inner.type === "Identifier") {
+        const bound = lookupScopeBinding(scopes, inner.name);
+        if (bound) return bound.kind === "other" ? null : bound;
+        if (MOCK_HOSTS.has(inner.name)) return { kind: "host", label: inner.name };
+        return null;
+      }
+      if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
+        const prop = memberPropName(inner.property, inner.computed);
+        if (!prop) return null;
+        const obj = unwrapExpr(inner.object);
+        const objClass = classifyExpr(obj, scopes);
+        if (objClass?.kind === "namespace" && MOCK_HOSTS.has(prop)) {
+          return { kind: "host", label: `${objClass.label}.${prop}` };
+        }
+        if (
+          obj?.type === "Identifier" &&
+          GLOBAL_HOSTS.has(obj.name) &&
+          lookupScopeBinding(scopes, obj.name) === undefined &&
+          MOCK_HOSTS.has(prop)
+        ) {
+          return { kind: "host", label: `${obj.name}.${prop}` };
+        }
+        if (objClass?.kind === "host" && MOCK_MODULE_METHODS.has(prop)) {
+          return { kind: "method", label: `${objClass.label}.${prop}`, method: prop };
+        }
+      }
+      return null;
+    };
+
+    const bindMockPattern = (
+      pattern: Node | null | undefined,
+      value: MockBinding | null,
+      hoisted: boolean,
+      scopes: LexicalScope<MockBinding>[],
+    ): void => {
+      if (!pattern) return;
+      if (pattern.type === "Identifier") {
+        if (!value || value.kind === "other") {
+          defineScopeBinding(scopes, pattern.name, otherBinding, hoisted);
+        } else if (value.kind === "method") {
+          defineScopeBinding(
+            scopes,
+            pattern.name,
+            { kind: "method", label: pattern.name, method: value.method },
+            hoisted,
+          );
+        } else {
+          defineScopeBinding(scopes, pattern.name, { kind: value.kind, label: pattern.name }, hoisted);
+        }
+        return;
+      }
+      if (pattern.type === "AssignmentPattern") {
+        bindMockPattern(pattern.left, value, hoisted, scopes);
+        return;
+      }
+      if (pattern.type === "ObjectPattern") {
+        for (const prop of pattern.properties) {
+          if (prop.type === "RestElement") {
+            const names: string[] = [];
+            collectPatternNames(prop.argument, names);
+            for (const name of names) defineScopeBinding(scopes, name, otherBinding, hoisted);
+            continue;
+          }
+          const propName = memberPropName(prop.key, prop.computed);
+          let propBinding: MockBinding | null = null;
+          if (propName && value?.kind === "namespace" && MOCK_HOSTS.has(propName)) {
+            propBinding = { kind: "host", label: propName };
+          } else if (propName && value?.kind === "host" && MOCK_MODULE_METHODS.has(propName)) {
+            propBinding = { kind: "method", label: propName, method: propName };
+          }
+          bindMockPattern(prop.value, propBinding, hoisted, scopes);
+        }
+        return;
+      }
+      const names: string[] = [];
+      collectPatternNames(pattern, names);
+      for (const name of names) defineScopeBinding(scopes, name, otherBinding, hoisted);
+    };
+
     for (const { rel, text } of entries) {
       const ast = parseFileAst(text, rel);
-      traverseFast(ast, (node) => {
-        if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return;
-        const callee = unwrapExpr(node.callee);
-        if (!callee || (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression")) return;
-        const obj = unwrapExpr(callee.object);
-        if (!obj || obj.type !== "Identifier" || !MOCK_HOSTS.has(obj.name)) return;
-        const method = memberPropName(callee.property, callee.computed);
-        if (!method || !MOCK_MODULE_METHODS.has(method)) return;
-        const firstArg = unwrapExpr(node.arguments[0]);
-        if (!firstArg) return;
-        const specifier =
-          firstArg.type === "ImportExpression" ? evalStaticString(firstArg.source) : evalStaticString(firstArg);
-        if (specifier !== null && INK_MOCK_TARGETS.test(specifier)) {
-          violations.push(`${rel} -> ${obj.name}.${method}(${JSON.stringify(specifier)})`);
-        }
+      walkScopedAst<MockBinding>(ast.program, {
+        otherBinding,
+        bindImport(stmt, scopes) {
+          const isMockModule = MOCK_MODULES.has(stmt.source.value);
+          for (const spec of stmt.specifiers) {
+            if (!isMockModule) {
+              defineScopeBinding(scopes, spec.local.name, otherBinding);
+              continue;
+            }
+            if (spec.type === "ImportSpecifier") {
+              const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+              defineScopeBinding(
+                scopes,
+                spec.local.name,
+                MOCK_HOSTS.has(imported) ? { kind: "host", label: spec.local.name } : otherBinding,
+              );
+            } else {
+              defineScopeBinding(scopes, spec.local.name, { kind: "namespace", label: spec.local.name });
+            }
+          }
+        },
+        bindDeclarator(decl, hoisted, scopes) {
+          const initClass = classifyExpr(decl.init, scopes);
+          bindMockPattern(decl.id, initClass, hoisted, scopes);
+        },
+        onEnter(node, scopes) {
+          if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return;
+          const calleeClass = classifyExpr(node.callee, scopes);
+          if (calleeClass?.kind !== "method") return;
+          const firstArg = unwrapExpr(node.arguments[0]);
+          if (!firstArg) return;
+          const specifier =
+            firstArg.type === "ImportExpression" ? evalStaticString(firstArg.source) : evalStaticString(firstArg);
+          if (specifier !== null && INK_MOCK_TARGETS.test(specifier)) {
+            violations.push(`${rel} -> ${calleeClass.label}(${JSON.stringify(specifier)})`);
+          }
+        },
       });
     }
     return violations;
@@ -2769,7 +3100,8 @@ describe("policy static checks over tests/ and biome.json", () => {
             'vi["mock"]("i" + "nk");',
             "vi.mock(`ink-testing-library`);",
             'vi.mock("ink" as const);',
-            'vi.unmock("ink");',
+            'vi.importMock("ink");',
+            'jest.setMock("ink", {});',
           ].join("\n"),
         },
       ],
@@ -2780,17 +3112,65 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/bad-ink.test.tsx -> vi.mock("ink")',
         'ui/bad-ink.test.tsx -> vi.mock("ink-testing-library")',
         'ui/bad-ink.test.tsx -> vi.mock("ink")',
-        'ui/bad-ink.test.tsx -> vi.unmock("ink")',
+        'ui/bad-ink.test.tsx -> vi.importMock("ink")',
+        'ui/bad-ink.test.tsx -> jest.setMock("ink")',
       ],
     },
     {
-      name: "allows non-Ink mocks, vi.mocked, comments, strings, templates, and JSX text",
+      name: "rejects Ink mocks through import aliases, namespace imports, dynamic imports, and destructured bindings",
+      entries: [
+        {
+          rel: "ui/alias-ink.test.tsx",
+          text: [
+            'import { vi as v, vitest as vtAlias } from "vitest";',
+            'import * as vtNs from "vitest";',
+            'import { jest as j } from "@jest/globals";',
+            'v.mock("ink", () => ({ sentinel: 19 }));',
+            'vtAlias.doMock("ink/build/index.js", () => ({}));',
+            'vtNs.vi.mock("ink", () => ({}));',
+            'j.setMock("ink", {});',
+            "export async function run() {",
+            '  const { vi: dynVi } = await import("vitest");',
+            '  dynVi.mock("ink", () => ({}));',
+            '  (await import("vitest")).vi.doMock("ink-testing-library");',
+            "  const mockFn = v.mock;",
+            '  mockFn("ink");',
+            "  const { doMock: dm } = dynVi;",
+            '  dm("ink");',
+            "  const { vi: { mock: deepMock } } = await import('vitest');",
+            '  deepMock("ink");',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/alias-ink.test.tsx -> v.mock("ink")',
+        'ui/alias-ink.test.tsx -> vtAlias.doMock("ink/build/index.js")',
+        'ui/alias-ink.test.tsx -> vtNs.vi.mock("ink")',
+        'ui/alias-ink.test.tsx -> j.setMock("ink")',
+        'ui/alias-ink.test.tsx -> dynVi.mock("ink")',
+        'ui/alias-ink.test.tsx -> import("vitest").vi.doMock("ink-testing-library")',
+        'ui/alias-ink.test.tsx -> mockFn("ink")',
+        'ui/alias-ink.test.tsx -> dm("ink")',
+        'ui/alias-ink.test.tsx -> deepMock("ink")',
+      ],
+    },
+    {
+      name: "allows unmock/importActual, non-Ink mocks, shadowed local identifiers, comments, strings, templates, and JSX text",
       entries: [
         {
           rel: "ui/ok-ink.test.tsx",
           text: [
+            'import { vi as v } from "vitest";',
             'vi.mock(import("node:child_process"), { spy: true });',
             "vi.mocked(fn);",
+            'vi.unmock("ink");',
+            'vi.doUnmock("ink");',
+            'await vi.importActual("ink");',
+            'await v.importOriginal("ink");',
+            'function helper(vi: { mock: (m: string) => void }) { vi.mock("ink"); }',
+            'export function shadowedBlock() { const vi = { mock: (_m: string) => {} }; vi.mock("ink"); }',
+            'export function shadowedAlias(v: { mock: (m: string) => void }) { v.mock("ink"); }',
             '// vi.mock("ink")',
             '/* vi.doMock("ink-testing-library") */',
             "const note = 'vi.mock(\"ink\")';",
