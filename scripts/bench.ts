@@ -19,6 +19,7 @@ import { createLocalHistoryStore, loadPromptHistory, type PromptHistoryEntry } f
 import { filterWorkspaceEntries, type WorkspaceEntry } from "../src/input/workspace-files.js";
 import { App, type AcpClientLike } from "../src/ui/App.js";
 import { type RenderObserverTarget, setRenderObserver } from "../src/ui/app/render-observer.js";
+import { createXtermTerminal } from "./lib/xterm-terminal.js";
 import { SearchCache, findTranscriptMatches } from "../src/ui/transcript-search.js";
 import { ChatStream } from "../src/ui/ChatStream.js";
 import { buildPermissionDetailLines } from "../src/ui/permission-details.js";
@@ -464,10 +465,37 @@ async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
   });
 
   const tty = createInMemoryTty(120, 40);
-  let lastStdout = "";
+  const xterm = createXtermTerminal({ cols: 120, rows: 40 });
+  const pendingWrites: Promise<void>[] = [];
   tty.stdout.on("data", (chunk: Buffer | string) => {
-    lastStdout += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    pendingWrites.push(xterm.write(chunk.toString().replace(/\r?\n/g, "\r\n")));
   });
+
+  const readRenderedScreen = async (): Promise<string> => {
+    await instance.waitUntilRenderFlush();
+    if (pendingWrites.length > 0) {
+      const batch = pendingWrites.splice(0, pendingWrites.length);
+      await Promise.all(batch);
+    }
+    await xterm.drain();
+    return xterm.snapshot().text;
+  };
+
+  const waitForScreen = async (predicate: (screen: string) => boolean, label: string, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs;
+    let lastScreen = "";
+    while (Date.now() < deadline) {
+      lastScreen = await readRenderedScreen();
+      if (predicate(lastScreen)) {
+        return;
+      }
+      await sleep(10);
+    }
+    throw new Error(`Timed out waiting for ${label}. Last screen:\n${lastScreen}`);
+  };
+
+  const isHelpVisible = (screen: string) =>
+    screen.includes("Help") && screen.includes("clear/close") && screen.includes("Search:");
 
   const appElement = () =>
     React.createElement(App, {
@@ -509,15 +537,8 @@ async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
     await streamTextBatches();
     const textOnlyStream = snapshotCounts();
 
-    lastStdout = "";
     tty.stdin.write("?");
-    await sleep(40);
-    instance.rerender(appElement());
-    await sleep(40);
-    await instance.waitUntilRenderFlush();
-    if (!lastStdout.includes("Help") || counts.overlay === 0) {
-      throw new Error("Expected /help overlay to commit before text-only overlay benchmark");
-    }
+    await waitForScreen((screen) => isHelpVisible(screen) && counts.overlay > 0, "/help overlay to open");
     resetCounts();
 
     await streamTextBatches();
@@ -534,8 +555,10 @@ async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
     const usageUpdate = snapshotCounts();
 
     tty.stdin.write("\u001b");
-    await sleep(30);
-    await instance.waitUntilRenderFlush();
+    await waitForScreen(
+      (screen) => !screen.includes("clear/close") && !screen.includes("Search:"),
+      "/help overlay to close",
+    );
     resetCounts();
 
     store.applySessionUpdate(benchSessionId, {
@@ -565,6 +588,7 @@ async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
     instance.unmount();
     await instance.waitUntilExit().catch(() => {});
     store.dispose();
+    xterm.dispose();
     tty.destroy();
   }
 }
