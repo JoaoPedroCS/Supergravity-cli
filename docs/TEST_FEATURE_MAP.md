@@ -105,12 +105,12 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 ## 5. Approvals and questions (owner: PM)
 - Question guard and batched edits, toggles, navigation and Back → A "guards early Enter"; PM "AskQuestionPicker"
 - Permission modal: command and diff first, then verbatim raw input, scrollable, never truncated → PM "shows the diff before the raw input"; PM "renders prepared or built details"; A "never shows an approvable command without its text"
-- Enter ignored 250 ms after each request, restarted by early Enter → PM "guards Enter after opening"; PM "ignores Enter right after the request appears"; PM "ignores Enter held across"
+- Enter ignored 250 ms after each request, restarted by early Enter → PM "guards Enter after opening"; PM "ignores Enter held across"
 - Focus on first one-time allow → PM "focuses the one-time allow"
 - Control bytes (C0, DEL, C1), lone CR, bidi/zero-width shown; tabs expanded; argv boundaries → PM "spells out escape sequences"; PM "expands tabs in diff lines"; PM "shows a lone carriage return"; PM "strips terminal controls from agy's labels"
 - Short terminals: every option shown, details ≥3 rows with `▼ N more lines`, else too-small screen → PM "permission modal in short terminals"; A "shows every permission option in a short terminal"; CL "the permission modal in the app"
 - `Esc` → cancelled; overlapping requests queue in order and preserve the draft → A "cancels the pending permission along with the turn on Esc"; A "queues overlapping permissions unselected over a draft"; PM "treats Enter as a no-op without options"; P "handles permissions, cancelTurn"
-- Permission mode, `Shift+Tab` cycles via `session/set_config_option` → A "coalesces duplicate Shift+Tab mode changes"; PM "ConfigPicker"
+- Permission mode, `Shift+Tab` cycles via `session/set_config_option` → A "coalesces duplicate Shift+Tab mode changes"; A "applies every picker through the App"; PM "ConfigPicker"; PM "list pickers select"
 - `ask_question` picker: hides agy numbered text, wraps or cuts question, single/multi/Other, layered `Esc` → PM "AskQuestionPicker"; PM "ask_question layout and layered Esc"; PM "AskQuestionPicker in a few rows"; SS "handles ask_question lifecycle"; CS "hides trailing numbered choices"; CL "the ask_question picker in the app"
 - Approvals and questions end to end → A "scrolls a long approval command"; A "submits comma-joined options"; A "clears ask_question Other input"; A "dismisses ask_question on Esc"
 
@@ -175,7 +175,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Focused replacements and narrow Git error hints → A "focuses a replacement at 54x14"; PM "/diff overlay"
 - `/diff` overlay: Staged/Unstaged/Untracked groups, one file's staged and unstaged diffs open separately, `n`/`p` hunks, "not attributed" line on its own row (kept under a long root at 80 columns), controls and bidi characters in the root, branch, names and lines spelled out, Git errors stripped, failed line counts said, non-Git/error/clean/capped states, stacked under 100 columns, `Esc` closes → PM "/diff overlay"
 - Windowed lists: `Home`/`End`, `PgUp`/`PgDn`, `Ctrl+N/P`, chunk-safe → PM "list navigation keys"; PM "keys coalesced into one stdin chunk"; PM "shared picker primitives"
-- Confirm row: `Cancel` focused on destructive, `y`/`n` → PM "confirm button row"
+- Confirm row: `Cancel` focused on destructive, `y`/`n` → PM "ConfirmPrompt"; PM "confirm button row"
 - Failed `/model` switch shows an error and keeps the pending approval active → A "keeps a pending permission answerable after a failed /model switch"
 - ModelPicker: inline effort, mid-session confirm, Orchestrator presets → PM "ModelPicker"; PM "Orchestrator presets"; PM "applies the effort step to the model moved to"
 - Custom Orchestrator view (`s`/`d` save default) → PM "Enter applies without saving as default"; PM "s saves the edited setup as default"; A "applies every picker through the App"

@@ -1120,6 +1120,7 @@ describe("shared picker primitives", () => {
     [ENTER, false, "cancel"],
     [ENTER, true, "confirm"],
     ["y", true, "confirm"],
+    ["n", true, "cancel"],
     [ESC, true, "cancel"],
   ] as const)("ConfirmPrompt: %j (focusConfirm %s) -> %s", async (key, focusConfirm, outcome) => {
     const onConfirm = vi.fn();
@@ -1820,20 +1821,6 @@ describe("EffortPicker", () => {
 });
 
 describe("ConfigPicker", () => {
-  it("mode: Down + Enter calls onSelectConfig('mode', value)", async () => {
-    const onSelectConfig = vi.fn();
-    const view = await mount(
-      React.createElement(ConfigPicker, {
-        kind: "mode",
-        session: pickerSession({ modeId: "default" }),
-        onSelectConfig,
-        onClose: vi.fn(),
-      }),
-    );
-    await view.run({ sees: ["Select mode"] }, DOWN, ENTER);
-    expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
-  });
-
   it.each([
     ["cyan", "teal", [DOWN, DOWN, ENTER], "indigo"],
     ["green", "mint", [ENTER], "mint"],
@@ -3080,21 +3067,6 @@ describe("permission modal decisions", () => {
     expect(frame).toContain("Esc");
   });
 
-  it("ignores Enter right after the request appears", async () => {
-    const onSelect = vi.fn();
-    const instance = await renderModal({ onSelect });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-
-    pastEnterGuard();
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelect).toHaveBeenCalledWith("allow_once", expect.anything());
-  });
-
   it("focuses the one-time allow even when agy lists a remembered option first", async () => {
     const onSelect = vi.fn();
     const instance = await renderModal({
@@ -3484,36 +3456,21 @@ describe("confirm button row", () => {
     });
   });
 
-  async function renderConfirm(focusConfirm: boolean) {
+  it("focuses Cancel on destructive prompts and moves focus with arrows and Tab, including keys coalesced with Enter", async () => {
     const onConfirm = vi.fn();
-    const onCancel = vi.fn();
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
         React.createElement(ConfirmPrompt, {
           title: "Log out of agy?",
           confirmLabel: "Log out",
-          focusConfirm,
+          focusConfirm: false,
           onConfirm,
-          onCancel,
+          onCancel: vi.fn(),
         }),
       );
     });
-    return { instance, onConfirm, onCancel };
-  }
-
-  it("focuses Cancel on destructive prompts and Enter runs the focused button", async () => {
-    const { instance, onConfirm, onCancel } = await renderConfirm(false);
     expect(instance.lastFrame()).toMatch(/❯ Cancel/);
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(onConfirm).not.toHaveBeenCalled();
-  });
-
-  it("moves focus with arrows and Tab, including keys coalesced with Enter", async () => {
-    const { instance, onConfirm } = await renderConfirm(false);
     await act(async () => {
       instance.stdin.write("\u001b[C");
     });
@@ -3526,14 +3483,6 @@ describe("confirm button row", () => {
       instance.stdin.write("\u001b[D\r");
     });
     expect(onConfirm).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps n as a cancel shortcut with the confirm button focused", async () => {
-    const cancel = await renderConfirm(true);
-    await act(async () => {
-      cancel.instance.stdin.write("n");
-    });
-    expect(cancel.onCancel).toHaveBeenCalledTimes(1);
   });
 });
 
