@@ -3012,6 +3012,144 @@ describe("policy static checks over tests/ and biome.json", () => {
     expect(goodResult.error).toBeUndefined();
     expect(goodResult.status).toBe(0);
   });
+
+  it("matches every coverage group glob in vitest.config.ts to real src files and fails a below-floor group despite green global coverage", async () => {
+    const configMod = (await import(pathToFileURL(path.join(REPO_ROOT, "vitest.config.ts")).href)) as {
+      default: {
+        test: {
+          coverage: {
+            exclude?: string[];
+            thresholds: Record<string, number | Record<string, number>>;
+          };
+        };
+      };
+    };
+    const coverage = configMod.default.test.coverage;
+    expect(coverage.exclude).toEqual(["src/mascot/model-art.generated.ts"]);
+
+    const thresholds = coverage.thresholds;
+    expect(thresholds.lines).toBeGreaterThanOrEqual(94.56);
+    expect(thresholds.branches).toBeGreaterThanOrEqual(87.64);
+    expect(thresholds.functions).toBeGreaterThanOrEqual(94.76);
+    expect(thresholds.statements).toBeGreaterThanOrEqual(93.64);
+
+    const srcDir = path.join(REPO_ROOT, "src");
+    const srcFiles = fs
+      .readdirSync(srcDir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => `src/${path.relative(srcDir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/")}`)
+      .filter((rel) => rel !== "src/mascot/model-art.generated.ts");
+
+    const groupEntries = Object.entries(thresholds).filter(
+      (entry): entry is [string, Record<string, number>] => typeof entry[1] === "object" && entry[1] !== null,
+    );
+    expect(groupEntries.length).toBeGreaterThanOrEqual(10);
+
+    const matchedByAnyGroup = new Set<string>();
+    for (const [glob, groupFloor] of groupEntries) {
+      expect(groupFloor.branches, `${glob} branch floor`).toBeGreaterThanOrEqual(85);
+      const matches = srcFiles.filter((rel) => path.posix.matchesGlob(rel, glob));
+      expect(matches.length, `${glob} must match real files`).toBeGreaterThan(0);
+      for (const match of matches) matchedByAnyGroup.add(match);
+    }
+
+    const uncoveredTsFiles = srcFiles.filter((rel) => rel.endsWith(".ts") && !matchedByAnyGroup.has(rel));
+    expect(uncoveredTsFiles).toEqual([]);
+    for (const required of [
+      "src/cli.ts",
+      "src/cli-args.ts",
+      "src/react-runtime.ts",
+      "src/ui/chat-markdown-parse.ts",
+      "src/ui/windowed-list.ts",
+      "src/ui/prompt-window-layout.ts",
+      "src/types/acp.ts",
+    ]) {
+      expect(matchedByAnyGroup.has(required), `${required} must belong to a coverage group`).toBe(true);
+    }
+
+    const dir = tmpDir("sgy-cov-group-floor-");
+    const writeFixture = (rel: string, content: string) => {
+      const abs = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content, "utf8");
+    };
+    writeFixture(
+      "src/high/covered.ts",
+      [
+        "export function classify(n: number): string {",
+        '  if (n === 0) return "z";',
+        '  if (n === 1) return "a";',
+        '  if (n === 2) return "b";',
+        '  if (n === 3) return "c";',
+        '  if (n === 4) return "d";',
+        '  if (n === 5) return "e";',
+        '  if (n === 6) return "f";',
+        '  if (n === 7) return "g";',
+        '  if (n === 8) return "h";',
+        '  if (n === 9) return "i";',
+        '  return "other";',
+        "}",
+      ].join("\n"),
+    );
+    writeFixture("src/low/uncovered.ts", 'export function gate(flag: boolean): string { return flag ? "yes" : "no"; }');
+    writeFixture("src/types/only.ts", "export interface OnlyType { readonly id: string; }\n");
+    writeFixture(
+      "tests/fixture.test.ts",
+      [
+        'import { describe, expect, it } from "vitest";',
+        'import { classify } from "../src/high/covered.ts";',
+        'import { gate } from "../src/low/uncovered.ts";',
+        'import type { OnlyType } from "../src/types/only.ts";',
+        'describe("fixture", () => {',
+        '  it("keeps aggregate green while src/low misses its branch floor", () => {',
+        "    for (let i = 0; i <= 10; i++) expect(classify(i)).toBeTruthy();",
+        '    expect(gate(true)).toBe("yes");',
+        '    const item: OnlyType = { id: "ok" };',
+        '    expect(item.id).toBe("ok");',
+        "  });",
+        "});",
+      ].join("\n"),
+    );
+    writeFixture(
+      "vitest.config.mjs",
+      [
+        "export default {",
+        "  test: {",
+        '    environment: "node",',
+        '    include: ["tests/**/*.test.ts"],',
+        "    coverage: {",
+        '      provider: "v8",',
+        '      include: ["src/**/*.ts"],',
+        '      reporter: ["text-summary"],',
+        "      thresholds: {",
+        "        lines: 85,",
+        "        branches: 85,",
+        "        functions: 85,",
+        "        statements: 85,",
+        '        "src/high/**/*.ts": { lines: 90, branches: 90, functions: 90, statements: 90 },',
+        '        "src/low/**/*.ts": { lines: 85, branches: 85, functions: 85, statements: 85 },',
+        '        "src/types/**/*.ts": { lines: 85, branches: 85, functions: 85, statements: 85 },',
+        "      },",
+        "    },",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+
+    const vitestBin = path.join(REPO_ROOT, "node_modules", "vitest", "vitest.mjs");
+    const run = spawnSync(
+      process.execPath,
+      [vitestBin, "run", "--coverage", "--root", dir, "--config", path.join(dir, "vitest.config.mjs")],
+      { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.status).not.toBe(0);
+    const out = `${run.stdout}\n${run.stderr}`;
+    expect(out).toContain('ERROR: Coverage for branches (50%) does not meet "src/low/**/*.ts" threshold (85%)');
+    expect(out).not.toMatch(/does not meet global threshold/);
+    expect(out).not.toContain('"src/high/**/*.ts"');
+    expect(out).not.toContain('"src/types/**/*.ts"');
+  });
 });
 
 describe("local ! commands (local-shell)", () => {
