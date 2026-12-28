@@ -3703,6 +3703,62 @@ setInterval(() => {}, 10000);
       },
     );
 
+    it("loads React modules under NODE_ENV=production and rolls back newly cached entries on failure in-process", () => {
+      const saved = process.env.NODE_ENV;
+      const appRequire = createRequire(import.meta.url);
+      const cache = appRequire.cache;
+      const inkRequire = createRequire(import.meta.resolve("ink"));
+      const reconcilerFile = inkRequire.resolve("react-reconciler");
+      const reconcilerRequire = createRequire(reconcilerFile);
+      const targets = [
+        ...new Set([
+          appRequire.resolve("react"),
+          appRequire.resolve("react/jsx-runtime"),
+          inkRequire.resolve("react"),
+          reconcilerFile,
+          inkRequire.resolve("react-reconciler/constants.js"),
+          reconcilerRequire.resolve("react"),
+          reconcilerRequire.resolve("scheduler"),
+        ]),
+      ];
+      const savedLoaded = new Map<string, boolean>();
+      const syntheticKey = "__sgy_preload_rollback_sentinel__";
+      try {
+        delete process.env.NODE_ENV;
+        for (const file of targets) {
+          const entry = cache[file];
+          if (entry) {
+            savedLoaded.set(file, entry.loaded);
+            entry.loaded = false;
+          }
+        }
+        const loadedFiles: string[] = [];
+        const ok = preloadProductionReact((file) => {
+          expect(process.env.NODE_ENV).toBe("production");
+          loadedFiles.push(file);
+        });
+        expect(ok).toBe("production");
+        expect(loadedFiles).toEqual(targets);
+        expect(Object.hasOwn(process.env, "NODE_ENV")).toBe(false);
+
+        const failed = preloadProductionReact(() => {
+          cache[syntheticKey] = { loaded: true } as NodeJS.Module;
+          throw new Error("simulated react load failure");
+        });
+        expect(failed).toBe("failed");
+        expect(Object.hasOwn(cache, syntheticKey)).toBe(false);
+        expect(Object.hasOwn(process.env, "NODE_ENV")).toBe(false);
+      } finally {
+        delete cache[syntheticKey];
+        for (const [file, loaded] of savedLoaded) {
+          const entry = cache[file];
+          if (entry) entry.loaded = loaded;
+        }
+        if (saved === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = saved;
+      }
+    });
+
     it("a load failure rolls back, so no mixed React build is left and NODE_ENV is gone", { timeout: 30_000 }, () => {
       const env = { ...process.env };
       delete env.NODE_ENV;
@@ -4628,6 +4684,201 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       }
     },
   );
+
+  it.each<{
+    name: string;
+    argv: string[];
+    tty?: boolean;
+    cwdThrows?: boolean;
+    expectedCode: number | undefined;
+    expectOut?: RegExp;
+    expectErr?: RegExp;
+  }>([
+    {
+      name: "--help prints usage and resolved state dir",
+      argv: ["--help"],
+      expectedCode: undefined,
+      expectOut: /Usage: sgy \[options\][\s\S]*supergravity/,
+    },
+    {
+      name: "--version prints sgy semver",
+      argv: ["--version"],
+      expectedCode: undefined,
+      expectOut: /^sgy \d+\.\d+\.\d+\n$/,
+    },
+    {
+      name: "unknown flag exits 2",
+      argv: ["--not-a-real-flag"],
+      expectedCode: 2,
+      expectErr: /sgy:.*--not-a-real-flag/,
+    },
+    {
+      name: "missing --cwd exits 2",
+      argv: ["--cwd", "/nonexistent-sgy-inproc-dir"],
+      expectedCode: 2,
+      expectErr: /sgy:.*--cwd/,
+    },
+    {
+      name: "valid --cwd without TTY exits 2",
+      argv: ["--cwd", os.tmpdir()],
+      tty: false,
+      expectedCode: 2,
+      expectErr: /interactive terminal/,
+    },
+    {
+      name: "vanished process.cwd exits 1",
+      argv: [],
+      tty: true,
+      cwdThrows: true,
+      expectedCode: 1,
+      expectErr: /current folder no longer exists/,
+    },
+  ])(
+    "in-process main pre-boot path: $name",
+    async ({ argv, tty = false, cwdThrows, expectedCode, expectOut, expectErr }) => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-preboot-"));
+      tempDirs.push(stateDir);
+      if (cwdThrows) {
+        vi.spyOn(process, "cwd").mockImplementation(() => {
+          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        });
+      }
+      const stdout = Object.assign(new PassThrough(), { isTTY: tty, columns: 80, rows: 24 });
+      let out = "";
+      stdout.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+      });
+      const errs: string[] = [];
+      await main(
+        argv,
+        { XDG_STATE_HOME: stateDir },
+        {
+          stdin: { isTTY: tty },
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stderr: (msg) => errs.push(msg),
+        },
+      );
+      expect(process.exitCode).toBe(expectedCode);
+      if (expectOut) expect(out).toMatch(expectOut);
+      if (expectErr) expect(errs.join("\n")).toMatch(expectErr);
+    },
+  );
+
+  it.each([
+    {
+      name: "auth login guidance passes through verbatim",
+      thrown: new Error("Please sign in with `agy acp --login` first"),
+      expected: /agy acp --login/,
+    },
+    {
+      name: "generic startup crash is formatted cleanly",
+      thrown: new Error("detectTerminalBackground exploded"),
+      expected: /detectTerminalBackground exploded/,
+    },
+  ])("in-process main catch block formats thrown startup failures: $name", async ({ thrown, expected }) => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-catch-"));
+    tempDirs.push(stateDir);
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+    const errs: string[] = [];
+    await main(
+      [],
+      { XDG_STATE_HOME: stateDir },
+      {
+        stdin: { isTTY: true },
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stderr: (msg) => errs.push(msg),
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
+        detectTerminalBackground: async () => {
+          throw thrown;
+        },
+      },
+    );
+    expect(process.exitCode).toBe(1);
+    expect(errs.join("\n")).toMatch(expected);
+  });
+
+  it("buffers up to five early unhandled rejections before debugLogger initializes and handles early SIGHUP cleanly", async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-early-rej-"));
+    tempDirs.push(stateDir);
+    const exits: number[] = [];
+    vi.spyOn(process, "exit").mockImplementation(((code: number) => {
+      exits.push(code);
+    }) as never);
+    const releaseCheck = Promise.withResolvers<Awaited<ReturnType<typeof checkAgyAvailability>>>();
+    const server = new FakeAgyServer();
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+    const errs: string[] = [];
+    const inkExit = Promise.withResolvers<number>();
+    const done = main(
+      ["--debug"],
+      { XDG_STATE_HOME: stateDir },
+      {
+        stdin: { isTTY: true },
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stderr: (msg) => errs.push(msg),
+        checkAgyAvailability: () => releaseCheck.promise,
+        resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
+        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
+        quotaManager: {
+          start() {},
+          dispose() {},
+          getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as unknown as QuotaManager,
+        detectTerminalBackground: async () => "dark",
+        render: () =>
+          ({
+            unmount() {},
+            waitUntilExit: () => inkExit.promise,
+            rerender() {},
+            cleanup() {},
+            clear() {},
+          }) as unknown as ReturnType<typeof inkRender>,
+      },
+    );
+
+    const rejHandler = handlerFor("unhandledRejection");
+    for (let i = 1; i <= 7; i += 1) {
+      rejHandler(new Error(`early-boom-${i}`));
+    }
+    releaseCheck.resolve({ ok: true, version: "1.5.25" });
+
+    await vi.waitFor(() => expect(errs.some((line) => line.includes("Supergravity debug log:"))).toBe(true));
+    rejHandler(new Error("late-boom"));
+    inkExit.resolve(0);
+    await done;
+
+    const logLine = errs.find((line) => line.includes("Supergravity debug log:"))!;
+    const logPath = logLine.slice(logLine.indexOf("Supergravity debug log:") + "Supergravity debug log:".length).trim();
+    const logContent = fs.readFileSync(logPath, "utf8");
+    expect(logContent).not.toContain("early-boom-1");
+    expect(logContent).not.toContain("early-boom-2");
+    expect(logContent).toContain("early-boom-3");
+    expect(logContent).toContain("early-boom-7");
+    expect(logContent).toContain("late-boom");
+    expect(server.invariantErrors).toEqual([]);
+
+    const sighupCheck = Promise.withResolvers<Awaited<ReturnType<typeof checkAgyAvailability>>>();
+    const hupOut = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+    const hupDone = main(
+      [],
+      { XDG_STATE_HOME: stateDir },
+      {
+        stdin: { isTTY: true },
+        stdout: hupOut as unknown as NodeJS.WriteStream,
+        stderr: () => {},
+        checkAgyAvailability: () => sighupCheck.promise,
+        detectTerminalBackground: async () => "dark",
+      },
+    );
+    await vi.waitFor(() => expect(listenersOf("SIGHUP").length).toBeGreaterThan(before.get("SIGHUP")!.length));
+    handlerFor("SIGHUP")("SIGHUP");
+    expect(exits).toEqual([EXIT_CODE_SIGHUP]);
+    expect(() => hupOut.emit("error", Object.assign(new Error("EIO"), { code: "EIO" }))).not.toThrow();
+    sighupCheck.resolve({ ok: false, error: "aborted" });
+    await hupDone;
+  });
 });
 
 describe("internal error channel", () => {
