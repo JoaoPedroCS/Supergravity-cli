@@ -2369,6 +2369,39 @@ describe("<ResumePicker />", () => {
     }
   });
 
+  it("allows retrying again when the same error object is reused after a loading transition", async () => {
+    const onRetry = vi.fn();
+    const sharedError = { kind: "error" as const, message: "session/list failed" };
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<ResumePicker listState={sharedError} onResume={vi.fn()} onRetry={onRetry} onClose={vi.fn()} />);
+    });
+    try {
+      await act(async () => {
+        inst.stdin.write("\r");
+        inst.stdin.write("\r");
+      });
+      expect(onRetry).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        inst.rerender(
+          <ResumePicker listState={{ kind: "loading" }} onResume={vi.fn()} onRetry={onRetry} onClose={vi.fn()} />,
+        );
+      });
+      await act(async () => {
+        inst.rerender(<ResumePicker listState={sharedError} onResume={vi.fn()} onRetry={onRetry} onClose={vi.fn()} />);
+      });
+      await act(async () => {
+        inst.stdin.write("\r");
+      });
+      expect(onRetry).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => {
+        inst.unmount();
+      });
+    }
+  });
+
   it.each([
     [undefined, ["Planner session", "Normal session"], ["Ephemeral builder"]],
     ["  NORMAL ", ["Normal session"], ["Planner session", "Ephemeral builder"]],

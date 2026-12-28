@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
@@ -67,6 +67,11 @@ export function ResumePicker({
   const rowWidth = Math.max(10, effectiveColumns - 6);
   const [query, readQuery, setQuery] = useChunkSafeState(filter?.trim() ?? "");
   const retriedStateRef = useRef<ResumeListState | null>(null);
+  useEffect(() => {
+    if (listState.kind !== "error") {
+      retriedStateRef.current = null;
+    }
+  }, [listState.kind]);
 
   const pastSessions = listState.kind === "populated" ? listState.sessions : [];
 
