@@ -2942,7 +2942,9 @@ describe("policy static checks over tests/ and biome.json", () => {
           value && (hooks.isSensitive(value) || hooks.isDefined(value))
             ? value
             : hooks.classifyExpr(pattern.right, scopes, resolveFnReturn);
-        bindOrAssignPattern(pattern.left, fallback, mode);
+        const childMode =
+          mode.kind === "define" && mode.paramKind ? { kind: "define" as const, hoisted: mode.hoisted } : mode;
+        bindOrAssignPattern(pattern.left, fallback, childMode);
         return;
       }
       if (pattern.type === "ObjectPattern") {
@@ -4767,6 +4769,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             "    const realSetTimeout = globalThis.setTimeout;",
             "    return realSetTimeout(fn, ms);",
             "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn = () => {}, ms = 50) => realSetTimeout(fn, ms));',
             "}",
           ].join("\n"),
         },
@@ -4793,6 +4796,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct mutableSaved",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
       ],
     },
