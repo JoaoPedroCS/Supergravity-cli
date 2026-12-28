@@ -119,7 +119,6 @@ export function useChatMouseSelection({
     resultRef.current = next;
     setResultState(next);
   }, []);
-  const lastCacheKeyRef = useRef(cacheKey);
   const dragRef = useRef<DragState>({ ...IDLE_DRAG });
   const visibleLinesRef = useRef<readonly SelectionLine[] | null>(null);
   const visibleLinesOffsetRef = useRef<number>(scrollOffset);
@@ -140,9 +139,7 @@ export function useChatMouseSelection({
   };
 
   useEffect(() => {
-    if (lastCacheKeyRef.current !== cacheKey) {
-      lastCacheKeyRef.current = cacheKey;
-    }
+    void cacheKey;
     visibleLinesRef.current = null;
     const state = dragRef.current;
     if (state.anchor !== null) {
