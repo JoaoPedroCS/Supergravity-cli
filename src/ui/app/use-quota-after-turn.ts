@@ -2,7 +2,10 @@ import { useEffect, useRef } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { SessionState } from "../../types/acp.js";
 
-export function useQuotaAfterTurn(activeSession: SessionState | null, quotaManager: QuotaManager | undefined): void {
+export function useQuotaAfterTurn(
+  activeSession: Pick<SessionState, "sessionId" | "status"> | null,
+  quotaManager: QuotaManager | undefined,
+): void {
   const prevTurnRef = useRef<{ id: string | null; status: string | null }>({
     id: null,
     status: null,

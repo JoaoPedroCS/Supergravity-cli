@@ -1,6 +1,16 @@
-import React, { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, useStdout, type DOMElement } from "ink";
 import { useShowHints } from "./hint-preference.js";
+import { noteRender } from "./app/render-observer.js";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMouseWheelEvents } from "./terminal.js";
@@ -185,6 +195,7 @@ export const ChatStream = memo(function ChatStream({
   columns,
   onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
+  noteRender("chatStream");
   const visibleTranscriptEntries = useMemo(() => entries.filter((entry) => !entry.hidden), [entries]);
   const visibleActiveTurn = activeTurn && !activeTurn.hidden ? activeTurn : null;
   const linkOptions = useMemo<LinkRenderOptions>(
@@ -275,31 +286,22 @@ export const ChatStream = memo(function ChatStream({
   const holdLastEntry =
     hideTrailingChoices && visibleActiveTurn === null && lastEntry !== undefined && lastEntry.role === "assistant";
 
-  const rowParams = {
-    viewportHeight,
-    headerRows,
-    width: contentWidth,
-    chatDetail,
-    fileIcons,
-    holdLastEntry,
-    cache: entryHeightCacheRef.current,
-    workspaceRoot,
-    hyperlinksEnabled: linkOptions.hyperlinksEnabled,
-    transcriptExpanded,
-    expansionOverrides,
-  };
-  const expanded = (entry: TranscriptEntry) => expansionOverrides?.get(entry.id) ?? transcriptExpanded;
-
-  const virtualWindow = useMemo(
-    () =>
-      computeVirtualWindow(visibleTranscriptEntries, {
-        ...rowParams,
-        scrollTop: virtualScrollTop,
-      }),
-    [
-      visibleTranscriptEntries,
+  const rowParams = useMemo(
+    () => ({
       viewportHeight,
-      virtualScrollTop,
+      headerRows,
+      width: contentWidth,
+      chatDetail,
+      fileIcons,
+      holdLastEntry,
+      cache: entryHeightCacheRef.current,
+      workspaceRoot,
+      hyperlinksEnabled: linkOptions.hyperlinksEnabled,
+      transcriptExpanded,
+      expansionOverrides,
+    }),
+    [
+      viewportHeight,
       headerRows,
       contentWidth,
       chatDetail,
@@ -310,6 +312,19 @@ export const ChatStream = memo(function ChatStream({
       transcriptExpanded,
       expansionOverrides,
     ],
+  );
+  const expanded = useCallback(
+    (entry: TranscriptEntry) => expansionOverrides?.get(entry.id) ?? transcriptExpanded,
+    [expansionOverrides, transcriptExpanded],
+  );
+
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualWindow(visibleTranscriptEntries, {
+        ...rowParams,
+        scrollTop: virtualScrollTop,
+      }),
+    [visibleTranscriptEntries, rowParams, virtualScrollTop],
   );
   const visibleEntries =
     virtualWindow.startIndex === 0 && virtualWindow.endIndex === visibleTranscriptEntries.length
@@ -380,10 +395,17 @@ export const ChatStream = memo(function ChatStream({
     },
   }));
 
+  const matchEntryId = match?.entryId;
+  const matchKey = match?.key;
+  const matchNeedle = match?.needle;
   useLayoutEffect(() => {
+    void matchKey;
+    void matchNeedle;
+    void contentWidth;
+    void expansionOverrides;
     setMark(null);
-    if (match) setJump({ entryId: match.entryId, rowOffset: 0 });
-  }, [match?.key, match?.needle, contentWidth, expansionOverrides]);
+    if (matchEntryId !== undefined) setJump({ entryId: matchEntryId, rowOffset: 0 });
+  }, [matchEntryId, matchKey, matchNeedle, contentWidth, expansionOverrides]);
 
   useLayoutEffect(() => {
     const node = contentRef.current;
@@ -420,7 +442,7 @@ export const ChatStream = memo(function ChatStream({
 
   useEffect(() => {
     const contentNode = contentRef.current;
-    if (!contentNode || !content.hasMeasured || visibleEntries.length === 0) {
+    if (!contentNode || !content.hasMeasured || content.height <= 0 || visibleEntries.length === 0) {
       return;
     }
     const contentYogaWidth = contentNode.yogaNode ? Math.round(contentNode.yogaNode.getComputedWidth()) : 0;
@@ -467,13 +489,23 @@ export const ChatStream = memo(function ChatStream({
     visibleTranscriptEntries.length,
     workspaceRoot,
     linkOptions.hyperlinksEnabled,
-    transcriptExpanded,
-    expansionOverrides,
+    expanded,
   ]);
 
   const activeTurnCacheDep = virtualWindow.bottomSpacerRows > 0 ? null : visibleActiveTurn;
   const selectionCacheKey = useMemo(
-    () => ({}),
+    () => ({
+      offsetTop,
+      entries,
+      activeTurnCacheDep,
+      contentWidth,
+      viewportHeight,
+      chatDetail,
+      transcriptExpanded,
+      expansionOverrides,
+      fileIcons,
+      hideTrailingChoices,
+    }),
     [
       offsetTop,
       entries,

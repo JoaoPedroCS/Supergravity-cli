@@ -7,11 +7,10 @@ import { resolveModelDisplayName } from "../../domain/models.js";
 import type { Chrome, OrchestratorConfig } from "../../store/local-config.js";
 import { historyReadKeys, type LocalHistoryStore, mergePromptHistory } from "../../store/local-history.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
-import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import { stepProgress } from "../../store/task-steps.js";
-import type { BadgeSummary, MascotState, PromptImage, SessionState } from "../../types/acp.js";
+import type { BadgeSummary, MascotState, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { latestActivity, rowText, WIDE_AGENTS_COLUMNS } from "../agent-activity.js";
@@ -20,6 +19,7 @@ import { type CustomOrchestratorSelection, ModelPicker } from "../ModelPicker.js
 import {
   buildDefaultsTemplateSession,
   createAndActivateSession,
+  type DefaultsTemplateSession,
   type NewSessionDefaults,
   pickCatalogSession,
   resolveNewSessionPreview,
@@ -34,6 +34,7 @@ import { ThemeProvider } from "../theme.js";
 import type { EditDraft } from "../use-external-editor.js";
 import { isSessionlessSlashCommand } from "./slash-dispatch.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
+import { useBadges, useLocalMeta } from "./use-store-snapshots.js";
 
 export interface SessionsOverlayProps {
   chrome?: Chrome;
@@ -52,7 +53,6 @@ export interface SessionsOverlayProps {
   agyVersion?: string | undefined;
   accountTier?: AccountTier | null;
   quotaState?: QuotaViewState | null;
-  localMeta: SessionLocalMetaMap;
   persistedSessions?: readonly PersistedOpenSession[];
   onRemovePersistedSession?: (sessionId: SessionId) => void;
   newSessionDefaults?: NewSessionDefaults | null;
@@ -85,7 +85,6 @@ export function SessionsOverlay({
   agyVersion,
   accountTier,
   quotaState,
-  localMeta,
   persistedSessions = [],
   onRemovePersistedSession,
   newSessionDefaults = null,
@@ -100,9 +99,8 @@ export function SessionsOverlay({
   localHistoryStore,
   onHistoryRecorded,
 }: SessionsOverlayProps): React.JSX.Element {
-  const subscribeBadges = useCallback((listener: () => void) => store.subscribeBadges(listener), [store]);
-  const getBadgesSnapshot = useCallback(() => store.getBadgeSummaries(), [store]);
-  const badges = useSyncExternalStore(subscribeBadges, getBadgesSnapshot, getBadgesSnapshot);
+  const badges = useBadges(store);
+  const localMeta = useLocalMeta(store);
 
   const builderTtl = useMemo(() => buildBuilderTtlMap(client.orchestrator), [badges, client.orchestrator]);
 
@@ -249,7 +247,7 @@ export function SessionsOverlay({
 
   const [creatingNewSession, setCreatingNewSession] = useState(false);
   const lastSelectedKeyRef = useRef<string | undefined>(undefined);
-  const lastTemplateRef = useRef<SessionState | null>(null);
+  const lastTemplateRef = useRef<DefaultsTemplateSession | null>(null);
   const handleSelectedKeyChange = useCallback((key: string) => {
     lastSelectedKeyRef.current = key;
   }, []);

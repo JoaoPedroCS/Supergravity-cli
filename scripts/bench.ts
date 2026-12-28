@@ -18,6 +18,8 @@ import {
 import { createLocalHistoryStore, loadPromptHistory, type PromptHistoryEntry } from "../src/store/local-history.js";
 import { filterWorkspaceEntries, type WorkspaceEntry } from "../src/input/workspace-files.js";
 import { App, type AcpClientLike } from "../src/ui/App.js";
+import { type RenderObserverTarget, setRenderObserver } from "../src/ui/app/render-observer.js";
+import { createXtermTerminal } from "./lib/xterm-terminal.js";
 import { SearchCache, findTranscriptMatches } from "../src/ui/transcript-search.js";
 import { ChatStream } from "../src/ui/ChatStream.js";
 import { buildPermissionDetailLines } from "../src/ui/permission-details.js";
@@ -75,6 +77,24 @@ interface FileLineCount {
   lines: number;
 }
 
+interface StreamRenderCounts {
+  appRoot: number;
+  header: number;
+  footer: number;
+  activityDock: number;
+  overlay: number;
+  chatStream: number;
+}
+
+interface StreamingRenderBenchmark {
+  chunks: number;
+  textOnlyStream: StreamRenderCounts;
+  textOnlyWithHelpOverlay: StreamRenderCounts;
+  planDockUpdate: StreamRenderCounts;
+  usageUpdate: StreamRenderCounts;
+  statusUpdate: StreamRenderCounts;
+}
+
 interface BenchmarkReport {
   machine: MachineInfo;
   warmupRuns: number;
@@ -88,6 +108,7 @@ interface BenchmarkReport {
     maxBytes: number;
     samplesBytes: number[];
   };
+  streamingRenderCounts: StreamingRenderBenchmark;
   longChatScrollAndDragMs: BenchStats;
   transcriptSearchMs: Record<string, BenchStats>;
   atMention10kMs: BenchStats;
@@ -410,6 +431,166 @@ async function benchStreaming500Chunks(): Promise<{
       samplesBytes: byteSamples,
     },
   };
+}
+
+async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
+  const chunks = buildStreamingChunks(500);
+  const benchSessionId = requireSessionId("bench-render-counts");
+  const benchRoot = requireWorkspaceRoot(ROOT_DIR);
+  const client = createStubClient();
+  const store = new SessionStore({ badgeThrottleMs: 0, activeEmitIntervalMs: 0 });
+  store.upsertSession(createPrePopulatedSession(benchSessionId, 40, 14));
+  store.setActiveSession(benchSessionId);
+
+  const counts: StreamRenderCounts = {
+    appRoot: 0,
+    header: 0,
+    footer: 0,
+    activityDock: 0,
+    overlay: 0,
+    chatStream: 0,
+  };
+  const resetCounts = () => {
+    counts.appRoot = 0;
+    counts.header = 0;
+    counts.footer = 0;
+    counts.activityDock = 0;
+    counts.overlay = 0;
+    counts.chatStream = 0;
+  };
+  const snapshotCounts = (): StreamRenderCounts => ({ ...counts });
+
+  setRenderObserver((target: RenderObserverTarget) => {
+    counts[target] += 1;
+  });
+
+  const tty = createInMemoryTty(120, 40);
+  const xterm = createXtermTerminal({ cols: 120, rows: 40 });
+  const pendingWrites: Promise<void>[] = [];
+  tty.stdout.on("data", (chunk: Buffer | string) => {
+    pendingWrites.push(xterm.write(chunk.toString().replace(/\r?\n/g, "\r\n")));
+  });
+
+  const readRenderedScreen = async (): Promise<string> => {
+    await instance.waitUntilRenderFlush();
+    if (pendingWrites.length > 0) {
+      const batch = pendingWrites.splice(0, pendingWrites.length);
+      await Promise.all(batch);
+    }
+    await xterm.drain();
+    return xterm.snapshot().text;
+  };
+
+  const waitForScreen = async (predicate: (screen: string) => boolean, label: string, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs;
+    let lastScreen = "";
+    while (Date.now() < deadline) {
+      lastScreen = await readRenderedScreen();
+      if (predicate(lastScreen)) {
+        return;
+      }
+      await sleep(10);
+    }
+    throw new Error(`Timed out waiting for ${label}. Last screen:\n${lastScreen}`);
+  };
+
+  const isHelpVisible = (screen: string) =>
+    screen.includes("Help") && screen.includes("clear/close") && screen.includes("Search:");
+
+  const appElement = () =>
+    React.createElement(App, {
+      store,
+      client,
+      workspaceRoot: benchRoot,
+      mouseEnabled: false,
+    });
+
+  const instance = inkRender(appElement(), {
+    stdout: tty.stdout,
+    stdin: tty.stdin,
+    debug: false,
+    interactive: true,
+    exitOnCtrlC: false,
+    patchConsole: false,
+  });
+
+  const streamTextBatches = async () => {
+    for (let i = 0; i < chunks.length; i += 10) {
+      const end = Math.min(chunks.length, i + 10);
+      for (let j = i; j < end; j += 1) {
+        store.applySessionUpdate(benchSessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: chunks[j]! },
+        });
+      }
+      await yieldImmediate();
+    }
+    await instance.waitUntilRenderFlush();
+  };
+
+  try {
+    await instance.waitUntilRenderFlush();
+    store.beginTurn(benchSessionId, "Explain the render pipeline.");
+    await instance.waitUntilRenderFlush();
+    resetCounts();
+
+    await streamTextBatches();
+    const textOnlyStream = snapshotCounts();
+
+    tty.stdin.write("?");
+    await waitForScreen((screen) => isHelpVisible(screen) && counts.overlay > 0, "/help overlay to open");
+    resetCounts();
+
+    await streamTextBatches();
+    const textOnlyWithHelpOverlay = snapshotCounts();
+
+    resetCounts();
+    store.applySessionUpdate(benchSessionId, {
+      sessionUpdate: "usage_update",
+      used: 64_000,
+      size: 1_000_000,
+    });
+    await yieldImmediate();
+    await instance.waitUntilRenderFlush();
+    const usageUpdate = snapshotCounts();
+
+    tty.stdin.write("\u001b");
+    await waitForScreen(
+      (screen) => !screen.includes("clear/close") && !screen.includes("Search:"),
+      "/help overlay to close",
+    );
+    resetCounts();
+
+    store.applySessionUpdate(benchSessionId, {
+      sessionUpdate: "plan",
+      entries: [{ content: "Measure dock height", status: "in_progress", priority: "high" }],
+    });
+    await yieldImmediate();
+    await instance.waitUntilRenderFlush();
+    const planDockUpdate = snapshotCounts();
+
+    resetCounts();
+    store.completeTurn(benchSessionId, "end_turn");
+    await yieldImmediate();
+    await instance.waitUntilRenderFlush();
+    const statusUpdate = snapshotCounts();
+
+    return {
+      chunks: chunks.length,
+      textOnlyStream,
+      textOnlyWithHelpOverlay,
+      planDockUpdate,
+      usageUpdate,
+      statusUpdate,
+    };
+  } finally {
+    setRenderObserver(null);
+    instance.unmount();
+    await instance.waitUntilExit().catch(() => {});
+    store.dispose();
+    xterm.dispose();
+    tty.destroy();
+  }
 }
 
 function benchTranscriptSearch(): Record<string, BenchStats> {
@@ -830,6 +1011,31 @@ function formatMarkdownTable(report: BenchmarkReport): string {
       `${report.streamingStdoutBytes.minBytes}..${report.streamingStdoutBytes.maxBytes} B`,
     ],
     [
+      "streamingRenderCounts (text-only)",
+      `chat=${report.streamingRenderCounts.textOnlyStream.chatStream}`,
+      `appRoot=${report.streamingRenderCounts.textOnlyStream.appRoot}, header=${report.streamingRenderCounts.textOnlyStream.header}, footer=${report.streamingRenderCounts.textOnlyStream.footer}, dock=${report.streamingRenderCounts.textOnlyStream.activityDock}, overlay=${report.streamingRenderCounts.textOnlyStream.overlay}`,
+    ],
+    [
+      "streamingRenderCounts (text-only + /help)",
+      `chat=${report.streamingRenderCounts.textOnlyWithHelpOverlay.chatStream}`,
+      `appRoot=${report.streamingRenderCounts.textOnlyWithHelpOverlay.appRoot}, header=${report.streamingRenderCounts.textOnlyWithHelpOverlay.header}, footer=${report.streamingRenderCounts.textOnlyWithHelpOverlay.footer}, dock=${report.streamingRenderCounts.textOnlyWithHelpOverlay.activityDock}, overlay=${report.streamingRenderCounts.textOnlyWithHelpOverlay.overlay}`,
+    ],
+    [
+      "streamingRenderCounts (plan dock)",
+      `dock=${report.streamingRenderCounts.planDockUpdate.activityDock}`,
+      `appRoot=${report.streamingRenderCounts.planDockUpdate.appRoot}, header=${report.streamingRenderCounts.planDockUpdate.header}, footer=${report.streamingRenderCounts.planDockUpdate.footer}, overlay=${report.streamingRenderCounts.planDockUpdate.overlay}, chat=${report.streamingRenderCounts.planDockUpdate.chatStream}`,
+    ],
+    [
+      "streamingRenderCounts (usage + /help)",
+      `footer=${report.streamingRenderCounts.usageUpdate.footer}`,
+      `appRoot=${report.streamingRenderCounts.usageUpdate.appRoot}, header=${report.streamingRenderCounts.usageUpdate.header}, dock=${report.streamingRenderCounts.usageUpdate.activityDock}, overlay=${report.streamingRenderCounts.usageUpdate.overlay}, chat=${report.streamingRenderCounts.usageUpdate.chatStream}`,
+    ],
+    [
+      "streamingRenderCounts (status)",
+      `appRoot=${report.streamingRenderCounts.statusUpdate.appRoot}`,
+      `header=${report.streamingRenderCounts.statusUpdate.header}, footer=${report.streamingRenderCounts.statusUpdate.footer}, dock=${report.streamingRenderCounts.statusUpdate.activityDock}, overlay=${report.streamingRenderCounts.statusUpdate.overlay}, chat=${report.streamingRenderCounts.statusUpdate.chatStream}`,
+    ],
+    [
       "longChatScrollAndDragMs",
       `${report.longChatScrollAndDragMs.medianMs} ms`,
       `${report.longChatScrollAndDragMs.minMs}..${report.longChatScrollAndDragMs.maxMs} ms`,
@@ -912,6 +1118,7 @@ async function main(): Promise<void> {
   };
 
   const streaming = await benchStreaming500Chunks();
+  const streamingRenderCounts = await benchStreamingRenderCounts();
   const longChatScrollAndDragMs = await benchLongChatScrollAndDrag();
   const atMention10kMs = benchAtMention10k();
   const permissionDiffMs = benchPermissionDiff();
@@ -928,6 +1135,7 @@ async function main(): Promise<void> {
     moduleImportMs,
     streaming500ChunksMs: streaming.stats,
     streamingStdoutBytes: streaming.bytes,
+    streamingRenderCounts,
     longChatScrollAndDragMs,
     transcriptSearchMs: benchTranscriptSearch(),
     atMention10kMs,

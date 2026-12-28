@@ -18,6 +18,8 @@ import type { TerminalModes } from "./terminal-suspend.js";
 import type { EditDraft } from "./use-external-editor.js";
 import type { InternalErrorChannel } from "./app/internal-errors.js";
 import type { LocalCommandDeps } from "./app/use-local-commands.js";
+import { AppActionsProvider } from "./app/app-context.js";
+import { noteRender } from "./app/render-observer.js";
 import { useAppController } from "./app/use-app-controller.js";
 import { AppView } from "./AppView.js";
 
@@ -72,10 +74,19 @@ export interface AppProps {
 }
 
 export function App(props: AppProps): React.JSX.Element {
-  const vm = useAppController(props);
+  const state = useAppController(props);
+  noteRender("appRoot");
   return (
-    <HintPreference value={vm.localConfig.showHints}>
-      <AppView vm={vm} />
+    <HintPreference value={state.showHints}>
+      <AppActionsProvider value={state.actionsContext}>
+        <AppView
+          sessionSlice={state.sessionSlice}
+          chromeSlice={state.chromeSlice}
+          layoutSlice={state.layoutSlice}
+          overlaySlice={state.overlaySlice}
+          promptSlice={state.promptSlice}
+        />
+      </AppActionsProvider>
     </HintPreference>
   );
 }

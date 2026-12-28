@@ -1,24 +1,18 @@
-import { type DOMElement, useBoxMetrics } from "ink";
+import type { DOMElement } from "ink";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionId } from "../../domain/ids.js";
 import { findPendingAskQuestion } from "../../store/ask-question.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import type { OrchestratorConfig } from "../../store/local-config.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
-import type { PendingPermission, SessionState } from "../../types/acp.js";
-import { activityDockRows } from "../ActivityDock.js";
+import type { PendingPermission } from "../../types/acp.js";
 import type { AppProps } from "../App.js";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
-import { refLabel } from "../checkout-sharing.js";
-import { bannerRows } from "../ErrorBanner.js";
 import { Header } from "../Header.js";
-import { MASCOT_MIN_COLUMNS } from "../layout-rect.js";
 import { newSessionDefaultsFromConfig } from "../new-session.js";
-import { buildLiveBuilders, buildOrchestratorArtPair, buildOrchestratorFooterStatus } from "../orchestrator-display.js";
+import { buildOrchestratorArtPair } from "../orchestrator-display.js";
 import type { PromptChordController, PromptInputHandle } from "../PromptInput.js";
 import { buildPermissionDetailLines } from "../permission-details.js";
-import { queuedPromptRows } from "../QueuedPrompts.js";
-import { resolveValidSessionColor } from "../session-colors.js";
 import { useTerminalSize } from "../text-layout.js";
 import {
   mapStatusToMascot,
@@ -27,7 +21,7 @@ import {
   resolveSemanticPalette,
   type ThemeBackground,
 } from "../theme.js";
-import { useExternalEditor } from "../use-external-editor.js";
+import type { AppActionsContextValue, TranscriptEffectBridge } from "./app-context.js";
 import {
   canPromptHandleInput,
   deriveInteractionCapabilities,
@@ -35,32 +29,24 @@ import {
   isSearchActiveForFacts,
   resolveEffectiveOverlay,
 } from "./interaction-state.js";
-import type { MainPromptSharedProps } from "./MainPrompt.js";
 import { useAppNotices } from "./use-app-notices.js";
 import { useAppOverlayState, useOverlayHandlers } from "./use-app-overlay.js";
 import { useAttention } from "./use-attention.js";
 import {
   countActiveBackgroundTasks,
   hasActiveBackgroundTasks as sessionHasActiveBackgroundTasks,
-  useBackgroundTaskNotices,
 } from "./use-background-task-notices.js";
-import { useCtrlCExit } from "./use-ctrl-c-exit.js";
-import { useLayoutBudget } from "./use-layout-budget.js";
-import { useLocalCommands } from "./use-local-commands.js";
 import { useLocalConfig } from "./use-local-config.js";
-import { useOpenSessions } from "./use-open-sessions.js";
+import { type TranscriptViewState, usePromptController } from "./use-prompt-controller.js";
 import type { QueuedPrompt } from "./use-prompt-queue.js";
-import { usePromptSubmission } from "./use-prompt-submission.js";
-import { usePromptWiring } from "./use-prompt-wiring.js";
-import { useQuotaAfterTurn } from "./use-quota-after-turn.js";
-import { useRedraw } from "./use-redraw.js";
-import { useSessionActions } from "./use-session-actions.js";
-import { useActiveSession, useBadges, useLocalMeta, useQuotaState, useRemoteStatus } from "./use-store-snapshots.js";
-import { useSuspendKey } from "./use-suspend-key.js";
-import { useTranscriptSearch } from "./use-transcript-search.js";
+import { useSessionController } from "./use-session-controller.js";
+import { useQuotaState, useRemoteStatus } from "./use-store-snapshots.js";
+import { useExitNotice, useTerminalLayout } from "./use-terminal-layout.js";
+import type { SessionExpansion } from "./use-transcript-search.js";
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
 const EMPTY_QUEUE: readonly QueuedPrompt[] = [];
+const EMPTY_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
 export const loadAskQuestionPicker = () =>
   import("../AskQuestionPicker.js").then(({ AskQuestionPicker }) => ({
@@ -71,7 +57,7 @@ export const loadPermissionModal = () =>
     default: PermissionModal,
   }));
 
-export type AppViewModel = ReturnType<typeof useAppController>;
+export type AppControllerState = ReturnType<typeof useAppController>;
 
 export function useAppController(props: AppProps) {
   const {
@@ -88,26 +74,29 @@ export function useAppController(props: AppProps) {
     launchAutoCompact = null,
     terminalModes,
   } = props;
-  const activeSession = useActiveSession(store);
-  const launchFolder = props.launchFolder ?? workspaceRoot;
-  const sessionFolder = activeSession?.cwd || launchFolder;
-  const promptSessionKey = `${activeSession?.sessionId ?? ""}\u0000${sessionFolder}`;
-  const localMeta = useLocalMeta(store);
-  const badges = useBadges(store);
 
+  const launchFolder = props.launchFolder ?? workspaceRoot;
   const quotaState = useQuotaState(quotaManager);
   const remoteStatus = useRemoteStatus(remoteControl);
-
-  useQuotaAfterTurn(activeSession, quotaManager);
-  useBackgroundTaskNotices(store, client.orchestrator);
-  useRedraw();
 
   const promptStash = useRef<string | null>(null);
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
   const promptBoxRef = useRef<DOMElement>(null);
-  const promptMetrics = useBoxMetrics(promptBoxRef);
-  const { columns, rows } = useTerminalSize();
+  const searchConsumedKeyRef = useRef(false);
+  const tooSmallRef = useRef(false);
+
+  const transcriptViewRef = useRef<TranscriptViewState>({
+    columns: 80,
+    expanded: false,
+    find: () => {},
+    overrides: EMPTY_OVERRIDES,
+  });
+  const transcriptBridgeRef = useRef<TranscriptEffectBridge>({
+    captureAndOpen: () => {},
+    restoreScroll: () => {},
+    clearSearch: () => {},
+  });
 
   const { banner, setBannerError, statusNotice, showStatusNotice } = useAppNotices(
     props.startupWarning,
@@ -117,98 +106,12 @@ export function useAppController(props: AppProps) {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      // Warm-up only: a failed import (dist/ replaced by an upgrade) surfaces when the
-      // modal actually renders, through React's error path.
       loadPermissionModal().catch(() => {});
       loadAskQuestionPicker().catch(() => {});
     }, 200);
     timer.unref?.();
     return () => clearTimeout(timer);
   }, []);
-
-  const editDraft = useExternalEditor(terminalModes, props.editText);
-  useSuspendKey(
-    terminalModes,
-    () => store.listSessions().some((session) => isSessionTurnRunning(session.status)),
-    showStatusNotice,
-  );
-
-  const pendingAskQuestion = useMemo(() => findPendingAskQuestion(activeSession), [activeSession]);
-  const pendingAskQuestions = pendingAskQuestion?.questions ?? null;
-  const pendingAskQuestionId = pendingAskQuestion?.id ?? null;
-  const pendingPermission = activeSession?.pendingPermission ?? null;
-  const pendingPermissionRequestId = pendingPermission
-    ? (pendingPermission.requestId ?? pendingPermission.toolCallId)
-    : null;
-  const colorMode = useMemo(() => resolveColorMode(), []);
-
-  const activeSessionId = activeSession?.sessionId ?? null;
-  const activeTurnId = activeSession?.activeTurn?.id ?? null;
-  const localCommands = useLocalCommands(store, launchFolder, showStatusNotice, props.localCommandDeps);
-  const activeSessionRef = useRef<SessionState | null>(activeSession);
-  activeSessionRef.current = activeSession;
-  const tooSmallRef = useRef(false);
-  const askingUser = pendingPermissionRequestId !== null || pendingAskQuestionId !== null;
-
-  const readLiveFacts = useCallback((): InteractionFacts => {
-    const liveSession = store.getActiveSession();
-    const liveSessionId = liveSession?.sessionId ?? null;
-    const livePermission = liveSession?.pendingPermission ?? null;
-    const livePermissionId = livePermission ? (livePermission.requestId ?? livePermission.toolCallId) : null;
-    const liveAskQuestion = findPendingAskQuestion(liveSession);
-    return {
-      sessionId: liveSessionId,
-      turnId: liveSession?.activeTurn?.id ?? null,
-      tooSmall: tooSmallRef.current,
-      permissionRequestId: livePermissionId,
-      askQuestionId: liveAskQuestion?.id ?? null,
-      isTurnRunning: liveSession !== null && isSessionTurnRunning(liveSession.status),
-      hasActiveBackgroundTasks: sessionHasActiveBackgroundTasks(liveSession),
-      hasRunningLocalCommand: localCommands.isRunning(liveSessionId),
-      mouseEnabled,
-      chordKeys: liveSessionId !== null,
-    };
-  }, [store, localCommands, mouseEnabled]);
-
-  const {
-    interactionState,
-    readOwner,
-    readChordArmed,
-    dispatch,
-    setEffectHandlers,
-    overlay,
-    setOverlay,
-    closeOverlay,
-    closeOverlayKeepBanner,
-    openDefaultModelPicker,
-    reopenConfigSettings,
-    handleOpenSwitcher,
-  } = useAppOverlayState({ firstLaunch: props.firstLaunch === true, activeSessionId, readLiveFacts });
-
-  const searchConsumedKeyRef = useRef(false);
-  const preLayoutFacts = {
-    sessionId: activeSessionId,
-    permissionRequestId: pendingPermissionRequestId,
-    askQuestionId: pendingAskQuestionId,
-  };
-  const effectiveOverlay = resolveEffectiveOverlay(overlay, preLayoutFacts);
-  const hasOverlay = effectiveOverlay !== null || askingUser;
-  const searchActive = isSearchActiveForFacts(interactionState.search, preLayoutFacts);
-  const transcript = useTranscriptSearch({
-    session: activeSession,
-    workspaceRoot: sessionFolder,
-    searchActive,
-    readOwner,
-    dispatch,
-    notice: showStatusNotice,
-    consumedKeyRef: searchConsumedKeyRef,
-  });
-  const searching = transcript.search !== null;
-  const view = { columns, expanded: transcript.expanded, find: transcript.find, overrides: transcript.overrides };
-  const transcriptViewRef = useRef(view);
-  transcriptViewRef.current = view;
-
-  const isTurnRunning = activeSession !== null && isSessionTurnRunning(activeSession.status);
 
   const handleOrchestratorConfigChange = useCallback(
     (nextOrchestrator: OrchestratorConfig) => {
@@ -226,28 +129,6 @@ export function useAppController(props: AppProps) {
   const localConfigRef = useRef(localConfig);
   localConfigRef.current = localConfig;
 
-  const themeBackground: ThemeBackground =
-    localConfig.theme === "auto" ? (props.detectedBackground ?? "dark") : localConfig.theme;
-  const themeColorblind = localConfig.colorblind;
-  const themeSemantic = useMemo(
-    () => resolveSemanticPalette({ colorMode, background: themeBackground, colorblind: themeColorblind }),
-    [colorMode, themeBackground, themeColorblind],
-  );
-  const permissionDetailLines = useMemo(
-    () =>
-      pendingPermission === null
-        ? []
-        : buildPermissionDetailLines(
-            pendingPermission,
-            Math.max(10, columns - 6),
-            colorMode,
-            activeSession?.cwd || launchFolder,
-            themeSemantic,
-          ),
-    [pendingPermission, columns, colorMode, activeSession?.cwd, launchFolder, themeSemantic],
-  );
-
-  const backgroundAttention = useAttention(badges, localConfig.notifications, effectiveOverlay !== null);
   const { defaultModel, defaultEffort, defaultRole, defaultMode, orchestrator: orchestratorConfig } = localConfig;
   const newSessionDefaults = useMemo(
     () =>
@@ -263,105 +144,189 @@ export function useAppController(props: AppProps) {
   const newSessionDefaultsRef = useRef(newSessionDefaults);
   newSessionDefaultsRef.current = newSessionDefaults;
 
-  const openSessions = useOpenSessions({
+  const closeOverlayKeepBannerRef = useRef<() => void>(() => {});
+  const reopenConfigSettingsRef = useRef<() => void>(() => {});
+  const stableCloseOverlayKeepBanner = useCallback(() => closeOverlayKeepBannerRef.current(), []);
+  const stableReopenConfigSettings = useCallback(() => reopenConfigSettingsRef.current(), []);
+
+  const sessionCtrl = useSessionController({
     store,
-    ...(openSessionsStore ? { openSessionsStore } : {}),
-    workspaceRoot,
-    activeSession,
-  });
-
-  const promptWiring = usePromptWiring({
-    activeSession,
-    launchFolder,
-    workspaceRoot,
-    localHistoryStore,
-    writeClipboardText: props.writeClipboardText,
-    closeOverlay,
-    showStatusNotice,
-    setBannerError,
-  });
-
-  const actions = useSessionActions({
     client,
-    store,
-    activeSession,
+    workspaceRoot,
+    quotaManager,
+    openSessionsStore,
     setBannerError,
-    closeOverlay: closeOverlayKeepBanner,
+    closeOverlayKeepBanner: stableCloseOverlayKeepBanner,
     updateConfig: config.updateConfig,
     showStatusNotice,
-    reopenConfigSettings,
+    reopenConfigSettings: stableReopenConfigSettings,
   });
 
-  const submission = usePromptSubmission({
+  const { chrome, agentMeta, turnStatus, activity, branch, activeMeta, openSessions, actions } = sessionCtrl;
+
+  const activeSessionId = chrome?.sessionId ?? null;
+  const sessionFolder = chrome?.cwd || launchFolder;
+  const promptSessionKey = `${activeSessionId ?? ""}\u0000${sessionFolder}`;
+
+  const pendingPermission = turnStatus?.pendingPermission ?? null;
+  const pendingPermissionRequestId = pendingPermission
+    ? (pendingPermission.requestId ?? pendingPermission.toolCallId)
+    : null;
+  const pendingAskQuestion = turnStatus?.pendingAskQuestion ?? null;
+  const pendingAskQuestions = pendingAskQuestion?.questions ?? null;
+  const pendingAskQuestionId = pendingAskQuestion?.id ?? null;
+  const activeTurnId = turnStatus?.turnId ?? null;
+  const isTurnRunning = turnStatus?.isTurnRunning ?? false;
+  const hasMessages = turnStatus?.hasMessages ?? false;
+  const hasActiveBackgroundTasks = turnStatus?.hasActiveBackgroundTasks ?? false;
+  const askingUser = pendingPermissionRequestId !== null || pendingAskQuestionId !== null;
+
+  const localCommandsRef = useRef<{ isRunning: (id: SessionId | null) => boolean }>({
+    isRunning: () => false,
+  });
+
+  const readLiveFacts = useCallback((): InteractionFacts => {
+    const liveSession = store.getActiveSession();
+    const liveSessionId = liveSession?.sessionId ?? null;
+    const livePermission = liveSession?.pendingPermission ?? null;
+    const livePermissionId = livePermission ? (livePermission.requestId ?? livePermission.toolCallId) : null;
+    const liveAskQuestion = findPendingAskQuestion(liveSession);
+    return {
+      sessionId: liveSessionId,
+      turnId: liveSession?.activeTurn?.id ?? null,
+      tooSmall: tooSmallRef.current,
+      permissionRequestId: livePermissionId,
+      askQuestionId: liveAskQuestion?.id ?? null,
+      isTurnRunning: liveSession !== null && isSessionTurnRunning(liveSession.status),
+      hasActiveBackgroundTasks: sessionHasActiveBackgroundTasks(liveSession),
+      hasRunningLocalCommand: localCommandsRef.current.isRunning(liveSessionId),
+      mouseEnabled,
+      chordKeys: liveSessionId !== null,
+    };
+  }, [store, mouseEnabled]);
+
+  const {
+    interactionState,
+    readOwner,
+    readChordArmed,
+    dispatch,
+    setEffectHandlers,
+    overlay,
+    setOverlay,
+    closeOverlay,
+    closeOverlayKeepBanner,
+    openDefaultModelPicker,
+    reopenConfigSettings,
+    handleOpenSwitcher,
+  } = useAppOverlayState({ firstLaunch: props.firstLaunch === true, activeSessionId, readLiveFacts });
+
+  closeOverlayKeepBannerRef.current = closeOverlayKeepBanner;
+  reopenConfigSettingsRef.current = reopenConfigSettings;
+
+  const preLayoutFacts = {
+    sessionId: activeSessionId,
+    permissionRequestId: pendingPermissionRequestId,
+    askQuestionId: pendingAskQuestionId,
+  };
+  const effectiveOverlay = resolveEffectiveOverlay(overlay, preLayoutFacts);
+  const hasOverlay = effectiveOverlay !== null || askingUser;
+  const searchActive = isSearchActiveForFacts(interactionState.search, preLayoutFacts);
+
+  const colorMode = useMemo(() => resolveColorMode(), []);
+  const themeBackground: ThemeBackground =
+    localConfig.theme === "auto" ? (props.detectedBackground ?? "dark") : localConfig.theme;
+  const themeColorblind = localConfig.colorblind;
+  const themeSemantic = useMemo(
+    () => resolveSemanticPalette({ colorMode, background: themeBackground, colorblind: themeColorblind }),
+    [colorMode, themeBackground, themeColorblind],
+  );
+
+  const backgroundAttention = useAttention(store, localConfig.notifications, effectiveOverlay !== null);
+
+  const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
+
+  const { columns, rows } = useTerminalSize();
+
+  const promptCtrl = usePromptController({
     store,
     client,
-    activeSessionRef,
-    localConfigRef,
-    newSessionDefaultsRef,
     workspaceRoot,
     launchFolder,
+    sessionFolder,
+    promptSessionKey,
+    columns,
+    rows,
+    mouseEnabled,
+    localConfig,
+    localConfigRef,
+    newSessionDefaultsRef,
     transcriptViewRef,
     quotaManager,
     remoteControl,
-    launchAutoCompact: activeAutoCompact,
+    activeAutoCompact,
     hasLocalConfigStore: Boolean(localConfigStore),
     onAutoCompactApplied: setActiveAutoCompact,
     writeClipboardText: props.writeClipboardText,
+    readClipboardContent: props.readClipboardContent,
+    readClipboardImage: props.readClipboardImage,
+    localHistoryStore,
+    terminalModes,
+    editText: props.editText,
+    localCommandDeps: props.localCommandDeps,
+    promptInputRef,
+    promptStash,
     setOverlay,
+    closeOverlay,
     setBannerError,
     toggleQuota: config.toggleQuota,
     updateConfig: config.updateConfig,
     showStatusNotice,
-    promptInputRef,
-    onRestoreDraft: promptWiring.restoreDraft,
+    handleOpenSwitcher,
     onRemovePersistedSession: openSessions.removePersistedSession,
-    localHistoryStore,
-    onHistoryRecorded: promptWiring.bumpHistoryRevision,
   });
 
-  const liveBuilders = buildLiveBuilders({
-    activeSession,
-    orchestrator: client.orchestrator,
+  localCommandsRef.current = promptCtrl.localCommands;
+  const activeQueue = (activeSessionId && promptCtrl.submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
+
+  const permissionDetailLines = useMemo(
+    () =>
+      pendingPermission === null
+        ? []
+        : buildPermissionDetailLines(
+            pendingPermission,
+            Math.max(10, columns - 6),
+            colorMode,
+            chrome?.cwd || launchFolder,
+            themeSemantic,
+          ),
+    [pendingPermission, columns, colorMode, chrome?.cwd, launchFolder, themeSemantic],
+  );
+
+  const { bannerHeight, layout, queueRows } = useTerminalLayout({
     store,
-  });
-  const orchestratorStatus = buildOrchestratorFooterStatus({
-    config: localConfig.orchestrator,
-    activeSession,
-    orchestrator: client.orchestrator,
-  });
-
-  const activeQueue = (activeSessionId && submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
-  const bannerHeight = bannerRows(banner, columns);
-  const hasMessages = activeSession !== null && (activeSession.entries.length > 0 || activeSession.activeTurn !== null);
-  const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
-  const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
-  const layout = useLayoutBudget({
-    rows,
     columns,
+    rows,
+    terminalModes,
+    showStatusNotice,
+    promptBoxRef,
+    banner,
     hasMessages,
     hasOverlay,
-    hasError: Boolean(activeSession?.errorMessage),
-    mascotFitsWidth,
+    hasError: Boolean(chrome?.errorMessage),
     pendingPermission,
-    bannerRows: bannerHeight,
+    ...(pendingPermission !== null && effectiveOverlay === null
+      ? { permissionDetailLineCount: permissionDetailLines.length }
+      : {}),
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
     chrome: localConfig.chrome,
-    searching,
-    ...(promptMetrics.hasMeasured ? { promptRows: promptMetrics.height } : {}),
-    dockWantedRows: activeSession
-      ? activityDockRows(activeSession, liveBuilders) + queuedPromptRows(activeQueue.length)
-      : 0,
-    ...(pendingPermission !== null && effectiveOverlay === null
-      ? {
-          permissionDetailLineCount: permissionDetailLines.length,
-        }
-      : {}),
+    searching: searchActive,
+    activity,
+    activeQueueLength: activeQueue.length,
   });
-  tooSmallRef.current = layout.tooSmall;
-  const queueRows = Math.min(queuedPromptRows(activeQueue.length), layout.dockMaxRows);
 
-  const hasActiveBackgroundTasks = sessionHasActiveBackgroundTasks(activeSession);
+  tooSmallRef.current = layout.tooSmall;
+
   const interactionFacts: InteractionFacts = {
     sessionId: activeSessionId,
     turnId: activeTurnId,
@@ -370,7 +335,7 @@ export function useAppController(props: AppProps) {
     askQuestionId: pendingAskQuestionId,
     isTurnRunning,
     hasActiveBackgroundTasks,
-    hasRunningLocalCommand: localCommands.isRunning(activeSessionId),
+    hasRunningLocalCommand: promptCtrl.localCommands.isRunning(activeSessionId),
     mouseEnabled,
     chordKeys: activeSessionId !== null,
   };
@@ -378,17 +343,23 @@ export function useAppController(props: AppProps) {
 
   setEffectHandlers({
     clearBannerError: () => setBannerError(null),
-    captureScroll: transcript.captureAndOpen,
-    restoreScroll: transcript.restoreScroll,
-    closeSearch: transcript.clearSearch,
+    captureScroll: (sessionId, query) => {
+      transcriptBridgeRef.current.captureAndOpen(sessionId, query);
+    },
+    restoreScroll: () => {
+      transcriptBridgeRef.current.restoreScroll();
+    },
+    closeSearch: () => {
+      transcriptBridgeRef.current.clearSearch();
+    },
     stopLocalCommand: (sessionId) => {
-      localCommands.handleEscape(sessionId);
+      promptCtrl.localCommands.handleEscape(sessionId);
     },
     cancelTurn: (sessionId) => {
-      submission.handleCancelTurn(sessionId);
+      promptCtrl.submission.handleCancelTurn(sessionId);
     },
     cancelBackgroundTasks: (sessionId) => {
-      submission.handleCancelBackgroundTasks(sessionId);
+      promptCtrl.submission.handleCancelBackgroundTasks(sessionId);
     },
     resolvePermission: (sessionId, optionId, requestId) => {
       const livePermission = store.getSession(sessionId)?.pendingPermission ?? null;
@@ -457,13 +428,6 @@ export function useAppController(props: AppProps) {
     (): boolean => dispatch({ kind: "prompt_escape", localConsumed: false }).length > 0,
     [dispatch],
   );
-  const handleRunLocalCommand = useCallback(
-    (command: string): boolean => {
-      const sessionId = activeSessionRef.current?.sessionId;
-      return sessionId ? localCommands.run(sessionId, command) : false;
-    },
-    [localCommands],
-  );
   const handleSelectPermission = useCallback(
     (optionId: string, shown: PendingPermission) => {
       dispatch({
@@ -499,9 +463,9 @@ export function useAppController(props: AppProps) {
   );
 
   let queuedPromptCount = 0;
-  for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
+  for (const queue of promptCtrl.submission.queues.values()) queuedPromptCount += queue.length;
   const activeBackgroundTaskCount = countActiveBackgroundTasks(store, client.orchestrator);
-  const { exitNotice } = useCtrlCExit({
+  const exitNotice = useExitNotice({
     exitWindowMs: ctrlCExitWindowMs,
     overlayOpen: !interaction.ctrlCClearsDraft,
     askOpen: interaction.ctrlCClearsAskOther,
@@ -511,24 +475,24 @@ export function useAppController(props: AppProps) {
     promptRef: promptInputRef,
     askRef: askQuestionRef,
   });
+
   const footerNotice =
     exitNotice ??
     statusNotice ??
-    localCommands.footer(activeSessionId) ??
-    (activeSession?.activeTurn?.hidden ? "Refreshing the Planner cache…" : null);
+    promptCtrl.localCommands.footer(activeSessionId) ??
+    (turnStatus?.isHiddenTurn ? "Refreshing the Planner cache…" : null);
 
-  const activeMascotState = activeSession ? mapStatusToMascot(activeSession.status) : "idle";
-  const activeAccentColor = resolveValidSessionColor(
-    activeSession ? localMeta[activeSession.sessionId]?.color : undefined,
-  );
-  const sessionModelId = activeSession?.modelId ?? "";
-  const sessionThoughtLevel = activeSession?.thoughtLevel;
-  const isCustomOrchestratorActive = activeSession?.role === "planner";
+  const activeMascotState = chrome ? mapStatusToMascot(chrome.status) : "idle";
+  const activeAccentColor = activeMeta.accentColor;
+  const sessionModelId = chrome?.modelId ?? "";
+  const sessionThoughtLevel = chrome?.thoughtLevel;
+  const isCustomOrchestratorActive = chrome?.role === "planner";
   const themeModelId = isCustomOrchestratorActive ? "orchestrator" : sessionModelId;
   const themeEffort = isCustomOrchestratorActive ? undefined : sessionThoughtLevel;
+
   const orchestratorPair = useMemo(
-    () => buildOrchestratorArtPair(activeSession, localConfig.orchestrator),
-    [activeSession, localConfig.orchestrator],
+    () => buildOrchestratorArtPair(chrome, localConfig.orchestrator),
+    [chrome, localConfig.orchestrator],
   );
   const modelAccent = useMemo(
     () =>
@@ -554,21 +518,20 @@ export function useAppController(props: AppProps) {
     setBannerError,
     actions,
     config,
-    submission,
-    restorePrompt: promptWiring.restorePrompt,
-    handleCopyTarget: promptWiring.handleCopyTarget,
-    bumpHistoryRevision: promptWiring.bumpHistoryRevision,
+    submission: promptCtrl.submission,
+    restorePrompt: promptCtrl.promptWiring.restorePrompt,
+    handleCopyTarget: promptCtrl.promptWiring.handleCopyTarget,
+    bumpHistoryRevision: promptCtrl.promptWiring.bumpHistoryRevision,
   });
 
-  const activeTitle = activeSession ? localMeta[activeSession.sessionId]?.title : undefined;
-  const branch = activeSession ? refLabel(store.getCheckout(activeSession.cwd)) : undefined;
-  const headerVersion = props.agyVersion ?? store.getAgentInfo()?.version;
+  const activeTitle = activeMeta.title;
+  const headerVersion = props.agyVersion ?? chrome?.agentInfoVersion;
   const headerElement = useMemo(
     () =>
-      activeSession && layout.headerMode !== "hidden"
+      chrome && layout.headerMode !== "hidden"
         ? React.createElement(Header, {
             agyVersion: headerVersion,
-            session: activeSession,
+            session: chrome,
             overrideTitle: activeTitle,
             chrome: localConfig.chrome,
             branch,
@@ -581,7 +544,7 @@ export function useAppController(props: AppProps) {
           })
         : undefined,
     [
-      activeSession,
+      chrome,
       activeTitle,
       headerVersion,
       branch,
@@ -596,113 +559,150 @@ export function useAppController(props: AppProps) {
   );
 
   const sessionsRows = Math.max(0, rows - bannerHeight - (footerNotice ? 1 : 0));
-  const imagesSupported = client.supportsImagePrompts?.() ?? false;
 
-  const sharedPromptProps: MainPromptSharedProps = {
-    chrome: localConfig.chrome,
-    promptInputRef,
-    promptStash,
-    mouseEnabled,
-    columns,
-    rows,
-    pendingDraft: promptWiring.pendingDraft,
-    onPendingDraftConsumed: promptWiring.clearPendingDraft,
-    workspaceRoot: sessionFolder,
-    sessionKey: promptSessionKey,
-    fileIcons: localConfig.fileIcons,
-    onSubmit: submission.handleSubmitPrompt,
-    onCancel: submission.handleCancelTurn,
-    onOpenSwitcher: handleOpenSwitcher,
-    onOpenHelp: submission.handleOpenHelp,
-    historyEntries: promptWiring.historyEntries,
-    imagesSupported,
-    editDraft,
-    onAttachError: setBannerError,
-    onCopySelection: promptWiring.handleCopySelection,
-    ...(props.readClipboardContent ? { readClipboardContent: props.readClipboardContent } : {}),
-    ...(props.readClipboardImage ? { readClipboardImage: props.readClipboardImage } : {}),
-  };
+  const expansionStoreRef = useRef<Map<string, SessionExpansion>>(new Map());
+
+  const actionsContext = useMemo<AppActionsContextValue>(
+    () => ({
+      store,
+      client,
+      workspaceRoot,
+      launchFolder,
+      mouseEnabled,
+      remoteControl,
+      statsStore: props.statsStore,
+      localHistoryStore,
+      appVersion: props.appVersion,
+      agyVersion: props.agyVersion,
+      detectedBackground: props.detectedBackground ?? "dark",
+      imagesSupported: promptCtrl.imagesSupported,
+      editDraft: promptCtrl.editDraft,
+      promptInputRef,
+      askQuestionRef,
+      transcriptViewRef,
+      transcriptBridgeRef,
+      expansionStoreRef,
+      searchConsumedKeyRef,
+      overlayHandlers,
+      closeOverlayKeepBanner,
+      onRemovePersistedSession: openSessions.removePersistedSession,
+      onCycleMode: actions.cycleMode,
+      onForceSend: promptCtrl.submission.handleForceSend,
+      onSubmitEmpty: promptCtrl.submission.handleSubmitEmpty,
+      onRecallQueued: promptCtrl.submission.handleRecallQueued,
+      showStatusNotice,
+      handleCopySelection: promptCtrl.promptWiring.handleCopySelection,
+      readOwner,
+      dispatch,
+      readCanHandlePromptInput,
+      readIsTurnRunning,
+      consumeSearchKey,
+      handleShellActiveChange,
+      chordController,
+      handlePromptEscape,
+      handleRunLocalCommand: promptCtrl.handleRunLocalCommand,
+      handleSelectPermission,
+      handleCancelPermission,
+      handleSubmitAskQuestion,
+      handleDismissAskQuestion,
+    }),
+    [
+      store,
+      client,
+      workspaceRoot,
+      launchFolder,
+      mouseEnabled,
+      remoteControl,
+      props.statsStore,
+      localHistoryStore,
+      props.appVersion,
+      props.agyVersion,
+      props.detectedBackground,
+      promptCtrl.imagesSupported,
+      promptCtrl.editDraft,
+      overlayHandlers,
+      closeOverlayKeepBanner,
+      openSessions.removePersistedSession,
+      actions.cycleMode,
+      promptCtrl.submission.handleForceSend,
+      promptCtrl.submission.handleSubmitEmpty,
+      promptCtrl.submission.handleRecallQueued,
+      showStatusNotice,
+      promptCtrl.promptWiring.handleCopySelection,
+      readOwner,
+      dispatch,
+      readCanHandlePromptInput,
+      readIsTurnRunning,
+      consumeSearchKey,
+      handleShellActiveChange,
+      chordController,
+      handlePromptEscape,
+      promptCtrl.handleRunLocalCommand,
+      handleSelectPermission,
+      handleCancelPermission,
+      handleSubmitAskQuestion,
+      handleDismissAskQuestion,
+    ],
+  );
 
   return {
-    store,
-    client,
-    workspaceRoot,
-    launchFolder,
-    sessionFolder,
-    mouseEnabled,
-    columns,
-    rows,
-    activeSession,
-    activeAccentColor,
-    activeMascotState,
-    banner,
-    bannerHeight,
-    footerNotice,
-    detectedBackground: props.detectedBackground ?? "dark",
-    closeOverlayKeepBanner,
-    overlay: effectiveOverlay,
-    hasOverlay,
-    interaction,
-    overlayHandlers,
-    sessionsRows,
-    imagesSupported,
-    editDraft,
-    localConfig,
-    localMeta,
-    persistedSessions: openSessions.persistedSessions,
-    onRemovePersistedSession: openSessions.removePersistedSession,
-    activeAutoCompact,
-    quotaState,
-    remoteControl,
-    remoteStatus,
-    newSessionDefaults,
-    statsStore: props.statsStore,
-    appVersion: props.appVersion,
-    agyVersion: props.agyVersion,
-    localHistoryStore,
-    themeModelId,
-    themeEffort,
-    themeBackground,
-    themeColorblind,
-    orchestratorPair,
-    effortBorderLabel,
-    headerScrollsWithChat,
-    headerElement,
-    hasMessages,
-    layout,
-    queueRows,
-    activeQueue,
-    queuePaused: activeSession ? submission.isQueuePaused(activeSession.sessionId) : false,
-    liveBuilders,
-    orchestratorStatus,
-    backgroundAttention,
-    isTurnRunning,
-    hasActiveBackgroundTasks,
-    pendingPermission,
-    permissionDetailLines,
-    pendingAskQuestion,
-    pendingAskQuestions,
-    searching,
-    transcript,
-    promptInputRef,
-    askQuestionRef,
-    promptBoxRef,
-    sharedPromptProps,
-    actions,
-    submission,
-    localCommands,
-    showStatusNotice,
-    handleCopySelection: promptWiring.handleCopySelection,
-    readCanHandlePromptInput,
-    readIsTurnRunning,
-    consumeSearchKey,
-    handleShellActiveChange,
-    chordController,
-    handlePromptEscape,
-    handleRunLocalCommand,
-    handleSelectPermission,
-    handleCancelPermission,
-    handleSubmitAskQuestion,
-    handleDismissAskQuestion,
+    actionsContext,
+    showHints: localConfig.showHints,
+    sessionSlice: {
+      chrome,
+      agentMeta,
+      activity,
+      sessionFolder,
+      activeAccentColor,
+      activeTitle,
+      activeMascotState,
+      persistedSessions: openSessions.persistedSessions,
+      orchestratorPair,
+      hasMessages,
+      isTurnRunning,
+      hasActiveBackgroundTasks,
+      activeTurnId,
+      pendingPermission,
+      permissionDetailLines,
+      pendingAskQuestion,
+      pendingAskQuestions,
+    },
+    chromeSlice: {
+      localConfig,
+      activeAutoCompact,
+      quotaState,
+      remoteStatus,
+      newSessionDefaults,
+      themeModelId,
+      themeEffort,
+      themeBackground,
+      themeColorblind,
+      effortBorderLabel,
+      headerScrollsWithChat,
+      headerElement,
+      backgroundAttention,
+      banner,
+      bannerHeight,
+      footerNotice,
+    },
+    layoutSlice: {
+      columns,
+      rows,
+      sessionsRows,
+      layout,
+      queueRows,
+      promptBoxRef,
+    },
+    overlaySlice: {
+      overlay: effectiveOverlay,
+      interaction,
+      searchActive,
+    },
+    promptSlice: {
+      sharedPromptProps: promptCtrl.sharedPromptProps,
+      activeQueue,
+      queuePaused: activeSessionId ? promptCtrl.submission.isQueuePaused(activeSessionId) : false,
+      shellSessions: promptCtrl.localCommands.sessions,
+    },
   };
 }

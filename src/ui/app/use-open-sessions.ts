@@ -28,12 +28,12 @@ export function useOpenSessions({
   store,
   openSessionsStore: providedStore,
   workspaceRoot,
-  activeSession,
+  activeSyncKey,
 }: {
   store: SessionStore;
   openSessionsStore?: LocalOpenSessionsStore;
   workspaceRoot: WorkspaceRoot;
-  activeSession: SessionState | null;
+  activeSyncKey: string;
 }): {
   persistedSessions: PersistedOpenSession[];
   removePersistedSession: (sessionId: SessionId) => void;
@@ -71,8 +71,9 @@ export function useOpenSessions({
   }, [store, openSessionsStore, workspaceRoot]);
 
   useEffect(() => {
+    void activeSyncKey;
     syncLiveSessions();
-  }, [syncLiveSessions, activeSession]);
+  }, [syncLiveSessions, activeSyncKey]);
 
   useEffect(() => {
     const unsubBadges = store.subscribeBadges(() => {

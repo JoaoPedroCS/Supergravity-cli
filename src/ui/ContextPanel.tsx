@@ -27,8 +27,13 @@ export const DEFAULT_GRID_COLS = 20;
 export const DEFAULT_GRID_ROWS = 3;
 export const WIDE_LAYOUT_MIN_COLUMNS = 58;
 
+export type ContextPanelSession = Pick<
+  SessionState,
+  "modelId" | "availableModels" | "contextUsage" | "turnUsage" | "sessionUsage"
+>;
+
 export interface ContextPanelProps {
-  session: SessionState;
+  session: ContextPanelSession;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   maxHeightRows?: number;
   columns?: number;

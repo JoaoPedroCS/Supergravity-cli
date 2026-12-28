@@ -98,7 +98,7 @@ export function ModelListView({
   compactEffortBar,
 }: {
   items: readonly ModelPickerItem[];
-  session: SessionState;
+  session: Pick<SessionState, "modelId" | "thoughtLevel" | "availableModels">;
   isCustomOrchestratorActive: boolean;
   currentOrchestratorBadge: string | null;
   customOrchestratorSummary?: string;

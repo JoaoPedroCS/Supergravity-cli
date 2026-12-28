@@ -14,9 +14,11 @@ import { useTheme } from "./theme.js";
 
 export const DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS = 8;
 
+export type ConfigPickerSession = Pick<SessionState, "modeId" | "availableModes">;
+
 export interface ConfigPickerProps {
   kind: "mode" | "color";
-  session: SessionState;
+  session: ConfigPickerSession;
   currentColor?: string;
   maxVisibleOptions?: number;
   maxHeightRows?: number;
@@ -40,7 +42,7 @@ const CONFIG_PICKER_HINTS: readonly KeyHint[] = [
 
 function getPickerMeta(
   kind: "mode" | "color",
-  session: SessionState,
+  session: ConfigPickerSession,
   currentColor?: string,
 ): { title: string; currentValue: string; options: PickerOption[] } {
   if (kind === "mode") {

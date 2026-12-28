@@ -1,6 +1,7 @@
 import { useInput } from "ink";
 import React from "react";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
+import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
@@ -8,10 +9,9 @@ import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { type LocalConfig, type LocalConfigPatch, resolveOrchestratorConfig } from "../../store/local-config.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
-import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
-import type { MascotState, PromptImage, SessionState } from "../../types/acp.js";
+import type { MascotState, PromptImage } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
 import type { CopyTarget } from "../copy-targets.js";
@@ -21,6 +21,8 @@ import type { ParsedSlashCommand } from "../slash-commands.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { Overlay } from "./overlay.js";
+import { noteRender } from "./render-observer.js";
+import { type ActiveSessionChrome, useActiveSessionTranscript, useActiveSessionUsage } from "./use-store-snapshots.js";
 
 const LazyHelpOverlay = React.lazy(() =>
   import("../HelpOverlay.js").then(({ HelpOverlay }) => ({ default: HelpOverlay })),
@@ -110,7 +112,7 @@ export interface OverlayHandlers {
 
 export interface OverlayHostProps {
   overlay: Exclude<Overlay, { kind: "setup" }>;
-  session: SessionState | null;
+  session: ActiveSessionChrome | null;
   store: SessionStore;
   client: AcpClientLike;
   workspaceRoot: WorkspaceRoot;
@@ -122,7 +124,7 @@ export interface OverlayHostProps {
   overlayBudgetRows: number;
   hasMessages: boolean;
   localConfig: LocalConfig;
-  localMeta: SessionLocalMetaMap;
+  overrideTitle?: string | undefined;
   persistedSessions?: readonly PersistedOpenSession[];
   onRemovePersistedSession?: (sessionId: SessionId) => void;
   accentColor: SessionAccentColor | undefined;
@@ -134,6 +136,8 @@ export interface OverlayHostProps {
   statsStore?: LocalStatsStore | undefined;
   appVersion?: string | undefined;
   agyVersion?: string | undefined;
+  agentInfo: AgentInfo | null;
+  accountTier: AccountTier | null;
   localHistoryStore?: LocalHistoryStore | undefined;
   imagesSupported?: boolean;
   editDraft?: EditDraft;
@@ -154,7 +158,7 @@ function OverlayHostContent({
   overlayBudgetRows,
   hasMessages,
   localConfig,
-  localMeta,
+  overrideTitle,
   persistedSessions,
   onRemovePersistedSession,
   accentColor,
@@ -166,11 +170,14 @@ function OverlayHostContent({
   statsStore,
   appVersion,
   agyVersion,
+  agentInfo,
+  accountTier,
   localHistoryStore,
   imagesSupported = false,
   editDraft,
   handlers,
 }: OverlayHostProps): React.JSX.Element {
+  noteRender("overlay");
   switch (overlay.kind) {
     case "sessions":
       return (
@@ -189,9 +196,8 @@ function OverlayHostContent({
           focus={overlay.focus}
           resumeFilter={overlay.resumeFilter}
           agyVersion={agyVersion}
-          accountTier={store.getAccountTier()}
+          accountTier={accountTier}
           quotaState={quotaState}
-          localMeta={localMeta}
           {...(persistedSessions ? { persistedSessions } : {})}
           {...(onRemovePersistedSession ? { onRemovePersistedSession } : {})}
           newSessionDefaults={newSessionDefaults}
@@ -339,8 +345,9 @@ function OverlayHostContent({
         return <></>;
       }
       return (
-        <LazyContextPanel
+        <ContextPanelOverlay
           key="context"
+          store={store}
           session={session}
           launchAutoCompact={launchAutoCompact}
           maxHeightRows={overlayBudgetRows}
@@ -359,12 +366,12 @@ function OverlayHostContent({
       );
     case "tool_view":
       return (
-        <LazyToolCallViewer
-          session={session}
+        <ToolViewOverlay
+          store={store}
           target={overlay.target}
           columns={columns}
           maxHeightRows={overlayBudgetRows}
-          workspaceRoot={session?.cwd || launchFolder}
+          fallbackWorkspaceRoot={session?.cwd || launchFolder}
           onClose={handlers.onClose}
           onNavigate={handlers.onNavigateToolView}
         />
@@ -381,16 +388,17 @@ function OverlayHostContent({
       );
     case "settings":
       return (
-        <LazySettingsModal
+        <SettingsModalOverlay
           key="settings"
+          store={store}
           initialTab={overlay.tab}
           session={session}
-          overrideTitle={session ? localMeta[session.sessionId]?.title : undefined}
+          overrideTitle={overrideTitle}
           launchFolder={launchFolder}
           appVersion={appVersion}
           agyVersion={agyVersion}
-          agentInfo={store.getAgentInfo()}
-          accountTier={store.getAccountTier()}
+          agentInfo={agentInfo}
+          accountTier={accountTier}
           localConfig={localConfig}
           launchAutoCompact={launchAutoCompact}
           quotaState={quotaState}
@@ -407,6 +415,97 @@ function OverlayHostContent({
         />
       );
   }
+}
+
+function ContextPanelOverlay({
+  store,
+  session,
+  launchAutoCompact,
+  maxHeightRows,
+  columns,
+  onClose,
+}: {
+  store: SessionStore;
+  session: ActiveSessionChrome;
+  launchAutoCompact: ParsedAutoCompactOverride | null;
+  maxHeightRows: number;
+  columns: number;
+  onClose: () => void;
+}): React.JSX.Element {
+  const usage = useActiveSessionUsage(store);
+  const fullSession = React.useMemo(
+    () => ({
+      ...session,
+      contextUsage: usage?.contextUsage ?? null,
+      turnUsage: usage?.turnUsage ?? null,
+      sessionUsage: usage?.sessionUsage,
+    }),
+    [session, usage],
+  );
+  return (
+    <LazyContextPanel
+      session={fullSession}
+      launchAutoCompact={launchAutoCompact}
+      maxHeightRows={maxHeightRows}
+      columns={columns}
+      onClose={onClose}
+    />
+  );
+}
+
+function SettingsModalOverlay({
+  store,
+  session,
+  ...rest
+}: Omit<React.ComponentProps<typeof LazySettingsModal>, "session"> & {
+  store: SessionStore;
+  session: ActiveSessionChrome | null;
+}): React.JSX.Element {
+  const usage = useActiveSessionUsage(store);
+  const fullSession = React.useMemo(
+    () =>
+      session
+        ? {
+            ...session,
+            contextUsage: usage?.contextUsage ?? null,
+            turnUsage: usage?.turnUsage ?? null,
+            sessionUsage: usage?.sessionUsage,
+          }
+        : null,
+    [session, usage],
+  );
+  return <LazySettingsModal {...rest} session={fullSession} />;
+}
+
+function ToolViewOverlay({
+  store,
+  target,
+  columns,
+  maxHeightRows,
+  fallbackWorkspaceRoot,
+  onClose,
+  onNavigate,
+}: {
+  store: SessionStore;
+  target: ToolViewTarget;
+  columns: number;
+  maxHeightRows: number;
+  fallbackWorkspaceRoot: AbsolutePath;
+  onClose: () => void;
+  onNavigate: (target: ToolViewTarget) => void;
+}): React.JSX.Element {
+  const transcript = useActiveSessionTranscript(store, true);
+  return (
+    <LazyToolCallViewer
+      session={transcript}
+      target={target}
+      columns={columns}
+      maxHeightRows={maxHeightRows}
+      workspaceRoot={transcript?.cwd || fallbackWorkspaceRoot}
+      onClose={onClose}
+      onNavigate={onNavigate}
+    />
+  );
 }
 
 export function SuspenseEscFallback({ onClose }: { onClose: () => void }): null {

@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import type { SessionState, TaskStep, ToolCallRecord } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
 import type { AnimationClock } from "./animation-clock.js";
+import { noteRender } from "./app/render-observer.js";
 import { TaskChecklist } from "./TaskChecklist.js";
 import {
   pendingBackgroundTasks,
@@ -13,8 +14,13 @@ import {
   type PendingBackgroundTaskItem,
 } from "./SubagentStrip.js";
 
+export type ActivityDockSession = Pick<SessionState, "sessionId" | "taskSteps" | "backgroundTasks"> & {
+  readonly toolCalls?: readonly ToolCallRecord[];
+  readonly activeTurn?: SessionState["activeTurn"];
+};
+
 export interface ActivityDockProps {
-  session: SessionState;
+  session: ActivityDockSession;
   liveBuilders?: readonly LiveBuilderItem[];
   maxRows: number;
   accentColor?: string;
@@ -22,7 +28,7 @@ export interface ActivityDockProps {
 }
 
 function dockContent(
-  session: SessionState,
+  session: ActivityDockSession,
   liveBuilders: readonly LiveBuilderItem[] = [],
 ): {
   stepCount: number;
@@ -34,7 +40,7 @@ function dockContent(
 } {
   const steps = session.taskSteps;
   const stepCount = steps ? steps.length : 0;
-  const calls = session.activeTurn?.toolCalls ?? [];
+  const calls = session.toolCalls ?? session.activeTurn?.toolCalls ?? [];
   const pending = pendingBackgroundTasks(session.backgroundTasks, liveBuilders);
   const running = runningSubagents(calls);
   const swarm = swarmSubagents(calls);
@@ -49,7 +55,7 @@ function dockContent(
   };
 }
 
-export function activityDockRows(session: SessionState, liveBuilders: readonly LiveBuilderItem[] = []): number {
+export function activityDockRows(session: ActivityDockSession, liveBuilders: readonly LiveBuilderItem[] = []): number {
   return dockContent(session, liveBuilders).wanted;
 }
 
@@ -102,6 +108,7 @@ export const ActivityDock = React.memo(function ActivityDock({
   accentColor,
   clock,
 }: ActivityDockProps): React.JSX.Element | null {
+  noteRender("activityDock");
   const { stepCount, pending, running, swarm, subagents, wanted } = dockContent(session, liveBuilders);
   if (maxRows < 1 || wanted === 0) return null;
   const fits = wanted <= maxRows;

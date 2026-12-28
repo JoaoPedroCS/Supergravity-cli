@@ -113,7 +113,10 @@ export function getModelUseCase(modelId: string): string | null {
   return resolveModelSpec(modelId).useCase;
 }
 
-export function getEffortLevelsForModel(session: SessionState, modelId: string): AvailableThoughtLevel[] {
+export function getEffortLevelsForModel(
+  session: Pick<SessionState, "modelId" | "availableThoughtLevels" | "modelThoughtLevels">,
+  modelId: string,
+): AvailableThoughtLevel[] {
   if (isOrchestratorModel(modelId)) {
     return [];
   }

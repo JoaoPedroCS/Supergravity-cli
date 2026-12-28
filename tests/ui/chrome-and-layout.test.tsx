@@ -38,6 +38,27 @@ import { App } from "../../src/ui/App.js";
 import { PromptInput } from "../../src/ui/PromptInput.js";
 import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
+import { useSessionController } from "../../src/ui/app/use-session-controller.js";
+import {
+  useActiveSessionActivity,
+  useActiveSessionChrome,
+  useActiveSessionTranscript,
+  useActiveSessionTurnStatus,
+  useActiveSessionUsage,
+  useActiveSessionUserPrompts,
+  useOrchestratorFooterStatus,
+  useSessionCheckout,
+  useSessionLocalMeta,
+  useStoreAgentMeta,
+  type ActiveSessionActivity,
+  type ActiveSessionChrome,
+  type ActiveSessionTranscript,
+  type ActiveSessionTurnStatus,
+  type ActiveSessionUsage,
+  type ActiveSessionUserPrompts,
+  type SessionLocalMetaSlice,
+  type StoreAgentMeta,
+} from "../../src/ui/app/use-store-snapshots.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
@@ -80,7 +101,6 @@ import { render as inkRender, Text } from "ink";
 import { PassThrough } from "node:stream";
 import { resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
 import { formatAutoCompactLine, formatModelWindow, formatTokenCount } from "../../src/ui/token-format.js";
-import { type BadgeSummary } from "../../src/types/acp.js";
 import { KeyHints, fitKeyHints, type KeyHint } from "../../src/ui/KeyHints.js";
 import { KEYS } from "../../src/ui/shortcuts.js";
 import { type AcpClientLike, type AppProps } from "../../src/ui/App.js";
@@ -89,6 +109,8 @@ import { defaultSessionNewPayload } from "../helpers/fake-agy.js";
 import { flushMicrotasks } from "../helpers/ui.js";
 import { withPlatform } from "../helpers/env.js";
 import { useAttention } from "../../src/ui/app/use-attention.js";
+import type { BuilderRecord } from "../../src/acp/orchestrator.js";
+import { getBuilderWarmRemainingSeconds as computeBuilderWarmRemainingSeconds } from "../../src/acp/orchestrator-reaper.js";
 import {
   ALL_INTERACTION_OWNERS,
   canPromptHandleInput,
@@ -111,10 +133,6 @@ import {
 import type { Overlay } from "../../src/ui/app/overlay.js";
 
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
-const tick = (ms: number) =>
-  act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -239,11 +257,11 @@ function useAppHarness() {
       if (dir) fs.rmSync(dir, { recursive: true, force: true });
       expect(server.invariantErrors).toEqual([]);
     });
-    const send = async (keys: string, waitMs = 120) => {
+    const send = async (keys: string) => {
       await act(async () => {
         tty.stdin.write(keys);
       });
-      if (waitMs > 0) await tick(waitMs);
+      await flushMicrotasks();
     };
     return { ...tty, store, sessionId, send };
   };
@@ -551,11 +569,11 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
         const headerTop = lines[0];
         expect(lines.slice(0, 6).join("\n")).toContain("Supergravity");
         expect(frame).not.toMatch(/Message 1\b/);
-        for (let i = 0; i < 10; i += 1) await h.send("\u001b[5~", 30);
+        for (let i = 0; i < 10; i += 1) await h.send("\u001b[5~");
         const up = expectChrome(await waitForFrame(h.getLastFrame, (f) => /Message 1\b/.test(f)), 100, 31);
         expect(up[0]).toBe(headerTop);
         expect(up.slice(0, 6).join("\n")).toContain("Supergravity");
-        for (let i = 0; i < 10; i += 1) await h.send("\u001b[6~", 30);
+        for (let i = 0; i < 10; i += 1) await h.send("\u001b[6~");
         const down = expectChrome(await waitForFrame(h.getLastFrame, (f) => f.includes("Reply 20")), 100, 31);
         expect(down[0]).toBe(headerTop);
         expect(down.join("\n")).toContain("Reply 20");
@@ -608,7 +626,7 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
         row.setup!(h.store, h.sessionId);
       });
     }
-    for (const keys of row.keys ?? []) await h.send(keys, 40);
+    for (const keys of row.keys ?? []) await h.send(keys);
     const frame = await waitForFrame(h.getLastFrame, (f) => f.includes(row.waitFor));
     const lines =
       row.config?.chrome === "compact"
@@ -748,8 +766,8 @@ describe("background attention (real <App />)", () => {
       vi.setSystemTime(time);
       await act(async () => {
         change();
-        for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
       });
+      await flushMicrotasks();
     };
     return { store, ids, alerts, tty, at };
   }
@@ -2172,7 +2190,6 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
     const actions = useSessionActions({
       client,
       store,
-      activeSession,
       setBannerError: noop,
       closeOverlay: noop,
       updateConfig: config.updateConfig,
@@ -2896,27 +2913,104 @@ describe("background attention bell", () => {
       writes.push(String(chunk));
       return true;
     });
-    const badge = (status: BadgeSummary["status"]): BadgeSummary => ({
-      sessionId: sid("bg"),
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const session = {
+      ...createSessionState(sid("bg"), absPath("/workspace/app")),
       title: "evil\x1b]0;pwned\x07\x1b[2Jtitle",
-      cwd: absPath("/workspace/app"),
-      status,
-      badge: "Idle",
-      isActive: false,
-    });
-    function Probe({ badges }: { badges: BadgeSummary[] }) {
-      useAttention(badges, true, false);
+    };
+    function Probe() {
+      useAttention(store, true, false);
       return null;
     }
     try {
-      const inst = render(<Probe badges={[badge("working")]} />);
-      inst.rerender(<Probe badges={[badge("waiting_approval")]} />);
-      await flushMicrotasks();
+      store.upsertSession({ ...session, status: "working" });
+      const inst = render(<Probe />);
+      await act(async () => {
+        const notified = new Promise<void>((resolve) => {
+          const off = store.subscribeBadges(() => {
+            off();
+            resolve();
+          });
+        });
+        store.upsertSession({ ...session, status: "waiting_approval" });
+        await notified;
+      });
+      inst.unmount();
       const alerts = writes.filter((w) => w.includes("]9;"));
       expect(alerts).toHaveLength(1);
       expect(alerts[0]).toContain("title");
       expect(alerts[0]).toMatch(/^\x07\x1b\]9;[^\x00-\x1f]*\x07$/);
     } finally {
+      store.dispose();
+      Object.defineProperty(process.stdout, "isTTY", { value: isTTY, configurable: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("rings from the store listener even when attention counts stay equal without re-rendering the consumer", async () => {
+    const writes: string[] = [];
+    const isTTY = process.stdout.isTTY;
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    vi.useFakeTimers();
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const active = sid("att-active");
+    const bg1 = sid("att-bg-1");
+    const bg2 = sid("att-bg-2");
+    store.upsertSession({ ...createSessionState(active, absPath("/workspace/a")), status: "working" });
+    store.upsertSession({
+      ...createSessionState(bg1, absPath("/workspace/a")),
+      title: "First bg",
+      status: "waiting_approval",
+    });
+    store.upsertSession({
+      ...createSessionState(bg2, absPath("/workspace/a")),
+      title: "Second bg",
+      status: "working",
+    });
+    store.setActiveSession(active);
+
+    let renders = 0;
+    let latest: ReturnType<typeof useAttention> | null = null;
+    function Probe() {
+      renders += 1;
+      latest = useAttention(store, true, false);
+      return null;
+    }
+
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(<Probe />);
+      });
+      expect(latest).toEqual({ needsApproval: 1, needsInput: 0 });
+      writes.length = 0;
+      const rendersBefore = renders;
+
+      vi.setSystemTime(new Date("2026-01-01T00:00:10Z"));
+      await act(async () => {
+        store.upsertSession({ ...store.getSession(bg1)!, status: "idle" });
+        store.upsertSession({ ...store.getSession(bg2)!, status: "waiting_approval" });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await flushMicrotasks();
+
+      const alerts = writes.filter((w) => w.includes("]9;"));
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toContain("Second bg needs approval");
+      expect(latest).toEqual({ needsApproval: 1, needsInput: 0 });
+      expect(renders).toBe(rendersBefore);
+
+      await act(async () => {
+        inst.unmount();
+      });
+    } finally {
+      vi.useRealTimers();
+      store.dispose();
       Object.defineProperty(process.stdout, "isTTY", { value: isTTY, configurable: true });
       vi.restoreAllMocks();
     }
@@ -3375,11 +3469,17 @@ describe("agent-supplied names and errors on screen", () => {
     });
     await act(async () => inst.stdin.write("go"));
     await act(async () => inst.stdin.write("\r"));
-    await flushMicrotasks();
-    await new Promise((r) => setTimeout(r, 300));
+    await waitForFrame(
+      () => inst.lastFrame() ?? "",
+      (f) => f.includes("errmsg"),
+    );
+    await act(async () => inst.stdin.write("\u0015"));
     await act(async () => inst.stdin.write("/model"));
     await act(async () => inst.stdin.write("\r"));
-    await new Promise((r) => setTimeout(r, 300));
+    await waitForFrame(
+      () => inst.lastFrame() ?? "",
+      (f) => f.includes("Select model") || f.includes("modelname"),
+    );
     const frames = inst.frames.join("\n");
     expect(frames).toContain("errmsg");
     expect(frames).not.toMatch(/\u001b\]52|\u001b\]8;;http|\u001b\[8m/);
@@ -4394,5 +4494,637 @@ describe("interaction state machine and ownership", () => {
       runModel(modelRunOptions({ numRuns: 1 }));
       expect(traces[0]).toEqual(firstTrace);
     }
+  });
+});
+
+function trackStoreListeners(
+  store: SessionStore,
+  method: "subscribeActive" | "subscribeBadges" | "subscribeActivity" | "subscribeLocalMeta",
+) {
+  const listeners = new Set<() => void>();
+  const subscribe = store[method].bind(store);
+  vi.spyOn(store, method).mockImplementation((listener) => {
+    listeners.add(listener);
+    const unsubscribe = subscribe(listener);
+    return () => {
+      listeners.delete(listener);
+      unsubscribe();
+    };
+  });
+  return listeners;
+}
+
+describe("cached store snapshot selectors", () => {
+  it("keeps non-transcript snapshots referentially stable across text deltas while updating on selected changes, null, switch, and store swap", async () => {
+    const storeA = new SessionStore({ badgeThrottleMs: 0 });
+    const storeB = new SessionStore({ badgeThrottleMs: 0 });
+    const s1 = sid("sel-1");
+    const s2 = sid("sel-2");
+    const s3 = sid("sel-3");
+
+    storeA.upsertSession(createSessionState(s1, absPath("/workspace/a")));
+    storeA.upsertSession(createSessionState(s2, absPath("/workspace/a")));
+    storeA.setActiveSession(s1);
+
+    storeB.upsertSession(createSessionState(s3, absPath("/workspace/b")));
+    storeB.setActiveSession(s3);
+
+    const latest: {
+      chrome: ActiveSessionChrome | null;
+      activity: ActiveSessionActivity | null;
+      turnStatus: ActiveSessionTurnStatus | null;
+      transcript: ActiveSessionTranscript | null;
+      branch: string | undefined;
+      meta: SessionLocalMetaSlice | undefined;
+      orchStatus: ReturnType<typeof useOrchestratorFooterStatus>;
+    } = {
+      chrome: null,
+      activity: null,
+      turnStatus: null,
+      transcript: null,
+      branch: undefined,
+      meta: undefined,
+      orchStatus: undefined,
+    };
+    let chromeRenders = 0;
+    let transcriptRenders = 0;
+
+    function ChromeProbe({ store }: { store: SessionStore }): React.JSX.Element {
+      chromeRenders += 1;
+      latest.chrome = useActiveSessionChrome(store);
+      latest.activity = useActiveSessionActivity(store);
+      latest.turnStatus = useActiveSessionTurnStatus(store);
+      latest.branch = useSessionCheckout(store, latest.chrome?.cwd);
+      latest.meta = useSessionLocalMeta(store, latest.chrome?.sessionId ?? null);
+      latest.orchStatus = useOrchestratorFooterStatus(store, undefined, undefined);
+      return React.createElement(Box);
+    }
+
+    function TranscriptProbe({ store, enabled }: { store: SessionStore; enabled: boolean }): React.JSX.Element {
+      transcriptRenders += 1;
+      latest.transcript = useActiveSessionTranscript(store, enabled);
+      return React.createElement(Box);
+    }
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        React.createElement(
+          Box,
+          null,
+          React.createElement(ChromeProbe, { store: storeA }),
+          React.createElement(TranscriptProbe, { store: storeA, enabled: true }),
+        ),
+      );
+    });
+
+    await act(async () => {
+      storeA.beginTurn(s1, "Hello");
+    });
+
+    const chromeBefore = latest.chrome;
+    const activityBefore = latest.activity;
+    const turnStatusBefore = latest.turnStatus;
+    const transcriptBefore = latest.transcript;
+    const rendersBefore = chromeRenders;
+    const transcriptRendersBefore = transcriptRenders;
+
+    await act(async () => {
+      for (let i = 0; i < 8; i += 1) {
+        storeA.applySessionUpdate(s1, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `delta-${i} ` },
+        });
+      }
+    });
+
+    expect(latest.chrome).toBe(chromeBefore);
+    expect(latest.activity).toBe(activityBefore);
+    expect(latest.turnStatus).toBe(turnStatusBefore);
+    expect(chromeRenders).toBe(rendersBefore);
+    expect(latest.transcript).not.toBe(transcriptBefore);
+    expect(latest.transcript?.activeTurn?.text).toContain("delta-7");
+    expect(transcriptRenders).toBeGreaterThan(transcriptRendersBefore);
+    expect(latest.orchStatus).toBeUndefined();
+    expect(latest.branch).toBeUndefined();
+
+    await act(async () => {
+      storeA.setAgentInfo({
+        version: "1.5.25",
+        authMethods: [],
+        canLogout: false,
+        sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+      });
+    });
+    expect(latest.chrome).not.toBe(chromeBefore);
+    expect(latest.chrome?.agentInfoVersion).toBe("1.5.25");
+
+    const activityBeforeSteps = latest.activity;
+    await act(async () => {
+      storeA.applySessionUpdate(s1, {
+        sessionUpdate: "plan",
+        entries: [{ content: "Step one", status: "in_progress", priority: "high" }],
+      });
+    });
+    expect(latest.activity).not.toBe(activityBeforeSteps);
+    expect(latest.activity?.taskSteps).toHaveLength(1);
+
+    const metaBefore = latest.meta;
+    await act(async () => {
+      storeA.setSessionLocalTitle(s1, "Renamed");
+    });
+    expect(latest.meta).not.toBe(metaBefore);
+    expect(latest.meta?.title).toBe("Renamed");
+
+    await act(async () => {
+      storeA.setActiveSession(s2);
+    });
+    expect(latest.chrome?.sessionId).toBe(s2);
+
+    await act(async () => {
+      storeA.removeSession(s1);
+      storeA.removeSession(s2);
+    });
+    expect(latest.chrome).toBeNull();
+    expect(latest.activity).toBeNull();
+    expect(latest.turnStatus).toBeNull();
+    expect(latest.transcript).toBeNull();
+
+    await act(async () => {
+      inst.rerender(
+        React.createElement(
+          Box,
+          null,
+          React.createElement(ChromeProbe, { store: storeB }),
+          React.createElement(TranscriptProbe, { store: storeB, enabled: false }),
+        ),
+      );
+    });
+    expect(latest.chrome?.sessionId).toBe(s3);
+    expect(latest.transcript).toBeNull();
+
+    const closedRenders = transcriptRenders;
+    await act(async () => {
+      storeB.beginTurn(s3, "Disabled transcript");
+      storeB.applySessionUpdate(s3, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "ignored while closed" },
+      });
+    });
+    expect(transcriptRenders).toBe(closedRenders);
+
+    storeA.dispose();
+    storeB.dispose();
+  });
+
+  it("owns refreshCheckout per (store, sessionId, cwd) and leaves zero duplicate subscriptions after remount", async () => {
+    const readCheckout = vi.fn(async (cwd: string) => ({
+      kind: "git" as const,
+      cwd,
+      toplevel: cwd,
+      commonDir: `${cwd}/.git`,
+      branch: "main",
+      head: "abc1234",
+    }));
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout });
+    const s1 = sid("rc-1");
+    const s2 = sid("rc-2");
+    store.upsertSession(createSessionState(s1, absPath("/workspace/one")));
+    store.upsertSession(createSessionState(s2, absPath("/workspace/two")));
+    store.setActiveSession(s1);
+
+    const activeListeners = trackStoreListeners(store, "subscribeActive");
+    const badgeListeners = trackStoreListeners(store, "subscribeBadges");
+    const metaListeners = trackStoreListeners(store, "subscribeLocalMeta");
+
+    const noop = () => {};
+    const stubClient = {
+      createSession: async () => s1,
+      listSessions: async () => [],
+      loadSession: async () => {},
+      reloadSession: async () => {},
+      forkSession: async () => s2,
+      addDirectory: async () => {},
+      sendPrompt: async () => {},
+      cancelTurn: async () => {},
+      closeSession: async () => {},
+      setModel: async () => {},
+      setConfigOption: async () => {},
+      resolvePermission: noop,
+      supportsImagePrompts: () => false,
+      isLoggedOut: () => false,
+    };
+
+    function ControllerProbe(): React.JSX.Element {
+      useSessionController({
+        store,
+        client: stubClient,
+        workspaceRoot: wsRoot("/workspace/one"),
+        quotaManager: undefined,
+        openSessionsStore: undefined,
+        setBannerError: noop,
+        closeOverlayKeepBanner: noop,
+        updateConfig: noop,
+        showStatusNotice: noop,
+        reopenConfigSettings: noop,
+      });
+      return React.createElement(Box);
+    }
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(React.createElement(ControllerProbe));
+    });
+    await flushMicrotasks();
+    expect(readCheckout).toHaveBeenCalledTimes(1);
+    const firstMountListenerCount = activeListeners.size;
+    expect(firstMountListenerCount).toBeGreaterThan(0);
+    expect(badgeListeners.size).toBe(2);
+    expect(metaListeners.size).toBe(2);
+
+    await act(async () => {
+      store.beginTurn(s1, "stream");
+      for (let i = 0; i < 5; i += 1) {
+        store.applySessionUpdate(s1, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `chunk-${i}` },
+        });
+      }
+    });
+    await flushMicrotasks();
+    expect(readCheckout).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      store.setActiveSession(s2);
+    });
+    await flushMicrotasks();
+    expect(readCheckout).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      inst.unmount();
+    });
+    expect(activeListeners.size).toBe(0);
+    expect(badgeListeners.size).toBe(0);
+    expect(metaListeners.size).toBe(0);
+
+    await act(async () => {
+      inst = render(React.createElement(ControllerProbe));
+    });
+    expect(activeListeners.size).toBe(firstMountListenerCount);
+
+    await act(async () => {
+      inst.unmount();
+    });
+    expect(activeListeners.size).toBe(0);
+    expect(badgeListeners.size).toBe(0);
+    expect(metaListeners.size).toBe(0);
+    store.dispose();
+  });
+
+  it("isolates usage, non-subagent tools, user prompts, attention counts, and null-session agentMeta", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0, activeEmitIntervalMs: 0 });
+    const s1 = sid("iso-1");
+
+    let agentMeta: StoreAgentMeta | null = null;
+    let chrome: ActiveSessionChrome | null = null;
+    let usage: ActiveSessionUsage | null = null;
+    let activity: ActiveSessionActivity | null = null;
+    let userPrompts: ActiveSessionUserPrompts | null = null;
+    let attention: ReturnType<typeof useAttention> | null = null;
+
+    function Probe(): React.JSX.Element {
+      agentMeta = useStoreAgentMeta(store);
+      chrome = useActiveSessionChrome(store);
+      usage = useActiveSessionUsage(store);
+      activity = useActiveSessionActivity(store);
+      userPrompts = useActiveSessionUserPrompts(store);
+      attention = useAttention(store, false, false);
+      return React.createElement(Box);
+    }
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(React.createElement(Probe));
+    });
+
+    expect(chrome).toBeNull();
+    expect(agentMeta!.agentInfo).toBeNull();
+    await act(async () => {
+      store.setAgentInfo({
+        version: "1.6.0",
+        authMethods: [],
+        canLogout: false,
+        sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+      });
+    });
+    expect(agentMeta!.agentInfo?.version).toBe("1.6.0");
+
+    await act(async () => {
+      store.upsertSession(createSessionState(s1, absPath("/workspace/iso")));
+      store.setActiveSession(s1);
+      store.beginTurn(s1, "Check isolation");
+    });
+
+    const chromeBeforeUsage = chrome;
+    const usageBefore = usage;
+    await act(async () => {
+      store.applySessionUpdate(s1, { sessionUpdate: "usage_update", used: 12_000, size: 400_000 });
+    });
+    expect(chrome).toBe(chromeBeforeUsage);
+    expect(usage).not.toBe(usageBefore);
+    expect(usage!.contextUsage?.used).toBe(12_000);
+
+    await act(async () => {
+      store.applySessionUpdate(s1, {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-regular-1",
+        title: "run_command",
+        status: "in_progress",
+      });
+    });
+    const activityBeforeRegularTool = activity;
+    await act(async () => {
+      store.applySessionUpdate(s1, {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-regular-2",
+        title: "read_file",
+        status: "in_progress",
+      });
+    });
+    expect(activity).toBe(activityBeforeRegularTool);
+    expect(activity!.toolCalls).toEqual([]);
+
+    const attentionBeforePlan = attention;
+    const promptsBeforeSystem = userPrompts;
+    await act(async () => {
+      store.applySessionUpdate(s1, {
+        sessionUpdate: "plan",
+        entries: [{ content: "Only checklist", status: "in_progress", priority: "high" }],
+      });
+      store.appendSystemMessage(s1, "local system note");
+    });
+    expect(attention).toBe(attentionBeforePlan);
+    expect(userPrompts).toBe(promptsBeforeSystem);
+
+    await act(async () => {
+      inst.unmount();
+    });
+    store.dispose();
+  });
+
+  it("gates Builder listeners to active planners, keeps TTL/cache snapshots pure until notified, and observes background Builder effort updates", async () => {
+    vi.useFakeTimers();
+    try {
+      let nowMs = 1_000_000;
+      const store = new SessionStore({ badgeThrottleMs: 0, activeEmitIntervalMs: 0, now: () => nowMs });
+      const ordinary = sid("gate-ordinary");
+      const planner = plannerSid("gate-planner");
+      const builder = builderSid("gate-builder");
+      const orchConfig = { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, builderIdleTtlSeconds: 300 };
+
+      store.upsertSession({ ...createSessionState(ordinary, absPath("/workspace/gate")), status: "idle" });
+      store.upsertSession({
+        ...createSessionState(planner, absPath("/workspace/gate")),
+        role: "planner",
+        modelId: "gemini-4-neon",
+        status: "idle",
+        lastActivityAt: nowMs,
+      });
+      store.upsertSession({
+        ...createSessionState(builder, absPath("/workspace/gate")),
+        role: "builder",
+        parentSessionId: planner,
+        modelId: "gemini-4-helium",
+        thoughtLevel: "low",
+        status: "idle",
+        lastActivityAt: nowMs,
+      });
+      store.setActiveSession(ordinary);
+
+      const builderRecord: BuilderRecord = {
+        turns: 0,
+        consecutiveFailures: 0,
+        sessionId: builder,
+        parentSessionId: planner,
+        lastActivityAt: nowMs,
+        cold: false,
+        active: false,
+        modelId: "gemini-4-helium",
+        effort: "low",
+      };
+      const builders = new Map([[builder, builderRecord]]);
+
+      const { client, server } = createConnectedClient({}, { store, orchestratorConfig: orchConfig, now: () => nowMs });
+      const orchestrator = client.orchestrator;
+      const taskListeners = new Set<Parameters<typeof orchestrator.onBackgroundTaskEvent>[0]>();
+      const bridgeListeners = new Set<Parameters<typeof orchestrator.onBridgeEvent>[0]>();
+      const badgeListeners = trackStoreListeners(store, "subscribeBadges");
+      const activityListeners = trackStoreListeners(store, "subscribeActivity");
+      const metaListeners = trackStoreListeners(store, "subscribeLocalMeta");
+      vi.spyOn(orchestrator, "getBuildersForParent").mockImplementation((id) =>
+        id === planner ? [builderRecord] : [],
+      );
+      vi.spyOn(orchestrator, "getBuilderWarmRemainingSeconds").mockImplementation((id) =>
+        computeBuilderWarmRemainingSeconds(store, builders, orchConfig, () => nowMs, id),
+      );
+      vi.spyOn(orchestrator, "onBackgroundTaskEvent").mockImplementation((listener) => {
+        taskListeners.add(listener);
+        return () => taskListeners.delete(listener);
+      });
+      vi.spyOn(orchestrator, "onBridgeEvent").mockImplementation((listener) => {
+        bridgeListeners.add(listener);
+        return () => bridgeListeners.delete(listener);
+      });
+
+      const latest: {
+        activity: ActiveSessionActivity | null;
+        orch: ReturnType<typeof useOrchestratorFooterStatus>;
+      } = {
+        activity: null,
+        orch: undefined,
+      };
+      let renders = 0;
+
+      function Probe({ tick }: { tick: number }): React.JSX.Element {
+        void tick;
+        renders += 1;
+        latest.activity = useActiveSessionActivity(store, orchestrator);
+        latest.orch = useOrchestratorFooterStatus(store, orchestrator, orchConfig);
+        return React.createElement(Box);
+      }
+
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(React.createElement(Probe, { tick: 0 }));
+      });
+
+      expect(badgeListeners.size).toBe(0);
+      expect(activityListeners.size).toBe(0);
+      expect(metaListeners.size).toBe(0);
+      expect(taskListeners.size).toBe(0);
+      expect(bridgeListeners.size).toBe(0);
+      expect(latest.orch).toBeUndefined();
+
+      await act(async () => {
+        store.setActiveSession(planner);
+      });
+      expect(badgeListeners.size).toBeGreaterThan(0);
+      expect(activityListeners.size).toBeGreaterThan(0);
+      expect(metaListeners.size).toBeGreaterThan(0);
+      expect(taskListeners.size).toBeGreaterThan(0);
+      expect(bridgeListeners.size).toBeGreaterThan(0);
+      expect(latest.activity?.liveBuilders[0]?.remainingSeconds).toBe(270);
+      expect(latest.orch?.cacheStatus).toBe("warm");
+
+      const activityInitial = latest.activity;
+      const orchInitial = latest.orch;
+      nowMs += 1_000;
+      await act(async () => {
+        inst.rerender(React.createElement(Probe, { tick: 1 }));
+      });
+      expect(latest.activity).toBe(activityInitial);
+      expect(latest.activity?.liveBuilders[0]?.remainingSeconds).toBe(270);
+      expect(latest.orch).toBe(orchInitial);
+      expect(latest.orch?.cacheStatus).toBe("warm");
+
+      await act(async () => {
+        store.beginTurn(planner, "stream without visible ttl change");
+      });
+      const activityAfterTurnStart = latest.activity;
+      const rendersAfterTurnStart = renders;
+      nowMs += 1_000;
+      await act(async () => {
+        store.applySessionUpdate(planner, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "hello" },
+        });
+      });
+      expect(latest.activity).toBe(activityAfterTurnStart);
+      expect(renders).toBe(rendersAfterTurnStart);
+
+      nowMs += 28_000;
+      await act(async () => {
+        inst.rerender(React.createElement(Probe, { tick: 2 }));
+      });
+      expect(latest.activity).toBe(activityAfterTurnStart);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(latest.activity?.liveBuilders[0]?.remainingSeconds).toBe(240);
+      expect(formatRemainingTtl(latest.activity!.liveBuilders[0]!.remainingSeconds, false)).toBe("4m left");
+
+      const orchBeforeExpiring = latest.orch;
+      const plannerBase = store.getSession(planner)!.lastActivityAt!;
+      nowMs = plannerBase + 210_000;
+      await act(async () => {
+        inst.rerender(React.createElement(Probe, { tick: 3 }));
+      });
+      expect(latest.orch).toBe(orchBeforeExpiring);
+      expect(latest.orch?.cacheStatus).toBe("warm");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(latest.orch?.cacheStatus).toBe("expiring");
+
+      nowMs = plannerBase + 270_000;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(latest.orch?.cacheStatus).toBe("cold");
+
+      await act(async () => {
+        store.applyConfig(builder, { thoughtLevel: "high" });
+      });
+      expect(latest.activity?.liveBuilders[0]?.effort).toBe("high");
+
+      await act(async () => {
+        store.setActiveSession(ordinary);
+      });
+      expect(badgeListeners.size).toBe(0);
+      expect(activityListeners.size).toBe(0);
+      expect(metaListeners.size).toBe(0);
+      expect(taskListeners.size).toBe(0);
+      expect(bridgeListeners.size).toBe(0);
+
+      await act(async () => {
+        inst.unmount();
+      });
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("memoizes user prompt and dock tool derivations by input reference across text deltas", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0, activeEmitIntervalMs: 0 });
+    const s1 = sid("memo-1");
+    store.upsertSession(createSessionState(s1, absPath("/workspace/memo")));
+    store.setActiveSession(s1);
+    store.beginTurn(s1, "Initial prompt");
+    store.applySessionUpdate(s1, {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-1",
+      title: "read_file",
+      status: "in_progress",
+    });
+
+    const active = store.getActiveSession()!;
+    let entryIterations = 0;
+    const origEntriesIter = active.entries[Symbol.iterator].bind(active.entries);
+    Object.defineProperty(active.entries, Symbol.iterator, {
+      value: () => {
+        entryIterations += 1;
+        return origEntriesIter();
+      },
+    });
+    let toolFilterCalls = 0;
+    const rawTools = active.activeTurn!.toolCalls;
+    const origFilter = rawTools.filter.bind(rawTools);
+    Object.defineProperty(rawTools, "filter", {
+      value: (predicate: Parameters<typeof rawTools.filter>[0]) => {
+        toolFilterCalls += 1;
+        return origFilter(predicate);
+      },
+    });
+
+    let prompts: ActiveSessionUserPrompts | null = null;
+    let activity: ActiveSessionActivity | null = null;
+    function Probe(): React.JSX.Element {
+      prompts = useActiveSessionUserPrompts(store);
+      activity = useActiveSessionActivity(store);
+      return React.createElement(Box);
+    }
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(React.createElement(Probe));
+    });
+    const promptsAfterMount = prompts;
+    const activityAfterMount = activity;
+    const entryIterationsAfterMount = entryIterations;
+    const toolFilterCallsAfterMount = toolFilterCalls;
+
+    await act(async () => {
+      for (let i = 0; i < 6; i += 1) {
+        store.applySessionUpdate(s1, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `chunk-${i} ` },
+        });
+      }
+    });
+
+    expect(prompts).toBe(promptsAfterMount);
+    expect(activity).toBe(activityAfterMount);
+    expect(entryIterations).toBe(entryIterationsAfterMount);
+    expect(toolFilterCalls).toBe(toolFilterCallsAfterMount);
+
+    await act(async () => {
+      inst.unmount();
+    });
+    store.dispose();
   });
 });

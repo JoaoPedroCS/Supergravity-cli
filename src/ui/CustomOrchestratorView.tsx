@@ -25,8 +25,13 @@ export interface CustomOrchestratorSelection {
   builderEffort?: EffortLevel;
 }
 
+export type CustomOrchestratorSession = Pick<
+  SessionState,
+  "modelId" | "thoughtLevel" | "availableModels" | "availableThoughtLevels" | "modelThoughtLevels"
+>;
+
 export interface CustomOrchestratorViewProps {
-  session: SessionState;
+  session: CustomOrchestratorSession;
   models: readonly AvailableModel[];
   orchestratorConfig?: OrchestratorConfig;
   initialSelection?: CustomOrchestratorSelection;
@@ -49,7 +54,7 @@ interface Draft {
   column: "model" | "effort";
 }
 
-function getValidEffortLevels(session: SessionState, modelId: string): EffortLevel[] {
+function getValidEffortLevels(session: CustomOrchestratorSession, modelId: string): EffortLevel[] {
   return getEffortLevelsForModel(session, modelId)
     .map((level) => level.value)
     .filter(isValidEffortLevel);
@@ -94,7 +99,7 @@ function clampEffort(
   return levels[0];
 }
 
-function plannerEffortOf(session: SessionState, draft: Draft): EffortLevel | undefined {
+function plannerEffortOf(session: CustomOrchestratorSession, draft: Draft): EffortLevel | undefined {
   return clampEffort(
     getValidEffortLevels(session, draft.plannerModelId),
     draft.plannerEffort,
@@ -102,7 +107,7 @@ function plannerEffortOf(session: SessionState, draft: Draft): EffortLevel | und
   );
 }
 
-function builderEffortOf(session: SessionState, draft: Draft): EffortLevel | undefined {
+function builderEffortOf(session: CustomOrchestratorSession, draft: Draft): EffortLevel | undefined {
   return clampEffort(getValidEffortLevels(session, draft.builderModelId), draft.builderEffort, "medium");
 }
 

@@ -230,6 +230,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `Ctx:` tokens vs `min(window, autoCompactOverride || 400K)`, color steps → CL "shows Ctx in tokens"; CL "usage colors"; CL "token counts"
 - Activity dock: `update_steps` checklist, subagent strip, swarm → CL "ActivityDock"; CL "TaskChecklist"; FX "replays tool-calls-1.5.25.json live"
 - Overlay budget (permission ≤2 summary rows) → CL "never overcommits rows"
+- Streaming isolation & cached store snapshot selectors (`useActiveSessionChrome`, `useActiveSessionActivity`, `useActiveSessionTurnStatus`, `useActiveSessionTranscript`, single `refreshCheckout` ownership, zero duplicate subscriptions after remount) → CL "cached store snapshot selectors"; A "streams text, checklist, native tool, permission, usage, viewer, search, and session switch updates cleanly over fake agy"; render-count benchmark in `npm run bench` (`streamingRenderCounts`)
+- Planner-only subscriptions, idle Builder countdowns, Planner cache expiry, effort-only updates and reuse of prompt and dock inputs → CL "cached store snapshot selectors". Bell transitions with unchanged attention totals → CL "background attention bell".
 
 ## 13. Agents view (owner: SW)
 - Wide model and activity columns across resize → SW "updates nested activity in place"
