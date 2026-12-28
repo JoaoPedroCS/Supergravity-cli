@@ -2534,11 +2534,31 @@ describe("policy static checks over tests/ and biome.json", () => {
       }));
   }
 
+  function readBiomeRootFiles(): Array<{ rel: string; text: string }> {
+    const biomeConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "biome.json"), "utf8")) as {
+      files?: { includes?: unknown };
+    };
+    const includes = Array.isArray(biomeConfig.files?.includes) ? biomeConfig.files.includes : [];
+    const results: Array<{ rel: string; text: string }> = [];
+    for (const pattern of includes) {
+      if (typeof pattern !== "string" || pattern.startsWith("!") || pattern.includes("*") || pattern.includes("/")) {
+        continue;
+      }
+      if (!CODE_FILE_RE.test(pattern)) continue;
+      const abs = path.join(REPO_ROOT, pattern);
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        results.push({ rel: pattern, text: fs.readFileSync(abs, "utf8") });
+      }
+    }
+    return results.sort((a, b) => a.rel.localeCompare(b.rel));
+  }
+
   const testFiles = readTreeFiles(TESTS_DIR);
   const allCodeFiles = [
     ...readTreeFiles(SRC_DIR, "src"),
     ...readTreeFiles(TESTS_DIR, "tests"),
     ...readTreeFiles(SCRIPTS_DIR, "scripts"),
+    ...readBiomeRootFiles(),
   ];
 
   function unwrapExpr(node: Node | null | undefined): Node | undefined {
@@ -3145,7 +3165,69 @@ describe("policy static checks over tests/ and biome.json", () => {
   }
 
   const BIOME_SUPPRESSION_RE = /\bbiome-ignore(?:-(?:all|start|end))?\b([^\n]*)/;
-  const GENERIC_SUPPRESSION_REASON_RE = /^(?:skip|ignore|ignored|needed|disable|disabled|lint|todo|fixme|ok|temp)$/i;
+  const PLACEHOLDER_PREFIX_RE = /^(?:todo|fixme|hack|xxx|wip|tbd)\b/i;
+  const GENERIC_SUPPRESSION_WORDS = new Set([
+    "a",
+    "allowed",
+    "an",
+    "because",
+    "biome",
+    "disable",
+    "disabled",
+    "error",
+    "fine",
+    "fix",
+    "fixed",
+    "fixme",
+    "for",
+    "hack",
+    "here",
+    "ignore",
+    "ignored",
+    "intentional",
+    "intentionally",
+    "it",
+    "just",
+    "later",
+    "lint",
+    "linter",
+    "necessary",
+    "needed",
+    "now",
+    "ok",
+    "okay",
+    "please",
+    "pls",
+    "reason",
+    "rule",
+    "safe",
+    "skip",
+    "soon",
+    "suppress",
+    "suppressed",
+    "suppression",
+    "tbd",
+    "temp",
+    "temporary",
+    "the",
+    "this",
+    "to",
+    "todo",
+    "warning",
+    "why",
+    "wip",
+    "workaround",
+    "xxx",
+  ]);
+
+  function isSpecificSuppressionReason(reason: string): boolean {
+    if (reason.length < 10) return false;
+    if (PLACEHOLDER_PREFIX_RE.test(reason)) return false;
+    const words = reason.toLowerCase().match(/[a-z]+/g) ?? [];
+    if (words.length < 2) return false;
+    const meaningfulWords = words.filter((word) => !GENERIC_SUPPRESSION_WORDS.has(word));
+    return meaningfulWords.length >= 2;
+  }
 
   function findUnjustifiedSuppressions(entries: readonly { rel: string; text: string }[]): string[] {
     const violations: string[] = [];
@@ -3157,7 +3239,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         const tail = match[1] ?? "";
         const colon = tail.indexOf(":");
         const reason = colon === -1 ? "" : tail.slice(colon + 1).trim();
-        if (reason.length < 10 || GENERIC_SUPPRESSION_REASON_RE.test(reason)) {
+        if (!isSpecificSuppressionReason(reason)) {
           violations.push(`${rel} -> unjustified biome-ignore (${reason || "missing reason"})`);
         }
       }
@@ -3380,6 +3462,7 @@ describe("policy static checks over tests/ and biome.json", () => {
   });
 
   it("requires a specific inline justification on any biome-ignore suppression", () => {
+    expect(allCodeFiles.some((entry) => entry.rel === "vitest.config.ts")).toBe(true);
     expect(findUnjustifiedSuppressions(allCodeFiles)).toEqual([]);
     expect(
       findUnjustifiedSuppressions([
@@ -3389,8 +3472,16 @@ describe("policy static checks over tests/ and biome.json", () => {
             "// biome-ignore lint/correctness/useExhaustiveDependencies",
             "// biome-ignore lint/correctness/useExhaustiveDependencies: skip",
             "// biome-ignore lint/correctness/useExhaustiveDependencies: needed",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: TODO later",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: FIXME: clean up soon",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: temporary workaround",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: disable lint for now",
             "export const x = 1;",
           ].join("\n"),
+        },
+        {
+          rel: "vitest.config.ts",
+          text: ["// biome-ignore lint/correctness/noUnusedVariables: TODO later", "export default {};"].join("\n"),
         },
         {
           rel: "src/ui/Good.tsx",
@@ -3405,6 +3496,11 @@ describe("policy static checks over tests/ and biome.json", () => {
       "src/ui/Bad.tsx -> unjustified biome-ignore (missing reason)",
       "src/ui/Bad.tsx -> unjustified biome-ignore (skip)",
       "src/ui/Bad.tsx -> unjustified biome-ignore (needed)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (TODO later)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (FIXME: clean up soon)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (temporary workaround)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (disable lint for now)",
+      "vitest.config.ts -> unjustified biome-ignore (TODO later)",
     ]);
   });
 
