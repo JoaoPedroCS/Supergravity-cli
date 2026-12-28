@@ -2616,6 +2616,8 @@ describe("policy static checks over tests/ and biome.json", () => {
 
   type LexicalScope<T> = {
     kind: "function" | "block";
+    fnDepth: number;
+    branchDepth: number;
     bindings: Map<string, T>;
     fnDecls?: Map<string, Extract<Node, { type: "FunctionDeclaration" }>>;
   };
@@ -2640,11 +2642,29 @@ describe("policy static checks over tests/ and biome.json", () => {
     return undefined;
   }
 
-  function defineScopeBinding<T>(scopes: readonly LexicalScope<T>[], name: string, value: T, hoisted = false): void {
+  function defineScopeBinding<T>(
+    scopes: readonly LexicalScope<T>[],
+    name: string,
+    value: T,
+    hoisted = false,
+    currentBranchDepth = 0,
+    isOther?: (value: T) => boolean,
+  ): void {
     if (hoisted) {
       for (let i = scopes.length - 1; i >= 0; i -= 1) {
-        if (scopes[i]!.kind === "function") {
-          scopes[i]!.bindings.set(name, value);
+        const scope = scopes[i]!;
+        if (scope.kind === "function") {
+          const existing = scope.bindings.get(name);
+          if (
+            existing !== undefined &&
+            scope.branchDepth < currentBranchDepth &&
+            isOther &&
+            !isOther(existing) &&
+            isOther(value)
+          ) {
+            return;
+          }
+          scope.bindings.set(name, value);
           return;
         }
       }
@@ -2652,15 +2672,29 @@ describe("policy static checks over tests/ and biome.json", () => {
     scopes[scopes.length - 1]!.bindings.set(name, value);
   }
 
-  function assignScopeBinding<T>(scopes: readonly LexicalScope<T>[], name: string, value: T, isOther: boolean): void {
+  function assignScopeBinding<T>(
+    scopes: readonly LexicalScope<T>[],
+    name: string,
+    value: T,
+    isOther: (value: T) => boolean,
+    currentFnDepth: number,
+    currentBranchDepth: number,
+  ): void {
+    const nextIsOther = isOther(value);
     for (let i = scopes.length - 1; i >= 0; i -= 1) {
-      const bindings = scopes[i]!.bindings;
+      const scope = scopes[i]!;
+      const bindings = scope.bindings;
       if (bindings.has(name)) {
+        const existing = bindings.get(name)!;
+        const crossesBoundary = scope.fnDepth < currentFnDepth || scope.branchDepth < currentBranchDepth;
+        if (crossesBoundary && nextIsOther && !isOther(existing)) {
+          return;
+        }
         bindings.set(name, value);
         return;
       }
     }
-    if (!isOther) {
+    if (!nextIsOther) {
       scopes[scopes.length - 1]!.bindings.set(name, value);
     }
   }
@@ -2690,6 +2724,22 @@ describe("policy static checks over tests/ and biome.json", () => {
     const fnReturnBindings = new WeakMap<Node, T>();
     const resolvingFns = new WeakSet<Node>();
     let suppressHooks = false;
+    let fnDepth = 0;
+    let branchDepth = 0;
+
+    const pushScope = (kind: "function" | "block") => {
+      scopes.push({ kind, fnDepth, branchDepth, bindings: new Map() });
+    };
+
+    const walkBranch = (node: Node | null | undefined): void => {
+      if (!node) return;
+      branchDepth += 1;
+      try {
+        walk(node);
+      } finally {
+        branchDepth -= 1;
+      }
+    };
 
     const resolveFnReturn = (fnNode: Node): T | null => {
       const existing = fnReturnBindings.get(fnNode);
@@ -2731,11 +2781,11 @@ describe("policy static checks over tests/ and biome.json", () => {
       if (pattern.type === "Identifier") {
         const next = value && !hooks.isOther(value) ? hooks.renameBinding(value, pattern.name) : hooks.otherBinding;
         if (mode.kind === "define") {
-          defineScopeBinding(scopes, pattern.name, next, mode.hoisted);
+          defineScopeBinding(scopes, pattern.name, next, mode.hoisted, branchDepth, hooks.isOther);
         } else if (mode.operator === "=") {
-          assignScopeBinding(scopes, pattern.name, next, hooks.isOther(next));
+          assignScopeBinding(scopes, pattern.name, next, hooks.isOther, fnDepth, branchDepth);
         } else if (!hooks.isOther(next)) {
-          assignScopeBinding(scopes, pattern.name, next, false);
+          assignScopeBinding(scopes, pattern.name, next, hooks.isOther, fnDepth, branchDepth);
         }
         return;
       }
@@ -2802,7 +2852,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     const walk = (node: Node | null | undefined): void => {
       if (!node) return;
       if (node.type === "Program") {
-        scopes.push({ kind: "function", bindings: new Map() });
+        pushScope("function");
         prebindStatements(node.body);
         if (!suppressHooks) hooks.onEnter?.(node, scopes);
         walkChildren(node);
@@ -2811,7 +2861,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "BlockStatement") {
-        scopes.push({ kind: "block", bindings: new Map() });
+        pushScope("block");
         prebindStatements(node.body);
         if (!suppressHooks) hooks.onEnter?.(node, scopes);
         walkChildren(node);
@@ -2830,7 +2880,8 @@ describe("policy static checks over tests/ and biome.json", () => {
           walk(node.key);
         }
         if (!suppressHooks) hooks.onEnter?.(node, scopes);
-        scopes.push({ kind: "function", bindings: new Map() });
+        fnDepth += 1;
+        pushScope("function");
         const fnFrame = { node, returnValue: null as T | null };
         functionStack.push(fnFrame);
         if (node.type === "FunctionExpression" && node.id?.name) {
@@ -2847,6 +2898,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         functionStack.pop();
         scopes.pop();
+        fnDepth -= 1;
         if (fnFrame.returnValue && !hooks.isOther(fnFrame.returnValue)) {
           fnReturnBindings.set(node, fnFrame.returnValue);
           if (node.type === "FunctionDeclaration" && node.id?.name && hooks.makeFnBinding) {
@@ -2869,9 +2921,52 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
       }
+      if (node.type === "IfStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        walk(node.test);
+        walkBranch(node.consequent);
+        walkBranch(node.alternate);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "ConditionalExpression") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        walk(node.test);
+        walkBranch(node.consequent);
+        walkBranch(node.alternate);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "LogicalExpression") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        walk(node.left);
+        walkBranch(node.right);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "SwitchCase") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        walk(node.test);
+        branchDepth += 1;
+        try {
+          for (const stmt of node.consequent) walk(stmt);
+        } finally {
+          branchDepth -= 1;
+        }
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "TryStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        walkBranch(node.block);
+        walkBranch(node.handler);
+        walk(node.finalizer);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
       if (node.type === "CatchClause") {
         if (!suppressHooks) hooks.onEnter?.(node, scopes);
-        scopes.push({ kind: "block", bindings: new Map() });
+        pushScope("block");
         if (node.param) {
           bindOrAssignPattern(node.param, null, { kind: "define", hoisted: false });
         }
@@ -2880,14 +2975,44 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
       }
-      if (
-        node.type === "ForStatement" ||
-        node.type === "ForInStatement" ||
-        node.type === "ForOfStatement" ||
-        node.type === "SwitchStatement"
-      ) {
+      if (node.type === "ForStatement") {
         if (!suppressHooks) hooks.onEnter?.(node, scopes);
-        scopes.push({ kind: "block", bindings: new Map() });
+        pushScope("block");
+        walk(node.init);
+        walk(node.test);
+        walkBranch(node.update);
+        walkBranch(node.body);
+        scopes.pop();
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        pushScope("block");
+        walk(node.left);
+        walk(node.right);
+        walkBranch(node.body);
+        scopes.pop();
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "WhileStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        walk(node.test);
+        walkBranch(node.body);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "DoWhileStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        walkBranch(node.body);
+        walk(node.test);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "SwitchStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        pushScope("block");
         walkChildren(node);
         scopes.pop();
         if (!suppressHooks) hooks.onExit?.(node, scopes);
@@ -3912,6 +4037,48 @@ describe("policy static checks over tests/ and biome.json", () => {
       ],
     },
     {
+      name: "preserves Ink mock bindings across callback and branch reassignments while propagating callback mock bindings",
+      entries: [
+        {
+          rel: "ui/reassigned-scope-ink.test.tsx",
+          text: [
+            "declare const afterEach: (fn: () => void) => void;",
+            "declare const beforeEach: (fn: () => void) => void;",
+            "declare const it: (name: string, fn: () => void) => void;",
+            "const noop = { mock: (_m: string) => {}, doMock: (_m: string) => {}, setMock: (_m: string) => {}, importMock: (_m: string) => {} };",
+            "export function suite(flag: boolean) {",
+            "  let cbAlias: any = vi;",
+            "  afterEach(() => { cbAlias = noop; });",
+            '  it("mocks after afterEach", () => { cbAlias.mock("ink", () => ({})); });',
+            "  let ifAlias: any = vi;",
+            "  if (flag) { ifAlias = noop; }",
+            '  ifAlias.doMock("ink", () => ({}));',
+            "  let tryAlias: any = vi;",
+            "  try { tryAlias = noop; } catch {}",
+            '  tryAlias.setMock("ink", {});',
+            "  let ternaryAlias: any = vi;",
+            "  void (flag ? (ternaryAlias = noop) : null);",
+            '  ternaryAlias.importMock("ink");',
+            "  let loopAlias: any = vi;",
+            "  for (let i = 0; i < 1; i++) { loopAlias = noop; }",
+            '  loopAlias.mock("ink", () => ({}));',
+            "  let lateVi: any = noop;",
+            "  beforeEach(() => { lateVi = vi; });",
+            '  it("uses callback-assigned vi", () => { lateVi.mock("ink", () => ({})); });',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/reassigned-scope-ink.test.tsx -> cbAlias.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> ifAlias.doMock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> tryAlias.setMock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> ternaryAlias.importMock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> loopAlias.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> lateVi.mock("ink")',
+      ],
+    },
+    {
       name: "allows unmock/importActual, non-Ink mocks, shadowed local identifiers, comments, strings, templates, and JSX text",
       entries: [
         {
@@ -3927,6 +4094,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             'function helper(vi: { mock: (m: string) => void }) { vi.mock("ink"); }',
             'export function shadowedBlock() { const vi = { mock: (_m: string) => {} }; vi.mock("ink"); }',
             'export function shadowedAlias(v: { mock: (m: string) => void }) { v.mock("ink"); }',
+            'export function straightLineOverwrite() { let alias: any = vi; alias = { mock: (_m: string) => {} }; alias.mock("ink"); }',
             '// vi.mock("ink")',
             '/* vi.doMock("ink-testing-library") */',
             "const note = 'vi.mock(\"ink\")';",
@@ -4141,6 +4309,48 @@ describe("policy static checks over tests/ and biome.json", () => {
       ],
     },
     {
+      name: "preserves timer bindings across callback and branch reassignments while propagating callback timer bindings",
+      entries: [
+        {
+          rel: "ui/reassigned-scope-sleep.test.tsx",
+          text: [
+            "declare const afterEach: (fn: () => void) => void;",
+            "declare const beforeEach: (fn: () => void) => void;",
+            "declare const it: (name: string, fn: () => void) => void;",
+            "const noop = () => {};",
+            "export function suite(flag: boolean) {",
+            "  let cbTimer: any = setTimeout;",
+            "  afterEach(() => { cbTimer = noop; });",
+            '  it("sleeps after afterEach", () => { cbTimer(() => {}, 1); });',
+            "  let ifTimer: any = setTimeout;",
+            "  if (flag) { ifTimer = noop; }",
+            "  ifTimer(() => {}, 1);",
+            "  let switchTimer: any = setInterval;",
+            "  switch (flag) { case true: switchTimer = noop; break; }",
+            "  switchTimer(() => {}, 1);",
+            "  let catchTimer: any = setTimeout;",
+            "  try {} catch { catchTimer = noop; }",
+            "  catchTimer(() => {}, 1);",
+            "  let logicalTimer: any = setTimeout;",
+            "  flag && (logicalTimer = noop);",
+            "  logicalTimer(() => {}, 1);",
+            "  let lateTimer: any = noop;",
+            "  beforeEach(() => { lateTimer = setTimeout; });",
+            '  it("uses callback-assigned timer", () => { lateTimer(() => {}, 1); });',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/reassigned-scope-sleep.test.tsx -> direct cbTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct ifTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct switchTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct catchTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct logicalTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct lateTimer",
+      ],
+    },
+    {
       name: "allows named UI/process helpers, spawned fixture programs, fake timers, spies, shadowed identifiers, comments, strings, and child script fixtures",
       entries: [
         {
@@ -4173,6 +4383,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             "export function withLocalConst() { const setInterval = () => {}; setInterval(); }",
             "export function withLocalFn() { function setTimeout() {} setTimeout(); }",
             "export function withShadowedGlobal(globalThis: { setTimeout: () => void }) { globalThis.setTimeout(); }",
+            "export function straightLineOverwrite() { let alias: any = setTimeout; alias = () => {}; alias(() => {}, 1); }",
             "// setTimeout(() => {}, 50)",
             "/* setInterval(() => {}, 100) */",
             'const childCode = "setTimeout(() => {}, 30000); setInterval(() => {}, 1000);";',
