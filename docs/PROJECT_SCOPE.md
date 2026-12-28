@@ -282,5 +282,14 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
   - Keeping `AppView`'s prompt bar hidden with `display={searching ? "none" : "flex"}` matched `useLayoutBudget({ searching })` when `tool_view` overlays active search, avoiding a 2+ row overflow.
   - The 0.8.8 push included both the `verify-routes.ts` change and the deletion of its scoped review. CI compares the endpoints of a push, so retire the review in a separate push after the guardrail check passes.
 
+### 0.8.9 Streaming updates and controller split (internal milestone, 28 December 2026)
+
+- [PR #25](https://github.com/JoaoPedroCS/Supergravity-cli/pull/25) split session, prompt and layout logic out of the app controller. Chat, search and the tool viewer subscribe to transcript changes where they display them. The footer reads usage and Planner status directly.
+- In both 500-chunk benchmark runs, with Help open and closed, text updates caused zero renders of the app root, header, footer, dock and overlay. A usage update rendered the footer once. The compact terminal pilot now covers edits to `ChatTranscriptArea.tsx`.
+- **Difficulties**
+  - Stable selector results hid repeated scans of unchanged input. Reusing the history and tool arrays cut indexed history reads from 100,000 to zero for 100 text chunks in a 1,000-entry session.
+  - Idle Builder countdowns and Planner cache expiry can change without a store event. Timers refresh the displayed values while repeated snapshot reads stay stable. The Planner dock also listens for metadata changes because a Builder effort change alone can leave badges and activity unchanged.
+  - A different session can need approval while the total stays the same. The bell tracks each session's status independently of the footer counts.
+
 ## Next
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.

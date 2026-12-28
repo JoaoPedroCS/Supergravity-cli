@@ -232,6 +232,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Overlay budget (permission ≤2 summary rows) → CL "never overcommits rows"
 - Streaming isolation & cached store snapshot selectors (`useActiveSessionChrome`, `useActiveSessionActivity`, `useActiveSessionTurnStatus`, `useActiveSessionTranscript`, single `refreshCheckout` ownership, zero duplicate subscriptions after remount) → CL "cached store snapshot selectors"; A "streams text, checklist, native tool, permission, usage, viewer, search, and session switch updates cleanly over fake agy"; render-count benchmark in `npm run bench` (`streamingRenderCounts`)
 - Planner-only subscriptions, idle Builder countdowns, Planner cache expiry, effort-only updates and reuse of prompt and dock inputs → CL "cached store snapshot selectors". Bell transitions with unchanged attention totals → CL "background attention bell".
+- Transcript layout changes select both standard and compact terminal pilots → SP "routes mixed UI/store changes".
 
 ## 13. Agents view (owner: SW)
 - Wide model and activity columns across resize → SW "updates nested activity in place"
