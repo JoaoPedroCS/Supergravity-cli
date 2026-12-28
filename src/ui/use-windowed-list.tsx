@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, type Key } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import { KeyHints, type KeyHint } from "./KeyHints.js";
@@ -67,17 +67,26 @@ export function useWindowedList({
     selectedIndex: safeInitialIndex,
     windowStart: 0,
   });
-  const clamp = (index: number): number => (count > 0 ? Math.min(Math.max(index, 0), count - 1) : 0);
+  const clamp = useCallback(
+    (index: number): number => (count > 0 ? Math.min(Math.max(index, 0), count - 1) : 0),
+    [count],
+  );
   const selected = clamp(nav.selectedIndex);
   const windowStart = adjustScrollWindow(nav.windowStart, selected, count, visibleCount);
 
+  const prevResetRef = useRef<{ initialIndex: number; resetKey: unknown } | null>(null);
   useEffect(() => {
+    const prev = prevResetRef.current;
+    if (prev !== null && Object.is(prev.initialIndex, initialIndex) && Object.is(prev.resetKey, resetKey)) {
+      return;
+    }
+    prevResetRef.current = { initialIndex, resetKey };
     const next = clamp(safeInitialIndex);
     setNav({
       selectedIndex: next,
       windowStart: adjustScrollWindow(0, next, count, visibleCount),
     });
-  }, [initialIndex, resetKey]);
+  }, [initialIndex, resetKey, safeInitialIndex, clamp, count, visibleCount, setNav]);
 
   const currentIndex = (): number => clamp(readNav().selectedIndex);
 
@@ -224,7 +233,12 @@ export function useScrollOffset(
 ): { top: number; maxScroll: number; handleKey: (key: Key) => boolean } {
   const maxScroll = Math.max(0, lineCount - visibleRows);
   const [offset, setOffset] = useState(0);
-  useEffect(() => setOffset(0), [resetKey]);
+  const prevResetKeyRef = useRef(resetKey);
+  useEffect(() => {
+    if (Object.is(prevResetKeyRef.current, resetKey)) return;
+    prevResetKeyRef.current = resetKey;
+    setOffset(0);
+  }, [resetKey]);
 
   const handleKey = (key: Key): boolean => {
     if (key.home || key.end) {

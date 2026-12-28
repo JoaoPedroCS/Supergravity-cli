@@ -10,7 +10,7 @@ import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import { stepProgress } from "../../store/task-steps.js";
-import type { BadgeSummary, MascotState, PromptImage } from "../../types/acp.js";
+import type { BadgeSummary, MascotState, PromptImage, SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { latestActivity, rowText, WIDE_AGENTS_COLUMNS } from "../agent-activity.js";
@@ -35,6 +35,8 @@ import type { EditDraft } from "../use-external-editor.js";
 import { isSessionlessSlashCommand } from "./slash-dispatch.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
 import { useBadges, useLocalMeta } from "./use-store-snapshots.js";
+
+const EMPTY_ACTIVITY_MAP: Readonly<Record<string, string | undefined>> = {};
 
 export interface SessionsOverlayProps {
   chrome?: Chrome;
@@ -102,17 +104,22 @@ export function SessionsOverlay({
   const badges = useBadges(store);
   const localMeta = useLocalMeta(store);
 
-  const builderTtl = useMemo(() => buildBuilderTtlMap(client.orchestrator), [badges, client.orchestrator]);
+  const builderTtl = buildBuilderTtlMap(client.orchestrator);
+
+  const loadedSessions = useMemo(
+    () => badges.map((badge) => store.getSession(badge.sessionId)).filter((s): s is SessionState => s !== undefined),
+    [badges, store],
+  );
 
   const stepProgressMap = useMemo(() => {
     const progress: Record<string, { done: number; total: number }> = {};
-    for (const sess of store.listSessions()) {
+    for (const sess of loadedSessions) {
       if (sess.taskSteps && sess.taskSteps.length > 0) {
         progress[sess.sessionId] = stepProgress(sess.taskSteps);
       }
     }
     return progress;
-  }, [badges, store]);
+  }, [loadedSessions]);
 
   const [resumeListState, setResumeListState] = useState<ResumeListState>({ kind: "loading" });
   const resumeListStateRef = useRef<ResumeListState>({ kind: "loading" });
@@ -159,9 +166,10 @@ export function SessionsOverlay({
     };
   }, [refreshPastSessions, focus]);
 
+  const loadedIds = useMemo(() => new Set(badges.map((badge) => badge.sessionId)), [badges]);
   const unloadedSessions = useMemo(
-    () => persistedSessions.filter((p) => !store.getSession(p.sessionId)),
-    [persistedSessions, store, badges],
+    () => persistedSessions.filter((p) => !loadedIds.has(p.sessionId)),
+    [persistedSessions, loadedIds],
   );
   const unloadedById = useMemo(() => new Map(unloadedSessions.map((u) => [u.sessionId, u])), [unloadedSessions]);
   const allBadges = useMemo<BadgeSummary[]>(
@@ -177,9 +185,15 @@ export function SessionsOverlay({
     () => [...new Set([...badges.map((b) => b.cwd), ...checkoutExtras])].sort().join("\0"),
     [badges, checkoutExtras],
   );
+  const lastCheckoutRefreshRef = useRef<{ store: SessionStore; key: string } | null>(null);
   useEffect(() => {
+    const last = lastCheckoutRefreshRef.current;
+    if (last && last.store === store && last.key === checkoutFolderKey) {
+      return;
+    }
+    lastCheckoutRefreshRef.current = { store, key: checkoutFolderKey };
     store.refreshCheckouts(checkoutExtras);
-  }, [store, checkoutFolderKey]);
+  }, [store, checkoutFolderKey, checkoutExtras]);
 
   const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
   // The session whose `session/load` is in flight. A ref, not state, so two Enters in one
@@ -252,8 +266,8 @@ export function SessionsOverlay({
     lastSelectedKeyRef.current = key;
   }, []);
   const { source: templateSource, fallback: fallbackSession } = useMemo(
-    () => pickCatalogSession(store, activeSessionId),
-    [store, activeSessionId, badges],
+    () => pickCatalogSession(store, activeSessionId, loadedSessions),
+    [store, activeSessionId, loadedSessions],
   );
   const template = useMemo(
     () => (templateSource ? buildDefaultsTemplateSession(templateSource, newSessionDefaults) : null),
@@ -315,8 +329,35 @@ export function SessionsOverlay({
     (listener: () => void) => (wide ? store.subscribeActivity(listener) : () => {}),
     [store, wide],
   );
-  const getActivity = useCallback(() => (wide ? store.getActivityRevision() : 0), [store, wide]);
-  const activityRevision = useSyncExternalStore(subscribeActivity, getActivity, getActivity);
+  const activitySnapshotRef = useRef<{
+    store: SessionStore;
+    wide: boolean;
+    revision: number;
+    badges: readonly BadgeSummary[];
+    map: Readonly<Record<string, string | undefined>>;
+  } | null>(null);
+  const getActivityMap = useCallback((): Readonly<Record<string, string | undefined>> => {
+    if (!wide) return EMPTY_ACTIVITY_MAP;
+    const revision = store.getActivityRevision();
+    const cached = activitySnapshotRef.current;
+    if (
+      cached &&
+      cached.store === store &&
+      cached.wide === wide &&
+      cached.revision === revision &&
+      cached.badges === badges
+    ) {
+      return cached.map;
+    }
+    const map: Record<string, string | undefined> = {};
+    for (const badge of badges) {
+      const sess = store.getSession(badge.sessionId);
+      if (sess) map[sess.sessionId] = latestActivity(sess);
+    }
+    activitySnapshotRef.current = { store, wide, revision, badges, map };
+    return map;
+  }, [store, wide, badges]);
+  const activityById = useSyncExternalStore(subscribeActivity, getActivityMap, getActivityMap);
 
   const sessionPreviews = useMemo<Readonly<Record<string, SessionPreviewInfo>>>(() => {
     const map: Record<string, SessionPreviewInfo> = {};
@@ -330,9 +371,10 @@ export function SessionsOverlay({
       const orchestratorPair = isCustomOrchestrator
         ? buildOrchestratorArtPair({ ...sess, role: "planner" }, orchestratorConfig)
         : undefined;
+      const activity = activityById[sess.sessionId];
       map[sess.sessionId] = {
         modelId: sess.modelId,
-        ...(wide ? { activity: latestActivity(sess) } : {}),
+        ...(activity !== undefined ? { activity } : {}),
         modelName,
         availableModels: sess.availableModels,
         ...(sess.thoughtLevel ? { effort: sess.thoughtLevel } : {}),
@@ -382,7 +424,7 @@ export function SessionsOverlay({
   }, [
     badges,
     wide,
-    activityRevision,
+    activityById,
     unloadedSessions,
     store,
     localMeta,

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
@@ -66,10 +66,7 @@ export function ResumePicker({
   const { rows: effectiveRows, columns: effectiveColumns } = useTerminalSize(columns, rows);
   const rowWidth = Math.max(10, effectiveColumns - 6);
   const [query, readQuery, setQuery] = useChunkSafeState(filter?.trim() ?? "");
-  const retryPendingRef = useRef(false);
-  useEffect(() => {
-    retryPendingRef.current = false;
-  }, [listState]);
+  const retriedStateRef = useRef<ResumeListState | null>(null);
 
   const pastSessions = listState.kind === "populated" ? listState.sessions : [];
 
@@ -133,8 +130,8 @@ export function ResumePicker({
     const isEnter = key.return || PURE_ENTER_RE.test(input);
     const isCtrlR = Boolean(key.ctrl && input.toLowerCase() === "r");
     if (listState.kind === "error" && (isEnter || isCtrlR)) {
-      if (!retryPendingRef.current) {
-        retryPendingRef.current = true;
+      if (retriedStateRef.current !== listState) {
+        retriedStateRef.current = listState;
         onRetry?.();
       }
       return;

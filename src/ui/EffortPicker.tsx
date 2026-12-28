@@ -125,32 +125,33 @@ export function EffortPicker({
   const theme = useTheme();
   const storeTurns = useStatsTurns(statsTurns ? undefined : statsStore);
   const turns = statsTurns ?? storeTurns;
+  const { modelId, availableThoughtLevels, modelThoughtLevels, thoughtLevel, availableModels } = session;
   const levels = useMemo(
-    () => getEffortLevelsForModel(session, session.modelId),
-    [session.modelId, session.availableThoughtLevels, session.modelThoughtLevels],
+    () => getEffortLevelsForModel({ modelId, availableThoughtLevels, modelThoughtLevels }, modelId),
+    [modelId, availableThoughtLevels, modelThoughtLevels],
   );
-  const modelName =
-    collapseWhitespace(resolveModelDisplayName(session.modelId, session.availableModels)) ||
-    session.modelId ||
-    "default";
+  const modelName = collapseWhitespace(resolveModelDisplayName(modelId, availableModels)) || modelId || "default";
   const initialIndex = useMemo(() => {
-    const current = levels.findIndex((level) => level.value === session.thoughtLevel);
+    const current = levels.findIndex((level) => level.value === thoughtLevel);
     if (current >= 0) return current;
-    const fallback = getDefaultEffortForModel(session.modelId);
+    const fallback = getDefaultEffortForModel(modelId);
     const defaultIndex = levels.findIndex((level) => level.value === fallback);
     return defaultIndex >= 0 ? defaultIndex : 0;
-  }, [levels, session.thoughtLevel, session.modelId]);
+  }, [levels, thoughtLevel, modelId]);
   const clampIndex = (value: number): number => (levels.length ? Math.max(0, Math.min(value, levels.length - 1)) : 0);
   const [selectedIndex, readSelectedIndex, setSelectedIndexState] = useChunkSafeState(initialIndex);
   const setSelectedIndex = (value: number): void => setSelectedIndexState(clampIndex(value));
-  useEffect(() => setSelectedIndex(initialIndex), [initialIndex]);
+  useEffect(() => setSelectedIndexState(initialIndex), [initialIndex, setSelectedIndexState]);
   const index = clampIndex(selectedIndex);
   const selected = levels[index];
-  const defaultLevel = getDefaultEffortForModel(session.modelId);
+  const selectedValue = selected?.value;
+  const defaultLevel = getDefaultEffortForModel(modelId);
   const estimate = useMemo(
     () =>
-      selected && turns.length ? computeEffortMultiplier(turns, session.modelId, selected.value, defaultLevel) : null,
-    [turns, session.modelId, selected?.value, defaultLevel],
+      selectedValue !== undefined && turns.length
+        ? computeEffortMultiplier(turns, modelId, selectedValue, defaultLevel)
+        : null,
+    [turns, modelId, selectedValue, defaultLevel],
   );
   const layout = resolveLayout(levels.length === 0, estimate !== null, Boolean(savedDefaultEffort), maxHeightRows);
   const safeColumns = useTerminalColumns(columns);

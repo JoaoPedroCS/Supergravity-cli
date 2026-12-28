@@ -60,18 +60,21 @@ export function DiffOverlay({
   const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff } | null>(null);
   const [top, setTop] = useState<PagerPosition | null>(null);
   const [hunkLine, setHunkLine] = useState<number | null>(null);
-  const [reloads, setReloads] = useState(0);
-
-  useEffect(() => {
-    let live = true;
+  const statusRequestRef = useRef(0);
+  const loadStatus = useCallback(() => {
+    const reqId = ++statusRequestRef.current;
     setStatus(null);
     void reader.readStatus(folder).then((next) => {
-      if (live) setStatus(next);
+      if (statusRequestRef.current === reqId) setStatus(next);
     });
+  }, [reader, folder]);
+
+  useEffect(() => {
+    loadStatus();
     return () => {
-      live = false;
+      statusRequestRef.current += 1;
     };
-  }, [reader, folder, reloads]);
+  }, [loadStatus]);
 
   const { ordered, rows: listRows } = useMemo(
     () => buildFileList(status?.kind === "repo" ? status.files : []),
@@ -145,7 +148,7 @@ export function DiffOverlay({
       return;
     }
     if (input === "r") {
-      setReloads((n) => n + 1);
+      loadStatus();
       return;
     }
     if (key.home || key.end) {
