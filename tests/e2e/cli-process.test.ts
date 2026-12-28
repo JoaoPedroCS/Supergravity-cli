@@ -21,6 +21,7 @@ import { resolveProjectCliTarget, spawnPtyRelay } from "../../scripts/lib/pty-re
 import { checkTerminalRestoration, createPtySession, type PtySession } from "../../scripts/lib/pty-session.js";
 import { paceResizeStep, waitForQuietOutput, withControlDeadline } from "../../scripts/lib/pty-timing.js";
 import { createXtermTerminal, type TerminalSnapshot } from "../../scripts/lib/xterm-terminal.js";
+import { MASCOT_MIN_COLUMNS } from "../../src/ui/layout-rect.js";
 import { cellWidth } from "../../src/ui/text-layout.js";
 import { errorMessage } from "../../src/util/guards.js";
 import { createPilotDriver, PilotError } from "../../scripts/lib/pilot-driver.js";
@@ -235,7 +236,12 @@ describe("CLI real subprocess & terminal contract", () => {
       height: Math.min(4, expected.rows),
       width: expected.cols,
     });
-    expect(headerLines.join("\n")).toContain("Supergravity");
+    const headerText = headerLines.join("\n");
+    expect(headerText).toContain("Current chat");
+    expect(headerText).toContain("Idle");
+    if (expected.cols >= MASCOT_MIN_COLUMNS) {
+      expect(headerText).toContain("Supergravity");
+    }
 
     const bodyLines = await session.readRegion({
       top: 1,
@@ -2634,15 +2640,20 @@ setInterval(() => {}, 10000);
           const resizeMark = await session.resize(cols, rows);
           const resizedSnap = await session.waitForIdle({
             afterMark: resizeMark,
-            until: (s) =>
-              s.cols === cols &&
-              s.rows === rows &&
-              s.syncFrames > resizeMark.syncFrames &&
-              s.lines.slice(0, Math.min(4, rows)).join("\n").includes("Supergravity") &&
-              s.lines
-                .slice(rows - 4, rows - 1)
-                .join("\n")
-                .includes(draft),
+            until: (s) => {
+              const header = s.lines.slice(0, Math.min(4, rows)).join("\n");
+              return (
+                s.cols === cols &&
+                s.rows === rows &&
+                s.syncFrames > resizeMark.syncFrames &&
+                header.includes("Current chat") &&
+                (cols < MASCOT_MIN_COLUMNS || header.includes("Supergravity")) &&
+                s.lines
+                  .slice(rows - 4, rows - 1)
+                  .join("\n")
+                  .includes(draft)
+              );
+            },
             timeoutMs: 10_000,
           });
           await assertSemanticLayoutRegions(session, resizedSnap, { cols, rows, draft });
