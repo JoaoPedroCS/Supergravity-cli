@@ -60,7 +60,7 @@ import { cellWidth } from "../../src/ui/text-layout.js";
 import { groupRuns, useWindowedList } from "../../src/ui/use-windowed-list.js";
 import { buildConfigRows, ConfigTabView, resolveConfigListLayout } from "../../src/ui/settings/ConfigTab.js";
 import { Text } from "ink";
-import { COLOR_SGR } from "../helpers/ui.js";
+import { COLOR_SGR, flushMicrotasks } from "../helpers/ui.js";
 import { computeLayoutBudget, FOOTER_ROWS, PROMPT_ROWS } from "../../src/ui/app/use-layout-budget.js";
 import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
 import { SHORTCUTS } from "../../src/ui/shortcuts.js";
@@ -3962,6 +3962,91 @@ describe("/diff overlay", () => {
     expect(diffRow).toBeGreaterThan(fileRow);
     expect(rows[fileRow]).not.toContain("@@");
     await tty.unmount();
+  });
+
+  it("coalesces batched refresh keys into one Git read, drops stale results, and skips refresh after same-chunk close", async () => {
+    const pending: Array<(status: WorkingTreeStatus) => void> = [];
+    const readStatus = vi.fn(
+      () =>
+        new Promise<WorkingTreeStatus>((resolve) => {
+          pending.push(resolve);
+        }),
+    );
+    const reader: DiffReader = {
+      readStatus,
+      readDiff: async (_folder, file) => DIFFS[`${file.side}:${file.path}`]!,
+    };
+    const onClose = vi.fn();
+    function Harness() {
+      const [open, setOpen] = React.useState(true);
+      if (!open) return <Text>closed</Text>;
+      return (
+        <DiffOverlay
+          folder="/work/repo"
+          columns={120}
+          maxHeightRows={20}
+          onClose={() => {
+            onClose();
+            setOpen(false);
+          }}
+          reader={reader}
+        />
+      );
+    }
+
+    const tty = await renderTty(<Harness />, { columns: 120, rows: 24 });
+    try {
+      await vi.waitFor(() => expect(readStatus).toHaveBeenCalledTimes(1));
+      pending.shift()!(REPO);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("+ staged-one"));
+
+      await press(tty, "\u001b[114u".repeat(8));
+      await vi.waitFor(() => expect(readStatus).toHaveBeenCalledTimes(2));
+      const staleRefresh = pending.shift()!;
+
+      await press(tty, "\u001b[114u".repeat(8));
+      await vi.waitFor(() => expect(readStatus).toHaveBeenCalledTimes(3));
+      const newerRepo: WorkingTreeStatus = { ...REPO, branch: "fresh-branch" };
+      pending.shift()!(newerRepo);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("fresh-branch"));
+
+      await act(async () => {
+        staleRefresh({ ...REPO, branch: "stale-branch" });
+      });
+      await flushMicrotasks();
+      expect(tty.getLastFrame()).toContain("fresh-branch");
+      expect(tty.getLastFrame()).not.toContain("stale-branch");
+
+      await press(tty, "\u001b[113u\u001b[114u");
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("closed"));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(readStatus).toHaveBeenCalledTimes(3);
+    } finally {
+      await tty.unmount();
+    }
+
+    const batchedReadStatus = vi.fn(async () => REPO);
+    const batchedReader: DiffReader = {
+      readStatus: batchedReadStatus,
+      readDiff: async (_folder, file) => DIFFS[`${file.side}:${file.path}`]!,
+    };
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <DiffOverlay folder="/work/repo" columns={120} maxHeightRows={20} onClose={vi.fn()} reader={batchedReader} />,
+      );
+    });
+    try {
+      await vi.waitFor(() => expect(batchedReadStatus).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        for (let i = 0; i < 8; i += 1) inst.stdin.write("r");
+      });
+      await vi.waitFor(() => expect(batchedReadStatus).toHaveBeenCalledTimes(2));
+    } finally {
+      await act(async () => {
+        inst.unmount();
+      });
+    }
   });
 
   it("labels catalog facts by verified agy version in EffortPicker, OrchestratorPresetView, and StatusTab", async () => {

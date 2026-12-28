@@ -54,27 +54,37 @@ export function DiffOverlay({
 }: DiffOverlayProps): React.JSX.Element {
   const { semantic } = useTheme();
   const showHints = useShowHints();
-  const [status, setStatus] = useState<WorkingTreeStatus | null>(null);
+  const [statusState, setStatusState] = useState<{
+    folder: string;
+    reader: DiffReader;
+    request: number;
+    value: WorkingTreeStatus;
+  } | null>(null);
+  const [statusRequest, setStatusRequest] = useState(0);
   const [selected, setSelected] = useState(0);
   const [focus, setFocus] = useState<"list" | "diff">("list");
   const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff } | null>(null);
   const [top, setTop] = useState<PagerPosition | null>(null);
   const [hunkLine, setHunkLine] = useState<number | null>(null);
-  const statusRequestRef = useRef(0);
-  const loadStatus = useCallback(() => {
-    const reqId = ++statusRequestRef.current;
-    setStatus(null);
-    void reader.readStatus(folder).then((next) => {
-      if (statusRequestRef.current === reqId) setStatus(next);
-    });
-  }, [reader, folder]);
+  const closedRef = useRef(false);
 
   useEffect(() => {
-    loadStatus();
+    let live = true;
+    void reader.readStatus(folder).then((value) => {
+      if (live) setStatusState({ folder, reader, request: statusRequest, value });
+    });
     return () => {
-      statusRequestRef.current += 1;
+      live = false;
     };
-  }, [loadStatus]);
+  }, [reader, folder, statusRequest]);
+
+  const status =
+    statusState &&
+    statusState.folder === folder &&
+    statusState.reader === reader &&
+    statusState.request === statusRequest
+      ? statusState.value
+      : null;
 
   const { ordered, rows: listRows } = useMemo(
     () => buildFileList(status?.kind === "repo" ? status.files : []),
@@ -143,12 +153,14 @@ export function DiffOverlay({
   }, []);
 
   useInput((input, key) => {
+    if (closedRef.current) return;
     if (key.escape || input === "q") {
+      closedRef.current = true;
       onClose();
       return;
     }
     if (input === "r") {
-      loadStatus();
+      setStatusRequest((n) => n + 1);
       return;
     }
     if (key.home || key.end) {
