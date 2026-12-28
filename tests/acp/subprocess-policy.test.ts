@@ -2648,7 +2648,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     value: T,
     hoisted = false,
     currentBranchDepth = 0,
-    isOther?: (value: T) => boolean,
+    isSensitive?: (value: T) => boolean,
   ): void {
     if (hoisted) {
       for (let i = scopes.length - 1; i >= 0; i -= 1) {
@@ -2658,9 +2658,9 @@ describe("policy static checks over tests/ and biome.json", () => {
           if (
             existing !== undefined &&
             scope.branchDepth < currentBranchDepth &&
-            isOther &&
-            !isOther(existing) &&
-            isOther(value)
+            isSensitive &&
+            isSensitive(existing) &&
+            !isSensitive(value)
           ) {
             return;
           }
@@ -2676,27 +2676,57 @@ describe("policy static checks over tests/ and biome.json", () => {
     scopes: readonly LexicalScope<T>[],
     name: string,
     value: T,
-    isOther: (value: T) => boolean,
+    isSensitive: (value: T) => boolean,
+    isDefined: (value: T) => boolean,
+    isNonNullish: (value: T) => boolean,
+    otherBinding: T,
     currentFnDepth: number,
     currentBranchDepth: number,
   ): void {
-    const nextIsOther = isOther(value);
+    const nextSensitive = isSensitive(value);
     for (let i = scopes.length - 1; i >= 0; i -= 1) {
       const scope = scopes[i]!;
       const bindings = scope.bindings;
       if (bindings.has(name)) {
         const existing = bindings.get(name)!;
         const crossesBoundary = scope.fnDepth < currentFnDepth || scope.branchDepth < currentBranchDepth;
-        if (crossesBoundary && nextIsOther && !isOther(existing)) {
+        if (crossesBoundary) {
+          if (nextSensitive) {
+            bindings.set(name, value);
+          } else if (!isSensitive(existing) && (!isDefined(value) || !isNonNullish(value))) {
+            bindings.set(name, otherBinding);
+          }
           return;
         }
         bindings.set(name, value);
         return;
       }
     }
-    if (!nextIsOther) {
+    if (nextSensitive) {
       scopes[scopes.length - 1]!.bindings.set(name, value);
     }
+  }
+
+  function classifySafeLiteralOrFn(node: Node): { defined: boolean; nonNullish: boolean } | null {
+    if (node.type === "NullLiteral") return { defined: true, nonNullish: false };
+    if (
+      node.type === "StringLiteral" ||
+      node.type === "NumericLiteral" ||
+      node.type === "BooleanLiteral" ||
+      node.type === "BigIntLiteral" ||
+      node.type === "RegExpLiteral" ||
+      node.type === "TemplateLiteral" ||
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ClassExpression" ||
+      node.type === "NewExpression"
+    ) {
+      return { defined: true, nonNullish: true };
+    }
+    if (node.type === "UnaryExpression" && node.operator !== "void") {
+      return { defined: true, nonNullish: true };
+    }
+    return null;
   }
 
   type PatternBindMode = { kind: "define"; hoisted: boolean } | { kind: "assign"; operator: string };
@@ -2705,7 +2735,9 @@ describe("policy static checks over tests/ and biome.json", () => {
     program: Node,
     hooks: {
       otherBinding: T;
-      isOther: (value: T) => boolean;
+      isSensitive: (value: T) => boolean;
+      isDefined: (value: T) => boolean;
+      isNonNullish: (value: T) => boolean;
       classifyExpr: (
         node: Node | null | undefined,
         scopes: readonly LexicalScope<T>[],
@@ -2779,20 +2811,60 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (pattern.type === "Identifier") {
-        const next = value && !hooks.isOther(value) ? hooks.renameBinding(value, pattern.name) : hooks.otherBinding;
+        const next = value ? hooks.renameBinding(value, pattern.name) : hooks.otherBinding;
         if (mode.kind === "define") {
-          defineScopeBinding(scopes, pattern.name, next, mode.hoisted, branchDepth, hooks.isOther);
+          defineScopeBinding(scopes, pattern.name, next, mode.hoisted, branchDepth, hooks.isSensitive);
         } else if (mode.operator === "=") {
-          assignScopeBinding(scopes, pattern.name, next, hooks.isOther, fnDepth, branchDepth);
-        } else if (!hooks.isOther(next)) {
-          assignScopeBinding(scopes, pattern.name, next, hooks.isOther, fnDepth, branchDepth);
+          assignScopeBinding(
+            scopes,
+            pattern.name,
+            next,
+            hooks.isSensitive,
+            hooks.isDefined,
+            hooks.isNonNullish,
+            hooks.otherBinding,
+            fnDepth,
+            branchDepth,
+          );
+        } else if (mode.operator === "??=") {
+          const existing = lookupScopeBinding(scopes, pattern.name);
+          if (existing && !hooks.isSensitive(existing) && hooks.isNonNullish(existing)) {
+            return;
+          }
+          if (hooks.isSensitive(next)) {
+            assignScopeBinding(
+              scopes,
+              pattern.name,
+              next,
+              hooks.isSensitive,
+              hooks.isDefined,
+              hooks.isNonNullish,
+              hooks.otherBinding,
+              fnDepth,
+              branchDepth,
+            );
+          }
+        } else if (hooks.isSensitive(next)) {
+          assignScopeBinding(
+            scopes,
+            pattern.name,
+            next,
+            hooks.isSensitive,
+            hooks.isDefined,
+            hooks.isNonNullish,
+            hooks.otherBinding,
+            fnDepth,
+            branchDepth,
+          );
         }
         return;
       }
       if (pattern.type === "AssignmentPattern") {
         walk(pattern.right);
         const fallback =
-          !value || hooks.isOther(value) ? hooks.classifyExpr(pattern.right, scopes, resolveFnReturn) : value;
+          value && (hooks.isSensitive(value) || hooks.isDefined(value))
+            ? value
+            : hooks.classifyExpr(pattern.right, scopes, resolveFnReturn);
         bindOrAssignPattern(pattern.left, fallback, mode);
         return;
       }
@@ -2804,8 +2876,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           }
           if (prop.computed) walk(prop.key);
           const propName = memberPropName(prop.key, prop.computed);
-          const propBinding =
-            propName && value && !hooks.isOther(value) ? hooks.resolveProperty(value, propName) : null;
+          const propBinding = propName && value ? hooks.resolveProperty(value, propName) : null;
           bindOrAssignPattern(prop.value, propBinding, mode);
         }
         return;
@@ -2818,7 +2889,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             bindOrAssignPattern(elem.argument, null, mode);
             continue;
           }
-          const elemBinding = value && !hooks.isOther(value) ? hooks.resolveProperty(value, String(i)) : null;
+          const elemBinding = value ? hooks.resolveProperty(value, String(i)) : null;
           bindOrAssignPattern(elem, elemBinding, mode);
         }
         return;
@@ -2899,9 +2970,14 @@ describe("policy static checks over tests/ and biome.json", () => {
         functionStack.pop();
         scopes.pop();
         fnDepth -= 1;
-        if (fnFrame.returnValue && !hooks.isOther(fnFrame.returnValue)) {
+        if (fnFrame.returnValue && (hooks.isSensitive(fnFrame.returnValue) || hooks.isDefined(fnFrame.returnValue))) {
           fnReturnBindings.set(node, fnFrame.returnValue);
-          if (node.type === "FunctionDeclaration" && node.id?.name && hooks.makeFnBinding) {
+          if (
+            node.type === "FunctionDeclaration" &&
+            node.id?.name &&
+            hooks.makeFnBinding &&
+            hooks.isSensitive(fnFrame.returnValue)
+          ) {
             defineScopeBinding(scopes, node.id.name, hooks.makeFnBinding(node.id.name, fnFrame.returnValue));
           }
         }
@@ -2914,7 +2990,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         const currentFn = functionStack[functionStack.length - 1];
         if (currentFn && node.argument) {
           const retClass = hooks.classifyExpr(node.argument, scopes, resolveFnReturn);
-          if (retClass && !hooks.isOther(retClass)) {
+          if (retClass && (hooks.isSensitive(retClass) || (!currentFn.returnValue && hooks.isDefined(retClass)))) {
             currentFn.returnValue = retClass;
           }
         }
@@ -3063,6 +3139,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     "createMockFromModule",
     "genMockFromModule",
   ]);
+  const MOCK_DOUBLE_METHODS = new Set(["fn", "spyOn"]);
   const GLOBAL_HOSTS = new Set(["globalThis", "global", "window", "self"]);
 
   type MockBinding =
@@ -3075,9 +3152,10 @@ describe("policy static checks over tests/ and biome.json", () => {
         props: ReadonlyMap<string, MockBinding>;
         spreadBases?: readonly MockBinding[];
         arrayLength?: number;
+        hasSensitive: boolean;
       }
     | { kind: "fn"; label: string; returns: MockBinding }
-    | { kind: "other" };
+    | { kind: "other"; defined?: boolean; nonNullish?: boolean };
 
   function extractModuleSource(node: Node | null | undefined, valid: (specifier: string) => boolean): string | null {
     const inner = unwrapExpr(node);
@@ -3099,9 +3177,20 @@ describe("policy static checks over tests/ and biome.json", () => {
   function findInkMockViolations(entries: readonly { rel: string; text: string }[]): string[] {
     const violations: string[] = [];
     const otherBinding: MockBinding = { kind: "other" };
+    const safeNonNullish: MockBinding = { kind: "other", defined: true, nonNullish: true };
+
+    const isSensitiveMock = (value: MockBinding): boolean => {
+      if (value.kind === "other") return false;
+      if (value.kind === "object") return value.hasSensitive;
+      if (value.kind === "fn") return isSensitiveMock(value.returns);
+      return true;
+    };
+    const isDefinedMock = (value: MockBinding): boolean => (value.kind === "other" ? Boolean(value.defined) : true);
+    const isNonNullishMock = (value: MockBinding): boolean =>
+      value.kind === "other" ? Boolean(value.nonNullish) : true;
 
     const renameMockBinding = (value: MockBinding, label: string): MockBinding => {
-      if (value.kind === "other") return otherBinding;
+      if (value.kind === "other") return value;
       return { ...value, label };
     };
 
@@ -3160,7 +3249,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         if (inner.type === "Identifier") {
           const bound = lookupScopeBinding(scopes, inner.name);
-          if (bound) return bound.kind === "other" ? null : bound;
+          if (bound) return bound;
           if (MOCK_HOSTS.has(inner.name)) return { kind: "host", label: inner.name };
           return null;
         }
@@ -3197,12 +3286,21 @@ describe("policy static checks over tests/ and biome.json", () => {
               }
               return null;
             }
+            if (
+              prop &&
+              MOCK_DOUBLE_METHODS.has(prop) &&
+              classifyExpr(callee.object, scopes, resolveFnReturn)?.kind === "host"
+            ) {
+              return safeNonNullish;
+            }
           }
           return null;
         }
         if (inner.type === "ArrowFunctionExpression" || inner.type === "FunctionExpression") {
           const recorded = resolveFnReturn(inner);
-          return recorded ? { kind: "fn", label: "fn", returns: recorded } : null;
+          return recorded && isSensitiveMock(recorded)
+            ? { kind: "fn", label: "fn", returns: recorded }
+            : safeNonNullish;
         }
         if (inner.type === "ObjectExpression") {
           const props = new Map<string, MockBinding>();
@@ -3210,8 +3308,13 @@ describe("policy static checks over tests/ and biome.json", () => {
           for (const prop of inner.properties) {
             if (prop.type === "ObjectProperty") {
               const key = memberPropName(prop.key, prop.computed);
-              const val = key ? classifyExpr(prop.value, scopes, resolveFnReturn) : null;
-              if (key && val && val.kind !== "other") props.set(key, val);
+              if (!key) continue;
+              const val = classifyExpr(prop.value, scopes, resolveFnReturn);
+              if (val && (isSensitiveMock(val) || isDefinedMock(val))) {
+                props.set(key, val);
+              } else {
+                props.delete(key);
+              }
             } else if (prop.type === "SpreadElement") {
               const spreadClass = classifyExpr(prop.argument, scopes, resolveFnReturn);
               if (spreadClass?.kind === "object") {
@@ -3219,12 +3322,35 @@ describe("policy static checks over tests/ and biome.json", () => {
                 if (spreadClass.spreadBases) spreadBases.push(...spreadClass.spreadBases);
               } else if (spreadClass && (spreadClass.kind === "host" || spreadClass.kind === "namespace")) {
                 spreadBases.push(spreadClass);
+                for (const [k, existingVal] of props) {
+                  if (!isSensitiveMock(existingVal)) {
+                    const fromSpread = resolveMockProperty(spreadClass, k);
+                    if (fromSpread && isSensitiveMock(fromSpread)) props.delete(k);
+                  }
+                }
+              } else {
+                for (const [k, existingVal] of props) {
+                  if (!isSensitiveMock(existingVal)) props.delete(k);
+                }
               }
             }
           }
-          return props.size > 0 || spreadBases.length > 0
-            ? { kind: "object", label: "object", props, ...(spreadBases.length > 0 ? { spreadBases } : {}) }
-            : null;
+          let hasSensitive = spreadBases.length > 0;
+          if (!hasSensitive) {
+            for (const v of props.values()) {
+              if (isSensitiveMock(v)) {
+                hasSensitive = true;
+                break;
+              }
+            }
+          }
+          return {
+            kind: "object",
+            label: "object",
+            props,
+            ...(spreadBases.length > 0 ? { spreadBases } : {}),
+            hasSensitive,
+          };
         }
         if (inner.type === "ArrayExpression") {
           const props = new Map<string, MockBinding>();
@@ -3247,36 +3373,62 @@ describe("policy static checks over tests/ and biome.json", () => {
               break;
             }
             const val = classifyExpr(elem, scopes, resolveFnReturn);
-            if (val && val.kind !== "other") props.set(String(idx), val);
+            if (val && (isSensitiveMock(val) || isDefinedMock(val))) props.set(String(idx), val);
             idx += 1;
           }
-          return props.size > 0 ? { kind: "object", label: "array", props, arrayLength: idx } : null;
+          let hasSensitive = false;
+          for (const v of props.values()) {
+            if (isSensitiveMock(v)) {
+              hasSensitive = true;
+              break;
+            }
+          }
+          return { kind: "object", label: "array", props, arrayLength: idx, hasSensitive };
         }
         if (inner.type === "AssignmentExpression") {
           if (inner.operator === "=") return classifyExpr(inner.right, scopes, resolveFnReturn);
-          if (inner.operator === "??=" || inner.operator === "||=" || inner.operator === "&&=") {
-            return (
-              classifyExpr(inner.right, scopes, resolveFnReturn) ?? classifyExpr(inner.left, scopes, resolveFnReturn)
-            );
+          if (inner.operator === "??=") {
+            const left = classifyExpr(inner.left, scopes, resolveFnReturn);
+            if (left && (isSensitiveMock(left) || isNonNullishMock(left))) return left;
+            return classifyExpr(inner.right, scopes, resolveFnReturn);
+          }
+          if (inner.operator === "||=" || inner.operator === "&&=") {
+            const right = classifyExpr(inner.right, scopes, resolveFnReturn);
+            if (right && isSensitiveMock(right)) return right;
+            const left = classifyExpr(inner.left, scopes, resolveFnReturn);
+            return left && isSensitiveMock(left) ? left : null;
           }
         }
         if (inner.type === "LogicalExpression") {
-          return (
-            classifyExpr(inner.right, scopes, resolveFnReturn) ?? classifyExpr(inner.left, scopes, resolveFnReturn)
-          );
+          const left = classifyExpr(inner.left, scopes, resolveFnReturn);
+          if (inner.operator === "??") {
+            if (left && (isSensitiveMock(left) || isNonNullishMock(left))) return left;
+            return classifyExpr(inner.right, scopes, resolveFnReturn);
+          }
+          const right = classifyExpr(inner.right, scopes, resolveFnReturn);
+          if (right && isSensitiveMock(right)) return right;
+          return left && isSensitiveMock(left) ? left : null;
         }
         if (inner.type === "ConditionalExpression") {
-          return (
-            classifyExpr(inner.consequent, scopes, resolveFnReturn) ??
-            classifyExpr(inner.alternate, scopes, resolveFnReturn)
-          );
+          const cons = classifyExpr(inner.consequent, scopes, resolveFnReturn);
+          if (cons && isSensitiveMock(cons)) return cons;
+          const alt = classifyExpr(inner.alternate, scopes, resolveFnReturn);
+          if (alt && isSensitiveMock(alt)) return alt;
+          if (cons && alt && isDefinedMock(cons) && isDefinedMock(alt)) {
+            return { kind: "other", defined: true, nonNullish: isNonNullishMock(cons) && isNonNullishMock(alt) };
+          }
+          return null;
         }
+        const safeVal = classifySafeLiteralOrFn(inner);
+        if (safeVal) return { kind: "other", ...safeVal };
         return null;
       };
 
       walkScopedAst<MockBinding>(ast.program, {
         otherBinding,
-        isOther: (value) => value.kind === "other",
+        isSensitive: isSensitiveMock,
+        isDefined: isDefinedMock,
+        isNonNullish: isNonNullishMock,
         classifyExpr,
         resolveProperty: resolveMockProperty,
         renameBinding: renameMockBinding,
@@ -3350,9 +3502,10 @@ describe("policy static checks over tests/ and biome.json", () => {
         props: ReadonlyMap<string, TimerBinding>;
         spreadBases?: readonly TimerBinding[];
         arrayLength?: number;
+        hasSensitive: boolean;
       }
     | { kind: "fn"; label: string; returns: TimerBinding }
-    | { kind: "other" };
+    | { kind: "other"; defined?: boolean; nonNullish?: boolean };
 
   type ForwardingSpyInfo = {
     timerName: string;
@@ -3441,9 +3594,20 @@ describe("policy static checks over tests/ and biome.json", () => {
   function findDirectSleepViolations(entries: readonly { rel: string; text: string }[]): string[] {
     const violations: string[] = [];
     const otherBinding: TimerBinding = { kind: "other" };
+    const safeNonNullish: TimerBinding = { kind: "other", defined: true, nonNullish: true };
+
+    const isSensitiveTimer = (value: TimerBinding): boolean => {
+      if (value.kind === "other") return false;
+      if (value.kind === "object") return value.hasSensitive;
+      if (value.kind === "fn") return isSensitiveTimer(value.returns);
+      return true;
+    };
+    const isDefinedTimer = (value: TimerBinding): boolean => (value.kind === "other" ? Boolean(value.defined) : true);
+    const isNonNullishTimer = (value: TimerBinding): boolean =>
+      value.kind === "other" ? Boolean(value.nonNullish) : true;
 
     const renameTimerBinding = (value: TimerBinding, label: string): TimerBinding => {
-      if (value.kind === "other") return otherBinding;
+      if (value.kind === "other") return value;
       if (value.kind === "timer") {
         return {
           ...value,
@@ -3541,7 +3705,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         if (inner.type === "Identifier") {
           const bound = lookupScopeBinding(scopes, inner.name);
-          if (bound) return bound.kind === "other" ? null : bound;
+          if (bound) return bound;
           if (TIMER_CALL_NAMES.has(inner.name)) {
             return { kind: "timer", label: inner.name, timerName: inner.name, source: "global" };
           }
@@ -3572,12 +3736,21 @@ describe("policy static checks over tests/ and biome.json", () => {
               }
               return null;
             }
+            if (
+              prop &&
+              MOCK_DOUBLE_METHODS.has(prop) &&
+              classifyTimerExpr(callee.object, scopes, resolveFnReturn)?.kind === "mockHost"
+            ) {
+              return safeNonNullish;
+            }
           }
           return null;
         }
         if (inner.type === "ArrowFunctionExpression" || inner.type === "FunctionExpression") {
           const recorded = resolveFnReturn(inner);
-          return recorded ? { kind: "fn", label: "fn", returns: recorded } : null;
+          return recorded && isSensitiveTimer(recorded)
+            ? { kind: "fn", label: "fn", returns: recorded }
+            : safeNonNullish;
         }
         if (inner.type === "ObjectExpression") {
           const props = new Map<string, TimerBinding>();
@@ -3585,8 +3758,13 @@ describe("policy static checks over tests/ and biome.json", () => {
           for (const prop of inner.properties) {
             if (prop.type === "ObjectProperty") {
               const key = memberPropName(prop.key, prop.computed);
-              const val = key ? classifyTimerExpr(prop.value, scopes, resolveFnReturn) : null;
-              if (key && val && val.kind !== "other") props.set(key, val);
+              if (!key) continue;
+              const val = classifyTimerExpr(prop.value, scopes, resolveFnReturn);
+              if (val && (isSensitiveTimer(val) || isDefinedTimer(val))) {
+                props.set(key, val);
+              } else {
+                props.delete(key);
+              }
             } else if (prop.type === "SpreadElement") {
               const spreadClass = classifyTimerExpr(prop.argument, scopes, resolveFnReturn);
               if (spreadClass?.kind === "object") {
@@ -3602,12 +3780,35 @@ describe("policy static checks over tests/ and biome.json", () => {
                   spreadClass.kind === "mockHost")
               ) {
                 spreadBases.push(spreadClass);
+                for (const [k, existingVal] of props) {
+                  if (!isSensitiveTimer(existingVal)) {
+                    const fromSpread = resolveTimerProperty(spreadClass, k);
+                    if (fromSpread && isSensitiveTimer(fromSpread)) props.delete(k);
+                  }
+                }
+              } else {
+                for (const [k, existingVal] of props) {
+                  if (!isSensitiveTimer(existingVal)) props.delete(k);
+                }
               }
             }
           }
-          return props.size > 0 || spreadBases.length > 0
-            ? { kind: "object", label: "object", props, ...(spreadBases.length > 0 ? { spreadBases } : {}) }
-            : null;
+          let hasSensitive = spreadBases.length > 0;
+          if (!hasSensitive) {
+            for (const v of props.values()) {
+              if (isSensitiveTimer(v)) {
+                hasSensitive = true;
+                break;
+              }
+            }
+          }
+          return {
+            kind: "object",
+            label: "object",
+            props,
+            ...(spreadBases.length > 0 ? { spreadBases } : {}),
+            hasSensitive,
+          };
         }
         if (inner.type === "ArrayExpression") {
           const props = new Map<string, TimerBinding>();
@@ -3630,38 +3831,62 @@ describe("policy static checks over tests/ and biome.json", () => {
               break;
             }
             const val = classifyTimerExpr(elem, scopes, resolveFnReturn);
-            if (val && val.kind !== "other") props.set(String(idx), val);
+            if (val && (isSensitiveTimer(val) || isDefinedTimer(val))) props.set(String(idx), val);
             idx += 1;
           }
-          return props.size > 0 ? { kind: "object", label: "array", props, arrayLength: idx } : null;
+          let hasSensitive = false;
+          for (const v of props.values()) {
+            if (isSensitiveTimer(v)) {
+              hasSensitive = true;
+              break;
+            }
+          }
+          return { kind: "object", label: "array", props, arrayLength: idx, hasSensitive };
         }
         if (inner.type === "AssignmentExpression") {
           if (inner.operator === "=") return classifyTimerExpr(inner.right, scopes, resolveFnReturn);
-          if (inner.operator === "??=" || inner.operator === "||=" || inner.operator === "&&=") {
-            return (
-              classifyTimerExpr(inner.right, scopes, resolveFnReturn) ??
-              classifyTimerExpr(inner.left, scopes, resolveFnReturn)
-            );
+          if (inner.operator === "??=") {
+            const left = classifyTimerExpr(inner.left, scopes, resolveFnReturn);
+            if (left && (isSensitiveTimer(left) || isNonNullishTimer(left))) return left;
+            return classifyTimerExpr(inner.right, scopes, resolveFnReturn);
+          }
+          if (inner.operator === "||=" || inner.operator === "&&=") {
+            const right = classifyTimerExpr(inner.right, scopes, resolveFnReturn);
+            if (right && isSensitiveTimer(right)) return right;
+            const left = classifyTimerExpr(inner.left, scopes, resolveFnReturn);
+            return left && isSensitiveTimer(left) ? left : null;
           }
         }
         if (inner.type === "LogicalExpression") {
-          return (
-            classifyTimerExpr(inner.right, scopes, resolveFnReturn) ??
-            classifyTimerExpr(inner.left, scopes, resolveFnReturn)
-          );
+          const left = classifyTimerExpr(inner.left, scopes, resolveFnReturn);
+          if (inner.operator === "??") {
+            if (left && (isSensitiveTimer(left) || isNonNullishTimer(left))) return left;
+            return classifyTimerExpr(inner.right, scopes, resolveFnReturn);
+          }
+          const right = classifyTimerExpr(inner.right, scopes, resolveFnReturn);
+          if (right && isSensitiveTimer(right)) return right;
+          return left && isSensitiveTimer(left) ? left : null;
         }
         if (inner.type === "ConditionalExpression") {
-          return (
-            classifyTimerExpr(inner.consequent, scopes, resolveFnReturn) ??
-            classifyTimerExpr(inner.alternate, scopes, resolveFnReturn)
-          );
+          const cons = classifyTimerExpr(inner.consequent, scopes, resolveFnReturn);
+          if (cons && isSensitiveTimer(cons)) return cons;
+          const alt = classifyTimerExpr(inner.alternate, scopes, resolveFnReturn);
+          if (alt && isSensitiveTimer(alt)) return alt;
+          if (cons && alt && isDefinedTimer(cons) && isDefinedTimer(alt)) {
+            return { kind: "other", defined: true, nonNullish: isNonNullishTimer(cons) && isNonNullishTimer(alt) };
+          }
+          return null;
         }
+        const safeVal = classifySafeLiteralOrFn(inner);
+        if (safeVal) return { kind: "other", ...safeVal };
         return null;
       };
 
       walkScopedAst<TimerBinding>(ast.program, {
         otherBinding,
-        isOther: (value) => value.kind === "other",
+        isSensitive: isSensitiveTimer,
+        isDefined: isDefinedTimer,
+        isNonNullish: isNonNullishTimer,
         classifyExpr: classifyTimerExpr,
         resolveProperty: resolveTimerProperty,
         renameBinding: renameTimerBinding,
@@ -4001,6 +4226,17 @@ describe("policy static checks over tests/ and biome.json", () => {
             '  spreadNs.vi.mock("ink", () => ({}));',
             "  const { fallbackMock = vi.mock } = {};",
             '  fallbackMock("ink", () => ({}));',
+            "  const { undefMock = vi.mock } = { undefMock: undefined };",
+            '  undefMock("ink", () => ({}));',
+            "  const { voidMock = vi.mock } = { voidMock: void 0 };",
+            '  voidMock("ink", () => ({}));',
+            "  let nullMock: any = null;",
+            "  nullMock ??= vi.mock;",
+            '  nullMock("ink", () => ({}));',
+            "  let clearedMock: any = vi.fn();",
+            "  beforeEach(() => { clearedMock = undefined; });",
+            "  clearedMock ??= vi.doMock;",
+            '  clearedMock("ink", () => ({}));',
             '  const withParamDefault = (_x = vi.doMock("ink", () => ({}))) => {};',
             "  void [mock, ignored, computedVal, withParamDefault];",
             "}",
@@ -4033,6 +4269,10 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/walker-ink.test.tsx -> spreadVi.doMock("ink")',
         'ui/walker-ink.test.tsx -> spreadNs.vi.mock("ink")',
         'ui/walker-ink.test.tsx -> fallbackMock("ink")',
+        'ui/walker-ink.test.tsx -> undefMock("ink")',
+        'ui/walker-ink.test.tsx -> voidMock("ink")',
+        'ui/walker-ink.test.tsx -> nullMock("ink")',
+        'ui/walker-ink.test.tsx -> clearedMock("ink")',
         'ui/walker-ink.test.tsx -> vi.doMock("ink")',
       ],
     },
@@ -4095,6 +4335,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             'export function shadowedBlock() { const vi = { mock: (_m: string) => {} }; vi.mock("ink"); }',
             'export function shadowedAlias(v: { mock: (m: string) => void }) { v.mock("ink"); }',
             'export function straightLineOverwrite() { let alias: any = vi; alias = { mock: (_m: string) => {} }; alias.mock("ink"); }',
+            'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); }',
             '// vi.mock("ink")',
             '/* vi.doMock("ink-testing-library") */',
             "const note = 'vi.mock(\"ink\")';",
@@ -4212,6 +4453,24 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  await spreadTimers.promises.setTimeout(1);",
             "  const spreadTp = { ...tp };",
             "  await spreadTp.setTimeout(1);",
+            "  const { missingSchedule = setTimeout } = {};",
+            "  missingSchedule(() => {}, 1);",
+            "  const { undefSchedule = setTimeout } = { undefSchedule: undefined };",
+            "  undefSchedule(() => {}, 1);",
+            "  const { voidSchedule = setTimeout } = { voidSchedule: void 0 };",
+            "  voidSchedule(() => {}, 1);",
+            "  const [missingArrSchedule = setTimeout] = [];",
+            "  missingArrSchedule(() => {}, 1);",
+            "  let undefTimer: any = undefined;",
+            "  undefTimer ??= setTimeout;",
+            "  undefTimer(() => {}, 1);",
+            "  let nullTimer: any = null;",
+            "  nullTimer ??= setInterval;",
+            "  nullTimer(() => {}, 1);",
+            "  let clearedTimer: any = vi.fn();",
+            "  beforeEach(() => { clearedTimer = undefined; });",
+            "  clearedTimer ??= setTimeout;",
+            "  clearedTimer(() => {}, 1);",
             "  const withParamTimer = (t = setTimeout) => t(() => {}, 1);",
             "  void [handle, computedTimer, withParamTimer];",
             "}",
@@ -4234,6 +4493,13 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/walker-sleep.test.tsx -> direct spreadGlobal.setTimeout",
         "ui/walker-sleep.test.tsx -> direct spreadTimers.promises.setTimeout",
         "ui/walker-sleep.test.tsx -> direct spreadTp.setTimeout",
+        "ui/walker-sleep.test.tsx -> direct missingSchedule",
+        "ui/walker-sleep.test.tsx -> direct undefSchedule",
+        "ui/walker-sleep.test.tsx -> direct voidSchedule",
+        "ui/walker-sleep.test.tsx -> direct missingArrSchedule",
+        "ui/walker-sleep.test.tsx -> direct undefTimer",
+        "ui/walker-sleep.test.tsx -> direct nullTimer",
+        "ui/walker-sleep.test.tsx -> direct clearedTimer",
         "ui/walker-sleep.test.tsx -> direct t",
       ],
     },
@@ -4384,6 +4650,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             "export function withLocalFn() { function setTimeout() {} setTimeout(); }",
             "export function withShadowedGlobal(globalThis: { setTimeout: () => void }) { globalThis.setTimeout(); }",
             "export function straightLineOverwrite() { let alias: any = setTimeout; alias = () => {}; alias(() => {}, 1); }",
+            "export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); }",
             "// setTimeout(() => {}, 50)",
             "/* setInterval(() => {}, 100) */",
             'const childCode = "setTimeout(() => {}, 30000); setInterval(() => {}, 1000);";',
