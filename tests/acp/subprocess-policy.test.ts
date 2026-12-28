@@ -2592,9 +2592,12 @@ describe("policy static checks over tests/ and biome.json", () => {
   }
 
   function memberPropName(node: Node, computed: boolean): string | null {
-    if (!computed && node.type === "Identifier") return node.name;
-    if (computed) return evalStaticString(node);
-    return null;
+    if (!computed) {
+      if (node.type === "Identifier") return node.name;
+      if (node.type === "StringLiteral") return node.value;
+      return null;
+    }
+    return evalStaticString(node);
   }
 
   function parseFileAst(text: string, rel: string) {
@@ -2628,53 +2631,37 @@ describe("policy static checks over tests/ and biome.json", () => {
     scopes[scopes.length - 1]!.bindings.set(name, value);
   }
 
-  function collectPatternNames(node: Node | null | undefined, out: string[]): void {
-    if (!node) return;
-    switch (node.type) {
-      case "Identifier":
-        out.push(node.name);
+  function assignScopeBinding<T>(scopes: readonly LexicalScope<T>[], name: string, value: T, isOther: boolean): void {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      const bindings = scopes[i]!.bindings;
+      if (bindings.has(name)) {
+        bindings.set(name, value);
         return;
-      case "AssignmentPattern":
-        collectPatternNames(node.left, out);
-        return;
-      case "RestElement":
-        collectPatternNames(node.argument, out);
-        return;
-      case "TSParameterProperty":
-        collectPatternNames(node.parameter, out);
-        return;
-      case "ArrayPattern":
-        for (const elem of node.elements) collectPatternNames(elem, out);
-        return;
-      case "ObjectPattern":
-        for (const prop of node.properties) {
-          if (prop.type === "RestElement") collectPatternNames(prop.argument, out);
-          else collectPatternNames(prop.value, out);
-        }
-        return;
+      }
+    }
+    if (!isOther) {
+      scopes[scopes.length - 1]!.bindings.set(name, value);
     }
   }
+
+  type PatternBindMode = { kind: "define"; hoisted: boolean } | { kind: "assign"; operator: string };
 
   function walkScopedAst<T>(
     program: Node,
     hooks: {
       otherBinding: T;
+      isOther: (value: T) => boolean;
+      classifyExpr: (node: Node | null | undefined, scopes: readonly LexicalScope<T>[]) => T | null;
+      resolveProperty: (value: T, propName: string) => T | null;
+      renameBinding: (value: T, name: string) => T;
       bindImport: (node: Extract<Node, { type: "ImportDeclaration" }>, scopes: LexicalScope<T>[]) => void;
-      bindDeclarator: (
-        node: Extract<Node, { type: "VariableDeclarator" }>,
-        hoisted: boolean,
-        scopes: LexicalScope<T>[],
-      ) => void;
+      recordFunctionReturn?: (fnNode: Node, value: T | null) => void;
       onEnter?: (node: Node, scopes: LexicalScope<T>[]) => void;
       onExit?: (node: Node, scopes: LexicalScope<T>[]) => void;
     },
   ): void {
     const scopes: LexicalScope<T>[] = [];
-    const bindNamesAsOther = (node: Node | null | undefined, hoisted = false) => {
-      const names: string[] = [];
-      collectPatternNames(node, names);
-      for (const name of names) defineScopeBinding(scopes, name, hooks.otherBinding, hoisted);
-    };
+    const functionStack: Array<{ node: Node; returnValue: T | null }> = [];
 
     const prebindStatements = (stmts: readonly Node[]) => {
       for (const stmt of stmts) {
@@ -2685,6 +2672,65 @@ describe("policy static checks over tests/ and biome.json", () => {
         } else if (stmt.type === "ClassDeclaration" && stmt.id?.name) {
           defineScopeBinding(scopes, stmt.id.name, hooks.otherBinding);
         }
+      }
+    };
+
+    const bindOrAssignPattern = (pattern: Node | null | undefined, value: T | null, mode: PatternBindMode): void => {
+      if (!pattern) return;
+      if (pattern.type === "TSParameterProperty") {
+        bindOrAssignPattern(pattern.parameter, value, mode);
+        return;
+      }
+      if (pattern.type === "Identifier") {
+        const next = value && !hooks.isOther(value) ? hooks.renameBinding(value, pattern.name) : hooks.otherBinding;
+        if (mode.kind === "define") {
+          defineScopeBinding(scopes, pattern.name, next, mode.hoisted);
+        } else if (mode.operator === "=") {
+          assignScopeBinding(scopes, pattern.name, next, hooks.isOther(next));
+        } else if (!hooks.isOther(next)) {
+          assignScopeBinding(scopes, pattern.name, next, false);
+        }
+        return;
+      }
+      if (pattern.type === "AssignmentPattern") {
+        walk(pattern.right);
+        const fallback = !value || hooks.isOther(value) ? hooks.classifyExpr(pattern.right, scopes) : value;
+        bindOrAssignPattern(pattern.left, fallback, mode);
+        return;
+      }
+      if (pattern.type === "ObjectPattern") {
+        for (const prop of pattern.properties) {
+          if (prop.type === "RestElement") {
+            bindOrAssignPattern(prop.argument, null, mode);
+            continue;
+          }
+          if (prop.computed) walk(prop.key);
+          const propName = memberPropName(prop.key, prop.computed);
+          const propBinding =
+            propName && value && !hooks.isOther(value) ? hooks.resolveProperty(value, propName) : null;
+          bindOrAssignPattern(prop.value, propBinding, mode);
+        }
+        return;
+      }
+      if (pattern.type === "ArrayPattern") {
+        for (let i = 0; i < pattern.elements.length; i += 1) {
+          const elem = pattern.elements[i];
+          if (!elem) continue;
+          if (elem.type === "RestElement") {
+            bindOrAssignPattern(elem.argument, null, mode);
+            continue;
+          }
+          const elemBinding = value && !hooks.isOther(value) ? hooks.resolveProperty(value, String(i)) : null;
+          bindOrAssignPattern(elem, elemBinding, mode);
+        }
+        return;
+      }
+      if (pattern.type === "RestElement") {
+        bindOrAssignPattern(pattern.argument, null, mode);
+        return;
+      }
+      if (mode.kind === "assign") {
+        walk(pattern);
       }
     };
 
@@ -2732,24 +2778,51 @@ describe("policy static checks over tests/ and biome.json", () => {
         node.type === "ObjectMethod" ||
         node.type === "ClassMethod"
       ) {
+        if ((node.type === "ObjectMethod" || node.type === "ClassMethod") && node.computed) {
+          walk(node.key);
+        }
         hooks.onEnter?.(node, scopes);
         scopes.push({ kind: "function", bindings: new Map() });
+        const fnFrame = { node, returnValue: null as T | null };
+        functionStack.push(fnFrame);
         if (node.type === "FunctionExpression" && node.id?.name) {
           defineScopeBinding(scopes, node.id.name, hooks.otherBinding);
         }
         for (const param of node.params) {
-          bindNamesAsOther(param);
+          bindOrAssignPattern(param, null, { kind: "define", hoisted: false });
         }
-        walkChildren(node, new Set(["id"]));
+        if (node.type === "ArrowFunctionExpression" && node.body.type !== "BlockStatement") {
+          walk(node.body);
+          fnFrame.returnValue = hooks.classifyExpr(node.body, scopes);
+        } else {
+          walkChildren(node, new Set(["id", "params", "key"]));
+        }
+        functionStack.pop();
+        hooks.recordFunctionReturn?.(node, fnFrame.returnValue);
         scopes.pop();
+        hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "ReturnStatement") {
+        hooks.onEnter?.(node, scopes);
+        walkChildren(node);
+        const currentFn = functionStack[functionStack.length - 1];
+        if (currentFn && node.argument) {
+          const retClass = hooks.classifyExpr(node.argument, scopes);
+          if (retClass && !hooks.isOther(retClass)) {
+            currentFn.returnValue = retClass;
+          }
+        }
         hooks.onExit?.(node, scopes);
         return;
       }
       if (node.type === "CatchClause") {
         hooks.onEnter?.(node, scopes);
         scopes.push({ kind: "block", bindings: new Map() });
-        if (node.param) bindNamesAsOther(node.param);
-        walkChildren(node);
+        if (node.param) {
+          bindOrAssignPattern(node.param, null, { kind: "define", hoisted: false });
+        }
+        walkChildren(node, new Set(["param"]));
         scopes.pop();
         hooks.onExit?.(node, scopes);
         return;
@@ -2773,8 +2846,21 @@ describe("policy static checks over tests/ and biome.json", () => {
         for (const decl of node.declarations) {
           hooks.onEnter?.(decl, scopes);
           walk(decl.init);
-          hooks.bindDeclarator(decl, hoisted, scopes);
+          const initClass = hooks.classifyExpr(decl.init, scopes);
+          bindOrAssignPattern(decl.id, initClass, { kind: "define", hoisted });
           hooks.onExit?.(decl, scopes);
+        }
+        hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "AssignmentExpression") {
+        hooks.onEnter?.(node, scopes);
+        if (node.operator === "=" || node.operator === "??=" || node.operator === "||=" || node.operator === "&&=") {
+          walk(node.right);
+          const rhsClass = hooks.classifyExpr(node.right, scopes);
+          bindOrAssignPattern(node.left, rhsClass, { kind: "assign", operator: node.operator });
+        } else {
+          walkChildren(node);
         }
         hooks.onExit?.(node, scopes);
         return;
@@ -2805,6 +2891,8 @@ describe("policy static checks over tests/ and biome.json", () => {
     | { kind: "namespace"; label: string }
     | { kind: "host"; label: string }
     | { kind: "method"; label: string; method: string }
+    | { kind: "object"; label: string; props: ReadonlyMap<string, MockBinding> }
+    | { kind: "fn"; label: string; returns: MockBinding }
     | { kind: "other" };
 
   function extractModuleSource(node: Node | null | undefined, valid: (specifier: string) => boolean): string | null {
@@ -2828,103 +2916,146 @@ describe("policy static checks over tests/ and biome.json", () => {
     const violations: string[] = [];
     const otherBinding: MockBinding = { kind: "other" };
 
-    const classifyExpr = (
-      node: Node | null | undefined,
-      scopes: readonly LexicalScope<MockBinding>[],
-    ): MockBinding | null => {
-      const inner = unwrapExpr(node);
-      if (!inner) return null;
-      const dynamicMod = extractModuleSource(inner, (s) => MOCK_MODULES.has(s));
-      if (dynamicMod !== null) {
-        const label =
-          inner.type === "AwaitExpression"
-            ? `import(${JSON.stringify(dynamicMod)})`
-            : `require(${JSON.stringify(dynamicMod)})`;
-        return { kind: "namespace", label };
-      }
-      if (inner.type === "Identifier") {
-        const bound = lookupScopeBinding(scopes, inner.name);
-        if (bound) return bound.kind === "other" ? null : bound;
-        if (MOCK_HOSTS.has(inner.name)) return { kind: "host", label: inner.name };
+    const renameMockBinding = (value: MockBinding, label: string): MockBinding => {
+      if (value.kind === "other") return otherBinding;
+      return { ...value, label };
+    };
+
+    const resolveMockProperty = (value: MockBinding, prop: string): MockBinding | null => {
+      if (value.kind === "namespace") {
+        if (prop === "default") return { kind: "namespace", label: `${value.label}.default` };
+        if (MOCK_HOSTS.has(prop)) return { kind: "host", label: `${value.label}.${prop}` };
         return null;
       }
-      if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
-        const prop = memberPropName(inner.property, inner.computed);
-        if (!prop) return null;
-        const obj = unwrapExpr(inner.object);
-        const objClass = classifyExpr(obj, scopes);
-        if (objClass?.kind === "namespace" && MOCK_HOSTS.has(prop)) {
-          return { kind: "host", label: `${objClass.label}.${prop}` };
+      if (value.kind === "host") {
+        if (MOCK_MODULE_METHODS.has(prop)) {
+          return { kind: "method", label: `${value.label}.${prop}`, method: prop };
         }
-        if (
-          obj?.type === "Identifier" &&
-          GLOBAL_HOSTS.has(obj.name) &&
-          lookupScopeBinding(scopes, obj.name) === undefined &&
-          MOCK_HOSTS.has(prop)
-        ) {
-          return { kind: "host", label: `${obj.name}.${prop}` };
-        }
-        if (objClass?.kind === "host" && MOCK_MODULE_METHODS.has(prop)) {
-          return { kind: "method", label: `${objClass.label}.${prop}`, method: prop };
-        }
+        return null;
+      }
+      if (value.kind === "object") {
+        const member = value.props.get(prop);
+        return member ? renameMockBinding(member, `${value.label}.${prop}`) : null;
       }
       return null;
     };
 
-    const bindMockPattern = (
-      pattern: Node | null | undefined,
-      value: MockBinding | null,
-      hoisted: boolean,
-      scopes: LexicalScope<MockBinding>[],
-    ): void => {
-      if (!pattern) return;
-      if (pattern.type === "Identifier") {
-        if (!value || value.kind === "other") {
-          defineScopeBinding(scopes, pattern.name, otherBinding, hoisted);
-        } else if (value.kind === "method") {
-          defineScopeBinding(
-            scopes,
-            pattern.name,
-            { kind: "method", label: pattern.name, method: value.method },
-            hoisted,
-          );
-        } else {
-          defineScopeBinding(scopes, pattern.name, { kind: value.kind, label: pattern.name }, hoisted);
-        }
-        return;
-      }
-      if (pattern.type === "AssignmentPattern") {
-        bindMockPattern(pattern.left, value, hoisted, scopes);
-        return;
-      }
-      if (pattern.type === "ObjectPattern") {
-        for (const prop of pattern.properties) {
-          if (prop.type === "RestElement") {
-            const names: string[] = [];
-            collectPatternNames(prop.argument, names);
-            for (const name of names) defineScopeBinding(scopes, name, otherBinding, hoisted);
-            continue;
-          }
-          const propName = memberPropName(prop.key, prop.computed);
-          let propBinding: MockBinding | null = null;
-          if (propName && value?.kind === "namespace" && MOCK_HOSTS.has(propName)) {
-            propBinding = { kind: "host", label: propName };
-          } else if (propName && value?.kind === "host" && MOCK_MODULE_METHODS.has(propName)) {
-            propBinding = { kind: "method", label: propName, method: propName };
-          }
-          bindMockPattern(prop.value, propBinding, hoisted, scopes);
-        }
-        return;
-      }
-      const names: string[] = [];
-      collectPatternNames(pattern, names);
-      for (const name of names) defineScopeBinding(scopes, name, otherBinding, hoisted);
-    };
-
     for (const { rel, text } of entries) {
       const ast = parseFileAst(text, rel);
+      const fnReturnBindings = new WeakMap<Node, MockBinding>();
+
+      const classifyExpr = (
+        node: Node | null | undefined,
+        scopes: readonly LexicalScope<MockBinding>[],
+      ): MockBinding | null => {
+        const inner = unwrapExpr(node);
+        if (!inner) return null;
+        const dynamicMod = extractModuleSource(inner, (s) => MOCK_MODULES.has(s));
+        if (dynamicMod !== null) {
+          const label =
+            inner.type === "AwaitExpression"
+              ? `import(${JSON.stringify(dynamicMod)})`
+              : `require(${JSON.stringify(dynamicMod)})`;
+          return { kind: "namespace", label };
+        }
+        if (inner.type === "AwaitExpression") {
+          const awaited = unwrapExpr(inner.argument);
+          if (awaited && (awaited.type === "CallExpression" || awaited.type === "OptionalCallExpression")) {
+            return classifyExpr(awaited, scopes);
+          }
+          return null;
+        }
+        if (inner.type === "Identifier") {
+          const bound = lookupScopeBinding(scopes, inner.name);
+          if (bound) return bound.kind === "other" ? null : bound;
+          if (MOCK_HOSTS.has(inner.name)) return { kind: "host", label: inner.name };
+          return null;
+        }
+        if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
+          const prop = memberPropName(inner.property, inner.computed);
+          if (!prop) return null;
+          const obj = unwrapExpr(inner.object);
+          const objClass = classifyExpr(obj, scopes);
+          if (objClass) return resolveMockProperty(objClass, prop);
+          if (
+            obj?.type === "Identifier" &&
+            GLOBAL_HOSTS.has(obj.name) &&
+            lookupScopeBinding(scopes, obj.name) === undefined &&
+            MOCK_HOSTS.has(prop)
+          ) {
+            return { kind: "host", label: `${obj.name}.${prop}` };
+          }
+          return null;
+        }
+        if (inner.type === "CallExpression" || inner.type === "OptionalCallExpression") {
+          const callee = unwrapExpr(inner.callee);
+          if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
+            const prop = memberPropName(callee.property, callee.computed);
+            if (prop === "hoisted" && classifyExpr(callee.object, scopes)?.kind === "host") {
+              const callback = unwrapExpr(inner.arguments[0]);
+              if (!callback) return null;
+              const recorded = fnReturnBindings.get(callback);
+              if (recorded) return recorded;
+              const cbClass = classifyExpr(callback, scopes);
+              return cbClass?.kind === "fn" ? cbClass.returns : null;
+            }
+          }
+          return null;
+        }
+        if (inner.type === "ArrowFunctionExpression" || inner.type === "FunctionExpression") {
+          const recorded = fnReturnBindings.get(inner);
+          return recorded ? { kind: "fn", label: "fn", returns: recorded } : null;
+        }
+        if (inner.type === "ObjectExpression") {
+          const props = new Map<string, MockBinding>();
+          for (const prop of inner.properties) {
+            if (prop.type === "ObjectProperty") {
+              const key = memberPropName(prop.key, prop.computed);
+              const val = key ? classifyExpr(prop.value, scopes) : null;
+              if (key && val && val.kind !== "other") props.set(key, val);
+            } else if (prop.type === "SpreadElement") {
+              const spreadClass = classifyExpr(prop.argument, scopes);
+              if (spreadClass?.kind === "object") {
+                for (const [k, v] of spreadClass.props) props.set(k, v);
+              }
+            }
+          }
+          return props.size > 0 ? { kind: "object", label: "object", props } : null;
+        }
+        if (inner.type === "ArrayExpression") {
+          const props = new Map<string, MockBinding>();
+          for (let i = 0; i < inner.elements.length; i += 1) {
+            const elem = inner.elements[i];
+            if (!elem || elem.type === "SpreadElement") continue;
+            const val = classifyExpr(elem, scopes);
+            if (val && val.kind !== "other") props.set(String(i), val);
+          }
+          return props.size > 0 ? { kind: "object", label: "array", props } : null;
+        }
+        if (inner.type === "AssignmentExpression") {
+          if (inner.operator === "=") return classifyExpr(inner.right, scopes);
+          if (inner.operator === "??=" || inner.operator === "||=" || inner.operator === "&&=") {
+            return classifyExpr(inner.right, scopes) ?? classifyExpr(inner.left, scopes);
+          }
+        }
+        if (inner.type === "LogicalExpression") {
+          return classifyExpr(inner.right, scopes) ?? classifyExpr(inner.left, scopes);
+        }
+        if (inner.type === "ConditionalExpression") {
+          return classifyExpr(inner.consequent, scopes) ?? classifyExpr(inner.alternate, scopes);
+        }
+        return null;
+      };
+
       walkScopedAst<MockBinding>(ast.program, {
         otherBinding,
+        isOther: (value) => value.kind === "other",
+        classifyExpr,
+        resolveProperty: resolveMockProperty,
+        renameBinding: renameMockBinding,
+        recordFunctionReturn(fnNode, value) {
+          if (value && value.kind !== "other") fnReturnBindings.set(fnNode, value);
+        },
         bindImport(stmt, scopes) {
           const isMockModule = MOCK_MODULES.has(stmt.source.value);
           for (const spec of stmt.specifiers) {
@@ -2943,10 +3074,6 @@ describe("policy static checks over tests/ and biome.json", () => {
               defineScopeBinding(scopes, spec.local.name, { kind: "namespace", label: spec.local.name });
             }
           }
-        },
-        bindDeclarator(decl, hoisted, scopes) {
-          const initClass = classifyExpr(decl.init, scopes);
-          bindMockPattern(decl.id, initClass, hoisted, scopes);
         },
         onEnter(node, scopes) {
           if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return;
@@ -2978,7 +3105,14 @@ describe("policy static checks over tests/ and biome.json", () => {
   const TIMER_MODULE_RE = /^(?:node:)?timers(?:\/promises)?$/;
   const SPY_IMPL_METHODS = new Set(["mockImplementation", "mockImplementationOnce"]);
 
-  type TimerBinding = { kind: "namespace"; label: string } | { kind: "timer"; label: string } | { kind: "other" };
+  type TimerBinding =
+    | { kind: "namespace"; label: string }
+    | { kind: "timer"; label: string }
+    | { kind: "mockNs"; label: string }
+    | { kind: "mockHost"; label: string }
+    | { kind: "object"; label: string; props: ReadonlyMap<string, TimerBinding> }
+    | { kind: "fn"; label: string; returns: TimerBinding }
+    | { kind: "other" };
 
   function isTimerSpyImplementationCall(node: Node, scopes: readonly LexicalScope<TimerBinding>[]): boolean {
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return false;
@@ -3010,76 +3144,26 @@ describe("policy static checks over tests/ and biome.json", () => {
     const violations: string[] = [];
     const otherBinding: TimerBinding = { kind: "other" };
 
-    const classifyTimerExpr = (
-      node: Node | null | undefined,
-      scopes: readonly LexicalScope<TimerBinding>[],
-    ): TimerBinding | null => {
-      const inner = unwrapExpr(node);
-      if (!inner) return null;
-      const dynamicMod = extractModuleSource(inner, (s) => TIMER_MODULE_RE.test(s));
-      if (dynamicMod !== null) {
-        return {
-          kind: "namespace",
-          label: inner.type === "AwaitExpression" ? "import(timers)" : "require(timers)",
-        };
-      }
-      if (inner.type === "Identifier") {
-        const bound = lookupScopeBinding(scopes, inner.name);
-        if (bound) return bound.kind === "other" ? null : bound;
-        if (TIMER_CALL_NAMES.has(inner.name)) return { kind: "timer", label: inner.name };
-        if (GLOBAL_HOSTS.has(inner.name)) return { kind: "namespace", label: inner.name };
-        return null;
-      }
-      if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
-        const prop = memberPropName(inner.property, inner.computed);
-        if (!prop || !TIMER_CALL_NAMES.has(prop)) return null;
-        const objClass = classifyTimerExpr(inner.object, scopes);
-        if (objClass?.kind === "namespace") {
-          return { kind: "timer", label: `${objClass.label}.${prop}` };
-        }
-      }
-      return null;
+    const renameTimerBinding = (value: TimerBinding, label: string): TimerBinding => {
+      if (value.kind === "other") return otherBinding;
+      return { ...value, label };
     };
 
-    const bindTimerPattern = (
-      pattern: Node | null | undefined,
-      value: TimerBinding | null,
-      hoisted: boolean,
-      scopes: LexicalScope<TimerBinding>[],
-    ): void => {
-      if (!pattern) return;
-      if (pattern.type === "Identifier") {
-        if (!value || value.kind === "other") {
-          defineScopeBinding(scopes, pattern.name, otherBinding, hoisted);
-        } else {
-          defineScopeBinding(scopes, pattern.name, { kind: value.kind, label: pattern.name }, hoisted);
-        }
-        return;
+    const resolveTimerProperty = (value: TimerBinding, prop: string): TimerBinding | null => {
+      if (value.kind === "namespace") {
+        if (TIMER_CALL_NAMES.has(prop)) return { kind: "timer", label: `${value.label}.${prop}` };
+        return null;
       }
-      if (pattern.type === "AssignmentPattern") {
-        bindTimerPattern(pattern.left, value, hoisted, scopes);
-        return;
+      if (value.kind === "mockNs") {
+        if (prop === "default") return { kind: "mockNs", label: `${value.label}.default` };
+        if (MOCK_HOSTS.has(prop)) return { kind: "mockHost", label: `${value.label}.${prop}` };
+        return null;
       }
-      if (pattern.type === "ObjectPattern") {
-        for (const prop of pattern.properties) {
-          if (prop.type === "RestElement") {
-            const names: string[] = [];
-            collectPatternNames(prop.argument, names);
-            for (const name of names) defineScopeBinding(scopes, name, otherBinding, hoisted);
-            continue;
-          }
-          const propName = memberPropName(prop.key, prop.computed);
-          const propBinding: TimerBinding | null =
-            propName && value?.kind === "namespace" && TIMER_CALL_NAMES.has(propName)
-              ? { kind: "timer", label: propName }
-              : null;
-          bindTimerPattern(prop.value, propBinding, hoisted, scopes);
-        }
-        return;
+      if (value.kind === "object") {
+        const member = value.props.get(prop);
+        return member ? renameTimerBinding(member, `${value.label}.${prop}`) : null;
       }
-      const names: string[] = [];
-      collectPatternNames(pattern, names);
-      for (const name of names) defineScopeBinding(scopes, name, otherBinding, hoisted);
+      return null;
     };
 
     for (const { rel, text } of entries) {
@@ -3089,15 +3173,135 @@ describe("policy static checks over tests/ and biome.json", () => {
       const enclosingFunctions: string[] = [];
       const pushedFnNodes = new WeakSet<Node>();
       const spyImplNodes = new WeakSet<Node>();
+      const fnReturnBindings = new WeakMap<Node, TimerBinding>();
       let timerSpyDepth = 0;
+
+      const classifyTimerExpr = (
+        node: Node | null | undefined,
+        scopes: readonly LexicalScope<TimerBinding>[],
+      ): TimerBinding | null => {
+        const inner = unwrapExpr(node);
+        if (!inner) return null;
+        const dynamicMod = extractModuleSource(inner, (s) => TIMER_MODULE_RE.test(s));
+        if (dynamicMod !== null) {
+          return {
+            kind: "namespace",
+            label: inner.type === "AwaitExpression" ? "import(timers)" : "require(timers)",
+          };
+        }
+        const dynamicMockMod = extractModuleSource(inner, (s) => MOCK_MODULES.has(s));
+        if (dynamicMockMod !== null) {
+          return { kind: "mockNs", label: dynamicMockMod };
+        }
+        if (inner.type === "AwaitExpression") {
+          const awaited = unwrapExpr(inner.argument);
+          if (awaited && (awaited.type === "CallExpression" || awaited.type === "OptionalCallExpression")) {
+            return classifyTimerExpr(awaited, scopes);
+          }
+          return null;
+        }
+        if (inner.type === "Identifier") {
+          const bound = lookupScopeBinding(scopes, inner.name);
+          if (bound) return bound.kind === "other" ? null : bound;
+          if (TIMER_CALL_NAMES.has(inner.name)) return { kind: "timer", label: inner.name };
+          if (GLOBAL_HOSTS.has(inner.name)) return { kind: "namespace", label: inner.name };
+          if (MOCK_HOSTS.has(inner.name)) return { kind: "mockHost", label: inner.name };
+          return null;
+        }
+        if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
+          const prop = memberPropName(inner.property, inner.computed);
+          if (!prop) return null;
+          const objClass = classifyTimerExpr(inner.object, scopes);
+          return objClass ? resolveTimerProperty(objClass, prop) : null;
+        }
+        if (inner.type === "CallExpression" || inner.type === "OptionalCallExpression") {
+          const callee = unwrapExpr(inner.callee);
+          if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
+            const prop = memberPropName(callee.property, callee.computed);
+            if (prop === "hoisted" && classifyTimerExpr(callee.object, scopes)?.kind === "mockHost") {
+              const callback = unwrapExpr(inner.arguments[0]);
+              if (!callback) return null;
+              const recorded = fnReturnBindings.get(callback);
+              if (recorded) return recorded;
+              const cbClass = classifyTimerExpr(callback, scopes);
+              return cbClass?.kind === "fn" ? cbClass.returns : null;
+            }
+          }
+          return null;
+        }
+        if (inner.type === "ArrowFunctionExpression" || inner.type === "FunctionExpression") {
+          const recorded = fnReturnBindings.get(inner);
+          return recorded ? { kind: "fn", label: "fn", returns: recorded } : null;
+        }
+        if (inner.type === "ObjectExpression") {
+          const props = new Map<string, TimerBinding>();
+          for (const prop of inner.properties) {
+            if (prop.type === "ObjectProperty") {
+              const key = memberPropName(prop.key, prop.computed);
+              const val = key ? classifyTimerExpr(prop.value, scopes) : null;
+              if (key && val && val.kind !== "other") props.set(key, val);
+            } else if (prop.type === "SpreadElement") {
+              const spreadClass = classifyTimerExpr(prop.argument, scopes);
+              if (spreadClass?.kind === "object") {
+                for (const [k, v] of spreadClass.props) props.set(k, v);
+              }
+            }
+          }
+          return props.size > 0 ? { kind: "object", label: "object", props } : null;
+        }
+        if (inner.type === "ArrayExpression") {
+          const props = new Map<string, TimerBinding>();
+          for (let i = 0; i < inner.elements.length; i += 1) {
+            const elem = inner.elements[i];
+            if (!elem || elem.type === "SpreadElement") continue;
+            const val = classifyTimerExpr(elem, scopes);
+            if (val && val.kind !== "other") props.set(String(i), val);
+          }
+          return props.size > 0 ? { kind: "object", label: "array", props } : null;
+        }
+        if (inner.type === "AssignmentExpression") {
+          if (inner.operator === "=") return classifyTimerExpr(inner.right, scopes);
+          if (inner.operator === "??=" || inner.operator === "||=" || inner.operator === "&&=") {
+            return classifyTimerExpr(inner.right, scopes) ?? classifyTimerExpr(inner.left, scopes);
+          }
+        }
+        if (inner.type === "LogicalExpression") {
+          return classifyTimerExpr(inner.right, scopes) ?? classifyTimerExpr(inner.left, scopes);
+        }
+        if (inner.type === "ConditionalExpression") {
+          return classifyTimerExpr(inner.consequent, scopes) ?? classifyTimerExpr(inner.alternate, scopes);
+        }
+        return null;
+      };
 
       walkScopedAst<TimerBinding>(ast.program, {
         otherBinding,
+        isOther: (value) => value.kind === "other",
+        classifyExpr: classifyTimerExpr,
+        resolveProperty: resolveTimerProperty,
+        renameBinding: renameTimerBinding,
+        recordFunctionReturn(fnNode, value) {
+          if (value && value.kind !== "other") fnReturnBindings.set(fnNode, value);
+        },
         bindImport(stmt, scopes) {
           const isTimerModule = TIMER_MODULE_RE.test(stmt.source.value);
+          const isMockModule = MOCK_MODULES.has(stmt.source.value);
           for (const spec of stmt.specifiers) {
-            if (!isTimerModule) {
+            if (!isTimerModule && !isMockModule) {
               defineScopeBinding(scopes, spec.local.name, otherBinding);
+              continue;
+            }
+            if (isMockModule) {
+              if (spec.type === "ImportSpecifier") {
+                const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+                defineScopeBinding(
+                  scopes,
+                  spec.local.name,
+                  MOCK_HOSTS.has(imported) ? { kind: "mockHost", label: spec.local.name } : otherBinding,
+                );
+              } else {
+                defineScopeBinding(scopes, spec.local.name, { kind: "mockNs", label: spec.local.name });
+              }
               continue;
             }
             if (spec.type === "ImportSpecifier") {
@@ -3111,10 +3315,6 @@ describe("policy static checks over tests/ and biome.json", () => {
               defineScopeBinding(scopes, spec.local.name, { kind: "namespace", label: spec.local.name });
             }
           }
-        },
-        bindDeclarator(decl, hoisted, scopes) {
-          const initClass = classifyTimerExpr(decl.init, scopes);
-          bindTimerPattern(decl.id, initClass, hoisted, scopes);
         },
         onEnter(node, scopes) {
           if (node.type === "FunctionDeclaration" && node.id?.name) {
@@ -3325,6 +3525,70 @@ describe("policy static checks over tests/ and biome.json", () => {
       ],
     },
     {
+      name: "rejects Ink mocks in binding defaults, computed pattern keys, quoted destructuring, reassignments, and vi.hoisted",
+      entries: [
+        {
+          rel: "ui/walker-ink.test.tsx",
+          text: [
+            "export async function run() {",
+            '  const { mock = vi.doMock("ink", () => ({ sentinel: 19 })) } = {};',
+            '  const [ignored = vi.mock("ink/build/index.js", () => ({}))] = [];',
+            '  const { [String(vi.doMock("ink", () => ({})))]: computedVal } = {};',
+            '  const { "mock": quotedMock } = vi;',
+            '  quotedMock("ink", () => ({}));',
+            '  const { ["doMock"]: computedMock } = vi;',
+            '  computedMock("ink", () => ({}));',
+            '  const { "vi": { "mock": nestedQuotedMock } } = await import("vitest");',
+            '  nestedQuotedMock("ink", () => ({}));',
+            "  let reassignedVi;",
+            "  reassignedVi = vi;",
+            '  reassignedVi.mock("ink", () => ({}));',
+            "  let coalescedVi;",
+            "  coalescedVi ??= vi;",
+            '  coalescedVi.doMock("ink", () => ({}));',
+            "  let orVi;",
+            "  orVi ||= vi;",
+            '  orVi.setMock("ink", {});',
+            "  let andVi = true;",
+            "  andVi &&= vi;",
+            '  andVi.importMock("ink");',
+            "  let destructAssignedMock;",
+            '  ({ "mock": destructAssignedMock } = vi);',
+            '  destructAssignedMock("ink");',
+            "  const hoistedVi = vi.hoisted(() => vi);",
+            '  hoistedVi.mock("ink", () => ({}));',
+            "  const { hoistedMock } = vi.hoisted(() => ({ hoistedMock: vi.doMock }));",
+            '  hoistedMock("ink", () => ({}));',
+            "  const hoistedBlockVi = vi.hoisted(() => { const inner = vi; return inner; });",
+            '  hoistedBlockVi.setMock("ink", {});',
+            "  const { fallbackMock = vi.mock } = {};",
+            '  fallbackMock("ink", () => ({}));',
+            '  const withParamDefault = (_x = vi.doMock("ink", () => ({}))) => {};',
+            "  void [mock, ignored, computedVal, withParamDefault];",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/walker-ink.test.tsx -> vi.doMock("ink")',
+        'ui/walker-ink.test.tsx -> vi.mock("ink/build/index.js")',
+        'ui/walker-ink.test.tsx -> vi.doMock("ink")',
+        'ui/walker-ink.test.tsx -> quotedMock("ink")',
+        'ui/walker-ink.test.tsx -> computedMock("ink")',
+        'ui/walker-ink.test.tsx -> nestedQuotedMock("ink")',
+        'ui/walker-ink.test.tsx -> reassignedVi.mock("ink")',
+        'ui/walker-ink.test.tsx -> coalescedVi.doMock("ink")',
+        'ui/walker-ink.test.tsx -> orVi.setMock("ink")',
+        'ui/walker-ink.test.tsx -> andVi.importMock("ink")',
+        'ui/walker-ink.test.tsx -> destructAssignedMock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedVi.mock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedMock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedBlockVi.setMock("ink")',
+        'ui/walker-ink.test.tsx -> fallbackMock("ink")',
+        'ui/walker-ink.test.tsx -> vi.doMock("ink")',
+      ],
+    },
+    {
       name: "allows unmock/importActual, non-Ink mocks, shadowed local identifiers, comments, strings, templates, and JSX text",
       entries: [
         {
@@ -3415,6 +3679,44 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/bad-sleep.test.tsx -> direct gPause",
         "ui/bad-sleep.test.tsx -> direct directAlias",
         "helpers/ui.ts -> direct setTimeout",
+      ],
+    },
+    {
+      name: "rejects timers in binding defaults, computed pattern keys, quoted destructuring, reassignments, and vi.hoisted",
+      entries: [
+        {
+          rel: "ui/walker-sleep.test.tsx",
+          text: [
+            "export async function run() {",
+            "  const { handle = setTimeout(() => {}, 1) } = {};",
+            "  const { [String(setTimeout(() => {}, 1))]: computedTimer } = {};",
+            '  const { "setTimeout": quotedTimer } = globalThis;',
+            "  quotedTimer(() => {}, 1);",
+            "  let reassignedTimer;",
+            "  reassignedTimer = setTimeout;",
+            "  reassignedTimer(() => {}, 1);",
+            "  let coalescedTimer;",
+            "  coalescedTimer ??= globalThis.setTimeout;",
+            "  coalescedTimer(() => {}, 1);",
+            "  const hoistedTimer = vi.hoisted(() => setTimeout);",
+            "  hoistedTimer(() => {}, 1);",
+            "  const { hoistedSleep } = vi.hoisted(() => ({ hoistedSleep: globalThis.setInterval }));",
+            "  hoistedSleep(() => {}, 1);",
+            "  const withParamTimer = (t = setTimeout) => t(() => {}, 1);",
+            "  void [handle, computedTimer, withParamTimer];",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/walker-sleep.test.tsx -> direct setTimeout",
+        "ui/walker-sleep.test.tsx -> direct setTimeout",
+        "ui/walker-sleep.test.tsx -> direct quotedTimer",
+        "ui/walker-sleep.test.tsx -> direct reassignedTimer",
+        "ui/walker-sleep.test.tsx -> direct coalescedTimer",
+        "ui/walker-sleep.test.tsx -> direct hoistedTimer",
+        "ui/walker-sleep.test.tsx -> direct hoistedSleep",
+        "ui/walker-sleep.test.tsx -> direct t",
       ],
     },
     {
