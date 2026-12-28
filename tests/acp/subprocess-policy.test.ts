@@ -2812,13 +2812,13 @@ describe("policy static checks over tests/ and biome.json", () => {
       renameBinding: (value: T, name: string) => T;
       makeFnBinding?: (name: string, returns: T) => T;
       bindImport: (node: Extract<Node, { type: "ImportDeclaration" }>, scopes: LexicalScope<T>[]) => void;
-      onEnter?: (node: Node, scopes: LexicalScope<T>[]) => void;
+      onEnter?: (node: Node, scopes: LexicalScope<T>[], resolveFnReturn: (fnNode: Node) => T | null) => void;
       onExit?: (node: Node, scopes: LexicalScope<T>[]) => void;
     },
   ): void {
     const scopes: LexicalScope<T>[] = [];
     const functionStack: Array<{ node: Node; returnValue: T | null }> = [];
-    const fnReturnBindings = new WeakMap<Node, T>();
+    const fnReturnBindings = new WeakMap<Node, T | null>();
     const resolvingFns = new WeakSet<Node>();
     let suppressHooks = false;
     let fnDepth = 0;
@@ -2839,9 +2839,15 @@ describe("policy static checks over tests/ and biome.json", () => {
     };
 
     const resolveFnReturn = (fnNode: Node): T | null => {
-      const existing = fnReturnBindings.get(fnNode);
-      if (existing) return existing;
-      if (fnNode.type !== "FunctionDeclaration" || resolvingFns.has(fnNode)) return null;
+      if (fnReturnBindings.has(fnNode)) return fnReturnBindings.get(fnNode) ?? null;
+      if (
+        (fnNode.type !== "FunctionDeclaration" &&
+          fnNode.type !== "FunctionExpression" &&
+          fnNode.type !== "ArrowFunctionExpression") ||
+        resolvingFns.has(fnNode)
+      ) {
+        return null;
+      }
       resolvingFns.add(fnNode);
       const prevSuppress = suppressHooks;
       suppressHooks = true;
@@ -3003,7 +3009,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       if (node.type === "Program") {
         pushScope("function", node);
         prebindStatements(node.body);
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walkChildren(node);
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         scopes.pop();
@@ -3012,7 +3018,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       if (node.type === "BlockStatement") {
         pushScope("block", node);
         prebindStatements(node.body);
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walkChildren(node);
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         scopes.pop();
@@ -3028,7 +3034,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         if ((node.type === "ObjectMethod" || node.type === "ClassMethod") && node.computed) {
           walk(node.key);
         }
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         fnDepth += 1;
         pushScope("function", node);
         const fnFrame = { node, returnValue: null as T | null };
@@ -3058,12 +3064,14 @@ describe("policy static checks over tests/ and biome.json", () => {
           ) {
             defineScopeBinding(scopes, node.id.name, hooks.makeFnBinding(node.id.name, fnFrame.returnValue));
           }
+        } else if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
+          fnReturnBindings.set(node, null);
         }
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
       }
       if (node.type === "ReturnStatement") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walkChildren(node);
         const currentFn = functionStack[functionStack.length - 1];
         if (currentFn && node.argument) {
@@ -3076,7 +3084,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "IfStatement") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walk(node.test);
         walkBranch(node.consequent);
         walkBranch(node.alternate);
@@ -3084,7 +3092,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "ConditionalExpression") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walk(node.test);
         walkBranch(node.consequent);
         walkBranch(node.alternate);
@@ -3092,14 +3100,14 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "LogicalExpression") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walk(node.left);
         walkBranch(node.right);
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
       }
       if (node.type === "SwitchCase") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walk(node.test);
         branchDepth += 1;
         try {
@@ -3111,7 +3119,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "TryStatement") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walkBranch(node.block);
         walkBranch(node.handler);
         walk(node.finalizer);
@@ -3119,7 +3127,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "CatchClause") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         pushScope("block", node);
         if (node.param) {
           bindOrAssignPattern(node.param, null, { kind: "define", hoisted: false });
@@ -3130,7 +3138,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "ForStatement") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         pushScope("block", node);
         walk(node.init);
         walk(node.test);
@@ -3141,7 +3149,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         pushScope("block", node);
         if (node.left.type !== "VariableDeclaration") {
           markPatternReassigned(scopes, node.left);
@@ -3154,21 +3162,21 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "WhileStatement") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walk(node.test);
         walkBranch(node.body);
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
       }
       if (node.type === "DoWhileStatement") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walkBranch(node.body);
         walk(node.test);
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
       }
       if (node.type === "SwitchStatement") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         pushScope("block", node);
         walkChildren(node);
         scopes.pop();
@@ -3176,10 +3184,10 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "VariableDeclaration") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         const hoisted = node.kind === "var";
         for (const decl of node.declarations) {
-          if (!suppressHooks) hooks.onEnter?.(decl, scopes);
+          if (!suppressHooks) hooks.onEnter?.(decl, scopes, resolveFnReturn);
           walk(decl.init);
           const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn);
           bindOrAssignPattern(decl.id, initClass, { kind: "define", hoisted });
@@ -3189,7 +3197,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "AssignmentExpression") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         if (node.operator === "=" || node.operator === "??=" || node.operator === "||=" || node.operator === "&&=") {
           walk(node.right);
           const rhsClass = hooks.classifyExpr(node.right, scopes, resolveFnReturn);
@@ -3202,14 +3210,14 @@ describe("policy static checks over tests/ and biome.json", () => {
         return;
       }
       if (node.type === "UpdateExpression") {
-        if (!suppressHooks) hooks.onEnter?.(node, scopes);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         markPatternReassigned(scopes, node.argument);
         walkChildren(node);
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
       }
 
-      if (!suppressHooks) hooks.onEnter?.(node, scopes);
+      if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
       walkChildren(node);
       if (!suppressHooks) hooks.onExit?.(node, scopes);
     };
@@ -3311,14 +3319,12 @@ describe("policy static checks over tests/ and biome.json", () => {
 
     for (const { rel, text } of entries) {
       const ast = parseFileAst(text, rel);
-      let activeResolveFnReturn: (fnNode: Node) => MockBinding | null = () => null;
 
       const classifyExpr = (
         node: Node | null | undefined,
         scopes: readonly LexicalScope<MockBinding>[],
-        resolveFnReturn: (fnNode: Node) => MockBinding | null = activeResolveFnReturn,
+        resolveFnReturn: (fnNode: Node) => MockBinding | null,
       ): MockBinding | null => {
-        activeResolveFnReturn = resolveFnReturn;
         const inner = unwrapExpr(node);
         if (!inner) return null;
         const dynamicMod = extractModuleSource(inner, (s) => MOCK_MODULES.has(s));
@@ -3545,9 +3551,9 @@ describe("policy static checks over tests/ and biome.json", () => {
             }
           }
         },
-        onEnter(node, scopes) {
+        onEnter(node, scopes, resolveFnReturn) {
           if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return;
-          const calleeClass = classifyExpr(node.callee, scopes);
+          const calleeClass = classifyExpr(node.callee, scopes, resolveFnReturn);
           if (calleeClass?.kind !== "method") return;
           const firstArg = unwrapExpr(node.arguments[0]);
           if (!firstArg) return;
@@ -3763,14 +3769,12 @@ describe("policy static checks over tests/ and biome.json", () => {
       const fnNodeStack: Node[] = [];
       const spyCallbacks = new WeakMap<Node, ForwardingSpyInfo>();
       const pendingViolations: Array<{ message: string; isExempt?: () => boolean }> = [];
-      let activeResolveFnReturn: (fnNode: Node) => TimerBinding | null = () => null;
 
       const classifyTimerExpr = (
         node: Node | null | undefined,
         scopes: readonly LexicalScope<TimerBinding>[],
-        resolveFnReturn: (fnNode: Node) => TimerBinding | null = activeResolveFnReturn,
+        resolveFnReturn: (fnNode: Node) => TimerBinding | null,
       ): TimerBinding | null => {
-        activeResolveFnReturn = resolveFnReturn;
         const inner = unwrapExpr(node);
         if (!inner) return null;
         const dynamicMod = extractModuleSource(inner, (s) => TIMER_MODULE_RE.test(s));
@@ -4034,7 +4038,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             }
           }
         },
-        onEnter(node, scopes) {
+        onEnter(node, scopes, resolveFnReturn) {
           if (isFunctionLikeNode(node)) {
             fnNodeStack.push(node);
           }
@@ -4057,13 +4061,15 @@ describe("policy static checks over tests/ and biome.json", () => {
             }
           }
 
-          const spyEntry = extractTimerSpyCallback(node, scopes, classifyTimerExpr);
+          const spyEntry = extractTimerSpyCallback(node, scopes, (expr, s) =>
+            classifyTimerExpr(expr, s, resolveFnReturn),
+          );
           if (spyEntry) {
             spyCallbacks.set(spyEntry.callback, spyEntry.info);
           }
 
           if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
-            const calleeClass = classifyTimerExpr(node.callee, scopes);
+            const calleeClass = classifyTimerExpr(node.callee, scopes, resolveFnReturn);
             if (calleeClass?.kind === "timer") {
               const inAllowedHelper = allowedFns !== undefined && enclosingFunctions.some((fn) => allowedFns.has(fn));
               if (!inAllowedHelper) {
@@ -4371,6 +4377,27 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/walker-ink.test.tsx -> nullMock("ink")',
         'ui/walker-ink.test.tsx -> clearedMock("ink")',
         'ui/walker-ink.test.tsx -> vi.doMock("ink")',
+      ],
+    },
+    {
+      name: "rejects direct vi.hoisted calls without prior bindings across declarations and inline functions",
+      entries: [
+        {
+          rel: "ui/direct-hoisted-decl-ink.test.tsx",
+          text: ['vi.hoisted(make).mock("ink", () => ({}));', "function make() { return vi; }"].join("\n"),
+        },
+        {
+          rel: "ui/direct-hoisted-inline-ink.test.tsx",
+          text: [
+            'vi.hoisted(() => vi).mock("ink", () => ({}));',
+            'vi.hoisted(function () { return vi; }).mock("ink", () => ({}));',
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/direct-hoisted-decl-ink.test.tsx -> vi.mock("ink")',
+        'ui/direct-hoisted-inline-ink.test.tsx -> vi.mock("ink")',
+        'ui/direct-hoisted-inline-ink.test.tsx -> vi.mock("ink")',
       ],
     },
     {
@@ -4708,6 +4735,26 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct mutableSaved",
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+      ],
+    },
+    {
+      name: "rejects direct vi.hoisted timer calls without prior bindings across declarations and inline functions",
+      entries: [
+        {
+          rel: "ui/direct-hoisted-decl-sleep.test.tsx",
+          text: ["vi.hoisted(make)(() => {}, 1);", "function make() { return setTimeout; }"].join("\n"),
+        },
+        {
+          rel: "ui/direct-hoisted-inline-sleep.test.tsx",
+          text: ["vi.hoisted(() => setTimeout)(() => {}, 1);", "vi.hoisted(() => [setTimeout])[0](() => {}, 1);"].join(
+            "\n",
+          ),
+        },
+      ],
+      expected: [
+        "ui/direct-hoisted-decl-sleep.test.tsx -> direct setTimeout",
+        "ui/direct-hoisted-inline-sleep.test.tsx -> direct setTimeout",
+        "ui/direct-hoisted-inline-sleep.test.tsx -> direct array.0",
       ],
     },
     {
