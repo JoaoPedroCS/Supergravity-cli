@@ -2664,6 +2664,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     currentBranchDepth = 0,
     isSensitive?: (value: T) => boolean,
     paramKind?: "param" | "restParam",
+    mergeSafe?: (prev: T, next: T) => T,
   ): void {
     let targetScope = scopes[scopes.length - 1]!;
     if (hoisted) {
@@ -2676,13 +2677,14 @@ describe("policy static checks over tests/ and biome.json", () => {
       const existing = targetScope.bindings.get(name);
       if (existing !== undefined) {
         existing.reassigned = true;
-        if (
-          targetScope.branchDepth < currentBranchDepth &&
-          isSensitive &&
-          isSensitive(existing.value) &&
-          !isSensitive(value)
-        ) {
-          return;
+        if (targetScope.branchDepth < currentBranchDepth && isSensitive && !isSensitive(value)) {
+          if (isSensitive(existing.value)) {
+            return;
+          }
+          if (mergeSafe) {
+            existing.value = mergeSafe(existing.value, value);
+            return;
+          }
         }
         existing.value = value;
         return;
@@ -2733,9 +2735,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     name: string,
     value: T,
     isSensitive: (value: T) => boolean,
-    isDefined: (value: T) => boolean,
-    isNonNullish: (value: T) => boolean,
-    otherBinding: T,
+    mergeSafe: (prev: T, next: T) => T,
     currentFnDepth: number,
     currentBranchDepth: number,
   ): void {
@@ -2749,8 +2749,8 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (crossesBoundary) {
           if (nextSensitive) {
             entry.value = value;
-          } else if (!isSensitive(entry.value) && (!isDefined(value) || !isNonNullish(value))) {
-            entry.value = otherBinding;
+          } else if (!isSensitive(entry.value)) {
+            entry.value = mergeSafe(entry.value, value);
           }
           return;
         }
@@ -2804,6 +2804,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       isSensitive: (value: T) => boolean;
       isDefined: (value: T) => boolean;
       isNonNullish: (value: T) => boolean;
+      mergeSafe: (prev: T, next: T) => T;
       classifyExpr: (
         node: Node | null | undefined,
         scopes: readonly LexicalScope<T>[],
@@ -2885,19 +2886,18 @@ describe("policy static checks over tests/ and biome.json", () => {
       if (pattern.type === "Identifier") {
         const next = value ? hooks.renameBinding(value, pattern.name) : hooks.otherBinding;
         if (mode.kind === "define") {
-          defineScopeBinding(scopes, pattern.name, next, mode.hoisted, branchDepth, hooks.isSensitive, mode.paramKind);
-        } else if (mode.operator === "=") {
-          assignScopeBinding(
+          defineScopeBinding(
             scopes,
             pattern.name,
             next,
-            hooks.isSensitive,
-            hooks.isDefined,
-            hooks.isNonNullish,
-            hooks.otherBinding,
-            fnDepth,
+            mode.hoisted,
             branchDepth,
+            hooks.isSensitive,
+            mode.paramKind,
+            hooks.mergeSafe,
           );
+        } else if (mode.operator === "=") {
+          assignScopeBinding(scopes, pattern.name, next, hooks.isSensitive, hooks.mergeSafe, fnDepth, branchDepth);
         } else if (mode.operator === "??=") {
           const entry = lookupScopeEntry(scopes, pattern.name);
           if (entry) entry.reassigned = true;
@@ -2905,33 +2905,13 @@ describe("policy static checks over tests/ and biome.json", () => {
             return;
           }
           if (hooks.isSensitive(next)) {
-            assignScopeBinding(
-              scopes,
-              pattern.name,
-              next,
-              hooks.isSensitive,
-              hooks.isDefined,
-              hooks.isNonNullish,
-              hooks.otherBinding,
-              fnDepth,
-              branchDepth,
-            );
+            assignScopeBinding(scopes, pattern.name, next, hooks.isSensitive, hooks.mergeSafe, fnDepth, branchDepth);
           }
         } else {
           const entry = lookupScopeEntry(scopes, pattern.name);
           if (entry) entry.reassigned = true;
           if (hooks.isSensitive(next)) {
-            assignScopeBinding(
-              scopes,
-              pattern.name,
-              next,
-              hooks.isSensitive,
-              hooks.isDefined,
-              hooks.isNonNullish,
-              hooks.otherBinding,
-              fnDepth,
-              branchDepth,
-            );
+            assignScopeBinding(scopes, pattern.name, next, hooks.isSensitive, hooks.mergeSafe, fnDepth, branchDepth);
           }
         }
         return;
@@ -3289,6 +3269,31 @@ describe("policy static checks over tests/ and biome.json", () => {
     const isNonNullishMock = (value: MockBinding): boolean =>
       value.kind === "other" ? Boolean(value.nonNullish) : true;
 
+    const mergeSafeMock = (prev: MockBinding, next: MockBinding): MockBinding => {
+      if (!isDefinedMock(prev) || !isDefinedMock(next)) return otherBinding;
+      if (prev.kind === "object" && next.kind === "object") {
+        const props = new Map<string, MockBinding>();
+        for (const [k, prevVal] of prev.props) {
+          const nextVal = next.props.get(k);
+          if (!nextVal) continue;
+          const merged = mergeSafeMock(prevVal, nextVal);
+          if (isDefinedMock(merged)) props.set(k, merged);
+        }
+        const arrayLength =
+          prev.arrayLength !== undefined && next.arrayLength !== undefined
+            ? Math.min(prev.arrayLength, next.arrayLength)
+            : undefined;
+        return {
+          kind: "object",
+          label: prev.label,
+          props,
+          ...(arrayLength !== undefined ? { arrayLength } : {}),
+          hasSensitive: false,
+        };
+      }
+      return isNonNullishMock(prev) && isNonNullishMock(next) ? safeNonNullish : otherBinding;
+    };
+
     const renameMockBinding = (value: MockBinding, label: string): MockBinding => {
       if (value.kind === "other") return value;
       return { ...value, label };
@@ -3549,6 +3554,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         isSensitive: isSensitiveMock,
         isDefined: isDefinedMock,
         isNonNullish: isNonNullishMock,
+        mergeSafe: mergeSafeMock,
         classifyExpr,
         resolveProperty: resolveMockProperty,
         renameBinding: renameMockBinding,
@@ -3723,6 +3729,31 @@ describe("policy static checks over tests/ and biome.json", () => {
     const isDefinedTimer = (value: TimerBinding): boolean => (value.kind === "other" ? Boolean(value.defined) : true);
     const isNonNullishTimer = (value: TimerBinding): boolean =>
       value.kind === "other" ? Boolean(value.nonNullish) : true;
+
+    const mergeSafeTimer = (prev: TimerBinding, next: TimerBinding): TimerBinding => {
+      if (!isDefinedTimer(prev) || !isDefinedTimer(next)) return otherBinding;
+      if (prev.kind === "object" && next.kind === "object") {
+        const props = new Map<string, TimerBinding>();
+        for (const [k, prevVal] of prev.props) {
+          const nextVal = next.props.get(k);
+          if (!nextVal) continue;
+          const merged = mergeSafeTimer(prevVal, nextVal);
+          if (isDefinedTimer(merged)) props.set(k, merged);
+        }
+        const arrayLength =
+          prev.arrayLength !== undefined && next.arrayLength !== undefined
+            ? Math.min(prev.arrayLength, next.arrayLength)
+            : undefined;
+        return {
+          kind: "object",
+          label: prev.label,
+          props,
+          ...(arrayLength !== undefined ? { arrayLength } : {}),
+          hasSensitive: false,
+        };
+      }
+      return isNonNullishTimer(prev) && isNonNullishTimer(next) ? safeNonNullish : otherBinding;
+    };
 
     const renameTimerBinding = (value: TimerBinding, label: string): TimerBinding => {
       if (value.kind === "other") return value;
@@ -4026,6 +4057,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         isSensitive: isSensitiveTimer,
         isDefined: isDefinedTimer,
         isNonNullish: isNonNullishTimer,
+        mergeSafe: mergeSafeTimer,
         classifyExpr: classifyTimerExpr,
         resolveProperty: resolveTimerProperty,
         renameBinding: renameTimerBinding,
@@ -4392,6 +4424,10 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  beforeEach(() => { clearedMock = undefined; });",
             "  clearedMock ??= vi.doMock;",
             '  clearedMock("ink", () => ({}));',
+            "  let resetMockOpts: any = { mock: vi.fn() };",
+            "  beforeEach(() => { resetMockOpts = {}; });",
+            "  const { mock: resetOptMock = vi.mock } = resetMockOpts;",
+            '  resetOptMock("ink", () => ({}));',
             '  const withParamDefault = (_x = vi.doMock("ink", () => ({}))) => {};',
             "  void [mock, ignored, computedVal, withParamDefault];",
             "}",
@@ -4430,6 +4466,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/walker-ink.test.tsx -> getterMock("ink")',
         'ui/walker-ink.test.tsx -> nullMock("ink")',
         'ui/walker-ink.test.tsx -> clearedMock("ink")',
+        'ui/walker-ink.test.tsx -> resetOptMock("ink")',
         'ui/walker-ink.test.tsx -> vi.doMock("ink")',
       ],
     },
@@ -4513,7 +4550,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             'export function shadowedBlock() { const vi = { mock: (_m: string) => {} }; vi.mock("ink"); }',
             'export function shadowedAlias(v: { mock: (m: string) => void }) { v.mock("ink"); }',
             'export function straightLineOverwrite() { let alias: any = vi; alias = { mock: (_m: string) => {} }; alias.mock("ink"); }',
-            'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); const spreadOverriddenBase = { mock: () => {}, ...spreadOverride }; spreadOverriddenBase.mock("ink", () => ({})); const { mock: methodMock = vi.mock } = { mock() {} }; methodMock("ink", () => ({})); function fakeMock() {} const { mock: fnMock = vi.mock } = { mock: fakeMock }; fnMock("ink", () => ({})); }',
+            'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); const spreadOverriddenBase = { mock: () => {}, ...spreadOverride }; spreadOverriddenBase.mock("ink", () => ({})); const { mock: methodMock = vi.mock } = { mock() {} }; methodMock("ink", () => ({})); function fakeMock() {} const { mock: fnMock = vi.mock } = { mock: fakeMock }; fnMock("ink", () => ({})); let keptMockOpts: any = { mock: vi.fn() }; beforeEach(() => { keptMockOpts = { mock: vi.fn() }; }); const { mock: keptOptMock = vi.mock } = keptMockOpts; keptOptMock("ink", () => ({})); }',
             '// vi.mock("ink")',
             '/* vi.doMock("ink-testing-library") */',
             "const note = 'vi.mock(\"ink\")';",
@@ -4654,6 +4691,10 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  beforeEach(() => { clearedTimer = undefined; });",
             "  clearedTimer ??= setTimeout;",
             "  clearedTimer(() => {}, 1);",
+            "  let resetOpts: any = { schedule: vi.fn() };",
+            "  beforeEach(() => { resetOpts = {}; });",
+            "  const { schedule: resetSchedule = setTimeout } = resetOpts;",
+            "  resetSchedule(() => {}, 1);",
             "  const withParamTimer = (t = setTimeout) => t(() => {}, 1);",
             "  void [handle, computedTimer, withParamTimer];",
             "}",
@@ -4685,6 +4726,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/walker-sleep.test.tsx -> direct undefTimer",
         "ui/walker-sleep.test.tsx -> direct nullTimer",
         "ui/walker-sleep.test.tsx -> direct clearedTimer",
+        "ui/walker-sleep.test.tsx -> direct resetSchedule",
         "ui/walker-sleep.test.tsx -> direct t",
       ],
     },
@@ -4896,7 +4938,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             "export function withLocalFn() { function setTimeout() {} setTimeout(); }",
             "export function withShadowedGlobal(globalThis: { setTimeout: () => void }) { globalThis.setTimeout(); }",
             "export function straightLineOverwrite() { let alias: any = setTimeout; alias = () => {}; alias(() => {}, 1); }",
-            "export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); const spreadOverriddenBase = { setTimeout: () => {}, ...spreadOverride }; spreadOverriddenBase.setTimeout(() => {}, 1); const { schedule: methodSchedule = setTimeout } = { schedule() {} }; methodSchedule(() => {}, 1); const fake = { ...globalThis, setTimeout() {} }; fake.setTimeout(() => {}, 1); function fakeSchedule() {} const { schedule: fnSchedule = setTimeout } = { schedule: fakeSchedule }; fnSchedule(() => {}, 1); let fn2: any = fakeSchedule; fn2 ??= setTimeout; fn2(() => {}, 1); const selfFn = function namedDouble() { const { schedule: selfSchedule = setTimeout } = { schedule: namedDouble }; selfSchedule(() => {}, 1); }; void selfFn; }",
+            "export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); const spreadOverriddenBase = { setTimeout: () => {}, ...spreadOverride }; spreadOverriddenBase.setTimeout(() => {}, 1); const { schedule: methodSchedule = setTimeout } = { schedule() {} }; methodSchedule(() => {}, 1); const fake = { ...globalThis, setTimeout() {} }; fake.setTimeout(() => {}, 1); function fakeSchedule() {} const { schedule: fnSchedule = setTimeout } = { schedule: fakeSchedule }; fnSchedule(() => {}, 1); let fn2: any = fakeSchedule; fn2 ??= setTimeout; fn2(() => {}, 1); const selfFn = function namedDouble() { const { schedule: selfSchedule = setTimeout } = { schedule: namedDouble }; selfSchedule(() => {}, 1); }; void selfFn; let keptOpts: any = { schedule: vi.fn() }; beforeEach(() => { keptOpts = { schedule: vi.fn() }; }); const { schedule: keptSchedule = setTimeout } = keptOpts; keptSchedule(() => {}, 1); }",
             "// setTimeout(() => {}, 50)",
             "/* setInterval(() => {}, 100) */",
             'const childCode = "setTimeout(() => {}, 30000); setInterval(() => {}, 1000);";',
