@@ -298,6 +298,11 @@ export function useActiveSessionActivity(
   store: SessionStore,
   orchestrator?: OrchestratorManager,
 ): ActiveSessionActivity | null {
+  const toolCallsCacheRef = useRef<{
+    raw: readonly ToolCallRecord[] | undefined;
+    dock: readonly ToolCallRecord[];
+  }>({ raw: undefined, dock: EMPTY_TOOL_CALLS });
+
   const subscribe = useCallback(
     (listener: () => void) => {
       const unsubActive = store.subscribeActive(listener);
@@ -317,7 +322,14 @@ export function useActiveSessionActivity(
   const read = useCallback((): ActiveSessionActivity | null => {
     const session = store.getActiveSession();
     if (!session) return null;
-    const toolCalls = collectDockToolCalls(session.activeTurn?.toolCalls);
+    const rawToolCalls = session.activeTurn?.toolCalls;
+    let toolCalls: readonly ToolCallRecord[];
+    if (rawToolCalls === toolCallsCacheRef.current.raw) {
+      toolCalls = toolCallsCacheRef.current.dock;
+    } else {
+      toolCalls = collectDockToolCalls(rawToolCalls);
+      toolCallsCacheRef.current = { raw: rawToolCalls, dock: toolCalls };
+    }
     const built = buildLiveBuilders({ activeSession: session, orchestrator, store });
     const liveBuilders = built.length > 0 ? built : EMPTY_LIVE_BUILDERS;
     return {
@@ -407,9 +419,26 @@ function userPromptsEqual(a: ActiveSessionUserPrompts | null, b: ActiveSessionUs
 
 export function useActiveSessionUserPrompts(store: SessionStore): ActiveSessionUserPrompts | null {
   const subscribe = useCallback((listener: () => void) => store.subscribeActive(listener), [store]);
+  const inputCacheRef = useRef<{
+    store: SessionStore;
+    entries: SessionState["entries"];
+    value: ActiveSessionUserPrompts;
+  } | null>(null);
   const read = useCallback((): ActiveSessionUserPrompts | null => {
     const session = store.getActiveSession();
-    if (!session) return null;
+    if (!session) {
+      inputCacheRef.current = null;
+      return null;
+    }
+    const cached = inputCacheRef.current;
+    if (
+      cached?.store === store &&
+      cached.value.sessionId === session.sessionId &&
+      cached.value.cwd === session.cwd &&
+      cached.entries === session.entries
+    ) {
+      return cached.value;
+    }
     let prompts: string[] | null = null;
     for (const entry of session.entries) {
       if (entry.role === "user" && !entry.hidden) {
@@ -417,11 +446,13 @@ export function useActiveSessionUserPrompts(store: SessionStore): ActiveSessionU
         prompts.push(entry.text);
       }
     }
-    return {
+    const next: ActiveSessionUserPrompts = {
       sessionId: session.sessionId,
       cwd: session.cwd,
       prompts: prompts ?? EMPTY_PROMPTS,
     };
+    inputCacheRef.current = { store, entries: session.entries, value: next };
+    return next;
   }, [store]);
 
   return useCachedSnapshot(subscribe, store, read, userPromptsEqual);

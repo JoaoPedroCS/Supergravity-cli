@@ -4780,4 +4780,73 @@ describe("cached store snapshot selectors", () => {
     });
     store.dispose();
   });
+
+  it("memoizes user prompt and dock tool derivations by input reference across text deltas", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0, activeEmitIntervalMs: 0 });
+    const s1 = sid("memo-1");
+    store.upsertSession(createSessionState(s1, absPath("/workspace/memo")));
+    store.setActiveSession(s1);
+    store.beginTurn(s1, "Initial prompt");
+    store.applySessionUpdate(s1, {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-1",
+      title: "read_file",
+      status: "in_progress",
+    });
+
+    const active = store.getActiveSession()!;
+    let entryIterations = 0;
+    const origEntriesIter = active.entries[Symbol.iterator].bind(active.entries);
+    Object.defineProperty(active.entries, Symbol.iterator, {
+      value: () => {
+        entryIterations += 1;
+        return origEntriesIter();
+      },
+    });
+    let toolFilterCalls = 0;
+    const rawTools = active.activeTurn!.toolCalls;
+    const origFilter = rawTools.filter.bind(rawTools);
+    Object.defineProperty(rawTools, "filter", {
+      value: (predicate: Parameters<typeof rawTools.filter>[0]) => {
+        toolFilterCalls += 1;
+        return origFilter(predicate);
+      },
+    });
+
+    let prompts: ActiveSessionUserPrompts | null = null;
+    let activity: ActiveSessionActivity | null = null;
+    function Probe(): React.JSX.Element {
+      prompts = useActiveSessionUserPrompts(store);
+      activity = useActiveSessionActivity(store);
+      return React.createElement(Box);
+    }
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(React.createElement(Probe));
+    });
+    const promptsAfterMount = prompts;
+    const activityAfterMount = activity;
+    const entryIterationsAfterMount = entryIterations;
+    const toolFilterCallsAfterMount = toolFilterCalls;
+
+    await act(async () => {
+      for (let i = 0; i < 6; i += 1) {
+        store.applySessionUpdate(s1, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `chunk-${i} ` },
+        });
+      }
+    });
+
+    expect(prompts).toBe(promptsAfterMount);
+    expect(activity).toBe(activityAfterMount);
+    expect(entryIterations).toBe(entryIterationsAfterMount);
+    expect(toolFilterCalls).toBe(toolFilterCallsAfterMount);
+
+    await act(async () => {
+      inst.unmount();
+    });
+    store.dispose();
+  });
 });
