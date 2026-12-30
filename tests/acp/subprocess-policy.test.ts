@@ -2757,6 +2757,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     paramKind?: "param" | "restParam",
     lazy = false,
     constString?: string,
+    hasMutatedCell?: (value: T) => boolean,
   ): void {
     let targetScope = scopes[scopes.length - 1]!;
     if (hoisted) {
@@ -2784,7 +2785,11 @@ describe("policy static checks over tests/ and biome.json", () => {
       }
       if (targetScope.branchDepth < currentBranchDepth && mergeBindings) {
         existing.value = mergeBindings(existing.value, value);
-      } else if (!existing.initialized && existing.mutatedBeforeInit && mergeBindings) {
+      } else if (
+        !existing.initialized &&
+        (existing.mutatedBeforeInit || hasMutatedCell?.(existing.value)) &&
+        mergeBindings
+      ) {
         existing.value = mergeBindings(existing.value, value);
       } else {
         existing.value = value;
@@ -2876,14 +2881,28 @@ describe("policy static checks over tests/ and biome.json", () => {
     }
   }
 
+  type DepthContext = { fnDepth: number; branchDepth: number };
+  const ROOT_DEPTH: DepthContext = { fnDepth: 0, branchDepth: 0 };
+  const MAX_ARRAY_OFFSET_SPAN = 64;
+
+  interface ObjectCell<B> {
+    props: Map<string, B>;
+    spreadBases: B[];
+    excludedProps: Set<string>;
+    arrayLengthMin?: number;
+    arrayLengthMax?: number;
+    createdFnDepth: number;
+    createdBranchDepth: number;
+    mutated?: boolean;
+  }
+
   interface ObjectShape<B> {
     kind: "object";
     label: string;
-    props: ReadonlyMap<string, B>;
-    spreadBases?: readonly B[];
-    excludedProps?: ReadonlySet<string>;
-    arrayLength?: number;
-    hasSensitive: boolean;
+    cells: readonly ObjectCell<B>[];
+    mayBeExternal?: boolean;
+    externalDefined?: boolean;
+    externalNonNullish?: boolean;
   }
 
   function createBindingOps<B extends { kind: string }>(spec: {
@@ -2899,151 +2918,181 @@ describe("policy static checks over tests/ and biome.json", () => {
     resolveContainerProperty: (value: B, prop: string) => B | null;
     renameBinding: (value: B, label: string) => B;
   }) {
-    const isSensitive = (value: B): boolean => {
+    const createCell = (
+      depth: DepthContext,
+      init?: {
+        props?: Map<string, B>;
+        spreadBases?: B[];
+        excludedProps?: Set<string>;
+        arrayLengthMin?: number;
+        arrayLengthMax?: number;
+      },
+    ): ObjectCell<B> => ({
+      props: init?.props ?? new Map(),
+      spreadBases: init?.spreadBases ?? [],
+      excludedProps: init?.excludedProps ?? new Set(),
+      ...(init?.arrayLengthMin !== undefined ? { arrayLengthMin: init.arrayLengthMin } : {}),
+      ...(init?.arrayLengthMax !== undefined ? { arrayLengthMax: init.arrayLengthMax } : {}),
+      createdFnDepth: depth.fnDepth,
+      createdBranchDepth: depth.branchDepth,
+    });
+
+    const isSensitive = (value: B, visited?: Set<ObjectCell<B>>): boolean => {
       if (spec.asOther(value)) return false;
       const obj = spec.asObject(value);
-      if (obj) return obj.hasSensitive;
+      if (obj) {
+        const seen = visited ?? new Set<ObjectCell<B>>();
+        for (const cell of obj.cells) {
+          if (seen.has(cell)) continue;
+          seen.add(cell);
+          if (cell.spreadBases.length > 0) return true;
+          for (const v of cell.props.values()) {
+            if (isSensitive(v, seen)) return true;
+          }
+        }
+        return false;
+      }
       const fn = spec.asFn(value);
-      if (fn) return isSensitive(fn.returns);
+      if (fn) return isSensitive(fn.returns, visited);
       return true;
+    };
+
+    const hasMutatedCell = (value: B, visited?: Set<ObjectCell<B>>): boolean => {
+      const obj = spec.asObject(value);
+      if (!obj) return false;
+      const seen = visited ?? new Set<ObjectCell<B>>();
+      for (const cell of obj.cells) {
+        if (seen.has(cell)) continue;
+        seen.add(cell);
+        if (cell.mutated) return true;
+        for (const v of cell.props.values()) {
+          if (hasMutatedCell(v, seen)) return true;
+        }
+      }
+      return false;
     };
 
     const isDefined = (value: B): boolean => {
       const other = spec.asOther(value);
-      return other ? Boolean(other.defined) : true;
+      if (other) return Boolean(other.defined);
+      const obj = spec.asObject(value);
+      if (obj?.mayBeExternal) return Boolean(obj.externalDefined);
+      return true;
     };
 
     const isNonNullish = (value: B): boolean => {
       const other = spec.asOther(value);
-      return other ? Boolean(other.nonNullish) : true;
+      if (other) return Boolean(other.nonNullish);
+      const obj = spec.asObject(value);
+      if (obj?.mayBeExternal) return Boolean(obj.externalNonNullish);
+      return true;
     };
 
-    const computeHasSensitive = (props: ReadonlyMap<string, B>, spreadBases?: readonly B[]): boolean => {
-      if (spreadBases && spreadBases.length > 0) return true;
-      for (const v of props.values()) {
-        if (isSensitive(v)) return true;
+    const resolveCellProperty = (cell: ObjectCell<B>, prop: string, label: string): B | null => {
+      const member = cell.props.get(prop);
+      if (member) return spec.renameBinding(member, `${label}.${prop}`);
+      if (cell.excludedProps.has(prop)) return null;
+      for (let i = cell.spreadBases.length - 1; i >= 0; i -= 1) {
+        const resolved = resolveProperty(cell.spreadBases[i]!, prop);
+        if (resolved) return spec.renameBinding(resolved, `${label}.${prop}`);
       }
-      return false;
+      return null;
     };
 
     const resolveProperty = (value: B, prop: string): B | null => {
       const obj = spec.asObject(value);
       if (obj) {
-        const member = obj.props.get(prop);
-        if (member) return spec.renameBinding(member, `${obj.label}.${prop}`);
-        if (obj.excludedProps?.has(prop)) return null;
-        if (obj.spreadBases) {
-          for (let i = obj.spreadBases.length - 1; i >= 0; i -= 1) {
-            const resolved = resolveProperty(obj.spreadBases[i]!, prop);
-            if (resolved) return spec.renameBinding(resolved, `${obj.label}.${prop}`);
-          }
+        if (obj.cells.length === 0) return null;
+        if (obj.cells.length === 1 && !obj.mayBeExternal) {
+          return resolveCellProperty(obj.cells[0]!, prop, obj.label);
         }
-        return null;
+        let acc: B | null = null;
+        for (const cell of obj.cells) {
+          const resolved = resolveCellProperty(cell, prop, obj.label) ?? spec.otherBinding;
+          acc = acc === null ? resolved : mergeBindings(acc, resolved);
+        }
+        if (obj.mayBeExternal) {
+          acc = acc === null ? spec.otherBinding : mergeBindings(acc, spec.otherBinding);
+        }
+        if (!acc || (spec.asOther(acc) !== null && !isDefined(acc))) return null;
+        return spec.renameBinding(acc, `${obj.label}.${prop}`);
       }
       return spec.resolveContainerProperty(value, prop);
     };
 
-    const toObjectShape = (value: B, fallbackLabel: string): ObjectShape<B> => {
-      const obj = spec.asObject(value);
-      if (obj) return obj;
-      if (spec.isContainer(value)) {
-        return {
-          kind: "object",
-          label: fallbackLabel,
-          props: new Map(),
-          spreadBases: [value],
-          hasSensitive: true,
-        };
-      }
-      return {
-        kind: "object",
-        label: fallbackLabel,
-        props: new Map(),
-        hasSensitive: false,
-      };
-    };
-
     const mergeObjectShapes = (a: ObjectShape<B>, b: ObjectShape<B>): B => {
-      const spreadBases: B[] = [];
-      const addBase = (base: B) => {
-        if (!spreadBases.includes(base)) spreadBases.push(base);
-      };
-      if (a.spreadBases) for (const base of a.spreadBases) addBase(base);
-      if (b.spreadBases) for (const base of b.spreadBases) addBase(base);
-
-      const allKeys = new Set<string>();
-      for (const k of a.props.keys()) allKeys.add(k);
-      for (const k of b.props.keys()) allKeys.add(k);
-      if (a.excludedProps) for (const k of a.excludedProps) allKeys.add(k);
-      if (b.excludedProps) for (const k of b.excludedProps) allKeys.add(k);
-
-      const aBinding = spec.makeObject(a);
-      const bBinding = spec.makeObject(b);
-      const props = new Map<string, B>();
-      const excludedProps = new Set<string>();
-
-      for (const k of allKeys) {
-        const aVal = resolveProperty(aBinding, k);
-        const bVal = resolveProperty(bBinding, k);
-        const aSens = aVal !== null && isSensitive(aVal);
-        const bSens = bVal !== null && isSensitive(bVal);
-        if (aSens && bSens) {
-          props.set(k, mergeBindings(aVal, bVal));
-        } else if (aSens) {
-          props.set(k, aVal);
-        } else if (bSens) {
-          props.set(k, bVal);
-        } else if (aVal !== null && bVal !== null && isDefined(aVal) && isDefined(bVal)) {
-          const merged = mergeBindings(aVal, bVal);
-          if (isDefined(merged)) {
-            props.set(k, merged);
-          } else if (spreadBases.length > 0) {
-            excludedProps.add(k);
-          }
-        } else if (spreadBases.length > 0) {
-          excludedProps.add(k);
-        }
+      const cells: ObjectCell<B>[] = [];
+      for (const cell of a.cells) {
+        if (!cells.includes(cell)) cells.push(cell);
       }
-
-      const arrayLength =
-        a.arrayLength !== undefined && b.arrayLength !== undefined ? Math.min(a.arrayLength, b.arrayLength) : undefined;
+      for (const cell of b.cells) {
+        if (!cells.includes(cell)) cells.push(cell);
+      }
+      const mayBeExternal = Boolean(a.mayBeExternal || b.mayBeExternal);
+      const aDefined = a.mayBeExternal ? Boolean(a.externalDefined) : true;
+      const bDefined = b.mayBeExternal ? Boolean(b.externalDefined) : true;
+      const aNonNullish = a.mayBeExternal ? Boolean(a.externalNonNullish) : true;
+      const bNonNullish = b.mayBeExternal ? Boolean(b.externalNonNullish) : true;
       return spec.makeObject({
         kind: "object",
         label: a.label || b.label || "object",
-        props,
-        ...(spreadBases.length > 0 ? { spreadBases } : {}),
-        ...(excludedProps.size > 0 ? { excludedProps } : {}),
-        ...(arrayLength !== undefined ? { arrayLength } : {}),
-        hasSensitive: computeHasSensitive(props, spreadBases),
+        cells,
+        ...(mayBeExternal
+          ? {
+              mayBeExternal: true,
+              externalDefined: aDefined && bDefined,
+              externalNonNullish: aNonNullish && bNonNullish,
+            }
+          : {}),
       });
     };
 
+    const mergeObjectWithExternal = (obj: ObjectShape<B>, ext: B): B =>
+      spec.makeObject({
+        kind: "object",
+        label: obj.label,
+        cells: obj.cells,
+        mayBeExternal: true,
+        externalDefined: (obj.mayBeExternal ? Boolean(obj.externalDefined) : true) && isDefined(ext),
+        externalNonNullish: (obj.mayBeExternal ? Boolean(obj.externalNonNullish) : true) && isNonNullish(ext),
+      });
+
+    const containerToShape = (value: B, label = "object"): ObjectShape<B> => ({
+      kind: "object",
+      label,
+      cells: [createCell(ROOT_DEPTH, { spreadBases: [value] })],
+    });
+
     const mergeBindings = (prev: B, next: B): B => {
       if (prev === next) return prev;
-      const prevSens = isSensitive(prev);
-      const nextSens = isSensitive(next);
       const prevObj = spec.asObject(prev);
       const nextObj = spec.asObject(next);
 
-      if (!prevSens && !nextSens) {
+      if (prevObj && nextObj) return mergeObjectShapes(prevObj, nextObj);
+
+      const prevOther = spec.asOther(prev);
+      const nextOther = spec.asOther(next);
+      if (prevObj && nextOther) return mergeObjectWithExternal(prevObj, next);
+      if (nextObj && prevOther) return mergeObjectWithExternal(nextObj, prev);
+
+      if (prevOther && nextOther) {
         if (!isDefined(prev) || !isDefined(next)) return spec.otherBinding;
-        if (prevObj && nextObj) return mergeObjectShapes(prevObj, nextObj);
         return spec.makeOther(true, isNonNullish(prev) && isNonNullish(next));
       }
 
-      if (spec.isContainer(prev) && !nextSens) return prev;
-      if (spec.isContainer(next) && !prevSens) return next;
+      const prevSens = isSensitive(prev);
+      const nextSens = isSensitive(next);
+
+      if (spec.isContainer(prev) && !nextSens && !nextObj) return prev;
+      if (spec.isContainer(next) && !prevSens && !prevObj) return next;
 
       const prevIsObjLike = prevObj !== null || spec.isContainer(prev);
       const nextIsObjLike = nextObj !== null || spec.isContainer(next);
       if (prevIsObjLike && nextIsObjLike) {
-        return mergeObjectShapes(toObjectShape(prev, "object"), toObjectShape(next, "object"));
-      }
-      if (prevObj && !nextSens) {
-        return mergeObjectShapes(prevObj, toObjectShape(spec.otherBinding, "object"));
-      }
-      if (nextObj && !prevSens) {
-        return mergeObjectShapes(toObjectShape(spec.otherBinding, "object"), nextObj);
+        return mergeObjectShapes(
+          prevObj ?? containerToShape(prev, nextObj?.label ?? "object"),
+          nextObj ?? containerToShape(next, prevObj?.label ?? "object"),
+        );
       }
 
       const prevFn = spec.asFn(prev);
@@ -3056,6 +3105,36 @@ describe("policy static checks over tests/ and biome.json", () => {
       return prev;
     };
 
+    const getArrayLengthRange = (obj: ObjectShape<B>): { min: number; max: number | undefined } | null => {
+      if (obj.mayBeExternal || obj.cells.length === 0) return null;
+      let min = Number.POSITIVE_INFINITY;
+      let max = 0;
+      let hasUnbounded = false;
+      for (const cell of obj.cells) {
+        if (cell.arrayLengthMin === undefined) return null;
+        if (cell.arrayLengthMin < min) min = cell.arrayLengthMin;
+        if (cell.arrayLengthMax === undefined) {
+          hasUnbounded = true;
+        } else if (cell.arrayLengthMax > max) {
+          max = cell.arrayLengthMax;
+        }
+      }
+      return { min, max: hasUnbounded ? undefined : max };
+    };
+
+    const collectNumericIndices = (obj: ObjectShape<B>): number[] => {
+      const indices = new Set<number>();
+      for (const cell of obj.cells) {
+        for (const k of cell.props.keys()) {
+          const n = Number(k);
+          if (Number.isInteger(n) && n >= 0 && String(n) === k) {
+            indices.add(n);
+          }
+        }
+      }
+      return [...indices];
+    };
+
     const writeProperty = (
       target: B,
       propPath: readonly string[],
@@ -3063,182 +3142,303 @@ describe("policy static checks over tests/ and biome.json", () => {
       operator: string,
       crossesBoundary: boolean,
       rootLabel: string,
+      depth: DepthContext = ROOT_DEPTH,
     ): B => {
-      const writeAt = (current: B, pathIndex: number, label: string): B => {
+      const writeAt = (current: B, pathIndex: number, label: string, weakAbove: boolean): B => {
         const prop = propPath[pathIndex]!;
-        const base = toObjectShape(current, label);
-        const props = new Map(base.props);
-        const excludedProps = base.excludedProps ? new Set(base.excludedProps) : new Set<string>();
-        const spreadBases = base.spreadBases;
-
-        if (pathIndex < propPath.length - 1) {
-          const child = resolveProperty(current, prop) ?? spec.otherBinding;
-          const updatedChild = writeAt(child, pathIndex + 1, `${label}.${prop}`);
-          props.set(prop, updatedChild);
-          excludedProps.delete(prop);
+        const obj = spec.asObject(current);
+        let targetObj: ObjectShape<B>;
+        let resultBinding: B;
+        if (obj) {
+          targetObj = obj;
+          resultBinding = current;
         } else {
-          const prevVal = resolveProperty(current, prop) ?? spec.otherBinding;
-          let nextVal: B;
-          if (operator === "=") {
-            nextVal = crossesBoundary ? mergeBindings(prevVal, value) : value;
-          } else if (operator === "??=") {
-            if (!isSensitive(prevVal) && isNonNullish(prevVal)) {
-              return current;
+          const freshCell = createCell(depth, {
+            ...(spec.isContainer(current) ? { spreadBases: [current] } : {}),
+          });
+          targetObj = { kind: "object", label, cells: [freshCell] };
+          resultBinding = spec.makeObject(targetObj);
+        }
+
+        const shapeIsWeak = weakAbove || targetObj.cells.length !== 1 || Boolean(targetObj.mayBeExternal);
+
+        for (const cell of targetObj.cells) {
+          const cellIsWeak =
+            shapeIsWeak || cell.createdFnDepth < depth.fnDepth || cell.createdBranchDepth < depth.branchDepth;
+
+          if (pathIndex < propPath.length - 1) {
+            const child = resolveCellProperty(cell, prop, label) ?? spec.otherBinding;
+            const updatedChild = writeAt(child, pathIndex + 1, `${label}.${prop}`, cellIsWeak);
+            cell.mutated = true;
+            if (updatedChild !== child) {
+              const nextChild = cellIsWeak ? mergeBindings(child, updatedChild) : updatedChild;
+              cell.props.set(prop, nextChild);
+              cell.excludedProps.delete(prop);
             }
-            nextVal =
-              crossesBoundary || isSensitive(prevVal) || isDefined(prevVal) ? mergeBindings(prevVal, value) : value;
           } else {
-            nextVal = mergeBindings(prevVal, value);
+            const prevVal = resolveCellProperty(cell, prop, label) ?? spec.otherBinding;
+            let nextVal: B;
+            let skipWrite = false;
+            if (operator === "=") {
+              nextVal = cellIsWeak ? mergeBindings(prevVal, value) : value;
+            } else if (operator === "??=") {
+              if (!isSensitive(prevVal) && isNonNullish(prevVal)) {
+                skipWrite = true;
+                nextVal = prevVal;
+              } else {
+                nextVal =
+                  cellIsWeak || isSensitive(prevVal) || isDefined(prevVal) ? mergeBindings(prevVal, value) : value;
+              }
+            } else {
+              nextVal = mergeBindings(prevVal, value);
+            }
+
+            if (!skipWrite) {
+              cell.mutated = true;
+              if (isSensitive(nextVal) || isDefined(nextVal) || spec.asObject(nextVal) !== null) {
+                cell.props.set(prop, nextVal);
+                cell.excludedProps.delete(prop);
+              } else {
+                cell.props.delete(prop);
+                if (cell.spreadBases.length > 0) {
+                  cell.excludedProps.add(prop);
+                }
+              }
+            }
           }
 
-          if (isSensitive(nextVal) || isDefined(nextVal)) {
-            props.set(prop, nextVal);
-            excludedProps.delete(prop);
-          } else {
-            props.delete(prop);
-            if (spreadBases && spreadBases.length > 0) {
-              excludedProps.add(prop);
+          if (cell.arrayLengthMin !== undefined) {
+            if (prop === "length") {
+              cell.arrayLengthMin = undefined;
+              cell.arrayLengthMax = undefined;
+            } else {
+              const idx = Number(prop);
+              if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+                if (!cellIsWeak) {
+                  cell.arrayLengthMin = Math.max(cell.arrayLengthMin, idx + 1);
+                }
+                if (cell.arrayLengthMax !== undefined) {
+                  cell.arrayLengthMax = Math.max(cell.arrayLengthMax, idx + 1);
+                }
+              }
             }
           }
         }
 
-        let arrayLength = base.arrayLength;
-        if (arrayLength !== undefined) {
-          const idx = Number(prop);
-          if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
-            arrayLength = Math.max(arrayLength, idx + 1);
-          }
-        }
-
-        return spec.makeObject({
-          kind: "object",
-          label: base.label,
-          props,
-          ...(spreadBases && spreadBases.length > 0 ? { spreadBases } : {}),
-          ...(excludedProps.size > 0 ? { excludedProps } : {}),
-          ...(arrayLength !== undefined ? { arrayLength } : {}),
-          hasSensitive: computeHasSensitive(props, spreadBases),
-        });
+        return resultBinding;
       };
 
-      return writeAt(target, 0, rootLabel);
+      return writeAt(target, 0, rootLabel, crossesBoundary);
     };
 
-    const resolveObjectRest = (value: B | null, excludedKeys: ReadonlySet<string>, hasDynamicExcluded: boolean): B => {
+    const resolveObjectRest = (
+      value: B | null,
+      excludedKeys: ReadonlySet<string>,
+      hasDynamicExcluded: boolean,
+      depth: DepthContext = ROOT_DEPTH,
+    ): B => {
       if (!value) {
         return spec.makeObject({
           kind: "object",
           label: "rest",
-          props: new Map(),
-          hasSensitive: false,
+          cells: [createCell(depth)],
         });
       }
       const obj = spec.asObject(value);
       if (obj) {
         const props = new Map<string, B>();
-        for (const [k, v] of obj.props) {
-          if (excludedKeys.has(k)) continue;
-          if (hasDynamicExcluded && !isSensitive(v)) continue;
-          props.set(k, v);
+        const allKeys = new Set<string>();
+        const spreadBases: B[] = [];
+        for (const cell of obj.cells) {
+          for (const k of cell.props.keys()) allKeys.add(k);
+          for (const base of cell.spreadBases) {
+            if (!spreadBases.includes(base)) spreadBases.push(base);
+          }
         }
-        const spreadBases = obj.spreadBases;
-        const excludedProps = new Set<string>(obj.excludedProps ?? []);
-        if (spreadBases && spreadBases.length > 0) {
+        for (const k of allKeys) {
+          if (excludedKeys.has(k)) continue;
+          const resolved = resolveProperty(value, k);
+          if (!resolved) continue;
+          if (hasDynamicExcluded && !isSensitive(resolved)) continue;
+          if (isSensitive(resolved) || isDefined(resolved) || spec.asObject(resolved) !== null) {
+            props.set(k, resolved);
+          }
+        }
+        const excludedProps = new Set<string>();
+        if (spreadBases.length > 0) {
+          if (!obj.mayBeExternal && obj.cells.length > 0) {
+            for (const k of obj.cells[0]!.excludedProps) {
+              if (obj.cells.every((cell) => cell.excludedProps.has(k))) excludedProps.add(k);
+            }
+          }
           for (const k of excludedKeys) excludedProps.add(k);
         }
         return spec.makeObject({
           kind: "object",
           label: obj.label,
-          props,
-          ...(spreadBases && spreadBases.length > 0 ? { spreadBases } : {}),
-          ...(excludedProps.size > 0 ? { excludedProps } : {}),
-          hasSensitive: computeHasSensitive(props, spreadBases),
+          cells: [createCell(depth, { props, spreadBases, excludedProps })],
         });
       }
       if (spec.isContainer(value)) {
-        const excludedProps = new Set<string>(excludedKeys);
         return spec.makeObject({
           kind: "object",
           label: "rest",
-          props: new Map(),
-          spreadBases: [value],
-          ...(excludedProps.size > 0 ? { excludedProps } : {}),
-          hasSensitive: true,
+          cells: [createCell(depth, { spreadBases: [value], excludedProps: new Set(excludedKeys) })],
         });
       }
       return spec.makeObject({
         kind: "object",
         label: "rest",
-        props: new Map(),
-        hasSensitive: false,
+        cells: [createCell(depth)],
       });
     };
 
-    const resolveArrayRest = (value: B | null, startIndex: number): B => {
+    const resolveArrayRest = (value: B | null, startIndex: number, depth: DepthContext = ROOT_DEPTH): B => {
       const props = new Map<string, B>();
-      let arrayLength: number | undefined;
+      let arrayLengthMin: number | undefined;
+      let arrayLengthMax: number | undefined;
       const obj = value ? spec.asObject(value) : null;
-      if (obj) {
-        for (const [k, v] of obj.props) {
-          const n = Number(k);
-          if (Number.isInteger(n) && n >= startIndex && String(n) === k) {
-            props.set(String(n - startIndex), v);
+      if (obj && value) {
+        for (const n of collectNumericIndices(obj)) {
+          if (n < startIndex) continue;
+          const resolved = resolveProperty(value, String(n));
+          if (resolved && (isSensitive(resolved) || isDefined(resolved) || spec.asObject(resolved) !== null)) {
+            props.set(String(n - startIndex), resolved);
           }
         }
-        if (obj.arrayLength !== undefined) {
-          arrayLength = Math.max(0, obj.arrayLength - startIndex);
+        const range = getArrayLengthRange(obj);
+        if (range !== null) {
+          arrayLengthMin = Math.max(0, range.min - startIndex);
+          arrayLengthMax = range.max !== undefined ? Math.max(0, range.max - startIndex) : undefined;
         }
       }
       return spec.makeObject({
         kind: "object",
         label: "array",
-        props,
-        ...(arrayLength !== undefined ? { arrayLength } : {}),
-        hasSensitive: computeHasSensitive(props),
+        cells: [createCell(depth, { props, arrayLengthMin, arrayLengthMax })],
       });
     };
 
     const classifyCompositeExpr = (
       inner: Node,
       classify: (n: Node | null | undefined) => B | null,
+      depth: DepthContext = ROOT_DEPTH,
+      scopes?: readonly LexicalScope<B>[],
     ): B | null | undefined => {
       if (inner.type === "ObjectExpression") {
         const props = new Map<string, B>();
         const spreadBases: B[] = [];
+        const excludedProps = new Set<string>();
         for (const prop of inner.properties) {
           if (prop.type === "ObjectProperty") {
-            const key = memberPropName(prop.key, prop.computed);
+            const key = memberPropName(prop.key, prop.computed, scopes);
             if (!key) continue;
             const val = classify(prop.value);
-            if (val && (isSensitive(val) || isDefined(val))) {
+            if (val && (isSensitive(val) || isDefined(val) || spec.asObject(val) !== null)) {
               props.set(key, val);
+              excludedProps.delete(key);
             } else {
               props.delete(key);
+              if (spreadBases.length > 0) excludedProps.add(key);
             }
           } else if (prop.type === "ObjectMethod") {
-            const key = memberPropName(prop.key, prop.computed);
+            const key = memberPropName(prop.key, prop.computed, scopes);
             if (!key) continue;
             if (prop.kind === "method") {
               props.set(key, spec.safeNonNullish);
+              excludedProps.delete(key);
             } else {
               props.delete(key);
+              if (spreadBases.length > 0) excludedProps.add(key);
             }
           } else if (prop.type === "SpreadElement") {
             const spreadClass = classify(prop.argument);
             const spreadObj = spreadClass ? spec.asObject(spreadClass) : null;
             if (spreadObj && spreadClass) {
-              for (const [k, existingVal] of props) {
-                const fromSpread = resolveProperty(spreadClass, k);
-                if (fromSpread && (isSensitive(fromSpread) || !isSensitive(existingVal))) {
-                  props.set(k, fromSpread);
+              const isSingleExact = spreadObj.cells.length === 1 && !spreadObj.mayBeExternal;
+              if (isSingleExact) {
+                const cell = spreadObj.cells[0]!;
+                for (const k of [...props.keys()]) {
+                  const fromSpread = resolveCellProperty(cell, k, spreadObj.label);
+                  if (fromSpread) {
+                    props.set(k, fromSpread);
+                    excludedProps.delete(k);
+                  }
+                }
+                for (const [k, v] of cell.props) {
+                  props.set(k, v);
+                  excludedProps.delete(k);
+                }
+                if (cell.spreadBases.length > 0) {
+                  if (spreadBases.length === 0) {
+                    for (const k of cell.excludedProps) {
+                      if (!props.has(k)) excludedProps.add(k);
+                    }
+                  } else {
+                    for (const k of [...excludedProps]) {
+                      if (!cell.excludedProps.has(k)) excludedProps.delete(k);
+                    }
+                  }
+                  for (const base of cell.spreadBases) {
+                    if (!spreadBases.includes(base)) spreadBases.push(base);
+                  }
+                }
+              } else {
+                const allKeys = new Set<string>(props.keys());
+                const newBases: B[] = [];
+                for (const cell of spreadObj.cells) {
+                  for (const k of cell.props.keys()) allKeys.add(k);
+                  for (const base of cell.spreadBases) {
+                    if (!newBases.includes(base)) newBases.push(base);
+                  }
+                }
+                for (const k of allKeys) {
+                  const existingVal = props.get(k);
+                  const spreadVal = resolveProperty(spreadClass, k);
+                  if (existingVal !== undefined) {
+                    const definitelyProvided =
+                      !spreadObj.mayBeExternal &&
+                      spreadObj.cells.length > 0 &&
+                      spreadObj.cells.every((cell) => resolveCellProperty(cell, k, spreadObj.label) !== null);
+                    if (definitelyProvided && spreadVal) {
+                      props.set(k, spreadVal);
+                      excludedProps.delete(k);
+                    } else if (spreadVal) {
+                      props.set(k, mergeBindings(existingVal, spreadVal));
+                      excludedProps.delete(k);
+                    } else if (spreadObj.mayBeExternal && !isSensitive(existingVal)) {
+                      props.delete(k);
+                    }
+                  } else if (
+                    spreadVal &&
+                    (isSensitive(spreadVal) || isDefined(spreadVal) || spec.asObject(spreadVal) !== null)
+                  ) {
+                    props.set(k, spreadVal);
+                    excludedProps.delete(k);
+                  }
+                }
+                if (newBases.length > 0) {
+                  const allHaveExcluded = (k: string) =>
+                    !spreadObj.mayBeExternal &&
+                    spreadObj.cells.length > 0 &&
+                    spreadObj.cells.every((cell) => cell.excludedProps.has(k));
+                  if (spreadBases.length === 0) {
+                    for (const k of spreadObj.cells[0]?.excludedProps ?? []) {
+                      if (!props.has(k) && allHaveExcluded(k)) excludedProps.add(k);
+                    }
+                  } else {
+                    for (const k of [...excludedProps]) {
+                      if (!allHaveExcluded(k)) excludedProps.delete(k);
+                    }
+                  }
+                  for (const base of newBases) {
+                    if (!spreadBases.includes(base)) spreadBases.push(base);
+                  }
                 }
               }
-              for (const [k, v] of spreadObj.props) props.set(k, v);
-              if (spreadObj.spreadBases && spreadObj.spreadBases.length > 0) {
-                spreadBases.push(spreadClass);
-              }
             } else if (spreadClass && spec.isContainer(spreadClass)) {
-              spreadBases.push(spreadClass);
+              if (!spreadBases.includes(spreadClass)) spreadBases.push(spreadClass);
+              excludedProps.clear();
               for (const [k, existingVal] of props) {
                 if (!isSensitive(existingVal)) {
                   const fromSpread = resolveProperty(spreadClass, k);
@@ -3255,42 +3455,96 @@ describe("policy static checks over tests/ and biome.json", () => {
         return spec.makeObject({
           kind: "object",
           label: "object",
-          props,
-          ...(spreadBases.length > 0 ? { spreadBases } : {}),
-          hasSensitive: computeHasSensitive(props, spreadBases),
+          cells: [createCell(depth, { props, spreadBases, excludedProps })],
         });
       }
       if (inner.type === "ArrayExpression") {
         const props = new Map<string, B>();
-        let idx = 0;
+        let curMin = 0;
+        let curMax: number | undefined = 0;
+
+        const writeOffset = (offset: number, val: B | null, exact: boolean) => {
+          const key = String(offset);
+          if (exact) {
+            if (val && (isSensitive(val) || isDefined(val) || spec.asObject(val) !== null)) {
+              props.set(key, val);
+            } else {
+              props.delete(key);
+            }
+            return;
+          }
+          const prev = props.get(key) ?? spec.otherBinding;
+          const merged = mergeBindings(prev, val ?? spec.otherBinding);
+          if (isSensitive(merged) || isDefined(merged) || spec.asObject(merged) !== null) {
+            props.set(key, merged);
+          } else {
+            props.delete(key);
+          }
+        };
+
         for (const elem of inner.elements) {
           if (!elem) {
-            idx += 1;
+            if (curMax !== undefined) {
+              if (curMin !== curMax) {
+                for (let off = curMin; off <= curMax; off += 1) {
+                  writeOffset(off, null, false);
+                }
+              }
+              curMax += 1;
+            }
+            curMin += 1;
             continue;
           }
           if (elem.type === "SpreadElement") {
             const spreadClass = classify(elem.argument);
             const spreadObj = spreadClass ? spec.asObject(spreadClass) : null;
-            if (spreadObj && spreadObj.arrayLength !== undefined) {
-              for (const [k, v] of spreadObj.props) {
-                const n = Number(k);
-                if (Number.isInteger(n) && n >= 0) props.set(String(idx + n), v);
+            if (spreadObj && spreadClass) {
+              const range = getArrayLengthRange(spreadObj);
+              const numericIndices = collectNumericIndices(spreadObj);
+              if (curMax !== undefined) {
+                if (curMax - curMin <= MAX_ARRAY_OFFSET_SPAN) {
+                  const exactOffset = curMin === curMax;
+                  for (const n of numericIndices) {
+                    const v = resolveProperty(spreadClass, String(n));
+                    if (!v) continue;
+                    for (let off = curMin; off <= curMax; off += 1) {
+                      writeOffset(off + n, v, exactOffset);
+                    }
+                  }
+                } else {
+                  curMax = undefined;
+                }
               }
-              idx += spreadObj.arrayLength;
-              continue;
+              if (range !== null) {
+                curMin += range.min;
+                if (curMax !== undefined && range.max !== undefined) {
+                  curMax += range.max;
+                  if (curMax - curMin > MAX_ARRAY_OFFSET_SPAN) curMax = undefined;
+                } else {
+                  curMax = undefined;
+                }
+              } else {
+                curMax = undefined;
+              }
+            } else {
+              curMax = undefined;
             }
-            break;
+            continue;
           }
           const val = classify(elem);
-          if (val && (isSensitive(val) || isDefined(val))) props.set(String(idx), val);
-          idx += 1;
+          if (curMax !== undefined) {
+            const exactOffset = curMin === curMax;
+            for (let off = curMin; off <= curMax; off += 1) {
+              writeOffset(off, val, exactOffset);
+            }
+            curMax += 1;
+          }
+          curMin += 1;
         }
         return spec.makeObject({
           kind: "object",
           label: "array",
-          props,
-          arrayLength: idx,
-          hasSensitive: computeHasSensitive(props),
+          cells: [createCell(depth, { props, arrayLengthMin: curMin, arrayLengthMax: curMax })],
         });
       }
       if (inner.type === "AssignmentExpression") {
@@ -3304,7 +3558,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           const left = classify(inner.left) ?? spec.otherBinding;
           const right = classify(inner.right) ?? spec.otherBinding;
           const merged = mergeBindings(left, right);
-          return isSensitive(merged) ? merged : null;
+          return isSensitive(merged) || spec.asObject(merged) !== null ? merged : null;
         }
         return undefined;
       }
@@ -3316,19 +3570,20 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         const right = classify(inner.right);
         const merged = mergeBindings(left ?? spec.otherBinding, right ?? spec.otherBinding);
-        return isSensitive(merged) ? merged : null;
+        return isSensitive(merged) || spec.asObject(merged) !== null ? merged : null;
       }
       if (inner.type === "ConditionalExpression") {
         const cons = classify(inner.consequent) ?? spec.otherBinding;
         const alt = classify(inner.alternate) ?? spec.otherBinding;
         const merged = mergeBindings(cons, alt);
-        return isSensitive(merged) || isDefined(merged) ? merged : null;
+        return isSensitive(merged) || isDefined(merged) || spec.asObject(merged) !== null ? merged : null;
       }
       return undefined;
     };
 
     return {
       isSensitive,
+      hasMutatedCell,
       isDefined,
       isNonNullish,
       resolveProperty,
@@ -3372,6 +3627,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       otherBinding: T;
       safeNonNullish: T;
       isSensitive: (value: T) => boolean;
+      hasMutatedCell?: (value: T) => boolean;
       isDefined: (value: T) => boolean;
       isNonNullish: (value: T) => boolean;
       mergeBindings: (prev: T, next: T) => T;
@@ -3379,6 +3635,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         node: Node | null | undefined,
         scopes: readonly LexicalScope<T>[],
         resolveFnReturn: (fnNode: Node) => T | null,
+        depth?: DepthContext,
       ) => T | null;
       resolveProperty: (value: T, propName: string) => T | null;
       writeProperty: (
@@ -3388,9 +3645,15 @@ describe("policy static checks over tests/ and biome.json", () => {
         operator: string,
         crossesBoundary: boolean,
         rootLabel: string,
+        depth?: DepthContext,
       ) => T;
-      resolveObjectRest: (value: T | null, excludedKeys: ReadonlySet<string>, hasDynamicExcluded: boolean) => T;
-      resolveArrayRest: (value: T | null, startIndex: number) => T;
+      resolveObjectRest: (
+        value: T | null,
+        excludedKeys: ReadonlySet<string>,
+        hasDynamicExcluded: boolean,
+        depth?: DepthContext,
+      ) => T;
+      resolveArrayRest: (value: T | null, startIndex: number, depth?: DepthContext) => T;
       renameBinding: (value: T, name: string) => T;
       makeFnBinding?: (name: string, returns: T) => T;
       bindImport: (node: Extract<Node, { type: "ImportDeclaration" }>, scopes: LexicalScope<T>[]) => void;
@@ -3469,7 +3732,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       lazyResolvingScope = targetScope;
       lazyResolvingOrder = declOrder;
       try {
-        const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn);
+        const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn, { fnDepth, branchDepth });
         const constString = decl.id.type === "Identifier" ? evalStaticString(decl.init, scopes) : null;
         bindOrAssignPattern(decl.id, initClass, {
           kind: "define",
@@ -3658,6 +3921,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             mode.paramKind,
             mode.lazy,
             mode.constString,
+            hooks.hasMutatedCell,
           );
         } else if (mode.operator === "=") {
           assignScopeBinding(scopes, pattern.name, next, hooks.isSensitive, hooks.mergeBindings, fnDepth, branchDepth);
@@ -3708,7 +3972,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         const fallback =
           value && (hooks.isSensitive(value) || hooks.isDefined(value))
             ? value
-            : hooks.classifyExpr(pattern.right, scopes, resolveFnReturn);
+            : hooks.classifyExpr(pattern.right, scopes, resolveFnReturn, { fnDepth, branchDepth });
         const childMode =
           mode.kind === "define" && mode.paramKind
             ? { kind: "define" as const, hoisted: mode.hoisted, ...(mode.lazy ? { lazy: true } : {}) }
@@ -3731,7 +3995,10 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         for (const prop of pattern.properties) {
           if (prop.type === "RestElement") {
-            const restBinding = hooks.resolveObjectRest(value, excludedKeys, hasDynamicExcluded);
+            const restBinding = hooks.resolveObjectRest(value, excludedKeys, hasDynamicExcluded, {
+              fnDepth,
+              branchDepth,
+            });
             bindOrAssignPattern(prop.argument, restBinding, childMode);
             continue;
           }
@@ -3751,7 +4018,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           const elem = pattern.elements[i];
           if (!elem) continue;
           if (elem.type === "RestElement") {
-            const restBinding = hooks.resolveArrayRest(value, i);
+            const restBinding = hooks.resolveArrayRest(value, i, { fnDepth, branchDepth });
             bindOrAssignPattern(elem.argument, restBinding, childMode);
             continue;
           }
@@ -3783,6 +4050,7 @@ describe("policy static checks over tests/ and biome.json", () => {
               mode.operator,
               crossesBoundary,
               memberTarget.rootName,
+              { fnDepth, branchDepth },
             );
           }
           return;
@@ -3856,7 +4124,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         if (node.type === "ArrowFunctionExpression" && node.body.type !== "BlockStatement") {
           walk(node.body);
-          fnFrame.returnValue = hooks.classifyExpr(node.body, scopes, resolveFnReturn);
+          fnFrame.returnValue = hooks.classifyExpr(node.body, scopes, resolveFnReturn, { fnDepth, branchDepth });
         } else {
           walkChildren(node, new Set(["id", "params", "key"]));
         }
@@ -3890,7 +4158,8 @@ describe("policy static checks over tests/ and biome.json", () => {
         walkChildren(node);
         const currentFn = functionStack[functionStack.length - 1];
         if (currentFn && node.argument) {
-          const retClass = hooks.classifyExpr(node.argument, scopes, resolveFnReturn) ?? hooks.otherBinding;
+          const retClass =
+            hooks.classifyExpr(node.argument, scopes, resolveFnReturn, { fnDepth, branchDepth }) ?? hooks.otherBinding;
           currentFn.returnValue = currentFn.returnValue
             ? hooks.mergeBindings(currentFn.returnValue, retClass)
             : retClass;
@@ -3992,9 +4261,10 @@ describe("policy static checks over tests/ and biome.json", () => {
       }
       if (node.type === "SwitchStatement") {
         if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walk(node.discriminant);
         pushScope("block", node);
         prebindStatements(node.cases.flatMap((c) => c.consequent));
-        walkChildren(node);
+        walkChildren(node, new Set(["discriminant"]));
         scopes.pop();
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
@@ -4006,7 +4276,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         for (const decl of node.declarations) {
           if (!suppressHooks) hooks.onEnter?.(decl, scopes, resolveFnReturn);
           walk(decl.init);
-          const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn);
+          const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn, { fnDepth, branchDepth });
           const constString = isConst && decl.id.type === "Identifier" ? evalStaticString(decl.init, scopes) : null;
           bindOrAssignPattern(decl.id, initClass, {
             kind: "define",
@@ -4021,8 +4291,12 @@ describe("policy static checks over tests/ and biome.json", () => {
       if (node.type === "AssignmentExpression") {
         if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         if (node.operator === "=" || node.operator === "??=" || node.operator === "||=" || node.operator === "&&=") {
-          walk(node.right);
-          const rhsClass = hooks.classifyExpr(node.right, scopes, resolveFnReturn);
+          if (node.operator === "=") {
+            walk(node.right);
+          } else {
+            walkBranch(node.right);
+          }
+          const rhsClass = hooks.classifyExpr(node.right, scopes, resolveFnReturn, { fnDepth, branchDepth });
           bindOrAssignPattern(node.left, rhsClass, { kind: "assign", operator: node.operator });
         } else {
           markPatternReassigned(scopes, node.left);
@@ -4134,6 +4408,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         node: Node | null | undefined,
         scopes: readonly LexicalScope<MockBinding>[],
         resolveFnReturn: (fnNode: Node) => MockBinding | null,
+        depth: DepthContext = ROOT_DEPTH,
       ): MockBinding | null => {
         const inner = unwrapExpr(node);
         if (!inner) return null;
@@ -4148,7 +4423,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (inner.type === "AwaitExpression") {
           const awaited = unwrapExpr(inner.argument);
           if (awaited && (awaited.type === "CallExpression" || awaited.type === "OptionalCallExpression")) {
-            return classifyExpr(awaited, scopes, resolveFnReturn);
+            return classifyExpr(awaited, scopes, resolveFnReturn, depth);
           }
           return null;
         }
@@ -4162,7 +4437,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           const prop = memberPropName(inner.property, inner.computed, scopes);
           if (!prop) return null;
           const obj = unwrapExpr(inner.object);
-          const objClass = classifyExpr(obj, scopes, resolveFnReturn);
+          const objClass = classifyExpr(obj, scopes, resolveFnReturn, depth);
           if (objClass) return mockOps.resolveProperty(objClass, prop);
           if (
             obj?.type === "Identifier" &&
@@ -4178,12 +4453,12 @@ describe("policy static checks over tests/ and biome.json", () => {
           const callee = unwrapExpr(inner.callee);
           if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
             const prop = memberPropName(callee.property, callee.computed, scopes);
-            if (prop === "hoisted" && classifyExpr(callee.object, scopes, resolveFnReturn)?.kind === "host") {
+            if (prop === "hoisted" && classifyExpr(callee.object, scopes, resolveFnReturn, depth)?.kind === "host") {
               const callback = unwrapExpr(inner.arguments[0]);
               if (!callback) return null;
               const recorded = resolveFnReturn(callback);
               if (recorded) return recorded;
-              const cbClass = classifyExpr(callback, scopes, resolveFnReturn);
+              const cbClass = classifyExpr(callback, scopes, resolveFnReturn, depth);
               if (cbClass?.kind === "fn") return cbClass.returns;
               if (callback.type === "Identifier") {
                 const fnDecl = lookupScopeFnDecl(scopes, callback.name);
@@ -4194,7 +4469,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             if (
               prop &&
               MOCK_DOUBLE_METHODS.has(prop) &&
-              classifyExpr(callee.object, scopes, resolveFnReturn)?.kind === "host"
+              classifyExpr(callee.object, scopes, resolveFnReturn, depth)?.kind === "host"
             ) {
               return safeNonNullish;
             }
@@ -4207,7 +4482,12 @@ describe("policy static checks over tests/ and biome.json", () => {
             ? { kind: "fn", label: "fn", returns: recorded }
             : safeNonNullish;
         }
-        const composite = mockOps.classifyCompositeExpr(inner, (n) => classifyExpr(n, scopes, resolveFnReturn));
+        const composite = mockOps.classifyCompositeExpr(
+          inner,
+          (n) => classifyExpr(n, scopes, resolveFnReturn, depth),
+          depth,
+          scopes,
+        );
         if (composite !== undefined) return composite;
         const safeVal = classifySafeLiteralOrFn(inner);
         if (safeVal) return { kind: "other", ...safeVal };
@@ -4218,6 +4498,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         otherBinding,
         safeNonNullish,
         isSensitive: mockOps.isSensitive,
+        hasMutatedCell: mockOps.hasMutatedCell,
         isDefined: mockOps.isDefined,
         isNonNullish: mockOps.isNonNullish,
         mergeBindings: mockOps.mergeBindings,
@@ -4284,16 +4565,24 @@ describe("policy static checks over tests/ and biome.json", () => {
   const TIMER_PROMISES_MODULE_RE = /^(?:node:)?timers\/promises$/;
   const TIMER_MODULE_RE = /^(?:node:)?timers(?:\/promises)?$/;
   const SPY_IMPL_METHODS = new Set(["mockImplementation", "mockImplementationOnce"]);
-  const MUTATING_ARRAY_METHODS = new Set([
-    "copyWithin",
-    "fill",
-    "pop",
-    "push",
-    "reverse",
-    "shift",
-    "sort",
-    "splice",
-    "unshift",
+  const SAFE_REST_ARRAY_METHODS = new Set([
+    "at",
+    "concat",
+    "entries",
+    "flat",
+    "includes",
+    "indexOf",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "slice",
+    "toLocaleString",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
+    "toString",
+    "values",
+    "with",
   ]);
 
   type TimerBinding =
@@ -4532,6 +4821,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         node: Node | null | undefined,
         scopes: readonly LexicalScope<TimerBinding>[],
         resolveFnReturn: (fnNode: Node) => TimerBinding | null,
+        depth: DepthContext = ROOT_DEPTH,
       ): TimerBinding | null => {
         const inner = unwrapExpr(node);
         if (!inner) return null;
@@ -4549,7 +4839,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (inner.type === "AwaitExpression") {
           const awaited = unwrapExpr(inner.argument);
           if (awaited && (awaited.type === "CallExpression" || awaited.type === "OptionalCallExpression")) {
-            return classifyTimerExpr(awaited, scopes, resolveFnReturn);
+            return classifyTimerExpr(awaited, scopes, resolveFnReturn, depth);
           }
           return null;
         }
@@ -4566,19 +4856,22 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
           const prop = memberPropName(inner.property, inner.computed, scopes);
           if (!prop) return null;
-          const objClass = classifyTimerExpr(inner.object, scopes, resolveFnReturn);
+          const objClass = classifyTimerExpr(inner.object, scopes, resolveFnReturn, depth);
           return objClass ? timerOps.resolveProperty(objClass, prop) : null;
         }
         if (inner.type === "CallExpression" || inner.type === "OptionalCallExpression") {
           const callee = unwrapExpr(inner.callee);
           if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
             const prop = memberPropName(callee.property, callee.computed, scopes);
-            if (prop === "hoisted" && classifyTimerExpr(callee.object, scopes, resolveFnReturn)?.kind === "mockHost") {
+            if (
+              prop === "hoisted" &&
+              classifyTimerExpr(callee.object, scopes, resolveFnReturn, depth)?.kind === "mockHost"
+            ) {
               const callback = unwrapExpr(inner.arguments[0]);
               if (!callback) return null;
               const recorded = resolveFnReturn(callback);
               if (recorded) return recorded;
-              const cbClass = classifyTimerExpr(callback, scopes, resolveFnReturn);
+              const cbClass = classifyTimerExpr(callback, scopes, resolveFnReturn, depth);
               if (cbClass?.kind === "fn") return cbClass.returns;
               if (callback.type === "Identifier") {
                 const fnDecl = lookupScopeFnDecl(scopes, callback.name);
@@ -4589,7 +4882,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             if (
               prop &&
               MOCK_DOUBLE_METHODS.has(prop) &&
-              classifyTimerExpr(callee.object, scopes, resolveFnReturn)?.kind === "mockHost"
+              classifyTimerExpr(callee.object, scopes, resolveFnReturn, depth)?.kind === "mockHost"
             ) {
               return safeNonNullish;
             }
@@ -4602,7 +4895,12 @@ describe("policy static checks over tests/ and biome.json", () => {
             ? { kind: "fn", label: "fn", returns: recorded }
             : safeNonNullish;
         }
-        const composite = timerOps.classifyCompositeExpr(inner, (n) => classifyTimerExpr(n, scopes, resolveFnReturn));
+        const composite = timerOps.classifyCompositeExpr(
+          inner,
+          (n) => classifyTimerExpr(n, scopes, resolveFnReturn, depth),
+          depth,
+          scopes,
+        );
         if (composite !== undefined) return composite;
         const safeVal = classifySafeLiteralOrFn(inner);
         if (safeVal) return { kind: "other", ...safeVal };
@@ -4613,6 +4911,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         otherBinding,
         safeNonNullish,
         isSensitive: timerOps.isSensitive,
+        hasMutatedCell: timerOps.hasMutatedCell,
         isDefined: timerOps.isDefined,
         isNonNullish: timerOps.isNonNullish,
         mergeBindings: timerOps.mergeBindings,
@@ -4730,7 +5029,7 @@ describe("policy static checks over tests/ and biome.json", () => {
                   const entry = lookupScopeEntry(scopes, obj.name);
                   if (entry?.isRestParam) {
                     const methodName = memberPropName(callee.property, callee.computed, scopes);
-                    if (methodName === null || MUTATING_ARRAY_METHODS.has(methodName)) {
+                    if (methodName === null || !SAFE_REST_ARRAY_METHODS.has(methodName)) {
                       entry.restMutated = true;
                     }
                   }
@@ -5134,6 +5433,24 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  let lateVi: any = noop;",
             "  beforeEach(() => { lateVi = vi; });",
             '  it("uses callback-assigned vi", () => { lateVi.mock("ink", () => ({})); });',
+            "  const scNullish = { mock: vi.doMock };",
+            "  const scNullishOpts = { fn: vi.fn() };",
+            "  scNullishOpts.fn ??= (scNullish.mock = vi.fn());",
+            '  scNullish.mock("ink", () => ({}));',
+            "  const scOr = { mock: vi.doMock };",
+            "  const scOrOpts = { fn: vi.fn() };",
+            "  scOrOpts.fn ||= (scOr.mock = vi.fn());",
+            '  scOr.mock("ink", () => ({}));',
+            "  const scAnd = { mock: vi.doMock };",
+            "  const scAndOpts = { fn: vi.fn() };",
+            "  scAndOpts.fn &&= (scAnd.mock = vi.fn());",
+            '  scAnd.mock("ink", () => ({}));',
+            '  switch (vi.doMock("ink", () => ({}))) {',
+            "    default:",
+            "      const vi = { doMock: (_m: string, _fn: () => unknown) => {} };",
+            "      void vi;",
+            "      break;",
+            "  }",
             "}",
           ].join("\n"),
         },
@@ -5145,6 +5462,10 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/reassigned-scope-ink.test.tsx -> ternaryAlias.importMock("ink")',
         'ui/reassigned-scope-ink.test.tsx -> loopAlias.mock("ink")',
         'ui/reassigned-scope-ink.test.tsx -> lateVi.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> scNullish.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> scOr.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> scAnd.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> vi.doMock("ink")',
       ],
     },
     {
@@ -5244,6 +5565,9 @@ describe("policy static checks over tests/ and biome.json", () => {
             "}",
             'const laterMethod = "setMock";',
             'const laterTarget = "ink-testing-library";',
+            'const computedKey = "mock";',
+            "const computedBox = { [computedKey]: vi.doMock };",
+            'computedBox.mock("ink", () => ({}));',
             "export function shadowedAndMutable(flag: boolean, paramTarget: string) {",
             "  {",
             '    const target = "other";',
@@ -5275,6 +5599,108 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/const-string-ink.test.tsx -> vi.mock("ink/build/index.js")',
         'ui/const-string-ink.test.tsx -> vi.mock("ink")',
         'ui/const-string-ink.test.tsx -> vi.setMock("ink-testing-library")',
+        'ui/const-string-ink.test.tsx -> computedBox.mock("ink")',
+      ],
+    },
+    {
+      name: "tracks shared object identity across aliases, nested chains, conditional aliases, and conditional array lengths",
+      entries: [
+        {
+          rel: "ui/alias-array-ink.test.tsx",
+          text: [
+            "export function suite(flag: boolean) {",
+            "  const d: { mock: any } = { mock: vi.fn() };",
+            "  const alias = d;",
+            "  alias.mock = vi.doMock;",
+            '  d.mock("ink", () => ({}));',
+            "  const orig: { mock: any } = { mock: vi.fn() };",
+            "  const origAlias = orig;",
+            "  orig.mock = vi.mock;",
+            '  origAlias.mock("ink", () => ({}));',
+            "  const a: { inner: { mock: any } } = { inner: { mock: vi.fn() } };",
+            "  const b = a.inner;",
+            "  b.mock = vi.doMock;",
+            '  a.inner.mock("ink", () => ({}));',
+            "  const a2: { inner: { mock: any } } = { inner: { mock: vi.fn() } };",
+            "  const b2 = a2.inner;",
+            "  a2.inner.mock = vi.setMock;",
+            '  b2.mock("ink", {});',
+            "  const c1: { mock: any } = { mock: vi.fn() };",
+            "  const c2: { mock: any } = { mock: vi.fn() };",
+            "  const condAlias = flag ? c1 : c2;",
+            "  condAlias.mock = vi.doMock;",
+            '  c1.mock("ink", () => ({}));',
+            '  c2.mock("ink", () => ({}));',
+            "  const k1: { mock: any } = { mock: vi.mock };",
+            "  const k2: { mock: any } = { mock: vi.mock };",
+            "  const condClear = flag ? k1 : k2;",
+            "  condClear.mock = vi.fn();",
+            '  k1.mock("ink", () => ({}));',
+            '  k2.mock("ink", () => ({}));',
+            "  const br1: { mock: any } = { mock: vi.doMock };",
+            "  const brAlias1 = br1;",
+            "  if (flag) brAlias1.mock = vi.fn();",
+            '  br1.mock("ink", () => ({}));',
+            "  const br2: { mock: any } = { mock: vi.doMock };",
+            "  if (flag) {",
+            "    const brAlias2 = br2;",
+            "    brAlias2.mock = vi.fn();",
+            "  }",
+            '  br2.mock("ink", () => ({}));',
+            "  const elem: { mock: any } = { mock: vi.fn() };",
+            "  const elemCopy = [...[elem]];",
+            "  elemCopy[0].mock = vi.doMock;",
+            '  elem.mock("ink", () => ({}));',
+            "  const fake = vi.fn();",
+            "  const [, ...tail] = flag ? [fake] : [fake, vi.doMock];",
+            "  const [doMockFn] = [...tail, fake];",
+            '  doMockFn("ink", () => ({}));',
+            "  const [, ...condTail] = flag ? [fake] : [fake, fake];",
+            "  const [firstCond, secondCond] = [...condTail, vi.mock];",
+            '  firstCond("ink", () => ({}));',
+            '  secondCond("ink", () => ({}));',
+            "  const condDirect = flag ? [] : [vi.setMock];",
+            "  const [directMock] = [...condDirect, fake];",
+            '  directMock("ink", {});',
+            "  const m1: { mock: any } = { mock: vi.fn() };",
+            "  const m2: { mock: any } = { mock: vi.fn() };",
+            "  let letCond = m1;",
+            "  if (flag) letCond = m2;",
+            "  letCond.mock = vi.doMock;",
+            '  m1.mock("ink", () => ({}));',
+            '  m2.mock("ink", () => ({}));',
+            "  const cyc: any = { mock: vi.mock };",
+            "  cyc.self = cyc;",
+            '  cyc.self.self.mock("ink", () => ({}));',
+            "  function mutateFwd() { fwdAlias.mock = vi.doMock; }",
+            "  const fwd: { mock: any } = { mock: vi.fn() };",
+            "  const fwdAlias = fwd;",
+            "  mutateFwd();",
+            '  fwd.mock("ink", () => ({}));',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/alias-array-ink.test.tsx -> d.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> origAlias.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> a.inner.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> b2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> c1.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> c2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> k1.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> k2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> br1.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> br2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> elem.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> doMockFn("ink")',
+        'ui/alias-array-ink.test.tsx -> firstCond("ink")',
+        'ui/alias-array-ink.test.tsx -> secondCond("ink")',
+        'ui/alias-array-ink.test.tsx -> directMock("ink")',
+        'ui/alias-array-ink.test.tsx -> m1.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> m2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> cyc.self.self.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> fwd.mock("ink")',
       ],
     },
     {
@@ -5296,8 +5722,9 @@ describe("policy static checks over tests/ and biome.json", () => {
             'export function straightLineOverwrite() { let alias: any = vi; alias = { mock: (_m: string) => {} }; alias.mock("ink"); }',
             'export function forwardShadowedVi() { function run() { vi.doMock("ink", () => ({})); } const vi = { doMock: (_m: string, _fn: () => unknown) => {} }; run(); }',
             'export function memberOverwriteSafe() { const box: { mock: any } = { mock: vi.doMock }; box.mock = vi.fn(); box.mock("ink", () => ({})); }',
+            'export function aliasOverwriteAndSpreadSafe(flag: boolean) { const d: { mock: any } = { mock: vi.doMock }; const alias = d; alias.mock = vi.fn(); d.mock("ink", () => ({})); const a: { inner: { mock: any } } = { inner: { mock: vi.mock } }; const b = a.inner; b.mock = vi.fn(); a.inner.mock("ink", () => ({})); const a2: { inner: { mock: any } } = { inner: { mock: vi.mock } }; const b2 = a2.inner; a2.inner.mock = vi.fn(); b2.mock("ink", () => ({})); const srcObj: { mock: any } = { mock: vi.fn() }; const spreadObj = { ...srcObj }; spreadObj.mock = vi.doMock; srcObj.mock("ink", () => ({})); const srcObj2: { mock: any; extra: number } = { mock: vi.fn(), extra: 1 }; const { extra: _e, ...restCopy } = srcObj2; restCopy.mock = vi.doMock; srcObj2.mock("ink", () => ({})); const srcArr: any[] = [vi.fn()]; const spreadArr = [...srcArr]; spreadArr[0] = vi.doMock; srcArr[0]("ink", () => ({})); const srcArr2: any[] = [vi.fn(), vi.fn()]; const [, ...restArrCopy] = srcArr2; restArrCopy[0] = vi.doMock; srcArr2[1]("ink", () => ({})); const fake = vi.fn(); const [, ...exactTail] = [fake, vi.doMock]; const [safeExact1] = [fake]; safeExact1("ink", () => ({})); const [, ...exactEmpty] = [vi.doMock]; const [safeExact2] = [...exactEmpty, fake]; safeExact2("ink", () => ({})); const [, ...sameLenEmpty] = flag ? [vi.doMock] : [fake]; const [safeExact3] = [...sameLenEmpty, fake]; safeExact3("ink", () => ({})); const exactCopy = [...exactTail]; exactCopy[0] = fake; const [safeExact4] = exactCopy; safeExact4("ink", () => ({})); }',
             'export function restExcludedSafe() { const { doMock: _dm, ...withoutDoMock } = vi; (withoutDoMock as any).doMock("ink", () => ({})); const { mock: _m, ...restSafeObj } = { mock: vi.doMock, safe: vi.fn() }; (restSafeObj as any).mock("ink", () => ({})); const [_m2, ...restSafeArr] = [vi.doMock, vi.fn()]; restSafeArr[0]("ink", () => ({})); }',
-            'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); const spreadOverriddenBase = { mock: () => {}, ...spreadOverride }; spreadOverriddenBase.mock("ink", () => ({})); const { mock: methodMock = vi.mock } = { mock() {} }; methodMock("ink", () => ({})); function fakeMock() {} const { mock: fnMock = vi.mock } = { mock: fakeMock }; fnMock("ink", () => ({})); let keptMockOpts: any = { mock: vi.fn() }; beforeEach(() => { keptMockOpts = { mock: vi.fn() }; }); const { mock: keptOptMock = vi.mock } = keptMockOpts; keptOptMock("ink", () => ({})); }',
+            'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const safeCoalesceObj = { fn: vi.fn() }; safeCoalesceObj.fn ??= vi.mock; safeCoalesceObj.fn("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); const spreadOverriddenBase = { mock: () => {}, ...spreadOverride }; spreadOverriddenBase.mock("ink", () => ({})); const k = "doMock"; const computedOverride = { ...vi, [k]: vi.fn() }; computedOverride[k]("ink", () => ({})); const computedMethodOverride = { ...vi, [k]() {} }; computedMethodOverride[k]("ink", () => ({})); const { mock: methodMock = vi.mock } = { mock() {} }; methodMock("ink", () => ({})); function fakeMock() {} const { mock: fnMock = vi.mock } = { mock: fakeMock }; fnMock("ink", () => ({})); let keptMockOpts: any = { mock: vi.fn() }; beforeEach(() => { keptMockOpts = { mock: vi.fn() }; }); const { mock: keptOptMock = vi.mock } = keptMockOpts; keptOptMock("ink", () => ({})); }',
             '// vi.mock("ink")',
             '/* vi.doMock("ink-testing-library") */',
             "const note = 'vi.mock(\"ink\")';",
@@ -5572,6 +5999,8 @@ describe("policy static checks over tests/ and biome.json", () => {
             '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.reverse(); return realSetTimeout(...args); }) as typeof setTimeout);',
             '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.sort(); return realSetTimeout(...args); }) as typeof setTimeout);',
             '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.copyWithin(0, 1); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.forEach((_, i, array) => { if (i === 1) array[i] = 100; }); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.map((_, i, array) => { if (i === 1) array[i] = 100; return i; }); return realSetTimeout(...args); }) as typeof setTimeout);',
             '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { (args as any)[unknownMethod()](); return realSetTimeout(...args); }) as typeof setTimeout);',
             '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { tweak(args); return realSetTimeout(...args); }) as typeof setTimeout);',
             '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { const copy = args; copy[1] = 100; return realSetTimeout(...args); }) as typeof setTimeout);',
@@ -5604,6 +6033,8 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct mutableSaved",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
         "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
@@ -5676,6 +6107,24 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  let lateTimer: any = noop;",
             "  beforeEach(() => { lateTimer = setTimeout; });",
             '  it("uses callback-assigned timer", () => { lateTimer(() => {}, 1); });',
+            "  const scNullish = { pause: setTimeout };",
+            "  const scNullishOpts = { fn: vi.fn() };",
+            "  scNullishOpts.fn ??= (scNullish.pause = vi.fn());",
+            "  scNullish.pause(() => {}, 10);",
+            "  const scOr = { pause: setTimeout };",
+            "  const scOrOpts = { fn: vi.fn() };",
+            "  scOrOpts.fn ||= (scOr.pause = vi.fn());",
+            "  scOr.pause(() => {}, 10);",
+            "  const scAnd = { pause: setTimeout };",
+            "  const scAndOpts = { fn: vi.fn() };",
+            "  scAndOpts.fn &&= (scAnd.pause = vi.fn());",
+            "  scAnd.pause(() => {}, 10);",
+            "  switch (setTimeout(() => {}, 10)) {",
+            "    default:",
+            "      const setTimeout = vi.fn();",
+            "      void setTimeout;",
+            "      break;",
+            "  }",
             "}",
           ].join("\n"),
         },
@@ -5687,6 +6136,10 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/reassigned-scope-sleep.test.tsx -> direct catchTimer",
         "ui/reassigned-scope-sleep.test.tsx -> direct logicalTimer",
         "ui/reassigned-scope-sleep.test.tsx -> direct lateTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct scNullish.pause",
+        "ui/reassigned-scope-sleep.test.tsx -> direct scOr.pause",
+        "ui/reassigned-scope-sleep.test.tsx -> direct scAnd.pause",
+        "ui/reassigned-scope-sleep.test.tsx -> direct setTimeout",
       ],
     },
     {
@@ -5741,6 +6194,9 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  const [, ...nestedRest] = [fake, fake, sleep];",
             "  const [, tailSleep] = nestedRest;",
             "  await tailSleep(10);",
+            '  const computedKey = "pause";',
+            "  const computedBox = { [computedKey]: setTimeout };",
+            "  computedBox.pause(() => {}, 10);",
             "}",
           ].join("\n"),
         },
@@ -5762,6 +6218,108 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/flow-rest-sleep.test.tsx -> direct restObj.pause",
         "ui/flow-rest-sleep.test.tsx -> direct restArr.0",
         "ui/flow-rest-sleep.test.tsx -> direct tailSleep",
+        "ui/flow-rest-sleep.test.tsx -> direct computedBox.pause",
+      ],
+    },
+    {
+      name: "tracks shared object identity across aliases, nested chains, conditional aliases, and conditional array lengths",
+      entries: [
+        {
+          rel: "ui/alias-array-sleep.test.tsx",
+          text: [
+            "export function suite(flag: boolean) {",
+            "  const d: { pause: any } = { pause: vi.fn() };",
+            "  const alias = d;",
+            "  alias.pause = setTimeout;",
+            "  d.pause(() => {}, 10);",
+            "  const orig: { pause: any } = { pause: vi.fn() };",
+            "  const origAlias = orig;",
+            "  orig.pause = setTimeout;",
+            "  origAlias.pause(() => {}, 10);",
+            "  const a: { inner: { pause: any } } = { inner: { pause: vi.fn() } };",
+            "  const b = a.inner;",
+            "  b.pause = setTimeout;",
+            "  a.inner.pause(() => {}, 10);",
+            "  const a2: { inner: { pause: any } } = { inner: { pause: vi.fn() } };",
+            "  const b2 = a2.inner;",
+            "  a2.inner.pause = setInterval;",
+            "  b2.pause(() => {}, 10);",
+            "  const c1: { pause: any } = { pause: vi.fn() };",
+            "  const c2: { pause: any } = { pause: vi.fn() };",
+            "  const condAlias = flag ? c1 : c2;",
+            "  condAlias.pause = setTimeout;",
+            "  c1.pause(() => {}, 10);",
+            "  c2.pause(() => {}, 10);",
+            "  const k1: { pause: any } = { pause: setTimeout };",
+            "  const k2: { pause: any } = { pause: setTimeout };",
+            "  const condClear = flag ? k1 : k2;",
+            "  condClear.pause = vi.fn();",
+            "  k1.pause(() => {}, 10);",
+            "  k2.pause(() => {}, 10);",
+            "  const br1: { pause: any } = { pause: setTimeout };",
+            "  const brAlias1 = br1;",
+            "  if (flag) brAlias1.pause = vi.fn();",
+            "  br1.pause(() => {}, 10);",
+            "  const br2: { pause: any } = { pause: setTimeout };",
+            "  if (flag) {",
+            "    const brAlias2 = br2;",
+            "    brAlias2.pause = vi.fn();",
+            "  }",
+            "  br2.pause(() => {}, 10);",
+            "  const elem: { pause: any } = { pause: vi.fn() };",
+            "  const elemCopy = [...[elem]];",
+            "  elemCopy[0].pause = setTimeout;",
+            "  elem.pause(() => {}, 10);",
+            "  const fake = vi.fn();",
+            "  const [, ...tail] = flag ? [fake] : [fake, setTimeout];",
+            "  const [pause] = [...tail, fake];",
+            "  pause(() => {}, 10);",
+            "  const [, ...condTail] = flag ? [fake] : [fake, fake];",
+            "  const [firstCond, secondCond] = [...condTail, setTimeout];",
+            "  firstCond(() => {}, 10);",
+            "  secondCond(() => {}, 10);",
+            "  const condDirect = flag ? [] : [setInterval];",
+            "  const [directPause] = [...condDirect, fake];",
+            "  directPause(() => {}, 10);",
+            "  const m1: { pause: any } = { pause: vi.fn() };",
+            "  const m2: { pause: any } = { pause: vi.fn() };",
+            "  let letCond = m1;",
+            "  if (flag) letCond = m2;",
+            "  letCond.pause = setTimeout;",
+            "  m1.pause(() => {}, 10);",
+            "  m2.pause(() => {}, 10);",
+            "  const cyc: any = { pause: setTimeout };",
+            "  cyc.self = cyc;",
+            "  cyc.self.self.pause(() => {}, 10);",
+            "  function mutateFwd() { fwdAlias.pause = setTimeout; }",
+            "  const fwd: { pause: any } = { pause: vi.fn() };",
+            "  const fwdAlias = fwd;",
+            "  mutateFwd();",
+            "  fwd.pause(() => {}, 10);",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/alias-array-sleep.test.tsx -> direct d.pause",
+        "ui/alias-array-sleep.test.tsx -> direct origAlias.pause",
+        "ui/alias-array-sleep.test.tsx -> direct a.inner.pause",
+        "ui/alias-array-sleep.test.tsx -> direct b2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct c1.pause",
+        "ui/alias-array-sleep.test.tsx -> direct c2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct k1.pause",
+        "ui/alias-array-sleep.test.tsx -> direct k2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct br1.pause",
+        "ui/alias-array-sleep.test.tsx -> direct br2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct elem.pause",
+        "ui/alias-array-sleep.test.tsx -> direct pause",
+        "ui/alias-array-sleep.test.tsx -> direct firstCond",
+        "ui/alias-array-sleep.test.tsx -> direct secondCond",
+        "ui/alias-array-sleep.test.tsx -> direct directPause",
+        "ui/alias-array-sleep.test.tsx -> direct m1.pause",
+        "ui/alias-array-sleep.test.tsx -> direct m2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct cyc.self.self.pause",
+        "ui/alias-array-sleep.test.tsx -> direct fwd.pause",
       ],
     },
     {
@@ -5794,7 +6352,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             'vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => realSetTimeout(fn, ms));',
             'vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn, ms, ...args) => realSetTimeout(fn, ms, ...args)) as typeof setTimeout);',
             'vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => realSetTimeout(...args)) as typeof setTimeout);',
-            'vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { void args.length; void args.slice(); return realSetTimeout(...args); }) as typeof setTimeout);',
+            'vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { void args.length; void args.slice(); void args.at(1); void args.includes(10); return realSetTimeout(...args); }) as typeof setTimeout);',
             'vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { const inner = (args: unknown[]) => { args[1] = 100; }; inner([]); return realSetTimeout(...args); }) as typeof setTimeout);',
             "export async function allowedTimerApis() { imm(() => {}); await immP(); await tpAllowed.setImmediate(); await schedAllowed.yield(); }",
             "export function withLocalParam(setTimeout: (cb: () => void) => void) { setTimeout(() => {}); }",
@@ -5804,8 +6362,9 @@ describe("policy static checks over tests/ and biome.json", () => {
             "export function straightLineOverwrite() { let alias: any = setTimeout; alias = () => {}; alias(() => {}, 1); }",
             "export function forwardShadowedSetTimeout() { function run() { setTimeout(() => {}, 10); } const setTimeout = vi.fn(); run(); }",
             "export async function memberOverwriteSafe() { const d: { pause: (ms: number) => Promise<void> } = { pause: sleep }; d.pause = async () => {}; await d.pause(10); }",
+            "export function aliasOverwriteAndSpreadSafe(flag: boolean) { const d: { pause: any } = { pause: setTimeout }; const alias = d; alias.pause = vi.fn(); d.pause(() => {}, 10); const a: { inner: { pause: any } } = { inner: { pause: setTimeout } }; const b = a.inner; b.pause = vi.fn(); a.inner.pause(() => {}, 10); const a2: { inner: { pause: any } } = { inner: { pause: setTimeout } }; const b2 = a2.inner; a2.inner.pause = vi.fn(); b2.pause(() => {}, 10); const srcObj: { pause: any } = { pause: vi.fn() }; const spreadObj = { ...srcObj }; spreadObj.pause = setTimeout; srcObj.pause(() => {}, 10); const srcObj2: { pause: any; extra: number } = { pause: vi.fn(), extra: 1 }; const { extra: _e, ...restCopy } = srcObj2; restCopy.pause = setTimeout; srcObj2.pause(() => {}, 10); const srcArr: any[] = [vi.fn()]; const spreadArr = [...srcArr]; spreadArr[0] = setTimeout; srcArr[0](() => {}, 10); const srcArr2: any[] = [vi.fn(), vi.fn()]; const [, ...restArrCopy] = srcArr2; restArrCopy[0] = setTimeout; srcArr2[1](() => {}, 10); const fake = vi.fn(); const [, ...exactTail] = [fake, setTimeout]; const [safeExact1] = [fake]; safeExact1(() => {}, 10); const [, ...exactEmpty] = [setTimeout]; const [safeExact2] = [...exactEmpty, fake]; safeExact2(() => {}, 10); const [, ...sameLenEmpty] = flag ? [setTimeout] : [fake]; const [safeExact3] = [...sameLenEmpty, fake]; safeExact3(() => {}, 10); const exactCopy = [...exactTail]; exactCopy[0] = fake; const [safeExact4] = exactCopy; safeExact4(() => {}, 10); }",
             "export async function restExcludedSafe() { const { setTimeout: _st, ...withoutSetTimeout } = tpRest; await (withoutSetTimeout as any).setTimeout(10); const { pause: _p, ...restSafeObj } = { pause: sleep, other: async () => {} }; await (restSafeObj as any).pause(10); const [_first, ...restSafeArr] = [sleep, async () => {}]; await restSafeArr[0](10); }",
-            "export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); const spreadOverriddenBase = { setTimeout: () => {}, ...spreadOverride }; spreadOverriddenBase.setTimeout(() => {}, 1); const { schedule: methodSchedule = setTimeout } = { schedule() {} }; methodSchedule(() => {}, 1); const fake = { ...globalThis, setTimeout() {} }; fake.setTimeout(() => {}, 1); function fakeSchedule() {} const { schedule: fnSchedule = setTimeout } = { schedule: fakeSchedule }; fnSchedule(() => {}, 1); let fn2: any = fakeSchedule; fn2 ??= setTimeout; fn2(() => {}, 1); const selfFn = function namedDouble() { const { schedule: selfSchedule = setTimeout } = { schedule: namedDouble }; selfSchedule(() => {}, 1); }; void selfFn; let keptOpts: any = { schedule: vi.fn() }; beforeEach(() => { keptOpts = { schedule: vi.fn() }; }); const { schedule: keptSchedule = setTimeout } = keptOpts; keptSchedule(() => {}, 1); }",
+            'export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const safeCoalesceObj = { fn: vi.fn() }; safeCoalesceObj.fn ??= setTimeout; safeCoalesceObj.fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); const spreadOverriddenBase = { setTimeout: () => {}, ...spreadOverride }; spreadOverriddenBase.setTimeout(() => {}, 1); const k = "setTimeout"; const computedOverride = { ...globalThis, [k]: vi.fn() }; computedOverride[k](() => {}, 1); const computedMethodOverride = { ...globalThis, [k]() {} }; computedMethodOverride[k](() => {}, 1); const { schedule: methodSchedule = setTimeout } = { schedule() {} }; methodSchedule(() => {}, 1); const fake = { ...globalThis, setTimeout() {} }; fake.setTimeout(() => {}, 1); function fakeSchedule() {} const { schedule: fnSchedule = setTimeout } = { schedule: fakeSchedule }; fnSchedule(() => {}, 1); let fn2: any = fakeSchedule; fn2 ??= setTimeout; fn2(() => {}, 1); const selfFn = function namedDouble() { const { schedule: selfSchedule = setTimeout } = { schedule: namedDouble }; selfSchedule(() => {}, 1); }; void selfFn; let keptOpts: any = { schedule: vi.fn() }; beforeEach(() => { keptOpts = { schedule: vi.fn() }; }); const { schedule: keptSchedule = setTimeout } = keptOpts; keptSchedule(() => {}, 1); }',
             "// setTimeout(() => {}, 50)",
             "/* setInterval(() => {}, 100) */",
             'const childCode = "setTimeout(() => {}, 30000); setInterval(() => {}, 1000);";',
