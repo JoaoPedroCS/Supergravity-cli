@@ -1,27 +1,10 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { displayDraft, type PasteAttachment, type SelectionRange } from "./prompt-editing.js";
+import type { PasteAttachment, SelectionRange } from "./prompt-editing.js";
 import type { VisualRow } from "./prompt-wrap.js";
+import { computePromptWindowLayout, promptBodyRows, promptInsets, promptPlaceholder } from "./prompt-window-layout.js";
 
-export function promptInsets(compact: boolean) {
-  return compact ? { left: 3, total: 4 } : { left: 4, total: 6 };
-}
-
-const MAX_PROMPT_BODY_ROWS = 10;
-
-export function promptBodyRows(terminalRows: number): number {
-  return Math.max(2, Math.min(MAX_PROMPT_BODY_ROWS, Math.floor(terminalRows * 0.4)));
-}
-
-const PROMPT_PLACEHOLDERS: readonly string[] = [
-  "/commands to see available commands",
-  "/ commands · ? help",
-  "? for help",
-];
-
-export function promptPlaceholder(width: number): string {
-  return PROMPT_PLACEHOLDERS.find((text) => text.length <= width) ?? PROMPT_PLACEHOLDERS.at(-1)!;
-}
+export { promptBodyRows, promptInsets, promptPlaceholder };
 
 interface PromptWindowProps {
   value: string;
@@ -50,37 +33,27 @@ export function PromptWindow({
   selection,
   inverse,
 }: PromptWindowProps): React.JSX.Element {
-  const end = Math.min(rows.length, start + height);
-  const hidden = [
-    start > 0 ? `↑ ${start} more lines` : "",
-    end < rows.length ? `↓ ${rows.length - end} more lines` : "",
-  ].filter(Boolean);
+  const { visibleRows, hidden } = computePromptWindowLayout({
+    value,
+    pastes,
+    rows,
+    start,
+    height,
+    cursorRow,
+    cursor,
+    cursorEnd,
+    selection,
+  });
   return (
     <Box flexDirection="column">
-      {rows.slice(start, end).map((row, offset) => {
-        const index = start + offset;
-        let from = row.end;
-        let to = row.end;
-        if (selection) {
-          from = Math.min(row.end, Math.max(selection.start, row.start));
-          to = Math.max(from, Math.min(selection.end, row.end));
-        } else if (index === cursorRow) {
-          from = cursor;
-          to = Math.min(cursorEnd, row.end);
-        }
-        const caret = !selection && index === cursorRow;
-        const before = displayDraft(value.slice(row.start, from), pastes);
-        const marked = from < to ? displayDraft(value.slice(from, to), pastes) : caret ? " " : "";
-        const after = displayDraft(value.slice(to, row.end), pastes);
-        return (
-          <Text key={index} wrap="truncate">
-            {before}
-            <Text inverse={inverse}>{marked}</Text>
-            {after}
-            {before + marked + after === "" ? " " : ""}
-          </Text>
-        );
-      })}
+      {visibleRows.map(({ index, before, marked, after, empty }) => (
+        <Text key={index} wrap="truncate">
+          {before}
+          <Text inverse={inverse}>{marked}</Text>
+          {after}
+          {empty ? " " : ""}
+        </Text>
+      ))}
       {hidden.length > 0 && showHiddenCount ? (
         <Text dimColor wrap="truncate">
           {hidden.join("  ")}

@@ -54,24 +54,36 @@ export function DiffOverlay({
 }: DiffOverlayProps): React.JSX.Element {
   const { semantic } = useTheme();
   const showHints = useShowHints();
-  const [status, setStatus] = useState<WorkingTreeStatus | null>(null);
+  const [load, setLoad] = useState(() => ({ folder, reader, generation: 0 }));
+  const activeLoad =
+    load.folder === folder && load.reader === reader ? load : { folder, reader, generation: load.generation + 1 };
+  if (activeLoad !== load) {
+    setLoad(activeLoad);
+  }
+  const [statusState, setStatusState] = useState<{
+    generation: number;
+    value: WorkingTreeStatus;
+  } | null>(null);
   const [selected, setSelected] = useState(0);
   const [focus, setFocus] = useState<"list" | "diff">("list");
   const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff } | null>(null);
   const [top, setTop] = useState<PagerPosition | null>(null);
   const [hunkLine, setHunkLine] = useState<number | null>(null);
-  const [reloads, setReloads] = useState(0);
+  const closedRef = useRef(false);
+
+  const { generation } = activeLoad;
 
   useEffect(() => {
     let live = true;
-    setStatus(null);
-    void reader.readStatus(folder).then((next) => {
-      if (live) setStatus(next);
+    void reader.readStatus(folder).then((value) => {
+      if (live) setStatusState({ generation, value });
     });
     return () => {
       live = false;
     };
-  }, [reader, folder, reloads]);
+  }, [reader, folder, generation]);
+
+  const status = statusState && statusState.generation === generation ? statusState.value : null;
 
   const { ordered, rows: listRows } = useMemo(
     () => buildFileList(status?.kind === "repo" ? status.files : []),
@@ -140,12 +152,14 @@ export function DiffOverlay({
   }, []);
 
   useInput((input, key) => {
+    if (closedRef.current) return;
     if (key.escape || input === "q") {
+      closedRef.current = true;
       onClose();
       return;
     }
     if (input === "r") {
-      setReloads((n) => n + 1);
+      setLoad((current) => ({ ...current, generation: current.generation + 1 }));
       return;
     }
     if (key.home || key.end) {

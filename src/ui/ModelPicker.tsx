@@ -236,20 +236,31 @@ export function ModelPicker({
     },
   });
 
+  const { modelId: sessionModelId, availableThoughtLevels, modelThoughtLevels } = session;
+  const prevSessionIdRef = useRef(session.sessionId);
   useEffect(() => {
+    if (prevSessionIdRef.current === session.sessionId) return;
+    prevSessionIdRef.current = session.sessionId;
     setView("list");
     lastPresetIndexRef.current = initialPresetIndex;
     setPresetInitialIndex(initialPresetIndex);
     setEffortIndexByModel({});
     setConfirmState(null);
-  }, [session.sessionId]);
+  }, [session.sessionId, initialPresetIndex, setEffortIndexByModel]);
 
   const focusedItem = topLevelItems[nav.selectedIndex];
   const focusedModel = focusedItem?.kind === "model" ? focusedItem.model : undefined;
+  const focusedModelId = focusedModel?.modelId;
 
   const levels = useMemo(
-    () => (focusedModel ? getEffortLevelsForModel(session, focusedModel.modelId) : []),
-    [session.modelId, session.availableThoughtLevels, session.modelThoughtLevels, focusedModel?.modelId],
+    () =>
+      focusedModelId !== undefined
+        ? getEffortLevelsForModel(
+            { modelId: sessionModelId, availableThoughtLevels, modelThoughtLevels },
+            focusedModelId,
+          )
+        : [],
+    [sessionModelId, availableThoughtLevels, modelThoughtLevels, focusedModelId],
   );
   const rawEffortIndex = focusedModel
     ? (effortIndexByModel[focusedModel.modelId] ?? resolveInitialEffortIndex(session, focusedModel.modelId, levels))
@@ -310,8 +321,8 @@ export function ModelPicker({
 
       if (key.leftArrow || key.rightArrow) {
         const modelId = item?.model.modelId;
-        const itemLevels = modelId ? getEffortLevelsForModel(session, modelId) : [];
-        if (!modelId || itemLevels.length === 0) {
+        const itemLevels = modelId !== undefined ? getEffortLevelsForModel(session, modelId) : [];
+        if (modelId === undefined || itemLevels.length === 0) {
           return;
         }
         const delta = key.leftArrow ? -1 : 1;

@@ -90,9 +90,9 @@ export async function resetCurrentSessionInPlace(
 export function pickCatalogSession(
   store: Pick<SessionStore, "getSession" | "listSessions">,
   activeSessionId: SessionId | null,
+  sessions: readonly SessionState[] = store.listSessions(),
 ): { source: SessionState | null; fallback: SessionState | null } {
   const active = activeSessionId ? (store.getSession(activeSessionId) ?? null) : null;
-  const sessions = store.listSessions();
   const source =
     (active && active.availableModels.length > 0 ? active : null) ??
     sessions.find((s) => s.availableModels.length > 0) ??

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, type Key } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import { KeyHints, type KeyHint } from "./KeyHints.js";
@@ -6,6 +6,19 @@ import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { cellWidth, useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
+import {
+  applyScrollStep,
+  clampListIndex,
+  computeScrollStep,
+  computeWindowSelection,
+  formatScrollIndicators,
+  groupRuns,
+  normalizeWindowedListMetrics,
+  targetListIndex,
+  windowedListIndicators,
+} from "./windowed-list.js";
+
+export { formatScrollIndicators, groupRuns };
 
 export interface WindowedListOptions {
   itemCount: number;
@@ -28,28 +41,6 @@ export interface WindowedListState {
   handleKey: (input: string, key: Key) => void;
 }
 
-function targetIndex(current: number, count: number, pageSize: number, input: string, key: Key): number | null {
-  if (key.upArrow || (key.ctrl && input === "p")) {
-    return (current - 1 + count) % count;
-  }
-  if (key.downArrow || (key.ctrl && input === "n")) {
-    return (current + 1) % count;
-  }
-  if (key.pageUp) {
-    return Math.max(0, current - pageSize);
-  }
-  if (key.pageDown) {
-    return Math.min(count - 1, current + pageSize);
-  }
-  if (key.home) {
-    return 0;
-  }
-  if (key.end) {
-    return count - 1;
-  }
-  return null;
-}
-
 export function useWindowedList({
   itemCount,
   maxVisible,
@@ -60,34 +51,33 @@ export function useWindowedList({
   onSelect,
   onCancel,
 }: WindowedListOptions): WindowedListState {
-  const count = Number.isFinite(itemCount) ? Math.max(0, Math.floor(itemCount)) : 0;
-  const visibleCount = Number.isFinite(maxVisible) ? Math.max(1, Math.floor(maxVisible)) : 1;
-  const safeInitialIndex = Number.isFinite(initialIndex) ? Math.floor(initialIndex) : 0;
+  const { count, visibleCount, safeInitialIndex } = normalizeWindowedListMetrics(itemCount, maxVisible, initialIndex);
   const [nav, readNav, setNav] = useChunkSafeState({
     selectedIndex: safeInitialIndex,
     windowStart: 0,
   });
-  const clamp = (index: number): number => (count > 0 ? Math.min(Math.max(index, 0), count - 1) : 0);
+  const clamp = useCallback((index: number): number => clampListIndex(index, count), [count]);
   const selected = clamp(nav.selectedIndex);
   const windowStart = adjustScrollWindow(nav.windowStart, selected, count, visibleCount);
 
+  const prevResetRef = useRef<{ initialIndex: number; resetKey: unknown } | null>(null);
   useEffect(() => {
+    const prev = prevResetRef.current;
+    if (prev !== null && Object.is(prev.initialIndex, initialIndex) && Object.is(prev.resetKey, resetKey)) {
+      return;
+    }
+    prevResetRef.current = { initialIndex, resetKey };
     const next = clamp(safeInitialIndex);
     setNav({
       selectedIndex: next,
       windowStart: adjustScrollWindow(0, next, count, visibleCount),
     });
-  }, [initialIndex, resetKey]);
+  }, [initialIndex, resetKey, safeInitialIndex, clamp, count, visibleCount, setNav]);
 
   const currentIndex = (): number => clamp(readNav().selectedIndex);
 
   const select = (index: number): void => {
-    const next = clamp(index);
-    const currentWindow = adjustScrollWindow(readNav().windowStart, currentIndex(), count, visibleCount);
-    setNav({
-      selectedIndex: next,
-      windowStart: adjustScrollWindow(currentWindow, next, count, visibleCount),
-    });
+    setNav(computeWindowSelection(readNav(), index, count, visibleCount));
   };
 
   const handleKey = (input: string, key: Key): void => {
@@ -99,7 +89,7 @@ export function useWindowedList({
       return;
     }
     const current = currentIndex();
-    const next = targetIndex(current, count, visibleCount, input, key);
+    const next = targetListIndex(current, count, visibleCount, input, key);
     if (next !== null) {
       select(next);
       return;
@@ -110,6 +100,7 @@ export function useWindowedList({
   };
 
   useInput(handleKey, { isActive: enabled && listen });
+  const { above, below } = windowedListIndicators(windowStart, count, visibleCount);
 
   return {
     handleKey,
@@ -117,8 +108,8 @@ export function useWindowedList({
     currentIndex,
     select,
     windowStart,
-    above: windowStart,
-    below: Math.max(0, count - (windowStart + Math.min(count, visibleCount))),
+    above,
+    below,
   };
 }
 
@@ -187,10 +178,6 @@ export function PickerFrame({
   );
 }
 
-export function formatScrollIndicators(above: number, below: number): string {
-  return [above > 0 ? `↑ ${above} more` : null, below > 0 ? `↓ ${below} more` : null].filter(Boolean).join(" · ");
-}
-
 export function ScrollIndicators({ above, below }: { above: number; below: number }): React.JSX.Element | null {
   const text = formatScrollIndicators(above, below);
   if (text.length === 0) {
@@ -203,20 +190,6 @@ export function ScrollIndicators({ above, below }: { above: number; below: numbe
   );
 }
 
-export function groupRuns<T, K>(items: readonly T[], keyOf: (item: T) => K): Array<{ key: K; items: T[] }> {
-  const groups: Array<{ key: K; items: T[] }> = [];
-  for (const item of items) {
-    const key = keyOf(item);
-    const current = groups.at(-1);
-    if (current && Object.is(current.key, key)) {
-      current.items.push(item);
-    } else {
-      groups.push({ key, items: [item] });
-    }
-  }
-  return groups;
-}
-
 export function useScrollOffset(
   lineCount: number,
   visibleRows: number,
@@ -224,27 +197,19 @@ export function useScrollOffset(
 ): { top: number; maxScroll: number; handleKey: (key: Key) => boolean } {
   const maxScroll = Math.max(0, lineCount - visibleRows);
   const [offset, setOffset] = useState(0);
-  useEffect(() => setOffset(0), [resetKey]);
+  const prevResetKeyRef = useRef(resetKey);
+  useEffect(() => {
+    if (Object.is(prevResetKeyRef.current, resetKey)) return;
+    prevResetKeyRef.current = resetKey;
+    setOffset(0);
+  }, [resetKey]);
 
   const handleKey = (key: Key): boolean => {
-    if (key.home || key.end) {
-      setOffset(key.home ? 0 : maxScroll);
-      return true;
-    }
-    const page = Math.max(1, visibleRows - 1);
-    const step = key.pageUp
-      ? -page
-      : key.pageDown
-        ? page
-        : arrows && key.upArrow
-          ? -1
-          : arrows && key.downArrow
-            ? 1
-            : 0;
-    if (step === 0) {
+    const step = computeScrollStep(visibleRows, arrows, key);
+    if (step === null) {
       return false;
     }
-    setOffset((prev) => Math.max(0, Math.min(maxScroll, Math.min(prev, maxScroll) + step)));
+    setOffset((prev) => applyScrollStep(prev, maxScroll, step));
     return true;
   };
 

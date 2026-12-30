@@ -31,7 +31,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
-import { traverseFast, type Node } from "@babel/types";
+import { traverseFast, VISITOR_KEYS, type Node } from "@babel/types";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   checkAgyAvailability,
@@ -2511,6 +2511,4241 @@ describe("policy static checks over src/", () => {
     const goodResult = runTsc(goodFixture);
     expect(goodResult.error).toBeUndefined();
     expect(goodResult.status).toBe(0);
+  });
+});
+
+describe("policy static checks over tests/ and biome.json", () => {
+  const TESTS_DIR = path.join(REPO_ROOT, "tests");
+  const SCRIPTS_DIR = path.join(REPO_ROOT, "scripts");
+  const SRC_DIR = path.join(REPO_ROOT, "src");
+  const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/;
+  const JSX_EXT_RE = /\.[jt]sx$/;
+
+  function readTreeFiles(rootDir: string, prefix = ""): Array<{ rel: string; text: string }> {
+    return fs
+      .readdirSync(rootDir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.relative(rootDir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"))
+      .filter((rel) => CODE_FILE_RE.test(rel))
+      .sort()
+      .map((rel) => ({
+        rel: prefix ? `${prefix}/${rel}` : rel,
+        text: fs.readFileSync(path.join(rootDir, rel), "utf8"),
+      }));
+  }
+
+  function readBiomeRootFiles(): Array<{ rel: string; text: string }> {
+    const biomeConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "biome.json"), "utf8")) as {
+      files?: { includes?: unknown };
+    };
+    const includes = Array.isArray(biomeConfig.files?.includes) ? biomeConfig.files.includes : [];
+    const results: Array<{ rel: string; text: string }> = [];
+    for (const pattern of includes) {
+      if (typeof pattern !== "string" || pattern.startsWith("!") || pattern.includes("*") || pattern.includes("/")) {
+        continue;
+      }
+      if (!CODE_FILE_RE.test(pattern)) continue;
+      const abs = path.join(REPO_ROOT, pattern);
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        results.push({ rel: pattern, text: fs.readFileSync(abs, "utf8") });
+      }
+    }
+    return results.sort((a, b) => a.rel.localeCompare(b.rel));
+  }
+
+  const testFiles = readTreeFiles(TESTS_DIR);
+  const allCodeFiles = [
+    ...readTreeFiles(SRC_DIR, "src"),
+    ...readTreeFiles(TESTS_DIR, "tests"),
+    ...readTreeFiles(SCRIPTS_DIR, "scripts"),
+    ...readBiomeRootFiles(),
+  ];
+
+  function unwrapExpr(node: Node | null | undefined): Node | undefined {
+    let current = node ?? undefined;
+    while (
+      current &&
+      (current.type === "ParenthesizedExpression" ||
+        current.type === "TSAsExpression" ||
+        current.type === "TSSatisfiesExpression" ||
+        current.type === "TSTypeAssertion" ||
+        current.type === "TSNonNullExpression")
+    ) {
+      current = current.expression;
+    }
+    return current;
+  }
+
+  function evalStaticString<T = unknown>(
+    node: Node | null | undefined,
+    scopes?: readonly LexicalScope<T>[],
+  ): string | null {
+    const inner = unwrapExpr(node);
+    if (!inner) return null;
+    if (inner.type === "StringLiteral") return inner.value;
+    if (inner.type === "Identifier" && scopes) {
+      const entry = lookupScopeEntry(scopes, inner.name);
+      return entry && !entry.reassigned && typeof entry.constString === "string" ? entry.constString : null;
+    }
+    if (inner.type === "TemplateLiteral") {
+      if (inner.expressions.length === 0) return inner.quasis[0]?.value.cooked ?? null;
+      let result = "";
+      for (let i = 0; i < inner.quasis.length; i += 1) {
+        const cooked = inner.quasis[i]?.value.cooked;
+        if (cooked === null || cooked === undefined) return null;
+        result += cooked;
+        if (i < inner.expressions.length) {
+          const part = evalStaticString(inner.expressions[i], scopes);
+          if (part === null) return null;
+          result += part;
+        }
+      }
+      return result;
+    }
+    if (inner.type === "BinaryExpression" && inner.operator === "+") {
+      const left = evalStaticString(inner.left, scopes);
+      const right = evalStaticString(inner.right, scopes);
+      return left !== null && right !== null ? left + right : null;
+    }
+    return null;
+  }
+
+  function memberPropName<T = unknown>(
+    node: Node,
+    computed: boolean,
+    scopes?: readonly LexicalScope<T>[],
+  ): string | null {
+    if (!computed) {
+      if (node.type === "Identifier") return node.name;
+      if (node.type === "StringLiteral") return node.value;
+      if (node.type === "NumericLiteral") return String(node.value);
+      return null;
+    }
+    const str = evalStaticString(node, scopes);
+    if (str !== null) return str;
+    const inner = unwrapExpr(node);
+    if (inner?.type === "NumericLiteral") return String(inner.value);
+    return null;
+  }
+
+  function parseFileAst(text: string, rel: string) {
+    return parse(text, {
+      sourceFilename: rel,
+      sourceType: "unambiguous",
+      createImportExpressions: true,
+      plugins: JSX_EXT_RE.test(rel) ? ["typescript", "jsx"] : ["typescript"],
+    });
+  }
+
+  type ScopeEntry<T> = {
+    value: T;
+    ownerNode: Node;
+    fnDepth: number;
+    regionId: number;
+    isParam: boolean;
+    isRestParam: boolean;
+    reassigned: boolean;
+    initialized: boolean;
+    mutatedBeforeInit?: boolean;
+    maybeResolveLazy?: () => void;
+    constString?: string | null;
+    restMutated?: boolean;
+  };
+
+  type LexicalScope<T> = {
+    kind: "function" | "block";
+    ownerNode: Node;
+    fnDepth: number;
+    regionId: number;
+    bindings: Map<string, ScopeEntry<T>>;
+    fnDecls?: Map<string, Extract<Node, { type: "FunctionDeclaration" }>>;
+  };
+
+  function lookupScopeEntry<T>(scopes: readonly LexicalScope<T>[], name: string): ScopeEntry<T> | undefined {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      const entry = scopes[i]!.bindings.get(name);
+      if (entry !== undefined) {
+        entry.maybeResolveLazy?.();
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  function lookupScopeFnDecl<T>(
+    scopes: readonly LexicalScope<T>[],
+    name: string,
+  ): Extract<Node, { type: "FunctionDeclaration" }> | undefined {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      const scope = scopes[i]!;
+      if (scope.fnDecls?.has(name)) return scope.fnDecls.get(name);
+      if (scope.bindings.has(name)) return undefined;
+    }
+    return undefined;
+  }
+
+  function lookupScopeBinding<T>(scopes: readonly LexicalScope<T>[], name: string): T | undefined {
+    return lookupScopeEntry(scopes, name)?.value;
+  }
+
+  function collectPatternNames(pattern: Node | null | undefined, out: string[]): void {
+    if (!pattern) return;
+    if (pattern.type === "Identifier") {
+      out.push(pattern.name);
+      return;
+    }
+    if (pattern.type === "TSParameterProperty") {
+      collectPatternNames(pattern.parameter, out);
+      return;
+    }
+    if (pattern.type === "AssignmentPattern") {
+      collectPatternNames(pattern.left, out);
+      return;
+    }
+    if (pattern.type === "RestElement") {
+      collectPatternNames(pattern.argument, out);
+      return;
+    }
+    if (pattern.type === "ObjectPattern") {
+      for (const prop of pattern.properties) {
+        collectPatternNames(prop.type === "RestElement" ? prop.argument : prop.value, out);
+      }
+      return;
+    }
+    if (pattern.type === "ArrayPattern") {
+      for (const elem of pattern.elements) {
+        collectPatternNames(elem, out);
+      }
+    }
+  }
+
+  type StaticMemberTarget = {
+    rootName: string;
+    path: string[];
+    computedKeys: Node[];
+  };
+
+  function extractStaticMemberTarget<T = unknown>(
+    node: Node | null | undefined,
+    scopes?: readonly LexicalScope<T>[],
+  ): StaticMemberTarget | null {
+    const inner = unwrapExpr(node);
+    if (!inner || inner.type !== "MemberExpression") return null;
+    const path: string[] = [];
+    const computedKeys: Node[] = [];
+    let current: Node | undefined = inner;
+    while (current && current.type === "MemberExpression") {
+      const prop = memberPropName(current.property, current.computed, scopes);
+      if (prop === null) return null;
+      path.push(prop);
+      if (current.computed) computedKeys.push(current.property);
+      current = unwrapExpr(current.object);
+    }
+    if (!current || current.type !== "Identifier") return null;
+    path.reverse();
+    computedKeys.reverse();
+    return { rootName: current.name, path, computedKeys };
+  }
+
+  function defineScopeBinding<T>(
+    scopes: readonly LexicalScope<T>[],
+    name: string,
+    value: T,
+    hoisted = false,
+    currentRegionId = 0,
+    mergeBindings?: (prev: T, next: T) => T,
+    paramKind?: "param" | "restParam",
+    lazy = false,
+    constString?: string,
+    hasMutatedCell?: (value: T) => boolean,
+  ): void {
+    let targetScope = scopes[scopes.length - 1]!;
+    if (hoisted) {
+      for (let i = scopes.length - 1; i >= 0; i -= 1) {
+        if (scopes[i]!.kind === "function") {
+          targetScope = scopes[i]!;
+          break;
+        }
+      }
+    }
+    const existing = targetScope.bindings.get(name);
+    if (existing !== undefined) {
+      if (lazy) {
+        if (!existing.initialized && !existing.mutatedBeforeInit) {
+          existing.value = value;
+          if (constString !== undefined) existing.constString = constString;
+        }
+        return;
+      }
+      if (existing.initialized) {
+        existing.reassigned = true;
+        existing.constString = undefined;
+      } else {
+        existing.constString = constString;
+      }
+      if (targetScope.regionId !== currentRegionId && mergeBindings) {
+        existing.value = mergeBindings(existing.value, value);
+      } else if (
+        !existing.initialized &&
+        (existing.mutatedBeforeInit || hasMutatedCell?.(existing.value)) &&
+        mergeBindings
+      ) {
+        existing.value = mergeBindings(existing.value, value);
+      } else {
+        existing.value = value;
+      }
+      existing.initialized = true;
+      existing.maybeResolveLazy = undefined;
+      return;
+    }
+    targetScope.bindings.set(name, {
+      value,
+      ownerNode: targetScope.ownerNode,
+      fnDepth: targetScope.fnDepth,
+      regionId: targetScope.regionId,
+      isParam: paramKind !== undefined,
+      isRestParam: paramKind === "restParam",
+      reassigned: false,
+      initialized: !lazy,
+      ...(constString !== undefined ? { constString } : {}),
+    });
+  }
+
+  function markPatternReassigned<T>(scopes: readonly LexicalScope<T>[], pattern: Node | null | undefined): void {
+    if (!pattern) return;
+    const inner = unwrapExpr(pattern);
+    if (!inner) return;
+    if (inner.type === "Identifier") {
+      const entry = lookupScopeEntry(scopes, inner.name);
+      if (entry) {
+        entry.reassigned = true;
+        entry.constString = undefined;
+      }
+      return;
+    }
+    if (inner.type === "AssignmentPattern") {
+      markPatternReassigned(scopes, inner.left);
+      return;
+    }
+    if (inner.type === "RestElement") {
+      markPatternReassigned(scopes, inner.argument);
+      return;
+    }
+    if (inner.type === "ObjectPattern") {
+      for (const prop of inner.properties) {
+        markPatternReassigned(scopes, prop.type === "RestElement" ? prop.argument : prop.value);
+      }
+      return;
+    }
+    if (inner.type === "ArrayPattern") {
+      for (const elem of inner.elements) {
+        markPatternReassigned(scopes, elem);
+      }
+    }
+  }
+
+  function assignScopeBinding<T>(
+    scopes: readonly LexicalScope<T>[],
+    name: string,
+    value: T,
+    isSensitive: (value: T) => boolean,
+    mergeBindings: (prev: T, next: T) => T,
+    currentRegionId: number,
+  ): void {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      const scope = scopes[i]!;
+      const entry = scope.bindings.get(name);
+      if (entry !== undefined) {
+        entry.maybeResolveLazy?.();
+        entry.reassigned = true;
+        entry.constString = undefined;
+        if (!entry.initialized) entry.mutatedBeforeInit = true;
+        const crossesBoundary = scope.regionId !== currentRegionId;
+        entry.value = crossesBoundary ? mergeBindings(entry.value, value) : value;
+        return;
+      }
+    }
+    if (isSensitive(value)) {
+      const top = scopes[scopes.length - 1]!;
+      top.bindings.set(name, {
+        value,
+        ownerNode: top.ownerNode,
+        fnDepth: top.fnDepth,
+        regionId: top.regionId,
+        isParam: false,
+        isRestParam: false,
+        reassigned: true,
+        initialized: true,
+      });
+    }
+  }
+
+  const UNKNOWN_REGION_ID = -1;
+  const MAX_ARRAY_OFFSET_SPAN = 64;
+
+  interface ObjectCell<B> {
+    props: Map<string, B>;
+    spreadBases: B[];
+    excludedProps: Set<string>;
+    arrayLengthMin?: number;
+    arrayLengthMax?: number;
+    createdRegionId: number;
+    mutated?: boolean;
+  }
+
+  interface ObjectShape<B> {
+    kind: "object";
+    label: string;
+    cells: readonly ObjectCell<B>[];
+    mayBeExternal?: boolean;
+    externalDefined?: boolean;
+    externalNonNullish?: boolean;
+  }
+
+  function createBindingOps<B extends { kind: string }>(spec: {
+    otherBinding: B;
+    safeNonNullish: B;
+    makeOther: (defined: boolean, nonNullish: boolean) => B;
+    makeObject: (obj: ObjectShape<B>) => B;
+    makeFn: (label: string, returns: B) => B;
+    asObject: (value: B) => ObjectShape<B> | null;
+    asFn: (value: B) => { label: string; returns: B } | null;
+    asOther: (value: B) => { defined?: boolean; nonNullish?: boolean } | null;
+    isContainer: (value: B) => boolean;
+    resolveContainerProperty: (value: B, prop: string) => B | null;
+    renameBinding: (value: B, label: string) => B;
+  }) {
+    const createCell = (
+      regionId: number,
+      init?: {
+        props?: Map<string, B>;
+        spreadBases?: B[];
+        excludedProps?: Set<string>;
+        arrayLengthMin?: number;
+        arrayLengthMax?: number;
+      },
+    ): ObjectCell<B> => ({
+      props: init?.props ?? new Map(),
+      spreadBases: init?.spreadBases ?? [],
+      excludedProps: init?.excludedProps ?? new Set(),
+      ...(init?.arrayLengthMin !== undefined ? { arrayLengthMin: init.arrayLengthMin } : {}),
+      ...(init?.arrayLengthMax !== undefined ? { arrayLengthMax: init.arrayLengthMax } : {}),
+      createdRegionId: regionId,
+    });
+
+    const isSensitive = (value: B, visited?: Set<ObjectCell<B>>): boolean => {
+      if (spec.asOther(value)) return false;
+      const obj = spec.asObject(value);
+      if (obj) {
+        const seen = visited ?? new Set<ObjectCell<B>>();
+        for (const cell of obj.cells) {
+          if (seen.has(cell)) continue;
+          seen.add(cell);
+          if (cell.spreadBases.length > 0) return true;
+          for (const v of cell.props.values()) {
+            if (isSensitive(v, seen)) return true;
+          }
+        }
+        return false;
+      }
+      const fn = spec.asFn(value);
+      if (fn) return isSensitive(fn.returns, visited);
+      return true;
+    };
+
+    const hasMutatedCell = (value: B, visited?: Set<ObjectCell<B>>): boolean => {
+      const obj = spec.asObject(value);
+      if (!obj) return false;
+      const seen = visited ?? new Set<ObjectCell<B>>();
+      for (const cell of obj.cells) {
+        if (seen.has(cell)) continue;
+        seen.add(cell);
+        if (cell.mutated) return true;
+        for (const v of cell.props.values()) {
+          if (hasMutatedCell(v, seen)) return true;
+        }
+      }
+      return false;
+    };
+
+    const isDefined = (value: B): boolean => {
+      const other = spec.asOther(value);
+      if (other) return Boolean(other.defined);
+      const obj = spec.asObject(value);
+      if (obj?.mayBeExternal) return Boolean(obj.externalDefined);
+      return true;
+    };
+
+    const isNonNullish = (value: B): boolean => {
+      const other = spec.asOther(value);
+      if (other) return Boolean(other.nonNullish);
+      const obj = spec.asObject(value);
+      if (obj?.mayBeExternal) return Boolean(obj.externalNonNullish);
+      return true;
+    };
+
+    const resolveCellProperty = (cell: ObjectCell<B>, prop: string, label: string): B | null => {
+      const member = cell.props.get(prop);
+      if (member) return spec.renameBinding(member, `${label}.${prop}`);
+      if (cell.excludedProps.has(prop)) return null;
+      for (let i = cell.spreadBases.length - 1; i >= 0; i -= 1) {
+        const resolved = resolveProperty(cell.spreadBases[i]!, prop);
+        if (resolved) return spec.renameBinding(resolved, `${label}.${prop}`);
+      }
+      return null;
+    };
+
+    const resolveProperty = (value: B, prop: string): B | null => {
+      const obj = spec.asObject(value);
+      if (obj) {
+        if (obj.cells.length === 0) return null;
+        if (obj.cells.length === 1 && !obj.mayBeExternal) {
+          return resolveCellProperty(obj.cells[0]!, prop, obj.label);
+        }
+        let acc: B | null = null;
+        for (const cell of obj.cells) {
+          const resolved = resolveCellProperty(cell, prop, obj.label) ?? spec.otherBinding;
+          acc = acc === null ? resolved : mergeBindings(acc, resolved);
+        }
+        if (obj.mayBeExternal) {
+          acc = acc === null ? spec.otherBinding : mergeBindings(acc, spec.otherBinding);
+        }
+        if (!acc || (spec.asOther(acc) !== null && !isDefined(acc))) return null;
+        return spec.renameBinding(acc, `${obj.label}.${prop}`);
+      }
+      return spec.resolveContainerProperty(value, prop);
+    };
+
+    const mergeObjectShapes = (a: ObjectShape<B>, b: ObjectShape<B>): B => {
+      const cells: ObjectCell<B>[] = [];
+      for (const cell of a.cells) {
+        if (!cells.includes(cell)) cells.push(cell);
+      }
+      for (const cell of b.cells) {
+        if (!cells.includes(cell)) cells.push(cell);
+      }
+      const mayBeExternal = Boolean(a.mayBeExternal || b.mayBeExternal);
+      const aDefined = a.mayBeExternal ? Boolean(a.externalDefined) : true;
+      const bDefined = b.mayBeExternal ? Boolean(b.externalDefined) : true;
+      const aNonNullish = a.mayBeExternal ? Boolean(a.externalNonNullish) : true;
+      const bNonNullish = b.mayBeExternal ? Boolean(b.externalNonNullish) : true;
+      return spec.makeObject({
+        kind: "object",
+        label: a.label || b.label || "object",
+        cells,
+        ...(mayBeExternal
+          ? {
+              mayBeExternal: true,
+              externalDefined: aDefined && bDefined,
+              externalNonNullish: aNonNullish && bNonNullish,
+            }
+          : {}),
+      });
+    };
+
+    const mergeObjectWithExternal = (obj: ObjectShape<B>, ext: B): B =>
+      spec.makeObject({
+        kind: "object",
+        label: obj.label,
+        cells: obj.cells,
+        mayBeExternal: true,
+        externalDefined: (obj.mayBeExternal ? Boolean(obj.externalDefined) : true) && isDefined(ext),
+        externalNonNullish: (obj.mayBeExternal ? Boolean(obj.externalNonNullish) : true) && isNonNullish(ext),
+      });
+
+    const containerToShape = (value: B, label = "object"): ObjectShape<B> => ({
+      kind: "object",
+      label,
+      cells: [createCell(UNKNOWN_REGION_ID, { spreadBases: [value] })],
+    });
+
+    const mergeBindings = (prev: B, next: B): B => {
+      if (prev === next) return prev;
+      const prevObj = spec.asObject(prev);
+      const nextObj = spec.asObject(next);
+
+      if (prevObj && nextObj) return mergeObjectShapes(prevObj, nextObj);
+
+      const prevOther = spec.asOther(prev);
+      const nextOther = spec.asOther(next);
+      if (prevObj && nextOther) return mergeObjectWithExternal(prevObj, next);
+      if (nextObj && prevOther) return mergeObjectWithExternal(nextObj, prev);
+
+      if (prevOther && nextOther) {
+        if (!isDefined(prev) || !isDefined(next)) return spec.otherBinding;
+        return spec.makeOther(true, isNonNullish(prev) && isNonNullish(next));
+      }
+
+      const prevSens = isSensitive(prev);
+      const nextSens = isSensitive(next);
+
+      if (spec.isContainer(prev) && !nextSens && !nextObj) return prev;
+      if (spec.isContainer(next) && !prevSens && !prevObj) return next;
+
+      const prevIsObjLike = prevObj !== null || spec.isContainer(prev);
+      const nextIsObjLike = nextObj !== null || spec.isContainer(next);
+      if (prevIsObjLike && nextIsObjLike) {
+        return mergeObjectShapes(
+          prevObj ?? containerToShape(prev, nextObj?.label ?? "object"),
+          nextObj ?? containerToShape(next, prevObj?.label ?? "object"),
+        );
+      }
+
+      const prevFn = spec.asFn(prev);
+      const nextFn = spec.asFn(next);
+      if (prevFn && nextFn) {
+        return spec.makeFn(prevFn.label, mergeBindings(prevFn.returns, nextFn.returns));
+      }
+      if (prevSens && !nextSens) return prev;
+      if (nextSens && !prevSens) return next;
+      return prev;
+    };
+
+    const getArrayLengthRange = (obj: ObjectShape<B>): { min: number; max: number | undefined } | null => {
+      if (obj.mayBeExternal || obj.cells.length === 0) return null;
+      let min = Number.POSITIVE_INFINITY;
+      let max = 0;
+      let hasUnbounded = false;
+      for (const cell of obj.cells) {
+        if (cell.arrayLengthMin === undefined) return null;
+        if (cell.arrayLengthMin < min) min = cell.arrayLengthMin;
+        if (cell.arrayLengthMax === undefined) {
+          hasUnbounded = true;
+        } else if (cell.arrayLengthMax > max) {
+          max = cell.arrayLengthMax;
+        }
+      }
+      return { min, max: hasUnbounded ? undefined : max };
+    };
+
+    const collectNumericIndices = (obj: ObjectShape<B>): number[] => {
+      const indices = new Set<number>();
+      for (const cell of obj.cells) {
+        for (const k of cell.props.keys()) {
+          const n = Number(k);
+          if (Number.isInteger(n) && n >= 0 && String(n) === k) {
+            indices.add(n);
+          }
+        }
+      }
+      return [...indices];
+    };
+
+    const writeProperty = (
+      target: B,
+      propPath: readonly string[],
+      value: B,
+      operator: string,
+      crossesBoundary: boolean,
+      rootLabel: string,
+      regionId: number = UNKNOWN_REGION_ID,
+    ): B => {
+      const writeAt = (current: B, pathIndex: number, label: string, weakAbove: boolean): B => {
+        const prop = propPath[pathIndex]!;
+        const obj = spec.asObject(current);
+        let targetObj: ObjectShape<B>;
+        let resultBinding: B;
+        if (obj) {
+          targetObj = obj;
+          resultBinding = current;
+        } else {
+          const freshCell = createCell(regionId, {
+            ...(spec.isContainer(current) ? { spreadBases: [current] } : {}),
+          });
+          targetObj = { kind: "object", label, cells: [freshCell] };
+          resultBinding = spec.makeObject(targetObj);
+        }
+
+        const shapeIsWeak = weakAbove || targetObj.cells.length !== 1 || Boolean(targetObj.mayBeExternal);
+
+        for (const cell of targetObj.cells) {
+          const cellIsWeak = shapeIsWeak || cell.createdRegionId !== regionId;
+
+          if (pathIndex < propPath.length - 1) {
+            const child = resolveCellProperty(cell, prop, label) ?? spec.otherBinding;
+            const updatedChild = writeAt(child, pathIndex + 1, `${label}.${prop}`, cellIsWeak);
+            cell.mutated = true;
+            if (updatedChild !== child) {
+              const nextChild = cellIsWeak ? mergeBindings(child, updatedChild) : updatedChild;
+              cell.props.set(prop, nextChild);
+              cell.excludedProps.delete(prop);
+            }
+          } else {
+            const prevVal = resolveCellProperty(cell, prop, label) ?? spec.otherBinding;
+            let nextVal: B;
+            let skipWrite = false;
+            if (operator === "=") {
+              nextVal = cellIsWeak ? mergeBindings(prevVal, value) : value;
+            } else if (operator === "??=") {
+              if (!isSensitive(prevVal) && isNonNullish(prevVal)) {
+                skipWrite = true;
+                nextVal = prevVal;
+              } else {
+                nextVal =
+                  cellIsWeak || isSensitive(prevVal) || isDefined(prevVal) ? mergeBindings(prevVal, value) : value;
+              }
+            } else {
+              nextVal = mergeBindings(prevVal, value);
+            }
+
+            if (!skipWrite) {
+              cell.mutated = true;
+              if (isSensitive(nextVal) || isDefined(nextVal) || spec.asObject(nextVal) !== null) {
+                cell.props.set(prop, nextVal);
+                cell.excludedProps.delete(prop);
+              } else {
+                cell.props.delete(prop);
+                if (cell.spreadBases.length > 0) {
+                  cell.excludedProps.add(prop);
+                }
+              }
+            }
+          }
+
+          if (cell.arrayLengthMin !== undefined) {
+            if (prop === "length") {
+              cell.arrayLengthMin = undefined;
+              cell.arrayLengthMax = undefined;
+            } else {
+              const idx = Number(prop);
+              if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+                if (!cellIsWeak) {
+                  cell.arrayLengthMin = Math.max(cell.arrayLengthMin, idx + 1);
+                }
+                if (cell.arrayLengthMax !== undefined) {
+                  cell.arrayLengthMax = Math.max(cell.arrayLengthMax, idx + 1);
+                }
+              }
+            }
+          }
+        }
+
+        return resultBinding;
+      };
+
+      return writeAt(target, 0, rootLabel, crossesBoundary);
+    };
+
+    const resolveObjectRest = (
+      value: B | null,
+      excludedKeys: ReadonlySet<string>,
+      hasDynamicExcluded: boolean,
+      regionId: number = UNKNOWN_REGION_ID,
+    ): B => {
+      if (!value) {
+        return spec.makeObject({
+          kind: "object",
+          label: "rest",
+          cells: [createCell(regionId)],
+        });
+      }
+      const obj = spec.asObject(value);
+      if (obj) {
+        const props = new Map<string, B>();
+        const allKeys = new Set<string>();
+        const spreadBases: B[] = [];
+        for (const cell of obj.cells) {
+          for (const k of cell.props.keys()) allKeys.add(k);
+          for (const base of cell.spreadBases) {
+            if (!spreadBases.includes(base)) spreadBases.push(base);
+          }
+        }
+        for (const k of allKeys) {
+          if (excludedKeys.has(k)) continue;
+          const resolved = resolveProperty(value, k);
+          if (!resolved) continue;
+          if (hasDynamicExcluded && !isSensitive(resolved)) continue;
+          if (isSensitive(resolved) || isDefined(resolved) || spec.asObject(resolved) !== null) {
+            props.set(k, resolved);
+          }
+        }
+        const excludedProps = new Set<string>();
+        if (spreadBases.length > 0) {
+          if (!obj.mayBeExternal && obj.cells.length > 0) {
+            for (const k of obj.cells[0]!.excludedProps) {
+              if (obj.cells.every((cell) => cell.excludedProps.has(k))) excludedProps.add(k);
+            }
+          }
+          for (const k of excludedKeys) excludedProps.add(k);
+        }
+        return spec.makeObject({
+          kind: "object",
+          label: obj.label,
+          cells: [createCell(regionId, { props, spreadBases, excludedProps })],
+        });
+      }
+      if (spec.isContainer(value)) {
+        return spec.makeObject({
+          kind: "object",
+          label: "rest",
+          cells: [createCell(regionId, { spreadBases: [value], excludedProps: new Set(excludedKeys) })],
+        });
+      }
+      return spec.makeObject({
+        kind: "object",
+        label: "rest",
+        cells: [createCell(regionId)],
+      });
+    };
+
+    const resolveArrayRest = (value: B | null, startIndex: number, regionId: number = UNKNOWN_REGION_ID): B => {
+      const props = new Map<string, B>();
+      let arrayLengthMin: number | undefined;
+      let arrayLengthMax: number | undefined;
+      const obj = value ? spec.asObject(value) : null;
+      if (obj && value) {
+        for (const n of collectNumericIndices(obj)) {
+          if (n < startIndex) continue;
+          const resolved = resolveProperty(value, String(n));
+          if (resolved && (isSensitive(resolved) || isDefined(resolved) || spec.asObject(resolved) !== null)) {
+            props.set(String(n - startIndex), resolved);
+          }
+        }
+        const range = getArrayLengthRange(obj);
+        if (range !== null) {
+          arrayLengthMin = Math.max(0, range.min - startIndex);
+          arrayLengthMax = range.max !== undefined ? Math.max(0, range.max - startIndex) : undefined;
+        }
+      }
+      return spec.makeObject({
+        kind: "object",
+        label: "array",
+        cells: [createCell(regionId, { props, arrayLengthMin, arrayLengthMax })],
+      });
+    };
+
+    const classifyCompositeExpr = (
+      inner: Node,
+      classify: (n: Node | null | undefined) => B | null,
+      regionId: number = UNKNOWN_REGION_ID,
+      scopes?: readonly LexicalScope<B>[],
+    ): B | null | undefined => {
+      if (inner.type === "ObjectExpression") {
+        const props = new Map<string, B>();
+        const spreadBases: B[] = [];
+        const excludedProps = new Set<string>();
+        for (const prop of inner.properties) {
+          if (prop.type === "ObjectProperty") {
+            const key = memberPropName(prop.key, prop.computed, scopes);
+            if (!key) continue;
+            const val = classify(prop.value);
+            if (val && (isSensitive(val) || isDefined(val) || spec.asObject(val) !== null)) {
+              props.set(key, val);
+              excludedProps.delete(key);
+            } else {
+              props.delete(key);
+              if (spreadBases.length > 0) excludedProps.add(key);
+            }
+          } else if (prop.type === "ObjectMethod") {
+            const key = memberPropName(prop.key, prop.computed, scopes);
+            if (!key) continue;
+            if (prop.kind === "method") {
+              props.set(key, spec.safeNonNullish);
+              excludedProps.delete(key);
+            } else {
+              props.delete(key);
+              if (spreadBases.length > 0) excludedProps.add(key);
+            }
+          } else if (prop.type === "SpreadElement") {
+            const spreadClass = classify(prop.argument);
+            const spreadObj = spreadClass ? spec.asObject(spreadClass) : null;
+            if (spreadObj && spreadClass) {
+              const isSingleExact = spreadObj.cells.length === 1 && !spreadObj.mayBeExternal;
+              if (isSingleExact) {
+                const cell = spreadObj.cells[0]!;
+                for (const k of [...props.keys()]) {
+                  const fromSpread = resolveCellProperty(cell, k, spreadObj.label);
+                  if (fromSpread) {
+                    props.set(k, fromSpread);
+                    excludedProps.delete(k);
+                  }
+                }
+                for (const [k, v] of cell.props) {
+                  props.set(k, v);
+                  excludedProps.delete(k);
+                }
+                if (cell.spreadBases.length > 0) {
+                  if (spreadBases.length === 0) {
+                    for (const k of cell.excludedProps) {
+                      if (!props.has(k)) excludedProps.add(k);
+                    }
+                  } else {
+                    for (const k of [...excludedProps]) {
+                      if (!cell.excludedProps.has(k)) excludedProps.delete(k);
+                    }
+                  }
+                  for (const base of cell.spreadBases) {
+                    if (!spreadBases.includes(base)) spreadBases.push(base);
+                  }
+                }
+              } else {
+                const allKeys = new Set<string>(props.keys());
+                const newBases: B[] = [];
+                for (const cell of spreadObj.cells) {
+                  for (const k of cell.props.keys()) allKeys.add(k);
+                  for (const base of cell.spreadBases) {
+                    if (!newBases.includes(base)) newBases.push(base);
+                  }
+                }
+                for (const k of allKeys) {
+                  const existingVal = props.get(k);
+                  const spreadVal = resolveProperty(spreadClass, k);
+                  if (existingVal !== undefined) {
+                    const definitelyProvided =
+                      !spreadObj.mayBeExternal &&
+                      spreadObj.cells.length > 0 &&
+                      spreadObj.cells.every((cell) => resolveCellProperty(cell, k, spreadObj.label) !== null);
+                    if (definitelyProvided && spreadVal) {
+                      props.set(k, spreadVal);
+                      excludedProps.delete(k);
+                    } else if (spreadVal) {
+                      props.set(k, mergeBindings(existingVal, spreadVal));
+                      excludedProps.delete(k);
+                    } else if (spreadObj.mayBeExternal && !isSensitive(existingVal)) {
+                      props.delete(k);
+                    }
+                  } else if (
+                    spreadVal &&
+                    (isSensitive(spreadVal) || isDefined(spreadVal) || spec.asObject(spreadVal) !== null)
+                  ) {
+                    props.set(k, spreadVal);
+                    excludedProps.delete(k);
+                  }
+                }
+                if (newBases.length > 0) {
+                  const allHaveExcluded = (k: string) =>
+                    !spreadObj.mayBeExternal &&
+                    spreadObj.cells.length > 0 &&
+                    spreadObj.cells.every((cell) => cell.excludedProps.has(k));
+                  if (spreadBases.length === 0) {
+                    for (const k of spreadObj.cells[0]?.excludedProps ?? []) {
+                      if (!props.has(k) && allHaveExcluded(k)) excludedProps.add(k);
+                    }
+                  } else {
+                    for (const k of [...excludedProps]) {
+                      if (!allHaveExcluded(k)) excludedProps.delete(k);
+                    }
+                  }
+                  for (const base of newBases) {
+                    if (!spreadBases.includes(base)) spreadBases.push(base);
+                  }
+                }
+              }
+            } else if (spreadClass && spec.isContainer(spreadClass)) {
+              if (!spreadBases.includes(spreadClass)) spreadBases.push(spreadClass);
+              excludedProps.clear();
+              for (const [k, existingVal] of props) {
+                if (!isSensitive(existingVal)) {
+                  const fromSpread = resolveProperty(spreadClass, k);
+                  if (fromSpread && isSensitive(fromSpread)) props.delete(k);
+                }
+              }
+            } else {
+              for (const [k, existingVal] of props) {
+                if (!isSensitive(existingVal)) props.delete(k);
+              }
+            }
+          }
+        }
+        return spec.makeObject({
+          kind: "object",
+          label: "object",
+          cells: [createCell(regionId, { props, spreadBases, excludedProps })],
+        });
+      }
+      if (inner.type === "ArrayExpression") {
+        const props = new Map<string, B>();
+        let curMin = 0;
+        let curMax: number | undefined = 0;
+
+        const writeOffset = (offset: number, val: B | null, exact: boolean) => {
+          const key = String(offset);
+          if (exact) {
+            if (val && (isSensitive(val) || isDefined(val) || spec.asObject(val) !== null)) {
+              props.set(key, val);
+            } else {
+              props.delete(key);
+            }
+            return;
+          }
+          const prev = props.get(key) ?? spec.otherBinding;
+          const merged = mergeBindings(prev, val ?? spec.otherBinding);
+          if (isSensitive(merged) || isDefined(merged) || spec.asObject(merged) !== null) {
+            props.set(key, merged);
+          } else {
+            props.delete(key);
+          }
+        };
+
+        const writeFeasibleEndpoints = (baseOffset: number, val: B | null) => {
+          if (!val || (!isSensitive(val) && spec.asObject(val) === null)) return;
+          writeOffset(curMin + baseOffset, val, false);
+          if (curMax !== undefined && curMax !== curMin) {
+            writeOffset(curMax + baseOffset, val, false);
+          }
+        };
+
+        for (const elem of inner.elements) {
+          if (!elem) {
+            if (curMax !== undefined) {
+              if (curMin !== curMax) {
+                if (curMax - curMin <= MAX_ARRAY_OFFSET_SPAN) {
+                  for (let off = curMin; off <= curMax; off += 1) {
+                    writeOffset(off, null, false);
+                  }
+                } else {
+                  writeOffset(curMin, null, false);
+                  writeOffset(curMax, null, false);
+                }
+              }
+              curMax += 1;
+            }
+            curMin += 1;
+            continue;
+          }
+          if (elem.type === "SpreadElement") {
+            const spreadClass = classify(elem.argument);
+            const spreadObj = spreadClass ? spec.asObject(spreadClass) : null;
+            if (spreadObj && spreadClass) {
+              const range = getArrayLengthRange(spreadObj);
+              const numericIndices = collectNumericIndices(spreadObj);
+              if (curMax !== undefined && curMax - curMin <= MAX_ARRAY_OFFSET_SPAN) {
+                const exactOffset = curMin === curMax;
+                for (const n of numericIndices) {
+                  const v = resolveProperty(spreadClass, String(n));
+                  if (!v) continue;
+                  for (let off = curMin; off <= curMax; off += 1) {
+                    writeOffset(off + n, v, exactOffset);
+                  }
+                }
+              } else {
+                for (const n of numericIndices) {
+                  const v = resolveProperty(spreadClass, String(n));
+                  if (!v) continue;
+                  writeFeasibleEndpoints(n, v);
+                }
+              }
+              if (range !== null) {
+                curMin += range.min;
+                if (curMax !== undefined && range.max !== undefined) {
+                  curMax += range.max;
+                } else {
+                  curMax = undefined;
+                }
+              } else {
+                curMax = undefined;
+              }
+            } else {
+              curMax = undefined;
+            }
+            continue;
+          }
+          const val = classify(elem);
+          if (curMax !== undefined && curMax - curMin <= MAX_ARRAY_OFFSET_SPAN) {
+            const exactOffset = curMin === curMax;
+            for (let off = curMin; off <= curMax; off += 1) {
+              writeOffset(off, val, exactOffset);
+            }
+            curMax += 1;
+          } else {
+            writeFeasibleEndpoints(0, val);
+            if (curMax !== undefined) curMax += 1;
+          }
+          curMin += 1;
+        }
+        return spec.makeObject({
+          kind: "object",
+          label: "array",
+          cells: [createCell(regionId, { props, arrayLengthMin: curMin, arrayLengthMax: curMax })],
+        });
+      }
+      if (inner.type === "AssignmentExpression") {
+        if (inner.operator === "=") return classify(inner.right);
+        if (inner.operator === "??=") {
+          const left = classify(inner.left);
+          if (left && (isSensitive(left) || isNonNullish(left))) return left;
+          return classify(inner.right);
+        }
+        if (inner.operator === "||=" || inner.operator === "&&=") {
+          const left = classify(inner.left) ?? spec.otherBinding;
+          const right = classify(inner.right) ?? spec.otherBinding;
+          const merged = mergeBindings(left, right);
+          return isSensitive(merged) || spec.asObject(merged) !== null ? merged : null;
+        }
+        return undefined;
+      }
+      if (inner.type === "LogicalExpression") {
+        const left = classify(inner.left);
+        if (inner.operator === "??") {
+          if (left && (isSensitive(left) || isNonNullish(left))) return left;
+          return classify(inner.right);
+        }
+        const right = classify(inner.right);
+        const merged = mergeBindings(left ?? spec.otherBinding, right ?? spec.otherBinding);
+        return isSensitive(merged) || spec.asObject(merged) !== null ? merged : null;
+      }
+      if (inner.type === "ConditionalExpression") {
+        const cons = classify(inner.consequent) ?? spec.otherBinding;
+        const alt = classify(inner.alternate) ?? spec.otherBinding;
+        const merged = mergeBindings(cons, alt);
+        return isSensitive(merged) || isDefined(merged) || spec.asObject(merged) !== null ? merged : null;
+      }
+      return undefined;
+    };
+
+    return {
+      isSensitive,
+      hasMutatedCell,
+      isDefined,
+      isNonNullish,
+      resolveProperty,
+      mergeBindings,
+      writeProperty,
+      resolveObjectRest,
+      resolveArrayRest,
+      classifyCompositeExpr,
+    };
+  }
+
+  function classifySafeLiteralOrFn(node: Node): { defined: boolean; nonNullish: boolean } | null {
+    if (node.type === "NullLiteral") return { defined: true, nonNullish: false };
+    if (
+      node.type === "StringLiteral" ||
+      node.type === "NumericLiteral" ||
+      node.type === "BooleanLiteral" ||
+      node.type === "BigIntLiteral" ||
+      node.type === "RegExpLiteral" ||
+      node.type === "TemplateLiteral" ||
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ClassExpression" ||
+      node.type === "NewExpression"
+    ) {
+      return { defined: true, nonNullish: true };
+    }
+    if (node.type === "UnaryExpression" && node.operator !== "void") {
+      return { defined: true, nonNullish: true };
+    }
+    return null;
+  }
+
+  type PatternBindMode =
+    | { kind: "define"; hoisted: boolean; paramKind?: "param" | "restParam"; lazy?: boolean; constString?: string }
+    | { kind: "assign"; operator: string };
+
+  function walkScopedAst<T>(
+    program: Node,
+    hooks: {
+      otherBinding: T;
+      safeNonNullish: T;
+      isSensitive: (value: T) => boolean;
+      hasMutatedCell?: (value: T) => boolean;
+      isDefined: (value: T) => boolean;
+      isNonNullish: (value: T) => boolean;
+      mergeBindings: (prev: T, next: T) => T;
+      classifyExpr: (
+        node: Node | null | undefined,
+        scopes: readonly LexicalScope<T>[],
+        resolveFnReturn: (fnNode: Node) => T | null,
+        regionId?: number,
+      ) => T | null;
+      resolveProperty: (value: T, propName: string) => T | null;
+      writeProperty: (
+        target: T,
+        propPath: readonly string[],
+        value: T,
+        operator: string,
+        crossesBoundary: boolean,
+        rootLabel: string,
+        regionId?: number,
+      ) => T;
+      resolveObjectRest: (
+        value: T | null,
+        excludedKeys: ReadonlySet<string>,
+        hasDynamicExcluded: boolean,
+        regionId?: number,
+      ) => T;
+      resolveArrayRest: (value: T | null, startIndex: number, regionId?: number) => T;
+      renameBinding: (value: T, name: string) => T;
+      makeFnBinding?: (name: string, returns: T) => T;
+      bindImport: (node: Extract<Node, { type: "ImportDeclaration" }>, scopes: LexicalScope<T>[]) => void;
+      onEnter?: (node: Node, scopes: LexicalScope<T>[], resolveFnReturn: (fnNode: Node) => T | null) => void;
+      onExit?: (node: Node, scopes: LexicalScope<T>[]) => void;
+    },
+  ): void {
+    let scopes: LexicalScope<T>[] = [];
+    const functionStack: Array<{ node: Node; returnValue: T | null }> = [];
+    const fnReturnBindings = new WeakMap<Node, T | null>();
+    const resolvingFns = new WeakSet<Node>();
+    const resolvedLazyDecls = new WeakSet<Node>();
+    const resolvingLazyDecls = new WeakSet<Node>();
+    let lazyResolvingScope: LexicalScope<T> | null = null;
+    let lazyResolvingOrder = -1;
+    let suppressHooks = false;
+    let fnDepth = 0;
+    let regionId = 0;
+    let nextRegionId = 0;
+
+    const pushScope = (kind: "function" | "block", ownerNode: Node) => {
+      scopes.push({ kind, ownerNode, fnDepth, regionId, bindings: new Map() });
+    };
+
+    const walkBranch = (node: Node | null | undefined): void => {
+      if (!node) return;
+      const prevRegionId = regionId;
+      regionId = ++nextRegionId;
+      try {
+        walk(node);
+      } finally {
+        regionId = prevRegionId;
+      }
+    };
+
+    const resolveFnReturn = (fnNode: Node): T | null => {
+      if (fnReturnBindings.has(fnNode)) return fnReturnBindings.get(fnNode) ?? null;
+      if (
+        (fnNode.type !== "FunctionDeclaration" &&
+          fnNode.type !== "FunctionExpression" &&
+          fnNode.type !== "ArrowFunctionExpression") ||
+        resolvingFns.has(fnNode)
+      ) {
+        return null;
+      }
+      resolvingFns.add(fnNode);
+      const prevSuppress = suppressHooks;
+      suppressHooks = true;
+      try {
+        walk(fnNode);
+      } finally {
+        suppressHooks = prevSuppress;
+        resolvingFns.delete(fnNode);
+      }
+      return fnReturnBindings.get(fnNode) ?? null;
+    };
+
+    const resolveLazyConstDecl = (
+      decl: Extract<Node, { type: "VariableDeclarator" }>,
+      targetScope: LexicalScope<T>,
+      scopeSnapshot: readonly LexicalScope<T>[],
+      declFnDepth: number,
+      declRegionId: number,
+      declOrder: number,
+    ): void => {
+      if (resolvedLazyDecls.has(decl) || resolvingLazyDecls.has(decl)) return;
+      resolvingLazyDecls.add(decl);
+      const prevScopes = scopes;
+      const prevFnDepth = fnDepth;
+      const prevRegionId = regionId;
+      const prevSuppress = suppressHooks;
+      const prevLazyScope = lazyResolvingScope;
+      const prevLazyOrder = lazyResolvingOrder;
+      scopes = [...scopeSnapshot];
+      fnDepth = declFnDepth;
+      regionId = declRegionId;
+      suppressHooks = true;
+      lazyResolvingScope = targetScope;
+      lazyResolvingOrder = declOrder;
+      try {
+        const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn, regionId);
+        const constString = decl.id.type === "Identifier" ? evalStaticString(decl.init, scopes) : null;
+        bindOrAssignPattern(decl.id, initClass, {
+          kind: "define",
+          hoisted: false,
+          lazy: true,
+          ...(constString !== null ? { constString } : {}),
+        });
+        resolvedLazyDecls.add(decl);
+      } finally {
+        scopes = prevScopes;
+        fnDepth = prevFnDepth;
+        regionId = prevRegionId;
+        suppressHooks = prevSuppress;
+        lazyResolvingScope = prevLazyScope;
+        lazyResolvingOrder = prevLazyOrder;
+        resolvingLazyDecls.delete(decl);
+      }
+    };
+
+    const prebindVarDecls = (node: Node | null | undefined, fnScope: LexicalScope<T>): void => {
+      if (!node) return;
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression" ||
+        node.type === "ObjectMethod" ||
+        node.type === "ClassMethod" ||
+        node.type === "ClassDeclaration" ||
+        node.type === "ClassExpression"
+      ) {
+        return;
+      }
+      if (node.type === "VariableDeclaration") {
+        if (node.kind === "var") {
+          const names: string[] = [];
+          for (const decl of node.declarations) collectPatternNames(decl.id, names);
+          for (const name of names) {
+            if (!fnScope.bindings.has(name)) {
+              fnScope.bindings.set(name, {
+                value: hooks.otherBinding,
+                ownerNode: fnScope.ownerNode,
+                fnDepth: fnScope.fnDepth,
+                regionId: fnScope.regionId,
+                isParam: false,
+                isRestParam: false,
+                reassigned: false,
+                initialized: false,
+              });
+            }
+          }
+        }
+        return;
+      }
+      if (node.type === "Program" || node.type === "BlockStatement") {
+        for (const stmt of node.body) prebindVarDecls(stmt, fnScope);
+        return;
+      }
+      if (node.type === "ExportNamedDeclaration") {
+        prebindVarDecls(node.declaration, fnScope);
+        return;
+      }
+      if (node.type === "IfStatement") {
+        prebindVarDecls(node.consequent, fnScope);
+        prebindVarDecls(node.alternate, fnScope);
+        return;
+      }
+      if (node.type === "ForStatement") {
+        prebindVarDecls(node.init, fnScope);
+        prebindVarDecls(node.body, fnScope);
+        return;
+      }
+      if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
+        prebindVarDecls(node.left, fnScope);
+        prebindVarDecls(node.body, fnScope);
+        return;
+      }
+      if (
+        node.type === "WhileStatement" ||
+        node.type === "DoWhileStatement" ||
+        node.type === "LabeledStatement" ||
+        node.type === "WithStatement"
+      ) {
+        prebindVarDecls(node.body, fnScope);
+        return;
+      }
+      if (node.type === "SwitchStatement") {
+        for (const c of node.cases) {
+          for (const stmt of c.consequent) prebindVarDecls(stmt, fnScope);
+        }
+        return;
+      }
+      if (node.type === "TryStatement") {
+        prebindVarDecls(node.block, fnScope);
+        prebindVarDecls(node.handler?.body, fnScope);
+        prebindVarDecls(node.finalizer, fnScope);
+      }
+    };
+
+    const prebindStatements = (stmts: readonly Node[]) => {
+      const currentScope = scopes[scopes.length - 1]!;
+      const scopeSnapshot = scopes.slice();
+      const declFnDepth = fnDepth;
+      const declRegionId = regionId;
+      let declOrder = 0;
+
+      const prebindDecl = (stmt: Node) => {
+        if (stmt.type === "ImportDeclaration") {
+          hooks.bindImport(stmt, scopes);
+          return;
+        }
+        if (stmt.type === "FunctionDeclaration" && stmt.id?.name) {
+          defineScopeBinding(scopes, stmt.id.name, hooks.safeNonNullish);
+          if (!currentScope.fnDecls) currentScope.fnDecls = new Map();
+          currentScope.fnDecls.set(stmt.id.name, stmt);
+          return;
+        }
+        if (stmt.type === "ClassDeclaration" && stmt.id?.name) {
+          defineScopeBinding(scopes, stmt.id.name, hooks.safeNonNullish);
+          return;
+        }
+        if (stmt.type === "VariableDeclaration" && stmt.kind !== "var") {
+          const isConst = stmt.kind === "const";
+          for (const decl of stmt.declarations) {
+            const order = declOrder;
+            declOrder += 1;
+            const names: string[] = [];
+            collectPatternNames(decl.id, names);
+            const maybeResolveLazy = isConst
+              ? () => {
+                  if (
+                    !resolvedLazyDecls.has(decl) &&
+                    !resolvingLazyDecls.has(decl) &&
+                    (fnDepth > declFnDepth || (lazyResolvingScope === currentScope && order < lazyResolvingOrder))
+                  ) {
+                    resolveLazyConstDecl(decl, currentScope, scopeSnapshot, declFnDepth, declRegionId, order);
+                  }
+                }
+              : undefined;
+            for (const name of names) {
+              if (!currentScope.bindings.has(name)) {
+                currentScope.bindings.set(name, {
+                  value: hooks.otherBinding,
+                  ownerNode: currentScope.ownerNode,
+                  fnDepth: currentScope.fnDepth,
+                  regionId: currentScope.regionId,
+                  isParam: false,
+                  isRestParam: false,
+                  reassigned: false,
+                  initialized: false,
+                  ...(maybeResolveLazy ? { maybeResolveLazy } : {}),
+                });
+              }
+            }
+          }
+        }
+      };
+
+      for (const stmt of stmts) {
+        if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
+          prebindDecl(stmt.declaration);
+        } else if (stmt.type === "ExportDefaultDeclaration" && stmt.declaration) {
+          prebindDecl(stmt.declaration);
+        } else {
+          prebindDecl(stmt);
+        }
+      }
+    };
+
+    const bindOrAssignPattern = (pattern: Node | null | undefined, value: T | null, mode: PatternBindMode): void => {
+      if (!pattern) return;
+      const isLazyMode = mode.kind === "define" && Boolean(mode.lazy);
+      if (pattern.type === "TSParameterProperty") {
+        bindOrAssignPattern(pattern.parameter, value, mode);
+        return;
+      }
+      if (pattern.type === "Identifier") {
+        const next = value ? hooks.renameBinding(value, pattern.name) : hooks.otherBinding;
+        if (mode.kind === "define") {
+          defineScopeBinding(
+            scopes,
+            pattern.name,
+            next,
+            mode.hoisted,
+            regionId,
+            hooks.mergeBindings,
+            mode.paramKind,
+            mode.lazy,
+            mode.constString,
+            hooks.hasMutatedCell,
+          );
+        } else if (mode.operator === "=") {
+          assignScopeBinding(scopes, pattern.name, next, hooks.isSensitive, hooks.mergeBindings, regionId);
+        } else if (mode.operator === "??=") {
+          const entry = lookupScopeEntry(scopes, pattern.name);
+          if (entry) {
+            entry.reassigned = true;
+            entry.constString = undefined;
+          }
+          if (entry && !hooks.isSensitive(entry.value) && hooks.isNonNullish(entry.value)) {
+            return;
+          }
+          if (hooks.isSensitive(next)) {
+            const merged = entry && hooks.isSensitive(entry.value) ? hooks.mergeBindings(entry.value, next) : next;
+            assignScopeBinding(scopes, pattern.name, merged, hooks.isSensitive, hooks.mergeBindings, regionId);
+          }
+        } else {
+          const entry = lookupScopeEntry(scopes, pattern.name);
+          if (entry) {
+            entry.reassigned = true;
+            entry.constString = undefined;
+          }
+          if (hooks.isSensitive(next)) {
+            const merged = entry ? hooks.mergeBindings(entry.value, next) : next;
+            assignScopeBinding(scopes, pattern.name, merged, hooks.isSensitive, hooks.mergeBindings, regionId);
+          }
+        }
+        return;
+      }
+      if (pattern.type === "AssignmentPattern") {
+        if (!isLazyMode) walkBranch(pattern.right);
+        const fallback =
+          value && (hooks.isSensitive(value) || hooks.isDefined(value))
+            ? value
+            : hooks.classifyExpr(pattern.right, scopes, resolveFnReturn, regionId);
+        const childMode =
+          mode.kind === "define" && mode.paramKind
+            ? { kind: "define" as const, hoisted: mode.hoisted, ...(mode.lazy ? { lazy: true } : {}) }
+            : mode;
+        bindOrAssignPattern(pattern.left, fallback, childMode);
+        return;
+      }
+      if (pattern.type === "ObjectPattern") {
+        const childMode =
+          mode.kind === "define" && mode.paramKind
+            ? { kind: "define" as const, hoisted: mode.hoisted, ...(mode.lazy ? { lazy: true } : {}) }
+            : mode;
+        const excludedKeys = new Set<string>();
+        let hasDynamicExcluded = false;
+        for (const prop of pattern.properties) {
+          if (prop.type === "RestElement") continue;
+          const propName = memberPropName(prop.key, prop.computed, scopes);
+          if (propName !== null) excludedKeys.add(propName);
+          else hasDynamicExcluded = true;
+        }
+        for (const prop of pattern.properties) {
+          if (prop.type === "RestElement") {
+            const restBinding = hooks.resolveObjectRest(value, excludedKeys, hasDynamicExcluded, regionId);
+            bindOrAssignPattern(prop.argument, restBinding, childMode);
+            continue;
+          }
+          if (prop.computed && !isLazyMode) walk(prop.key);
+          const propName = memberPropName(prop.key, prop.computed, scopes);
+          const propBinding = propName && value ? hooks.resolveProperty(value, propName) : null;
+          bindOrAssignPattern(prop.value, propBinding, childMode);
+        }
+        return;
+      }
+      if (pattern.type === "ArrayPattern") {
+        const childMode =
+          mode.kind === "define" && mode.paramKind
+            ? { kind: "define" as const, hoisted: mode.hoisted, ...(mode.lazy ? { lazy: true } : {}) }
+            : mode;
+        for (let i = 0; i < pattern.elements.length; i += 1) {
+          const elem = pattern.elements[i];
+          if (!elem) continue;
+          if (elem.type === "RestElement") {
+            const restBinding = hooks.resolveArrayRest(value, i, regionId);
+            bindOrAssignPattern(elem.argument, restBinding, childMode);
+            continue;
+          }
+          const elemBinding = value ? hooks.resolveProperty(value, String(i)) : null;
+          bindOrAssignPattern(elem, elemBinding, childMode);
+        }
+        return;
+      }
+      if (pattern.type === "RestElement") {
+        const restMode =
+          mode.kind === "define" && mode.paramKind === "param"
+            ? { kind: "define" as const, hoisted: mode.hoisted, paramKind: "restParam" as const }
+            : mode;
+        bindOrAssignPattern(pattern.argument, null, restMode);
+        return;
+      }
+      if (mode.kind === "assign") {
+        const memberTarget = extractStaticMemberTarget(pattern, scopes);
+        if (memberTarget) {
+          for (const keyNode of memberTarget.computedKeys) walk(keyNode);
+          const entry = lookupScopeEntry(scopes, memberTarget.rootName);
+          if (entry) {
+            if (!entry.initialized) entry.mutatedBeforeInit = true;
+            const crossesBoundary = entry.regionId !== regionId;
+            entry.value = hooks.writeProperty(
+              entry.value,
+              memberTarget.path,
+              value ?? hooks.otherBinding,
+              mode.operator,
+              crossesBoundary,
+              memberTarget.rootName,
+              regionId,
+            );
+          }
+          return;
+        }
+        walk(pattern);
+      }
+    };
+
+    const walkChildren = (node: Node, skipKeys?: ReadonlySet<string>) => {
+      const keys = VISITOR_KEYS[node.type] ?? [];
+      for (const key of keys) {
+        if (skipKeys?.has(key)) continue;
+        const child = (node as unknown as Record<string, unknown>)[key];
+        if (Array.isArray(child)) {
+          for (const item of child) {
+            if (item && typeof item === "object" && typeof (item as { type?: unknown }).type === "string") {
+              walk(item as Node);
+            }
+          }
+        } else if (child && typeof child === "object" && typeof (child as { type?: unknown }).type === "string") {
+          walk(child as Node);
+        }
+      }
+    };
+
+    const walk = (node: Node | null | undefined): void => {
+      if (!node) return;
+      if (node.type === "Program") {
+        pushScope("function", node);
+        prebindVarDecls(node, scopes[scopes.length - 1]!);
+        prebindStatements(node.body);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walkChildren(node);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        scopes.pop();
+        return;
+      }
+      if (node.type === "BlockStatement") {
+        pushScope("block", node);
+        prebindStatements(node.body);
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walkChildren(node);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        scopes.pop();
+        return;
+      }
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression" ||
+        node.type === "ObjectMethod" ||
+        node.type === "ClassMethod"
+      ) {
+        if ((node.type === "ObjectMethod" || node.type === "ClassMethod") && node.computed) {
+          walk(node.key);
+        }
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        fnDepth += 1;
+        const prevRegionId = regionId;
+        regionId = ++nextRegionId;
+        pushScope("function", node);
+        const fnScope = scopes[scopes.length - 1]!;
+        const fnFrame = { node, returnValue: null as T | null };
+        functionStack.push(fnFrame);
+        if (node.type === "FunctionExpression" && node.id?.name) {
+          defineScopeBinding(scopes, node.id.name, hooks.safeNonNullish);
+        }
+        for (const param of node.params) {
+          bindOrAssignPattern(param, null, { kind: "define", hoisted: false, paramKind: "param" });
+        }
+        if (node.body.type === "BlockStatement") {
+          prebindVarDecls(node.body, fnScope);
+        }
+        if (node.type === "ArrowFunctionExpression" && node.body.type !== "BlockStatement") {
+          walk(node.body);
+          fnFrame.returnValue = hooks.classifyExpr(node.body, scopes, resolveFnReturn, regionId);
+        } else {
+          walkChildren(node, new Set(["id", "params", "key"]));
+        }
+        functionStack.pop();
+        scopes.pop();
+        regionId = prevRegionId;
+        fnDepth -= 1;
+        if (fnFrame.returnValue && (hooks.isSensitive(fnFrame.returnValue) || hooks.isDefined(fnFrame.returnValue))) {
+          fnReturnBindings.set(node, fnFrame.returnValue);
+          if (
+            node.type === "FunctionDeclaration" &&
+            node.id?.name &&
+            hooks.makeFnBinding &&
+            hooks.isSensitive(fnFrame.returnValue)
+          ) {
+            const fnBinding = hooks.makeFnBinding(node.id.name, fnFrame.returnValue);
+            const fnEntry = scopes[scopes.length - 1]?.bindings.get(node.id.name);
+            if (fnEntry) {
+              fnEntry.value = fnBinding;
+            } else {
+              defineScopeBinding(scopes, node.id.name, fnBinding);
+            }
+          }
+        } else if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
+          fnReturnBindings.set(node, null);
+        }
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "ReturnStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walkChildren(node);
+        const currentFn = functionStack[functionStack.length - 1];
+        if (currentFn && node.argument) {
+          const retClass = hooks.classifyExpr(node.argument, scopes, resolveFnReturn, regionId) ?? hooks.otherBinding;
+          currentFn.returnValue = currentFn.returnValue
+            ? hooks.mergeBindings(currentFn.returnValue, retClass)
+            : retClass;
+        }
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "IfStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walk(node.test);
+        walkBranch(node.consequent);
+        walkBranch(node.alternate);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "ConditionalExpression") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walk(node.test);
+        walkBranch(node.consequent);
+        walkBranch(node.alternate);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "LogicalExpression") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walk(node.left);
+        walkBranch(node.right);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "SwitchCase") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walk(node.test);
+        const prevRegionId = regionId;
+        regionId = ++nextRegionId;
+        try {
+          for (const stmt of node.consequent) walk(stmt);
+        } finally {
+          regionId = prevRegionId;
+        }
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "TryStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walkBranch(node.block);
+        walkBranch(node.handler);
+        walk(node.finalizer);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "CatchClause") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        pushScope("block", node);
+        if (node.param) {
+          bindOrAssignPattern(node.param, null, { kind: "define", hoisted: false });
+        }
+        walkChildren(node, new Set(["param"]));
+        scopes.pop();
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "ForStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        pushScope("block", node);
+        walk(node.init);
+        walk(node.test);
+        walkBranch(node.update);
+        walkBranch(node.body);
+        scopes.pop();
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        pushScope("block", node);
+        if (node.left.type !== "VariableDeclaration") {
+          markPatternReassigned(scopes, node.left);
+        }
+        walk(node.left);
+        walk(node.right);
+        walkBranch(node.body);
+        scopes.pop();
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "WhileStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walk(node.test);
+        walkBranch(node.body);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "DoWhileStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walkBranch(node.body);
+        walk(node.test);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "SwitchStatement") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        walk(node.discriminant);
+        pushScope("block", node);
+        prebindStatements(node.cases.flatMap((c) => c.consequent));
+        walkChildren(node, new Set(["discriminant"]));
+        scopes.pop();
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "VariableDeclaration") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        const hoisted = node.kind === "var";
+        const isConst = node.kind === "const";
+        for (const decl of node.declarations) {
+          if (!suppressHooks) hooks.onEnter?.(decl, scopes, resolveFnReturn);
+          walk(decl.init);
+          const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn, regionId);
+          const constString = isConst && decl.id.type === "Identifier" ? evalStaticString(decl.init, scopes) : null;
+          bindOrAssignPattern(decl.id, initClass, {
+            kind: "define",
+            hoisted,
+            ...(constString !== null ? { constString } : {}),
+          });
+          if (!suppressHooks) hooks.onExit?.(decl, scopes);
+        }
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "AssignmentExpression") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        if (node.operator === "=" || node.operator === "??=" || node.operator === "||=" || node.operator === "&&=") {
+          if (node.operator === "=") {
+            walk(node.right);
+          } else {
+            walkBranch(node.right);
+          }
+          const rhsClass = hooks.classifyExpr(node.right, scopes, resolveFnReturn, regionId);
+          bindOrAssignPattern(node.left, rhsClass, { kind: "assign", operator: node.operator });
+        } else {
+          markPatternReassigned(scopes, node.left);
+          walkChildren(node);
+        }
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+      if (node.type === "UpdateExpression") {
+        if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+        markPatternReassigned(scopes, node.argument);
+        walkChildren(node);
+        if (!suppressHooks) hooks.onExit?.(node, scopes);
+        return;
+      }
+
+      if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
+      walkChildren(node);
+      if (!suppressHooks) hooks.onExit?.(node, scopes);
+    };
+
+    walk(program);
+  }
+
+  const INK_MOCK_TARGETS = /^(?:ink|ink-testing-library)(?:\/|$)/;
+  const MOCK_MODULES = new Set(["vitest", "@jest/globals"]);
+  const MOCK_HOSTS = new Set(["vi", "vitest", "jest"]);
+  const MOCK_MODULE_METHODS = new Set([
+    "mock",
+    "doMock",
+    "setMock",
+    "importMock",
+    "createMockFromModule",
+    "genMockFromModule",
+  ]);
+  const MOCK_DOUBLE_METHODS = new Set(["fn", "spyOn"]);
+  const GLOBAL_HOSTS = new Set(["globalThis", "global", "window", "self"]);
+
+  type MockBinding =
+    | { kind: "namespace"; label: string }
+    | { kind: "host"; label: string }
+    | { kind: "method"; label: string; method: string }
+    | ObjectShape<MockBinding>
+    | { kind: "fn"; label: string; returns: MockBinding }
+    | { kind: "other"; defined?: boolean; nonNullish?: boolean };
+
+  function extractModuleSource<T = unknown>(
+    node: Node | null | undefined,
+    valid: (specifier: string) => boolean,
+    scopes?: readonly LexicalScope<T>[],
+  ): string | null {
+    const inner = unwrapExpr(node);
+    if (!inner) return null;
+    if (inner.type === "AwaitExpression") {
+      const awaited = unwrapExpr(inner.argument);
+      if (awaited?.type === "ImportExpression") {
+        const src = evalStaticString(awaited.source, scopes);
+        return src !== null && valid(src) ? src : null;
+      }
+    }
+    if (inner.type === "CallExpression" && inner.callee.type === "Identifier" && inner.callee.name === "require") {
+      const src = evalStaticString(inner.arguments[0], scopes);
+      return src !== null && valid(src) ? src : null;
+    }
+    return null;
+  }
+
+  function findInkMockViolations(entries: readonly { rel: string; text: string }[]): string[] {
+    const violations: string[] = [];
+    const otherBinding: MockBinding = { kind: "other" };
+    const safeNonNullish: MockBinding = { kind: "other", defined: true, nonNullish: true };
+
+    const renameMockBinding = (value: MockBinding, label: string): MockBinding => {
+      if (value.kind === "other") return value;
+      return { ...value, label };
+    };
+
+    const mockOps = createBindingOps<MockBinding>({
+      otherBinding,
+      safeNonNullish,
+      makeOther: (defined, nonNullish) => ({ kind: "other", defined, nonNullish }),
+      makeObject: (obj) => obj,
+      makeFn: (label, returns) => ({ kind: "fn", label, returns }),
+      asObject: (value) => (value.kind === "object" ? value : null),
+      asFn: (value) => (value.kind === "fn" ? value : null),
+      asOther: (value) => (value.kind === "other" ? value : null),
+      isContainer: (value) => value.kind === "host" || value.kind === "namespace",
+      resolveContainerProperty: (value, prop) => {
+        if (value.kind === "namespace") {
+          if (prop === "default") return { kind: "namespace", label: `${value.label}.default` };
+          if (MOCK_HOSTS.has(prop)) return { kind: "host", label: `${value.label}.${prop}` };
+          return null;
+        }
+        if (value.kind === "host") {
+          if (MOCK_MODULE_METHODS.has(prop)) {
+            return { kind: "method", label: `${value.label}.${prop}`, method: prop };
+          }
+          return null;
+        }
+        return null;
+      },
+      renameBinding: renameMockBinding,
+    });
+
+    for (const { rel, text } of entries) {
+      const ast = parseFileAst(text, rel);
+
+      const classifyExpr = (
+        node: Node | null | undefined,
+        scopes: readonly LexicalScope<MockBinding>[],
+        resolveFnReturn: (fnNode: Node) => MockBinding | null,
+        regionId: number = UNKNOWN_REGION_ID,
+      ): MockBinding | null => {
+        const inner = unwrapExpr(node);
+        if (!inner) return null;
+        const dynamicMod = extractModuleSource(inner, (s) => MOCK_MODULES.has(s), scopes);
+        if (dynamicMod !== null) {
+          const label =
+            inner.type === "AwaitExpression"
+              ? `import(${JSON.stringify(dynamicMod)})`
+              : `require(${JSON.stringify(dynamicMod)})`;
+          return { kind: "namespace", label };
+        }
+        if (inner.type === "AwaitExpression") {
+          const awaited = unwrapExpr(inner.argument);
+          if (awaited && (awaited.type === "CallExpression" || awaited.type === "OptionalCallExpression")) {
+            return classifyExpr(awaited, scopes, resolveFnReturn, regionId);
+          }
+          return null;
+        }
+        if (inner.type === "Identifier") {
+          const bound = lookupScopeBinding(scopes, inner.name);
+          if (bound) return bound;
+          if (MOCK_HOSTS.has(inner.name)) return { kind: "host", label: inner.name };
+          return null;
+        }
+        if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
+          const prop = memberPropName(inner.property, inner.computed, scopes);
+          if (!prop) return null;
+          const obj = unwrapExpr(inner.object);
+          const objClass = classifyExpr(obj, scopes, resolveFnReturn, regionId);
+          if (objClass) return mockOps.resolveProperty(objClass, prop);
+          if (
+            obj?.type === "Identifier" &&
+            GLOBAL_HOSTS.has(obj.name) &&
+            lookupScopeBinding(scopes, obj.name) === undefined &&
+            MOCK_HOSTS.has(prop)
+          ) {
+            return { kind: "host", label: `${obj.name}.${prop}` };
+          }
+          return null;
+        }
+        if (inner.type === "CallExpression" || inner.type === "OptionalCallExpression") {
+          const callee = unwrapExpr(inner.callee);
+          if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
+            const prop = memberPropName(callee.property, callee.computed, scopes);
+            if (prop === "hoisted" && classifyExpr(callee.object, scopes, resolveFnReturn, regionId)?.kind === "host") {
+              const callback = unwrapExpr(inner.arguments[0]);
+              if (!callback) return null;
+              const recorded = resolveFnReturn(callback);
+              if (recorded) return recorded;
+              const cbClass = classifyExpr(callback, scopes, resolveFnReturn, regionId);
+              if (cbClass?.kind === "fn") return cbClass.returns;
+              if (callback.type === "Identifier") {
+                const fnDecl = lookupScopeFnDecl(scopes, callback.name);
+                if (fnDecl) return resolveFnReturn(fnDecl);
+              }
+              return null;
+            }
+            if (
+              prop &&
+              MOCK_DOUBLE_METHODS.has(prop) &&
+              classifyExpr(callee.object, scopes, resolveFnReturn, regionId)?.kind === "host"
+            ) {
+              return safeNonNullish;
+            }
+          }
+          return null;
+        }
+        if (inner.type === "ArrowFunctionExpression" || inner.type === "FunctionExpression") {
+          const recorded = resolveFnReturn(inner);
+          return recorded && mockOps.isSensitive(recorded)
+            ? { kind: "fn", label: "fn", returns: recorded }
+            : safeNonNullish;
+        }
+        const composite = mockOps.classifyCompositeExpr(
+          inner,
+          (n) => classifyExpr(n, scopes, resolveFnReturn, regionId),
+          regionId,
+          scopes,
+        );
+        if (composite !== undefined) return composite;
+        const safeVal = classifySafeLiteralOrFn(inner);
+        if (safeVal) return { kind: "other", ...safeVal };
+        return null;
+      };
+
+      walkScopedAst<MockBinding>(ast.program, {
+        otherBinding,
+        safeNonNullish,
+        isSensitive: mockOps.isSensitive,
+        hasMutatedCell: mockOps.hasMutatedCell,
+        isDefined: mockOps.isDefined,
+        isNonNullish: mockOps.isNonNullish,
+        mergeBindings: mockOps.mergeBindings,
+        classifyExpr,
+        resolveProperty: mockOps.resolveProperty,
+        writeProperty: mockOps.writeProperty,
+        resolveObjectRest: mockOps.resolveObjectRest,
+        resolveArrayRest: mockOps.resolveArrayRest,
+        renameBinding: renameMockBinding,
+        makeFnBinding: (name, returns) => ({ kind: "fn", label: name, returns }),
+        bindImport(stmt, scopes) {
+          const isMockModule = MOCK_MODULES.has(stmt.source.value);
+          for (const spec of stmt.specifiers) {
+            if (!isMockModule) {
+              defineScopeBinding(scopes, spec.local.name, otherBinding);
+              continue;
+            }
+            if (spec.type === "ImportSpecifier") {
+              const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+              defineScopeBinding(
+                scopes,
+                spec.local.name,
+                imported === "default"
+                  ? { kind: "namespace", label: spec.local.name }
+                  : MOCK_HOSTS.has(imported)
+                    ? { kind: "host", label: spec.local.name }
+                    : otherBinding,
+              );
+            } else {
+              defineScopeBinding(scopes, spec.local.name, { kind: "namespace", label: spec.local.name });
+            }
+          }
+        },
+        onEnter(node, scopes, resolveFnReturn) {
+          if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return;
+          const calleeClass = classifyExpr(node.callee, scopes, resolveFnReturn);
+          if (calleeClass?.kind !== "method") return;
+          const firstArg = unwrapExpr(node.arguments[0]);
+          if (!firstArg) return;
+          const specifier =
+            firstArg.type === "ImportExpression"
+              ? evalStaticString(firstArg.source, scopes)
+              : evalStaticString(firstArg, scopes);
+          if (specifier !== null && INK_MOCK_TARGETS.test(specifier)) {
+            violations.push(`${rel} -> ${calleeClass.label}(${JSON.stringify(specifier)})`);
+          }
+        },
+      });
+    }
+    return violations;
+  }
+
+  const SPAWNED_FIXTURE_FILES = new Set([
+    "helpers/fake-agy-bin.mjs",
+    "helpers/import-trace.mjs",
+    "helpers/react-rollback.mjs",
+  ]);
+  const ALLOWED_TIMER_HELPERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+    ["helpers/ui.ts", new Set(["pressEsc", "waitForFrame", "renderTty"])],
+    ["helpers/env.ts", new Set(["armProcessKillDeadline"])],
+  ]);
+  const TIMER_CALL_NAMES = new Set(["setTimeout", "setInterval"]);
+  const TIMER_CORE_MODULE_RE = /^(?:node:)?timers$/;
+  const TIMER_PROMISES_MODULE_RE = /^(?:node:)?timers\/promises$/;
+  const TIMER_MODULE_RE = /^(?:node:)?timers(?:\/promises)?$/;
+  const SPY_IMPL_METHODS = new Set(["mockImplementation", "mockImplementationOnce"]);
+  const SAFE_REST_ARRAY_METHODS = new Set([
+    "at",
+    "concat",
+    "entries",
+    "flat",
+    "includes",
+    "indexOf",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "slice",
+    "toLocaleString",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
+    "toString",
+    "values",
+    "with",
+  ]);
+
+  type TimerBinding =
+    | { kind: "globalHost"; label: string }
+    | { kind: "timersMod"; label: string }
+    | { kind: "timersPromisesMod"; label: string }
+    | { kind: "scheduler"; label: string }
+    | { kind: "timer"; label: string; timerName: string; source: "global" | "savedGlobal" | "module" }
+    | { kind: "mockNs"; label: string }
+    | { kind: "mockHost"; label: string }
+    | ObjectShape<TimerBinding>
+    | { kind: "fn"; label: string; returns: TimerBinding }
+    | { kind: "other"; defined?: boolean; nonNullish?: boolean };
+
+  type ForwardingSpyInfo = {
+    timerName: string;
+  };
+
+  function isFunctionLikeNode(node: Node): boolean {
+    return (
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "ObjectMethod" ||
+      node.type === "ClassMethod"
+    );
+  }
+
+  function extractTimerSpyCallback(
+    node: Node,
+    scopes: readonly LexicalScope<TimerBinding>[],
+    classifyTimerExpr: (
+      node: Node | null | undefined,
+      scopes: readonly LexicalScope<TimerBinding>[],
+    ) => TimerBinding | null,
+  ): { callback: Node; info: ForwardingSpyInfo } | null {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return null;
+    const callee = unwrapExpr(node.callee);
+    if (!callee || (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression")) return null;
+    const method = memberPropName(callee.property, callee.computed, scopes);
+    if (!method || !SPY_IMPL_METHODS.has(method)) return null;
+    const spyCall = unwrapExpr(callee.object);
+    if (!spyCall || (spyCall.type !== "CallExpression" && spyCall.type !== "OptionalCallExpression")) return null;
+    const spyCallee = unwrapExpr(spyCall.callee);
+    if (!spyCallee || (spyCallee.type !== "MemberExpression" && spyCallee.type !== "OptionalMemberExpression")) {
+      return null;
+    }
+    if (memberPropName(spyCallee.property, spyCallee.computed, scopes) !== "spyOn") return null;
+    if (classifyTimerExpr(spyCallee.object, scopes)?.kind !== "mockHost") return null;
+    if (classifyTimerExpr(spyCall.arguments[0], scopes)?.kind !== "globalHost") return null;
+    const propName = evalStaticString(spyCall.arguments[1], scopes);
+    if (propName === null || !TIMER_CALL_NAMES.has(propName)) return null;
+    const callback = unwrapExpr(node.arguments[0]);
+    if (!callback || (callback.type !== "ArrowFunctionExpression" && callback.type !== "FunctionExpression")) {
+      return null;
+    }
+    return { callback, info: { timerName: propName } };
+  }
+
+  function markRestParamMutated(node: Node | null | undefined, scopes: readonly LexicalScope<TimerBinding>[]): void {
+    const inner = unwrapExpr(node);
+    if (!inner || inner.type !== "Identifier") return;
+    const entry = lookupScopeEntry(scopes, inner.name);
+    if (entry?.isRestParam) entry.restMutated = true;
+  }
+
+  function markRestParamTargetMutated(
+    target: Node | null | undefined,
+    scopes: readonly LexicalScope<TimerBinding>[],
+  ): void {
+    const inner = unwrapExpr(target);
+    if (!inner) return;
+    if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
+      let root: Node | undefined = unwrapExpr(inner.object);
+      while (root && (root.type === "MemberExpression" || root.type === "OptionalMemberExpression")) {
+        root = unwrapExpr(root.object);
+      }
+      markRestParamMutated(root, scopes);
+      return;
+    }
+    if (inner.type === "AssignmentPattern") {
+      markRestParamTargetMutated(inner.left, scopes);
+      return;
+    }
+    if (inner.type === "RestElement") {
+      markRestParamTargetMutated(inner.argument, scopes);
+      return;
+    }
+    if (inner.type === "ObjectPattern") {
+      for (const prop of inner.properties) {
+        markRestParamTargetMutated(prop.type === "RestElement" ? prop.argument : prop.value, scopes);
+      }
+      return;
+    }
+    if (inner.type === "ArrayPattern") {
+      for (const elem of inner.elements) {
+        markRestParamTargetMutated(elem, scopes);
+      }
+    }
+  }
+
+  function createForwardingSpyExemption(
+    node: Extract<Node, { type: "CallExpression" | "OptionalCallExpression" }>,
+    calleeClass: Extract<TimerBinding, { kind: "timer" }>,
+    currentFn: Node | undefined,
+    scopes: readonly LexicalScope<TimerBinding>[],
+    spyCallbacks: WeakMap<Node, ForwardingSpyInfo>,
+  ): (() => boolean) | null {
+    if (!currentFn) return null;
+    if (currentFn.type !== "ArrowFunctionExpression" && currentFn.type !== "FunctionExpression") return null;
+    const spyInfo = spyCallbacks.get(currentFn);
+    if (!spyInfo) return null;
+    const callee = unwrapExpr(node.callee);
+    if (!callee || callee.type !== "Identifier") return null;
+    if (calleeClass.source !== "savedGlobal" || calleeClass.timerName !== spyInfo.timerName) return null;
+    const currentFnScope = scopes.findLast((scope) => scope.kind === "function");
+    if (!currentFnScope || currentFnScope.ownerNode !== currentFn) return null;
+    const calleeEntry = lookupScopeEntry(scopes, callee.name);
+    if (!calleeEntry || calleeEntry.fnDepth >= currentFnScope.fnDepth) return null;
+    const params = currentFn.params;
+    if (params.length === 0 || node.arguments.length !== params.length) return null;
+    const argEntries: ScopeEntry<TimerBinding>[] = [];
+    const restArgEntries: ScopeEntry<TimerBinding>[] = [];
+    for (let i = 0; i < params.length; i += 1) {
+      const param = params[i]!;
+      const arg = node.arguments[i]!;
+      if (param.type === "RestElement") {
+        if (param.argument.type !== "Identifier" || arg.type !== "SpreadElement") return null;
+        const spreadArg = unwrapExpr(arg.argument);
+        if (!spreadArg || spreadArg.type !== "Identifier" || spreadArg.name !== param.argument.name) return null;
+        const entry = lookupScopeEntry(scopes, spreadArg.name);
+        if (!entry || entry.ownerNode !== currentFn || !entry.isRestParam) return null;
+        argEntries.push(entry);
+        restArgEntries.push(entry);
+      } else if (param.type === "Identifier") {
+        if (arg.type === "SpreadElement") return null;
+        const plainArg = unwrapExpr(arg);
+        if (!plainArg || plainArg.type !== "Identifier" || plainArg.name !== param.name) return null;
+        const entry = lookupScopeEntry(scopes, plainArg.name);
+        if (!entry || entry.ownerNode !== currentFn || !entry.isParam || entry.isRestParam) return null;
+        argEntries.push(entry);
+      } else {
+        return null;
+      }
+    }
+    return () =>
+      !calleeEntry.reassigned &&
+      argEntries.every((entry) => !entry.reassigned) &&
+      restArgEntries.every((entry) => !entry.restMutated);
+  }
+
+  function findDirectSleepViolations(entries: readonly { rel: string; text: string }[]): string[] {
+    const violations: string[] = [];
+    const otherBinding: TimerBinding = { kind: "other" };
+    const safeNonNullish: TimerBinding = { kind: "other", defined: true, nonNullish: true };
+
+    const renameTimerBinding = (value: TimerBinding, label: string): TimerBinding => {
+      if (value.kind === "other") return value;
+      if (value.kind === "timer") {
+        return {
+          ...value,
+          label,
+          source: value.source === "global" ? "savedGlobal" : value.source,
+        };
+      }
+      return { ...value, label };
+    };
+
+    const timerOps = createBindingOps<TimerBinding>({
+      otherBinding,
+      safeNonNullish,
+      makeOther: (defined, nonNullish) => ({ kind: "other", defined, nonNullish }),
+      makeObject: (obj) => obj,
+      makeFn: (label, returns) => ({ kind: "fn", label, returns }),
+      asObject: (value) => (value.kind === "object" ? value : null),
+      asFn: (value) => (value.kind === "fn" ? value : null),
+      asOther: (value) => (value.kind === "other" ? value : null),
+      isContainer: (value) =>
+        value.kind === "globalHost" ||
+        value.kind === "timersMod" ||
+        value.kind === "timersPromisesMod" ||
+        value.kind === "scheduler" ||
+        value.kind === "mockNs" ||
+        value.kind === "mockHost",
+      resolveContainerProperty: (value, prop) => {
+        if (value.kind === "globalHost") {
+          if (TIMER_CALL_NAMES.has(prop)) {
+            return { kind: "timer", label: `${value.label}.${prop}`, timerName: prop, source: "global" };
+          }
+          if (GLOBAL_HOSTS.has(prop)) return { kind: "globalHost", label: `${value.label}.${prop}` };
+          return null;
+        }
+        if (value.kind === "timersMod") {
+          if (prop === "default") return { kind: "timersMod", label: `${value.label}.default` };
+          if (prop === "promises") return { kind: "timersPromisesMod", label: `${value.label}.promises` };
+          if (TIMER_CALL_NAMES.has(prop)) {
+            return { kind: "timer", label: `${value.label}.${prop}`, timerName: prop, source: "module" };
+          }
+          return null;
+        }
+        if (value.kind === "timersPromisesMod") {
+          if (prop === "default") return { kind: "timersPromisesMod", label: `${value.label}.default` };
+          if (prop === "scheduler") return { kind: "scheduler", label: `${value.label}.scheduler` };
+          if (TIMER_CALL_NAMES.has(prop)) {
+            return { kind: "timer", label: `${value.label}.${prop}`, timerName: prop, source: "module" };
+          }
+          return null;
+        }
+        if (value.kind === "scheduler") {
+          if (prop === "wait") {
+            return { kind: "timer", label: `${value.label}.wait`, timerName: "wait", source: "module" };
+          }
+          return null;
+        }
+        if (value.kind === "mockNs") {
+          if (prop === "default") return { kind: "mockNs", label: `${value.label}.default` };
+          if (MOCK_HOSTS.has(prop)) return { kind: "mockHost", label: `${value.label}.${prop}` };
+          return null;
+        }
+        return null;
+      },
+      renameBinding: renameTimerBinding,
+    });
+
+    for (const { rel, text } of entries) {
+      if (SPAWNED_FIXTURE_FILES.has(rel)) continue;
+      const allowedFns = ALLOWED_TIMER_HELPERS.get(rel);
+      const ast = parseFileAst(text, rel);
+      const enclosingFunctions: string[] = [];
+      const pushedFnNodes = new WeakSet<Node>();
+      const fnNodeStack: Node[] = [];
+      const spyCallbacks = new WeakMap<Node, ForwardingSpyInfo>();
+      const pendingViolations: Array<{ message: string; isExempt?: () => boolean }> = [];
+
+      const classifyTimerExpr = (
+        node: Node | null | undefined,
+        scopes: readonly LexicalScope<TimerBinding>[],
+        resolveFnReturn: (fnNode: Node) => TimerBinding | null,
+        regionId: number = UNKNOWN_REGION_ID,
+      ): TimerBinding | null => {
+        const inner = unwrapExpr(node);
+        if (!inner) return null;
+        const dynamicMod = extractModuleSource(inner, (s) => TIMER_MODULE_RE.test(s), scopes);
+        if (dynamicMod !== null) {
+          return {
+            kind: TIMER_PROMISES_MODULE_RE.test(dynamicMod) ? "timersPromisesMod" : "timersMod",
+            label: inner.type === "AwaitExpression" ? "import(timers)" : "require(timers)",
+          };
+        }
+        const dynamicMockMod = extractModuleSource(inner, (s) => MOCK_MODULES.has(s), scopes);
+        if (dynamicMockMod !== null) {
+          return { kind: "mockNs", label: dynamicMockMod };
+        }
+        if (inner.type === "AwaitExpression") {
+          const awaited = unwrapExpr(inner.argument);
+          if (awaited && (awaited.type === "CallExpression" || awaited.type === "OptionalCallExpression")) {
+            return classifyTimerExpr(awaited, scopes, resolveFnReturn, regionId);
+          }
+          return null;
+        }
+        if (inner.type === "Identifier") {
+          const bound = lookupScopeBinding(scopes, inner.name);
+          if (bound) return bound;
+          if (TIMER_CALL_NAMES.has(inner.name)) {
+            return { kind: "timer", label: inner.name, timerName: inner.name, source: "global" };
+          }
+          if (GLOBAL_HOSTS.has(inner.name)) return { kind: "globalHost", label: inner.name };
+          if (MOCK_HOSTS.has(inner.name)) return { kind: "mockHost", label: inner.name };
+          return null;
+        }
+        if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
+          const prop = memberPropName(inner.property, inner.computed, scopes);
+          if (!prop) return null;
+          const objClass = classifyTimerExpr(inner.object, scopes, resolveFnReturn, regionId);
+          return objClass ? timerOps.resolveProperty(objClass, prop) : null;
+        }
+        if (inner.type === "CallExpression" || inner.type === "OptionalCallExpression") {
+          const callee = unwrapExpr(inner.callee);
+          if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
+            const prop = memberPropName(callee.property, callee.computed, scopes);
+            if (
+              prop === "hoisted" &&
+              classifyTimerExpr(callee.object, scopes, resolveFnReturn, regionId)?.kind === "mockHost"
+            ) {
+              const callback = unwrapExpr(inner.arguments[0]);
+              if (!callback) return null;
+              const recorded = resolveFnReturn(callback);
+              if (recorded) return recorded;
+              const cbClass = classifyTimerExpr(callback, scopes, resolveFnReturn, regionId);
+              if (cbClass?.kind === "fn") return cbClass.returns;
+              if (callback.type === "Identifier") {
+                const fnDecl = lookupScopeFnDecl(scopes, callback.name);
+                if (fnDecl) return resolveFnReturn(fnDecl);
+              }
+              return null;
+            }
+            if (
+              prop &&
+              MOCK_DOUBLE_METHODS.has(prop) &&
+              classifyTimerExpr(callee.object, scopes, resolveFnReturn, regionId)?.kind === "mockHost"
+            ) {
+              return safeNonNullish;
+            }
+          }
+          return null;
+        }
+        if (inner.type === "ArrowFunctionExpression" || inner.type === "FunctionExpression") {
+          const recorded = resolveFnReturn(inner);
+          return recorded && timerOps.isSensitive(recorded)
+            ? { kind: "fn", label: "fn", returns: recorded }
+            : safeNonNullish;
+        }
+        const composite = timerOps.classifyCompositeExpr(
+          inner,
+          (n) => classifyTimerExpr(n, scopes, resolveFnReturn, regionId),
+          regionId,
+          scopes,
+        );
+        if (composite !== undefined) return composite;
+        const safeVal = classifySafeLiteralOrFn(inner);
+        if (safeVal) return { kind: "other", ...safeVal };
+        return null;
+      };
+
+      walkScopedAst<TimerBinding>(ast.program, {
+        otherBinding,
+        safeNonNullish,
+        isSensitive: timerOps.isSensitive,
+        hasMutatedCell: timerOps.hasMutatedCell,
+        isDefined: timerOps.isDefined,
+        isNonNullish: timerOps.isNonNullish,
+        mergeBindings: timerOps.mergeBindings,
+        classifyExpr: classifyTimerExpr,
+        resolveProperty: timerOps.resolveProperty,
+        writeProperty: timerOps.writeProperty,
+        resolveObjectRest: timerOps.resolveObjectRest,
+        resolveArrayRest: timerOps.resolveArrayRest,
+        renameBinding: renameTimerBinding,
+        makeFnBinding: (name, returns) => ({ kind: "fn", label: name, returns }),
+        bindImport(stmt, scopes) {
+          const isTimersCore = TIMER_CORE_MODULE_RE.test(stmt.source.value);
+          const isTimersPromises = TIMER_PROMISES_MODULE_RE.test(stmt.source.value);
+          const isMockModule = MOCK_MODULES.has(stmt.source.value);
+          for (const spec of stmt.specifiers) {
+            if (!isTimersCore && !isTimersPromises && !isMockModule) {
+              defineScopeBinding(scopes, spec.local.name, otherBinding);
+              continue;
+            }
+            if (isMockModule) {
+              if (spec.type === "ImportSpecifier") {
+                const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+                defineScopeBinding(
+                  scopes,
+                  spec.local.name,
+                  imported === "default"
+                    ? { kind: "mockNs", label: spec.local.name }
+                    : MOCK_HOSTS.has(imported)
+                      ? { kind: "mockHost", label: spec.local.name }
+                      : otherBinding,
+                );
+              } else {
+                defineScopeBinding(scopes, spec.local.name, { kind: "mockNs", label: spec.local.name });
+              }
+              continue;
+            }
+            if (spec.type === "ImportSpecifier") {
+              const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+              if (imported === "default") {
+                defineScopeBinding(scopes, spec.local.name, {
+                  kind: isTimersPromises ? "timersPromisesMod" : "timersMod",
+                  label: spec.local.name,
+                });
+              } else if (isTimersCore && imported === "promises") {
+                defineScopeBinding(scopes, spec.local.name, { kind: "timersPromisesMod", label: spec.local.name });
+              } else if (isTimersPromises && imported === "scheduler") {
+                defineScopeBinding(scopes, spec.local.name, { kind: "scheduler", label: spec.local.name });
+              } else if (TIMER_CALL_NAMES.has(imported)) {
+                defineScopeBinding(scopes, spec.local.name, {
+                  kind: "timer",
+                  label: spec.local.name,
+                  timerName: imported,
+                  source: "module",
+                });
+              } else {
+                defineScopeBinding(scopes, spec.local.name, otherBinding);
+              }
+            } else {
+              defineScopeBinding(scopes, spec.local.name, {
+                kind: isTimersPromises ? "timersPromisesMod" : "timersMod",
+                label: spec.local.name,
+              });
+            }
+          }
+        },
+        onEnter(node, scopes, resolveFnReturn) {
+          if (isFunctionLikeNode(node)) {
+            fnNodeStack.push(node);
+          }
+          if (node.type === "FunctionDeclaration" && node.id?.name) {
+            enclosingFunctions.push(node.id.name);
+            pushedFnNodes.add(node);
+          } else if (
+            node.type === "VariableDeclarator" &&
+            node.id.type === "Identifier" &&
+            node.init &&
+            (node.init.type === "ArrowFunctionExpression" || node.init.type === "FunctionExpression")
+          ) {
+            enclosingFunctions.push(node.id.name);
+            pushedFnNodes.add(node);
+          } else if (node.type === "ObjectMethod" || node.type === "ClassMethod") {
+            const name = memberPropName(node.key, node.computed, scopes);
+            if (name) {
+              enclosingFunctions.push(name);
+              pushedFnNodes.add(node);
+            }
+          }
+
+          if (fnNodeStack.some((fn) => spyCallbacks.has(fn))) {
+            if (node.type === "VariableDeclarator" && node.id.type === "Identifier") {
+              markRestParamMutated(node.init, scopes);
+            } else if (node.type === "AssignmentExpression") {
+              markRestParamTargetMutated(node.left, scopes);
+              if (
+                node.left.type === "Identifier" ||
+                node.left.type === "MemberExpression" ||
+                node.left.type === "OptionalMemberExpression"
+              ) {
+                markRestParamMutated(node.right, scopes);
+              }
+            } else if (node.type === "UpdateExpression") {
+              markRestParamTargetMutated(node.argument, scopes);
+            } else if (node.type === "UnaryExpression" && node.operator === "delete") {
+              markRestParamTargetMutated(node.argument, scopes);
+            } else if (
+              (node.type === "ForInStatement" || node.type === "ForOfStatement") &&
+              node.left.type !== "VariableDeclaration"
+            ) {
+              markRestParamTargetMutated(node.left, scopes);
+            } else if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+              const callee = unwrapExpr(node.callee);
+              if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
+                const obj = unwrapExpr(callee.object);
+                if (obj?.type === "Identifier") {
+                  const entry = lookupScopeEntry(scopes, obj.name);
+                  if (entry?.isRestParam) {
+                    const methodName = memberPropName(callee.property, callee.computed, scopes);
+                    if (methodName === null || !SAFE_REST_ARRAY_METHODS.has(methodName)) {
+                      entry.restMutated = true;
+                    }
+                  }
+                }
+              }
+              for (const arg of node.arguments) {
+                if (arg.type !== "SpreadElement") markRestParamMutated(arg, scopes);
+              }
+            } else if (node.type === "NewExpression") {
+              for (const arg of node.arguments) {
+                if (arg.type !== "SpreadElement") markRestParamMutated(arg, scopes);
+              }
+            } else if (node.type === "ObjectProperty") {
+              markRestParamMutated(node.value, scopes);
+            } else if (node.type === "ArrayExpression") {
+              for (const elem of node.elements) {
+                if (elem && elem.type !== "SpreadElement") markRestParamMutated(elem, scopes);
+              }
+            } else if (node.type === "ReturnStatement") {
+              markRestParamMutated(node.argument, scopes);
+            }
+          }
+
+          const spyEntry = extractTimerSpyCallback(node, scopes, (expr, s) =>
+            classifyTimerExpr(expr, s, resolveFnReturn),
+          );
+          if (spyEntry) {
+            spyCallbacks.set(spyEntry.callback, spyEntry.info);
+          }
+
+          if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+            const calleeClass = classifyTimerExpr(node.callee, scopes, resolveFnReturn);
+            if (calleeClass?.kind === "timer") {
+              const inAllowedHelper = allowedFns !== undefined && enclosingFunctions.some((fn) => allowedFns.has(fn));
+              if (!inAllowedHelper) {
+                const exemption = createForwardingSpyExemption(
+                  node,
+                  calleeClass,
+                  fnNodeStack[fnNodeStack.length - 1],
+                  scopes,
+                  spyCallbacks,
+                );
+                pendingViolations.push({
+                  message: `${rel} -> direct ${calleeClass.label}`,
+                  ...(exemption ? { isExempt: exemption } : {}),
+                });
+              }
+            }
+          }
+        },
+        onExit(node) {
+          if (isFunctionLikeNode(node)) {
+            fnNodeStack.pop();
+          }
+          if (pushedFnNodes.has(node)) {
+            enclosingFunctions.pop();
+          }
+        },
+      });
+      for (const item of pendingViolations) {
+        if (!item.isExempt?.()) {
+          violations.push(item.message);
+        }
+      }
+    }
+    return violations;
+  }
+
+  const BIOME_SUPPRESSION_RE = /\bbiome-ignore(?:-(?:all|start|end))?\b([^\n]*)/;
+  const PLACEHOLDER_PREFIX_RE = /^(?:todo|fixme|hack|xxx|wip|tbd)\b/i;
+  const GENERIC_SUPPRESSION_WORDS = new Set([
+    "a",
+    "allowed",
+    "an",
+    "because",
+    "biome",
+    "disable",
+    "disabled",
+    "error",
+    "fine",
+    "fix",
+    "fixed",
+    "fixme",
+    "for",
+    "hack",
+    "here",
+    "ignore",
+    "ignored",
+    "intentional",
+    "intentionally",
+    "it",
+    "just",
+    "later",
+    "lint",
+    "linter",
+    "necessary",
+    "needed",
+    "now",
+    "ok",
+    "okay",
+    "please",
+    "pls",
+    "reason",
+    "rule",
+    "safe",
+    "skip",
+    "soon",
+    "suppress",
+    "suppressed",
+    "suppression",
+    "tbd",
+    "temp",
+    "temporary",
+    "the",
+    "this",
+    "to",
+    "todo",
+    "warning",
+    "why",
+    "wip",
+    "workaround",
+    "xxx",
+  ]);
+
+  function isSpecificSuppressionReason(reason: string): boolean {
+    if (reason.length < 10) return false;
+    if (PLACEHOLDER_PREFIX_RE.test(reason)) return false;
+    const words = reason.toLowerCase().match(/[a-z]+/g) ?? [];
+    if (words.length < 2) return false;
+    const meaningfulWords = words.filter((word) => !GENERIC_SUPPRESSION_WORDS.has(word));
+    return meaningfulWords.length >= 2;
+  }
+
+  function findUnjustifiedSuppressions(entries: readonly { rel: string; text: string }[]): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parseFileAst(text, rel);
+      for (const comment of ast.comments ?? []) {
+        const match = BIOME_SUPPRESSION_RE.exec(comment.value);
+        if (!match) continue;
+        const tail = match[1] ?? "";
+        const colon = tail.indexOf(":");
+        const reason = colon === -1 ? "" : tail.slice(colon + 1).trim();
+        if (!isSpecificSuppressionReason(reason)) {
+          violations.push(`${rel} -> unjustified biome-ignore (${reason || "missing reason"})`);
+        }
+      }
+    }
+    return violations;
+  }
+
+  it("rejects Ink mocks across tests/", () => {
+    expect(testFiles.length).toBeGreaterThan(20);
+    expect(findInkMockViolations(testFiles)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects vi.mock, vi.doMock, dynamic import(), computed keys, concatenation, and ink-testing-library mocks",
+      entries: [
+        {
+          rel: "ui/bad-ink.test.tsx",
+          text: [
+            'vi.mock("ink", () => ({}));',
+            'vi.doMock("ink/build/index.js", () => ({}));',
+            'vi.mock(import("ink"), { spy: true });',
+            'vi["mock"]("i" + "nk");',
+            "vi.mock(`ink-testing-library`);",
+            'vi.mock("ink" as const);',
+            'vi.importMock("ink");',
+            'jest.setMock("ink", {});',
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/bad-ink.test.tsx -> vi.mock("ink")',
+        'ui/bad-ink.test.tsx -> vi.doMock("ink/build/index.js")',
+        'ui/bad-ink.test.tsx -> vi.mock("ink")',
+        'ui/bad-ink.test.tsx -> vi.mock("ink")',
+        'ui/bad-ink.test.tsx -> vi.mock("ink-testing-library")',
+        'ui/bad-ink.test.tsx -> vi.mock("ink")',
+        'ui/bad-ink.test.tsx -> vi.importMock("ink")',
+        'ui/bad-ink.test.tsx -> jest.setMock("ink")',
+      ],
+    },
+    {
+      name: "rejects Ink mocks through import aliases, namespace imports, dynamic imports, and destructured bindings",
+      entries: [
+        {
+          rel: "ui/alias-ink.test.tsx",
+          text: [
+            'import { vi as v, vitest as vtAlias, default as vtDefNamed } from "vitest";',
+            'import * as vtNs from "vitest";',
+            'import { jest as j } from "@jest/globals";',
+            'v.mock("ink", () => ({ sentinel: 19 }));',
+            'vtAlias.doMock("ink/build/index.js", () => ({}));',
+            'vtDefNamed.vi.mock("ink", () => ({}));',
+            'vtNs.vi.mock("ink", () => ({}));',
+            'j.setMock("ink", {});',
+            "export async function run() {",
+            '  const { vi: dynVi } = await import("vitest");',
+            '  dynVi.mock("ink", () => ({}));',
+            '  (await import("vitest")).vi.doMock("ink-testing-library");',
+            "  const mockFn = v.mock;",
+            '  mockFn("ink");',
+            "  const { doMock: dm } = dynVi;",
+            '  dm("ink");',
+            "  const { vi: { mock: deepMock } } = await import('vitest');",
+            '  deepMock("ink");',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/alias-ink.test.tsx -> v.mock("ink")',
+        'ui/alias-ink.test.tsx -> vtAlias.doMock("ink/build/index.js")',
+        'ui/alias-ink.test.tsx -> vtDefNamed.vi.mock("ink")',
+        'ui/alias-ink.test.tsx -> vtNs.vi.mock("ink")',
+        'ui/alias-ink.test.tsx -> j.setMock("ink")',
+        'ui/alias-ink.test.tsx -> dynVi.mock("ink")',
+        'ui/alias-ink.test.tsx -> import("vitest").vi.doMock("ink-testing-library")',
+        'ui/alias-ink.test.tsx -> mockFn("ink")',
+        'ui/alias-ink.test.tsx -> dm("ink")',
+        'ui/alias-ink.test.tsx -> deepMock("ink")',
+      ],
+    },
+    {
+      name: "rejects Ink mocks in binding defaults, computed pattern keys, quoted destructuring, reassignments, and vi.hoisted",
+      entries: [
+        {
+          rel: "ui/walker-ink.test.tsx",
+          text: [
+            'import * as vtNs from "vitest";',
+            "export async function run() {",
+            '  const { mock = vi.doMock("ink", () => ({ sentinel: 19 })) } = {};',
+            '  const [ignored = vi.mock("ink/build/index.js", () => ({}))] = [];',
+            '  const { [String(vi.doMock("ink", () => ({})))]: computedVal } = {};',
+            '  const { "mock": quotedMock } = vi;',
+            '  quotedMock("ink", () => ({}));',
+            '  const { ["doMock"]: computedMock } = vi;',
+            '  computedMock("ink", () => ({}));',
+            '  const { "vi": { "mock": nestedQuotedMock } } = await import("vitest");',
+            '  nestedQuotedMock("ink", () => ({}));',
+            "  let reassignedVi;",
+            "  reassignedVi = vi;",
+            '  reassignedVi.mock("ink", () => ({}));',
+            "  let coalescedVi;",
+            "  coalescedVi ??= vi;",
+            '  coalescedVi.doMock("ink", () => ({}));',
+            "  let orVi;",
+            "  orVi ||= vi;",
+            '  orVi.setMock("ink", {});',
+            "  let andVi = true;",
+            "  andVi &&= vi;",
+            '  andVi.importMock("ink");',
+            "  let destructAssignedMock;",
+            '  ({ "mock": destructAssignedMock } = vi);',
+            '  destructAssignedMock("ink");',
+            "  const hoistedVi = vi.hoisted(() => vi);",
+            '  hoistedVi.mock("ink", () => ({}));',
+            "  const { hoistedMock } = vi.hoisted(() => ({ hoistedMock: vi.doMock }));",
+            '  hoistedMock("ink", () => ({}));',
+            "  const hoistedBlockVi = vi.hoisted(() => { const inner = vi; return inner; });",
+            '  hoistedBlockVi.setMock("ink", {});',
+            "  function makeHoistedVi() { return vi; }",
+            "  const fromDecl = vi.hoisted(makeHoistedVi);",
+            '  fromDecl.mock("ink", () => ({}));',
+            "  const fromHoistedDecl = vi.hoisted(hoistedAfter);",
+            '  fromHoistedDecl.doMock("ink", () => ({}));',
+            "  function hoistedAfter() { return vi; }",
+            "  const fromNamedFn = vi.hoisted(function makeNamed() { return vi; });",
+            '  fromNamedFn.mock("ink", () => ({}));',
+            "  const fromAnonFn = vi.hoisted(function () { return vi; });",
+            '  fromAnonFn.doMock("ink", () => ({}));',
+            "  const hoistedArr = vi.hoisted(() => [vi]);",
+            '  hoistedArr[0].mock("ink", () => ({}));',
+            '  hoistedArr["0"].doMock("ink", () => ({}));',
+            "  const [hoistedArrElem] = vi.hoisted(() => [vi]);",
+            '  hoistedArrElem.setMock("ink", {});',
+            "  const hoistedSpread = vi.hoisted(() => ({ ...vi }));",
+            '  hoistedSpread.mock("ink", () => ({}));',
+            "  const spreadVi = { ...vi };",
+            '  spreadVi.doMock("ink", () => ({}));',
+            "  const spreadNs = { ...vtNs };",
+            '  spreadNs.vi.mock("ink", () => ({}));',
+            "  const spreadBase = { ...vi };",
+            "  const spreadShadowed = { mock: vi.fn(), ...spreadBase };",
+            '  spreadShadowed.mock("ink", () => ({}));',
+            "  const { fallbackMock = vi.mock } = {};",
+            '  fallbackMock("ink", () => ({}));',
+            "  const { undefMock = vi.mock } = { undefMock: undefined };",
+            '  undefMock("ink", () => ({}));',
+            "  const { voidMock = vi.mock } = { voidMock: void 0 };",
+            '  voidMock("ink", () => ({}));',
+            "  const { getterMock = vi.mock } = { getterMock: vi.fn(), get getterMock() { return undefined; } };",
+            '  getterMock("ink", () => ({}));',
+            "  let nullMock: any = null;",
+            "  nullMock ??= vi.mock;",
+            '  nullMock("ink", () => ({}));',
+            "  let clearedMock: any = vi.fn();",
+            "  beforeEach(() => { clearedMock = undefined; });",
+            "  clearedMock ??= vi.doMock;",
+            '  clearedMock("ink", () => ({}));',
+            "  let resetMockOpts: any = { mock: vi.fn() };",
+            "  beforeEach(() => { resetMockOpts = {}; });",
+            "  const { mock: resetOptMock = vi.mock } = resetMockOpts;",
+            '  resetOptMock("ink", () => ({}));',
+            '  const withParamDefault = (_x = vi.doMock("ink", () => ({}))) => {};',
+            "  void [mock, ignored, computedVal, withParamDefault];",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/walker-ink.test.tsx -> vi.doMock("ink")',
+        'ui/walker-ink.test.tsx -> vi.mock("ink/build/index.js")',
+        'ui/walker-ink.test.tsx -> vi.doMock("ink")',
+        'ui/walker-ink.test.tsx -> quotedMock("ink")',
+        'ui/walker-ink.test.tsx -> computedMock("ink")',
+        'ui/walker-ink.test.tsx -> nestedQuotedMock("ink")',
+        'ui/walker-ink.test.tsx -> reassignedVi.mock("ink")',
+        'ui/walker-ink.test.tsx -> coalescedVi.doMock("ink")',
+        'ui/walker-ink.test.tsx -> orVi.setMock("ink")',
+        'ui/walker-ink.test.tsx -> andVi.importMock("ink")',
+        'ui/walker-ink.test.tsx -> destructAssignedMock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedVi.mock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedMock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedBlockVi.setMock("ink")',
+        'ui/walker-ink.test.tsx -> fromDecl.mock("ink")',
+        'ui/walker-ink.test.tsx -> fromHoistedDecl.doMock("ink")',
+        'ui/walker-ink.test.tsx -> fromNamedFn.mock("ink")',
+        'ui/walker-ink.test.tsx -> fromAnonFn.doMock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedArr.0.mock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedArr.0.doMock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedArrElem.setMock("ink")',
+        'ui/walker-ink.test.tsx -> hoistedSpread.mock("ink")',
+        'ui/walker-ink.test.tsx -> spreadVi.doMock("ink")',
+        'ui/walker-ink.test.tsx -> spreadNs.vi.mock("ink")',
+        'ui/walker-ink.test.tsx -> spreadShadowed.mock("ink")',
+        'ui/walker-ink.test.tsx -> fallbackMock("ink")',
+        'ui/walker-ink.test.tsx -> undefMock("ink")',
+        'ui/walker-ink.test.tsx -> voidMock("ink")',
+        'ui/walker-ink.test.tsx -> getterMock("ink")',
+        'ui/walker-ink.test.tsx -> nullMock("ink")',
+        'ui/walker-ink.test.tsx -> clearedMock("ink")',
+        'ui/walker-ink.test.tsx -> resetOptMock("ink")',
+        'ui/walker-ink.test.tsx -> vi.doMock("ink")',
+      ],
+    },
+    {
+      name: "rejects direct vi.hoisted calls without prior bindings across declarations and inline functions",
+      entries: [
+        {
+          rel: "ui/direct-hoisted-decl-ink.test.tsx",
+          text: ['vi.hoisted(make).mock("ink", () => ({}));', "function make() { return vi; }"].join("\n"),
+        },
+        {
+          rel: "ui/direct-hoisted-inline-ink.test.tsx",
+          text: [
+            'vi.hoisted(() => vi).mock("ink", () => ({}));',
+            'vi.hoisted(function () { return vi; }).mock("ink", () => ({}));',
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/direct-hoisted-decl-ink.test.tsx -> vi.mock("ink")',
+        'ui/direct-hoisted-inline-ink.test.tsx -> vi.mock("ink")',
+        'ui/direct-hoisted-inline-ink.test.tsx -> vi.mock("ink")',
+      ],
+    },
+    {
+      name: "preserves Ink mock bindings across callback and branch reassignments while propagating callback mock bindings",
+      entries: [
+        {
+          rel: "ui/reassigned-scope-ink.test.tsx",
+          text: [
+            "declare const afterEach: (fn: () => void) => void;",
+            "declare const beforeEach: (fn: () => void) => void;",
+            "declare const it: (name: string, fn: () => void) => void;",
+            "const noop = { mock: (_m: string) => {}, doMock: (_m: string) => {}, setMock: (_m: string) => {}, importMock: (_m: string) => {} };",
+            "export function suite(flag: boolean) {",
+            "  let cbAlias: any = vi;",
+            "  afterEach(() => { cbAlias = noop; });",
+            '  it("mocks after afterEach", () => { cbAlias.mock("ink", () => ({})); });',
+            "  let ifAlias: any = vi;",
+            "  if (flag) { ifAlias = noop; }",
+            '  ifAlias.doMock("ink", () => ({}));',
+            "  let tryAlias: any = vi;",
+            "  try { tryAlias = noop; } catch {}",
+            '  tryAlias.setMock("ink", {});',
+            "  let ternaryAlias: any = vi;",
+            "  void (flag ? (ternaryAlias = noop) : null);",
+            '  ternaryAlias.importMock("ink");',
+            "  let loopAlias: any = vi;",
+            "  for (let i = 0; i < 1; i++) { loopAlias = noop; }",
+            '  loopAlias.mock("ink", () => ({}));',
+            "  let lateVi: any = noop;",
+            "  beforeEach(() => { lateVi = vi; });",
+            '  it("uses callback-assigned vi", () => { lateVi.mock("ink", () => ({})); });',
+            "  const scNullish = { mock: vi.doMock };",
+            "  const scNullishOpts = { fn: vi.fn() };",
+            "  scNullishOpts.fn ??= (scNullish.mock = vi.fn());",
+            '  scNullish.mock("ink", () => ({}));',
+            "  const scOr = { mock: vi.doMock };",
+            "  const scOrOpts = { fn: vi.fn() };",
+            "  scOrOpts.fn ||= (scOr.mock = vi.fn());",
+            '  scOr.mock("ink", () => ({}));',
+            "  const scAnd = { mock: vi.doMock };",
+            "  const scAndOpts = { fn: false };",
+            "  scAndOpts.fn &&= (scAnd.mock = vi.fn());",
+            '  scAnd.mock("ink", () => ({}));',
+            "  const dd = { mock: vi.doMock };",
+            "  const ddAlias = dd;",
+            "  const { fn: ddFn = (ddAlias.mock = vi.fn()) } = { fn: vi.fn() };",
+            "  void ddFn;",
+            '  dd.mock("ink", () => ({}));',
+            '  switch (vi.doMock("ink", () => ({}))) {',
+            "    default:",
+            "      const vi = { doMock: (_m: string, _fn: () => unknown) => {} };",
+            "      void vi;",
+            "      break;",
+            "  }",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/reassigned-scope-ink.test.tsx -> cbAlias.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> ifAlias.doMock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> tryAlias.setMock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> ternaryAlias.importMock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> loopAlias.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> lateVi.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> scNullish.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> scOr.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> scAnd.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> dd.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> vi.doMock("ink")',
+      ],
+    },
+    {
+      name: "handles forward-declared lexical aliases, member writes, conditional object merges, and rest destructuring",
+      entries: [
+        {
+          rel: "ui/flow-rest-ink.test.tsx",
+          text: [
+            "export function exportedOrder() {",
+            '  exportedVi.setMock("ink", {});',
+            "}",
+            "export const exportedVi = vi;",
+            "export function suite(flag: boolean) {",
+            "  function runLaterVi() {",
+            '    laterVi.doMock("ink", () => ({}));',
+            "  }",
+            "  const laterVi = vi;",
+            "  runLaterVi();",
+            "  const runChainedVi = () => {",
+            '    chainedVi.mock("ink", () => ({}));',
+            "  };",
+            "  const baseVi = vi;",
+            "  const chainedVi = baseVi;",
+            "  runChainedVi();",
+            "  const box: { mock: (m: string, fn?: () => unknown) => void } = { mock: vi.fn() };",
+            "  box.mock = vi.doMock;",
+            '  box.mock("ink", () => ({}));',
+            "  const nestedBox: { inner: { mock: any } } = { inner: { mock: vi.fn() } };",
+            "  nestedBox.inner.mock = vi.mock;",
+            '  nestedBox.inner.mock("ink", () => ({}));',
+            "  const condPropBox: { mock: any } = { mock: vi.doMock };",
+            "  if (flag) condPropBox.mock = vi.fn();",
+            '  condPropBox.mock("ink", () => ({}));',
+            "  let swapBox: any = { mock: vi.mock, other: vi.fn() };",
+            "  if (flag) swapBox = { mock: vi.fn(), other: vi.doMock };",
+            '  swapBox.mock("ink", () => ({}));',
+            '  swapBox.other("ink", () => ({}));',
+            "  let shapeBox: any = { mock: vi.doMock };",
+            "  if (flag) shapeBox = { other: vi.mock };",
+            '  shapeBox.mock("ink", () => ({}));',
+            '  shapeBox.other("ink", () => ({}));',
+            "  const ternaryBox = flag ? { mock: vi.fn(), other: vi.doMock } : { mock: vi.mock, other: vi.fn() };",
+            '  ternaryBox.mock("ink", () => ({}));',
+            '  ternaryBox.other("ink", () => ({}));',
+            "  const { ...restVi } = vi;",
+            '  restVi.doMock("ink", () => ({}));',
+            "  const { setMock: _excludedSetMock, ...partialVi } = vi;",
+            '  partialVi.mock("ink", () => ({}));',
+            "  const { safe: _safe, ...restObjVi } = { safe: vi.fn(), mock: vi.doMock };",
+            '  restObjVi.mock("ink", () => ({}));',
+            "  const [_first, ...restArrVi] = [vi.fn(), vi];",
+            '  restArrVi[0].doMock("ink", () => ({}));',
+            "  const [...allArrVi] = [vi.mock];",
+            '  allArrVi[0]("ink", () => ({}));',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/flow-rest-ink.test.tsx -> exportedVi.setMock("ink")',
+        'ui/flow-rest-ink.test.tsx -> laterVi.doMock("ink")',
+        'ui/flow-rest-ink.test.tsx -> chainedVi.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> box.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> nestedBox.inner.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> condPropBox.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> swapBox.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> swapBox.other("ink")',
+        'ui/flow-rest-ink.test.tsx -> shapeBox.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> shapeBox.other("ink")',
+        'ui/flow-rest-ink.test.tsx -> ternaryBox.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> ternaryBox.other("ink")',
+        'ui/flow-rest-ink.test.tsx -> restVi.doMock("ink")',
+        'ui/flow-rest-ink.test.tsx -> partialVi.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> restObjVi.mock("ink")',
+        'ui/flow-rest-ink.test.tsx -> restArrVi.0.doMock("ink")',
+        'ui/flow-rest-ink.test.tsx -> allArrVi.0("ink")',
+      ],
+    },
+    {
+      name: "rejects Ink mocks through immutable const string bindings while respecting shadowing and mutability",
+      entries: [
+        {
+          rel: "ui/const-string-ink.test.tsx",
+          text: [
+            'const target = "ink";',
+            "vi.doMock(target, () => ({}));",
+            'const method = "doMock";',
+            'vi[method]("ink", () => ({}));',
+            'const pkg = "in" + "k";',
+            "vi.mock(pkg, () => ({}));",
+            "const pkgAlias = pkg;",
+            "const pkgTpl = `${pkgAlias}/build/index.js`;",
+            "vi.mock(pkgTpl, () => ({}));",
+            "vi.mock(import(target), { spy: true });",
+            "export function runLater() {",
+            "  vi[laterMethod](laterTarget, () => ({}));",
+            "}",
+            'const laterMethod = "setMock";',
+            'const laterTarget = "ink-testing-library";',
+            'const computedKey = "mock";',
+            "const computedBox = { [computedKey]: vi.doMock };",
+            'computedBox.mock("ink", () => ({}));',
+            "export function shadowedAndMutable(flag: boolean, paramTarget: string) {",
+            "  {",
+            '    const target = "other";',
+            "    vi.doMock(target, () => ({}));",
+            "  }",
+            "  {",
+            '    let target = "ink";',
+            "    vi.doMock(target, () => ({}));",
+            '    let method = "doMock";',
+            '    vi[method]("ink", () => ({}));',
+            "  }",
+            "  {",
+            '    var varTarget = "ink";',
+            "    vi.doMock(varTarget, () => ({}));",
+            "  }",
+            '  const maybeInk = flag ? "ink" : "other";',
+            "  vi.doMock(maybeInk, () => ({}));",
+            "  vi.doMock(paramTarget, () => ({}));",
+            "  const num = 42;",
+            '  (vi as any)[num]("ink", () => ({}));',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/const-string-ink.test.tsx -> vi.doMock("ink")',
+        'ui/const-string-ink.test.tsx -> vi.doMock("ink")',
+        'ui/const-string-ink.test.tsx -> vi.mock("ink")',
+        'ui/const-string-ink.test.tsx -> vi.mock("ink/build/index.js")',
+        'ui/const-string-ink.test.tsx -> vi.mock("ink")',
+        'ui/const-string-ink.test.tsx -> vi.setMock("ink-testing-library")',
+        'ui/const-string-ink.test.tsx -> computedBox.mock("ink")',
+      ],
+    },
+    {
+      name: "tracks shared object identity across aliases, nested chains, conditional aliases, and conditional array lengths",
+      entries: [
+        {
+          rel: "ui/alias-array-ink.test.tsx",
+          text: [
+            "export function suite(flag: boolean) {",
+            "  const d: { mock: any } = { mock: vi.fn() };",
+            "  const alias = d;",
+            "  alias.mock = vi.doMock;",
+            '  d.mock("ink", () => ({}));',
+            "  const orig: { mock: any } = { mock: vi.fn() };",
+            "  const origAlias = orig;",
+            "  orig.mock = vi.mock;",
+            '  origAlias.mock("ink", () => ({}));',
+            "  const a: { inner: { mock: any } } = { inner: { mock: vi.fn() } };",
+            "  const b = a.inner;",
+            "  b.mock = vi.doMock;",
+            '  a.inner.mock("ink", () => ({}));',
+            "  const a2: { inner: { mock: any } } = { inner: { mock: vi.fn() } };",
+            "  const b2 = a2.inner;",
+            "  a2.inner.mock = vi.setMock;",
+            '  b2.mock("ink", {});',
+            "  const c1: { mock: any } = { mock: vi.fn() };",
+            "  const c2: { mock: any } = { mock: vi.fn() };",
+            "  const condAlias = flag ? c1 : c2;",
+            "  condAlias.mock = vi.doMock;",
+            '  c1.mock("ink", () => ({}));',
+            '  c2.mock("ink", () => ({}));',
+            "  const k1: { mock: any } = { mock: vi.mock };",
+            "  const k2: { mock: any } = { mock: vi.mock };",
+            "  const condClear = flag ? k1 : k2;",
+            "  condClear.mock = vi.fn();",
+            '  k1.mock("ink", () => ({}));',
+            '  k2.mock("ink", () => ({}));',
+            "  const br1: { mock: any } = { mock: vi.doMock };",
+            "  const brAlias1 = br1;",
+            "  if (flag) brAlias1.mock = vi.fn();",
+            '  br1.mock("ink", () => ({}));',
+            "  const br2: { mock: any } = { mock: vi.doMock };",
+            "  if (flag) {",
+            "    const brAlias2 = br2;",
+            "    brAlias2.mock = vi.fn();",
+            "  }",
+            '  br2.mock("ink", () => ({}));',
+            "  const elem: { mock: any } = { mock: vi.fn() };",
+            "  const elemCopy = [...[elem]];",
+            "  elemCopy[0].mock = vi.doMock;",
+            '  elem.mock("ink", () => ({}));',
+            "  const fake = vi.fn();",
+            "  const [, ...tail] = flag ? [fake] : [fake, vi.doMock];",
+            "  const [doMockFn] = [...tail, fake];",
+            '  doMockFn("ink", () => ({}));',
+            "  const [, ...condTail] = flag ? [fake] : [fake, fake];",
+            "  const [firstCond, secondCond] = [...condTail, vi.mock];",
+            '  firstCond("ink", () => ({}));',
+            '  secondCond("ink", () => ({}));',
+            "  const condDirect = flag ? [] : [vi.setMock];",
+            "  const [directMock] = [...condDirect, fake];",
+            '  directMock("ink", {});',
+            "  const m1: { mock: any } = { mock: vi.fn() };",
+            "  const m2: { mock: any } = { mock: vi.fn() };",
+            "  let letCond = m1;",
+            "  if (flag) letCond = m2;",
+            "  letCond.mock = vi.doMock;",
+            '  m1.mock("ink", () => ({}));',
+            '  m2.mock("ink", () => ({}));',
+            "  const cyc: any = { mock: vi.mock };",
+            "  cyc.self = cyc;",
+            '  cyc.self.self.mock("ink", () => ({}));',
+            "  function mutateFwd() { fwdAlias.mock = vi.doMock; }",
+            "  const fwd: { mock: any } = { mock: vi.fn() };",
+            "  const fwdAlias = fwd;",
+            "  mutateFwd();",
+            '  fwd.mock("ink", () => ({}));',
+            "  const pad: any[] = [];",
+            "  pad[64] = vi.fn();",
+            "  const [cappedMock] = [...(flag ? pad : []), vi.doMock];",
+            '  cappedMock("ink", () => ({}));',
+            "  const cappedArr = [...(flag ? pad : []), vi.mock];",
+            '  cappedArr[65]("ink", () => ({}));',
+            "  const [cappedSpreadMock] = [...(flag ? pad : []), ...[vi.setMock]];",
+            '  cappedSpreadMock("ink", {});',
+            "}",
+            "declare const afterEach: (fn: () => void) => void;",
+            "declare const beforeEach: (fn: () => void) => void;",
+            "declare const it: (name: string, fn: () => void) => void;",
+            "const hoistedMock = vi.hoisted(() => ({ mock: vi.doMock }));",
+            "afterEach(() => {",
+            "  const alias = hoistedMock;",
+            "  alias.mock = vi.fn();",
+            "});",
+            'it("first", () => hoistedMock.mock("ink", () => ({})));',
+            "function makeSiblingMock() { return { mock: vi.mock }; }",
+            "const siblingHoistedMock = vi.hoisted(makeSiblingMock);",
+            "beforeEach(() => {",
+            "  const siblingAlias = siblingHoistedMock;",
+            "  siblingAlias.mock = vi.fn();",
+            "});",
+            'it("sibling", () => siblingHoistedMock.mock("ink", () => ({})));',
+            "function makeBranchMock(flag: boolean) {",
+            "  if (flag) return { mock: vi.setMock };",
+            "}",
+            "const branchHoistedMock = vi.hoisted(makeBranchMock);",
+            "function clearBranchMock(otherFlag: boolean) {",
+            "  if (otherFlag) {",
+            "    const branchAlias = branchHoistedMock;",
+            "    branchAlias.mock = vi.fn();",
+            "  }",
+            "}",
+            "clearBranchMock(true);",
+            'branchHoistedMock?.mock("ink", {});',
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/alias-array-ink.test.tsx -> d.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> origAlias.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> a.inner.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> b2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> c1.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> c2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> k1.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> k2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> br1.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> br2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> elem.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> doMockFn("ink")',
+        'ui/alias-array-ink.test.tsx -> firstCond("ink")',
+        'ui/alias-array-ink.test.tsx -> secondCond("ink")',
+        'ui/alias-array-ink.test.tsx -> directMock("ink")',
+        'ui/alias-array-ink.test.tsx -> m1.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> m2.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> cyc.self.self.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> fwd.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> cappedMock("ink")',
+        'ui/alias-array-ink.test.tsx -> cappedArr.65("ink")',
+        'ui/alias-array-ink.test.tsx -> cappedSpreadMock("ink")',
+        'ui/alias-array-ink.test.tsx -> hoistedMock.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> siblingHoistedMock.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> branchHoistedMock.mock("ink")',
+      ],
+    },
+    {
+      name: "allows unmock/importActual, non-Ink mocks, shadowed local identifiers, comments, strings, templates, and JSX text",
+      entries: [
+        {
+          rel: "ui/ok-ink.test.tsx",
+          text: [
+            'import { vi as v } from "vitest";',
+            'vi.mock(import("node:child_process"), { spy: true });',
+            "vi.mocked(fn);",
+            'vi.unmock("ink");',
+            'vi.doUnmock("ink");',
+            'await vi.importActual("ink");',
+            'await v.importOriginal("ink");',
+            'function helper(vi: { mock: (m: string) => void }) { vi.mock("ink"); }',
+            'export function shadowedBlock() { const vi = { mock: (_m: string) => {} }; vi.mock("ink"); }',
+            'export function shadowedAlias(v: { mock: (m: string) => void }) { v.mock("ink"); }',
+            'export function straightLineOverwrite() { let alias: any = vi; alias = { mock: (_m: string) => {} }; alias.mock("ink"); }',
+            'export function forwardShadowedVi() { function run() { vi.doMock("ink", () => ({})); } const vi = { doMock: (_m: string, _fn: () => unknown) => {} }; run(); }',
+            'export function memberOverwriteSafe() { const box: { mock: any } = { mock: vi.doMock }; box.mock = vi.fn(); box.mock("ink", () => ({})); }',
+            'export function aliasOverwriteAndSpreadSafe(flag: boolean) { const d: { mock: any } = { mock: vi.doMock }; const alias = d; alias.mock = vi.fn(); d.mock("ink", () => ({})); if (flag) { const sameBr: { mock: any } = { mock: vi.doMock }; const sameBrAlias = sameBr; sameBrAlias.mock = vi.fn(); sameBr.mock("ink", () => ({})); } const a: { inner: { mock: any } } = { inner: { mock: vi.mock } }; const b = a.inner; b.mock = vi.fn(); a.inner.mock("ink", () => ({})); const a2: { inner: { mock: any } } = { inner: { mock: vi.mock } }; const b2 = a2.inner; a2.inner.mock = vi.fn(); b2.mock("ink", () => ({})); const srcObj: { mock: any } = { mock: vi.fn() }; const spreadObj = { ...srcObj }; spreadObj.mock = vi.doMock; srcObj.mock("ink", () => ({})); const srcObj2: { mock: any; extra: number } = { mock: vi.fn(), extra: 1 }; const { extra: _e, ...restCopy } = srcObj2; restCopy.mock = vi.doMock; srcObj2.mock("ink", () => ({})); const srcArr: any[] = [vi.fn()]; const spreadArr = [...srcArr]; spreadArr[0] = vi.doMock; srcArr[0]("ink", () => ({})); const srcArr2: any[] = [vi.fn(), vi.fn()]; const [, ...restArrCopy] = srcArr2; restArrCopy[0] = vi.doMock; srcArr2[1]("ink", () => ({})); const fake = vi.fn(); const [, ...exactTail] = [fake, vi.doMock]; const [safeExact1] = [fake]; safeExact1("ink", () => ({})); const [, ...exactEmpty] = [vi.doMock]; const [safeExact2] = [...exactEmpty, fake]; safeExact2("ink", () => ({})); const [, ...sameLenEmpty] = flag ? [vi.doMock] : [fake]; const [safeExact3] = [...sameLenEmpty, fake]; safeExact3("ink", () => ({})); const exactCopy = [...exactTail]; exactCopy[0] = fake; const [safeExact4] = exactCopy; safeExact4("ink", () => ({})); }',
+            'export function restExcludedSafe() { const { doMock: _dm, ...withoutDoMock } = vi; (withoutDoMock as any).doMock("ink", () => ({})); const { mock: _m, ...restSafeObj } = { mock: vi.doMock, safe: vi.fn() }; (restSafeObj as any).mock("ink", () => ({})); const [_m2, ...restSafeArr] = [vi.doMock, vi.fn()]; restSafeArr[0]("ink", () => ({})); }',
+            'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const safeCoalesceObj = { fn: vi.fn() }; safeCoalesceObj.fn ??= vi.mock; safeCoalesceObj.fn("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); const spreadOverriddenBase = { mock: () => {}, ...spreadOverride }; spreadOverriddenBase.mock("ink", () => ({})); const k = "doMock"; const computedOverride = { ...vi, [k]: vi.fn() }; computedOverride[k]("ink", () => ({})); const computedMethodOverride = { ...vi, [k]() {} }; computedMethodOverride[k]("ink", () => ({})); const { mock: methodMock = vi.mock } = { mock() {} }; methodMock("ink", () => ({})); function fakeMock() {} const { mock: fnMock = vi.mock } = { mock: fakeMock }; fnMock("ink", () => ({})); let keptMockOpts: any = { mock: vi.fn() }; beforeEach(() => { keptMockOpts = { mock: vi.fn() }; }); const { mock: keptOptMock = vi.mock } = keptMockOpts; keptOptMock("ink", () => ({})); }',
+            '// vi.mock("ink")',
+            '/* vi.doMock("ink-testing-library") */',
+            "const note = 'vi.mock(\"ink\")';",
+            "const tpl = `vi.mock('ink')`;",
+            'export const View = () => <Text>vi.mock("ink")</Text>;',
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("Ink mock checker: $name", ({ entries, expected }) => {
+    expect(findInkMockViolations(entries)).toEqual(expected);
+  });
+
+  it("rejects direct sleeps and timers outside named helpers across tests/", () => {
+    expect(findDirectSleepViolations(testFiles)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects direct setTimeout/setInterval, globalThis/window timers, dynamic imports, destructured aliases, and unallowlisted functions inside helper files",
+      entries: [
+        {
+          rel: "ui/bad-sleep.test.tsx",
+          text: [
+            'import { setTimeout as sleep } from "node:timers/promises";',
+            'import * as tp from "node:timers/promises";',
+            "export async function run() {",
+            "  await new Promise((r) => setTimeout(r, 25));",
+            "  setInterval(() => {}, 50);",
+            "  globalThis.setTimeout(() => {}, 10);",
+            '  global["setInterval"](() => {}, 10);',
+            "  window.setTimeout?.(() => {}, 10);",
+            "  await sleep(10);",
+            "  await tp.setTimeout(10);",
+            '  require("node:timers/promises").setTimeout(10);',
+            '  await (await import("node:timers/promises")).setTimeout(1);',
+            '  const { setTimeout: pause } = await import("node:timers/promises");',
+            "  await pause(1);",
+            '  const timersMod = await import("timers");',
+            "  timersMod.setInterval(() => {}, 10);",
+            '  const { setTimeout: reqPause } = require("node:timers");',
+            "  reqPause(() => {}, 10);",
+            "  const { setTimeout: gPause } = globalThis;",
+            "  gPause(() => {}, 10);",
+            "  const directAlias = globalThis.setTimeout;",
+            "  directAlias(() => {}, 10);",
+            "}",
+          ].join("\n"),
+        },
+        {
+          rel: "helpers/ui.ts",
+          text: "export async function rogueSleep() { await new Promise((r) => setTimeout(r, 10)); }",
+        },
+      ],
+      expected: [
+        "ui/bad-sleep.test.tsx -> direct setTimeout",
+        "ui/bad-sleep.test.tsx -> direct setInterval",
+        "ui/bad-sleep.test.tsx -> direct globalThis.setTimeout",
+        "ui/bad-sleep.test.tsx -> direct global.setInterval",
+        "ui/bad-sleep.test.tsx -> direct window.setTimeout",
+        "ui/bad-sleep.test.tsx -> direct sleep",
+        "ui/bad-sleep.test.tsx -> direct tp.setTimeout",
+        "ui/bad-sleep.test.tsx -> direct require(timers).setTimeout",
+        "ui/bad-sleep.test.tsx -> direct import(timers).setTimeout",
+        "ui/bad-sleep.test.tsx -> direct pause",
+        "ui/bad-sleep.test.tsx -> direct timersMod.setInterval",
+        "ui/bad-sleep.test.tsx -> direct reqPause",
+        "ui/bad-sleep.test.tsx -> direct gPause",
+        "ui/bad-sleep.test.tsx -> direct directAlias",
+        "helpers/ui.ts -> direct setTimeout",
+      ],
+    },
+    {
+      name: "rejects timers in binding defaults, computed pattern keys, quoted destructuring, reassignments, and vi.hoisted",
+      entries: [
+        {
+          rel: "ui/walker-sleep.test.tsx",
+          text: [
+            'import * as timers from "node:timers";',
+            'import * as tp from "node:timers/promises";',
+            "export async function run() {",
+            "  const { handle = setTimeout(() => {}, 1) } = {};",
+            "  const { [String(setTimeout(() => {}, 1))]: computedTimer } = {};",
+            '  const { "setTimeout": quotedTimer } = globalThis;',
+            "  quotedTimer(() => {}, 1);",
+            "  let reassignedTimer;",
+            "  reassignedTimer = setTimeout;",
+            "  reassignedTimer(() => {}, 1);",
+            "  let coalescedTimer;",
+            "  coalescedTimer ??= globalThis.setTimeout;",
+            "  coalescedTimer(() => {}, 1);",
+            "  const hoistedTimer = vi.hoisted(() => setTimeout);",
+            "  hoistedTimer(() => {}, 1);",
+            "  const { hoistedSleep } = vi.hoisted(() => ({ hoistedSleep: globalThis.setInterval }));",
+            "  hoistedSleep(() => {}, 1);",
+            "  function makeHoistedTimer() { return setTimeout; }",
+            "  const fromDeclTimer = vi.hoisted(makeHoistedTimer);",
+            "  fromDeclTimer(() => {}, 1);",
+            "  const fromNamedFnTimer = vi.hoisted(function makeT() { return globalThis.setTimeout; });",
+            "  fromNamedFnTimer(() => {}, 1);",
+            "  const fromAnonFnTimer = vi.hoisted(function () { return setInterval; });",
+            "  fromAnonFnTimer(() => {}, 1);",
+            "  const hoistedTimerArr = vi.hoisted(() => [setTimeout]);",
+            "  hoistedTimerArr[0](() => {}, 1);",
+            "  const [hoistedTimerElem] = vi.hoisted(() => [setInterval]);",
+            "  hoistedTimerElem(() => {}, 1);",
+            "  const spreadGlobal = { ...globalThis };",
+            "  spreadGlobal.setTimeout(() => {}, 1);",
+            "  const spreadTimers = vi.hoisted(() => ({ ...timers }));",
+            "  await spreadTimers.promises.setTimeout(1);",
+            "  const spreadTp = { ...tp };",
+            "  await spreadTp.setTimeout(1);",
+            "  const spreadGlobalBase = { ...globalThis };",
+            "  const spreadGlobalShadowed = { setTimeout: vi.fn(), ...spreadGlobalBase };",
+            "  spreadGlobalShadowed.setTimeout(() => {}, 1);",
+            "  const { missingSchedule = setTimeout } = {};",
+            "  missingSchedule(() => {}, 1);",
+            "  const { undefSchedule = setTimeout } = { undefSchedule: undefined };",
+            "  undefSchedule(() => {}, 1);",
+            "  const { voidSchedule = setTimeout } = { voidSchedule: void 0 };",
+            "  voidSchedule(() => {}, 1);",
+            "  const { getterSchedule = setTimeout } = { getterSchedule: vi.fn(), get getterSchedule() { return undefined; } };",
+            "  getterSchedule(() => {}, 1);",
+            "  const [missingArrSchedule = setTimeout] = [];",
+            "  missingArrSchedule(() => {}, 1);",
+            "  let undefTimer: any = undefined;",
+            "  undefTimer ??= setTimeout;",
+            "  undefTimer(() => {}, 1);",
+            "  let nullTimer: any = null;",
+            "  nullTimer ??= setInterval;",
+            "  nullTimer(() => {}, 1);",
+            "  let clearedTimer: any = vi.fn();",
+            "  beforeEach(() => { clearedTimer = undefined; });",
+            "  clearedTimer ??= setTimeout;",
+            "  clearedTimer(() => {}, 1);",
+            "  let resetOpts: any = { schedule: vi.fn() };",
+            "  beforeEach(() => { resetOpts = {}; });",
+            "  const { schedule: resetSchedule = setTimeout } = resetOpts;",
+            "  resetSchedule(() => {}, 1);",
+            "  const withParamTimer = (t = setTimeout) => t(() => {}, 1);",
+            "  void [handle, computedTimer, withParamTimer];",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/walker-sleep.test.tsx -> direct setTimeout",
+        "ui/walker-sleep.test.tsx -> direct setTimeout",
+        "ui/walker-sleep.test.tsx -> direct quotedTimer",
+        "ui/walker-sleep.test.tsx -> direct reassignedTimer",
+        "ui/walker-sleep.test.tsx -> direct coalescedTimer",
+        "ui/walker-sleep.test.tsx -> direct hoistedTimer",
+        "ui/walker-sleep.test.tsx -> direct hoistedSleep",
+        "ui/walker-sleep.test.tsx -> direct fromDeclTimer",
+        "ui/walker-sleep.test.tsx -> direct fromNamedFnTimer",
+        "ui/walker-sleep.test.tsx -> direct fromAnonFnTimer",
+        "ui/walker-sleep.test.tsx -> direct hoistedTimerArr.0",
+        "ui/walker-sleep.test.tsx -> direct hoistedTimerElem",
+        "ui/walker-sleep.test.tsx -> direct spreadGlobal.setTimeout",
+        "ui/walker-sleep.test.tsx -> direct spreadTimers.promises.setTimeout",
+        "ui/walker-sleep.test.tsx -> direct spreadTp.setTimeout",
+        "ui/walker-sleep.test.tsx -> direct spreadGlobalShadowed.setTimeout",
+        "ui/walker-sleep.test.tsx -> direct missingSchedule",
+        "ui/walker-sleep.test.tsx -> direct undefSchedule",
+        "ui/walker-sleep.test.tsx -> direct voidSchedule",
+        "ui/walker-sleep.test.tsx -> direct getterSchedule",
+        "ui/walker-sleep.test.tsx -> direct missingArrSchedule",
+        "ui/walker-sleep.test.tsx -> direct undefTimer",
+        "ui/walker-sleep.test.tsx -> direct nullTimer",
+        "ui/walker-sleep.test.tsx -> direct clearedTimer",
+        "ui/walker-sleep.test.tsx -> direct resetSchedule",
+        "ui/walker-sleep.test.tsx -> direct t",
+      ],
+    },
+    {
+      name: "rejects node:timers promises, .default, scheduler.wait, and unrelated sleeps inside forwarding spies",
+      entries: [
+        {
+          rel: "ui/timers-promises-sleep.test.tsx",
+          text: [
+            'import { promises } from "node:timers";',
+            'import { default as timersDefNamed } from "node:timers";',
+            'import { default as tpDefNamed } from "node:timers/promises";',
+            'import * as timers from "node:timers";',
+            'import timersDefault from "node:timers";',
+            'import { scheduler } from "node:timers/promises";',
+            'import { scheduler as tpSched } from "timers/promises";',
+            "export async function run() {",
+            "  await promises.setTimeout(1);",
+            "  await timersDefNamed.promises.setTimeout(1);",
+            "  await tpDefNamed.setTimeout(1);",
+            "  await timers.promises.setTimeout(1);",
+            "  for await (const _ of timers.promises.setInterval(1)) break;",
+            "  await timersDefault.promises.scheduler.wait(1);",
+            '  await (await import("node:timers/promises")).default.setTimeout(1);',
+            '  await (await import("node:timers/promises")).default.scheduler.wait(1);',
+            "  await scheduler.wait(1);",
+            '  const { "wait": schedWait } = tpSched;',
+            "  await schedWait(1);",
+            '  const { "promises": pNs } = await import("timers");',
+            "  await pNs.scheduler.wait(1);",
+            '  const { default: tpDef } = await import("node:timers/promises");',
+            '  await tpDef["setTimeout"](1);',
+            "  const realSetTimeout = globalThis.setTimeout;",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    setTimeout(() => {}, 10);",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    realSetTimeout(() => {}, 20);",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    setInterval(() => {}, 10);",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    const h = realSetTimeout(fn, ms);",
+            "    const later = () => realSetTimeout(fn, ms);",
+            "    later();",
+            "    return h;",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    {",
+            "      const fn = () => {};",
+            "      const ms = 50;",
+            "      realSetTimeout(fn, ms);",
+            "    }",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    ms = 10;",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    ms++;",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    let h;",
+            "    for (let i = 0; i < 2; i++) {",
+            "      h = realSetTimeout(fn, ms);",
+            "      ms = 10;",
+            "    }",
+            "    return h;",
+            "  });",
+            "  let mutableSaved = globalThis.setTimeout;",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    mutableSaved = globalThis.setTimeout;",
+            "    return mutableSaved(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {',
+            "    const realSetTimeout = globalThis.setTimeout;",
+            "    return realSetTimeout(fn, ms);",
+            "  });",
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn = () => {}, ms = 50) => realSetTimeout(fn, ms));',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args[1] = 100; return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args[1]++; return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { delete args[0]; return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.length = 0; return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.splice(1, 1, 100); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.pop(); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.push(100); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.shift(); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.unshift(1); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.fill(0); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.reverse(); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.sort(); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.copyWithin(0, 1); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.forEach((_, i, array) => { if (i === 1) array[i] = 100; }); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { args.map((_, i, array) => { if (i === 1) array[i] = 100; return i; }); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { (args as any)[unknownMethod()](); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { tweak(args); return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { const copy = args; copy[1] = 100; return realSetTimeout(...args); }) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn, _ms) => realSetTimeout(fn)) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn, ms) => realSetTimeout(ms, fn)) as typeof setTimeout);',
+            '  vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => realSetTimeout(args)) as typeof setTimeout);',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/timers-promises-sleep.test.tsx -> direct promises.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct timersDefNamed.promises.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct tpDefNamed.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct timers.promises.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct timers.promises.setInterval",
+        "ui/timers-promises-sleep.test.tsx -> direct timersDefault.promises.scheduler.wait",
+        "ui/timers-promises-sleep.test.tsx -> direct import(timers).default.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct import(timers).default.scheduler.wait",
+        "ui/timers-promises-sleep.test.tsx -> direct scheduler.wait",
+        "ui/timers-promises-sleep.test.tsx -> direct schedWait",
+        "ui/timers-promises-sleep.test.tsx -> direct pNs.scheduler.wait",
+        "ui/timers-promises-sleep.test.tsx -> direct tpDef.setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct setTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct setInterval",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct mutableSaved",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+        "ui/timers-promises-sleep.test.tsx -> direct realSetTimeout",
+      ],
+    },
+    {
+      name: "rejects direct vi.hoisted timer calls without prior bindings across declarations and inline functions",
+      entries: [
+        {
+          rel: "ui/direct-hoisted-decl-sleep.test.tsx",
+          text: ["vi.hoisted(make)(() => {}, 1);", "function make() { return setTimeout; }"].join("\n"),
+        },
+        {
+          rel: "ui/direct-hoisted-inline-sleep.test.tsx",
+          text: ["vi.hoisted(() => setTimeout)(() => {}, 1);", "vi.hoisted(() => [setTimeout])[0](() => {}, 1);"].join(
+            "\n",
+          ),
+        },
+      ],
+      expected: [
+        "ui/direct-hoisted-decl-sleep.test.tsx -> direct setTimeout",
+        "ui/direct-hoisted-inline-sleep.test.tsx -> direct setTimeout",
+        "ui/direct-hoisted-inline-sleep.test.tsx -> direct array.0",
+      ],
+    },
+    {
+      name: "preserves timer bindings across callback and branch reassignments while propagating callback timer bindings",
+      entries: [
+        {
+          rel: "ui/reassigned-scope-sleep.test.tsx",
+          text: [
+            "declare const afterEach: (fn: () => void) => void;",
+            "declare const beforeEach: (fn: () => void) => void;",
+            "declare const it: (name: string, fn: () => void) => void;",
+            "const noop = () => {};",
+            "export function suite(flag: boolean) {",
+            "  let cbTimer: any = setTimeout;",
+            "  afterEach(() => { cbTimer = noop; });",
+            '  it("sleeps after afterEach", () => { cbTimer(() => {}, 1); });',
+            "  let ifTimer: any = setTimeout;",
+            "  if (flag) { ifTimer = noop; }",
+            "  ifTimer(() => {}, 1);",
+            "  let switchTimer: any = setInterval;",
+            "  switch (flag) { case true: switchTimer = noop; break; }",
+            "  switchTimer(() => {}, 1);",
+            "  let catchTimer: any = setTimeout;",
+            "  try {} catch { catchTimer = noop; }",
+            "  catchTimer(() => {}, 1);",
+            "  let logicalTimer: any = setTimeout;",
+            "  flag && (logicalTimer = noop);",
+            "  logicalTimer(() => {}, 1);",
+            "  let lateTimer: any = noop;",
+            "  beforeEach(() => { lateTimer = setTimeout; });",
+            '  it("uses callback-assigned timer", () => { lateTimer(() => {}, 1); });',
+            "  const scNullish = { pause: setTimeout };",
+            "  const scNullishOpts = { fn: vi.fn() };",
+            "  scNullishOpts.fn ??= (scNullish.pause = vi.fn());",
+            "  scNullish.pause(() => {}, 10);",
+            "  const scOr = { pause: setTimeout };",
+            "  const scOrOpts = { fn: vi.fn() };",
+            "  scOrOpts.fn ||= (scOr.pause = vi.fn());",
+            "  scOr.pause(() => {}, 10);",
+            "  const scAnd = { pause: setTimeout };",
+            "  const scAndOpts = { fn: false };",
+            "  scAndOpts.fn &&= (scAnd.pause = vi.fn());",
+            "  scAnd.pause(() => {}, 10);",
+            "  const d = { pause: setTimeout };",
+            "  const dAlias = d;",
+            "  const { fn = (dAlias.pause = vi.fn()) } = { fn: vi.fn() };",
+            "  void fn;",
+            "  d.pause(() => {}, 10);",
+            "  switch (setTimeout(() => {}, 10)) {",
+            "    default:",
+            "      const setTimeout = vi.fn();",
+            "      void setTimeout;",
+            "      break;",
+            "  }",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/reassigned-scope-sleep.test.tsx -> direct cbTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct ifTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct switchTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct catchTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct logicalTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct lateTimer",
+        "ui/reassigned-scope-sleep.test.tsx -> direct scNullish.pause",
+        "ui/reassigned-scope-sleep.test.tsx -> direct scOr.pause",
+        "ui/reassigned-scope-sleep.test.tsx -> direct scAnd.pause",
+        "ui/reassigned-scope-sleep.test.tsx -> direct d.pause",
+        "ui/reassigned-scope-sleep.test.tsx -> direct setTimeout",
+      ],
+    },
+    {
+      name: "handles forward-declared lexical aliases, member writes, conditional object merges, and rest destructuring",
+      entries: [
+        {
+          rel: "ui/flow-rest-sleep.test.tsx",
+          text: [
+            'import * as timers from "node:timers/promises";',
+            'import { setTimeout as sleep } from "node:timers/promises";',
+            "const fake = async (_ms: number) => {};",
+            "export async function suite(flag: boolean) {",
+            "  function runLaterPause() {",
+            "    pause(() => {}, 10);",
+            "  }",
+            "  const pause = setTimeout;",
+            "  runLaterPause();",
+            "  const runChainedPause = () => {",
+            "    chainedPause(() => {}, 10);",
+            "  };",
+            "  const basePause = setTimeout;",
+            "  const chainedPause = basePause;",
+            "  runChainedPause();",
+            "  const d: { pause: (ms: number) => Promise<void> } = { pause: async () => {} };",
+            "  d.pause = sleep;",
+            "  await d.pause(10);",
+            "  const nested: { inner: { pause: (ms: number) => Promise<void> } } = { inner: { pause: async () => {} } };",
+            '  nested.inner["pause"] = sleep;',
+            "  await nested.inner.pause(10);",
+            "  const condProp: { pause: (ms: number) => Promise<void> } = { pause: sleep };",
+            "  if (flag) condProp.pause = async () => {};",
+            "  await condProp.pause(10);",
+            "  let swap = { pause: sleep, other: fake };",
+            "  if (flag) swap = { pause: fake, other: sleep };",
+            "  await swap.pause(10);",
+            "  await swap.other(10);",
+            "  let shape: any = { pause: sleep };",
+            "  if (flag) shape = { other: sleep };",
+            "  await shape.pause(10);",
+            "  await shape.other(10);",
+            "  const ternary = flag ? { pause: fake, other: sleep } : { pause: sleep, other: fake };",
+            "  await ternary.pause(10);",
+            "  await ternary.other(10);",
+            "  const { ...clock } = timers;",
+            "  await clock.setTimeout(10);",
+            "  const { setInterval: _si, ...partialClock } = timers;",
+            "  await partialClock.setTimeout(10);",
+            "  const { other: _o, ...restObj } = { pause: sleep, other: fake };",
+            "  await restObj.pause(10);",
+            "  const [_first, ...restArr] = [fake, sleep];",
+            "  await restArr[0](10);",
+            "  const [, ...nestedRest] = [fake, fake, sleep];",
+            "  const [, tailSleep] = nestedRest;",
+            "  await tailSleep(10);",
+            '  const computedKey = "pause";',
+            "  const computedBox = { [computedKey]: setTimeout };",
+            "  computedBox.pause(() => {}, 10);",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/flow-rest-sleep.test.tsx -> direct pause",
+        "ui/flow-rest-sleep.test.tsx -> direct chainedPause",
+        "ui/flow-rest-sleep.test.tsx -> direct d.pause",
+        "ui/flow-rest-sleep.test.tsx -> direct nested.inner.pause",
+        "ui/flow-rest-sleep.test.tsx -> direct condProp.pause",
+        "ui/flow-rest-sleep.test.tsx -> direct swap.pause",
+        "ui/flow-rest-sleep.test.tsx -> direct swap.other",
+        "ui/flow-rest-sleep.test.tsx -> direct shape.pause",
+        "ui/flow-rest-sleep.test.tsx -> direct shape.other",
+        "ui/flow-rest-sleep.test.tsx -> direct ternary.pause",
+        "ui/flow-rest-sleep.test.tsx -> direct ternary.other",
+        "ui/flow-rest-sleep.test.tsx -> direct clock.setTimeout",
+        "ui/flow-rest-sleep.test.tsx -> direct partialClock.setTimeout",
+        "ui/flow-rest-sleep.test.tsx -> direct restObj.pause",
+        "ui/flow-rest-sleep.test.tsx -> direct restArr.0",
+        "ui/flow-rest-sleep.test.tsx -> direct tailSleep",
+        "ui/flow-rest-sleep.test.tsx -> direct computedBox.pause",
+      ],
+    },
+    {
+      name: "tracks shared object identity across aliases, nested chains, conditional aliases, and conditional array lengths",
+      entries: [
+        {
+          rel: "ui/alias-array-sleep.test.tsx",
+          text: [
+            "export function suite(flag: boolean) {",
+            "  const d: { pause: any } = { pause: vi.fn() };",
+            "  const alias = d;",
+            "  alias.pause = setTimeout;",
+            "  d.pause(() => {}, 10);",
+            "  const orig: { pause: any } = { pause: vi.fn() };",
+            "  const origAlias = orig;",
+            "  orig.pause = setTimeout;",
+            "  origAlias.pause(() => {}, 10);",
+            "  const a: { inner: { pause: any } } = { inner: { pause: vi.fn() } };",
+            "  const b = a.inner;",
+            "  b.pause = setTimeout;",
+            "  a.inner.pause(() => {}, 10);",
+            "  const a2: { inner: { pause: any } } = { inner: { pause: vi.fn() } };",
+            "  const b2 = a2.inner;",
+            "  a2.inner.pause = setInterval;",
+            "  b2.pause(() => {}, 10);",
+            "  const c1: { pause: any } = { pause: vi.fn() };",
+            "  const c2: { pause: any } = { pause: vi.fn() };",
+            "  const condAlias = flag ? c1 : c2;",
+            "  condAlias.pause = setTimeout;",
+            "  c1.pause(() => {}, 10);",
+            "  c2.pause(() => {}, 10);",
+            "  const k1: { pause: any } = { pause: setTimeout };",
+            "  const k2: { pause: any } = { pause: setTimeout };",
+            "  const condClear = flag ? k1 : k2;",
+            "  condClear.pause = vi.fn();",
+            "  k1.pause(() => {}, 10);",
+            "  k2.pause(() => {}, 10);",
+            "  const br1: { pause: any } = { pause: setTimeout };",
+            "  const brAlias1 = br1;",
+            "  if (flag) brAlias1.pause = vi.fn();",
+            "  br1.pause(() => {}, 10);",
+            "  const br2: { pause: any } = { pause: setTimeout };",
+            "  if (flag) {",
+            "    const brAlias2 = br2;",
+            "    brAlias2.pause = vi.fn();",
+            "  }",
+            "  br2.pause(() => {}, 10);",
+            "  const elem: { pause: any } = { pause: vi.fn() };",
+            "  const elemCopy = [...[elem]];",
+            "  elemCopy[0].pause = setTimeout;",
+            "  elem.pause(() => {}, 10);",
+            "  const fake = vi.fn();",
+            "  const [, ...tail] = flag ? [fake] : [fake, setTimeout];",
+            "  const [pause] = [...tail, fake];",
+            "  pause(() => {}, 10);",
+            "  const [, ...condTail] = flag ? [fake] : [fake, fake];",
+            "  const [firstCond, secondCond] = [...condTail, setTimeout];",
+            "  firstCond(() => {}, 10);",
+            "  secondCond(() => {}, 10);",
+            "  const condDirect = flag ? [] : [setInterval];",
+            "  const [directPause] = [...condDirect, fake];",
+            "  directPause(() => {}, 10);",
+            "  const m1: { pause: any } = { pause: vi.fn() };",
+            "  const m2: { pause: any } = { pause: vi.fn() };",
+            "  let letCond = m1;",
+            "  if (flag) letCond = m2;",
+            "  letCond.pause = setTimeout;",
+            "  m1.pause(() => {}, 10);",
+            "  m2.pause(() => {}, 10);",
+            "  const cyc: any = { pause: setTimeout };",
+            "  cyc.self = cyc;",
+            "  cyc.self.self.pause(() => {}, 10);",
+            "  function mutateFwd() { fwdAlias.pause = setTimeout; }",
+            "  const fwd: { pause: any } = { pause: vi.fn() };",
+            "  const fwdAlias = fwd;",
+            "  mutateFwd();",
+            "  fwd.pause(() => {}, 10);",
+            "  const pad: any[] = [];",
+            "  pad[64] = vi.fn();",
+            "  const [cappedPause] = [...(flag ? pad : []), setTimeout];",
+            "  cappedPause(() => {}, 10);",
+            "  const cappedArr = [...(flag ? pad : []), setTimeout];",
+            "  cappedArr[65](() => {}, 10);",
+            "  const [cappedSpreadPause] = [...(flag ? pad : []), ...[setInterval]];",
+            "  cappedSpreadPause(() => {}, 10);",
+            "}",
+            "declare const afterEach: (fn: () => void) => void;",
+            "declare const beforeEach: (fn: () => void) => void;",
+            "declare const it: (name: string, fn: () => void) => void;",
+            "const hoistedPause = vi.hoisted(() => ({ pause: setTimeout }));",
+            "afterEach(() => {",
+            "  const alias = hoistedPause;",
+            "  alias.pause = vi.fn();",
+            "});",
+            'it("first", () => hoistedPause.pause(() => {}, 10));',
+            "function makeSiblingPause() { return { pause: setTimeout }; }",
+            "const siblingHoistedPause = vi.hoisted(makeSiblingPause);",
+            "beforeEach(() => {",
+            "  const siblingAlias = siblingHoistedPause;",
+            "  siblingAlias.pause = vi.fn();",
+            "});",
+            'it("sibling", () => siblingHoistedPause.pause(() => {}, 10));',
+            "function makeBranchPause(flag: boolean) {",
+            "  if (flag) return { pause: setInterval };",
+            "}",
+            "const branchHoistedPause = vi.hoisted(makeBranchPause);",
+            "function clearBranchPause(otherFlag: boolean) {",
+            "  if (otherFlag) {",
+            "    const branchAlias = branchHoistedPause;",
+            "    branchAlias.pause = vi.fn();",
+            "  }",
+            "}",
+            "clearBranchPause(true);",
+            "branchHoistedPause?.pause(() => {}, 10);",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/alias-array-sleep.test.tsx -> direct d.pause",
+        "ui/alias-array-sleep.test.tsx -> direct origAlias.pause",
+        "ui/alias-array-sleep.test.tsx -> direct a.inner.pause",
+        "ui/alias-array-sleep.test.tsx -> direct b2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct c1.pause",
+        "ui/alias-array-sleep.test.tsx -> direct c2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct k1.pause",
+        "ui/alias-array-sleep.test.tsx -> direct k2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct br1.pause",
+        "ui/alias-array-sleep.test.tsx -> direct br2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct elem.pause",
+        "ui/alias-array-sleep.test.tsx -> direct pause",
+        "ui/alias-array-sleep.test.tsx -> direct firstCond",
+        "ui/alias-array-sleep.test.tsx -> direct secondCond",
+        "ui/alias-array-sleep.test.tsx -> direct directPause",
+        "ui/alias-array-sleep.test.tsx -> direct m1.pause",
+        "ui/alias-array-sleep.test.tsx -> direct m2.pause",
+        "ui/alias-array-sleep.test.tsx -> direct cyc.self.self.pause",
+        "ui/alias-array-sleep.test.tsx -> direct fwd.pause",
+        "ui/alias-array-sleep.test.tsx -> direct cappedPause",
+        "ui/alias-array-sleep.test.tsx -> direct cappedArr.65",
+        "ui/alias-array-sleep.test.tsx -> direct cappedSpreadPause",
+        "ui/alias-array-sleep.test.tsx -> direct hoistedPause.pause",
+        "ui/alias-array-sleep.test.tsx -> direct siblingHoistedPause.pause",
+        "ui/alias-array-sleep.test.tsx -> direct branchHoistedPause.pause",
+      ],
+    },
+    {
+      name: "allows named UI/process helpers, spawned fixture programs, fake timers, spies, shadowed identifiers, comments, strings, and child script fixtures",
+      entries: [
+        {
+          rel: "helpers/ui.ts",
+          text: [
+            "export async function pressEsc() { await new Promise((r) => setTimeout(r, 35)); }",
+            "export async function waitForFrame() { const t = setTimeout(() => {}, 5); clearTimeout(t); }",
+            "export async function renderTty() { const t = setTimeout(() => {}, 100); clearTimeout(t); }",
+          ].join("\n"),
+        },
+        {
+          rel: "helpers/env.ts",
+          text: "export function armProcessKillDeadline() { const t = setTimeout(() => {}, 1000); clearTimeout(t); }",
+        },
+        {
+          rel: "helpers/fake-agy-bin.mjs",
+          text: "setInterval(() => {}, 1 << 30);",
+        },
+        {
+          rel: "e2e/ok-timers.test.ts",
+          text: [
+            'import { promises as tpAllowed, setImmediate as imm } from "node:timers";',
+            'import * as tpRest from "node:timers/promises";',
+            'import { scheduler as schedAllowed, setImmediate as immP, setTimeout as sleep } from "node:timers/promises";',
+            'vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });',
+            "const realSetTimeout = globalThis.setTimeout;",
+            'vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => realSetTimeout(fn, ms));',
+            'vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn, ms, ...args) => realSetTimeout(fn, ms, ...args)) as typeof setTimeout);',
+            'vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => realSetTimeout(...args)) as typeof setTimeout);',
+            'vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { void args.length; void args.slice(); void args.at(1); void args.includes(10); return realSetTimeout(...args); }) as typeof setTimeout);',
+            'vi.spyOn(globalThis, "setTimeout").mockImplementation(((...args) => { const inner = (args: unknown[]) => { args[1] = 100; }; inner([]); return realSetTimeout(...args); }) as typeof setTimeout);',
+            "export async function allowedTimerApis() { imm(() => {}); await immP(); await tpAllowed.setImmediate(); await schedAllowed.yield(); }",
+            "export function withLocalParam(setTimeout: (cb: () => void) => void) { setTimeout(() => {}); }",
+            "export function withLocalConst() { const setInterval = () => {}; setInterval(); }",
+            "export function withLocalFn() { function setTimeout() {} setTimeout(); }",
+            "export function withShadowedGlobal(globalThis: { setTimeout: () => void }) { globalThis.setTimeout(); }",
+            "export function straightLineOverwrite() { let alias: any = setTimeout; alias = () => {}; alias(() => {}, 1); }",
+            "export function forwardShadowedSetTimeout() { function run() { setTimeout(() => {}, 10); } const setTimeout = vi.fn(); run(); }",
+            "export async function memberOverwriteSafe() { const d: { pause: (ms: number) => Promise<void> } = { pause: sleep }; d.pause = async () => {}; await d.pause(10); }",
+            "export function aliasOverwriteAndSpreadSafe(flag: boolean) { const d: { pause: any } = { pause: setTimeout }; const alias = d; alias.pause = vi.fn(); d.pause(() => {}, 10); if (flag) { const sameBr: { pause: any } = { pause: setTimeout }; const sameBrAlias = sameBr; sameBrAlias.pause = vi.fn(); sameBr.pause(() => {}, 10); } const a: { inner: { pause: any } } = { inner: { pause: setTimeout } }; const b = a.inner; b.pause = vi.fn(); a.inner.pause(() => {}, 10); const a2: { inner: { pause: any } } = { inner: { pause: setTimeout } }; const b2 = a2.inner; a2.inner.pause = vi.fn(); b2.pause(() => {}, 10); const srcObj: { pause: any } = { pause: vi.fn() }; const spreadObj = { ...srcObj }; spreadObj.pause = setTimeout; srcObj.pause(() => {}, 10); const srcObj2: { pause: any; extra: number } = { pause: vi.fn(), extra: 1 }; const { extra: _e, ...restCopy } = srcObj2; restCopy.pause = setTimeout; srcObj2.pause(() => {}, 10); const srcArr: any[] = [vi.fn()]; const spreadArr = [...srcArr]; spreadArr[0] = setTimeout; srcArr[0](() => {}, 10); const srcArr2: any[] = [vi.fn(), vi.fn()]; const [, ...restArrCopy] = srcArr2; restArrCopy[0] = setTimeout; srcArr2[1](() => {}, 10); const fake = vi.fn(); const [, ...exactTail] = [fake, setTimeout]; const [safeExact1] = [fake]; safeExact1(() => {}, 10); const [, ...exactEmpty] = [setTimeout]; const [safeExact2] = [...exactEmpty, fake]; safeExact2(() => {}, 10); const [, ...sameLenEmpty] = flag ? [setTimeout] : [fake]; const [safeExact3] = [...sameLenEmpty, fake]; safeExact3(() => {}, 10); const exactCopy = [...exactTail]; exactCopy[0] = fake; const [safeExact4] = exactCopy; safeExact4(() => {}, 10); }",
+            "export async function restExcludedSafe() { const { setTimeout: _st, ...withoutSetTimeout } = tpRest; await (withoutSetTimeout as any).setTimeout(10); const { pause: _p, ...restSafeObj } = { pause: sleep, other: async () => {} }; await (restSafeObj as any).pause(10); const [_first, ...restSafeArr] = [sleep, async () => {}]; await restSafeArr[0](10); }",
+            'export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const safeCoalesceObj = { fn: vi.fn() }; safeCoalesceObj.fn ??= setTimeout; safeCoalesceObj.fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); const spreadOverriddenBase = { setTimeout: () => {}, ...spreadOverride }; spreadOverriddenBase.setTimeout(() => {}, 1); const k = "setTimeout"; const computedOverride = { ...globalThis, [k]: vi.fn() }; computedOverride[k](() => {}, 1); const computedMethodOverride = { ...globalThis, [k]() {} }; computedMethodOverride[k](() => {}, 1); const { schedule: methodSchedule = setTimeout } = { schedule() {} }; methodSchedule(() => {}, 1); const fake = { ...globalThis, setTimeout() {} }; fake.setTimeout(() => {}, 1); function fakeSchedule() {} const { schedule: fnSchedule = setTimeout } = { schedule: fakeSchedule }; fnSchedule(() => {}, 1); let fn2: any = fakeSchedule; fn2 ??= setTimeout; fn2(() => {}, 1); const selfFn = function namedDouble() { const { schedule: selfSchedule = setTimeout } = { schedule: namedDouble }; selfSchedule(() => {}, 1); }; void selfFn; let keptOpts: any = { schedule: vi.fn() }; beforeEach(() => { keptOpts = { schedule: vi.fn() }; }); const { schedule: keptSchedule = setTimeout } = keptOpts; keptSchedule(() => {}, 1); }',
+            "// setTimeout(() => {}, 50)",
+            "/* setInterval(() => {}, 100) */",
+            'const childCode = "setTimeout(() => {}, 30000); setInterval(() => {}, 1000);";',
+            'const sh = `exec node -e "setInterval(() => {}, 1000)"`;',
+            "await paceResizeStep(8);",
+            'await withControlDeadline(exited, 5000, "shutdown");',
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("direct sleep checker: $name", ({ entries, expected }) => {
+    expect(findDirectSleepViolations(entries)).toEqual(expected);
+  });
+
+  it("requires a specific inline justification on any biome-ignore suppression", () => {
+    expect(allCodeFiles.some((entry) => entry.rel === "vitest.config.ts")).toBe(true);
+    expect(findUnjustifiedSuppressions(allCodeFiles)).toEqual([]);
+    expect(
+      findUnjustifiedSuppressions([
+        {
+          rel: "src/ui/Bad.tsx",
+          text: [
+            "// biome-ignore lint/correctness/useExhaustiveDependencies",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: skip",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: needed",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: TODO later",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: FIXME: clean up soon",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: temporary workaround",
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: disable lint for now",
+            "export const x = 1;",
+          ].join("\n"),
+        },
+        {
+          rel: "vitest.config.ts",
+          text: ["// biome-ignore lint/correctness/noUnusedVariables: TODO later", "export default {};"].join("\n"),
+        },
+        {
+          rel: "src/ui/Good.tsx",
+          text: [
+            "// biome-ignore lint/correctness/useExhaustiveDependencies: intentional mount-only subscription to stable ref",
+            'const fixtureText = "// biome-ignore lint/correctness/noUnusedVariables: skip";',
+            "export const y = fixtureText;",
+          ].join("\n"),
+        },
+      ]),
+    ).toEqual([
+      "src/ui/Bad.tsx -> unjustified biome-ignore (missing reason)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (skip)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (needed)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (TODO later)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (FIXME: clean up soon)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (temporary workaround)",
+      "src/ui/Bad.tsx -> unjustified biome-ignore (disable lint for now)",
+      "vitest.config.ts -> unjustified biome-ignore (TODO later)",
+    ]);
+  });
+
+  it("keeps preset: none with all five targeted Biome rules enabled globally and exercises violations and valid fixtures", () => {
+    const biomeConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "biome.json"), "utf8")) as {
+      linter?: { rules?: Record<string, unknown> };
+      overrides?: unknown[];
+    };
+    const rules = biomeConfig.linter?.rules ?? {};
+    expect(rules.preset).toBe("none");
+    expect((rules.nursery as Record<string, unknown> | undefined)?.noFloatingPromises).toBe("error");
+    const correctness = (rules.correctness as Record<string, unknown> | undefined) ?? {};
+    expect(correctness.noUnusedImports).toBe("error");
+    expect(correctness.noUnusedVariables).toBe("error");
+    expect(correctness.useHookAtTopLevel).toBe("error");
+    expect(correctness.useExhaustiveDependencies).toBe("error");
+    expect(biomeConfig.overrides ?? []).toEqual([]);
+
+    const biomeBin = path.join(REPO_ROOT, "node_modules", "@biomejs", "biome", "bin", "biome");
+    const runBiomeDir = (fixtureFiles: Record<string, string>) => {
+      const dir = tmpDir("sgy-biome-rules-");
+      fs.copyFileSync(path.join(REPO_ROOT, "biome.json"), path.join(dir, "biome.json"));
+      for (const [rel, content] of Object.entries(fixtureFiles)) {
+        const abs = path.join(dir, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, content, "utf8");
+      }
+      return spawnSync(process.execPath, [biomeBin, "lint"], { cwd: dir, encoding: "utf8" });
+    };
+
+    const badResult = runBiomeDir({
+      "src/ui/PromptInput.tsx": [
+        'import { useEffect } from "react";',
+        "export function PreviouslyScoped({ value }: { value: number }) {",
+        "  useEffect(() => { console.log(value); }, []);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/ui/DiffOverlay.tsx": [
+        'import { useEffect } from "react";',
+        "export function GloballyCovered({ folder }: { folder: string }) {",
+        "  useEffect(() => { console.log(folder); }, []);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/ui/violations.tsx": [
+        'import fs from "node:fs";',
+        'import { useState } from "react";',
+        "export function Violations({ flag }: { flag: boolean }) {",
+        "  const unused = 1;",
+        "  if (flag) { useState(0); }",
+        "  Promise.resolve(1);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+    });
+    expect(badResult.error).toBeUndefined();
+    expect(badResult.status).not.toBe(0);
+    const badOut = `${badResult.stdout}\n${badResult.stderr}`;
+    expect(badOut).toMatch(/PromptInput\.tsx[\s\S]*useExhaustiveDependencies/);
+    expect(badOut).toMatch(/DiffOverlay\.tsx[\s\S]*useExhaustiveDependencies/);
+    expect(badOut).toMatch(/lint\/correctness\/noUnusedImports/);
+    expect(badOut).toMatch(/lint\/correctness\/noUnusedVariables/);
+    expect(badOut).toMatch(/lint\/correctness\/useHookAtTopLevel/);
+    expect(badOut).toMatch(/lint\/nursery\/noFloatingPromises/);
+
+    const goodResult = runBiomeDir({
+      "src/ui/PromptInput.tsx": [
+        'import { useEffect } from "react";',
+        "export function PreviouslyScoped({ value }: { value: number }) {",
+        "  useEffect(() => { console.log(value); }, [value]);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/ui/DiffOverlay.tsx": [
+        'import { useEffect } from "react";',
+        "export function GloballyCovered({ folder }: { folder: string }) {",
+        "  useEffect(() => { console.log(folder); }, [folder]);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/ui/valid.tsx": [
+        'import path from "node:path";',
+        'import { useState } from "react";',
+        "export function Valid() {",
+        '  let label = path.basename("/a/b");',
+        "  const [count] = useState(0);",
+        "  void Promise.resolve(count);",
+        "  return `${label}:${count}`;",
+        "}",
+      ].join("\n"),
+    });
+    expect(goodResult.error).toBeUndefined();
+    expect(goodResult.status).toBe(0);
+  });
+
+  it("matches every coverage group glob in vitest.config.ts to real src files and fails a below-floor group despite green global coverage", async () => {
+    const configMod = (await import(pathToFileURL(path.join(REPO_ROOT, "vitest.config.ts")).href)) as {
+      default: {
+        test: {
+          coverage: {
+            exclude?: string[];
+            thresholds: Record<string, number | Record<string, number>>;
+          };
+        };
+      };
+    };
+    const coverage = configMod.default.test.coverage;
+    expect(coverage.exclude).toEqual(["src/mascot/model-art.generated.ts"]);
+
+    const thresholds = coverage.thresholds;
+    expect(thresholds.lines).toBeGreaterThanOrEqual(94.56);
+    expect(thresholds.branches).toBeGreaterThanOrEqual(87.64);
+    expect(thresholds.functions).toBeGreaterThanOrEqual(94.76);
+    expect(thresholds.statements).toBeGreaterThanOrEqual(93.64);
+
+    const srcDir = path.join(REPO_ROOT, "src");
+    const srcFiles = fs
+      .readdirSync(srcDir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => `src/${path.relative(srcDir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/")}`)
+      .filter((rel) => rel !== "src/mascot/model-art.generated.ts");
+
+    const groupEntries = Object.entries(thresholds).filter(
+      (entry): entry is [string, Record<string, number>] => typeof entry[1] === "object" && entry[1] !== null,
+    );
+    expect(groupEntries.length).toBeGreaterThanOrEqual(10);
+
+    const matchedByAnyGroup = new Set<string>();
+    for (const [glob, groupFloor] of groupEntries) {
+      expect(groupFloor.branches, `${glob} branch floor`).toBeGreaterThanOrEqual(85);
+      const matches = srcFiles.filter((rel) => path.posix.matchesGlob(rel, glob));
+      expect(matches.length, `${glob} must match real files`).toBeGreaterThan(0);
+      for (const match of matches) matchedByAnyGroup.add(match);
+    }
+
+    const uncoveredTsFiles = srcFiles.filter((rel) => rel.endsWith(".ts") && !matchedByAnyGroup.has(rel));
+    expect(uncoveredTsFiles).toEqual([]);
+    for (const required of [
+      "src/cli.ts",
+      "src/cli-args.ts",
+      "src/react-runtime.ts",
+      "src/ui/chat-markdown-parse.ts",
+      "src/ui/windowed-list.ts",
+      "src/ui/prompt-window-layout.ts",
+      "src/types/acp.ts",
+    ]) {
+      expect(matchedByAnyGroup.has(required), `${required} must belong to a coverage group`).toBe(true);
+    }
+
+    const dir = tmpDir("sgy-cov-group-floor-");
+    const writeFixture = (rel: string, content: string) => {
+      const abs = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content, "utf8");
+    };
+    writeFixture(
+      "src/high/covered.ts",
+      [
+        "export function classify(n: number): string {",
+        '  if (n === 0) return "z";',
+        '  if (n === 1) return "a";',
+        '  if (n === 2) return "b";',
+        '  if (n === 3) return "c";',
+        '  if (n === 4) return "d";',
+        '  if (n === 5) return "e";',
+        '  if (n === 6) return "f";',
+        '  if (n === 7) return "g";',
+        '  if (n === 8) return "h";',
+        '  if (n === 9) return "i";',
+        '  return "other";',
+        "}",
+      ].join("\n"),
+    );
+    writeFixture("src/low/uncovered.ts", 'export function gate(flag: boolean): string { return flag ? "yes" : "no"; }');
+    writeFixture("src/types/only.ts", "export interface OnlyType { readonly id: string; }\n");
+    writeFixture(
+      "tests/fixture.test.ts",
+      [
+        'import { describe, expect, it } from "vitest";',
+        'import { classify } from "../src/high/covered.ts";',
+        'import { gate } from "../src/low/uncovered.ts";',
+        'import type { OnlyType } from "../src/types/only.ts";',
+        'describe("fixture", () => {',
+        '  it("keeps aggregate green while src/low misses its branch floor", () => {',
+        "    for (let i = 0; i <= 10; i++) expect(classify(i)).toBeTruthy();",
+        '    expect(gate(true)).toBe("yes");',
+        '    const item: OnlyType = { id: "ok" };',
+        '    expect(item.id).toBe("ok");',
+        "  });",
+        "});",
+      ].join("\n"),
+    );
+    writeFixture(
+      "vitest.config.mjs",
+      [
+        "export default {",
+        "  test: {",
+        '    environment: "node",',
+        '    include: ["tests/**/*.test.ts"],',
+        "    coverage: {",
+        '      provider: "v8",',
+        '      include: ["src/**/*.ts"],',
+        '      reporter: ["text-summary"],',
+        "      thresholds: {",
+        "        lines: 85,",
+        "        branches: 85,",
+        "        functions: 85,",
+        "        statements: 85,",
+        '        "src/high/**/*.ts": { lines: 90, branches: 90, functions: 90, statements: 90 },',
+        '        "src/low/**/*.ts": { lines: 85, branches: 85, functions: 85, statements: 85 },',
+        '        "src/types/**/*.ts": { lines: 85, branches: 85, functions: 85, statements: 85 },',
+        "      },",
+        "    },",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+
+    const vitestBin = path.join(REPO_ROOT, "node_modules", "vitest", "vitest.mjs");
+    const run = spawnSync(
+      process.execPath,
+      [vitestBin, "run", "--coverage", "--root", dir, "--config", path.join(dir, "vitest.config.mjs")],
+      { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.status).not.toBe(0);
+    const out = `${run.stdout}\n${run.stderr}`;
+    expect(out).toContain('ERROR: Coverage for branches (50%) does not meet "src/low/**/*.ts" threshold (85%)');
+    expect(out).not.toMatch(/does not meet global threshold/);
+    expect(out).not.toContain('"src/high/**/*.ts"');
+    expect(out).not.toContain('"src/types/**/*.ts"');
   });
 });
 

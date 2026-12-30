@@ -11,7 +11,7 @@ import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { SLASH_DRAFT_HINT, useAgentsDraft } from "../../src/ui/app/use-agents-draft.js";
 import { SessionsOverlay } from "../../src/ui/app/SessionsOverlay.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { renderTty, waitForFrame } from "../helpers/ui.js";
+import { flushMicrotasks, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 import { AgentsDraftBar } from "../../src/ui/AgentsDraftBar.js";
 import { AgentsHeader } from "../../src/ui/AgentsHeader.js";
 import { AgentsSessionList } from "../../src/ui/AgentsSessionList.js";
@@ -25,7 +25,6 @@ import {
 import { QUOTA_STALE_MS, formatAgentsGeminiQuotaLine } from "../../src/ui/quota-format.js";
 import type { QuotaBucket, QuotaViewState } from "../../src/acp/quota.js";
 import { Box } from "ink";
-import { pressEsc } from "../helpers/ui.js";
 
 const DOWN = "\u001b[B";
 const UP = "\u001b[A";
@@ -99,10 +98,13 @@ async function mountSwitcher(props: SwitcherProps) {
 }
 
 async function pressEscKey(instance: ReturnType<typeof render>, fake = false) {
+  if (!fake) {
+    await pressEsc(instance.stdin);
+    return;
+  }
   await act(async () => {
     instance.stdin.write(ESC);
-    if (fake) await vi.advanceTimersByTimeAsync(60);
-    else await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.advanceTimersByTimeAsync(60);
   });
 }
 
@@ -1281,8 +1283,8 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
       for (const key of keys) {
         await act(async () => {
           tty.stdin.write(key);
-          await new Promise((resolve) => setTimeout(resolve, 30));
         });
+        await flushMicrotasks();
       }
     };
     const requests = (method: string, sessionId: string) =>
@@ -1292,7 +1294,11 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
       return waitForFrame(tty.getLastFrame, (f) => f.includes("+ New session"));
     };
     const highlight = async (title: string) => {
-      for (let i = 0; i < 10 && !tty.getLastFrame().includes(`› ${title}`); i += 1) await press(DOWN);
+      for (let i = 0; i < 10 && !tty.getLastFrame().includes(`› ${title}`); i += 1) {
+        const before = tty.getLastFrame();
+        await press(DOWN);
+        await waitForFrame(tty.getLastFrame, (f) => f !== before);
+      }
       expect(tty.getLastFrame()).toContain(`› ${title}`);
     };
 
@@ -1314,7 +1320,9 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
 
     await press(UP, UP, UP);
     await highlight("Waiting chat");
-    await press(CTRL_X, CTRL_X);
+    await press(CTRL_X);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Ctrl+X again"));
+    await press(CTRL_X);
     await vi.waitFor(() => expect(requests("session/close", waiting)).toHaveLength(1));
     await vi.waitFor(() => expect(store.getSession(waiting)).toBeUndefined());
 
@@ -1560,8 +1568,10 @@ describe("Agents view input, scrolling and loading", () => {
       await act(async () => {
         view.release();
       });
-      await new Promise((r) => setTimeout(r, 50));
+      await vi.waitFor(() => expect(view.store.getSession(sid("persisted-1"))).toBeDefined());
+      await flushMicrotasks();
       expect(view.store.getActiveSession()?.sessionId).toBe(view.liveId);
+      expect(view.server.invariantErrors).toEqual([]);
     } finally {
       await view.client.stop();
     }

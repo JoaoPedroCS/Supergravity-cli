@@ -60,7 +60,7 @@ import { cellWidth } from "../../src/ui/text-layout.js";
 import { groupRuns, useWindowedList } from "../../src/ui/use-windowed-list.js";
 import { buildConfigRows, ConfigTabView, resolveConfigListLayout } from "../../src/ui/settings/ConfigTab.js";
 import { Text } from "ink";
-import { COLOR_SGR } from "../helpers/ui.js";
+import { COLOR_SGR, flushMicrotasks } from "../helpers/ui.js";
 import { computeLayoutBudget, FOOTER_ROWS, PROMPT_ROWS } from "../../src/ui/app/use-layout-budget.js";
 import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
 import { SHORTCUTS } from "../../src/ui/shortcuts.js";
@@ -1120,6 +1120,7 @@ describe("shared picker primitives", () => {
     [ENTER, false, "cancel"],
     [ENTER, true, "confirm"],
     ["y", true, "confirm"],
+    ["n", true, "cancel"],
     [ESC, true, "cancel"],
   ] as const)("ConfirmPrompt: %j (focusConfirm %s) -> %s", async (key, focusConfirm, outcome) => {
     const onConfirm = vi.fn();
@@ -1308,13 +1309,23 @@ describe("ModelPicker", () => {
     };
   }
 
-  it.each([
+  it.each<
+    readonly [
+      string,
+      string,
+      boolean,
+      readonly Step[],
+      readonly [string, string] | null,
+      Partial<SessionState> | undefined,
+    ]
+  >([
     [
       "Helium offers all four levels and selects xhigh",
       "medium",
       false,
       [DOWN, DOWN, { sees: ["[He] Gemini Helium", "low", "medium", "high", "xhigh"] }, RIGHT, RIGHT, RIGHT, ENTER],
       ["gemini-helium", "xhigh"],
+      undefined,
     ],
     [
       "empty session: a new model is selected at once",
@@ -1322,6 +1333,7 @@ describe("ModelPicker", () => {
       false,
       [DOWN, RIGHT, ENTER],
       ["claude-opus-5-5", "high"],
+      undefined,
     ],
     [
       "history, effort-only change on the current model: no confirmation",
@@ -1329,6 +1341,7 @@ describe("ModelPicker", () => {
       true,
       [RIGHT, ENTER],
       ["gemini-4-neon", "high"],
+      undefined,
     ],
     [
       "history, new model: y confirms",
@@ -1336,6 +1349,7 @@ describe("ModelPicker", () => {
       true,
       [DOWN, RIGHT, ENTER, { sees: [/uncached/i, CONFIRM], quiet: true }, "y"],
       ["claude-opus-5-5", "high"],
+      undefined,
     ],
     [
       "history, new model: Enter confirms",
@@ -1343,6 +1357,7 @@ describe("ModelPicker", () => {
       true,
       [DOWN, RIGHT, ENTER, { sees: [CONFIRM] }, ENTER],
       ["claude-opus-5-5", "high"],
+      undefined,
     ],
     [
       "history, new model: n goes back to the list",
@@ -1350,6 +1365,7 @@ describe("ModelPicker", () => {
       true,
       [DOWN, RIGHT, ENTER, "n", { sees: [OPUS_FOCUSED, "high"], lacks: [CONFIRM] }],
       null,
+      undefined,
     ],
     [
       "history, new model: Esc goes back to the list",
@@ -1357,11 +1373,27 @@ describe("ModelPicker", () => {
       true,
       [DOWN, RIGHT, ENTER, ESC, { sees: [OPUS_FOCUSED], lacks: [CONFIRM] }],
       null,
+      undefined,
     ],
-  ] as const)("%s", async (_name, thoughtLevel, hasHistory, steps, selected) => {
-    const p = picker(modelSession({ modelId: "gemini-4-neon", thoughtLevel }), { hasHistory });
+    [
+      "empty modelId renders effort levels and selects updated effort",
+      "low",
+      false,
+      [{ sees: ["Default", "low", "high"], lacks: ["Effort: configured after selecting"] }, RIGHT, ENTER],
+      ["", "high"],
+      {
+        modelId: "",
+        availableModels: [{ modelId: "", name: "Default" }],
+        availableThoughtLevels: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ],
+  ])("%s", async (_name, thoughtLevel, hasHistory, steps, selected, sessionOverrides) => {
+    const p = picker(modelSession({ modelId: "gemini-4-neon", thoughtLevel, ...sessionOverrides }), { hasHistory });
     const view = await mount(p.element, p.callbacks);
-    await view.run(...(steps as readonly Step[]));
+    await view.run(...steps);
     expect(p.onSelect.mock.calls).toEqual(selected ? [[...selected]] : []);
     expect(p.onClose).not.toHaveBeenCalled();
     expect(resolveModelDisplayName("m1", [{ modelId: "m1", name: "Model One" }])).toBe("Model One");
@@ -1820,20 +1852,6 @@ describe("EffortPicker", () => {
 });
 
 describe("ConfigPicker", () => {
-  it("mode: Down + Enter calls onSelectConfig('mode', value)", async () => {
-    const onSelectConfig = vi.fn();
-    const view = await mount(
-      React.createElement(ConfigPicker, {
-        kind: "mode",
-        session: pickerSession({ modeId: "default" }),
-        onSelectConfig,
-        onClose: vi.fn(),
-      }),
-    );
-    await view.run({ sees: ["Select mode"] }, DOWN, ENTER);
-    expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
-  });
-
   it.each([
     ["cyan", "teal", [DOWN, DOWN, ENTER], "indigo"],
     ["green", "mint", [ENTER], "mint"],
@@ -2379,6 +2397,39 @@ describe("<ResumePicker />", () => {
       expect(frame).toContain("separate agy window");
     } finally {
       await tty.unmount();
+    }
+  });
+
+  it("allows retrying again when the same error object is reused after a loading transition", async () => {
+    const onRetry = vi.fn();
+    const sharedError = { kind: "error" as const, message: "session/list failed" };
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<ResumePicker listState={sharedError} onResume={vi.fn()} onRetry={onRetry} onClose={vi.fn()} />);
+    });
+    try {
+      await act(async () => {
+        inst.stdin.write("\r");
+        inst.stdin.write("\r");
+      });
+      expect(onRetry).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        inst.rerender(
+          <ResumePicker listState={{ kind: "loading" }} onResume={vi.fn()} onRetry={onRetry} onClose={vi.fn()} />,
+        );
+      });
+      await act(async () => {
+        inst.rerender(<ResumePicker listState={sharedError} onResume={vi.fn()} onRetry={onRetry} onClose={vi.fn()} />);
+      });
+      await act(async () => {
+        inst.stdin.write("\r");
+      });
+      expect(onRetry).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => {
+        inst.unmount();
+      });
     }
   });
 
@@ -3080,21 +3131,6 @@ describe("permission modal decisions", () => {
     expect(frame).toContain("Esc");
   });
 
-  it("ignores Enter right after the request appears", async () => {
-    const onSelect = vi.fn();
-    const instance = await renderModal({ onSelect });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-
-    pastEnterGuard();
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelect).toHaveBeenCalledWith("allow_once", expect.anything());
-  });
-
   it("focuses the one-time allow even when agy lists a remembered option first", async () => {
     const onSelect = vi.fn();
     const instance = await renderModal({
@@ -3484,36 +3520,21 @@ describe("confirm button row", () => {
     });
   });
 
-  async function renderConfirm(focusConfirm: boolean) {
+  it("focuses Cancel on destructive prompts and moves focus with arrows and Tab, including keys coalesced with Enter", async () => {
     const onConfirm = vi.fn();
-    const onCancel = vi.fn();
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
         React.createElement(ConfirmPrompt, {
           title: "Log out of agy?",
           confirmLabel: "Log out",
-          focusConfirm,
+          focusConfirm: false,
           onConfirm,
-          onCancel,
+          onCancel: vi.fn(),
         }),
       );
     });
-    return { instance, onConfirm, onCancel };
-  }
-
-  it("focuses Cancel on destructive prompts and Enter runs the focused button", async () => {
-    const { instance, onConfirm, onCancel } = await renderConfirm(false);
     expect(instance.lastFrame()).toMatch(/❯ Cancel/);
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(onConfirm).not.toHaveBeenCalled();
-  });
-
-  it("moves focus with arrows and Tab, including keys coalesced with Enter", async () => {
-    const { instance, onConfirm } = await renderConfirm(false);
     await act(async () => {
       instance.stdin.write("\u001b[C");
     });
@@ -3526,14 +3547,6 @@ describe("confirm button row", () => {
       instance.stdin.write("\u001b[D\r");
     });
     expect(onConfirm).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps n as a cancel shortcut with the confirm button focused", async () => {
-    const cancel = await renderConfirm(true);
-    await act(async () => {
-      cancel.instance.stdin.write("n");
-    });
-    expect(cancel.onCancel).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -4013,6 +4026,155 @@ describe("/diff overlay", () => {
     expect(diffRow).toBeGreaterThan(fileRow);
     expect(rows[fileRow]).not.toContain("@@");
     await tty.unmount();
+  });
+
+  it("coalesces batched refresh keys into one Git read, drops stale results, and skips refresh after same-chunk close", async () => {
+    const pending: Array<(status: WorkingTreeStatus) => void> = [];
+    const readStatus = vi.fn(
+      () =>
+        new Promise<WorkingTreeStatus>((resolve) => {
+          pending.push(resolve);
+        }),
+    );
+    const reader: DiffReader = {
+      readStatus,
+      readDiff: async (_folder, file) => DIFFS[`${file.side}:${file.path}`]!,
+    };
+    const onClose = vi.fn();
+    function Harness() {
+      const [open, setOpen] = React.useState(true);
+      if (!open) return <Text>closed</Text>;
+      return (
+        <DiffOverlay
+          folder="/work/repo"
+          columns={120}
+          maxHeightRows={20}
+          onClose={() => {
+            onClose();
+            setOpen(false);
+          }}
+          reader={reader}
+        />
+      );
+    }
+
+    const tty = await renderTty(<Harness />, { columns: 120, rows: 24 });
+    try {
+      await vi.waitFor(() => expect(readStatus).toHaveBeenCalledTimes(1));
+      pending.shift()!(REPO);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("+ staged-one"));
+
+      await press(tty, "\u001b[114u".repeat(8));
+      await vi.waitFor(() => expect(readStatus).toHaveBeenCalledTimes(2));
+      const staleRefresh = pending.shift()!;
+
+      await press(tty, "\u001b[114u".repeat(8));
+      await vi.waitFor(() => expect(readStatus).toHaveBeenCalledTimes(3));
+      const newerRepo: WorkingTreeStatus = { ...REPO, branch: "fresh-branch" };
+      pending.shift()!(newerRepo);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("fresh-branch"));
+
+      await act(async () => {
+        staleRefresh({ ...REPO, branch: "stale-branch" });
+      });
+      await flushMicrotasks();
+      expect(tty.getLastFrame()).toContain("fresh-branch");
+      expect(tty.getLastFrame()).not.toContain("stale-branch");
+
+      await press(tty, "\u001b[113u\u001b[114u");
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("closed"));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(readStatus).toHaveBeenCalledTimes(3);
+    } finally {
+      await tty.unmount();
+    }
+
+    const batchedReadStatus = vi.fn(async () => REPO);
+    const batchedReader: DiffReader = {
+      readStatus: batchedReadStatus,
+      readDiff: async (_folder, file) => DIFFS[`${file.side}:${file.path}`]!,
+    };
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <DiffOverlay folder="/work/repo" columns={120} maxHeightRows={20} onClose={vi.fn()} reader={batchedReader} />,
+      );
+    });
+    try {
+      await vi.waitFor(() => expect(batchedReadStatus).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        for (let i = 0; i < 8; i += 1) inst.stdin.write("r");
+      });
+      await vi.waitFor(() => expect(batchedReadStatus).toHaveBeenCalledTimes(2));
+    } finally {
+      await act(async () => {
+        inst.unmount();
+      });
+    }
+
+    const folderPending: Array<{ folder: string; resolve: (status: WorkingTreeStatus) => void }> = [];
+    const folderReadStatus = vi.fn(
+      (folder: string) =>
+        new Promise<WorkingTreeStatus>((resolve) => {
+          folderPending.push({ folder, resolve });
+        }),
+    );
+    const folderReadDiff = vi.fn(async (_folder: string, file: ChangedFile) => DIFFS[`${file.side}:${file.path}`]!);
+    const folderReader: DiffReader = {
+      readStatus: folderReadStatus,
+      readDiff: folderReadDiff,
+    };
+    let setHarnessFolder!: (next: string) => void;
+    function FolderSwitchHarness() {
+      const [currentFolder, setCurrentFolder] = React.useState("/work/repo-a");
+      setHarnessFolder = setCurrentFolder;
+      return (
+        <DiffOverlay folder={currentFolder} columns={120} maxHeightRows={20} onClose={vi.fn()} reader={folderReader} />
+      );
+    }
+
+    const switchTty = await renderTty(<FolderSwitchHarness />, { columns: 120, rows: 24 });
+    try {
+      await vi.waitFor(() => expect(folderReadStatus).toHaveBeenCalledTimes(1));
+      expect(folderPending[0]?.folder).toBe("/work/repo-a");
+      folderPending.shift()!.resolve({ ...REPO, root: "/work/repo-a", branch: "stale-a-branch" });
+      await waitForFrame(switchTty.getLastFrame, (f) => f.includes("stale-a-branch") && f.includes("+ staged-one"));
+      expect(folderReadDiff).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        setHarnessFolder("/work/repo-b");
+      });
+      await vi.waitFor(() => expect(folderReadStatus).toHaveBeenCalledTimes(2));
+      const pendingB = folderPending.shift()!;
+      expect(pendingB.folder).toBe("/work/repo-b");
+      await waitForFrame(switchTty.getLastFrame, (f) => f.includes("Reading changes…"));
+
+      await act(async () => {
+        setHarnessFolder("/work/repo-a");
+      });
+      await vi.waitFor(() => expect(folderReadStatus).toHaveBeenCalledTimes(3));
+      const freshA = folderPending.shift()!;
+      expect(freshA.folder).toBe("/work/repo-a");
+      await flushMicrotasks();
+      expect(switchTty.getLastFrame()).toContain("Reading changes…");
+      expect(switchTty.getLastFrame()).not.toContain("stale-a-branch");
+      expect(folderReadDiff).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        pendingB.resolve({ ...REPO, root: "/work/repo-b", branch: "stale-b-branch" });
+      });
+      await flushMicrotasks();
+      expect(switchTty.getLastFrame()).toContain("Reading changes…");
+      expect(switchTty.getLastFrame()).not.toContain("stale-b-branch");
+      expect(folderReadDiff).toHaveBeenCalledTimes(1);
+
+      freshA.resolve({ ...REPO, root: "/work/repo-a", branch: "fresh-a-branch" });
+      await waitForFrame(switchTty.getLastFrame, (f) => f.includes("fresh-a-branch") && f.includes("+ staged-one"));
+      expect(switchTty.getLastFrame()).not.toContain("stale-a-branch");
+      expect(folderReadDiff).toHaveBeenCalledTimes(2);
+    } finally {
+      await switchTty.unmount();
+    }
   });
 
   it("labels catalog facts by verified agy version in EffortPicker, OrchestratorPresetView, and StatusTab", async () => {

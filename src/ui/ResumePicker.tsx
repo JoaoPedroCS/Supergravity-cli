@@ -66,10 +66,12 @@ export function ResumePicker({
   const { rows: effectiveRows, columns: effectiveColumns } = useTerminalSize(columns, rows);
   const rowWidth = Math.max(10, effectiveColumns - 6);
   const [query, readQuery, setQuery] = useChunkSafeState(filter?.trim() ?? "");
-  const retryPendingRef = useRef(false);
+  const retriedStateRef = useRef<ResumeListState | null>(null);
   useEffect(() => {
-    retryPendingRef.current = false;
-  }, [listState]);
+    if (listState.kind !== "error") {
+      retriedStateRef.current = null;
+    }
+  }, [listState.kind]);
 
   const pastSessions = listState.kind === "populated" ? listState.sessions : [];
 
@@ -133,8 +135,8 @@ export function ResumePicker({
     const isEnter = key.return || PURE_ENTER_RE.test(input);
     const isCtrlR = Boolean(key.ctrl && input.toLowerCase() === "r");
     if (listState.kind === "error" && (isEnter || isCtrlR)) {
-      if (!retryPendingRef.current) {
-        retryPendingRef.current = true;
+      if (retriedStateRef.current !== listState) {
+        retriedStateRef.current = listState;
         onRetry?.();
       }
       return;

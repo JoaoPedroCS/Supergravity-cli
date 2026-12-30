@@ -38,3 +38,31 @@ export function withPlatform<T>(platform: NodeJS.Platform, fn: () => T): T {
 export function gitEnvFor(dir: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return { ...base, GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(dir)) };
 }
+
+export function armProcessKillDeadline(
+  child: { exitCode: number | null; signalCode: NodeJS.Signals | null; kill: (signal?: NodeJS.Signals) => boolean },
+  options: { timeoutMs: number; signal?: NodeJS.Signals; graceKillMs?: number; onTimeout?: () => void },
+): () => void {
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  const timer = setTimeout(() => {
+    try {
+      child.kill(options.signal ?? "SIGTERM");
+    } catch {}
+    if (options.graceKillMs !== undefined) {
+      graceTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }
+      }, options.graceKillMs);
+      graceTimer.unref?.();
+    }
+    options.onTimeout?.();
+  }, options.timeoutMs);
+  timer.unref?.();
+  return () => {
+    clearTimeout(timer);
+    if (graceTimer !== undefined) clearTimeout(graceTimer);
+  };
+}
