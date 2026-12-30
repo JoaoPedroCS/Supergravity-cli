@@ -2641,7 +2641,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     value: T;
     ownerNode: Node;
     fnDepth: number;
-    branchDepth: number;
+    regionId: number;
     isParam: boolean;
     isRestParam: boolean;
     reassigned: boolean;
@@ -2656,7 +2656,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     kind: "function" | "block";
     ownerNode: Node;
     fnDepth: number;
-    branchDepth: number;
+    regionId: number;
     bindings: Map<string, ScopeEntry<T>>;
     fnDecls?: Map<string, Extract<Node, { type: "FunctionDeclaration" }>>;
   };
@@ -2752,7 +2752,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     name: string,
     value: T,
     hoisted = false,
-    currentBranchDepth = 0,
+    currentRegionId = 0,
     mergeBindings?: (prev: T, next: T) => T,
     paramKind?: "param" | "restParam",
     lazy = false,
@@ -2783,7 +2783,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       } else {
         existing.constString = constString;
       }
-      if (targetScope.branchDepth < currentBranchDepth && mergeBindings) {
+      if (targetScope.regionId !== currentRegionId && mergeBindings) {
         existing.value = mergeBindings(existing.value, value);
       } else if (
         !existing.initialized &&
@@ -2802,7 +2802,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       value,
       ownerNode: targetScope.ownerNode,
       fnDepth: targetScope.fnDepth,
-      branchDepth: targetScope.branchDepth,
+      regionId: targetScope.regionId,
       isParam: paramKind !== undefined,
       isRestParam: paramKind === "restParam",
       reassigned: false,
@@ -2850,8 +2850,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     value: T,
     isSensitive: (value: T) => boolean,
     mergeBindings: (prev: T, next: T) => T,
-    currentFnDepth: number,
-    currentBranchDepth: number,
+    currentRegionId: number,
   ): void {
     for (let i = scopes.length - 1; i >= 0; i -= 1) {
       const scope = scopes[i]!;
@@ -2861,7 +2860,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         entry.reassigned = true;
         entry.constString = undefined;
         if (!entry.initialized) entry.mutatedBeforeInit = true;
-        const crossesBoundary = scope.fnDepth < currentFnDepth || scope.branchDepth < currentBranchDepth;
+        const crossesBoundary = scope.regionId !== currentRegionId;
         entry.value = crossesBoundary ? mergeBindings(entry.value, value) : value;
         return;
       }
@@ -2872,7 +2871,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         value,
         ownerNode: top.ownerNode,
         fnDepth: top.fnDepth,
-        branchDepth: top.branchDepth,
+        regionId: top.regionId,
         isParam: false,
         isRestParam: false,
         reassigned: true,
@@ -2881,8 +2880,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     }
   }
 
-  type DepthContext = { fnDepth: number; branchDepth: number };
-  const ROOT_DEPTH: DepthContext = { fnDepth: 0, branchDepth: 0 };
+  const UNKNOWN_REGION_ID = -1;
   const MAX_ARRAY_OFFSET_SPAN = 64;
 
   interface ObjectCell<B> {
@@ -2891,8 +2889,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     excludedProps: Set<string>;
     arrayLengthMin?: number;
     arrayLengthMax?: number;
-    createdFnDepth: number;
-    createdBranchDepth: number;
+    createdRegionId: number;
     mutated?: boolean;
   }
 
@@ -2919,7 +2916,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     renameBinding: (value: B, label: string) => B;
   }) {
     const createCell = (
-      depth: DepthContext,
+      regionId: number,
       init?: {
         props?: Map<string, B>;
         spreadBases?: B[];
@@ -2933,8 +2930,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       excludedProps: init?.excludedProps ?? new Set(),
       ...(init?.arrayLengthMin !== undefined ? { arrayLengthMin: init.arrayLengthMin } : {}),
       ...(init?.arrayLengthMax !== undefined ? { arrayLengthMax: init.arrayLengthMax } : {}),
-      createdFnDepth: depth.fnDepth,
-      createdBranchDepth: depth.branchDepth,
+      createdRegionId: regionId,
     });
 
     const isSensitive = (value: B, visited?: Set<ObjectCell<B>>): boolean => {
@@ -3060,7 +3056,7 @@ describe("policy static checks over tests/ and biome.json", () => {
     const containerToShape = (value: B, label = "object"): ObjectShape<B> => ({
       kind: "object",
       label,
-      cells: [createCell(ROOT_DEPTH, { spreadBases: [value] })],
+      cells: [createCell(UNKNOWN_REGION_ID, { spreadBases: [value] })],
     });
 
     const mergeBindings = (prev: B, next: B): B => {
@@ -3142,7 +3138,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       operator: string,
       crossesBoundary: boolean,
       rootLabel: string,
-      depth: DepthContext = ROOT_DEPTH,
+      regionId: number = UNKNOWN_REGION_ID,
     ): B => {
       const writeAt = (current: B, pathIndex: number, label: string, weakAbove: boolean): B => {
         const prop = propPath[pathIndex]!;
@@ -3153,7 +3149,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           targetObj = obj;
           resultBinding = current;
         } else {
-          const freshCell = createCell(depth, {
+          const freshCell = createCell(regionId, {
             ...(spec.isContainer(current) ? { spreadBases: [current] } : {}),
           });
           targetObj = { kind: "object", label, cells: [freshCell] };
@@ -3163,8 +3159,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         const shapeIsWeak = weakAbove || targetObj.cells.length !== 1 || Boolean(targetObj.mayBeExternal);
 
         for (const cell of targetObj.cells) {
-          const cellIsWeak =
-            shapeIsWeak || cell.createdFnDepth < depth.fnDepth || cell.createdBranchDepth < depth.branchDepth;
+          const cellIsWeak = shapeIsWeak || cell.createdRegionId !== regionId;
 
           if (pathIndex < propPath.length - 1) {
             const child = resolveCellProperty(cell, prop, label) ?? spec.otherBinding;
@@ -3235,13 +3230,13 @@ describe("policy static checks over tests/ and biome.json", () => {
       value: B | null,
       excludedKeys: ReadonlySet<string>,
       hasDynamicExcluded: boolean,
-      depth: DepthContext = ROOT_DEPTH,
+      regionId: number = UNKNOWN_REGION_ID,
     ): B => {
       if (!value) {
         return spec.makeObject({
           kind: "object",
           label: "rest",
-          cells: [createCell(depth)],
+          cells: [createCell(regionId)],
         });
       }
       const obj = spec.asObject(value);
@@ -3276,24 +3271,24 @@ describe("policy static checks over tests/ and biome.json", () => {
         return spec.makeObject({
           kind: "object",
           label: obj.label,
-          cells: [createCell(depth, { props, spreadBases, excludedProps })],
+          cells: [createCell(regionId, { props, spreadBases, excludedProps })],
         });
       }
       if (spec.isContainer(value)) {
         return spec.makeObject({
           kind: "object",
           label: "rest",
-          cells: [createCell(depth, { spreadBases: [value], excludedProps: new Set(excludedKeys) })],
+          cells: [createCell(regionId, { spreadBases: [value], excludedProps: new Set(excludedKeys) })],
         });
       }
       return spec.makeObject({
         kind: "object",
         label: "rest",
-        cells: [createCell(depth)],
+        cells: [createCell(regionId)],
       });
     };
 
-    const resolveArrayRest = (value: B | null, startIndex: number, depth: DepthContext = ROOT_DEPTH): B => {
+    const resolveArrayRest = (value: B | null, startIndex: number, regionId: number = UNKNOWN_REGION_ID): B => {
       const props = new Map<string, B>();
       let arrayLengthMin: number | undefined;
       let arrayLengthMax: number | undefined;
@@ -3315,14 +3310,14 @@ describe("policy static checks over tests/ and biome.json", () => {
       return spec.makeObject({
         kind: "object",
         label: "array",
-        cells: [createCell(depth, { props, arrayLengthMin, arrayLengthMax })],
+        cells: [createCell(regionId, { props, arrayLengthMin, arrayLengthMax })],
       });
     };
 
     const classifyCompositeExpr = (
       inner: Node,
       classify: (n: Node | null | undefined) => B | null,
-      depth: DepthContext = ROOT_DEPTH,
+      regionId: number = UNKNOWN_REGION_ID,
       scopes?: readonly LexicalScope<B>[],
     ): B | null | undefined => {
       if (inner.type === "ObjectExpression") {
@@ -3455,7 +3450,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         return spec.makeObject({
           kind: "object",
           label: "object",
-          cells: [createCell(depth, { props, spreadBases, excludedProps })],
+          cells: [createCell(regionId, { props, spreadBases, excludedProps })],
         });
       }
       if (inner.type === "ArrayExpression") {
@@ -3482,12 +3477,25 @@ describe("policy static checks over tests/ and biome.json", () => {
           }
         };
 
+        const writeFeasibleEndpoints = (baseOffset: number, val: B | null) => {
+          if (!val || (!isSensitive(val) && spec.asObject(val) === null)) return;
+          writeOffset(curMin + baseOffset, val, false);
+          if (curMax !== undefined && curMax !== curMin) {
+            writeOffset(curMax + baseOffset, val, false);
+          }
+        };
+
         for (const elem of inner.elements) {
           if (!elem) {
             if (curMax !== undefined) {
               if (curMin !== curMax) {
-                for (let off = curMin; off <= curMax; off += 1) {
-                  writeOffset(off, null, false);
+                if (curMax - curMin <= MAX_ARRAY_OFFSET_SPAN) {
+                  for (let off = curMin; off <= curMax; off += 1) {
+                    writeOffset(off, null, false);
+                  }
+                } else {
+                  writeOffset(curMin, null, false);
+                  writeOffset(curMax, null, false);
                 }
               }
               curMax += 1;
@@ -3501,25 +3509,26 @@ describe("policy static checks over tests/ and biome.json", () => {
             if (spreadObj && spreadClass) {
               const range = getArrayLengthRange(spreadObj);
               const numericIndices = collectNumericIndices(spreadObj);
-              if (curMax !== undefined) {
-                if (curMax - curMin <= MAX_ARRAY_OFFSET_SPAN) {
-                  const exactOffset = curMin === curMax;
-                  for (const n of numericIndices) {
-                    const v = resolveProperty(spreadClass, String(n));
-                    if (!v) continue;
-                    for (let off = curMin; off <= curMax; off += 1) {
-                      writeOffset(off + n, v, exactOffset);
-                    }
+              if (curMax !== undefined && curMax - curMin <= MAX_ARRAY_OFFSET_SPAN) {
+                const exactOffset = curMin === curMax;
+                for (const n of numericIndices) {
+                  const v = resolveProperty(spreadClass, String(n));
+                  if (!v) continue;
+                  for (let off = curMin; off <= curMax; off += 1) {
+                    writeOffset(off + n, v, exactOffset);
                   }
-                } else {
-                  curMax = undefined;
+                }
+              } else {
+                for (const n of numericIndices) {
+                  const v = resolveProperty(spreadClass, String(n));
+                  if (!v) continue;
+                  writeFeasibleEndpoints(n, v);
                 }
               }
               if (range !== null) {
                 curMin += range.min;
                 if (curMax !== undefined && range.max !== undefined) {
                   curMax += range.max;
-                  if (curMax - curMin > MAX_ARRAY_OFFSET_SPAN) curMax = undefined;
                 } else {
                   curMax = undefined;
                 }
@@ -3532,19 +3541,22 @@ describe("policy static checks over tests/ and biome.json", () => {
             continue;
           }
           const val = classify(elem);
-          if (curMax !== undefined) {
+          if (curMax !== undefined && curMax - curMin <= MAX_ARRAY_OFFSET_SPAN) {
             const exactOffset = curMin === curMax;
             for (let off = curMin; off <= curMax; off += 1) {
               writeOffset(off, val, exactOffset);
             }
             curMax += 1;
+          } else {
+            writeFeasibleEndpoints(0, val);
+            if (curMax !== undefined) curMax += 1;
           }
           curMin += 1;
         }
         return spec.makeObject({
           kind: "object",
           label: "array",
-          cells: [createCell(depth, { props, arrayLengthMin: curMin, arrayLengthMax: curMax })],
+          cells: [createCell(regionId, { props, arrayLengthMin: curMin, arrayLengthMax: curMax })],
         });
       }
       if (inner.type === "AssignmentExpression") {
@@ -3635,7 +3647,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         node: Node | null | undefined,
         scopes: readonly LexicalScope<T>[],
         resolveFnReturn: (fnNode: Node) => T | null,
-        depth?: DepthContext,
+        regionId?: number,
       ) => T | null;
       resolveProperty: (value: T, propName: string) => T | null;
       writeProperty: (
@@ -3645,15 +3657,15 @@ describe("policy static checks over tests/ and biome.json", () => {
         operator: string,
         crossesBoundary: boolean,
         rootLabel: string,
-        depth?: DepthContext,
+        regionId?: number,
       ) => T;
       resolveObjectRest: (
         value: T | null,
         excludedKeys: ReadonlySet<string>,
         hasDynamicExcluded: boolean,
-        depth?: DepthContext,
+        regionId?: number,
       ) => T;
-      resolveArrayRest: (value: T | null, startIndex: number, depth?: DepthContext) => T;
+      resolveArrayRest: (value: T | null, startIndex: number, regionId?: number) => T;
       renameBinding: (value: T, name: string) => T;
       makeFnBinding?: (name: string, returns: T) => T;
       bindImport: (node: Extract<Node, { type: "ImportDeclaration" }>, scopes: LexicalScope<T>[]) => void;
@@ -3671,19 +3683,21 @@ describe("policy static checks over tests/ and biome.json", () => {
     let lazyResolvingOrder = -1;
     let suppressHooks = false;
     let fnDepth = 0;
-    let branchDepth = 0;
+    let regionId = 0;
+    let nextRegionId = 0;
 
     const pushScope = (kind: "function" | "block", ownerNode: Node) => {
-      scopes.push({ kind, ownerNode, fnDepth, branchDepth, bindings: new Map() });
+      scopes.push({ kind, ownerNode, fnDepth, regionId, bindings: new Map() });
     };
 
     const walkBranch = (node: Node | null | undefined): void => {
       if (!node) return;
-      branchDepth += 1;
+      const prevRegionId = regionId;
+      regionId = ++nextRegionId;
       try {
         walk(node);
       } finally {
-        branchDepth -= 1;
+        regionId = prevRegionId;
       }
     };
 
@@ -3714,25 +3728,25 @@ describe("policy static checks over tests/ and biome.json", () => {
       targetScope: LexicalScope<T>,
       scopeSnapshot: readonly LexicalScope<T>[],
       declFnDepth: number,
-      declBranchDepth: number,
+      declRegionId: number,
       declOrder: number,
     ): void => {
       if (resolvedLazyDecls.has(decl) || resolvingLazyDecls.has(decl)) return;
       resolvingLazyDecls.add(decl);
       const prevScopes = scopes;
       const prevFnDepth = fnDepth;
-      const prevBranchDepth = branchDepth;
+      const prevRegionId = regionId;
       const prevSuppress = suppressHooks;
       const prevLazyScope = lazyResolvingScope;
       const prevLazyOrder = lazyResolvingOrder;
       scopes = [...scopeSnapshot];
       fnDepth = declFnDepth;
-      branchDepth = declBranchDepth;
+      regionId = declRegionId;
       suppressHooks = true;
       lazyResolvingScope = targetScope;
       lazyResolvingOrder = declOrder;
       try {
-        const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn, { fnDepth, branchDepth });
+        const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn, regionId);
         const constString = decl.id.type === "Identifier" ? evalStaticString(decl.init, scopes) : null;
         bindOrAssignPattern(decl.id, initClass, {
           kind: "define",
@@ -3744,7 +3758,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       } finally {
         scopes = prevScopes;
         fnDepth = prevFnDepth;
-        branchDepth = prevBranchDepth;
+        regionId = prevRegionId;
         suppressHooks = prevSuppress;
         lazyResolvingScope = prevLazyScope;
         lazyResolvingOrder = prevLazyOrder;
@@ -3775,7 +3789,7 @@ describe("policy static checks over tests/ and biome.json", () => {
                 value: hooks.otherBinding,
                 ownerNode: fnScope.ownerNode,
                 fnDepth: fnScope.fnDepth,
-                branchDepth: fnScope.branchDepth,
+                regionId: fnScope.regionId,
                 isParam: false,
                 isRestParam: false,
                 reassigned: false,
@@ -3835,7 +3849,7 @@ describe("policy static checks over tests/ and biome.json", () => {
       const currentScope = scopes[scopes.length - 1]!;
       const scopeSnapshot = scopes.slice();
       const declFnDepth = fnDepth;
-      const declBranchDepth = branchDepth;
+      const declRegionId = regionId;
       let declOrder = 0;
 
       const prebindDecl = (stmt: Node) => {
@@ -3867,7 +3881,7 @@ describe("policy static checks over tests/ and biome.json", () => {
                     !resolvingLazyDecls.has(decl) &&
                     (fnDepth > declFnDepth || (lazyResolvingScope === currentScope && order < lazyResolvingOrder))
                   ) {
-                    resolveLazyConstDecl(decl, currentScope, scopeSnapshot, declFnDepth, declBranchDepth, order);
+                    resolveLazyConstDecl(decl, currentScope, scopeSnapshot, declFnDepth, declRegionId, order);
                   }
                 }
               : undefined;
@@ -3877,7 +3891,7 @@ describe("policy static checks over tests/ and biome.json", () => {
                   value: hooks.otherBinding,
                   ownerNode: currentScope.ownerNode,
                   fnDepth: currentScope.fnDepth,
-                  branchDepth: currentScope.branchDepth,
+                  regionId: currentScope.regionId,
                   isParam: false,
                   isRestParam: false,
                   reassigned: false,
@@ -3916,7 +3930,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             pattern.name,
             next,
             mode.hoisted,
-            branchDepth,
+            regionId,
             hooks.mergeBindings,
             mode.paramKind,
             mode.lazy,
@@ -3924,7 +3938,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             hooks.hasMutatedCell,
           );
         } else if (mode.operator === "=") {
-          assignScopeBinding(scopes, pattern.name, next, hooks.isSensitive, hooks.mergeBindings, fnDepth, branchDepth);
+          assignScopeBinding(scopes, pattern.name, next, hooks.isSensitive, hooks.mergeBindings, regionId);
         } else if (mode.operator === "??=") {
           const entry = lookupScopeEntry(scopes, pattern.name);
           if (entry) {
@@ -3936,15 +3950,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           }
           if (hooks.isSensitive(next)) {
             const merged = entry && hooks.isSensitive(entry.value) ? hooks.mergeBindings(entry.value, next) : next;
-            assignScopeBinding(
-              scopes,
-              pattern.name,
-              merged,
-              hooks.isSensitive,
-              hooks.mergeBindings,
-              fnDepth,
-              branchDepth,
-            );
+            assignScopeBinding(scopes, pattern.name, merged, hooks.isSensitive, hooks.mergeBindings, regionId);
           }
         } else {
           const entry = lookupScopeEntry(scopes, pattern.name);
@@ -3954,25 +3960,17 @@ describe("policy static checks over tests/ and biome.json", () => {
           }
           if (hooks.isSensitive(next)) {
             const merged = entry ? hooks.mergeBindings(entry.value, next) : next;
-            assignScopeBinding(
-              scopes,
-              pattern.name,
-              merged,
-              hooks.isSensitive,
-              hooks.mergeBindings,
-              fnDepth,
-              branchDepth,
-            );
+            assignScopeBinding(scopes, pattern.name, merged, hooks.isSensitive, hooks.mergeBindings, regionId);
           }
         }
         return;
       }
       if (pattern.type === "AssignmentPattern") {
-        if (!isLazyMode) walk(pattern.right);
+        if (!isLazyMode) walkBranch(pattern.right);
         const fallback =
           value && (hooks.isSensitive(value) || hooks.isDefined(value))
             ? value
-            : hooks.classifyExpr(pattern.right, scopes, resolveFnReturn, { fnDepth, branchDepth });
+            : hooks.classifyExpr(pattern.right, scopes, resolveFnReturn, regionId);
         const childMode =
           mode.kind === "define" && mode.paramKind
             ? { kind: "define" as const, hoisted: mode.hoisted, ...(mode.lazy ? { lazy: true } : {}) }
@@ -3995,10 +3993,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         for (const prop of pattern.properties) {
           if (prop.type === "RestElement") {
-            const restBinding = hooks.resolveObjectRest(value, excludedKeys, hasDynamicExcluded, {
-              fnDepth,
-              branchDepth,
-            });
+            const restBinding = hooks.resolveObjectRest(value, excludedKeys, hasDynamicExcluded, regionId);
             bindOrAssignPattern(prop.argument, restBinding, childMode);
             continue;
           }
@@ -4018,7 +4013,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           const elem = pattern.elements[i];
           if (!elem) continue;
           if (elem.type === "RestElement") {
-            const restBinding = hooks.resolveArrayRest(value, i, { fnDepth, branchDepth });
+            const restBinding = hooks.resolveArrayRest(value, i, regionId);
             bindOrAssignPattern(elem.argument, restBinding, childMode);
             continue;
           }
@@ -4042,7 +4037,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           const entry = lookupScopeEntry(scopes, memberTarget.rootName);
           if (entry) {
             if (!entry.initialized) entry.mutatedBeforeInit = true;
-            const crossesBoundary = entry.fnDepth < fnDepth || entry.branchDepth < branchDepth;
+            const crossesBoundary = entry.regionId !== regionId;
             entry.value = hooks.writeProperty(
               entry.value,
               memberTarget.path,
@@ -4050,7 +4045,7 @@ describe("policy static checks over tests/ and biome.json", () => {
               mode.operator,
               crossesBoundary,
               memberTarget.rootName,
-              { fnDepth, branchDepth },
+              regionId,
             );
           }
           return;
@@ -4109,6 +4104,8 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         fnDepth += 1;
+        const prevRegionId = regionId;
+        regionId = ++nextRegionId;
         pushScope("function", node);
         const fnScope = scopes[scopes.length - 1]!;
         const fnFrame = { node, returnValue: null as T | null };
@@ -4124,12 +4121,13 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         if (node.type === "ArrowFunctionExpression" && node.body.type !== "BlockStatement") {
           walk(node.body);
-          fnFrame.returnValue = hooks.classifyExpr(node.body, scopes, resolveFnReturn, { fnDepth, branchDepth });
+          fnFrame.returnValue = hooks.classifyExpr(node.body, scopes, resolveFnReturn, regionId);
         } else {
           walkChildren(node, new Set(["id", "params", "key"]));
         }
         functionStack.pop();
         scopes.pop();
+        regionId = prevRegionId;
         fnDepth -= 1;
         if (fnFrame.returnValue && (hooks.isSensitive(fnFrame.returnValue) || hooks.isDefined(fnFrame.returnValue))) {
           fnReturnBindings.set(node, fnFrame.returnValue);
@@ -4158,8 +4156,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         walkChildren(node);
         const currentFn = functionStack[functionStack.length - 1];
         if (currentFn && node.argument) {
-          const retClass =
-            hooks.classifyExpr(node.argument, scopes, resolveFnReturn, { fnDepth, branchDepth }) ?? hooks.otherBinding;
+          const retClass = hooks.classifyExpr(node.argument, scopes, resolveFnReturn, regionId) ?? hooks.otherBinding;
           currentFn.returnValue = currentFn.returnValue
             ? hooks.mergeBindings(currentFn.returnValue, retClass)
             : retClass;
@@ -4193,11 +4190,12 @@ describe("policy static checks over tests/ and biome.json", () => {
       if (node.type === "SwitchCase") {
         if (!suppressHooks) hooks.onEnter?.(node, scopes, resolveFnReturn);
         walk(node.test);
-        branchDepth += 1;
+        const prevRegionId = regionId;
+        regionId = ++nextRegionId;
         try {
           for (const stmt of node.consequent) walk(stmt);
         } finally {
-          branchDepth -= 1;
+          regionId = prevRegionId;
         }
         if (!suppressHooks) hooks.onExit?.(node, scopes);
         return;
@@ -4276,7 +4274,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         for (const decl of node.declarations) {
           if (!suppressHooks) hooks.onEnter?.(decl, scopes, resolveFnReturn);
           walk(decl.init);
-          const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn, { fnDepth, branchDepth });
+          const initClass = hooks.classifyExpr(decl.init, scopes, resolveFnReturn, regionId);
           const constString = isConst && decl.id.type === "Identifier" ? evalStaticString(decl.init, scopes) : null;
           bindOrAssignPattern(decl.id, initClass, {
             kind: "define",
@@ -4296,7 +4294,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           } else {
             walkBranch(node.right);
           }
-          const rhsClass = hooks.classifyExpr(node.right, scopes, resolveFnReturn, { fnDepth, branchDepth });
+          const rhsClass = hooks.classifyExpr(node.right, scopes, resolveFnReturn, regionId);
           bindOrAssignPattern(node.left, rhsClass, { kind: "assign", operator: node.operator });
         } else {
           markPatternReassigned(scopes, node.left);
@@ -4408,7 +4406,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         node: Node | null | undefined,
         scopes: readonly LexicalScope<MockBinding>[],
         resolveFnReturn: (fnNode: Node) => MockBinding | null,
-        depth: DepthContext = ROOT_DEPTH,
+        regionId: number = UNKNOWN_REGION_ID,
       ): MockBinding | null => {
         const inner = unwrapExpr(node);
         if (!inner) return null;
@@ -4423,7 +4421,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (inner.type === "AwaitExpression") {
           const awaited = unwrapExpr(inner.argument);
           if (awaited && (awaited.type === "CallExpression" || awaited.type === "OptionalCallExpression")) {
-            return classifyExpr(awaited, scopes, resolveFnReturn, depth);
+            return classifyExpr(awaited, scopes, resolveFnReturn, regionId);
           }
           return null;
         }
@@ -4437,7 +4435,7 @@ describe("policy static checks over tests/ and biome.json", () => {
           const prop = memberPropName(inner.property, inner.computed, scopes);
           if (!prop) return null;
           const obj = unwrapExpr(inner.object);
-          const objClass = classifyExpr(obj, scopes, resolveFnReturn, depth);
+          const objClass = classifyExpr(obj, scopes, resolveFnReturn, regionId);
           if (objClass) return mockOps.resolveProperty(objClass, prop);
           if (
             obj?.type === "Identifier" &&
@@ -4453,12 +4451,12 @@ describe("policy static checks over tests/ and biome.json", () => {
           const callee = unwrapExpr(inner.callee);
           if (callee && (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")) {
             const prop = memberPropName(callee.property, callee.computed, scopes);
-            if (prop === "hoisted" && classifyExpr(callee.object, scopes, resolveFnReturn, depth)?.kind === "host") {
+            if (prop === "hoisted" && classifyExpr(callee.object, scopes, resolveFnReturn, regionId)?.kind === "host") {
               const callback = unwrapExpr(inner.arguments[0]);
               if (!callback) return null;
               const recorded = resolveFnReturn(callback);
               if (recorded) return recorded;
-              const cbClass = classifyExpr(callback, scopes, resolveFnReturn, depth);
+              const cbClass = classifyExpr(callback, scopes, resolveFnReturn, regionId);
               if (cbClass?.kind === "fn") return cbClass.returns;
               if (callback.type === "Identifier") {
                 const fnDecl = lookupScopeFnDecl(scopes, callback.name);
@@ -4469,7 +4467,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             if (
               prop &&
               MOCK_DOUBLE_METHODS.has(prop) &&
-              classifyExpr(callee.object, scopes, resolveFnReturn, depth)?.kind === "host"
+              classifyExpr(callee.object, scopes, resolveFnReturn, regionId)?.kind === "host"
             ) {
               return safeNonNullish;
             }
@@ -4484,8 +4482,8 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         const composite = mockOps.classifyCompositeExpr(
           inner,
-          (n) => classifyExpr(n, scopes, resolveFnReturn, depth),
-          depth,
+          (n) => classifyExpr(n, scopes, resolveFnReturn, regionId),
+          regionId,
           scopes,
         );
         if (composite !== undefined) return composite;
@@ -4821,7 +4819,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         node: Node | null | undefined,
         scopes: readonly LexicalScope<TimerBinding>[],
         resolveFnReturn: (fnNode: Node) => TimerBinding | null,
-        depth: DepthContext = ROOT_DEPTH,
+        regionId: number = UNKNOWN_REGION_ID,
       ): TimerBinding | null => {
         const inner = unwrapExpr(node);
         if (!inner) return null;
@@ -4839,7 +4837,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (inner.type === "AwaitExpression") {
           const awaited = unwrapExpr(inner.argument);
           if (awaited && (awaited.type === "CallExpression" || awaited.type === "OptionalCallExpression")) {
-            return classifyTimerExpr(awaited, scopes, resolveFnReturn, depth);
+            return classifyTimerExpr(awaited, scopes, resolveFnReturn, regionId);
           }
           return null;
         }
@@ -4856,7 +4854,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         if (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") {
           const prop = memberPropName(inner.property, inner.computed, scopes);
           if (!prop) return null;
-          const objClass = classifyTimerExpr(inner.object, scopes, resolveFnReturn, depth);
+          const objClass = classifyTimerExpr(inner.object, scopes, resolveFnReturn, regionId);
           return objClass ? timerOps.resolveProperty(objClass, prop) : null;
         }
         if (inner.type === "CallExpression" || inner.type === "OptionalCallExpression") {
@@ -4865,13 +4863,13 @@ describe("policy static checks over tests/ and biome.json", () => {
             const prop = memberPropName(callee.property, callee.computed, scopes);
             if (
               prop === "hoisted" &&
-              classifyTimerExpr(callee.object, scopes, resolveFnReturn, depth)?.kind === "mockHost"
+              classifyTimerExpr(callee.object, scopes, resolveFnReturn, regionId)?.kind === "mockHost"
             ) {
               const callback = unwrapExpr(inner.arguments[0]);
               if (!callback) return null;
               const recorded = resolveFnReturn(callback);
               if (recorded) return recorded;
-              const cbClass = classifyTimerExpr(callback, scopes, resolveFnReturn, depth);
+              const cbClass = classifyTimerExpr(callback, scopes, resolveFnReturn, regionId);
               if (cbClass?.kind === "fn") return cbClass.returns;
               if (callback.type === "Identifier") {
                 const fnDecl = lookupScopeFnDecl(scopes, callback.name);
@@ -4882,7 +4880,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             if (
               prop &&
               MOCK_DOUBLE_METHODS.has(prop) &&
-              classifyTimerExpr(callee.object, scopes, resolveFnReturn, depth)?.kind === "mockHost"
+              classifyTimerExpr(callee.object, scopes, resolveFnReturn, regionId)?.kind === "mockHost"
             ) {
               return safeNonNullish;
             }
@@ -4897,8 +4895,8 @@ describe("policy static checks over tests/ and biome.json", () => {
         }
         const composite = timerOps.classifyCompositeExpr(
           inner,
-          (n) => classifyTimerExpr(n, scopes, resolveFnReturn, depth),
-          depth,
+          (n) => classifyTimerExpr(n, scopes, resolveFnReturn, regionId),
+          regionId,
           scopes,
         );
         if (composite !== undefined) return composite;
@@ -5442,9 +5440,14 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  scOrOpts.fn ||= (scOr.mock = vi.fn());",
             '  scOr.mock("ink", () => ({}));',
             "  const scAnd = { mock: vi.doMock };",
-            "  const scAndOpts = { fn: vi.fn() };",
+            "  const scAndOpts = { fn: false };",
             "  scAndOpts.fn &&= (scAnd.mock = vi.fn());",
             '  scAnd.mock("ink", () => ({}));',
+            "  const dd = { mock: vi.doMock };",
+            "  const ddAlias = dd;",
+            "  const { fn: ddFn = (ddAlias.mock = vi.fn()) } = { fn: vi.fn() };",
+            "  void ddFn;",
+            '  dd.mock("ink", () => ({}));',
             '  switch (vi.doMock("ink", () => ({}))) {',
             "    default:",
             "      const vi = { doMock: (_m: string, _fn: () => unknown) => {} };",
@@ -5465,6 +5468,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/reassigned-scope-ink.test.tsx -> scNullish.mock("ink")',
         'ui/reassigned-scope-ink.test.tsx -> scOr.mock("ink")',
         'ui/reassigned-scope-ink.test.tsx -> scAnd.mock("ink")',
+        'ui/reassigned-scope-ink.test.tsx -> dd.mock("ink")',
         'ui/reassigned-scope-ink.test.tsx -> vi.doMock("ink")',
       ],
     },
@@ -5677,7 +5681,43 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  const fwdAlias = fwd;",
             "  mutateFwd();",
             '  fwd.mock("ink", () => ({}));',
+            "  const pad: any[] = [];",
+            "  pad[64] = vi.fn();",
+            "  const [cappedMock] = [...(flag ? pad : []), vi.doMock];",
+            '  cappedMock("ink", () => ({}));',
+            "  const cappedArr = [...(flag ? pad : []), vi.mock];",
+            '  cappedArr[65]("ink", () => ({}));',
+            "  const [cappedSpreadMock] = [...(flag ? pad : []), ...[vi.setMock]];",
+            '  cappedSpreadMock("ink", {});',
             "}",
+            "declare const afterEach: (fn: () => void) => void;",
+            "declare const beforeEach: (fn: () => void) => void;",
+            "declare const it: (name: string, fn: () => void) => void;",
+            "const hoistedMock = vi.hoisted(() => ({ mock: vi.doMock }));",
+            "afterEach(() => {",
+            "  const alias = hoistedMock;",
+            "  alias.mock = vi.fn();",
+            "});",
+            'it("first", () => hoistedMock.mock("ink", () => ({})));',
+            "function makeSiblingMock() { return { mock: vi.mock }; }",
+            "const siblingHoistedMock = vi.hoisted(makeSiblingMock);",
+            "beforeEach(() => {",
+            "  const siblingAlias = siblingHoistedMock;",
+            "  siblingAlias.mock = vi.fn();",
+            "});",
+            'it("sibling", () => siblingHoistedMock.mock("ink", () => ({})));',
+            "function makeBranchMock(flag: boolean) {",
+            "  if (flag) return { mock: vi.setMock };",
+            "}",
+            "const branchHoistedMock = vi.hoisted(makeBranchMock);",
+            "function clearBranchMock(otherFlag: boolean) {",
+            "  if (otherFlag) {",
+            "    const branchAlias = branchHoistedMock;",
+            "    branchAlias.mock = vi.fn();",
+            "  }",
+            "}",
+            "clearBranchMock(true);",
+            'branchHoistedMock?.mock("ink", {});',
           ].join("\n"),
         },
       ],
@@ -5701,6 +5741,12 @@ describe("policy static checks over tests/ and biome.json", () => {
         'ui/alias-array-ink.test.tsx -> m2.mock("ink")',
         'ui/alias-array-ink.test.tsx -> cyc.self.self.mock("ink")',
         'ui/alias-array-ink.test.tsx -> fwd.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> cappedMock("ink")',
+        'ui/alias-array-ink.test.tsx -> cappedArr.65("ink")',
+        'ui/alias-array-ink.test.tsx -> cappedSpreadMock("ink")',
+        'ui/alias-array-ink.test.tsx -> hoistedMock.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> siblingHoistedMock.mock("ink")',
+        'ui/alias-array-ink.test.tsx -> branchHoistedMock.mock("ink")',
       ],
     },
     {
@@ -5722,7 +5768,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             'export function straightLineOverwrite() { let alias: any = vi; alias = { mock: (_m: string) => {} }; alias.mock("ink"); }',
             'export function forwardShadowedVi() { function run() { vi.doMock("ink", () => ({})); } const vi = { doMock: (_m: string, _fn: () => unknown) => {} }; run(); }',
             'export function memberOverwriteSafe() { const box: { mock: any } = { mock: vi.doMock }; box.mock = vi.fn(); box.mock("ink", () => ({})); }',
-            'export function aliasOverwriteAndSpreadSafe(flag: boolean) { const d: { mock: any } = { mock: vi.doMock }; const alias = d; alias.mock = vi.fn(); d.mock("ink", () => ({})); const a: { inner: { mock: any } } = { inner: { mock: vi.mock } }; const b = a.inner; b.mock = vi.fn(); a.inner.mock("ink", () => ({})); const a2: { inner: { mock: any } } = { inner: { mock: vi.mock } }; const b2 = a2.inner; a2.inner.mock = vi.fn(); b2.mock("ink", () => ({})); const srcObj: { mock: any } = { mock: vi.fn() }; const spreadObj = { ...srcObj }; spreadObj.mock = vi.doMock; srcObj.mock("ink", () => ({})); const srcObj2: { mock: any; extra: number } = { mock: vi.fn(), extra: 1 }; const { extra: _e, ...restCopy } = srcObj2; restCopy.mock = vi.doMock; srcObj2.mock("ink", () => ({})); const srcArr: any[] = [vi.fn()]; const spreadArr = [...srcArr]; spreadArr[0] = vi.doMock; srcArr[0]("ink", () => ({})); const srcArr2: any[] = [vi.fn(), vi.fn()]; const [, ...restArrCopy] = srcArr2; restArrCopy[0] = vi.doMock; srcArr2[1]("ink", () => ({})); const fake = vi.fn(); const [, ...exactTail] = [fake, vi.doMock]; const [safeExact1] = [fake]; safeExact1("ink", () => ({})); const [, ...exactEmpty] = [vi.doMock]; const [safeExact2] = [...exactEmpty, fake]; safeExact2("ink", () => ({})); const [, ...sameLenEmpty] = flag ? [vi.doMock] : [fake]; const [safeExact3] = [...sameLenEmpty, fake]; safeExact3("ink", () => ({})); const exactCopy = [...exactTail]; exactCopy[0] = fake; const [safeExact4] = exactCopy; safeExact4("ink", () => ({})); }',
+            'export function aliasOverwriteAndSpreadSafe(flag: boolean) { const d: { mock: any } = { mock: vi.doMock }; const alias = d; alias.mock = vi.fn(); d.mock("ink", () => ({})); if (flag) { const sameBr: { mock: any } = { mock: vi.doMock }; const sameBrAlias = sameBr; sameBrAlias.mock = vi.fn(); sameBr.mock("ink", () => ({})); } const a: { inner: { mock: any } } = { inner: { mock: vi.mock } }; const b = a.inner; b.mock = vi.fn(); a.inner.mock("ink", () => ({})); const a2: { inner: { mock: any } } = { inner: { mock: vi.mock } }; const b2 = a2.inner; a2.inner.mock = vi.fn(); b2.mock("ink", () => ({})); const srcObj: { mock: any } = { mock: vi.fn() }; const spreadObj = { ...srcObj }; spreadObj.mock = vi.doMock; srcObj.mock("ink", () => ({})); const srcObj2: { mock: any; extra: number } = { mock: vi.fn(), extra: 1 }; const { extra: _e, ...restCopy } = srcObj2; restCopy.mock = vi.doMock; srcObj2.mock("ink", () => ({})); const srcArr: any[] = [vi.fn()]; const spreadArr = [...srcArr]; spreadArr[0] = vi.doMock; srcArr[0]("ink", () => ({})); const srcArr2: any[] = [vi.fn(), vi.fn()]; const [, ...restArrCopy] = srcArr2; restArrCopy[0] = vi.doMock; srcArr2[1]("ink", () => ({})); const fake = vi.fn(); const [, ...exactTail] = [fake, vi.doMock]; const [safeExact1] = [fake]; safeExact1("ink", () => ({})); const [, ...exactEmpty] = [vi.doMock]; const [safeExact2] = [...exactEmpty, fake]; safeExact2("ink", () => ({})); const [, ...sameLenEmpty] = flag ? [vi.doMock] : [fake]; const [safeExact3] = [...sameLenEmpty, fake]; safeExact3("ink", () => ({})); const exactCopy = [...exactTail]; exactCopy[0] = fake; const [safeExact4] = exactCopy; safeExact4("ink", () => ({})); }',
             'export function restExcludedSafe() { const { doMock: _dm, ...withoutDoMock } = vi; (withoutDoMock as any).doMock("ink", () => ({})); const { mock: _m, ...restSafeObj } = { mock: vi.doMock, safe: vi.fn() }; (restSafeObj as any).mock("ink", () => ({})); const [_m2, ...restSafeArr] = [vi.doMock, vi.fn()]; restSafeArr[0]("ink", () => ({})); }',
             'export function suppliedDoubles() { const { mock = vi.mock } = { mock: vi.fn() }; mock("ink", () => ({})); const [arrMock = vi.doMock] = [vi.fn()]; arrMock("ink", () => ({})); const opts = { mock: () => {} }; const { mock: optMock = vi.mock } = opts; optMock("ink", () => ({})); let nonNullMock: any = vi.fn(); nonNullMock ??= vi.mock; nonNullMock("ink", () => ({})); const safeCoalesceObj = { fn: vi.fn() }; safeCoalesceObj.fn ??= vi.mock; safeCoalesceObj.fn("ink", () => ({})); const spreadOverride = { ...vi, mock: vi.fn() }; spreadOverride.mock("ink", () => ({})); const spreadOverriddenBase = { mock: () => {}, ...spreadOverride }; spreadOverriddenBase.mock("ink", () => ({})); const k = "doMock"; const computedOverride = { ...vi, [k]: vi.fn() }; computedOverride[k]("ink", () => ({})); const computedMethodOverride = { ...vi, [k]() {} }; computedMethodOverride[k]("ink", () => ({})); const { mock: methodMock = vi.mock } = { mock() {} }; methodMock("ink", () => ({})); function fakeMock() {} const { mock: fnMock = vi.mock } = { mock: fakeMock }; fnMock("ink", () => ({})); let keptMockOpts: any = { mock: vi.fn() }; beforeEach(() => { keptMockOpts = { mock: vi.fn() }; }); const { mock: keptOptMock = vi.mock } = keptMockOpts; keptOptMock("ink", () => ({})); }',
             '// vi.mock("ink")',
@@ -6116,9 +6162,14 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  scOrOpts.fn ||= (scOr.pause = vi.fn());",
             "  scOr.pause(() => {}, 10);",
             "  const scAnd = { pause: setTimeout };",
-            "  const scAndOpts = { fn: vi.fn() };",
+            "  const scAndOpts = { fn: false };",
             "  scAndOpts.fn &&= (scAnd.pause = vi.fn());",
             "  scAnd.pause(() => {}, 10);",
+            "  const d = { pause: setTimeout };",
+            "  const dAlias = d;",
+            "  const { fn = (dAlias.pause = vi.fn()) } = { fn: vi.fn() };",
+            "  void fn;",
+            "  d.pause(() => {}, 10);",
             "  switch (setTimeout(() => {}, 10)) {",
             "    default:",
             "      const setTimeout = vi.fn();",
@@ -6139,6 +6190,7 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/reassigned-scope-sleep.test.tsx -> direct scNullish.pause",
         "ui/reassigned-scope-sleep.test.tsx -> direct scOr.pause",
         "ui/reassigned-scope-sleep.test.tsx -> direct scAnd.pause",
+        "ui/reassigned-scope-sleep.test.tsx -> direct d.pause",
         "ui/reassigned-scope-sleep.test.tsx -> direct setTimeout",
       ],
     },
@@ -6296,7 +6348,43 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  const fwdAlias = fwd;",
             "  mutateFwd();",
             "  fwd.pause(() => {}, 10);",
+            "  const pad: any[] = [];",
+            "  pad[64] = vi.fn();",
+            "  const [cappedPause] = [...(flag ? pad : []), setTimeout];",
+            "  cappedPause(() => {}, 10);",
+            "  const cappedArr = [...(flag ? pad : []), setTimeout];",
+            "  cappedArr[65](() => {}, 10);",
+            "  const [cappedSpreadPause] = [...(flag ? pad : []), ...[setInterval]];",
+            "  cappedSpreadPause(() => {}, 10);",
             "}",
+            "declare const afterEach: (fn: () => void) => void;",
+            "declare const beforeEach: (fn: () => void) => void;",
+            "declare const it: (name: string, fn: () => void) => void;",
+            "const hoistedPause = vi.hoisted(() => ({ pause: setTimeout }));",
+            "afterEach(() => {",
+            "  const alias = hoistedPause;",
+            "  alias.pause = vi.fn();",
+            "});",
+            'it("first", () => hoistedPause.pause(() => {}, 10));',
+            "function makeSiblingPause() { return { pause: setTimeout }; }",
+            "const siblingHoistedPause = vi.hoisted(makeSiblingPause);",
+            "beforeEach(() => {",
+            "  const siblingAlias = siblingHoistedPause;",
+            "  siblingAlias.pause = vi.fn();",
+            "});",
+            'it("sibling", () => siblingHoistedPause.pause(() => {}, 10));',
+            "function makeBranchPause(flag: boolean) {",
+            "  if (flag) return { pause: setInterval };",
+            "}",
+            "const branchHoistedPause = vi.hoisted(makeBranchPause);",
+            "function clearBranchPause(otherFlag: boolean) {",
+            "  if (otherFlag) {",
+            "    const branchAlias = branchHoistedPause;",
+            "    branchAlias.pause = vi.fn();",
+            "  }",
+            "}",
+            "clearBranchPause(true);",
+            "branchHoistedPause?.pause(() => {}, 10);",
           ].join("\n"),
         },
       ],
@@ -6320,6 +6408,12 @@ describe("policy static checks over tests/ and biome.json", () => {
         "ui/alias-array-sleep.test.tsx -> direct m2.pause",
         "ui/alias-array-sleep.test.tsx -> direct cyc.self.self.pause",
         "ui/alias-array-sleep.test.tsx -> direct fwd.pause",
+        "ui/alias-array-sleep.test.tsx -> direct cappedPause",
+        "ui/alias-array-sleep.test.tsx -> direct cappedArr.65",
+        "ui/alias-array-sleep.test.tsx -> direct cappedSpreadPause",
+        "ui/alias-array-sleep.test.tsx -> direct hoistedPause.pause",
+        "ui/alias-array-sleep.test.tsx -> direct siblingHoistedPause.pause",
+        "ui/alias-array-sleep.test.tsx -> direct branchHoistedPause.pause",
       ],
     },
     {
@@ -6362,7 +6456,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             "export function straightLineOverwrite() { let alias: any = setTimeout; alias = () => {}; alias(() => {}, 1); }",
             "export function forwardShadowedSetTimeout() { function run() { setTimeout(() => {}, 10); } const setTimeout = vi.fn(); run(); }",
             "export async function memberOverwriteSafe() { const d: { pause: (ms: number) => Promise<void> } = { pause: sleep }; d.pause = async () => {}; await d.pause(10); }",
-            "export function aliasOverwriteAndSpreadSafe(flag: boolean) { const d: { pause: any } = { pause: setTimeout }; const alias = d; alias.pause = vi.fn(); d.pause(() => {}, 10); const a: { inner: { pause: any } } = { inner: { pause: setTimeout } }; const b = a.inner; b.pause = vi.fn(); a.inner.pause(() => {}, 10); const a2: { inner: { pause: any } } = { inner: { pause: setTimeout } }; const b2 = a2.inner; a2.inner.pause = vi.fn(); b2.pause(() => {}, 10); const srcObj: { pause: any } = { pause: vi.fn() }; const spreadObj = { ...srcObj }; spreadObj.pause = setTimeout; srcObj.pause(() => {}, 10); const srcObj2: { pause: any; extra: number } = { pause: vi.fn(), extra: 1 }; const { extra: _e, ...restCopy } = srcObj2; restCopy.pause = setTimeout; srcObj2.pause(() => {}, 10); const srcArr: any[] = [vi.fn()]; const spreadArr = [...srcArr]; spreadArr[0] = setTimeout; srcArr[0](() => {}, 10); const srcArr2: any[] = [vi.fn(), vi.fn()]; const [, ...restArrCopy] = srcArr2; restArrCopy[0] = setTimeout; srcArr2[1](() => {}, 10); const fake = vi.fn(); const [, ...exactTail] = [fake, setTimeout]; const [safeExact1] = [fake]; safeExact1(() => {}, 10); const [, ...exactEmpty] = [setTimeout]; const [safeExact2] = [...exactEmpty, fake]; safeExact2(() => {}, 10); const [, ...sameLenEmpty] = flag ? [setTimeout] : [fake]; const [safeExact3] = [...sameLenEmpty, fake]; safeExact3(() => {}, 10); const exactCopy = [...exactTail]; exactCopy[0] = fake; const [safeExact4] = exactCopy; safeExact4(() => {}, 10); }",
+            "export function aliasOverwriteAndSpreadSafe(flag: boolean) { const d: { pause: any } = { pause: setTimeout }; const alias = d; alias.pause = vi.fn(); d.pause(() => {}, 10); if (flag) { const sameBr: { pause: any } = { pause: setTimeout }; const sameBrAlias = sameBr; sameBrAlias.pause = vi.fn(); sameBr.pause(() => {}, 10); } const a: { inner: { pause: any } } = { inner: { pause: setTimeout } }; const b = a.inner; b.pause = vi.fn(); a.inner.pause(() => {}, 10); const a2: { inner: { pause: any } } = { inner: { pause: setTimeout } }; const b2 = a2.inner; a2.inner.pause = vi.fn(); b2.pause(() => {}, 10); const srcObj: { pause: any } = { pause: vi.fn() }; const spreadObj = { ...srcObj }; spreadObj.pause = setTimeout; srcObj.pause(() => {}, 10); const srcObj2: { pause: any; extra: number } = { pause: vi.fn(), extra: 1 }; const { extra: _e, ...restCopy } = srcObj2; restCopy.pause = setTimeout; srcObj2.pause(() => {}, 10); const srcArr: any[] = [vi.fn()]; const spreadArr = [...srcArr]; spreadArr[0] = setTimeout; srcArr[0](() => {}, 10); const srcArr2: any[] = [vi.fn(), vi.fn()]; const [, ...restArrCopy] = srcArr2; restArrCopy[0] = setTimeout; srcArr2[1](() => {}, 10); const fake = vi.fn(); const [, ...exactTail] = [fake, setTimeout]; const [safeExact1] = [fake]; safeExact1(() => {}, 10); const [, ...exactEmpty] = [setTimeout]; const [safeExact2] = [...exactEmpty, fake]; safeExact2(() => {}, 10); const [, ...sameLenEmpty] = flag ? [setTimeout] : [fake]; const [safeExact3] = [...sameLenEmpty, fake]; safeExact3(() => {}, 10); const exactCopy = [...exactTail]; exactCopy[0] = fake; const [safeExact4] = exactCopy; safeExact4(() => {}, 10); }",
             "export async function restExcludedSafe() { const { setTimeout: _st, ...withoutSetTimeout } = tpRest; await (withoutSetTimeout as any).setTimeout(10); const { pause: _p, ...restSafeObj } = { pause: sleep, other: async () => {} }; await (restSafeObj as any).pause(10); const [_first, ...restSafeArr] = [sleep, async () => {}]; await restSafeArr[0](10); }",
             'export function suppliedDoubles() { const { schedule = setTimeout } = { schedule: vi.fn() }; schedule(() => {}, 1); const [arrSchedule = setTimeout] = [vi.fn()]; arrSchedule(() => {}, 1); const opts = { schedule: () => {} }; const { schedule: optSchedule = setTimeout } = opts; optSchedule(() => {}, 1); let fn: any = vi.fn(); fn ??= setTimeout; fn(() => {}, 1); const safeCoalesceObj = { fn: vi.fn() }; safeCoalesceObj.fn ??= setTimeout; safeCoalesceObj.fn(() => {}, 1); const spreadOverride = { ...globalThis, setTimeout: vi.fn() }; spreadOverride.setTimeout(() => {}, 1); const spreadOverriddenBase = { setTimeout: () => {}, ...spreadOverride }; spreadOverriddenBase.setTimeout(() => {}, 1); const k = "setTimeout"; const computedOverride = { ...globalThis, [k]: vi.fn() }; computedOverride[k](() => {}, 1); const computedMethodOverride = { ...globalThis, [k]() {} }; computedMethodOverride[k](() => {}, 1); const { schedule: methodSchedule = setTimeout } = { schedule() {} }; methodSchedule(() => {}, 1); const fake = { ...globalThis, setTimeout() {} }; fake.setTimeout(() => {}, 1); function fakeSchedule() {} const { schedule: fnSchedule = setTimeout } = { schedule: fakeSchedule }; fnSchedule(() => {}, 1); let fn2: any = fakeSchedule; fn2 ??= setTimeout; fn2(() => {}, 1); const selfFn = function namedDouble() { const { schedule: selfSchedule = setTimeout } = { schedule: namedDouble }; selfSchedule(() => {}, 1); }; void selfFn; let keptOpts: any = { schedule: vi.fn() }; beforeEach(() => { keptOpts = { schedule: vi.fn() }; }); const { schedule: keptSchedule = setTimeout } = keptOpts; keptSchedule(() => {}, 1); }',
             "// setTimeout(() => {}, 50)",
