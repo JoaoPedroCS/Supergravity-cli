@@ -1309,13 +1309,23 @@ describe("ModelPicker", () => {
     };
   }
 
-  it.each([
+  it.each<
+    readonly [
+      string,
+      string,
+      boolean,
+      readonly Step[],
+      readonly [string, string] | null,
+      Partial<SessionState> | undefined,
+    ]
+  >([
     [
       "Helium offers all four levels and selects xhigh",
       "medium",
       false,
       [DOWN, DOWN, { sees: ["[He] Gemini Helium", "low", "medium", "high", "xhigh"] }, RIGHT, RIGHT, RIGHT, ENTER],
       ["gemini-helium", "xhigh"],
+      undefined,
     ],
     [
       "empty session: a new model is selected at once",
@@ -1323,6 +1333,7 @@ describe("ModelPicker", () => {
       false,
       [DOWN, RIGHT, ENTER],
       ["claude-opus-5-5", "high"],
+      undefined,
     ],
     [
       "history, effort-only change on the current model: no confirmation",
@@ -1330,6 +1341,7 @@ describe("ModelPicker", () => {
       true,
       [RIGHT, ENTER],
       ["gemini-4-neon", "high"],
+      undefined,
     ],
     [
       "history, new model: y confirms",
@@ -1337,6 +1349,7 @@ describe("ModelPicker", () => {
       true,
       [DOWN, RIGHT, ENTER, { sees: [/uncached/i, CONFIRM], quiet: true }, "y"],
       ["claude-opus-5-5", "high"],
+      undefined,
     ],
     [
       "history, new model: Enter confirms",
@@ -1344,6 +1357,7 @@ describe("ModelPicker", () => {
       true,
       [DOWN, RIGHT, ENTER, { sees: [CONFIRM] }, ENTER],
       ["claude-opus-5-5", "high"],
+      undefined,
     ],
     [
       "history, new model: n goes back to the list",
@@ -1351,6 +1365,7 @@ describe("ModelPicker", () => {
       true,
       [DOWN, RIGHT, ENTER, "n", { sees: [OPUS_FOCUSED, "high"], lacks: [CONFIRM] }],
       null,
+      undefined,
     ],
     [
       "history, new model: Esc goes back to the list",
@@ -1358,11 +1373,27 @@ describe("ModelPicker", () => {
       true,
       [DOWN, RIGHT, ENTER, ESC, { sees: [OPUS_FOCUSED], lacks: [CONFIRM] }],
       null,
+      undefined,
     ],
-  ] as const)("%s", async (_name, thoughtLevel, hasHistory, steps, selected) => {
-    const p = picker(modelSession({ modelId: "gemini-4-neon", thoughtLevel }), { hasHistory });
+    [
+      "empty modelId renders effort levels and selects updated effort",
+      "low",
+      false,
+      [{ sees: ["Default", "low", "high"], lacks: ["Effort: configured after selecting"] }, RIGHT, ENTER],
+      ["", "high"],
+      {
+        modelId: "",
+        availableModels: [{ modelId: "", name: "Default" }],
+        availableThoughtLevels: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ],
+  ])("%s", async (_name, thoughtLevel, hasHistory, steps, selected, sessionOverrides) => {
+    const p = picker(modelSession({ modelId: "gemini-4-neon", thoughtLevel, ...sessionOverrides }), { hasHistory });
     const view = await mount(p.element, p.callbacks);
-    await view.run(...(steps as readonly Step[]));
+    await view.run(...steps);
     expect(p.onSelect.mock.calls).toEqual(selected ? [[...selected]] : []);
     expect(p.onClose).not.toHaveBeenCalled();
     expect(resolveModelDisplayName("m1", [{ modelId: "m1", name: "Model One" }])).toBe("Model One");

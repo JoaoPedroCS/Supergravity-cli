@@ -254,7 +254,7 @@ export function ModelPicker({
 
   const levels = useMemo(
     () =>
-      focusedModelId
+      focusedModelId !== undefined
         ? getEffortLevelsForModel(
             { modelId: sessionModelId, availableThoughtLevels, modelThoughtLevels },
             focusedModelId,
@@ -321,8 +321,8 @@ export function ModelPicker({
 
       if (key.leftArrow || key.rightArrow) {
         const modelId = item?.model.modelId;
-        const itemLevels = modelId ? getEffortLevelsForModel(session, modelId) : [];
-        if (!modelId || itemLevels.length === 0) {
+        const itemLevels = modelId !== undefined ? getEffortLevelsForModel(session, modelId) : [];
+        if (modelId === undefined || itemLevels.length === 0) {
           return;
         }
         const delta = key.leftArrow ? -1 : 1;
