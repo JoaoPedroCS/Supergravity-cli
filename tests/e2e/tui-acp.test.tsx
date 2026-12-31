@@ -47,6 +47,8 @@ import { gitEnvFor, isPosix } from "../helpers/env.js";
 import { execFileSync } from "node:child_process";
 import { default as chalk } from "chalk";
 import { createLocalHistoryStore, loadPromptHistory } from "../../src/store/local-history.js";
+import { errorMessage } from "../../src/util/guards.js";
+import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { COLOR_SGR, renderTty } from "../helpers/ui.js";
 
 const waitForFast = <T,>(
@@ -4348,40 +4350,60 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       );
       const frame = () => instance.lastFrame() ?? "";
       const keys = (...chunks: string[]) => writeKeys(instance, chunks);
-      await typeAndSubmit(instance, "recorded here");
-      await waitForFast(() => expect(server.prompts).toHaveLength(1));
-      await keys("stashed text", "\x03", "\x1b[D");
-      await waitForFrame(frame, (f) => f.includes("New chat with"));
-      await pressEsc(instance.stdin);
-      await keys("\x1b[A");
-      await waitForFrame(frame, (f) => f.includes("> stashed text"));
-      await keys("\x15", "\x1b[D");
-      await waitForFrame(frame, (f) => f.includes("New chat with"));
-      await keys("\x12", "record", "\r");
-      await waitForFrame(frame, (f) => f.includes("> recorded here"));
-      await keys("\x15", "@only");
-      await waitForFrame(frame, (f) => f.includes("only-here.ts"));
-      await keys("\t");
-      await waitForFrame(frame, (f) => f.includes("> @src/only-here.ts"));
-      expect(frame()).not.toContain("↑/↓ navigate");
-      for (const i of [1, 2]) {
-        await keys("\x1b[200~./" + i + ".png\x1b[201~");
-        await waitForFrame(frame, (f) => f.includes("[Image #" + i + "]"));
+      let mentionStep = "init";
+      try {
+        await typeAndSubmit(instance, "recorded here");
+        await waitForFast(() => expect(server.prompts).toHaveLength(1));
+        mentionStep = "recorded-main-prompt";
+        await keys("stashed text", "\x03", "\x1b[D");
+        await waitForFrame(frame, (f) => f.includes("New chat with"));
+        mentionStep = "opened-agents-stash";
+        await pressEsc(instance.stdin);
+        await keys("\x1b[A");
+        await waitForFrame(frame, (f) => f.includes("> stashed text"));
+        mentionStep = "restored-stash";
+        await keys("\x15", "\x1b[D");
+        await waitForFrame(frame, (f) => f.includes("New chat with"));
+        await keys("\x12", "record", "\r");
+        await waitForFrame(frame, (f) => f.includes("> recorded here"));
+        mentionStep = "recalled-history";
+        await keys("\x15", "@only");
+        await waitForFrame(frame, (f) => f.includes("only-here.ts"));
+        mentionStep = "mention-dropdown-visible";
+        await keys("\t");
+        await waitForFrame(frame, (f) => f.includes("> @src/only-here.ts"));
+        expect(frame()).not.toContain("↑/↓ navigate");
+        mentionStep = "mention-completed";
+        for (const i of [1, 2]) {
+          await keys("\x1b[200~./" + i + ".png\x1b[201~");
+          await waitForFrame(frame, (f) => f.includes("[Image #" + i + "]"));
+        }
+        mentionStep = "images-attached";
+        await keys("\r");
+        await waitForFrame(frame, (f) => f.includes("retry attachments") && f.includes("[Image #2]"));
+        await keys("\r");
+        await waitForFast(() => expect(server.prompts).toHaveLength(3));
+        expect(server.requests.filter((r) => r.method === "session/new").at(-1)?.params?.cwd).toBe(root);
+        expect(server.prompts[1]?.prompt).toEqual([
+          { type: "text", text: "@src/only-here.ts" },
+          ...[1, 2].map((i) => ({
+            type: "image",
+            mimeType: "image/png",
+            data: Buffer.concat([png, Buffer.from([i])]).toString("base64"),
+          })),
+        ]);
+        expect(server.prompts[2]?.prompt).toEqual(server.prompts[1]?.prompt);
+      } catch (error) {
+        const cleanFrame = stripTerminalControls(frame(), { keepLayout: true }).slice(-2048);
+        const dropdownLines = cleanFrame
+          .split("\n")
+          .filter((line) => /only-here|src\/|↑\/↓ navigate|Indexing|@only/.test(line))
+          .slice(-10);
+        throw new Error(
+          `${errorMessage(error)}\n[agents-mention diagnostic] step=${mentionStep} hasOnlyHere=${String(cleanFrame.includes("only-here.ts"))} hasNavigateHint=${String(cleanFrame.includes("↑/↓ navigate"))} dropdownLines=${JSON.stringify(dropdownLines)}\nframe=${JSON.stringify(cleanFrame)}`,
+          { cause: error },
+        );
       }
-      await keys("\r");
-      await waitForFrame(frame, (f) => f.includes("retry attachments") && f.includes("[Image #2]"));
-      await keys("\r");
-      await waitForFast(() => expect(server.prompts).toHaveLength(3));
-      expect(server.requests.filter((r) => r.method === "session/new").at(-1)?.params?.cwd).toBe(root);
-      expect(server.prompts[1]?.prompt).toEqual([
-        { type: "text", text: "@src/only-here.ts" },
-        ...[1, 2].map((i) => ({
-          type: "image",
-          mimeType: "image/png",
-          data: Buffer.concat([png, Buffer.from([i])]).toString("base64"),
-        })),
-      ]);
-      expect(server.prompts[2]?.prompt).toEqual(server.prompts[1]?.prompt);
     });
 
     it("records an Agents draft in history with the main prompts, once, and recalls it after a restart", async () => {

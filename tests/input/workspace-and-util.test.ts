@@ -342,23 +342,34 @@ describe("listWorkspaceEntries", () => {
   it("marks a readdir listing incomplete only when it skipped work", async () => {
     const dir = makeTempDir("sgy-ws-readdir-full-");
     for (let i = 0; i < 5; i += 1) writeFile(dir, `f${i}.txt`);
+    const formatListing = (label: string, listing: Awaited<ReturnType<typeof listWorkspaceEntries>>) =>
+      `[${label}] source=${listing.source} complete=${String(listing.complete)} entries.length=${listing.entries.length}`;
+
     const exact = await listWorkspaceEntries(dir, { maxEntries: 5 });
-    expect(exact).toMatchObject({ source: "readdir", complete: true });
+    expect(exact, formatListing("exact-cap", exact)).toMatchObject({ source: "readdir", complete: true });
     clearWorkspaceFileCache();
     writeFile(dir, "f5.txt");
-    expect((await listWorkspaceEntries(dir, { maxEntries: 5 })).complete).toBe(false);
+    const overCap = await listWorkspaceEntries(dir, { maxEntries: 5 });
+    expect(overCap.complete, formatListing("over-cap", overCap)).toBe(false);
     clearWorkspaceFileCache();
-    expect((await listWorkspaceEntries(dir, { timeoutMs: 0 })).complete).toBe(false);
+    const timedOut = await listWorkspaceEntries(dir, { timeoutMs: 0 });
+    expect(timedOut.complete, formatListing("timeout-0", timedOut)).toBe(false);
   });
 
   it("does not cache a timed-out partial listing", async () => {
     const dir = makeTempDir("sgy-ws-timeout-");
     writeFile(dir, "present.txt");
 
-    await expect(listEntries(dir, { timeoutMs: 0 })).resolves.toEqual([]);
-    await expect(listEntries(dir, { timeoutMs: 5_000 })).resolves.toContainEqual(
-      expect.objectContaining({ path: "present.txt", isDir: false }),
-    );
+    const first = await listWorkspaceEntries(dir, { timeoutMs: 0 });
+    expect(
+      first.entries,
+      `[timeout-0] source=${first.source} complete=${String(first.complete)} entries.length=${first.entries.length}`,
+    ).toEqual([]);
+    const second = await listWorkspaceEntries(dir, { timeoutMs: 5_000 });
+    expect(
+      second.entries,
+      `[retry-present.txt] source=${second.source} complete=${String(second.complete)} entries.length=${second.entries.length}`,
+    ).toContainEqual(expect.objectContaining({ path: "present.txt", isDir: false }));
   });
 
   it.runIf(hasCommand("git")).each(GIT_OVERRIDE_ROWS)(

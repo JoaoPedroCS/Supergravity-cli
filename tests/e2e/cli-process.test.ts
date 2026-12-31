@@ -24,6 +24,7 @@ import { createXtermTerminal, type TerminalSnapshot } from "../../scripts/lib/xt
 import { MASCOT_MIN_COLUMNS } from "../../src/ui/layout-rect.js";
 import { cellWidth } from "../../src/ui/text-layout.js";
 import { errorMessage } from "../../src/util/guards.js";
+import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { createPilotDriver, PilotError } from "../../scripts/lib/pilot-driver.js";
 import { startPilotMcpServer } from "../../scripts/lib/pilot-mcp.js";
 import { callPilotSocket, PilotSocketError, startPilotDaemon } from "../../scripts/lib/pilot-socket.js";
@@ -1053,6 +1054,7 @@ t.dispose();`,
       const { tmp: rawTmp, env, recordFile } = makeEnv();
       const tmp = fs.realpathSync(rawTmp);
       const { argv, cwd, expected } = setup(tmp);
+      let lastStep = "spawnCliTty";
       const proc = spawnCliTty(
         argv,
         { ...gitEnvFor(tmp, env), FAKE_AGY_RECORD_FILE: recordFile },
@@ -1067,20 +1069,37 @@ t.dispose();`,
           .map(
             (line) => JSON.parse(line) as { event: string; method?: string; params?: { cwd?: string }; cwd?: string },
           );
-      await vi.waitFor(
-        () => expect(records().find((r) => r.method === "session/new")?.params?.cwd).toBe(fs.realpathSync(expected)),
-        { timeout: 10_000 },
-      );
-      expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
-      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
-      await waitForPrompt(proc);
-      typeKeys("zqx");
-      await waitForPrompt(proc, "zqx");
-      typeKeys("\u0003");
-      typeKeys("\u0003");
-      await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
-      typeKeys("\u0003");
-      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      try {
+        await vi.waitFor(
+          () => expect(records().find((r) => r.method === "session/new")?.params?.cwd).toBe(fs.realpathSync(expected)),
+          { timeout: 10_000 },
+        );
+        lastStep = "session/new";
+        expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
+        lastStep = "spawn-cwd";
+        const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+        await waitForPrompt(proc);
+        lastStep = "waitForPrompt(initial)";
+        typeKeys("zqx");
+        await waitForPrompt(proc, "zqx");
+        lastStep = "waitForPrompt(zqx)";
+        typeKeys("\u0003");
+        typeKeys("\u0003");
+        await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
+        lastStep = "ctrl-c-hint";
+        typeKeys("\u0003");
+        expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+        lastStep = "exit";
+      } catch (error) {
+        const recorded = records();
+        const rpcCount = recorded.filter((r) => r.event === "rpc").length;
+        const stdoutTail = stripTerminalControls(proc.getStdout(), { keepLayout: true }).slice(-1024);
+        const stderrTail = stripTerminalControls(proc.getStderr(), { keepLayout: true }).slice(-1024);
+        throw new Error(
+          `${errorMessage(error)}\n[launch-folder diagnostic] lastStep=${lastStep} rpcCount=${rpcCount}\nstdoutTail=${JSON.stringify(stdoutTail)}\nstderrTail=${JSON.stringify(stderrTail)}`,
+          { cause: error },
+        );
+      }
     });
 
     it.each([
