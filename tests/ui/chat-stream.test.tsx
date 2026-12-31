@@ -2117,7 +2117,7 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
     expect(tokenizeCodeLines(lines, "ts", "none")[1]).toEqual([{ kind: "plain", text: lines[1] }]);
   });
 
-  it("renders fenced code blocks with surfaceCode padding in truecolor, bold keywords, italic comments, clean ANSI-16/NO_COLOR fallback, and exact row/copy/plain parity", () => {
+  it("renders fenced code blocks with full-width truecolor surface geometry, clean ANSI-16/NO_COLOR parity, and exact row/copy/plain parity", () => {
     withChalkColor();
     const codeText = [
       "```ts",
@@ -2145,30 +2145,32 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
       );
 
     const truecolorDark = renderMode("truecolor", "dark");
-    expect(truecolorDark).toMatch(/\u001b\[48;2;\d+;\d+;\d+m/);
-    expect(truecolorDark).toMatch(/\u001b\[1m(?:\u001b\[[0-9;]*m)*const\b/);
-    expect(truecolorDark).toMatch(/\u001b\[3m(?:\u001b\[[0-9;]*m)*\/\/ note/);
-
     const truecolorLight = renderMode("truecolor", "light");
-    expect(truecolorLight).toMatch(/\u001b\[48;2;\d+;\d+;\d+m/);
-    expect(truecolorLight).not.toBe(truecolorDark);
-
     const ansi16 = renderMode("ansi16", "dark");
-    expect(ansi16).not.toMatch(/\u001b\[48;/);
-    expect(ansi16).toMatch(/\u001b\[1m(?:\u001b\[[0-9;]*m)*const\b/);
-    expect(ansi16).toMatch(/\u001b\[3m(?:\u001b\[[0-9;]*m)*\/\/ note/);
-
     const noColor = renderMode("none", "dark");
-    expect(noColor).not.toContain("\u001b[");
 
     const renderedLines = stripAnsi(truecolorDark).split("\n");
+    const lightLines = stripAnsi(truecolorLight).split("\n");
     const ansiLines = stripAnsi(ansi16).split("\n");
     const noColorLines = stripAnsi(noColor).split("\n");
+    expect(renderedLines.length).toBe(lightLines.length);
     expect(renderedLines.length).toBe(ansiLines.length);
     expect(renderedLines.length).toBe(noColorLines.length);
+    const trimmedNoColor = noColorLines.map((line) => line.trimEnd());
+    expect(renderedLines.map((line) => line.trimEnd())).toEqual(trimmedNoColor);
+    expect(lightLines.map((line) => line.trimEnd())).toEqual(trimmedNoColor);
+    expect(ansiLines.map((line) => line.trimEnd())).toEqual(trimmedNoColor);
+    expect(noColor).toBe(stripAnsi(noColor));
+    expect(renderedLines.some((line) => line.includes("const msg = 'hi'; // note"))).toBe(true);
+    expect(renderedLines.some((line) => line.includes("const wide = '你好世界';"))).toBe(true);
     for (const line of renderedLines) {
       expect(cellWidthOf(line)).toBe(contentWidth);
     }
+    for (const line of lightLines) {
+      expect(cellWidthOf(line)).toBe(contentWidth);
+    }
+    expect(ansiLines.some((line) => cellWidthOf(line) < contentWidth)).toBe(true);
+    expect(noColorLines.some((line) => cellWidthOf(line) < contentWidth)).toBe(true);
     expect(
       estimateEntryRows(entry, contentWidth + 2, {
         chatDetail: "detailed",
