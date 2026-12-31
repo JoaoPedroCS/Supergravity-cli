@@ -430,6 +430,32 @@ describe("ACP protocol & AcpClient", () => {
       /agy acp --login/,
     ],
     [
+      "auth text on stderr before exit and immediate close during initialize",
+      () => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => {
+          child.stderr.write("\u001b[31mNot logged in\u001b[0m");
+          child.crash(1);
+          child.emit("close", 1, null);
+        });
+        return child as unknown as ChildProcess;
+      },
+      /agy acp --login/,
+    ],
+    [
+      "other stderr before exit and immediate close strips terminal controls",
+      () => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => {
+          child.stderr.write("\u001b[31msegfault\u001b[0m\u001b]0;title\u0007");
+          child.crash(1);
+          child.emit("close", 1, null);
+        });
+        return child as unknown as ChildProcess;
+      },
+      /^Failed to start 'agy acp': agy acp exited with code 1 \(segfault\)$/,
+    ],
+    [
       "other stderr before initialize",
       () => {
         const child = new FakeChildProcess();

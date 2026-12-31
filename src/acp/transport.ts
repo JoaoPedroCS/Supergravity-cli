@@ -345,16 +345,20 @@ export class AgyTransport {
     }
 
     let stderrText = "";
+    let initSettled = false;
     const onStderr = (chunk: unknown): void => {
       stderrText = appendTail(stderrText, chunk);
     };
     let stderrDetached = false;
     const detachStderr = (): void => {
-      if (stderrDetached) return;
-      stderrDetached = true;
-      child.stderr?.off("data", onStderr);
-      stderrText = "";
-      this.stderrDetachers.delete(child);
+      if (!stderrDetached) {
+        stderrDetached = true;
+        child.stderr?.off("data", onStderr);
+        this.stderrDetachers.delete(child);
+      }
+      if (initSettled) {
+        stderrText = "";
+      }
     };
     child.stderr?.on("data", onStderr);
     this.stderrDetachers.set(child, detachStderr);
@@ -446,9 +450,11 @@ export class AgyTransport {
         throw new Error("agy acp stopped during initialization");
       }
       initialized = true;
+      initSettled = true;
       return initResponse;
     } catch (error) {
-      const capturedStderr = scrubBridgePayload(stderrText, this.bridgeSecrets);
+      initSettled = true;
+      const capturedStderr = sanitizeUnexpectedExitStderr(stderrText, this.bridgeSecrets);
       detachStderr();
       const ownsChild = this.child === child;
       if (ownsChild) {
