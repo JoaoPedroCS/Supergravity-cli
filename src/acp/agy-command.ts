@@ -558,16 +558,14 @@ export async function checkAgyAvailability(
     };
   }
 
-  const version = extractVersion(stripTerminalControls(`${stdout}\n${stderr}`, { keepLayout: true }));
-  if (version) {
-    const validation = validateAgyVersion(version);
-    if (validation.kind === "too_old") {
-      return { ok: false, error: validation.error };
-    }
-    if (validation.kind === "supported") {
-      return { ok: true, version: validation.version };
-    }
-    return { ok: false, error: formatAgyTooOldError(version) };
+  const validation = validateAgyVersion(
+    extractVersion(stripTerminalControls(`${stdout}\n${stderr}`, { keepLayout: true })),
+  );
+  if (validation.kind === "too_old") {
+    return { ok: false, error: validation.error };
+  }
+  if (validation.kind === "supported") {
+    return { ok: true, version: validation.version };
   }
   return { ok: true };
 }

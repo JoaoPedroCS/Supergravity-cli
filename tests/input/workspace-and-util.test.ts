@@ -1281,6 +1281,15 @@ describe("semver", () => {
     expect(parseSemver("nope")).toBeNull();
     expect(parseSemver("")).toBeNull();
     expect(extractVersion("agy v1.5.22 ok")).toBe("1.5.22");
+    expect(extractVersion("agy 1.5.0-rc.1")).toBe("1.5.0-rc.1");
+    expect(extractVersion("agy 1.5.22-rc.1")).toBe("1.5.22-rc.1");
+    expect(extractVersion("agy v1.5.25+build.7 ok")).toBe("1.5.25+build.7");
+    expect(extractVersion("version: 1.5.0-rc.1")).toBe("1.5.0-rc.1");
+    expect(extractVersion("agy 1.5.25.4")).toBeUndefined();
+    expect(extractVersion("agy 1.5.25oops")).toBeUndefined();
+    expect(extractVersion("agy 01.5.25")).toBeUndefined();
+    expect(extractVersion("agy 1.5.25-01")).toBeUndefined();
+    expect(extractVersion("agy vv1.5.25")).toBeUndefined();
     expect(extractVersion("none")).toBeUndefined();
     expect(extractVersion("")).toBeUndefined();
   });

@@ -61,14 +61,23 @@ export function compareSemver(a: string, b: string): number | null {
   return comparePrerelease(pa.prerelease, pb.prerelease);
 }
 
-export function extractVersion(text: string): string | undefined {
-  const banner =
-    /^[ \t]*(?:agy|antigravity(?:[ -]cli)?)\b[ \t]*(?:version\b[ \t]*)?[:=]?[ \t]*v?(\d+\.\d+\.\d+)\b/im.exec(text);
-  if (banner) return banner[1];
+const BANNER_LINE_RE = /^[ \t]*(?:agy|antigravity(?:[ -]cli)?)\b[ \t]*(?:version\b[ \t]*)?[:=]?[ \t]*(\S+)/i;
+const FIRST_LINE_RE = /^(?:version\b\s*[:=]?\s*)?(\S+)$/i;
 
-  const first = text
-    .split(/\r?\n/)
-    .find((line) => line.trim() !== "")
-    ?.trim();
-  return first ? /^(?:version\b\s*[:=]?\s*)?v?(\d+\.\d+\.\d+)$/i.exec(first)?.[1] : undefined;
+function normalizeExtractedVersion(token: string): string | undefined {
+  return parseSemverParts(token) ? token.replace(/^v/i, "") : undefined;
+}
+
+export function extractVersion(text: string): string | undefined {
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    const match = BANNER_LINE_RE.exec(line);
+    if (!match) continue;
+    const version = normalizeExtractedVersion(match[1]!);
+    if (version) return version;
+  }
+
+  const first = lines.find((line) => line.trim() !== "")?.trim();
+  const firstMatch = first ? FIRST_LINE_RE.exec(first) : null;
+  return firstMatch ? normalizeExtractedVersion(firstMatch[1]!) : undefined;
 }

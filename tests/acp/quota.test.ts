@@ -205,6 +205,12 @@ describe("probeAgyQuota", () => {
       expected: { ok: false, error: "too_old" },
     },
     {
+      name: "agy 1.5.22 prerelease is too_old without spawning",
+      options: { agyVersion: "1.5.22-rc.1" },
+      spawns: false,
+      expected: { ok: false, error: "too_old" },
+    },
+    {
       name: "an unparseable agy version fails closed without spawning",
       options: { agyVersion: "not-a-version" },
       spawns: false,

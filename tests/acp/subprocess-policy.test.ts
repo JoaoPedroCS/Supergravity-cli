@@ -710,6 +710,10 @@ describe("semver & checkAgyAvailability policy", () => {
     expect(extractVersion("Antigravity CLI version: 1.6.0")).toBe("1.6.0");
     expect(extractVersion("version: 1.5.25")).toBe("1.5.25");
     expect(extractVersion("Antigravity CLI v1.6.0")).toBe("1.6.0");
+    expect(extractVersion("agy acp --help\nagy 1.5.25\n")).toBe("1.5.25");
+    expect(extractVersion("agy 1.5.0-rc.1\nUsage: agy acp")).toBe("1.5.0-rc.1");
+    expect(extractVersion("agy 1.5.22-rc.1\nUsage: agy acp")).toBe("1.5.22-rc.1");
+    expect(extractVersion("agy 1.5.25.4\nUsage: agy acp")).toBeUndefined();
     expect(extractVersion("example: --since 1.2.3")).toBeUndefined();
   });
 
@@ -732,6 +736,21 @@ describe("semver & checkAgyAvailability policy", () => {
       name: "agy >= 1.5.0 is ok with its version",
       act: close("agy 1.5.25\n", "", 0),
       expected: { ok: true, version: "1.5.25" },
+    },
+    {
+      name: "agy 1.5.0 prerelease is rejected as too old",
+      act: close("agy 1.5.0-rc.1\nUsage: agy acp\n", "", 0),
+      expected: { ok: false, error: expect.stringMatching(/v1\.5\.0-rc\.1.*1\.5\.0/) },
+    },
+    {
+      name: "agy 1.5.22 prerelease preserves its prerelease suffix for downstream gates",
+      act: close("agy 1.5.22-rc.1\nUsage: agy acp\n", "", 0),
+      expected: { ok: true, version: "1.5.22-rc.1" },
+    },
+    {
+      name: "agy malformed four-segment version does not pass as 1.5.25",
+      act: close("agy 1.5.25.4\nUsage: agy acp\n", "", 0),
+      expected: { ok: true },
     },
     {
       name: "an unparseable version is ok without a version",
