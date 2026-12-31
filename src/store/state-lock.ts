@@ -295,17 +295,20 @@ function removeLockEntry(lockPath: string, isDir: boolean): void {
   rmDirQuiet(trashDir);
 }
 
-function releaseOwnedLock(filePath: string, pid: number, token: string, delay = 25, elapsedMs = 0): boolean {
+function releaseOwnedLock(
+  filePath: string,
+  pid: number,
+  token: string,
+  delay = 25,
+  deadline = performance.now() + MAX_LOCK_RELEASE_RETRY_MS,
+): boolean {
   // An open Windows owner handle can outlast the synchronous retries. Recheck
   // ownership on each later attempt, including for reclaim gates.
   const retry = (): false => {
-    const remainingMs = MAX_LOCK_RELEASE_RETRY_MS - elapsedMs;
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) return false;
     const nextDelay = Math.min(delay, remainingMs);
-    setTimeout(
-      () => releaseOwnedLock(filePath, pid, token, Math.min(delay * 2, 1000), elapsedMs + nextDelay),
-      nextDelay,
-    ).unref();
+    setTimeout(() => releaseOwnedLock(filePath, pid, token, Math.min(delay * 2, 1000), deadline), nextDelay).unref();
     return false;
   };
   try {
