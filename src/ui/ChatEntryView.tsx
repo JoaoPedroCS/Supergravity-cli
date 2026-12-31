@@ -24,8 +24,6 @@ import {
 import { layoutMarkdownTable } from "./markdown-table.js";
 import type { SemanticPalette } from "./semantic-colors.js";
 import { type HighlightToken, syntaxTokenColor, tokenizeCodeLines } from "./syntax-highlight.js";
-import { wrapTextInkCompat } from "./chat-selection-paint.js";
-import { cellWidth, expandTabsInkCompat } from "./text-layout.js";
 import { formatChecklistSummary, TaskChecklist } from "./TaskChecklist.js";
 import { useTheme, type ColorMode } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
@@ -53,81 +51,6 @@ export function computeUserBubbleMaxWidth(viewportWidth: number): number {
 }
 
 export const FROZEN_CHECKLIST_ROWS = 12;
-
-interface WrappedCodeRow {
-  readonly tokens: readonly HighlightToken[];
-  readonly pad: number;
-}
-
-function wrapTokenizedCodeLine(
-  rawLine: string,
-  tokens: readonly HighlightToken[],
-  codeWidth: number,
-): WrappedCodeRow[] {
-  const wrappedRows = wrapTextInkCompat(rawLine, codeWidth);
-  if (tokens.length === 0) {
-    return wrappedRows.map((row) => ({ tokens: [], pad: Math.max(0, codeWidth - cellWidth(row)) }));
-  }
-
-  const expandedTokens = tokens.map((tok) => ({
-    kind: tok.kind,
-    text: expandTabsInkCompat(tok.text),
-  }));
-  const fullText = expandedTokens.map((tok) => tok.text).join("");
-
-  let tokIdx = 0;
-  let tokOffset = 0;
-  let cursor = 0;
-
-  const advanceTo = (target: number): void => {
-    while (cursor < target && tokIdx < expandedTokens.length) {
-      const tok = expandedTokens[tokIdx]!;
-      const remaining = tok.text.length - tokOffset;
-      const step = Math.min(target - cursor, remaining);
-      cursor += step;
-      tokOffset += step;
-      if (tokOffset >= tok.text.length) {
-        tokIdx += 1;
-        tokOffset = 0;
-      }
-    }
-  };
-
-  const take = (length: number): HighlightToken[] => {
-    const out: HighlightToken[] = [];
-    let left = length;
-    while (left > 0 && tokIdx < expandedTokens.length) {
-      const tok = expandedTokens[tokIdx]!;
-      const remaining = tok.text.length - tokOffset;
-      const step = Math.min(left, remaining);
-      const slice = tok.text.slice(tokOffset, tokOffset + step);
-      if (slice.length > 0) {
-        out.push({ kind: tok.kind, text: slice });
-      }
-      cursor += step;
-      tokOffset += step;
-      left -= step;
-      if (tokOffset >= tok.text.length) {
-        tokIdx += 1;
-        tokOffset = 0;
-      }
-    }
-    return out;
-  };
-
-  return wrappedRows.map((row) => {
-    const pad = Math.max(0, codeWidth - cellWidth(row));
-    if (row.length === 0) {
-      return { tokens: [], pad };
-    }
-    const found = fullText.indexOf(row, cursor);
-    if (found < 0) {
-      return { tokens: [{ kind: "plain", text: row }], pad };
-    }
-    advanceTo(found);
-    return { tokens: take(row.length), pad };
-  });
-}
 
 function renderCodeToken(tok: HighlightToken, key: number, semantic: SemanticPalette): React.ReactNode {
   const color = syntaxTokenColor(tok.kind, semantic);
@@ -165,10 +88,24 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
     const tokenizedLines = tokenizeCodeLines(block.lines, block.lang, colorMode);
     const langHeader = formatCodeLangHeader(block.lang, codeWidth);
     const surfaceBg = colorMode === "truecolor" ? semantic.surfaceCode : undefined;
-    const headerText =
-      langHeader && surfaceBg
-        ? `${langHeader}${" ".repeat(Math.max(0, codeWidth - cellWidth(langHeader)))}`
-        : langHeader;
+    const codeBody = (
+      <>
+        {langHeader ? (
+          <Text color={semantic.textFaint} dimColor={colorMode !== "none" && !semantic.textFaint} wrap="truncate">
+            {langHeader}
+          </Text>
+        ) : null}
+        {tokenizedLines.map((tokens, lIdx) =>
+          tokens.length === 0 ? (
+            <Text key={`c-${lIdx}`}> </Text>
+          ) : tokens.length === 1 && tokens[0]!.kind === "plain" ? (
+            <Text key={`c-${lIdx}`}>{tokens[0]!.text}</Text>
+          ) : (
+            <Text key={`c-${lIdx}`}>{tokens.map((tok, tIdx) => renderCodeToken(tok, tIdx, semantic))}</Text>
+          ),
+        )}
+      </>
+    );
     return (
       <Box
         flexDirection="column"
@@ -181,34 +118,13 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
         paddingLeft={1}
         marginY={0}
       >
-        {headerText ? (
-          <Text
-            color={semantic.textFaint}
-            dimColor={colorMode !== "none" && !semantic.textFaint}
-            backgroundColor={surfaceBg}
-            wrap="truncate"
-          >
-            {headerText}
-          </Text>
-        ) : null}
-        {surfaceBg
-          ? tokenizedLines.flatMap((tokens, lIdx) =>
-              wrapTokenizedCodeLine(block.lines[lIdx] ?? "", tokens, codeWidth).map((row, rIdx) => (
-                <Text key={`c-${lIdx}-${rIdx}`} backgroundColor={surfaceBg}>
-                  {row.tokens.map((tok, tIdx) => renderCodeToken(tok, tIdx, semantic))}
-                  {row.pad > 0 ? " ".repeat(row.pad) : null}
-                </Text>
-              )),
-            )
-          : tokenizedLines.map((tokens, lIdx) =>
-              tokens.length === 0 ? (
-                <Text key={`c-${lIdx}`}> </Text>
-              ) : tokens.length === 1 && tokens[0]!.kind === "plain" ? (
-                <Text key={`c-${lIdx}`}>{tokens[0]!.text}</Text>
-              ) : (
-                <Text key={`c-${lIdx}`}>{tokens.map((tok, tIdx) => renderCodeToken(tok, tIdx, semantic))}</Text>
-              ),
-            )}
+        {surfaceBg ? (
+          <Box flexDirection="column" backgroundColor={surfaceBg}>
+            {codeBody}
+          </Box>
+        ) : (
+          codeBody
+        )}
       </Box>
     );
   }

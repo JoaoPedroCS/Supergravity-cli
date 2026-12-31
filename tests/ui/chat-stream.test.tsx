@@ -3706,6 +3706,37 @@ describe("transcript viewport and markdown", () => {
     expect(onCopy).toHaveBeenCalledWith(
       "◆ first sentence wraps across rows here\n\n    const value = compute(alpha,    betaGammaDeltaEpsilon);",
     );
+
+    const onTruecolorCopy = vi.fn();
+    const truecolorCodeEntry = assistantEntry({
+      id: "soft-truecolor",
+      text: "```ts\nabcdefghijklmnopqrstuvwxyz\nsecondLine\n```",
+      toolCalls: [],
+    });
+    let tcInst!: ReturnType<typeof render>;
+    await act(async () => {
+      tcInst = render(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor" background="dark">
+          <Box width={20} height={8} flexDirection="column">
+            <ChatStream
+              entries={[truecolorCodeEntry]}
+              activeTurn={null}
+              hideTrailingChoices={false}
+              columns={20}
+              onCopySelection={onTruecolorCopy}
+            />
+          </Box>
+        </ThemeProvider>,
+      );
+      await tick();
+    });
+    await act(async () => {
+      tcInst.stdin.write("\u001b[<0;5;2M");
+      tcInst.stdin.write("\u001b[<32;20;4M");
+      tcInst.stdin.write("\u001b[<0;20;4m");
+      await tick();
+    });
+    expect(onTruecolorCopy).toHaveBeenCalledWith("abcdefghijklmnopqrstuvwxyz\n    secondLine");
   });
 
   it("leaves delimiters literal when they cannot open or close a span", () => {
