@@ -58,6 +58,7 @@ export interface SlashContext {
   updateConfig?: (patch: LocalConfigPatch) => void;
   transcriptView?: {
     columns: number;
+    contentWidth?: () => number;
     expanded: boolean;
     find?: (query: string) => void;
     overrides?: ReadonlyMap<string, boolean>;
@@ -654,7 +655,7 @@ const viewHandler: SlashHandler = (ctx, args) => {
   }
   const view = ctx.transcriptView ?? { columns: 80, expanded: false };
   const target = pickViewTarget(ctx.session, {
-    width: transcriptToolRowWidth(view.columns),
+    width: transcriptToolRowWidth(view.contentWidth?.() ?? view.columns),
     workspaceRoot: ctx.session.cwd || ctx.launchFolder || ctx.workspaceRoot,
     fileIcons: ctx.localConfig?.fileIcons ?? "unicode",
     chatDetail: ctx.localConfig?.chatDetail ?? "detailed",

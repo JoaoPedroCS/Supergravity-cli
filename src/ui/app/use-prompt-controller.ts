@@ -25,6 +25,7 @@ import { useActiveSessionUserPrompts } from "./use-store-snapshots.js";
 
 export interface TranscriptViewState {
   columns: number;
+  contentWidth?: () => number;
   expanded: boolean;
   find: (query: string) => void;
   overrides: ReadonlyMap<string, boolean>;

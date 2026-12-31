@@ -53,6 +53,7 @@ export interface ChatStreamHandle {
   setScroll(anchor: ScrollAnchor | null): void;
   scrollToEntry(entryId: string, line: number): void;
   viewEnd(): { index: number; prefix?: string };
+  contentWidth(): number;
 }
 
 export interface ScrollAnchor {
@@ -251,6 +252,8 @@ export const ChatStream = memo(function ChatStream({
   const showScrollbar = squeezed ? lastShowScrollbarRef.current : measuredScrollbar;
   lastShowScrollbarRef.current = showScrollbar;
   const contentWidth = showScrollbar ? Math.max(1, outerWidth - 1) : outerWidth;
+  const contentWidthRef = useRef(contentWidth);
+  contentWidthRef.current = contentWidth;
   const maxUserWidth = computeUserBubbleMaxWidth(contentWidth);
   const scrollStateRef = useRef({
     pinnedTop,
@@ -437,6 +440,7 @@ export const ChatStream = memo(function ChatStream({
       const rows = extractContentRowsFromViewport(viewportRef.current, end - last.rowOffset, end);
       return { index, prefix: joinedRows(rows).joined.toLowerCase() };
     },
+    contentWidth: () => contentWidthRef.current,
   }));
 
   const matchEntryId = match?.entryId;

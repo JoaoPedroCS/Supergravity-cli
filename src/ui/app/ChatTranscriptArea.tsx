@@ -70,9 +70,12 @@ export const ChatTranscriptArea = React.memo(function ChatTranscriptArea({
     expansionStoreRef,
   });
 
+  const streamRef = searchController.stream;
+
   useLayoutEffect(() => {
     transcriptViewRef.current = {
       columns,
+      contentWidth: () => streamRef.current?.contentWidth() ?? columns,
       expanded: searchController.expanded,
       find: searchController.find,
       overrides: searchController.overrides,
@@ -98,6 +101,7 @@ export const ChatTranscriptArea = React.memo(function ChatTranscriptArea({
   }, [
     transcriptViewRef,
     transcriptBridgeRef,
+    streamRef,
     columns,
     searchController.expanded,
     searchController.find,

@@ -4110,6 +4110,48 @@ describe("tool call viewer (/view) over the real App", () => {
     expect(store.getSession(sid)?.pendingPermission).not.toBeNull();
   });
 
+  it("accounts for the scrollbar's reserved column when /view picks the newest truncated call", async () => {
+    const { frame, submit, store, sid } = await startViewerApp({ columns: 50, rows: 16 });
+    const edgeOutput = `EDGE_${"x".repeat(41)}`;
+    const entries: TranscriptEntry[] = [
+      assistantEntry({ id: "pad", text: "pad line\n".repeat(25) }),
+      assistantEntry({
+        id: "calls",
+        text: "Finished.",
+        toolCalls: [
+          {
+            toolCallId: "tc-old",
+            name: "run_command",
+            title: "Run old",
+            kind: "execute",
+            status: "completed",
+            locations: [],
+            command: "echo old",
+            outputText: "old 1\nold 2\nold 3\nold 4\nold 5\nold 6",
+            exitCode: 0,
+          },
+          {
+            toolCallId: "tc-edge",
+            name: "run_command",
+            title: "echo edge",
+            kind: "execute",
+            status: "completed",
+            locations: [],
+            command: "echo edge",
+            outputText: edgeOutput,
+            exitCode: 0,
+          },
+        ],
+      }),
+    ];
+    await act(async () => store.upsertSession({ ...store.getSession(sid)!, entries }));
+    await frame((f) => f.includes("EDGE_") && f.includes(SCROLLBAR_THUMB_CHAR));
+    await submit("/view");
+    const opened = await frame((f) => viewerOpen(f));
+    expect(opened).toContain("call 2/2");
+    expect(opened).toContain("echo edge");
+  });
+
   it("keeps a wrapped line visible when resizing removes its previous top row", () => {
     const lines = Array.from({ length: 20 }, (_, i) => ({ text: `line ${i}`, tone: "plain" as const }));
     lines[2]!.text = "wrap ".repeat(18);
