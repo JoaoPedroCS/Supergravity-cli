@@ -294,8 +294,13 @@ function boundText(
   const normalizeCr = Boolean(options.normalizeCr);
   const head = stripHead(raw, headCap, maxStripWindow, normalizeCr);
   const headText = options.stripPreamble ? head.text.replace(OUTPUT_PREAMBLE_RE, "") : head.text;
+  if (options.dropBlank && headText.trim().length === 0) {
+    if (head.whole || raw.trim().length === 0) return undefined;
+    const fullStripped = stripTerminalControls(normalizeCr ? raw.replace(/\r\n?/g, "\n") : raw, { keepLayout: true });
+    const fullText = options.stripPreamble ? fullStripped.replace(OUTPUT_PREAMBLE_RE, "") : fullStripped;
+    if (fullText.trim().length === 0) return undefined;
+  }
   if (head.whole && headText.length <= cap) {
-    if (options.dropBlank && headText.trim().length === 0) return undefined;
     const revealed = revealHiddenFormat(headText, "all");
     if (revealed.length <= cap) {
       return { text: raw.length > cap || revealed !== raw ? detachString(revealed) : revealed };

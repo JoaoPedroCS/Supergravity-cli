@@ -2174,6 +2174,7 @@ describe("tool result text", () => {
       `${"x".repeat(150_000)}😀${"z".repeat(32_767)}`,
       { head: "x", tail: "z".repeat(32_767), cut: 32_768, maxLength: 65_536 },
     ],
+    ["whitespace-only raw output past display cap is omitted", " ".repeat(65_537), { absent: true }],
   ])("ingested rawOutput.output sanitization and bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-ro"));

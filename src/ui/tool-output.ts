@@ -36,10 +36,10 @@ function rawOutputSource(toolCall: ToolCallRecord): OutputSource | null {
 
 export function toolCallOutputSource(toolCall: ToolCallRecord, allowFallback = true): OutputSource | null {
   const raw = rawOutputSource(toolCall);
-  if (raw !== null) return raw;
-  if (!allowFallback) return null;
+  if (raw !== null && (raw.cut === undefined || raw.text.trim().length > 0)) return raw;
+  if (!allowFallback) return raw;
   const result = toolCall.resultText;
-  if (result === undefined || (toolCall.resultTextCut === undefined && !result.trim())) return null;
+  if (result === undefined || (toolCall.resultTextCut === undefined && !result.trim())) return raw;
   return toolCall.resultTextCut !== undefined ? { text: result, cut: toolCall.resultTextCut } : { text: result };
 }
 

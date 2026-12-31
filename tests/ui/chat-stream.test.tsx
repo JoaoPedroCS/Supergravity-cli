@@ -3046,6 +3046,37 @@ describe("failure reasons under tool rows", () => {
     expect(frame).toContain("… (output too long: middle not kept)");
   });
 
+  it("falls back to resultText when oversized raw output is blank", async () => {
+    const parsedBlank = parseToolCall({
+      toolCallId: "blank-65537",
+      name: "run_command",
+      title: "Run",
+      kind: "execute",
+      status: "completed",
+      rawOutput: { output: " ".repeat(65_537), exit_code: 1 },
+      content: [{ type: "content", content: { type: "text", text: "useful error" } }],
+    });
+    expect(parsedBlank.outputText).toBeUndefined();
+    expect(parsedBlank.outputTextCut).toBeUndefined();
+
+    const blankRecord = {
+      ...failedRead,
+      toolCallId: "blank-cut",
+      outputText: " ".repeat(65_536),
+      outputTextCut: 32_768,
+      resultText: "useful error",
+    };
+    const entry = assistantEntry({ text: "Failed.", toolCalls: [parsedBlank, blankRecord] });
+    const inst = await chat(
+      { entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 80 },
+      { width: 80, height: 40 },
+      "none",
+    );
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame.match(/useful error/g)).toHaveLength(2);
+    expect(frame).not.toContain("… (output too long: middle not kept)");
+  });
+
   it("strips terminal controls from failed command output", () => {
     const failedRun = {
       toolCallId: "r",
