@@ -2195,6 +2195,16 @@ describe("tool result text", () => {
       { absent: true },
     ],
     ["whitespace-only raw output past display cap is omitted", " ".repeat(65_537), { absent: true }],
+    [
+      "many short lines keep head and tail linearly",
+      `${"x\n".repeat(50_000)}tail`,
+      { head: "x\nx\n", tail: "x\ntail", cut: 32_768, maxLength: 65_536 },
+    ],
+    [
+      "many short lines with CR/control sequences and tail surrogate stay bounded and clean",
+      `${"x\u001b[31m\n".repeat(40_000)}😀${"z".repeat(32_767)}`,
+      { head: "x\nx\n", tail: "z".repeat(32_767), cut: 32_768, maxLength: 65_536 },
+    ],
   ])("ingested rawOutput.output sanitization and bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-ro"));
@@ -2519,6 +2529,42 @@ describe("tool result text", () => {
     expect(lateAction.subagentHints?.role!.length).toBeLessThanOrEqual(4096);
     expect(lateAction.subagentHints?.role!.endsWith("\\u202e")).toBe(true);
     expect(resultSurrogateCall.resultText!.slice(resultSurrogateCall.resultTextCut!)).toBe("z".repeat(2_047));
+
+    const manyLineCmd = `${"x\n".repeat(50_000)}end`;
+    const bigCrCmd = `${"x\r".repeat(266_500)}\u001bP${"H".repeat(4_096)}\u001b\\done\u202e`;
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-many-lines-cmd",
+      name: "run_command",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: manyLineCmd },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-big-cr-cmd",
+      name: "run_command",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: bigCrCmd },
+    });
+    const manyLineCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-many-lines-cmd")!;
+    expect(manyLineCall.command!.length).toBe(65_536);
+    expect(manyLineCall.commandCut).toBe(32_768);
+    expect(manyLineCall.command!.startsWith("x\nx\n")).toBe(true);
+    expect(manyLineCall.command!.endsWith("x\nend")).toBe(true);
+
+    const bigCrCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-big-cr-cmd")!;
+    expect(bigCrCall.command!.length).toBeLessThanOrEqual(65_536);
+    expect(bigCrCall.commandCut).toBe(32_768);
+    expect(bigCrCall.command!.startsWith("x\nx\n")).toBe(true);
+    expect(bigCrCall.command!.endsWith("x\ndone\\u202e")).toBe(true);
+    expect(bigCrCall.command).not.toContain("HHHH");
+    expect(bigCrCall.command).not.toMatch(LONE_SURROGATE);
   });
 });
 

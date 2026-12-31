@@ -252,92 +252,11 @@ function stripHead(
   return { text: parts.join(""), whole: pos >= raw.length, endPos: pos };
 }
 
-function stripLineTail(raw: string, lineStart: number, lineEnd: number, need: number, normalizeCr: boolean): string {
-  const re = createTerminalControlScanner({ keepLayout: true, normalizeCr });
-  re.lastIndex = lineStart;
-  let prev = "";
-  let curr = "";
-  let pos = lineStart;
-  const pushClean = (start: number, end: number) => {
-    if (end <= start) return;
-    const len = end - start;
-    if (len >= need) {
-      prev = "";
-      curr = raw.slice(end - need, end);
-      return;
-    }
-    curr += raw.slice(start, end);
-    if (curr.length >= need) {
-      prev = curr.slice(curr.length - need);
-      curr = "";
-    }
-  };
-  for (;;) {
-    const m = re.exec(raw);
-    if (!m || m.index >= lineEnd) {
-      pushClean(pos, lineEnd);
-      break;
-    }
-    pushClean(pos, m.index);
-    pos = m.index + m[0].length;
-    if (pos >= lineEnd) break;
-  }
-  const combined = prev + curr;
-  return combined.length > need ? combined.slice(combined.length - need) : combined;
-}
-
-function stripTail(raw: string, cap: number, normalizeCr: boolean): string {
-  const lineParts: string[] = [];
-  let total = 0;
-  let lineEnd = raw.length;
-  while (lineEnd > 0 && total < cap) {
-    let breakIdx = raw.lastIndexOf("\n", lineEnd - 1);
-    let breakLen = 1;
-    if (normalizeCr) {
-      const crIdx = raw.lastIndexOf("\r", lineEnd - 1);
-      if (crIdx > breakIdx) {
-        breakIdx = crIdx;
-      } else if (breakIdx > 0 && raw.charCodeAt(breakIdx - 1) === 0x0d) {
-        breakIdx -= 1;
-        breakLen = 2;
-      }
-    }
-    const lineStart = breakIdx >= 0 ? breakIdx + breakLen : 0;
-    const need = cap - total;
-    const cleanLine = stripLineTail(raw, lineStart, lineEnd, need, normalizeCr);
-    lineParts.push(cleanLine);
-    total += cleanLine.length;
-    if (breakIdx < 0) break;
-    if (total < cap) {
-      lineParts.push("\n");
-      total += 1;
-    }
-    lineEnd = breakIdx;
-  }
-  const combined = lineParts.reverse().join("");
-  if (combined.length <= cap) return combined;
-  let tailStart = combined.length - cap;
-  if (isLowSurrogate(combined.charCodeAt(tailStart))) {
-    tailStart += 1;
-  }
-  return combined.slice(tailStart);
-}
-
-function hasNonWhitespaceAfter(raw: string, startPos: number, normalizeCr: boolean): boolean {
-  const re = createTerminalControlScanner({ keepLayout: true, normalizeCr });
-  let pos = startPos;
-  while (pos < raw.length) {
-    re.lastIndex = pos;
-    const m = re.exec(raw);
-    const cleanEnd = m ? m.index : raw.length;
-    for (let i = pos; i < cleanEnd; i += 1) {
-      const ch = raw[i]!;
-      if (ch !== " " && ch !== "\t" && ch !== "\n" && ch.trim().length > 0) {
-        return true;
-      }
-    }
-    if (!m) return false;
-    pos = m.index + m[0].length;
+function hasNonWhitespaceRange(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x20 || code === 0x09 || code === 0x0a) continue;
+    if (code < 0x80 || text[i]!.trim().length > 0) return true;
   }
   return false;
 }
@@ -410,21 +329,119 @@ function boundText(
   options: { stripPreamble?: boolean; dropBlank?: boolean; normalizeCr?: boolean } = {},
 ): BoundedText | undefined {
   const half = cap >>> 1;
-  const headCap = options.stripPreamble ? cap + PREAMBLE_MARGIN : cap;
+  const headLimit = (options.stripPreamble ? cap + PREAMBLE_MARGIN : cap) + 1;
   const normalizeCr = Boolean(options.normalizeCr);
-  const head = stripHead(raw, headCap + 1, { keepLayout: true, normalizeCr });
-  const headText = options.stripPreamble ? head.text.replace(OUTPUT_PREAMBLE_RE, "") : head.text;
-  if (options.dropBlank && headText.trim().length === 0) {
-    if (head.whole || !hasNonWhitespaceAfter(raw, head.endPos, normalizeCr)) return undefined;
+  const re = createTerminalControlScanner({ keepLayout: true, normalizeCr });
+
+  const headParts: string[] = [];
+  let headLen = 0;
+  let headText: string | null = null;
+  let overflowed = false;
+  let afterHeadHasNonWs = false;
+
+  let tailChunks: string[] = [];
+  let tailBufferedLen = 0;
+  const compactThreshold = Math.max(2, half * 2);
+
+  const pushTail = (segment: string) => {
+    const len = segment.length;
+    if (len === 0) return;
+    if (options.dropBlank && !afterHeadHasNonWs && hasNonWhitespaceRange(segment, 0, len)) {
+      afterHeadHasNonWs = true;
+    }
+    if (half <= 0) return;
+    if (len >= half) {
+      tailChunks = [len === half ? segment : segment.slice(len - half)];
+      tailBufferedLen = half;
+      return;
+    }
+    tailChunks.push(segment);
+    tailBufferedLen += len;
+    if (tailBufferedLen >= compactThreshold) {
+      const joined = tailChunks.join("");
+      const kept = joined.slice(joined.length - half);
+      tailChunks = [kept];
+      tailBufferedLen = kept.length;
+    }
+  };
+
+  const finalizeHead = (): string => {
+    if (headText !== null) return headText;
+    const joined = headParts.join("");
+    headParts.length = 0;
+    headText = options.stripPreamble ? joined.replace(OUTPUT_PREAMBLE_RE, "") : joined;
+    return headText;
+  };
+
+  const pushClean = (segment: string) => {
+    if (segment.length === 0) return;
+    if (!overflowed) {
+      const need = headLimit - headLen;
+      if (segment.length <= need) {
+        headParts.push(segment);
+        headLen += segment.length;
+        return;
+      }
+      let take = need;
+      if (
+        take > 0 &&
+        take < segment.length &&
+        isHighSurrogate(segment.charCodeAt(take - 1)) &&
+        isLowSurrogate(segment.charCodeAt(take))
+      ) {
+        take += 1;
+      }
+      if (take > 0) {
+        headParts.push(segment.slice(0, take));
+        headLen += take;
+      }
+      overflowed = true;
+      const finalized = finalizeHead();
+      if (half > 0 && finalized.length > 0) {
+        const seed = finalized.length > half ? finalized.slice(finalized.length - half) : finalized;
+        tailChunks = [seed];
+        tailBufferedLen = seed.length;
+      }
+      if (take < segment.length) {
+        pushTail(segment.slice(take));
+      }
+      return;
+    }
+    pushTail(segment);
+  };
+
+  let pos = 0;
+  for (;;) {
+    const m = re.exec(raw);
+    const cleanEnd = m ? m.index : raw.length;
+    if (cleanEnd > pos) {
+      pushClean(pos === 0 && cleanEnd === raw.length ? raw : raw.slice(pos, cleanEnd));
+    }
+    if (!m) break;
+    if (normalizeCr && m[0].charCodeAt(0) === 0x0d) {
+      pushClean("\n");
+    }
+    pos = m.index + m[0].length;
   }
-  if (head.whole && headText.length <= cap) {
-    const revealed = revealHiddenFormat(headText, "all");
+
+  const finalHead = finalizeHead();
+  if (options.dropBlank && finalHead.trim().length === 0) {
+    if (!overflowed || !afterHeadHasNonWs) return undefined;
+  }
+  if (!overflowed && finalHead.length <= cap) {
+    const revealed = revealHiddenFormat(finalHead, "all");
     if (revealed.length <= cap) {
       return { text: raw.length > cap || revealed !== raw ? detachString(revealed) : revealed };
     }
   }
-  const first = revealHeadWithin(headText, half);
-  const tailSource = head.whole ? headText : stripTail(raw, half, normalizeCr);
+  const first = revealHeadWithin(finalHead, half);
+  let tailSource: string;
+  if (!overflowed) {
+    tailSource = finalHead;
+  } else {
+    const joined = tailChunks.length === 1 ? tailChunks[0]! : tailChunks.join("");
+    tailSource = joined.length > half ? joined.slice(joined.length - half) : joined;
+  }
   const last = revealTailWithin(tailSource, half);
   return { text: detachString(first + last), cut: first.length };
 }
