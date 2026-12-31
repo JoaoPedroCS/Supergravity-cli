@@ -1753,6 +1753,53 @@ describe("scrollback dump", () => {
         expect(reversed).toEqual(forward);
       }
     }
+
+    const streamingMinimalEntry: TranscriptEntry = {
+      id: "a-live",
+      role: "assistant",
+      text: "",
+      toolCalls: [
+        {
+          toolCallId: "tc-live",
+          name: "run_command",
+          title: "Run build",
+          kind: "execute",
+          status: "in_progress",
+          command: "npm run build",
+          locations: [],
+        },
+      ],
+      blocks: [{ kind: "tool_call", toolCallId: "tc-live" }],
+    };
+    const streamingMinimal = buildScrollbackText([streamingMinimalEntry], {
+      width: 80,
+      chatDetail: "minimal",
+      fileIcons: "unicode",
+      activeEntryId: "a-live",
+    });
+    expect(streamingMinimal).not.toBeNull();
+    expect(streamingMinimal!.text).toContain("Working…");
+    expect(streamingMinimal!.text).toContain("Run build");
+    expect(
+      Array.from(
+        iterateTranscriptPlainLines([streamingMinimalEntry], {
+          width: 80,
+          chatDetail: "minimal",
+          fileIcons: "unicode",
+          activeEntryId: "a-live",
+          reverse: true,
+        }),
+      ).reverse(),
+    ).toEqual(
+      Array.from(
+        iterateTranscriptPlainLines([streamingMinimalEntry], {
+          width: 80,
+          chatDetail: "minimal",
+          fileIcons: "unicode",
+          activeEntryId: "a-live",
+        }),
+      ),
+    );
   });
 
   function makeScrollbackHarness(overrides?: {

@@ -112,6 +112,7 @@ function harness(mode: Mode = "idle", commands: string[] = ["compact"]) {
     openScrollback: vi.fn(),
     sendInitPrompt: vi.fn(),
     restartBackend: vi.fn(),
+    localConfig: undefined as SessionlessSlashContext["localConfig"],
     agentsFileExists: (() => false) as (() => boolean) | undefined,
   };
   return { ctx, opened, session, store, client, quotaManager, remoteControl };
@@ -226,6 +227,37 @@ const DISPATCH: DispatchRow[] = [
       const dumped = h.ctx.openScrollback.mock.calls[0]?.[0] as string;
       expect(dumped).toContain("first visible line");
       expect(dumped).not.toContain("hidden internal");
+      expect(h.client.sendPrompt).not.toHaveBeenCalled();
+    },
+  },
+  {
+    input: "/scrollback",
+    setup: (h) => {
+      h.ctx.localConfig = { ...createInMemoryConfigStore().get(), chatDetail: "minimal" };
+      h.session!.activeTurn = {
+        id: "active-1",
+        role: "assistant",
+        text: "",
+        toolCalls: [
+          {
+            toolCallId: "tc-run",
+            name: "run_command",
+            title: "Run tests",
+            kind: "execute",
+            status: "in_progress",
+            command: "npm test",
+            locations: [],
+          },
+        ],
+        blocks: [{ kind: "tool_call", toolCallId: "tc-run" }],
+      };
+    },
+    check: (h) => {
+      expect(h.ctx.openScrollback).toHaveBeenCalledTimes(1);
+      const dumped = h.ctx.openScrollback.mock.calls[0]?.[0] as string;
+      expect(dumped).toContain("Working…");
+      expect(dumped).toContain("Run tests");
+      expect(dumped.trim()).not.toBe("◆");
       expect(h.client.sendPrompt).not.toHaveBeenCalled();
     },
   },

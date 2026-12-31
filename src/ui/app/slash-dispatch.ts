@@ -636,6 +636,7 @@ const scrollbackHandler: SlashHandler = (ctx, args) => {
     workspaceRoot: ctx.session.cwd || ctx.launchFolder || ctx.workspaceRoot,
     transcriptExpanded: view.expanded,
     expansionOverrides: view.overrides,
+    ...(ctx.session.activeTurn ? { activeEntryId: ctx.session.activeTurn.id } : {}),
   });
   if (!snapshot) {
     ctx.showStatusNotice("No transcript to view yet");

@@ -584,7 +584,7 @@ function* iteratePlanItemLines(
 function* iterateEntryPlainLines(
   entry: TranscriptEntry,
   width: number,
-  options: EstimateEntryOptions,
+  options: EstimateEntryOptions & { isStreaming?: boolean },
   reverse: boolean,
 ): Generator<string> {
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
@@ -637,7 +637,7 @@ function* iterateEntryPlainLines(
     chatDetail: options.chatDetail,
     stripChoices: options.stripChoices,
     transcriptExpanded: expanded,
-    isStreaming: false,
+    isStreaming: Boolean(options.isStreaming),
   });
   const gutter = entryGutter(entry);
   const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
@@ -699,6 +699,7 @@ export interface TranscriptPlainLineOptions {
   transcriptExpanded?: boolean;
   expansionOverrides?: ReadonlyMap<string, boolean>;
   holdLastEntry?: boolean;
+  activeEntryId?: string;
   reverse?: boolean;
 }
 
@@ -724,6 +725,7 @@ export function* iterateTranscriptPlainLines(
           workspaceRoot: options.workspaceRoot,
           hyperlinksEnabled: false,
           transcriptExpanded: options.expansionOverrides?.get(entry.id) ?? options.transcriptExpanded,
+          isStreaming: options.activeEntryId !== undefined && entry.id === options.activeEntryId,
         },
         true,
       )) {
@@ -745,6 +747,7 @@ export function* iterateTranscriptPlainLines(
         workspaceRoot: options.workspaceRoot,
         hyperlinksEnabled: false,
         transcriptExpanded: options.expansionOverrides?.get(entry.id) ?? options.transcriptExpanded,
+        isStreaming: options.activeEntryId !== undefined && entry.id === options.activeEntryId,
       },
       false,
     )) {
