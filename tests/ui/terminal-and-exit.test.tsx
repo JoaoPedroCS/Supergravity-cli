@@ -14,6 +14,8 @@ import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js
 import { AnimationClock, animationsEnabled, useAnimationTick } from "../../src/ui/animation-clock.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { useSuspendKey } from "../../src/ui/app/use-suspend-key.js";
+import { AcpClient } from "../../src/acp/client.js";
+import { FakeAgyServer } from "../helpers/fake-agy.js";
 import { withPlatform } from "../helpers/env.js";
 import {
   BEGIN_SYNC_OUTPUT,
@@ -1299,8 +1301,12 @@ describe("cli startup", () => {
     const prevExitCode = process.exitCode;
     process.env.NO_COLOR = "1";
     delete process.env.FORCE_COLOR;
+    const server = new FakeAgyServer({
+      onInitialize: (msg, child) => child.respondError(msg.id!, -32603, "spawn failed"),
+    });
     try {
       await main([], process.env, {
+        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
         checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) as never,
         resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         stdin: { isTTY: true },
@@ -1308,12 +1314,57 @@ describe("cli startup", () => {
         stderr: () => {},
       });
       expect(process.env.FORCE_COLOR).toBeUndefined();
+      expect(server.invariantErrors).toEqual([]);
     } finally {
       process.exitCode = prevExitCode;
       if (prevNoColor === undefined) delete process.env.NO_COLOR;
       else process.env.NO_COLOR = prevNoColor;
       if (prevForce === undefined) delete process.env.FORCE_COLOR;
       else process.env.FORCE_COLOR = prevForce;
+    }
+  });
+
+  it("releases startup stdin when initialize or fallback help fails during OSC 11", async () => {
+    const prevExitCode = process.exitCode;
+    const writes: string[] = [];
+    const errors: string[] = [];
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+    const initGate = Promise.withResolvers<void>();
+    const server = new FakeAgyServer({
+      onInitialize: (msg, child) => {
+        void initGate.promise.then(() => child.respondError(msg.id!, -32000, "Authentication required"));
+      },
+    });
+    try {
+      await main(
+        [],
+        {},
+        {
+          stdin,
+          stdout: Object.assign(fakeTtyOut(writes), {
+            write: (chunk: string) => {
+              writes.push(chunk);
+              if (chunk.includes("\x1b]11;?")) {
+                stdin.write("early");
+                initGate.resolve();
+              }
+              return true;
+            },
+          }) as never,
+          createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }) as never,
+          resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
+          stderr: (m) => errors.push(m),
+        },
+      );
+      expect(errors.join("")).toContain("agy acp --login");
+      expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
+      expect(stdin.isPaused()).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(0);
+      expect(stdin.read().toString()).toBe("early");
+      expect(server.invariantErrors).toEqual([]);
+    } finally {
+      process.exitCode = prevExitCode;
     }
   });
 

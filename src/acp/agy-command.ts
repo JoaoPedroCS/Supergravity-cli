@@ -161,6 +161,26 @@ export type AgyCommandResult =
 
 export type AgyAvailabilityResult = { ok: true; version?: string } | { ok: false; error: string };
 
+export type AgyVersionValidation =
+  { kind: "supported"; version: string } | { kind: "too_old"; version: string; error: string } | { kind: "unknown" };
+
+export function formatAgyTooOldError(version: string): string {
+  return `Found agy v${version}, but Supergravity needs v${MINIMUM_AGY_VERSION} or newer.\n  Update agy, check it with \`agy --version\`, and start sgy again.`;
+}
+
+export function validateAgyVersion(rawVersion: string | undefined): AgyVersionValidation {
+  if (typeof rawVersion !== "string") return { kind: "unknown" };
+  const trimmed = rawVersion.trim();
+  if (trimmed.length === 0) return { kind: "unknown" };
+  const cmp = compareSemver(trimmed, MINIMUM_AGY_VERSION);
+  if (cmp === null) return { kind: "unknown" };
+  const version = trimmed.replace(/^v/i, "");
+  if (cmp < 0) {
+    return { kind: "too_old", version, error: formatAgyTooOldError(version) };
+  }
+  return { kind: "supported", version };
+}
+
 function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
@@ -537,13 +557,14 @@ export async function checkAgyAvailability(
 
   const version = extractVersion(`${stdout}\n${stderr}`);
   if (version) {
-    const cmp = compareSemver(version, MINIMUM_AGY_VERSION);
-    if (cmp === null || cmp < 0) {
-      return {
-        ok: false,
-        error: `Found agy v${version}, but Supergravity needs v${MINIMUM_AGY_VERSION} or newer.\n  Update agy, check it with \`agy --version\`, and start sgy again.`,
-      };
+    const validation = validateAgyVersion(version);
+    if (validation.kind === "too_old") {
+      return { ok: false, error: validation.error };
     }
+    if (validation.kind === "supported") {
+      return { ok: true, version: validation.version };
+    }
+    return { ok: false, error: formatAgyTooOldError(version) };
   }
-  return version ? { ok: true, version } : { ok: true };
+  return { ok: true };
 }

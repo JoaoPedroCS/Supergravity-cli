@@ -165,11 +165,18 @@ process.stdin.on("data", (chunk) => {
         if (process.env.FAKE_AGY_AUTH_ERROR === "1") {
           send({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
         } else {
+          const configuredVersion = process.env.FAKE_AGY_INIT_VERSION;
+          const agentInfo =
+            configuredVersion === undefined
+              ? { name: "agy", version: "1.5.25" }
+              : configuredVersion === ""
+                ? { name: "agy" }
+                : { name: "agy", version: configuredVersion };
           send({
             id: msg.id,
             result: {
               protocolVersion: 1,
-              agentInfo: { name: "agy", version: "1.5.25" },
+              agentInfo,
               agentCapabilities: { loadSession: true },
             },
           });

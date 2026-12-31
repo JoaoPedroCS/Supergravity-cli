@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AbsolutePath, SessionId, WorkspaceRoot } from "../domain/ids.js";
-import { checkAgyAvailability, mergeEnv, type TerminationHandle } from "../acp/agy-command.js";
+import {
+  checkAgyAvailability,
+  mergeEnv,
+  validateAgyVersion,
+  type AgyAvailabilityResult,
+  type TerminationHandle,
+} from "../acp/agy-command.js";
 import type { AcpClient } from "../acp/client.js";
 import { createDebugLogger, isDebugEnabled, type DebugLogFile, type DebugLogger } from "../acp/debug-log.js";
 import type { McpBridgeEvent } from "../acp/mcp-server.js";
@@ -446,22 +452,6 @@ export async function bootstrapEngine(
     });
     throwIfCancelled();
 
-    let availabilityHandle: TerminationHandle | undefined;
-    const availabilityOptions = {
-      signal: preflightAbort.signal,
-      ...(childEnv ? { env: childEnv } : {}),
-      onTermination: (handle: TerminationHandle) => {
-        availabilityHandle = handle;
-        preflightHandles.add(handle);
-      },
-    };
-    const checkAvailability = deps.checkAgyAvailability ?? checkAgyAvailability;
-    const availabilityPromise = checkAvailability(undefined, availabilityOptions).finally(() => {
-      if (availabilityHandle && !preflightAbort.signal.aborted) {
-        preflightHandles.delete(availabilityHandle);
-      }
-    });
-
     let folderHandle: TerminationHandle | undefined;
     const folderOptions: WorkspaceLookupOptions = {
       signal: preflightAbort.signal,
@@ -484,81 +474,87 @@ export async function bootstrapEngine(
       }
     });
 
-    if (!deps.createClient) {
-      clientModulePromise = import("../acp/client.js");
-    }
-
-    const preflight = await runAsyncStep(
-      () =>
-        new Promise<
-          | { ok: false; error: string }
-          | { ok: true; availability: { ok: true; version?: string }; folders: LaunchFolders }
-        >((resolve, reject) => {
-          let settled = false;
-          let availabilityResult: Awaited<typeof availabilityPromise> | undefined;
-          let foldersResult: LaunchFolders | undefined;
-
-          const cleanup = (): void => {
-            cancelAbort.signal.removeEventListener("abort", onCancel);
-          };
-          const fail = (error: unknown): void => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            if (!preflightAbort.signal.aborted) preflightAbort.abort();
-            reject(error);
-          };
-          const finishUnavailable = (error: string): void => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            if (!preflightAbort.signal.aborted) preflightAbort.abort();
-            resolve({ ok: false, error });
-          };
-          const tryComplete = (): void => {
-            if (settled || !availabilityResult || !foldersResult) return;
-            settled = true;
-            cleanup();
-            if (!availabilityResult.ok) {
-              resolve({ ok: false, error: availabilityResult.error });
-              return;
-            }
-            resolve({ ok: true, availability: availabilityResult, folders: foldersResult });
-          };
-          const onCancel = (): void => {
-            fail(cancelError());
-          };
-          if (isCancelled()) {
-            onCancel();
-            return;
-          }
-          cancelAbort.signal.addEventListener("abort", onCancel, { once: true });
-
-          availabilityPromise.then((res) => {
-            availabilityResult = res;
-            if (!res.ok) {
-              finishUnavailable(res.error);
-              return;
-            }
-            tryComplete();
-          }, fail);
-
-          foldersPromise.then((res) => {
-            foldersResult = res;
-            tryComplete();
-          }, fail);
-        }),
+    const folderState: { failure: { error: unknown } | null } = { failure: null };
+    const throwIfFolderFailed = (): void => {
+      if (folderState.failure) throw folderState.failure.error;
+    };
+    const folderFailureListeners = new Set<(error: unknown) => void>();
+    foldersPromise.then(
+      () => {},
+      (error: unknown) => {
+        folderState.failure = { error };
+        if (!preflightAbort.signal.aborted) preflightAbort.abort();
+        for (const notify of folderFailureListeners) notify(error);
+      },
     );
 
-    throwIfCancelled();
-    if (!preflight.ok) {
-      clientModulePromise?.catch(() => {});
-      await teardown.drainRollback();
-      throwIfCancelled();
-      return { ok: false, error: preflight.error };
+    if (!deps.createClient) {
+      clientModulePromise = import("../acp/client.js");
+      clientModulePromise.catch(() => {});
     }
 
-    const { availability, folders } = preflight;
+    const awaitBranch = <T>(promise: Promise<T>, watchFolders = true): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const cleanup = (): void => {
+          cancelAbort.signal.removeEventListener("abort", onCancel);
+          if (watchFolders) folderFailureListeners.delete(onFolderFail);
+        };
+        const finishResolve = (value: T): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(value);
+        };
+        const finishReject = (error: unknown): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        };
+        const onCancel = (): void => finishReject(cancelError());
+        const onFolderFail = (error: unknown): void => finishReject(error);
+
+        if (isCancelled()) {
+          onCancel();
+          return;
+        }
+        if (watchFolders && folderState.failure) {
+          onFolderFail(folderState.failure.error);
+          return;
+        }
+        cancelAbort.signal.addEventListener("abort", onCancel, { once: true });
+        if (watchFolders) folderFailureListeners.add(onFolderFail);
+        promise.then(finishResolve, finishReject);
+      });
+
+    const runFallbackHelp = async (): Promise<AgyAvailabilityResult> => {
+      throwIfCancelled();
+      throwIfFolderFailed();
+      let availabilityHandle: TerminationHandle | undefined;
+      const availabilityOptions = {
+        signal: preflightAbort.signal,
+        ...(childEnv ? { env: childEnv } : {}),
+        onTermination: (handle: TerminationHandle) => {
+          availabilityHandle = handle;
+          preflightHandles.add(handle);
+        },
+      };
+      const checkAvailability = deps.checkAgyAvailability ?? checkAgyAvailability;
+      const promise = checkAvailability(undefined, availabilityOptions).finally(() => {
+        if (availabilityHandle && !preflightAbort.signal.aborted) {
+          preflightHandles.delete(availabilityHandle);
+        }
+      });
+      return runAsyncStep(() => awaitBranch(promise));
+    };
+
+    const failUnavailable = async (error: string): Promise<EngineBootstrapResult> => {
+      if (!preflightAbort.signal.aborted) preflightAbort.abort();
+      await teardown.drainRollback();
+      throwIfCancelled();
+      return { ok: false, error };
+    };
 
     // Migrate before the debug logger / meta store create `supergravity/`.
     let migrationWarning: string | undefined;
@@ -611,20 +607,14 @@ export async function bootstrapEngine(
     resources.store = store;
 
     const localConfigStore = deps.localConfigStore ?? createLocalConfigStore(path.join(stateDir, "config.json"));
-    const quotaManager =
-      deps.quotaManager ??
-      new QuotaManager({
-        configStore: localConfigStore,
-        cacheFilePath: path.join(stateDir, "quota-cache.json"),
-        ...(availability.version ? { agyVersion: availability.version } : {}),
-        ...(childEnv ? { env: childEnv } : {}),
-      });
-    resources.quotaManager = quotaManager;
+    if (deps.quotaManager) {
+      resources.quotaManager = deps.quotaManager;
+    }
     throwIfCancelled();
 
     let createClient = deps.createClient;
     if (!createClient) {
-      const clientMod = await runAsyncStep(() => clientModulePromise!);
+      const clientMod = await runAsyncStep(() => awaitBranch(clientModulePromise!));
       throwIfCancelled();
       createClient = (options: ConstructorParameters<typeof AcpClient>[0]) => new clientMod.AcpClient(options);
     }
@@ -661,10 +651,53 @@ export async function bootstrapEngine(
     resources.client = client;
     throwIfCancelled();
 
+    let resolvedVersion: string | undefined;
+    try {
+      await runAsyncStep(() => awaitBranch(client.start()));
+    } catch (startError) {
+      throwIfCancelled();
+      throwIfFolderFailed();
+      const availability = await runFallbackHelp();
+      throwIfCancelled();
+      if (!availability.ok) {
+        return await failUnavailable(availability.error);
+      }
+      throw startError;
+    }
+    throwIfCancelled();
+    throwIfFolderFailed();
+
+    const versionCheck = validateAgyVersion(store.getAgentInfo()?.version);
+    if (versionCheck.kind === "too_old") {
+      return await failUnavailable(versionCheck.error);
+    }
+    if (versionCheck.kind === "supported") {
+      resolvedVersion = versionCheck.version;
+    } else {
+      const availability = await runFallbackHelp();
+      throwIfCancelled();
+      if (!availability.ok) {
+        return await failUnavailable(availability.error);
+      }
+      resolvedVersion = availability.version;
+    }
+
+    throwIfFolderFailed();
+    const quotaManager =
+      deps.quotaManager ??
+      new QuotaManager({
+        configStore: localConfigStore,
+        cacheFilePath: path.join(stateDir, "quota-cache.json"),
+        ...(resolvedVersion ? { agyVersion: resolvedVersion } : {}),
+        ...(childEnv ? { env: childEnv } : {}),
+      });
+    resources.quotaManager = quotaManager;
+    throwIfCancelled();
+
     quotaManager.start();
     throwIfCancelled();
 
-    await runAsyncStep(() => client.start());
+    const folders = await runAsyncStep(() => awaitBranch(foldersPromise, false));
     throwIfCancelled();
 
     const { sessionId, warnings } = await runAsyncStep(() =>
@@ -702,7 +735,7 @@ export async function bootstrapEngine(
         firstLaunch,
         launchAutoCompact,
         appVersion,
-        ...(availability.version ? { agyVersion: availability.version } : {}),
+        ...(resolvedVersion ? { agyVersion: resolvedVersion } : {}),
         stop: teardown.stop,
         stopSync: teardown.stopSync,
         hasAsyncWork: teardown.hasAsyncWork,

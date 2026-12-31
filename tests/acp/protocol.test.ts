@@ -44,6 +44,7 @@ import { createBoundedStderrWriter, createHeadlessRedactor } from "../../scripts
 import { runHeadless } from "../../scripts/headless-runner.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { createLoggedStream, teardownChildAndConnection } from "../../src/acp/transport.js";
+import { validateAgyVersion } from "../../src/acp/agy-command.js";
 import {
   AcpClient,
   checkAgyAvailability,
@@ -166,7 +167,14 @@ describe("checkAgyAvailability & startup error mapping", () => {
       }),
     );
     expect(old.ok).toBe(false);
-    if (!old.ok) expect(old.error).toMatch(/1\.5\.0/);
+    if (!old.ok) {
+      expect(old.error).toMatch(/1\.5\.0/);
+      expect(validateAgyVersion("1.4.2")).toEqual({ kind: "too_old", version: "1.4.2", error: old.error });
+    }
+    expect(validateAgyVersion("v1.5.25")).toEqual({ kind: "supported", version: "1.5.25" });
+    expect(validateAgyVersion(undefined)).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("dev-build")).toEqual({ kind: "unknown" });
 
     const missing = await checkAgyAvailability(
       asSpawn(() => {
@@ -7458,6 +7466,9 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     },
     {
       name: "checkAgyAvailability failure",
+      handlers: {
+        onInitialize: (msg, child) => child.respond(msg.id!, { protocolVersion: 1 }),
+      },
       extraDeps: { checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) },
       expectedCode: "STARTUP_FAILED",
     },
