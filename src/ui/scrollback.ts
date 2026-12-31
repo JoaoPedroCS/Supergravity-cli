@@ -176,20 +176,41 @@ async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, sig
     const chunk = data.slice(offset, offset + WRITE_CHUNK_CHARS);
     await new Promise<void>((resolve, reject) => {
       let settled = false;
-      const cleanup = () => {
+      let writeReturned = false;
+      let writeDone = false;
+      let drained = false;
+      const cleanup = (keepError?: Error) => {
         stdout.off?.("drain", onDrain);
         stdout.off?.("error", onError);
         stdout.off?.("close", onClose);
         signal.removeEventListener("abort", onAbort);
+        if (keepError && typeof stdout.once === "function") {
+          const absorb = (emitted: unknown) => {
+            if (emitted !== keepError) {
+              throw emitted;
+            }
+          };
+          stdout.once("error", absorb);
+          const detach = setImmediate(() => {
+            stdout.off?.("error", absorb);
+          });
+          detach.unref?.();
+        }
       };
-      const finish = (err?: Error | null) => {
+      const finish = (err?: Error | null, fromCallback = false) => {
         if (settled) return;
         settled = true;
-        cleanup();
+        cleanup(fromCallback && err ? err : undefined);
         if (err) reject(err);
         else resolve();
       };
-      const onDrain = () => finish();
+      const maybeFinish = () => {
+        if (writeReturned && writeDone && drained) finish();
+      };
+      const onDrain = () => {
+        drained = true;
+        maybeFinish();
+      };
       const onError = (err: unknown) => finish(err instanceof Error ? err : new Error(String(err)));
       const onClose = () => finish(new Error("stdout closed while writing scrollback"));
       const onAbort = () => finish();
@@ -201,19 +222,24 @@ async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, sig
       let canContinue: boolean;
       try {
         canContinue = stdout.write(chunk, (err) => {
-          if (err) finish(err);
+          if (err) {
+            finish(err, true);
+            return;
+          }
+          writeDone = true;
+          maybeFinish();
         });
       } catch (err) {
         finish(err instanceof Error ? err : new Error(String(err)));
         return;
       }
 
-      if (canContinue) {
-        finish();
-      } else if (typeof stdout.once === "function") {
-        stdout.once("drain", onDrain);
+      writeReturned = true;
+      if (canContinue || typeof stdout.once !== "function") {
+        drained = true;
+        maybeFinish();
       } else {
-        finish();
+        stdout.once("drain", onDrain);
       }
     });
   }

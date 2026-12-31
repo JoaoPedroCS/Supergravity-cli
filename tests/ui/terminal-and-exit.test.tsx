@@ -1,7 +1,7 @@
 import { Box, Text, render as inkRender } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import React from "react";
 import { act, createRef } from "react";
@@ -1785,7 +1785,10 @@ describe("scrollback dump", () => {
           return false;
         }
         if (overrides?.backpressure) {
-          queueMicrotask(() => stdout.emit("drain"));
+          queueMicrotask(() => {
+            cb?.(null);
+            stdout.emit("drain");
+          });
           return false;
         }
         cb?.(null);
@@ -1994,6 +1997,26 @@ describe("scrollback dump", () => {
     ).toEqual({ kind: "failed", message: "Failed to show scrollback: EPIPE" });
     expect(failedWrite.terminalModes.enter).toHaveBeenCalledTimes(1);
     expect(failedWrite.terminalModes.repaint).toHaveBeenCalledTimes(1);
+
+    const asyncEioHarness = makeScrollbackHarness();
+    const asyncEioStdout = Object.assign(
+      new Writable({
+        write(_chunk, _encoding, callback) {
+          queueMicrotask(() => callback(new Error("EIO")));
+        },
+      }),
+      { isTTY: true },
+    );
+    expect(
+      await showScrollback({
+        text: "async-eio",
+        suspendTerminal: asyncEioHarness.suspendTerminal as never,
+        terminalModes: asyncEioHarness.terminalModes,
+        io: { ...asyncEioHarness.io, stdout: asyncEioStdout },
+      }),
+    ).toEqual({ kind: "failed", message: "Failed to show scrollback: EIO" });
+    expect(asyncEioHarness.terminalModes.enter).toHaveBeenCalledTimes(1);
+    expect(asyncEioHarness.terminalModes.repaint).toHaveBeenCalledTimes(1);
 
     const nested = makeScrollbackHarness();
     const first = showScrollback({
