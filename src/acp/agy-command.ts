@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { errorMessage, isRecord } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
+import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
 const EXIT_DRAIN_IDLE_MS = 250;
@@ -160,6 +161,27 @@ export type AgyCommandResult =
   | { kind: "spawn_error"; error: unknown };
 
 export type AgyAvailabilityResult = { ok: true; version?: string } | { ok: false; error: string };
+
+export type AgyVersionValidation =
+  { kind: "supported"; version: string } | { kind: "too_old"; version: string; error: string } | { kind: "unknown" };
+
+export function formatAgyTooOldError(version: string): string {
+  const safeVersion = cleanTranscriptText(version).trim();
+  return `Found agy v${safeVersion}, but Supergravity needs v${MINIMUM_AGY_VERSION} or newer.\n  Update agy, check it with \`agy --version\`, and start sgy again.`;
+}
+
+export function validateAgyVersion(rawVersion: string | undefined): AgyVersionValidation {
+  if (typeof rawVersion !== "string") return { kind: "unknown" };
+  const trimmed = rawVersion.trim();
+  if (trimmed.length === 0) return { kind: "unknown" };
+  const cmp = compareSemver(trimmed, MINIMUM_AGY_VERSION);
+  if (cmp === null) return { kind: "unknown" };
+  const version = trimmed.replace(/^v/i, "");
+  if (cmp < 0) {
+    return { kind: "too_old", version, error: formatAgyTooOldError(version) };
+  }
+  return { kind: "supported", version };
+}
 
 function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
@@ -528,22 +550,22 @@ export async function checkAgyAvailability(
 
   const { code, signal, stdout, stderr } = result;
   if (code !== 0) {
-    const reason = stderr.trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
+    const reason =
+      cleanTranscriptText(stderr).trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
     return {
       ok: false,
       error: `'agy acp --help' failed (${reason}). Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
     };
   }
 
-  const version = extractVersion(`${stdout}\n${stderr}`);
-  if (version) {
-    const cmp = compareSemver(version, MINIMUM_AGY_VERSION);
-    if (cmp === null || cmp < 0) {
-      return {
-        ok: false,
-        error: `Found agy v${version}, but Supergravity needs v${MINIMUM_AGY_VERSION} or newer.\n  Update agy, check it with \`agy --version\`, and start sgy again.`,
-      };
-    }
+  const validation = validateAgyVersion(
+    extractVersion(stripTerminalControls(`${stdout}\n${stderr}`, { keepLayout: true })),
+  );
+  if (validation.kind === "too_old") {
+    return { ok: false, error: validation.error };
   }
-  return version ? { ok: true, version } : { ok: true };
+  if (validation.kind === "supported") {
+    return { ok: true, version: validation.version };
+  }
+  return { ok: true };
 }

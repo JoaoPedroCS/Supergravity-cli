@@ -97,7 +97,7 @@ import {
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
-import { render as inkRender, Text } from "ink";
+import { render as inkRender, renderToString, Text } from "ink";
 import { PassThrough } from "node:stream";
 import { resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
 import { formatAutoCompactLine, formatModelWindow, formatTokenCount } from "../../src/ui/token-format.js";
@@ -1828,6 +1828,53 @@ describe("model art", () => {
     expect(small.split("\n")).toEqual(["|10", "|Ne"]);
   });
 
+  it("derives ModelArt big mode from theme.colorMode, maps ansi16 to monochrome fallback, and adapts light tile colors", () => {
+    const prevColorterm = process.env.COLORTERM;
+    const prevLevel = chalk.level;
+    process.env.COLORTERM = "truecolor";
+    chalk.level = 3;
+    try {
+      const truecolorBig =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+            <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={64} />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      expect(truecolorBig).toMatch(/\u001b\[38;2;/);
+
+      const ansi16Big =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="ansi16">
+            <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={64} />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      expect(ansi16Big).not.toMatch(/\u001b\[38;2;/);
+      expect(ansi16Big).not.toMatch(/\u001b\[38;5;/);
+      expect(ansi16Big.split("\n")).toHaveLength(9);
+
+      const darkTile =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor" background="dark">
+            <ModelArt modelId="gemini-4-neon" state="idle" size="normal" />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      const lightTile =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor" background="light">
+            <ModelArt modelId="gemini-4-neon" state="idle" size="normal" />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      expect(darkTile).toMatch(/\u001b\[48;2;/);
+      expect(lightTile).toMatch(/\u001b\[48;2;/);
+      expect(lightTile).not.toBe(darkTile);
+      expect(stripAnsi(lightTile)).toBe(stripAnsi(darkTile));
+    } finally {
+      chalk.level = prevLevel;
+      if (prevColorterm === undefined) delete process.env.COLORTERM;
+      else process.env.COLORTERM = prevColorterm;
+    }
+  });
+
   it("subscribes to the clock while working at high effort, and an idle tile only after a click inside it", async () => {
     const clock = new AnimationClock({ intervalMs: 60, enabled: true });
     const working = render(
@@ -2063,7 +2110,7 @@ describe("<Header />", () => {
   });
 });
 
-const neonBigLine = stripAnsi(getModelBigArtLines("neon", supportsTruecolor() ? "truecolor" : "ansi256", 0)[1]!).trim();
+const neonBigLine = stripAnsi(getModelBigArtLines("neon", "truecolor", 0)[1]!).trim();
 
 describe("<Welcome />", () => {
   const pair = {
@@ -2100,6 +2147,106 @@ describe("<Welcome />", () => {
       for (const text of shows) expect(plain).toContain(text);
     });
     for (const text of hides) expect(stripAnsi(inst.lastFrame() ?? "")).not.toContain(text);
+  });
+
+  it("resolves spriteFits and shortcutsFit on frame 1 from budgetHeight, prefers measured height, and resizes across both thresholds", async () => {
+    const budget = computeLayoutBudget({
+      rows: 24,
+      columns: 80,
+      hasMessages: false,
+      hasOverlay: false,
+      hasError: false,
+      mascotFitsWidth: true,
+      pendingPermission: null,
+      bannerRows: 0,
+      headerScrollsWithChat: false,
+      dockWantedRows: 2,
+    });
+    expect(budget.contentRows).toBe(24 - budget.headerRows - 3 - 1);
+    expect(budget.contentRows - budget.dockMaxRows).toBe(budget.contentRows - 2);
+
+    const frame1Both = stripAnsi(
+      renderToString(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+          <Box width={80} height={16}>
+            <Welcome modelId="gemini-4-neon" columns={80} budgetHeight={16} mascotState="idle" showMascot />
+          </Box>
+        </ThemeProvider>,
+        { columns: 80 },
+      ),
+    );
+    expect(frame1Both).toContain(neonBigLine);
+    expect(frame1Both).toContain("/model");
+
+    const frame1SpriteOnly = stripAnsi(
+      renderToString(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+          <Box width={80} height={12}>
+            <Welcome modelId="gemini-4-neon" columns={80} budgetHeight={12} mascotState="idle" showMascot />
+          </Box>
+        </ThemeProvider>,
+        { columns: 80 },
+      ),
+    );
+    expect(frame1SpriteOnly).toContain(neonBigLine);
+    expect(frame1SpriteOnly).not.toContain("/model");
+
+    const frame1ShortcutsOnly = stripAnsi(
+      renderToString(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+          <Box width={80} height={6}>
+            <Welcome modelId="gemini-4-neon" columns={80} budgetHeight={6} mascotState="idle" showMascot />
+          </Box>
+        </ThemeProvider>,
+        { columns: 80 },
+      ),
+    );
+    expect(frame1ShortcutsOnly).not.toContain(neonBigLine);
+    expect(frame1ShortcutsOnly).toContain("/model");
+
+    const view = (measuredHeight: number) => (
+      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+        <Box width={80} height={measuredHeight}>
+          <Welcome modelId="gemini-4-neon" columns={80} budgetHeight={16} mascotState="idle" showMascot />
+        </Box>
+      </ThemeProvider>
+    );
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(view(16));
+    });
+    await vi.waitFor(() => {
+      const f = stripAnsi(inst.lastFrame() ?? "");
+      expect(f).toContain(neonBigLine);
+      expect(f).toContain("/model");
+    });
+
+    await act(async () => {
+      inst.rerender(view(13));
+    });
+    await vi.waitFor(() => {
+      const f = stripAnsi(inst.lastFrame() ?? "");
+      expect(f).toContain(neonBigLine);
+      expect(f).not.toContain("/model");
+    });
+
+    await act(async () => {
+      inst.rerender(view(8));
+    });
+    await vi.waitFor(() => {
+      const f = stripAnsi(inst.lastFrame() ?? "");
+      expect(f).not.toContain(neonBigLine);
+      expect(f).toContain("/model");
+    });
+
+    await act(async () => {
+      inst.rerender(view(16));
+    });
+    await vi.waitFor(() => {
+      const f = stripAnsi(inst.lastFrame() ?? "");
+      expect(f).toContain(neonBigLine);
+      expect(f).toContain("/model");
+    });
   });
 });
 

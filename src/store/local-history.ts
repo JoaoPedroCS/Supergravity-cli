@@ -3,7 +3,7 @@ import path from "node:path";
 import { isResolvedPathUnderRoot } from "../acp/workspace.js";
 import { isRecord } from "../util/guards.js";
 import { readJsonStrict, writeJsonAtomic } from "./atomic-file.js";
-import { createStateFile, type StateFileOptions } from "./state-file.js";
+import { createStateFile, DEFAULT_SCHEDULED_COMMIT_DELAY_MS, type StateFileOptions } from "./state-file.js";
 import { resolveStateDir } from "./state-dir.js";
 
 export interface PromptHistoryEntry {
@@ -160,7 +160,10 @@ export function createLocalHistoryStore(
     loadStrict: loadPromptHistoryStrict,
     save: (value, target) => writeJsonAtomic(target, value),
     reduce: applyHistoryOp,
-    ...(stateFileOptions ? { options: stateFileOptions } : {}),
+    options: {
+      commitDelayMs: DEFAULT_SCHEDULED_COMMIT_DELAY_MS,
+      ...stateFileOptions,
+    },
   });
 
   return {

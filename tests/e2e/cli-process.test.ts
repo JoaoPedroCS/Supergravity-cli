@@ -24,6 +24,7 @@ import { createXtermTerminal, type TerminalSnapshot } from "../../scripts/lib/xt
 import { MASCOT_MIN_COLUMNS } from "../../src/ui/layout-rect.js";
 import { cellWidth } from "../../src/ui/text-layout.js";
 import { errorMessage } from "../../src/util/guards.js";
+import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { createPilotDriver, PilotError } from "../../scripts/lib/pilot-driver.js";
 import { startPilotMcpServer } from "../../scripts/lib/pilot-mcp.js";
 import { callPilotSocket, PilotSocketError, startPilotDaemon } from "../../scripts/lib/pilot-socket.js";
@@ -31,17 +32,17 @@ import { runPilotCli } from "../../scripts/sgy-pilot.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
-import { saveLocalConfig } from "../../src/store/local-config.js";
+import { createLocalConfigStore, saveLocalConfig } from "../../src/store/local-config.js";
 import { createLocalHistoryStore, loadPromptHistory, type LocalHistoryStore } from "../../src/store/local-history.js";
-import type { LocalOpenSessionsStore } from "../../src/store/local-open-sessions.js";
-import type { LocalSessionMetaStore } from "../../src/store/local-session-meta.js";
+import { createLocalOpenSessionsStore, type LocalOpenSessionsStore } from "../../src/store/local-open-sessions.js";
+import { createLocalSessionMetaStore, type LocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { tryAcquireFileLock } from "../../src/store/state-lock.js";
 import {
   createInternalErrorChannel,
   describeRejection,
   type InternalErrorChannel,
 } from "../../src/ui/app/internal-errors.js";
-import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
+import { createLocalStatsStore, loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
 import type { SessionStore } from "../../src/store/session-store.js";
 import {
   BEGIN_SYNC_OUTPUT,
@@ -730,7 +731,7 @@ describe("CLI real subprocess & terminal contract", () => {
     expect(reactBuilds).toEqual([]);
   });
 
-  it("loads the ACP SDK dynamically in parallel with preflight rather than before it", {
+  it("loads the ACP SDK dynamically in parallel with folder resolution rather than before it", {
     timeout: 20_000,
   }, async () => {
     const cliUrl = pathToFileURL(CLI_ENTRY).href;
@@ -739,14 +740,14 @@ describe("CLI real subprocess & terminal contract", () => {
       'import { PassThrough } from "node:stream";',
       "const events = [];",
       "let sdkRecorded = false;",
-      "let releaseCheck;",
-      "const checkGate = new Promise((r) => (releaseCheck = r));",
+      "let releaseFolders;",
+      "const foldersGate = new Promise((r) => (releaseFolders = r));",
       "registerHooks({",
       "  resolve(specifier, context, nextResolve) {",
       '    if (!sdkRecorded && specifier.startsWith("@agentclientprotocol/sdk")) {',
       "      sdkRecorded = true;",
       '      events.push("sdk");',
-      "      releaseCheck();",
+      "      releaseFolders();",
       "    }",
       "    return nextResolve(specifier, context);",
       "  },",
@@ -758,14 +759,10 @@ describe("CLI real subprocess & terminal contract", () => {
       "  stdout,",
       "  stderr: () => {},",
       "  detectTerminalBackground: async () => null,",
-      "  checkAgyAvailability: async () => {",
-      '    events.push("check");',
-      "    await checkGate;",
-      '    return { ok: false, error: "probe-done" };',
-      "  },",
       "  resolveLaunchFolders: async () => {",
       '    events.push("folders");',
-      '    return { sessionFolder: "/ws", projectRoot: "/ws" };',
+      "    await foldersGate;",
+      '    throw new Error("probe-done");',
       "  },",
       "});",
       "if (process.exitCode !== 1) throw new Error(`unexpected exitCode ${process.exitCode}`);",
@@ -775,7 +772,7 @@ describe("CLI real subprocess & terminal contract", () => {
     const run = await runNodeProbe(["--import", TSX_LOADER, "--input-type=module", "-e", script]);
     expect(run.code, `stderr:\n${run.stderr}`).toBe(0);
     expect(run.signal, `stderr:\n${run.stderr}`).toBeNull();
-    expect(JSON.parse(run.stdout)).toEqual(["check", "folders", "sdk"]);
+    expect(JSON.parse(run.stdout)).toEqual(["folders", "sdk"]);
   });
 
   it.runIf(isPosix).each([
@@ -1057,6 +1054,7 @@ t.dispose();`,
       const { tmp: rawTmp, env, recordFile } = makeEnv();
       const tmp = fs.realpathSync(rawTmp);
       const { argv, cwd, expected } = setup(tmp);
+      let lastStep = "spawnCliTty";
       const proc = spawnCliTty(
         argv,
         { ...gitEnvFor(tmp, env), FAKE_AGY_RECORD_FILE: recordFile },
@@ -1071,20 +1069,37 @@ t.dispose();`,
           .map(
             (line) => JSON.parse(line) as { event: string; method?: string; params?: { cwd?: string }; cwd?: string },
           );
-      await vi.waitFor(
-        () => expect(records().find((r) => r.method === "session/new")?.params?.cwd).toBe(fs.realpathSync(expected)),
-        { timeout: 10_000 },
-      );
-      expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
-      const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
-      await waitForPrompt(proc);
-      typeKeys("zqx");
-      await waitForPrompt(proc, "zqx");
-      typeKeys("\u0003");
-      typeKeys("\u0003");
-      await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
-      typeKeys("\u0003");
-      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      try {
+        await vi.waitFor(
+          () => expect(records().find((r) => r.method === "session/new")?.params?.cwd).toBe(fs.realpathSync(expected)),
+          { timeout: 10_000 },
+        );
+        lastStep = "session/new";
+        expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
+        lastStep = "spawn-cwd";
+        const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+        await waitForPrompt(proc);
+        lastStep = "waitForPrompt(initial)";
+        typeKeys("zqx");
+        await waitForPrompt(proc, "zqx");
+        lastStep = "waitForPrompt(zqx)";
+        typeKeys("\u0003");
+        typeKeys("\u0003");
+        await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
+        lastStep = "ctrl-c-hint";
+        typeKeys("\u0003");
+        expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+        lastStep = "exit";
+      } catch (error) {
+        const recorded = records();
+        const rpcCount = recorded.filter((r) => r.event === "rpc").length;
+        const stdoutTail = stripTerminalControls(proc.getStdout(), { keepLayout: true }).slice(-1024);
+        const stderrTail = stripTerminalControls(proc.getStderr(), { keepLayout: true }).slice(-1024);
+        throw new Error(
+          `${errorMessage(error)}\n[launch-folder diagnostic] lastStep=${lastStep} rpcCount=${rpcCount}\nstdoutTail=${JSON.stringify(stdoutTail)}\nstderrTail=${JSON.stringify(stderrTail)}`,
+          { cause: error },
+        );
+      }
     });
 
     it.each([
@@ -1115,10 +1130,11 @@ t.dispose();`,
         await waitForPrompt(proc);
         await vi.waitFor(
           () => {
-            expect(records().map((r) => r.event)).toEqual(expect.arrayContaining(["help", "usage", "spawn", "rpc"]));
+            expect(records().map((r) => r.event)).toEqual(expect.arrayContaining(["usage", "spawn", "rpc"]));
           },
           { timeout: 10_000 },
         );
+        expect(records().filter((r) => r.event === "help")).toHaveLength(0);
         typeKeys("@");
         await vi.waitFor(() => expect(records().map((r) => r.event)).toContain("git"), {
           timeout: 5000,
@@ -1128,7 +1144,7 @@ t.dispose();`,
 
         const policy = { AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" };
         const user = { NODE_ENV: nodeEnv ?? null, SGY_TEST_SENTINEL: "kept" };
-        for (const event of ["help", "usage", "spawn"]) {
+        for (const event of ["usage", "spawn"]) {
           expect(records().find((r) => r.event === event)?.env).toEqual({ ...user, ...policy });
         }
         expect(records().find((r) => r.event === "git")?.env).toMatchObject(user);
@@ -1154,7 +1170,7 @@ t.dispose();`,
 
     it("the import trace sees Ink, React and the ACP SDK on a normal start", async () => {
       const { env } = makeEnv();
-      const run = spawnCliTty([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" }, ["--import", IMPORT_TRACE], CLI_ENTRY);
+      const run = spawnCliTty([], { ...env, FAKE_AGY_INIT_VERSION: "1.4.0" }, ["--import", IMPORT_TRACE], CLI_ENTRY);
       expect((await run.exited).code).toBe(1);
       for (const module of ["ink", "react", "@agentclientprotocol/sdk"]) {
         expect(run.getStderr()).toContain(`IMPORT_TRACE ${module}`);
@@ -1685,7 +1701,12 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       { probe: "usage", forceExit: true },
     ])("stops a stubborn $probe probe on SIGINT (second signal: $forceExit)", async ({ probe, forceExit }) => {
       const { recordFile, env } = makeEnv();
-      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile, FAKE_AGY_HOLD_PROBE: probe });
+      const proc = spawnCliTty([], {
+        ...env,
+        FAKE_AGY_RECORD_FILE: recordFile,
+        FAKE_AGY_HOLD_PROBE: probe,
+        ...(probe === "help" ? { FAKE_AGY_INIT_VERSION: "" } : {}),
+      });
       const readProbe = (event: string) => {
         const records = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
         return records
@@ -2532,10 +2553,13 @@ setInterval(() => {}, 10000);
         });
 
         await expect(
-          driver.launch({ fakeAgyEnv: { FAKE_AGY_HELP: "agy 1.4.0\n" }, startupTimeoutMs: 5_000 }),
+          driver.launch({ fakeAgyEnv: { FAKE_AGY_INIT_VERSION: "1.4.0" }, startupTimeoutMs: 5_000 }),
         ).rejects.toMatchObject({ name: "PilotError", code: "STARTUP_FAILED" });
         await expect(
-          driver.launch({ fakeAgyEnv: { FAKE_AGY_HOLD_PROBE: "help" }, startupTimeoutMs: 400 }),
+          driver.launch({
+            fakeAgyEnv: { FAKE_AGY_INIT_VERSION: "", FAKE_AGY_HOLD_PROBE: "help" },
+            startupTimeoutMs: 400,
+          }),
         ).rejects.toMatchObject({ name: "PilotError", code: "STARTUP_FAILED" });
         expect(driver.listSessions()).toEqual([]);
 
@@ -2692,6 +2716,154 @@ setInterval(() => {}, 10000);
           timeoutMs: 10_000,
         });
         expect(dismissedSnap.text).not.toContain("Find:");
+
+        await session.signal("SIGTERM");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+        });
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it("restores the full frame on idle Ctrl+L before and after resize without extra input", {
+      timeout: 30_000,
+    }, async () => {
+      const { env } = makeEnv();
+      const rawChunks: string[] = [];
+      const session = createPtySession({
+        command: process.execPath,
+        args: [getBuiltCliEntry()],
+        env,
+        cols: 80,
+        rows: 24,
+        onStdoutChunk: (chunk) => rawChunks.push(chunk.toString("utf8")),
+      });
+      trackCleanup(() => session.dispose(), session.relay.exited);
+      try {
+        await waitForCliPrompt(session);
+
+        const draft = "idle-redraw-draft";
+        const draftMark = await session.sendKeys(draft);
+        await session.waitForIdle({
+          afterMark: draftMark,
+          until: (s) => s.cols === 80 && s.rows === 24 && s.text.includes(draft),
+          timeoutMs: 10_000,
+        });
+
+        await session.terminal.write("\u001b[1;1HSCRAMBLED-NOISE");
+        await session.terminal.drain();
+        expect(session.terminal.snapshot().text).toContain("SCRAMBLED-NOISE");
+        rawChunks.length = 0;
+
+        const ctrlLMark = await session.sendKeys("\u000c");
+        const repainted = await session.waitForIdle({
+          afterMark: ctrlLMark,
+          until: (s) =>
+            s.syncFrames > ctrlLMark.syncFrames &&
+            !s.text.includes("SCRAMBLED-NOISE") &&
+            s.text.includes("Current chat") &&
+            s.text.includes(draft) &&
+            s.text.includes("Ctx"),
+          timeoutMs: 5_000,
+        });
+        await assertSemanticLayoutRegions(session, repainted, { cols: 80, rows: 24, draft });
+        expect(rawChunks.join("")).not.toContain("\u001b[2J");
+
+        const resizeMark = await session.resize(64, 18);
+        await session.waitForIdle({
+          afterMark: resizeMark,
+          until: (s) =>
+            s.cols === 64 &&
+            s.rows === 18 &&
+            s.syncFrames > resizeMark.syncFrames &&
+            s.text.includes("Current chat") &&
+            s.text.includes(draft),
+          timeoutMs: 10_000,
+        });
+
+        await session.terminal.write("\u001b[1;1HSCRAMBLED-RESIZED");
+        await session.terminal.drain();
+        expect(session.terminal.snapshot().text).toContain("SCRAMBLED-RESIZED");
+        rawChunks.length = 0;
+
+        const postResizeMark = await session.sendKeys("\u000c");
+        const postResizeRepaint = await session.waitForIdle({
+          afterMark: postResizeMark,
+          until: (s) =>
+            s.syncFrames > postResizeMark.syncFrames &&
+            !s.text.includes("SCRAMBLED-RESIZED") &&
+            s.cols === 64 &&
+            s.rows === 18 &&
+            s.text.includes("Current chat") &&
+            s.text.includes(draft) &&
+            s.text.includes("Ctx"),
+          timeoutMs: 5_000,
+        });
+        await assertSemanticLayoutRegions(session, postResizeRepaint, { cols: 64, rows: 18, draft });
+        expect(rawChunks.join("")).not.toContain("\u001b[2J");
+
+        await session.signal("SIGTERM");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+        });
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it("dumps transcript to primary screen on /scrollback, returns on one key without forwarding it, and accepts subsequent typing", {
+      timeout: 30_000,
+    }, async () => {
+      const { env } = makeEnv({ FAKE_AGY_PROMPT_REPLY: "scrollback-reply-marker-42" });
+      const session = spawnCliSession([], env, { cols: 80, rows: 24 });
+      try {
+        await waitForCliPrompt(session);
+
+        const promptMark = await session.sendKeys("scrollback-user-prompt-11\r");
+        await session.waitForText("scrollback-reply-marker-42", {
+          afterMark: promptMark,
+          timeoutMs: 10_000,
+        });
+
+        const dumpMark = await session.sendKeys("/scrollback\r");
+        const primarySnap = await session.waitForIdle({
+          afterMark: dumpMark,
+          until: (s) =>
+            s.bufferType === "normal" &&
+            s.text.includes("scrollback-user-prompt-11") &&
+            s.text.includes("scrollback-reply-marker-42") &&
+            s.text.includes("Scrollback view"),
+          timeoutMs: 10_000,
+        });
+        expect(primarySnap.bufferType).toBe("normal");
+        expect(primarySnap.text).toContain("scrollback-user-prompt-11");
+        expect(primarySnap.text).toContain("scrollback-reply-marker-42");
+
+        const returnMark = await session.sendKeys("q");
+        const returnedSnap = await session.waitForIdle({
+          afterMark: returnMark,
+          until: (s) =>
+            s.bufferType === "alternate" &&
+            s.text.includes("scrollback-reply-marker-42") &&
+            PROMPT_PLACEHOLDER_RE.test(s.text),
+          timeoutMs: 10_000,
+        });
+        expect(returnedSnap.bufferType).toBe("alternate");
+
+        const typeMark = await session.sendKeys("after-scrollback-typed");
+        const typedSnap = await session.waitForText("after-scrollback-typed", {
+          afterMark: typeMark,
+          timeoutMs: 10_000,
+        });
+        expect(typedSnap.text).toContain("after-scrollback-typed");
+        expect(typedSnap.text).not.toContain("qafter-scrollback-typed");
 
         await session.signal("SIGTERM");
         await session.assertCleanExit({
@@ -3316,7 +3488,7 @@ setInterval(() => {}, 10000);
     expect(reqErr.join("")).toContain("SGY_REQUIRE_PTY=1");
   });
 
-  it("overlaps startup checks, starts quota before agy is ready, and skips a redundant or failing defaultEffort", async () => {
+  it("overlaps folder resolution with agy initialize, skips healthy help, starts quota after initialize, and skips a redundant or failing defaultEffort", async () => {
     const stateDir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-startup-")));
     const fakeRender = () =>
       ({
@@ -3342,10 +3514,11 @@ setInterval(() => {}, 10000);
       }) as unknown as QuotaManager;
 
     const events: string[] = [];
-    let releaseCheck!: () => void;
-    const checkGate = new Promise<void>((r) => (releaseCheck = r));
+    let releaseFolders!: () => void;
+    const foldersGate = new Promise<void>((r) => (releaseFolders = r));
     let releaseInit!: () => void;
     const initGate = new Promise<void>((r) => (releaseInit = r));
+    const checkHelp = vi.fn(async () => ({ ok: true as const, version: "1.5.25" }));
     const slowServer = new FakeAgyServer({
       onInitialize: (msg, child) => {
         events.push("agy.initialize");
@@ -3357,18 +3530,19 @@ setInterval(() => {}, 10000);
           }),
         );
       },
+      onSessionNew: (msg, child) => {
+        events.push("session/new");
+        child.respond(msg.id!, defaultSessionNewPayload("s-ordered"));
+      },
     });
     const ordered = main(
       [],
       { XDG_STATE_HOME: stateDir },
       {
-        checkAgyAvailability: async () => {
-          events.push("check");
-          await checkGate;
-          return { ok: true, version: "1.5.25" };
-        },
+        checkAgyAvailability: checkHelp,
         resolveWorkspaceRoot: async () => {
           events.push("resolve");
+          await foldersGate;
           return wsRoot("/workspace/app");
         },
         createClient: (options) =>
@@ -3384,11 +3558,13 @@ setInterval(() => {}, 10000);
         render: fakeRender,
       },
     );
-    await vi.waitFor(() => expect(events).toEqual(["check", "resolve"]));
-    releaseCheck();
-    await vi.waitFor(() => expect(events).toEqual(["check", "resolve", "quota.start", "agy.initialize"]));
+    await vi.waitFor(() => expect(events).toEqual(["resolve", "agy.initialize"]));
     releaseInit();
+    await vi.waitFor(() => expect(events).toEqual(["resolve", "agy.initialize", "quota.start"]));
+    releaseFolders();
     await ordered;
+    expect(events).toEqual(["resolve", "agy.initialize", "quota.start", "session/new"]);
+    expect(checkHelp).not.toHaveBeenCalled();
 
     const runWithDefaults = async (
       defaults: { defaultEffort?: EffortLevel; defaultModel?: string },
@@ -3561,13 +3737,12 @@ setInterval(() => {}, 10000);
       [],
       { XDG_STATE_HOME: stateDir },
       {
-        checkAgyAvailability: async () => {
+        resolveWorkspaceRoot: async () => {
           await backgroundRestored.promise;
-          return { ok: true, version: "1.5.25" };
+          return wsRoot("/workspace/app");
         },
-        resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         createClient: (options) => {
-          stdin.write("ffff/ffff\x07keys");
+          void backgroundRestored.promise.then(() => stdin.write("ffff/ffff\x07keys"));
           capturedStore = options.store;
           const c = new AcpClient({
             ...options,
@@ -3821,44 +3996,62 @@ setInterval(() => {}, 10000);
     });
 
     it.each([
-      ["an outdated", { FAKE_AGY_HELP: "agy 1.4.0\n" }, "agy --version"],
-      ["a signed-out", { FAKE_AGY_AUTH_ERROR: "1" }, "agy acp --login"],
-    ] as const)("explains %s agy before the app starts, on every platform", async (_name, extra, hint) => {
-      const { binDir, stateHome } = makeEnv();
-      if (process.platform !== "win32") {
-        fs.symlinkSync(process.execPath, path.join(binDir, "node"));
-      }
-      const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-      const savedEnv = { ...process.env };
-      Object.assign(process.env, extra, { [pathKey]: binDir });
-      const errors: string[] = [];
-      const render = vi.fn();
-      try {
-        await main(
-          [],
-          { XDG_STATE_HOME: stateHome },
-          {
-            resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
-            stdin: { isTTY: true },
-            stdout: fakeTtyStdout(),
-            stderr: (message) => errors.push(message),
-            render: render as never,
-          },
-        );
-      } finally {
-        for (const key of Object.keys(process.env)) {
-          if (!(key in savedEnv)) delete process.env[key];
+      ["an outdated (from initialize)", { FAKE_AGY_INIT_VERSION: "1.4.0" }, "agy --version", 0],
+      [
+        "an outdated (from fallback help)",
+        { FAKE_AGY_INIT_VERSION: "", FAKE_AGY_HELP: "agy 1.4.0\n" },
+        "agy --version",
+        1,
+      ],
+      ["a signed-out", { FAKE_AGY_AUTH_ERROR: "1" }, "agy acp --login", 1],
+    ] as const)(
+      "explains %s agy before the app starts, on every platform",
+      async (_name, extra, hint, expectedHelpCalls) => {
+        const { binDir, stateHome, recordFile } = makeEnv();
+        if (process.platform !== "win32") {
+          fs.symlinkSync(process.execPath, path.join(binDir, "node"));
         }
-        Object.assign(process.env, savedEnv);
-      }
-      expect(process.exitCode).toBe(1);
-      expect(render).not.toHaveBeenCalled();
-      expect(errors.join("\n").split(hint)).toHaveLength(2);
-    });
+        const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+        const savedEnv = { ...process.env };
+        Object.assign(process.env, extra, { [pathKey]: binDir, FAKE_AGY_RECORD_FILE: recordFile });
+        const errors: string[] = [];
+        const render = vi.fn();
+        try {
+          await main(
+            [],
+            { XDG_STATE_HOME: stateHome },
+            {
+              resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
+              stdin: { isTTY: true },
+              stdout: fakeTtyStdout(),
+              stderr: (message) => errors.push(message),
+              render: render as never,
+            },
+          );
+        } finally {
+          for (const key of Object.keys(process.env)) {
+            if (!(key in savedEnv)) delete process.env[key];
+          }
+          Object.assign(process.env, savedEnv);
+        }
+        expect(process.exitCode).toBe(1);
+        expect(render).not.toHaveBeenCalled();
+        expect(errors.join("\n").split(hint)).toHaveLength(2);
+        const records = (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { event: string; method?: string });
+        expect(records.filter((r) => r.event === "help")).toHaveLength(expectedHelpCalls);
+        expect(records.filter((r) => r.method === "session/new")).toHaveLength(0);
+      },
+    );
 
     it("releases startup stdin when the agy check rejects during OSC 11", async () => {
       const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
       const availability = Promise.withResolvers<never>();
+      const server = new FakeAgyServer({
+        onInitialize: (msg, child) => child.respond(msg.id!, { protocolVersion: 1 }),
+      });
       const errors: string[] = [];
       await main(
         [],
@@ -3871,6 +4064,7 @@ setInterval(() => {}, 10000);
               availability.reject(new Error("startup failed"));
             }
           }),
+          createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
           checkAgyAvailability: () => availability.promise,
           resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
           stderr: (message) => errors.push(message),
@@ -3881,6 +4075,7 @@ setInterval(() => {}, 10000);
       expect(stdin.isPaused()).toBe(true);
       expect(stdin.listenerCount("data")).toBe(0);
       expect(stdin.read().toString()).toBe("keys");
+      expect(server.invariantErrors).toEqual([]);
     });
 
     it("erases the Starting line when Ctrl+C arrives during the agy check", async () => {
@@ -3894,10 +4089,14 @@ setInterval(() => {}, 10000);
         written += chunk;
         if (chunk.includes("\x1b]11;?")) queried.resolve();
       });
+      const server = new FakeAgyServer({
+        onInitialize: () => {},
+      });
       const done = main(
         [],
         { XDG_STATE_HOME: stateHome },
         {
+          createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
           checkAgyAvailability: () => new Promise(() => {}),
           resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
           stdin,
@@ -3913,6 +4112,7 @@ setInterval(() => {}, 10000);
       expect(written.endsWith("\r\u001b[2K")).toBe(true);
       await done;
       expect(exit).toHaveBeenCalledWith(EXIT_CODE_SIGINT);
+      expect(server.invariantErrors).toEqual([]);
     });
 
     it.runIf(isPosix && hasCommand("python3"))(
@@ -4378,22 +4578,13 @@ describe("CLI signals and crash teardown (in-process main)", () => {
 
   it("logs each rejection with debug on, redacted, while the UI sees a repeat once; early ones wait for the logger", async () => {
     const secret = "s3cr3t-token-0123456789abcdef";
-    let releaseAvailability!: () => void;
-    const held = new Promise<void>((r) => (releaseAvailability = r));
     const t = startMain(undefined, {
       env: { SUPERGRAVITY_DEBUG: "1" },
-      checkAgyAvailability: async () => {
-        await held;
-        return { ok: true, version: "1.5.25" };
-      },
       onClient: (options) => options.debugLogger?.redact(secret),
     });
-    await vi.waitFor(() =>
-      expect(listenersOf("unhandledRejection").length).toBe(before.get("unhandledRejection")!.length + 1),
-    );
+    expect(listenersOf("unhandledRejection").length).toBe(before.get("unhandledRejection")!.length + 1);
     const onRejection = listenersOf("unhandledRejection").at(-1)!;
     onRejection(new Error("early before the logger"));
-    releaseAvailability();
     await t.rendered();
     onRejection(new Error(`leaked ${secret}\n    at stack frame`));
     onRejection(new Error(`leaked ${secret}\n    at stack frame`));
@@ -4424,6 +4615,9 @@ describe("CLI signals and crash teardown (in-process main)", () => {
 
   it("removes its rejection handler when agy is unavailable", async () => {
     const t = startMain(undefined, {
+      handlers: {
+        onInitialize: (msg, child) => child.respondError(msg.id!, -32603, "spawn failed"),
+      },
       checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }),
     });
     await t.done;
@@ -4446,7 +4640,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       ignoreSigterm: false,
       expectedError: /probe setup failed/,
       expectClientStop: true,
-      expectChildSpawned: false,
+      expectChildSpawned: true,
     },
     {
       row: "agy initialize rejects through the injected client",
@@ -4629,6 +4823,9 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         const t = startMain(undefined, {
           ...(stage === "preflight"
             ? {
+                handlers: {
+                  onInitialize: (msg, child) => child.respond(msg.id!, { protocolVersion: 1 }),
+                },
                 checkAgyAvailability: (_spawnFn, opts) =>
                   checkAgyAvailability(
                     (() => {
@@ -4675,14 +4872,10 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         expect(t.renders()).toBe(0);
         const afterStarting = t.written().slice(t.written().indexOf("Starting agy acp"));
         expect(afterStarting).toContain("\r\u001b[2K");
-        if (stage === "initialize") {
-          expect(t.events.slice(0, 2)).toEqual(["quota.dispose", "client.stop"]);
-          expect(t.server.children.length).toBeGreaterThan(0);
-          for (const child of t.server.children) {
-            expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
-          }
-        } else {
-          expect(t.server.children).toHaveLength(0);
+        expect(t.events.slice(0, 2)).toEqual(["quota.dispose", "client.stop"]);
+        expect(t.server.children.length).toBeGreaterThan(0);
+        for (const child of t.server.children) {
+          expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
         }
         expect(t.server.invariantErrors).toEqual([]);
         for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
@@ -4791,6 +4984,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     tempDirs.push(stateDir);
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     const errs: string[] = [];
+    const server = new FakeAgyServer();
     await main(
       [],
       { XDG_STATE_HOME: stateDir },
@@ -4798,7 +4992,13 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         stdin: { isTTY: true },
         stdout: stdout as unknown as NodeJS.WriteStream,
         stderr: (msg) => errs.push(msg),
-        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
+        quotaManager: {
+          start() {},
+          dispose() {},
+          getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as unknown as QuotaManager,
         resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         detectTerminalBackground: async () => {
           throw thrown;
@@ -4807,6 +5007,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     );
     expect(process.exitCode).toBe(1);
     expect(errs.join("\n")).toMatch(expected);
+    expect(server.invariantErrors).toEqual([]);
   });
 
   it("buffers up to five early unhandled rejections before debugLogger initializes and handles early SIGHUP cleanly", async () => {
@@ -4816,7 +5017,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     vi.spyOn(process, "exit").mockImplementation(((code: number) => {
       exits.push(code);
     }) as never);
-    const releaseCheck = Promise.withResolvers<Awaited<ReturnType<typeof checkAgyAvailability>>>();
     const server = new FakeAgyServer();
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     const errs: string[] = [];
@@ -4828,7 +5028,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         stdin: { isTTY: true },
         stdout: stdout as unknown as NodeJS.WriteStream,
         stderr: (msg) => errs.push(msg),
-        checkAgyAvailability: () => releaseCheck.promise,
         resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
         quotaManager: {
@@ -4853,7 +5052,6 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     for (let i = 1; i <= 7; i += 1) {
       rejHandler(new Error(`early-boom-${i}`));
     }
-    releaseCheck.resolve({ ok: true, version: "1.5.25" });
 
     await vi.waitFor(() => expect(errs.some((line) => line.includes("Supergravity debug log:"))).toBe(true));
     rejHandler(new Error("late-boom"));
@@ -4870,7 +5068,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     expect(logContent).toContain("late-boom");
     expect(server.invariantErrors).toEqual([]);
 
-    const sighupCheck = Promise.withResolvers<Awaited<ReturnType<typeof checkAgyAvailability>>>();
+    const hupServer = new FakeAgyServer({ onInitialize: () => {} });
     const hupOut = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     const hupDone = main(
       [],
@@ -4879,7 +5077,14 @@ describe("CLI signals and crash teardown (in-process main)", () => {
         stdin: { isTTY: true },
         stdout: hupOut as unknown as NodeJS.WriteStream,
         stderr: () => {},
-        checkAgyAvailability: () => sighupCheck.promise,
+        createClient: (options) => new AcpClient({ ...options, spawnFn: hupServer.spawnFn, killGraceMs: 30 }),
+        quotaManager: {
+          start() {},
+          dispose() {},
+          getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as unknown as QuotaManager,
+        resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         detectTerminalBackground: async () => "dark",
       },
     );
@@ -4887,8 +5092,8 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     handlerFor("SIGHUP")("SIGHUP");
     expect(exits).toEqual([EXIT_CODE_SIGHUP]);
     expect(() => hupOut.emit("error", Object.assign(new Error("EIO"), { code: "EIO" }))).not.toThrow();
-    sighupCheck.resolve({ ok: false, error: "aborted" });
     await hupDone;
+    expect(hupServer.invariantErrors).toEqual([]);
   });
 });
 
@@ -5393,9 +5598,15 @@ describe("bootstrapEngine lifecycle", () => {
       expect(loggerClosed).toBe(true);
       expect(quotaDispose).toHaveBeenCalledTimes(expectQuotaDispose ? 1 : 0);
       expect(clientStopCalls).toBe(expectClientStop ? 1 : 0);
-      if (stage !== "afterSessionNew") {
+      if (stage === "onDebugLogger" || stage === "createClient") {
         expect(server.requests).toEqual([]);
         expect(server.children).toHaveLength(0);
+      } else if (stage === "quotaStart") {
+        expect(server.requests.map((r) => r.method)).toEqual(["initialize"]);
+        expect(capturedStore?.getActiveSession()).toBeNull();
+        for (const child of server.children) {
+          expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+        }
       } else {
         expect(server.requests.map((r) => r.method)).toEqual(["initialize", "session/new"]);
         expect(capturedStore?.getActiveSession()).toBeNull();
@@ -5457,7 +5668,7 @@ describe("bootstrapEngine lifecycle", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("aborts held preflight probes directly and cancels the sibling probe on preflight failure", async () => {
+  it("aborts held fallback help and folder probes directly and cancels sibling branches on failure", async () => {
     const spawned: ChildProcess[] = [];
     const spawnHeldNode = (onReady: (child: ChildProcess) => void): typeof spawn =>
       (() => {
@@ -5473,15 +5684,26 @@ describe("bootstrapEngine lifecycle", () => {
         return child;
       }) as unknown as typeof spawn;
 
+    const missingVersionServer = () =>
+      new FakeAgyServer({
+        onInitialize: (msg, child) => child.respond(msg.id!, { protocolVersion: 1 }),
+      });
+
     try {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-engine-probe-"));
+      tempDirs.push(stateDir);
       const controller = new AbortController();
       const probeReady = Promise.withResolvers<ChildProcess>();
       let folderAborted = false;
+      const server1 = missingVersionServer();
       const booting = bootstrapEngine(
         { isolated: false, debug: false, cwd: undefined },
         {
+          env: { XDG_STATE_HOME: stateDir },
           launchDir: "/repo/root",
           signal: controller.signal,
+          quotaManager: makeQuotaStub(),
+          createClient: (options) => new AcpClient({ ...options, spawnFn: server1.spawnFn, killGraceMs: 30 }),
           checkAgyAvailability: (_s, opts) =>
             checkAgyAvailability(
               spawnHeldNode((c) => probeReady.resolve(c)),
@@ -5506,13 +5728,18 @@ describe("bootstrapEngine lifecycle", () => {
       expect(probeChild.exitCode !== null || probeChild.signalCode !== null).toBe(true);
       if (probeChild.pid !== undefined) expect(isAlive(probeChild.pid)).toBe(false);
       expect(folderAborted).toBe(true);
+      expect(server1.invariantErrors).toEqual([]);
 
       const gitStopped = vi.fn();
       let siblingAborted = false;
+      const server2 = missingVersionServer();
       const unavailable = await bootstrapEngine(
         { isolated: false, debug: false, cwd: undefined },
         {
+          env: { XDG_STATE_HOME: stateDir },
           launchDir: "/repo/root",
+          quotaManager: makeQuotaStub(),
+          createClient: (options) => new AcpClient({ ...options, spawnFn: server2.spawnFn, killGraceMs: 30 }),
           checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }),
           resolveLaunchFolders: (_dir, opts) => {
             opts?.onTermination?.({
@@ -5538,13 +5765,18 @@ describe("bootstrapEngine lifecycle", () => {
       expect(unavailable).toEqual({ ok: false, error: "agy missing" });
       expect(siblingAborted).toBe(true);
       expect(gitStopped).toHaveBeenCalledTimes(1);
+      expect(server2.invariantErrors).toEqual([]);
 
       const probeReady2 = Promise.withResolvers<ChildProcess>();
       const folderFail = Promise.withResolvers<never>();
+      const server3 = missingVersionServer();
       const failing = bootstrapEngine(
         { isolated: false, debug: false, cwd: undefined },
         {
+          env: { XDG_STATE_HOME: stateDir },
           launchDir: "/repo/root",
+          quotaManager: makeQuotaStub(),
+          createClient: (options) => new AcpClient({ ...options, spawnFn: server3.spawnFn, killGraceMs: 30 }),
           checkAgyAvailability: (_s, opts) =>
             checkAgyAvailability(
               spawnHeldNode((c) => probeReady2.resolve(c)),
@@ -5558,6 +5790,7 @@ describe("bootstrapEngine lifecycle", () => {
       await expect(failing).rejects.toThrow("folder lookup boom");
       expect(probeChild2.exitCode !== null || probeChild2.signalCode !== null).toBe(true);
       if (probeChild2.pid !== undefined) expect(isAlive(probeChild2.pid)).toBe(false);
+      expect(server3.invariantErrors).toEqual([]);
     } finally {
       for (const child of spawned) {
         if (child.exitCode === null && child.signalCode === null) {
@@ -5567,6 +5800,453 @@ describe("bootstrapEngine lifecycle", () => {
         }
       }
     }
+  });
+
+  it("validates initialize version, skips healthy help, and runs fallback help once only on missing/malformed version or init failure", async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-engine-version-"));
+    tempDirs.push(stateDir);
+
+    const runCase = async (options: {
+      initVersion?: string;
+      initError?: { code: number; message: string };
+      helpResult?: Awaited<ReturnType<typeof checkAgyAvailability>>;
+    }) => {
+      const checkHelp = vi.fn(async () => options.helpResult ?? { ok: true as const, version: "1.5.25" });
+      const server = new FakeAgyServer({
+        onInitialize: (msg, child) => {
+          if (options.initError) {
+            child.respondError(msg.id!, options.initError.code, options.initError.message);
+          } else {
+            child.respond(msg.id!, {
+              protocolVersion: 1,
+              ...(options.initVersion !== undefined
+                ? { agentInfo: { name: "agy", version: options.initVersion } }
+                : {}),
+              agentCapabilities: { loadSession: true },
+            });
+          }
+        },
+      });
+      let result: Awaited<ReturnType<typeof bootstrapEngine>> | undefined;
+      let thrown: unknown;
+      try {
+        result = await bootstrapEngine(
+          { isolated: false, debug: false, cwd: undefined },
+          {
+            env: { XDG_STATE_HOME: stateDir },
+            launchDir: "/repo/root",
+            resolveWorkspaceRoot: async () => wsRoot("/repo/root"),
+            quotaManager: makeQuotaStub(),
+            checkAgyAvailability: checkHelp,
+            createClient: (opts) => new AcpClient({ ...opts, spawnFn: server.spawnFn, killGraceMs: 30 }),
+          },
+        );
+        if (result.ok) await result.engine.stop();
+      } catch (err) {
+        thrown = err;
+      }
+      expect(server.invariantErrors).toEqual([]);
+      return {
+        result,
+        thrown,
+        helpCalls: checkHelp.mock.calls.length,
+        methods: server.requests.map((r) => r.method),
+      };
+    };
+
+    const healthy = await runCase({ initVersion: "1.5.25" });
+    expect(healthy.helpCalls).toBe(0);
+    expect(healthy.result?.ok).toBe(true);
+    if (healthy.result?.ok) expect(healthy.result.engine.agyVersion).toBe("1.5.25");
+
+    const tooOld = await runCase({ initVersion: "1.4.0" });
+    expect(tooOld.helpCalls).toBe(0);
+    expect(tooOld.methods).toEqual(["initialize"]);
+    expect(tooOld.result).toEqual({
+      ok: false,
+      error: expect.stringMatching(/Found agy v1\.4\.0[\s\S]*1\.5\.0/),
+    });
+
+    const malformedVersionOk = await runCase({
+      initVersion: "dev",
+      helpResult: { ok: true, version: "1.5.26" },
+    });
+    expect(malformedVersionOk.helpCalls).toBe(1);
+    expect(malformedVersionOk.result?.ok).toBe(true);
+    if (malformedVersionOk.result?.ok) expect(malformedVersionOk.result.engine.agyVersion).toBe("1.5.26");
+
+    const versionlessHelpOk = await runCase({
+      initVersion: undefined,
+      helpResult: { ok: true },
+    });
+    expect(versionlessHelpOk.helpCalls).toBe(1);
+    expect(versionlessHelpOk.result?.ok).toBe(true);
+    if (versionlessHelpOk.result?.ok) expect(versionlessHelpOk.result.engine.agyVersion).toBeUndefined();
+
+    const missingVersionHelpTooOld = await runCase({
+      initVersion: undefined,
+      helpResult: { ok: false, error: "Found agy v1.4.0" },
+    });
+    expect(missingVersionHelpTooOld.helpCalls).toBe(1);
+    expect(missingVersionHelpTooOld.methods).toEqual(["initialize"]);
+    expect(missingVersionHelpTooOld.result).toEqual({ ok: false, error: "Found agy v1.4.0" });
+
+    const initFailedHelpFails = await runCase({
+      initError: { code: -32603, message: "init crash" },
+      helpResult: { ok: false, error: "agy missing on PATH" },
+    });
+    expect(initFailedHelpFails.helpCalls).toBe(1);
+    expect(initFailedHelpFails.result).toEqual({ ok: false, error: "agy missing on PATH" });
+
+    const initFailedHelpOk = await runCase({
+      initError: { code: -32000, message: "Authentication required" },
+      helpResult: { ok: true, version: "1.5.25" },
+    });
+    expect(initFailedHelpOk.helpCalls).toBe(1);
+    expect(initFailedHelpOk.result).toBeUndefined();
+    expect(String(initFailedHelpOk.thrown)).toContain("agy acp --login");
+
+    // Never retry help when aborted during client.start()
+    const abortController = new AbortController();
+    const checkOnAbort = vi.fn(async () => ({ ok: true as const, version: "1.5.25" }));
+    const heldInitServer = new FakeAgyServer({
+      onInitialize: () => {
+        abortController.abort("stop during init");
+      },
+    });
+    await expect(
+      bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          env: { XDG_STATE_HOME: stateDir },
+          launchDir: "/repo/root",
+          signal: abortController.signal,
+          resolveWorkspaceRoot: async () => wsRoot("/repo/root"),
+          quotaManager: makeQuotaStub(),
+          checkAgyAvailability: checkOnAbort,
+          createClient: (opts) => new AcpClient({ ...opts, spawnFn: heldInitServer.spawnFn, killGraceMs: 30 }),
+        },
+      ),
+    ).rejects.toThrow("stop during init");
+    expect(checkOnAbort).not.toHaveBeenCalled();
+    expect(heldInitServer.invariantErrors).toEqual([]);
+  });
+
+  it("constructs default QuotaManager with resolved initialize/fallback version and blocks usage below 1.5.22", {
+    timeout: 20_000,
+  }, async () => {
+    const runWithFakeBinary = async (extraEnv: Record<string, string>) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-engine-quota-ver-"));
+      tempDirs.push(tmp);
+      const binDir = path.join(tmp, "bin");
+      const stateHome = path.join(tmp, "state");
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.mkdirSync(stateHome, { recursive: true });
+      if (process.platform === "win32") {
+        fs.writeFileSync(path.join(binDir, "agy.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`);
+      } else {
+        fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
+      }
+      const recordFile = path.join(tmp, "agy-record.jsonl");
+      const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        [pathKey]: `${binDir}${path.delimiter}${process.env[pathKey] ?? ""}`,
+        XDG_STATE_HOME: stateHome,
+        LOCALAPPDATA: stateHome,
+        FAKE_AGY_RECORD_FILE: recordFile,
+        ...extraEnv,
+      };
+      const result = await bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          env,
+          launchDir: tmp,
+          resolveWorkspaceRoot: async () => wsRoot(tmp),
+        },
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(result.error);
+      try {
+        await result.engine.quotaManager.waitForProbes?.();
+        const records = (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { event: string });
+        return {
+          agyVersion: result.engine.agyVersion,
+          quotaState: result.engine.quotaManager.getState(),
+          helpCount: records.filter((r) => r.event === "help").length,
+          usageCount: records.filter((r) => r.event === "usage").length,
+        };
+      } finally {
+        await result.engine.stop();
+      }
+    };
+
+    const healthy = await runWithFakeBinary({ FAKE_AGY_INIT_VERSION: "1.5.25" });
+    expect(healthy.agyVersion).toBe("1.5.25");
+    expect(healthy.helpCount).toBe(0);
+    expect(healthy.usageCount).toBe(1);
+
+    const belowQuota = await runWithFakeBinary({ FAKE_AGY_INIT_VERSION: "1.5.21" });
+    expect(belowQuota.agyVersion).toBe("1.5.21");
+    expect(belowQuota.helpCount).toBe(0);
+    expect(belowQuota.usageCount).toBe(0);
+    expect(belowQuota.quotaState.error).toBe("too_old");
+
+    const fallback = await runWithFakeBinary({ FAKE_AGY_INIT_VERSION: "", FAKE_AGY_HELP: "agy 1.5.25\n" });
+    expect(fallback.agyVersion).toBe("1.5.25");
+    expect(fallback.helpCount).toBe(1);
+    expect(fallback.usageCount).toBe(1);
+
+    for (const malformed of ["1.5.25oops", "1.5.25.4", "1.4.0\u001b[31m"]) {
+      const routed = await runWithFakeBinary({
+        FAKE_AGY_INIT_VERSION: malformed,
+        FAKE_AGY_HELP: "agy 1.5.25\n",
+      });
+      expect(routed.agyVersion).toBe("1.5.25");
+      expect(routed.helpCount).toBe(1);
+    }
+
+    const ansiTmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-boot-ansi-"));
+    tempDirs.push(ansiTmp);
+    const ansiStateHome = path.join(ansiTmp, "state");
+    fs.mkdirSync(ansiStateHome, { recursive: true });
+    const ansiRejected = await bootstrapEngine(
+      { isolated: false, debug: false, cwd: undefined },
+      {
+        env: { ...process.env, XDG_STATE_HOME: ansiStateHome, LOCALAPPDATA: ansiStateHome },
+        launchDir: ansiTmp,
+        resolveWorkspaceRoot: async () => wsRoot(ansiTmp),
+        createClient: ({ store }) =>
+          ({
+            start: async () => {
+              store.setAgentInfo({
+                version: "1.4.0\u001b[31m",
+                authMethods: [],
+                canLogout: false,
+                sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+              });
+            },
+            createSession: async () => {
+              throw new Error("should not create session");
+            },
+            stop: async () => {},
+            stopSync: () => {},
+          }) as never,
+        checkAgyAvailability: async () => ({ ok: false, error: "Found \u001b[31magy v1.4.0\u001b[0m" }),
+      },
+    );
+    expect(ansiRejected.ok).toBe(false);
+    if (!ansiRejected.ok) {
+      expect(ansiRejected.error).toContain("agy v1.4.0");
+      expect(ansiRejected.error).not.toContain("\u001b");
+    }
+  });
+
+  it("covers cwd resolution, migration warnings, auto-compact, bridge diagnostics, versionless fallback, folder failures, and abort reasons", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-boot-branches-"));
+    tempDirs.push(tmp);
+    const cwdDir = path.join(tmp, "target");
+    const stateHome = path.join(tmp, "state");
+    fs.mkdirSync(cwdDir, { recursive: true });
+    fs.mkdirSync(path.join(stateHome, "anti-friction"), { recursive: true });
+    fs.mkdirSync(path.join(stateHome, "supergravity"), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateHome, "supergravity", "config.json"),
+      JSON.stringify({ autoCompactOverride: "600k", quotaEnabled: false }),
+      "utf8",
+    );
+
+    await expect(
+      bootstrapEngine(
+        { isolated: false, debug: false, cwd: path.join(tmp, "does-not-exist") },
+        { env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome } },
+      ),
+    ).rejects.toThrow();
+
+    const bridgeEvents: unknown[] = [];
+    const seenOptions: Array<{ autoCompactOverride?: string }> = [];
+    const okRes = await bootstrapEngine(
+      { isolated: false, debug: true, cwd: cwdDir },
+      {
+        env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome },
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
+        checkAgyAvailability: async () => ({ ok: true }),
+        diagnostics: {
+          onBridgeEvent: (ev) => bridgeEvents.push(ev),
+        },
+        createClient: ({ store, debugLogger, autoCompactOverride }) => {
+          seenOptions.push({ ...(autoCompactOverride ? { autoCompactOverride: autoCompactOverride.normalized } : {}) });
+          return {
+            start: async () => {
+              debugLogger?.log("mcp", { kind: "probe" });
+              store.setAgentInfo({
+                authMethods: [],
+                canLogout: false,
+                sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+              });
+            },
+            createSession: async (folder: string) => {
+              const id = sid("s-branches");
+              store.upsertSession({
+                sessionId: id,
+                cwd: absPath(folder),
+                additionalDirectories: [],
+                status: "idle",
+                modelId: "gemini-4-neon",
+                availableModels: [],
+                modeId: "default",
+                availableModes: [],
+                thoughtLevel: "medium",
+                availableThoughtLevels: [],
+                availableCommands: [],
+                entries: [],
+                activeTurn: null,
+                taskSteps: null,
+                pendingPermission: null,
+                turnUsage: null,
+                contextUsage: null,
+              });
+              return id;
+            },
+            stop: async () => {},
+            stopSync: () => {},
+          } as never;
+        },
+      },
+    );
+    expect(okRes.ok).toBe(true);
+    if (!okRes.ok) throw new Error(okRes.error);
+    expect(okRes.engine.agyVersion).toBeUndefined();
+    expect(okRes.engine.launchAutoCompact?.normalized).toBe("600K");
+    expect(seenOptions[0]?.autoCompactOverride).toBe("600K");
+    expect(bridgeEvents).toEqual([{ kind: "probe" }]);
+    const debugLogPath = okRes.engine.debugLogger.filePath;
+    await okRes.engine.stop();
+    okRes.engine.stopSync();
+    okRes.engine.stopSync();
+    if (debugLogPath) {
+      expect(fs.readFileSync(debugLogPath, "utf8")).toContain("state_migration_warning");
+    }
+
+    const noEnvStateDir = path.join(tmp, "no-env-state");
+    fs.mkdirSync(noEnvStateDir, { recursive: true });
+    const noEnvRes = await bootstrapEngine(
+      { isolated: false, debug: false, cwd: undefined },
+      {
+        launchDir: cwdDir,
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
+        checkAgyAvailability: async () => ({ ok: true }),
+        localConfigStore: createLocalConfigStore(path.join(noEnvStateDir, "config.json")),
+        localMetaStore: createLocalSessionMetaStore(path.join(noEnvStateDir, "sessions.json")),
+        openSessionsStore: createLocalOpenSessionsStore(path.join(noEnvStateDir, "open-sessions.json")),
+        localHistoryStore: createLocalHistoryStore(path.join(noEnvStateDir, "history.json")),
+        statsStore: createLocalStatsStore(path.join(noEnvStateDir, "stats.jsonl")),
+        quotaManager: makeQuotaStub(),
+        createClient: ({ store }) =>
+          ({
+            start: async () => {
+              store.setAgentInfo({
+                authMethods: [],
+                canLogout: false,
+                sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+              });
+            },
+            createSession: async (folder: string) => {
+              const id = sid("s-no-env");
+              store.upsertSession({
+                sessionId: id,
+                cwd: absPath(folder),
+                additionalDirectories: [],
+                status: "idle",
+                modelId: "gemini-4-neon",
+                availableModels: [],
+                modeId: "default",
+                availableModes: [],
+                thoughtLevel: "medium",
+                availableThoughtLevels: [],
+                availableCommands: [],
+                entries: [],
+                activeTurn: null,
+                taskSteps: null,
+                pendingPermission: null,
+                turnUsage: null,
+                contextUsage: null,
+              });
+              return id;
+            },
+            stop: async () => {},
+            stopSync: () => {},
+          }) as never,
+      },
+    );
+    expect(noEnvRes.ok).toBe(true);
+    if (!noEnvRes.ok) throw new Error(noEnvRes.error);
+    await noEnvRes.engine.stop();
+
+    await expect(
+      bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome },
+          launchDir: cwdDir,
+          resolveLaunchFolders: async () => {
+            throw new Error("folder exploded");
+          },
+          createClient: () =>
+            ({
+              start: async () => {
+                await Promise.resolve();
+              },
+              createSession: async () => sid("never"),
+              stop: async () => {},
+              stopSync: () => {},
+            }) as never,
+        },
+      ),
+    ).rejects.toThrow("folder exploded");
+
+    const nonStringAbort = new AbortController();
+    nonStringAbort.abort(42);
+    await expect(
+      bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome },
+          launchDir: cwdDir,
+          signal: nonStringAbort.signal,
+        },
+      ),
+    ).rejects.toThrow("Engine bootstrap aborted");
+
+    let stopDuringBoot: (() => void) | undefined;
+    const heldStart = new Promise<void>(() => {});
+    const stoppingBoot = bootstrapEngine(
+      { isolated: false, debug: false, cwd: undefined },
+      {
+        env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome },
+        launchDir: cwdDir,
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
+        diagnostics: {
+          onTeardownReady: (handle) => {
+            stopDuringBoot = () => handle.stopSync();
+          },
+        },
+        createClient: () =>
+          ({
+            start: () => {
+              queueMicrotask(() => stopDuringBoot?.());
+              return heldStart;
+            },
+            createSession: async () => sid("never"),
+            stop: async () => {},
+            stopSync: () => {},
+          }) as never,
+      },
+    );
+    await expect(stoppingBoot).rejects.toThrow("Engine bootstrap aborted");
   });
 });
 
@@ -5691,7 +6371,7 @@ describe.concurrent("bounded session driver with fake agy on PATH", () => {
     },
     {
       name: "outdated agy on PATH",
-      extraEnv: { FAKE_AGY_HELP: "agy 1.4.0\n" },
+      extraEnv: { FAKE_AGY_INIT_VERSION: "1.4.0" },
       expectedCode: "STARTUP_FAILED",
     },
     {
@@ -5701,7 +6381,7 @@ describe.concurrent("bounded session driver with fake agy on PATH", () => {
     },
     {
       name: "startup timeout with held availability probe",
-      extraEnv: { FAKE_AGY_HOLD_PROBE: "help" },
+      extraEnv: { FAKE_AGY_INIT_VERSION: "", FAKE_AGY_HOLD_PROBE: "help" },
       startupTimeoutMs: 150,
       expectedCode: "STARTUP_TIMEOUT",
     },
@@ -5904,6 +6584,7 @@ describe.concurrent("headless runner command (scripts/headless-runner.ts)", () =
       FAKE_AGY_PROMPT_REPLY: "pong over npm headless",
       FAKE_AGY_USAGE: "1",
       FAKE_AGY_TOOL_CALL: "1",
+      FAKE_AGY_OVERSIZED_TOOL_CALL: "1",
       FAKE_AGY_STDERR_WARNING: "agy stderr advisory warning",
     });
     const workspace = path.join(tmp, "work");
@@ -5954,7 +6635,19 @@ describe.concurrent("headless runner command (scripts/headless-runner.ts)", () =
     });
     expect(events.some((e) => e.type === "startup")).toBe(true);
     expect(events.some((e) => e.type === "settings" && e.status === "applied")).toBe(true);
-    expect(events.some((e) => e.type === "tool_call" && e.toolCallId === "tc-fake-1")).toBe(true);
+    const smallToolEvent = events.find((e) => e.type === "tool_call" && e.toolCallId === "tc-fake-1");
+    expect(smallToolEvent).toMatchObject({
+      type: "tool_call",
+      toolCallId: "tc-fake-1",
+      input: expect.objectContaining({ url: "https://example.test/api" }),
+    });
+    const hugeToolEvent = events.find((e) => e.type === "tool_call" && e.toolCallId === "tc-fake-huge");
+    expect(hugeToolEvent).toMatchObject({
+      type: "tool_call",
+      toolCallId: "tc-fake-huge",
+      inputOmitted: true,
+    });
+    expect(hugeToolEvent && "input" in hugeToolEvent).toBe(false);
     expect(events.some((e) => e.type === "usage")).toBe(true);
 
     const records = readRecords(recordFile);
@@ -6019,6 +6712,27 @@ describe.concurrent("headless runner command (scripts/headless-runner.ts)", () =
       ok: true,
       exitCode: 0,
       output: "héllo 🚀 世界",
+    });
+  });
+
+  it("drains >128 KiB of post-init child stderr over a real OS pipe before completing a turn", {
+    timeout: 15_000,
+  }, async () => {
+    const { env } = makeFakeAgyEnv({
+      FAKE_AGY_POST_INIT_STDERR_BYTES: String(160 * 1024),
+      FAKE_AGY_PROMPT_REPLY: "post-init stderr drained",
+    });
+
+    const res = await runHeadlessProc(["-p", "drain real stderr", "--json"], env);
+    expect(res.status).toBe(0);
+    const events = parseNdjsonEvents(res.stdout.toString("utf8"));
+    const final = events.at(-1) as HeadlessResultEvent;
+    expect(final).toMatchObject({
+      v: 1,
+      type: "result",
+      ok: true,
+      exitCode: 0,
+      output: "post-init stderr drained",
     });
   });
 

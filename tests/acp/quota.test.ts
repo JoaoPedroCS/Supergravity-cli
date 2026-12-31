@@ -205,6 +205,12 @@ describe("probeAgyQuota", () => {
       expected: { ok: false, error: "too_old" },
     },
     {
+      name: "agy 1.5.22 prerelease is too_old without spawning",
+      options: { agyVersion: "1.5.22-rc.1" },
+      spawns: false,
+      expected: { ok: false, error: "too_old" },
+    },
+    {
       name: "an unparseable agy version fails closed without spawning",
       options: { agyVersion: "not-a-version" },
       spawns: false,
@@ -571,6 +577,24 @@ describe("quota cache", () => {
       expect(m.getState().snapshot).toBeNull();
       m.start();
       expect(probe).not.toHaveBeenCalled();
+      m.dispose();
+    });
+
+    it("hydrates cache and blocks agy usage --json below 1.5.22 when constructed with resolved version", async () => {
+      saveCachedQuotaSnapshot(valid, file);
+      const f = fakeSpawn();
+      const m = new QuotaManager({
+        configStore: store(),
+        cacheFilePath: file,
+        agyVersion: "1.5.21",
+        probe: (opts) => probeAgyQuota({ ...opts, spawnImpl: f.spawnImpl }),
+      });
+      expect(m.getState().snapshot).toEqual(valid);
+      m.start();
+      await vi.waitFor(() => expect(m.getState().error).toBe("too_old"));
+      expect(f.calls).toHaveLength(0);
+      await m.refresh({ force: true });
+      expect(f.calls).toHaveLength(0);
       m.dispose();
     });
 

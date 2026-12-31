@@ -205,6 +205,7 @@ export function AppView({
       {...(orchestratorPair ? { orchestratorPair } : {})}
       workspaceName={formatWorkspaceFolderName(chrome.cwd)}
       columns={columns}
+      budgetHeight={Math.max(0, layout.contentRows - layout.dockMaxRows)}
       mascotState={activeMascotState}
       showMascot={true}
       mouseEnabled={ctx.mouseEnabled}

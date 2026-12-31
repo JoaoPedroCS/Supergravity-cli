@@ -160,6 +160,7 @@ export interface SmoothResizeStdoutOptions {
 export interface SmoothResizeController {
   stdout: NodeJS.WriteStream;
   attach(instance: { clear(): void }): void;
+  forceRepaint(): void;
   dispose(): void;
 }
 
@@ -308,15 +309,7 @@ export function createSmoothResizeStdout(
     },
   });
 
-  const flushResize = (): void => {
-    timer = null;
-    if (disposed || !sawResizeSinceCommit) {
-      return;
-    }
-    sawResizeSinceCommit = false;
-    committedColumns = realStdout.columns;
-    committedRows = realStdout.rows;
-
+  const triggerRepaint = (): void => {
     if (inkInstance) {
       suppressWrites = true;
       try {
@@ -330,6 +323,24 @@ export function createSmoothResizeStdout(
     for (const listener of resizeListeners) {
       listener();
     }
+  };
+
+  const flushResize = (): void => {
+    timer = null;
+    if (disposed || !sawResizeSinceCommit) {
+      return;
+    }
+    sawResizeSinceCommit = false;
+    committedColumns = realStdout.columns;
+    committedRows = realStdout.rows;
+    triggerRepaint();
+  };
+
+  const forceRepaint = (): void => {
+    if (disposed) {
+      return;
+    }
+    triggerRepaint();
   };
 
   const onRealResize = (): void => {
@@ -356,6 +367,7 @@ export function createSmoothResizeStdout(
     attach(instance: { clear(): void }): void {
       inkInstance = instance;
     },
+    forceRepaint,
     dispose(): void {
       if (disposed) {
         return;

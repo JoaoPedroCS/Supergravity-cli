@@ -5,6 +5,7 @@ import { isRecord } from "../util/guards.js";
 import { withEnsuredDir } from "./atomic-file.js";
 
 export const DEFAULT_LOCK_CREATING_GRACE_MS = 500;
+export const MAX_LOCK_RELEASE_RETRY_MS = 30_000;
 
 export interface FileLockOptions {
   pid?: number;
@@ -294,11 +295,20 @@ function removeLockEntry(lockPath: string, isDir: boolean): void {
   rmDirQuiet(trashDir);
 }
 
-function releaseOwnedLock(filePath: string, pid: number, token: string, delay = 25): boolean {
+function releaseOwnedLock(
+  filePath: string,
+  pid: number,
+  token: string,
+  delay = 25,
+  deadline = performance.now() + MAX_LOCK_RELEASE_RETRY_MS,
+): boolean {
   // An open Windows owner handle can outlast the synchronous retries. Recheck
   // ownership on each later attempt, including for reclaim gates.
   const retry = (): false => {
-    setTimeout(() => releaseOwnedLock(filePath, pid, token, Math.min(delay * 2, 1000)), delay).unref();
+    const remainingMs = deadline - performance.now();
+    if (remainingMs <= 0) return false;
+    const nextDelay = Math.min(delay, remainingMs);
+    setTimeout(() => releaseOwnedLock(filePath, pid, token, Math.min(delay * 2, 1000), deadline), nextDelay).unref();
     return false;
   };
   try {

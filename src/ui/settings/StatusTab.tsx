@@ -47,6 +47,7 @@ export function StatusTabView({
   agyVersion,
   agentInfo,
   accountTier,
+  loggedOut = false,
   remoteStatus,
   orchestratorText,
   contentBudget,
@@ -58,6 +59,7 @@ export function StatusTabView({
   agyVersion?: string;
   agentInfo?: AgentInfo | null;
   accountTier?: AccountTier | null;
+  loggedOut?: boolean;
   remoteStatus?: RemoteControlStatus | null;
   orchestratorText?: string | null;
   contentBudget: number | null;
@@ -91,7 +93,7 @@ export function StatusTabView({
   const appVerText = appVersion ? (appVersion.startsWith("v") ? appVersion : `v${appVersion}`) : "unknown";
   const agyVerText = accountLabel(agyVersion) || accountLabel(agentInfo?.version) || "unknown";
   const tier = accountLabel(accountTier?.name);
-  const account = tier ? `Account: unavailable · Plan: ${tier}` : "Account: unavailable";
+  const account = loggedOut ? "Auth: logged out" : tier ? `Auth: active · Plan: ${tier}` : "Auth: active";
   const agyStatusText = !session
     ? "connected · no session"
     : session.status === "error"

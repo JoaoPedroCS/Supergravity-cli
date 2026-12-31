@@ -4,6 +4,7 @@ import type { TaskStep, ToolCallRecord, TranscriptEntry, TurnBlock } from "../ty
 import { stripTrailingNumberedChoices } from "./chat-markdown.js";
 import { truncateCells } from "./text-layout.js";
 import { oneLine } from "./ToolCallRow.js";
+import { explicitToolCallCommandSource } from "./tool-output.js";
 
 export type BalancedRenderItem =
   | { kind: "thought_summary"; key: string; label: string; isLive: boolean }
@@ -54,12 +55,23 @@ function basenameLabel(p: string): string {
 }
 
 function commandLabel(tc: ToolCallRecord): string {
-  const input = tc.rawInput;
-  if (typeof input === "object" && input !== null) {
-    const cmd =
-      (input as { CommandLine?: unknown; command?: unknown }).CommandLine ?? (input as { command?: unknown }).command;
-    if (typeof cmd === "string" && cmd.trim().length > 0) {
-      return truncateCells(oneLine(cmd), 32);
+  const cmd = explicitToolCallCommandSource(tc);
+  if (cmd) {
+    const end =
+      cmd.text.length > 256
+        ? cmd.text.charCodeAt(255) >= 0xd800 && cmd.text.charCodeAt(255) <= 0xdbff
+          ? 255
+          : 256
+        : cmd.text.length;
+    const snippet =
+      end < cmd.text.length && cmd.text.slice(0, end).trim().length > 0 ? cmd.text.slice(0, end) : cmd.text;
+    const lines = (cmd.sanitized ? snippet : oneLine(snippet))
+      .replace(/\t/g, " ")
+      .split("\n")
+      .filter((line) => line.trim().length > 0);
+    const text = cmd.sanitized ? (lines.length > 1 ? `${lines[0]} …` : (lines[0] ?? "")) : (lines[0] ?? "");
+    if (text.length > 0) {
+      return truncateCells(text, 32);
     }
   }
   return truncateCells(oneLine(tc.summary || tc.title || tc.name), 32);

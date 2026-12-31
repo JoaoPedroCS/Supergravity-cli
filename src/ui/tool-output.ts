@@ -1,46 +1,58 @@
-import { toolCallOutcome } from "../store/tool-call-model.js";
+import { boundToolCommandText, boundToolOutputText, toolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
 
 const OUTPUT_PREVIEW_LINES = 3;
 export const EXPANDED_MAX_LINES = 200;
-const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.(?:\s*Command output:)?(?:[ \t]*\r?\n|[ \t]?)/;
 
 export const OUTPUT_LOSS_TEXT = "… (output too long: middle not kept)";
+export const COMMAND_LOSS_TEXT = "… (command too long: middle not kept)";
 
 export type OutputItem = { kind: "line"; text: string } | { kind: "loss" };
 
 export interface OutputSource {
   text: string;
   cut?: number;
+  sanitized?: boolean;
 }
 
-function rawOutputText(toolCall: ToolCallRecord): string | null {
+function rawOutputSource(toolCall: ToolCallRecord): OutputSource | null {
+  if (toolCall.outputText !== undefined) {
+    if (toolCall.outputTextCut === undefined && !toolCall.outputText.trim()) return null;
+    return toolCall.outputTextCut !== undefined
+      ? { text: toolCall.outputText, cut: toolCall.outputTextCut, sanitized: true }
+      : { text: toolCall.outputText, sanitized: true };
+  }
   const raw = toolCall.rawOutput;
   if (typeof raw !== "object" || raw === null) return null;
   const output = (raw as { output?: unknown }).output;
   if (typeof output !== "string") return null;
-  const text = cleanTranscriptText(output, { keepLayout: true }).replace(OUTPUT_PREAMBLE_RE, "");
-  return text.trim().length > 0 ? text : null;
+  const bounded = boundToolOutputText(output);
+  if (!bounded) return null;
+  return bounded.cut !== undefined
+    ? { text: bounded.text, cut: bounded.cut, sanitized: true }
+    : { text: bounded.text, sanitized: true };
 }
 
 export function toolCallOutputSource(toolCall: ToolCallRecord, allowFallback = true): OutputSource | null {
-  const raw = rawOutputText(toolCall);
-  if (raw !== null) return { text: raw };
-  if (!allowFallback) return null;
+  const raw = rawOutputSource(toolCall);
+  if (raw !== null && (raw.cut === undefined || raw.text.trim().length > 0)) return raw;
+  if (!allowFallback) return raw;
   const result = toolCall.resultText;
-  if (result === undefined || (toolCall.resultTextCut === undefined && !result.trim())) return null;
+  if (result === undefined || (toolCall.resultTextCut === undefined && !result.trim())) return raw;
   return toolCall.resultTextCut !== undefined ? { text: result, cut: toolCall.resultTextCut } : { text: result };
 }
 
-function cleanLines(text: string): string[] {
-  return cleanTranscriptText(text, { keepLayout: true }).replace(/\t/g, "  ").split("\n");
+function splitCleanLines(text: string, sanitized: boolean): string[] {
+  const cleaned = sanitized ? text : cleanTranscriptText(text, { keepLayout: true });
+  return cleaned.replace(/\t/g, "  ").split("\n");
 }
 
 export function outputItems(source: OutputSource, keepBlank: boolean): OutputItem[] {
   const keep = (text: string) => keepBlank || text.trim().length > 0;
+  const sanitized = Boolean(source.sanitized);
   const toItems = (text: string): OutputItem[] =>
-    cleanLines(text)
+    splitCleanLines(text, sanitized)
       .filter(keep)
       .map((line) => ({ kind: "line" as const, text: line }));
   if (source.cut === undefined) return toItems(source.text);
@@ -90,19 +102,69 @@ export function toolOutputPreview(toolCall: ToolCallRecord, detailed: boolean, e
   };
 }
 
-export function toolCallCommand(toolCall: ToolCallRecord): string | null {
-  if (toolCall.command !== undefined && toolCall.command.trim().length > 0) return toolCall.command;
+export function explicitToolCallCommandSource(toolCall: ToolCallRecord): OutputSource | null {
+  if (toolCall.command !== undefined && toolCall.command.trim().length > 0) {
+    return toolCall.commandCut !== undefined
+      ? { text: toolCall.command, cut: toolCall.commandCut, sanitized: true }
+      : { text: toolCall.command, sanitized: true };
+  }
   const input = toolCall.rawInput;
   if (typeof input === "object" && input !== null) {
-    const cmd = (input as { CommandLine?: unknown }).CommandLine;
-    if (typeof cmd === "string" && cmd.trim().length > 0) return cmd;
+    const raw = input as { CommandLine?: unknown; command?: unknown; cmd?: unknown };
+    const cmd =
+      typeof raw.CommandLine === "string" && raw.CommandLine.trim().length > 0
+        ? raw.CommandLine
+        : typeof raw.command === "string" && raw.command.trim().length > 0
+          ? raw.command
+          : typeof raw.cmd === "string" && raw.cmd.trim().length > 0
+            ? raw.cmd
+            : null;
+    if (cmd !== null) {
+      const bounded = boundToolCommandText(cmd);
+      if (bounded.text.trim().length === 0) return null;
+      return bounded.cut !== undefined
+        ? { text: bounded.text, cut: bounded.cut, sanitized: true }
+        : { text: bounded.text, sanitized: true };
+    }
   }
-  return toolCall.kind === "execute" ? toolCall.title || toolCall.name || null : null;
+  return null;
 }
 
-export function commandLines(command: string): string[] {
-  const lines = cleanLines(command.replace(/\r\n?/g, "\n"));
-  while (lines.length > 0 && lines[0]!.trim().length === 0) lines.shift();
-  while (lines.length > 0 && lines.at(-1)!.trim().length === 0) lines.pop();
-  return lines;
+export function toolCallCommandSource(toolCall: ToolCallRecord): OutputSource | null {
+  const explicit = explicitToolCallCommandSource(toolCall);
+  if (explicit !== null) return explicit;
+  if (toolCall.kind === "execute") {
+    const fallback = toolCall.title || toolCall.name;
+    if (fallback) return { text: fallback };
+  }
+  return null;
+}
+
+export function toolCallCommand(toolCall: ToolCallRecord): string | null {
+  return toolCallCommandSource(toolCall)?.text ?? null;
+}
+
+export function commandItems(command: string | OutputSource): OutputItem[] {
+  const source: OutputSource = typeof command === "string" ? { text: command } : command;
+  const sanitized = Boolean(source.sanitized);
+  const toLines = (text: string) => splitCleanLines(sanitized ? text : text.replace(/\r\n?/g, "\n"), sanitized);
+  if (source.cut === undefined) {
+    const lines = toLines(source.text);
+    while (lines.length > 0 && lines[0]!.trim().length === 0) lines.shift();
+    while (lines.length > 0 && lines.at(-1)!.trim().length === 0) lines.pop();
+    return lines.map((text) => ({ kind: "line", text }));
+  }
+  const head = toLines(source.text.slice(0, source.cut));
+  while (head.length > 0 && head[0]!.trim().length === 0) head.shift();
+  const tail = toLines(source.text.slice(source.cut));
+  while (tail.length > 0 && tail.at(-1)!.trim().length === 0) tail.pop();
+  return [
+    ...head.map((text) => ({ kind: "line" as const, text })),
+    { kind: "loss" },
+    ...tail.map((text) => ({ kind: "line" as const, text })),
+  ];
+}
+
+export function commandLines(command: string | OutputSource): string[] {
+  return commandItems(command).map((item) => (item.kind === "line" ? item.text : COMMAND_LOSS_TEXT));
 }

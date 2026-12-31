@@ -108,6 +108,32 @@ const send = (obj) => {
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
 };
 
+function writeStderrAndThen(totalBytes, done) {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+    done();
+    return;
+  }
+  const chunk = Buffer.alloc(8192, "e");
+  let remaining = totalBytes;
+  const pump = () => {
+    while (remaining > 0) {
+      const size = Math.min(chunk.length, remaining);
+      const slice = size === chunk.length ? chunk : chunk.subarray(0, size);
+      remaining -= size;
+      if (remaining === 0) {
+        process.stderr.write(slice, done);
+        return;
+      }
+      if (!process.stderr.write(slice)) {
+        process.stderr.once("drain", pump);
+        return;
+      }
+    }
+    done();
+  };
+  pump();
+}
+
 const sendSplitUtf8 = (obj) => {
   const buf = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`, "utf8");
   const emojiIdx = buf.indexOf(0xf0);
@@ -139,11 +165,18 @@ process.stdin.on("data", (chunk) => {
         if (process.env.FAKE_AGY_AUTH_ERROR === "1") {
           send({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
         } else {
+          const configuredVersion = process.env.FAKE_AGY_INIT_VERSION;
+          const agentInfo =
+            configuredVersion === undefined
+              ? { name: "agy", version: "1.5.25" }
+              : configuredVersion === ""
+                ? { name: "agy" }
+                : { name: "agy", version: configuredVersion };
           send({
             id: msg.id,
             result: {
               protocolVersion: 1,
-              agentInfo: { name: "agy", version: "1.5.25" },
+              agentInfo,
               agentCapabilities: { loadSession: true },
             },
           });
@@ -269,7 +302,9 @@ process.stdin.on("data", (chunk) => {
         }
       } else if (msg.method === "session/prompt" && msg.id != null) {
         const sid = msg.params?.sessionId;
-        const finish = (stopReason = "end_turn", extra = {}) => send({ id: msg.id, result: { stopReason, ...extra } });
+        const postInitStderrBytes = Number(process.env.FAKE_AGY_POST_INIT_STDERR_BYTES ?? "0");
+        const finish = (stopReason = "end_turn", extra = {}) =>
+          writeStderrAndThen(postInitStderrBytes, () => send({ id: msg.id, result: { stopReason, ...extra } }));
         if (process.env.FAKE_AGY_REQUEST_PERMISSION) {
           const permMode = process.env.FAKE_AGY_REQUEST_PERMISSION;
           const permId = `perm-${++permissionSeq}`;
@@ -369,6 +404,26 @@ process.stdin.on("data", (chunk) => {
                   sessionUpdate: "tool_call_update",
                   toolCallId: "tc-fake-1",
                   status: "completed",
+                },
+              },
+            });
+          }
+          if (process.env.FAKE_AGY_OVERSIZED_TOOL_CALL === "1") {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "tc-fake-huge",
+                  name: "write_file",
+                  title: "Write huge file",
+                  kind: "edit",
+                  status: "completed",
+                  rawInput: {
+                    Path: "huge.txt",
+                    Content: "h".repeat(70_000),
+                  },
                 },
               },
             });

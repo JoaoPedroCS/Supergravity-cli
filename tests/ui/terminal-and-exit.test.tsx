@@ -1,7 +1,7 @@
-import { Box, Text, render as inkRender } from "ink";
+import { Box, Text, render as inkRender, useApp, useInput } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import React from "react";
 import { act, createRef } from "react";
@@ -12,8 +12,20 @@ import { INK_RENDER_OPTIONS } from "../../src/cli.js";
 import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
 import { AnimationClock, animationsEnabled, useAnimationTick } from "../../src/ui/animation-clock.js";
+import {
+  buildScrollbackText,
+  SCROLLBACK_OMISSION_NOTICE,
+  SCROLLBACK_RETURN_PROMPT,
+  showScrollback,
+  type ScrollbackTerminalIo,
+} from "../../src/ui/scrollback.js";
+import { iterateTranscriptPlainLines } from "../../src/ui/chat-virtual.js";
+import type { TranscriptEntry } from "../../src/types/acp.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
+import { useRedraw } from "../../src/ui/app/use-redraw.js";
 import { useSuspendKey } from "../../src/ui/app/use-suspend-key.js";
+import { AcpClient } from "../../src/acp/client.js";
+import { FakeAgyServer } from "../helpers/fake-agy.js";
 import { withPlatform } from "../helpers/env.js";
 import {
   BEGIN_SYNC_OUTPUT,
@@ -298,6 +310,167 @@ describe("createSmoothResizeStdout", () => {
       terminal.dispose();
     }
   });
+
+  it("forceRepaint clears Ink silently, repaints unchanged dimensions, preserves queued resizes, and ignores calls after dispose", () => {
+    vi.useFakeTimers();
+    try {
+      const realStdout = new FakeStdout();
+      const controller = createSmoothResizeStdout(realStdout as unknown as NodeJS.WriteStream, { throttleMs: 34 });
+      const listener = vi.fn();
+      const subscribe = (controller.stdout as unknown as Record<symbol, (fn: () => void) => () => void>)[
+        RESIZE_SUBSCRIBE_SYMBOL
+      ];
+      if (!subscribe) throw new Error("Missing resize subscription");
+      subscribe(listener);
+
+      const instance = {
+        clear: vi.fn(() => {
+          controller.stdout.write("\u001b[2K\u001b[1A");
+        }),
+      };
+      controller.attach(instance);
+
+      controller.forceRepaint();
+      expect(instance.clear).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(realStdout.writes).toEqual([]);
+
+      const lines = Array.from({ length: 24 }, (_, i) => `row-${i}`);
+      controller.stdout.write(BEGIN_SYNC_OUTPUT);
+      controller.stdout.write(lines.join("\n"));
+      controller.stdout.write(END_SYNC_OUTPUT);
+
+      expect(realStdout.writes).toHaveLength(1);
+      expect(realStdout.writes[0]).toContain(CURSOR_HOME);
+      expect(realStdout.writes[0]).toContain("row-0");
+      expect(realStdout.writes[0]).toContain("row-23");
+
+      realStdout.columns = 96;
+      realStdout.emit("resize");
+      controller.forceRepaint();
+      expect(controller.stdout.columns).toBe(80);
+      expect(instance.clear).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(34);
+      expect(controller.stdout.columns).toBe(96);
+      expect(instance.clear).toHaveBeenCalledTimes(3);
+      expect(listener).toHaveBeenCalledTimes(3);
+
+      controller.dispose();
+      controller.forceRepaint();
+      expect(instance.clear).toHaveBeenCalledTimes(3);
+      expect(listener).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("restores the entire frame on idle Ctrl+L before and after resize without extra input", async () => {
+    const rawChunks: string[] = [];
+    const realStdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 80,
+      rows: 20,
+    });
+    const terminal = createXtermTerminal({ cols: realStdout.columns, rows: realStdout.rows });
+    const origWrite = realStdout.write.bind(realStdout);
+    realStdout.write = ((chunk: unknown, ...args: unknown[]) => {
+      const data = typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
+      rawChunks.push(data);
+      void terminal.write(data);
+      return (origWrite as (...a: unknown[]) => boolean)(chunk, ...args);
+    }) as typeof realStdout.write;
+
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    const controller = createSmoothResizeStdout(realStdout as unknown as NodeJS.WriteStream, { throttleMs: 20 });
+    const terminalModes = {
+      leave: () => {},
+      enter: () => {},
+      repaint: () => controller.forceRepaint(),
+    };
+
+    function RedrawDemo(): React.JSX.Element {
+      const { columns, rows } = useTerminalSize();
+      useRedraw(terminalModes);
+      return (
+        <Box flexDirection="column" width={columns} height={rows}>
+          <Text>{`HEADER ${columns}x${rows}`}</Text>
+          <Box flexGrow={1} />
+          <Text>{`FOOTER ${columns}x${rows}`}</Text>
+        </Box>
+      );
+    }
+
+    const instance = inkRender(<RedrawDemo />, {
+      ...INK_RENDER_OPTIONS,
+      interactive: true,
+      stdout: controller.stdout,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    });
+    controller.attach(instance);
+
+    const waitForFrameText = (expected: string) =>
+      vi.waitFor(async () => {
+        await terminal.drain();
+        const { text } = terminal.snapshot();
+        expect(text).toContain(expected);
+        expect(text).not.toContain("SCRAMBLED");
+      });
+
+    try {
+      await waitForFrameText("HEADER 80x20");
+      await waitForFrameText("FOOTER 80x20");
+
+      await terminal.write("\u001b[1;1HSCRAMBLED-NOISE");
+      await terminal.drain();
+      expect(terminal.snapshot().text).toContain("SCRAMBLED");
+      rawChunks.length = 0;
+
+      await act(async () => {
+        stdin.write("\u000c");
+      });
+
+      await waitForFrameText("HEADER 80x20");
+      await waitForFrameText("FOOTER 80x20");
+      expect(rawChunks.some((c) => c.includes(BEGIN_SYNC_OUTPUT) && c.includes(CURSOR_HOME))).toBe(true);
+      expect(rawChunks.every((c) => !c.includes("\u001b[2J"))).toBe(true);
+
+      await terminal.resize(64, 16);
+      realStdout.columns = 64;
+      realStdout.rows = 16;
+      realStdout.emit("resize");
+      await waitForFrameText("HEADER 64x16");
+      await waitForFrameText("FOOTER 64x16");
+
+      await terminal.write("\u001b[1;1HSCRAMBLED-POST-RESIZE");
+      await terminal.drain();
+      expect(terminal.snapshot().text).toContain("SCRAMBLED");
+      rawChunks.length = 0;
+
+      await act(async () => {
+        stdin.write("\u000c");
+      });
+
+      await waitForFrameText("HEADER 64x16");
+      await waitForFrameText("FOOTER 64x16");
+      expect(rawChunks.some((c) => c.includes(BEGIN_SYNC_OUTPUT) && c.includes(CURSOR_HOME))).toBe(true);
+      expect(rawChunks.every((c) => !c.includes("\u001b[2J"))).toBe(true);
+    } finally {
+      controller.dispose();
+      instance.unmount();
+      await instance.waitUntilExit().catch(() => {});
+      await terminal.drain();
+      terminal.dispose();
+    }
+  });
 });
 
 describe("terminal capabilities", () => {
@@ -393,6 +566,11 @@ describe("palette contrast and colorblind distinguishability", () => {
     "usageLow",
     "usageMid",
     "usageHigh",
+    "heat0",
+    "heat1",
+    "heat2",
+    "heat3",
+    "heat4",
   ];
   const BORDER_ROLES: ReadonlyArray<keyof SemanticPalette> = ["border", "borderSubtle", "borderStrong"];
 
@@ -418,6 +596,20 @@ describe("palette contrast and colorblind distinguishability", () => {
       }
       expect(contrastRatio(palette.diffAdd!, palette.diffAddBg!)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(palette.diffRemove!, palette.diffRemoveBg!)).toBeGreaterThanOrEqual(4.5);
+      for (const role of [
+        "syntaxKeyword",
+        "syntaxString",
+        "syntaxNumber",
+        "syntaxComment",
+        "syntaxType",
+        "syntaxFunction",
+        "textFaint",
+      ] as const) {
+        expect(
+          contrastRatio(palette[role]!, palette.surfaceCode!),
+          `${role} on surfaceCode (${palette.surfaceCode})`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
 
       for (let pct = 0; pct <= 100; pct += 5) {
         const color = usageColor(pct, "truecolor", palette)!;
@@ -474,6 +666,13 @@ describe("palette contrast and colorblind distinguishability", () => {
     const ansiLightPalette = resolveSemanticPalette({ colorMode: "ansi16", background: "light" });
     expect(ansiLightPalette.borderStrong).toBe("black");
     expect(ansiLightPalette.link).toBe("blue");
+    for (const key of ["heat0", "heat1", "heat2", "heat3", "heat4"] as const) {
+      expect(ansiLightPalette[key]?.endsWith("Bright")).toBe(false);
+    }
+    const nonePalette = resolveSemanticPalette({ colorMode: "none" });
+    for (const key of ["heat0", "heat1", "heat2", "heat3", "heat4"] as const) {
+      expect(nonePalette[key]).toBeUndefined();
+    }
   });
 
   it.each([
@@ -1299,8 +1498,12 @@ describe("cli startup", () => {
     const prevExitCode = process.exitCode;
     process.env.NO_COLOR = "1";
     delete process.env.FORCE_COLOR;
+    const server = new FakeAgyServer({
+      onInitialize: (msg, child) => child.respondError(msg.id!, -32603, "spawn failed"),
+    });
     try {
       await main([], process.env, {
+        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
         checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) as never,
         resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
         stdin: { isTTY: true },
@@ -1308,12 +1511,57 @@ describe("cli startup", () => {
         stderr: () => {},
       });
       expect(process.env.FORCE_COLOR).toBeUndefined();
+      expect(server.invariantErrors).toEqual([]);
     } finally {
       process.exitCode = prevExitCode;
       if (prevNoColor === undefined) delete process.env.NO_COLOR;
       else process.env.NO_COLOR = prevNoColor;
       if (prevForce === undefined) delete process.env.FORCE_COLOR;
       else process.env.FORCE_COLOR = prevForce;
+    }
+  });
+
+  it("releases startup stdin when initialize or fallback help fails during OSC 11", async () => {
+    const prevExitCode = process.exitCode;
+    const writes: string[] = [];
+    const errors: string[] = [];
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+    const initGate = Promise.withResolvers<void>();
+    const server = new FakeAgyServer({
+      onInitialize: (msg, child) => {
+        void initGate.promise.then(() => child.respondError(msg.id!, -32000, "Authentication required"));
+      },
+    });
+    try {
+      await main(
+        [],
+        {},
+        {
+          stdin,
+          stdout: Object.assign(fakeTtyOut(writes), {
+            write: (chunk: string) => {
+              writes.push(chunk);
+              if (chunk.includes("\x1b]11;?")) {
+                stdin.write("early");
+                initGate.resolve();
+              }
+              return true;
+            },
+          }) as never,
+          createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }) as never,
+          resolveWorkspaceRoot: async () => wsRoot("/workspace/app"),
+          stderr: (m) => errors.push(m),
+        },
+      );
+      expect(errors.join("")).toContain("agy acp --login");
+      expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
+      expect(stdin.isPaused()).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(0);
+      expect(stdin.read().toString()).toBe("early");
+      expect(server.invariantErrors).toEqual([]);
+    } finally {
+      process.exitCode = prevExitCode;
     }
   });
 
@@ -1352,6 +1600,645 @@ describe("cli startup", () => {
     } finally {
       process.exitCode = prevExitCode;
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("scrollback dump", () => {
+  const mkEntry = (id: string, role: "user" | "assistant", text: string, hidden?: boolean) => ({
+    id,
+    role,
+    text,
+    thought: "",
+    toolCalls: [],
+    steps: [],
+    blocks: role === "assistant" && text.length > 0 ? [{ kind: "text" as const, text }] : [],
+    ...(hidden ? { hidden } : {}),
+  });
+
+  it("snapshots non-hidden entries in chronological order, strips controls and hyperlinks, and bounds newest UTF-8 bytes", () => {
+    expect(
+      buildScrollbackText([mkEntry("h1", "assistant", "secret", true)], {
+        width: 80,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+      }),
+    ).toBeNull();
+
+    const many = Array.from({ length: 20 }, (_, i) =>
+      mkEntry(
+        `e-${i}`,
+        i % 2 === 0 ? "user" : "assistant",
+        i === 0
+          ? "oldest-unmounted \u001b[31mred\u001b[0m \u001b]8;;https://example.com\u0007click\u001b]8;;\u0007"
+          : `entry-${i}`,
+      ),
+    );
+    many.push(mkEntry("hidden-entry", "assistant", "never-shown", true));
+
+    const full = buildScrollbackText(many, {
+      width: 80,
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+    });
+    expect(full).not.toBeNull();
+    expect(full!.truncated).toBe(false);
+    expect(full!.text).toContain("oldest-unmounted red click");
+    expect(full!.text).toContain("entry-19");
+    expect(full!.text).not.toContain("\u001b");
+    expect(full!.text).not.toContain("never-shown");
+    expect(full!.text.indexOf("oldest-unmounted")).toBeLessThan(full!.text.indexOf("entry-19"));
+
+    const boundedEntries = [
+      mkEntry("old", "assistant", "A".repeat(400)),
+      mkEntry("mid", "assistant", "middle-line"),
+      mkEntry("new", "assistant", "🎉".repeat(8) + " newest-end"),
+    ];
+    const maxBytes = 120;
+    const bounded = buildScrollbackText(
+      boundedEntries,
+      { width: 80, chatDetail: "detailed", fileIcons: "unicode" },
+      maxBytes,
+    );
+    expect(bounded).not.toBeNull();
+    expect(bounded!.truncated).toBe(true);
+    expect(bounded!.text.startsWith(SCROLLBACK_OMISSION_NOTICE)).toBe(true);
+    expect(bounded!.text).toContain("newest-end");
+    expect(bounded!.text).not.toContain("AAAA");
+    expect(Buffer.byteLength(bounded!.text, "utf8")).toBeLessThanOrEqual(maxBytes);
+    expect(Buffer.from(bounded!.text, "utf8").toString("utf8")).toBe(bounded!.text);
+
+    const hugeSingleLine = [mkEntry("huge", "assistant", "🚀".repeat(50))];
+    const singleBounded = buildScrollbackText(
+      hugeSingleLine,
+      { width: 200, chatDetail: "detailed", fileIcons: "unicode" },
+      100,
+    );
+    expect(singleBounded).not.toBeNull();
+    expect(singleBounded!.truncated).toBe(true);
+    expect(singleBounded!.text.startsWith(SCROLLBACK_OMISSION_NOTICE)).toBe(true);
+    expect(Buffer.byteLength(singleBounded!.text, "utf8")).toBeLessThanOrEqual(100);
+    expect(singleBounded!.text.includes("\uFFFD")).toBe(false);
+    expect(singleBounded!.text).toContain("🚀");
+
+    const hugeRules = [mkEntry("rules", "assistant", `${"---\n".repeat(140_000)}tail`)];
+    const boundedRules = buildScrollbackText(
+      hugeRules,
+      { width: 80, chatDetail: "detailed", fileIcons: "unicode" },
+      1024,
+    );
+    expect(boundedRules).not.toBeNull();
+    expect(boundedRules!.truncated).toBe(true);
+    expect(boundedRules!.text.startsWith(SCROLLBACK_OMISSION_NOTICE)).toBe(true);
+    expect(boundedRules!.text.endsWith("tail")).toBe(true);
+    expect(Buffer.byteLength(boundedRules!.text, "utf8")).toBeLessThanOrEqual(1024);
+
+    const fullRules = buildScrollbackText(hugeRules, {
+      width: 80,
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+    });
+    expect(fullRules).not.toBeNull();
+    expect(fullRules!.truncated).toBe(false);
+    expect(fullRules!.text.endsWith("tail")).toBe(true);
+
+    const richEntries: TranscriptEntry[] = [
+      { id: "u1", role: "user", text: "Hello there", toolCalls: [], blocks: [], timestamp: 1_700_000_000_000 },
+      { id: "s1", role: "system", text: "Notice line", toolCalls: [], blocks: [] },
+      {
+        id: "a1",
+        role: "assistant",
+        text: "Done",
+        timestamp: 1_700_000_001_000,
+        toolCalls: [
+          {
+            toolCallId: "tc-1",
+            name: "read_file",
+            title: "Read README.md",
+            kind: "read",
+            status: "completed",
+            locations: ["README.md"],
+          },
+        ],
+        blocks: [
+          { kind: "thought", text: "Thinking line 1\nThinking line 2" },
+          { kind: "tool_call", toolCallId: "tc-1" },
+          {
+            kind: "text",
+            text: "```ts\nconst x = 1;\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nFinal text",
+          },
+          { kind: "steps", steps: [{ title: "Step one", status: "done" }] },
+        ],
+      },
+    ];
+    for (const width of [80, 18]) {
+      for (const chatDetail of ["detailed", "minimal"] as const) {
+        const forward = Array.from(
+          iterateTranscriptPlainLines(richEntries, {
+            width,
+            chatDetail,
+            fileIcons: "unicode",
+            transcriptExpanded: true,
+          }),
+        );
+        const reversed = Array.from(
+          iterateTranscriptPlainLines(richEntries, {
+            width,
+            chatDetail,
+            fileIcons: "unicode",
+            transcriptExpanded: true,
+            reverse: true,
+          }),
+        ).reverse();
+        expect(reversed).toEqual(forward);
+      }
+    }
+
+    const streamingMinimalEntry: TranscriptEntry = {
+      id: "a-live",
+      role: "assistant",
+      text: "",
+      toolCalls: [
+        {
+          toolCallId: "tc-live",
+          name: "run_command",
+          title: "Run build",
+          kind: "execute",
+          status: "in_progress",
+          command: "npm run build",
+          locations: [],
+        },
+      ],
+      blocks: [{ kind: "tool_call", toolCallId: "tc-live" }],
+    };
+    const streamingMinimal = buildScrollbackText([streamingMinimalEntry], {
+      width: 80,
+      chatDetail: "minimal",
+      fileIcons: "unicode",
+      activeEntryId: "a-live",
+    });
+    expect(streamingMinimal).not.toBeNull();
+    expect(streamingMinimal!.text).toContain("Working…");
+    expect(streamingMinimal!.text).toContain("Run build");
+    expect(
+      Array.from(
+        iterateTranscriptPlainLines([streamingMinimalEntry], {
+          width: 80,
+          chatDetail: "minimal",
+          fileIcons: "unicode",
+          activeEntryId: "a-live",
+          reverse: true,
+        }),
+      ).reverse(),
+    ).toEqual(
+      Array.from(
+        iterateTranscriptPlainLines([streamingMinimalEntry], {
+          width: 80,
+          chatDetail: "minimal",
+          fileIcons: "unicode",
+          activeEntryId: "a-live",
+        }),
+      ),
+    );
+  });
+
+  function makeScrollbackHarness(overrides?: {
+    alternateScreen?: boolean;
+    stdoutIsTTY?: boolean;
+    stdinIsTTY?: boolean;
+    env?: NodeJS.ProcessEnv;
+    backpressure?: boolean;
+    writeError?: Error;
+    initialRaw?: boolean;
+    initialPaused?: boolean;
+  }) {
+    const events: string[] = [];
+    const writes: string[] = [];
+    let released = false;
+    const teardownCallbacks = new Set<() => void>();
+    const signalTarget = new EventEmitter();
+
+    const stdout = Object.assign(new EventEmitter(), {
+      isTTY: overrides?.stdoutIsTTY ?? true,
+      write(chunk: string | Uint8Array, cb?: (err?: Error | null) => void): boolean {
+        const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+        writes.push(bytes.toString("utf8"));
+        if (overrides?.writeError) {
+          if (cb) {
+            queueMicrotask(() => cb(overrides.writeError));
+          } else {
+            throw overrides.writeError;
+          }
+          return false;
+        }
+        if (overrides?.backpressure) {
+          queueMicrotask(() => {
+            cb?.(null);
+            stdout.emit("drain");
+          });
+          return false;
+        }
+        cb?.(null);
+        return true;
+      },
+    });
+
+    let paused = overrides?.initialPaused ?? true;
+    const rawTransitions: boolean[] = [];
+    const stdin = Object.assign(new EventEmitter(), {
+      isTTY: overrides?.stdinIsTTY ?? true,
+      isRaw: overrides?.initialRaw ?? false,
+      readableEnded: false,
+      destroyed: false,
+      setRawMode(mode: boolean) {
+        stdin.isRaw = mode;
+        rawTransitions.push(mode);
+        return stdin;
+      },
+      isPaused() {
+        return paused;
+      },
+      pause() {
+        paused = true;
+        return stdin;
+      },
+      resume() {
+        paused = false;
+        return stdin;
+      },
+    });
+
+    const terminalModes = {
+      leave: vi.fn(() => {
+        events.push("leave");
+      }),
+      enter: vi.fn(() => {
+        events.push("enter");
+      }),
+      repaint: vi.fn(() => {
+        events.push("repaint");
+      }),
+    };
+
+    const suspendTerminal = vi.fn(async (cb?: () => void | Promise<void>) => {
+      events.push("suspend:start");
+      try {
+        await cb?.();
+      } finally {
+        events.push("suspend:end");
+      }
+    });
+
+    const io: ScrollbackTerminalIo = {
+      stdout,
+      stdin,
+      alternateScreen: overrides?.alternateScreen ?? true,
+      env: overrides?.env ?? { TERM: "xterm-256color" },
+      isReleased: () => released,
+      onTeardown: (cb) => {
+        teardownCallbacks.add(cb);
+        return () => teardownCallbacks.delete(cb);
+      },
+      signalTarget,
+    };
+
+    return {
+      events,
+      writes,
+      stdout,
+      stdin,
+      rawTransitions,
+      terminalModes,
+      suspendTerminal,
+      io,
+      signalTarget,
+      triggerTeardown: () => {
+        released = true;
+        for (const cb of teardownCallbacks) cb();
+      },
+    };
+  }
+
+  it("writes with backpressure, restores stdin mode and listeners before callback exits, does not forward return key, and repaints after resume", async () => {
+    const h = makeScrollbackHarness({ backpressure: true, initialRaw: false, initialPaused: true });
+    const leakedData = vi.fn();
+    const onceData = vi.fn();
+    const priorReadable = vi.fn();
+    const onceReadable = vi.fn();
+    h.stdin.on("data", leakedData);
+    h.stdin.once("data", onceData);
+    h.stdin.on("readable", priorReadable);
+    h.stdin.once("readable", onceReadable);
+
+    let listenersInsideAfterCallback: { data: number; readable: number; isRaw: boolean; isPaused: boolean } | null =
+      null;
+    const suspend = vi.fn(async (cb?: () => void | Promise<void>) => {
+      h.events.push("suspend:start");
+      try {
+        await cb?.();
+        listenersInsideAfterCallback = {
+          data: h.stdin.listenerCount("data"),
+          readable: h.stdin.listenerCount("readable"),
+          isRaw: h.stdin.isRaw,
+          isPaused: h.stdin.isPaused(),
+        };
+      } finally {
+        h.events.push("suspend:end");
+      }
+    });
+
+    const boundaryText = `${"a".repeat(16_382)}😀 tail`;
+    const pending = showScrollback({
+      text: boundaryText,
+      suspendTerminal: suspend as never,
+      terminalModes: h.terminalModes,
+      io: h.io,
+    });
+
+    await vi.waitFor(() => {
+      expect(h.writes.join("")).toContain(SCROLLBACK_RETURN_PROMPT);
+      expect(h.stdin.isRaw).toBe(true);
+    });
+    expect(h.writes.length).toBeGreaterThanOrEqual(2);
+    expect(h.writes.join("")).toContain("😀 tail");
+    expect(h.writes.join("")).not.toContain("\uFFFD");
+    expect(h.stdin.listenerCount("data")).toBe(1);
+    h.stdin.emit("data", Buffer.from("q"));
+
+    expect(await pending).toEqual({ kind: "ok" });
+    expect(leakedData).not.toHaveBeenCalled();
+    expect(onceData).not.toHaveBeenCalled();
+    expect(listenersInsideAfterCallback).toEqual({
+      data: 2,
+      readable: 2,
+      isRaw: false,
+      isPaused: true,
+    });
+    expect(h.stdin.listeners("data")).toEqual([leakedData, onceData]);
+    expect(h.stdin.listeners("readable")).toEqual([priorReadable, onceReadable]);
+    h.stdin.emit("data", Buffer.from("a"));
+    h.stdin.emit("data", Buffer.from("b"));
+    h.stdin.emit("readable");
+    h.stdin.emit("readable");
+    expect(leakedData).toHaveBeenCalledTimes(2);
+    expect(onceData).toHaveBeenCalledTimes(1);
+    expect(priorReadable).toHaveBeenCalledTimes(2);
+    expect(onceReadable).toHaveBeenCalledTimes(1);
+    expect(h.rawTransitions).toEqual([true, false]);
+    expect(h.events).toEqual(["suspend:start", "leave", "suspend:end", "enter", "repaint"]);
+  });
+
+  it("handles EOF, signals, teardown, write failure, nested suspension, and dumb/unsupported terminals without hanging", async () => {
+    const dumb = makeScrollbackHarness({ env: { TERM: "dumb" } });
+    expect(
+      await showScrollback({
+        text: "hi",
+        suspendTerminal: dumb.suspendTerminal as never,
+        terminalModes: dumb.terminalModes,
+        io: dumb.io,
+      }),
+    ).toMatchObject({ kind: "unsupported" });
+    expect(dumb.suspendTerminal).not.toHaveBeenCalled();
+
+    const noAlt = makeScrollbackHarness({ alternateScreen: false });
+    expect(
+      await showScrollback({
+        text: "hi",
+        suspendTerminal: noAlt.suspendTerminal as never,
+        terminalModes: noAlt.terminalModes,
+        io: noAlt.io,
+      }),
+    ).toMatchObject({ kind: "unsupported" });
+
+    const eof = makeScrollbackHarness();
+    const eofPending = showScrollback({
+      text: "eof-test",
+      suspendTerminal: eof.suspendTerminal as never,
+      terminalModes: eof.terminalModes,
+      io: eof.io,
+    });
+    await vi.waitFor(() => expect(eof.stdin.isRaw).toBe(true));
+    eof.stdin.emit("end");
+    expect(await eofPending).toEqual({ kind: "ok" });
+    expect(eof.terminalModes.enter).toHaveBeenCalledTimes(1);
+    expect(eof.terminalModes.repaint).toHaveBeenCalledTimes(1);
+
+    const teardown = makeScrollbackHarness();
+    const teardownPending = showScrollback({
+      text: "teardown-test",
+      suspendTerminal: teardown.suspendTerminal as never,
+      terminalModes: teardown.terminalModes,
+      io: teardown.io,
+    });
+    await vi.waitFor(() => expect(teardown.stdin.isRaw).toBe(true));
+    teardown.triggerTeardown();
+    expect(await teardownPending).toEqual({ kind: "ok" });
+    expect(teardown.terminalModes.enter).not.toHaveBeenCalled();
+    expect(teardown.terminalModes.repaint).not.toHaveBeenCalled();
+
+    const signaled = makeScrollbackHarness();
+    const sigPending = showScrollback({
+      text: "signal-test",
+      suspendTerminal: signaled.suspendTerminal as never,
+      terminalModes: signaled.terminalModes,
+      io: signaled.io,
+    });
+    await vi.waitFor(() => expect(signaled.stdin.isRaw).toBe(true));
+    signaled.signalTarget.emit("SIGTERM");
+    expect(await sigPending).toEqual({ kind: "ok" });
+    expect(signaled.terminalModes.enter).not.toHaveBeenCalled();
+    expect(signaled.terminalModes.repaint).not.toHaveBeenCalled();
+    expect(signaled.signalTarget.listenerCount("SIGTERM")).toBe(0);
+
+    const failedWrite = makeScrollbackHarness({ writeError: new Error("EPIPE") });
+    expect(
+      await showScrollback({
+        text: "write-fail",
+        suspendTerminal: failedWrite.suspendTerminal as never,
+        terminalModes: failedWrite.terminalModes,
+        io: failedWrite.io,
+      }),
+    ).toEqual({ kind: "failed", message: "Failed to show scrollback: EPIPE" });
+    expect(failedWrite.terminalModes.enter).toHaveBeenCalledTimes(1);
+    expect(failedWrite.terminalModes.repaint).toHaveBeenCalledTimes(1);
+
+    const asyncEioHarness = makeScrollbackHarness();
+    const asyncEioStdout = Object.assign(
+      new Writable({
+        write(_chunk, _encoding, callback) {
+          queueMicrotask(() => callback(new Error("EIO")));
+        },
+      }),
+      { isTTY: true },
+    );
+    expect(
+      await showScrollback({
+        text: "async-eio",
+        suspendTerminal: asyncEioHarness.suspendTerminal as never,
+        terminalModes: asyncEioHarness.terminalModes,
+        io: { ...asyncEioHarness.io, stdout: asyncEioStdout },
+      }),
+    ).toEqual({ kind: "failed", message: "Failed to show scrollback: EIO" });
+    expect(asyncEioHarness.terminalModes.enter).toHaveBeenCalledTimes(1);
+    expect(asyncEioHarness.terminalModes.repaint).toHaveBeenCalledTimes(1);
+
+    const abortedWriteHarness = makeScrollbackHarness();
+    let releaseHeldWrite: ((err?: Error | null) => void) | undefined;
+    const heldStdout = Object.assign(
+      new Writable({
+        write(_chunk, _encoding, callback) {
+          releaseHeldWrite = callback;
+        },
+      }),
+      { isTTY: true },
+    );
+    const abortedWritePending = showScrollback({
+      text: "aborted-eio",
+      suspendTerminal: abortedWriteHarness.suspendTerminal as never,
+      terminalModes: abortedWriteHarness.terminalModes,
+      io: { ...abortedWriteHarness.io, stdout: heldStdout },
+    });
+    await vi.waitFor(() => expect(releaseHeldWrite).toBeDefined());
+    abortedWriteHarness.signalTarget.emit("SIGTERM");
+    expect(await abortedWritePending).toEqual({ kind: "ok" });
+    releaseHeldWrite!(new Error("EIO"));
+    await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
+    expect(heldStdout.listenerCount("error")).toBe(0);
+    expect(abortedWriteHarness.terminalModes.enter).not.toHaveBeenCalled();
+    expect(abortedWriteHarness.terminalModes.repaint).not.toHaveBeenCalled();
+
+    const nested = makeScrollbackHarness();
+    const first = showScrollback({
+      text: "first-open",
+      suspendTerminal: nested.suspendTerminal as never,
+      terminalModes: nested.terminalModes,
+      io: nested.io,
+    });
+    await vi.waitFor(() => expect(nested.stdin.isRaw).toBe(true));
+    expect(
+      await showScrollback({
+        text: "second-open",
+        suspendTerminal: nested.suspendTerminal as never,
+        terminalModes: nested.terminalModes,
+        io: nested.io,
+      }),
+    ).toMatchObject({ kind: "busy" });
+    nested.stdin.emit("data", Buffer.from("\r"));
+    expect(await first).toEqual({ kind: "ok" });
+
+    const externalSuspend = makeScrollbackHarness();
+    const rejectingSuspend = vi.fn(async () => {
+      throw new Error("The terminal is already suspended.");
+    });
+    expect(
+      await showScrollback({
+        text: "ext",
+        suspendTerminal: rejectingSuspend as never,
+        terminalModes: externalSuspend.terminalModes,
+        io: externalSuspend.io,
+      }),
+    ).toMatchObject({ kind: "busy" });
+    expect(externalSuspend.terminalModes.enter).not.toHaveBeenCalled();
+    expect(externalSuspend.terminalModes.repaint).not.toHaveBeenCalled();
+  });
+
+  it("consumes only one return key and preserves trailing input for Ink across string and Buffer chunks", async () => {
+    for (const [label, chunk, expectedRemainder, utf8] of [
+      ["single ASCII key + draft (utf8)", "qnext draft", "next draft", true],
+      ["single ASCII key + draft (Buffer)", Buffer.from("qnext draft"), "next draft", false],
+      ["CRLF + draft (utf8)", "\r\nnext draft", "next draft", true],
+      ["CRLF + draft (Buffer)", Buffer.from("\r\nnext draft"), "next draft", false],
+      ["Kitty Enter CSI + draft", "\u001b[13unext draft", "next draft", true],
+      ["Kitty Enter CSI + draft (Buffer)", Buffer.from("\u001b[13unext draft"), "next draft", false],
+      ["standalone Esc + draft", "\u001bnext draft", "next draft", true],
+      ["emoji + draft (utf8)", "😀next draft", "next draft", true],
+      ["emoji + draft (Buffer)", Buffer.from("😀next draft"), "next draft", false],
+    ] as const) {
+      const h = makeScrollbackHarness();
+      const streamStdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        isRaw: false,
+        setRawMode(mode: boolean) {
+          streamStdin.isRaw = mode;
+          return streamStdin;
+        },
+      });
+      if (utf8) streamStdin.setEncoding("utf8");
+      streamStdin.pause();
+
+      const pending = showScrollback({
+        text: label,
+        suspendTerminal: h.suspendTerminal as never,
+        terminalModes: h.terminalModes,
+        io: { ...h.io, stdin: streamStdin },
+      });
+      await vi.waitFor(() => expect(streamStdin.isRaw).toBe(true));
+      streamStdin.write(chunk);
+      expect(await pending).toEqual({ kind: "ok" });
+
+      const chunks: string[] = [];
+      streamStdin.setEncoding("utf8");
+      streamStdin.on("readable", () => {
+        let part: unknown;
+        while ((part = streamStdin.read()) !== null) {
+          chunks.push(String(part));
+        }
+      });
+      await vi.waitFor(() => expect(chunks.join("")).toBe(expectedRemainder));
+    }
+
+    const inkStdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      isRaw: false,
+      setRawMode(mode: boolean) {
+        inkStdin.isRaw = mode;
+        return inkStdin;
+      },
+      ref() {
+        return inkStdin;
+      },
+      unref() {
+        return inkStdin;
+      },
+    });
+    const inkStdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 80,
+      rows: 24,
+    });
+    const received: string[] = [];
+    let openScrollback: (() => Promise<unknown>) | undefined;
+    function Harness() {
+      const { suspendTerminal } = useApp();
+      useInput((input) => {
+        received.push(input);
+      });
+      openScrollback = () =>
+        showScrollback({
+          text: "scrollback body",
+          suspendTerminal,
+          terminalModes: { leave: () => {}, enter: () => {}, repaint: () => {} },
+          io: { stdout: inkStdout, stdin: inkStdin, alternateScreen: true, env: { TERM: "xterm-256color" } },
+        });
+      return <Text>ready</Text>;
+    }
+    const inst = inkRender(<Harness />, {
+      stdin: inkStdin as never,
+      stdout: inkStdout as never,
+      stderr: inkStdout as never,
+      interactive: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    try {
+      await vi.waitFor(() => expect(openScrollback).toBeDefined());
+      const outcomePromise = openScrollback!();
+      await vi.waitFor(() => expect(inkStdin.isRaw).toBe(true));
+      inkStdin.write("qnext draft");
+      expect(await outcomePromise).toEqual({ kind: "ok" });
+      await vi.waitFor(() => expect(received.join("")).toBe("next draft"));
+    } finally {
+      inst.unmount();
     }
   });
 });

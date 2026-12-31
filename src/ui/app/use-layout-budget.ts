@@ -76,6 +76,7 @@ export interface LayoutBudget {
   bannerForm: "full" | "line";
   promptMaxRows: number;
   showHeaderMascot: boolean;
+  contentRows: number;
   overlayBudgetRows: number;
   permissionDetailRows: number;
   permissionForm: PermissionForm;
@@ -195,6 +196,7 @@ export function computeLayoutBudget({
     promptMaxRows,
     dockMaxRows,
     showHeaderMascot,
+    contentRows: Math.max(0, contentRows),
     overlayBudgetRows,
     permissionDetailRows,
     permissionForm,

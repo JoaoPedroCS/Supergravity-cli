@@ -16,6 +16,7 @@ export interface WelcomeProps {
   orchestratorPair?: OrchestratorArtPair;
   workspaceName?: string;
   columns?: number;
+  budgetHeight?: number;
   mascotState: MascotState;
   showMascot: boolean;
   mouseEnabled?: boolean;
@@ -34,6 +35,7 @@ export function Welcome({
   orchestratorPair,
   workspaceName,
   columns,
+  budgetHeight,
   mascotState,
   showMascot,
   mouseEnabled,
@@ -44,14 +46,19 @@ export function Welcome({
   const { height, hasMeasured } = useBoxMetrics(ref);
   const effectiveCols = columns ?? MODEL_BIG_COLS;
   const artRows = orchestratorPair ? MODEL_NORMAL_ROWS : MODEL_BIG_ROWS;
+  const effectiveHeight = hasMeasured ? height : budgetHeight;
+  const hasHeight = effectiveHeight !== undefined;
   const spriteFits =
-    colorMode !== "none" && effectiveCols >= MASCOT_MIN_COLUMNS && hasMeasured && height >= artRows + WELCOME_TEXT_ROWS;
+    colorMode !== "none" &&
+    effectiveCols >= MASCOT_MIN_COLUMNS &&
+    hasHeight &&
+    effectiveHeight >= artRows + WELCOME_TEXT_ROWS;
   const showHints = useShowHints();
   const shortcutsFit =
     showHints &&
-    hasMeasured &&
+    hasHeight &&
     effectiveCols >= WELCOME_SHORTCUT_MIN_COLS &&
-    height >= (showMascot && spriteFits ? artRows : 0) + WELCOME_TEXT_ROWS + WELCOME_SHORTCUT_GRID_ROWS;
+    effectiveHeight >= (showMascot && spriteFits ? artRows : 0) + WELCOME_TEXT_ROWS + WELCOME_SHORTCUT_GRID_ROWS;
 
   const displayModel = showModelLine ? modelName || modelId : "";
   const orchestratorPairLabel =

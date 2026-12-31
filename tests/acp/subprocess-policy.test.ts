@@ -697,6 +697,9 @@ describe("resolveAgySpawn (Windows absolute PATH lookup)", () => {
 describe("semver & checkAgyAvailability policy", () => {
   it("compareSemver returns null for unparseable versions so version gates fail closed", () => {
     expect(compareSemver("not-a-version", "1.5.0")).toBeNull();
+    expect(compareSemver("01.5.25", "1.5.0")).toBeNull();
+    expect(compareSemver("1.5.25-01", "1.5.0")).toBeNull();
+    expect(compareSemver("1.5.0-rc.1", "1.5.0")).toBeLessThan(0);
     expect(compareSemver("1.5.25", "1.5.0")).toBeGreaterThan(0);
   });
 
@@ -707,6 +710,10 @@ describe("semver & checkAgyAvailability policy", () => {
     expect(extractVersion("Antigravity CLI version: 1.6.0")).toBe("1.6.0");
     expect(extractVersion("version: 1.5.25")).toBe("1.5.25");
     expect(extractVersion("Antigravity CLI v1.6.0")).toBe("1.6.0");
+    expect(extractVersion("agy acp --help\nagy 1.5.25\n")).toBe("1.5.25");
+    expect(extractVersion("agy 1.5.0-rc.1\nUsage: agy acp")).toBe("1.5.0-rc.1");
+    expect(extractVersion("agy 1.5.22-rc.1\nUsage: agy acp")).toBe("1.5.22-rc.1");
+    expect(extractVersion("agy 1.5.25.4\nUsage: agy acp")).toBeUndefined();
     expect(extractVersion("example: --since 1.2.3")).toBeUndefined();
   });
 
@@ -729,6 +736,21 @@ describe("semver & checkAgyAvailability policy", () => {
       name: "agy >= 1.5.0 is ok with its version",
       act: close("agy 1.5.25\n", "", 0),
       expected: { ok: true, version: "1.5.25" },
+    },
+    {
+      name: "agy 1.5.0 prerelease is rejected as too old",
+      act: close("agy 1.5.0-rc.1\nUsage: agy acp\n", "", 0),
+      expected: { ok: false, error: expect.stringMatching(/v1\.5\.0-rc\.1.*1\.5\.0/) },
+    },
+    {
+      name: "agy 1.5.22 prerelease preserves its prerelease suffix for downstream gates",
+      act: close("agy 1.5.22-rc.1\nUsage: agy acp\n", "", 0),
+      expected: { ok: true, version: "1.5.22-rc.1" },
+    },
+    {
+      name: "agy malformed four-segment version does not pass as 1.5.25",
+      act: close("agy 1.5.25.4\nUsage: agy acp\n", "", 0),
+      expected: { ok: true },
     },
     {
       name: "an unparseable version is ok without a version",
@@ -5691,7 +5713,6 @@ describe("policy static checks over tests/ and biome.json", () => {
             '  cappedSpreadMock("ink", {});',
             "}",
             "declare const afterEach: (fn: () => void) => void;",
-            "declare const beforeEach: (fn: () => void) => void;",
             "declare const it: (name: string, fn: () => void) => void;",
             "const hoistedMock = vi.hoisted(() => ({ mock: vi.doMock }));",
             "afterEach(() => {",
@@ -5701,12 +5722,12 @@ describe("policy static checks over tests/ and biome.json", () => {
             'it("first", () => hoistedMock.mock("ink", () => ({})));',
             "function makeSiblingMock() { return { mock: vi.mock }; }",
             "const siblingHoistedMock = vi.hoisted(makeSiblingMock);",
-            "beforeEach(() => {",
+            "afterEach(() => {",
             "  const siblingAlias = siblingHoistedMock;",
             "  siblingAlias.mock = vi.fn();",
             "});",
             'it("sibling", () => siblingHoistedMock.mock("ink", () => ({})));',
-            "function makeBranchMock(flag: boolean) {",
+            "function makeBranchMock(flag = true) {",
             "  if (flag) return { mock: vi.setMock };",
             "}",
             "const branchHoistedMock = vi.hoisted(makeBranchMock);",
@@ -5716,7 +5737,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             "    branchAlias.mock = vi.fn();",
             "  }",
             "}",
-            "clearBranchMock(true);",
+            "clearBranchMock(false);",
             'branchHoistedMock?.mock("ink", {});',
           ].join("\n"),
         },
@@ -6358,7 +6379,6 @@ describe("policy static checks over tests/ and biome.json", () => {
             "  cappedSpreadPause(() => {}, 10);",
             "}",
             "declare const afterEach: (fn: () => void) => void;",
-            "declare const beforeEach: (fn: () => void) => void;",
             "declare const it: (name: string, fn: () => void) => void;",
             "const hoistedPause = vi.hoisted(() => ({ pause: setTimeout }));",
             "afterEach(() => {",
@@ -6368,12 +6388,12 @@ describe("policy static checks over tests/ and biome.json", () => {
             'it("first", () => hoistedPause.pause(() => {}, 10));',
             "function makeSiblingPause() { return { pause: setTimeout }; }",
             "const siblingHoistedPause = vi.hoisted(makeSiblingPause);",
-            "beforeEach(() => {",
+            "afterEach(() => {",
             "  const siblingAlias = siblingHoistedPause;",
             "  siblingAlias.pause = vi.fn();",
             "});",
             'it("sibling", () => siblingHoistedPause.pause(() => {}, 10));',
-            "function makeBranchPause(flag: boolean) {",
+            "function makeBranchPause(flag = true) {",
             "  if (flag) return { pause: setInterval };",
             "}",
             "const branchHoistedPause = vi.hoisted(makeBranchPause);",
@@ -6383,7 +6403,7 @@ describe("policy static checks over tests/ and biome.json", () => {
             "    branchAlias.pause = vi.fn();",
             "  }",
             "}",
-            "clearBranchPause(true);",
+            "clearBranchPause(false);",
             "branchHoistedPause?.pause(() => {}, 10);",
           ].join("\n"),
         },

@@ -2061,8 +2061,8 @@ describe("tool result text", () => {
     ["a hidden mark well before the cut is spelled out", `x\u200by\u202e`, { text: "x\\u200by\\u202e" }],
     [
       "hidden marks on both sides of the cut keep the cut at the real boundary",
-      `\u202e${"a".repeat(2046)}\u202e${"m".repeat(3000)}\u2066${"t".repeat(2046)}\u2066`,
-      { head: "\\u202e", tail: "t\\u2066", cut: 2058, cutStartsWith: "\\u2066t", maxLength: 4096 + 20 },
+      `\u202e${"a".repeat(2036)}\u202e${"m".repeat(3000)}\u2066${"t".repeat(2036)}\u2066`,
+      { head: "\\u202e", tail: "t\\u2066", cut: 2048, cutStartsWith: "\\u2066t", maxLength: 4096 },
     ],
   ])("tool result text bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
@@ -2137,6 +2137,454 @@ describe("tool result text", () => {
     const tc = store.getSession(sid("s-u"))!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText).toBe("short");
     expect(tc.resultTextCut).toBeUndefined();
+  });
+
+  it.each<
+    [string, string, { absent?: true; text?: string; head?: string; tail?: string; cut?: number; maxLength?: number }]
+  >([
+    ["blank raw output is omitted", "", { absent: true }],
+    ["whitespace and ANSI only raw output is omitted", " \n\t\u001b[31m\u001b[0m ", { absent: true }],
+    [
+      "preamble-only raw output is omitted",
+      "Command exited with code 1.\nCommand output:\n\u001b[0m  ",
+      { absent: true },
+    ],
+    [
+      "preamble stripped while preserving indentation and blank lines",
+      "Command exited with code 0.\n\nCommand output:\n    start\n\nend\n\n",
+      { text: "    start\n\nend\n\n" },
+    ],
+    [
+      "hidden controls and ANSI stripped at ingest",
+      "Command exited with code 1.\nCommand output:\n\u001b[31mFAIL\u001b[0m \u2066x\u2069\nend",
+      { text: "FAIL \\u2066x\\u2069\nend" },
+    ],
+    [
+      "exact 65,536 display cap kept whole after preamble",
+      `Command exited with code 0.\nCommand output:\n${"y".repeat(65_536)}`,
+      { text: "y".repeat(65_536) },
+    ],
+    [
+      "oversized raw output keeps head and tail with surrogate-safe cut",
+      `Command exited with code 1.\nCommand output:\na${"😀".repeat(40_000)}b`,
+      { head: "a😀", tail: "😀b", cut: 32_767, maxLength: 65_536 },
+    ],
+    [
+      "oversized raw output drops lone low surrogate at tail slice boundary",
+      `${"x".repeat(150_000)}😀${"z".repeat(32_767)}`,
+      { head: "x", tail: "z".repeat(32_767), cut: 32_768, maxLength: 65_536 },
+    ],
+    [
+      "long DCS spanning head window stays hidden without duplicating visible text",
+      `start\u001bP${"H".repeat(160_000)}\u001b\\end`,
+      { text: "startend" },
+    ],
+    [
+      "long DCS between oversized head and tail stays hidden across both windows",
+      `${"A".repeat(40_000)}\u001bP${"H".repeat(160_000)}\u001b\\${"B".repeat(40_000)}`,
+      { head: "A".repeat(32_768), tail: "B".repeat(32_768), cut: 32_768, maxLength: 65_536 },
+    ],
+    [
+      "long CSI and OSC spanning head window stay hidden",
+      `start\u001b[${"0".repeat(160_000)}m\u001b]0;${"H".repeat(160_000)}\u0007end`,
+      { text: "startend" },
+    ],
+    [
+      "whitespace plus long hidden DCS past display cap is omitted",
+      `${" ".repeat(70_000)}\u001bP${"H".repeat(160_000)}\u001b\\`,
+      { absent: true },
+    ],
+    ["whitespace-only raw output past display cap is omitted", " ".repeat(65_537), { absent: true }],
+    [
+      "many short lines keep head and tail linearly",
+      `${"x\n".repeat(50_000)}tail`,
+      { head: "x\nx\n", tail: "x\ntail", cut: 32_768, maxLength: 65_536 },
+    ],
+    [
+      "many short lines with CR/control sequences and tail surrogate stay bounded and clean",
+      `${"x\u001b[31m\n".repeat(40_000)}😀${"z".repeat(32_767)}`,
+      { head: "x\nx\n", tail: "z".repeat(32_767), cut: 32_768, maxLength: 65_536 },
+    ],
+  ])("ingested rawOutput.output sanitization and bounds: %s", (_row, raw, expected) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-ro"));
+    store.beginTurn(sid("s-ro"), "go");
+    store.applySessionUpdate(sid("s-ro"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      name: "run_command",
+      title: "run",
+      status: "completed",
+      rawOutput: { output: raw, exit_code: 1 },
+    });
+    const tc = store.getSession(sid("s-ro"))!.activeTurn!.toolCalls[0]!;
+    expect(tc.exitCode).toBe(1);
+    expect(tc.rawOutput).toBeUndefined();
+    if (expected.absent) {
+      expect(tc.outputText).toBeUndefined();
+      expect(tc.outputTextCut).toBeUndefined();
+      return;
+    }
+    if (expected.text !== undefined) {
+      expect(tc.outputText).toBe(expected.text);
+      expect(tc.outputTextCut).toBeUndefined();
+    }
+    if (expected.head !== undefined) expect(tc.outputText!.startsWith(expected.head)).toBe(true);
+    if (expected.tail !== undefined) expect(tc.outputText!.endsWith(expected.tail)).toBe(true);
+    if (expected.cut !== undefined) expect(tc.outputTextCut).toBe(expected.cut);
+    expect(tc.outputText!.length).toBeLessThanOrEqual(expected.maxLength ?? 65_536);
+    expect(tc.outputText).not.toMatch(LONE_SURROGATE);
+    expect(tc.outputText).not.toMatch(/[\u001b\u0007\u202e\u2066\u2069]/);
+  });
+
+  it("omits oversized rawInput while preserving command, summary, questions, steps and subagent across partial updates", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-big"));
+    store.beginTurn(sid("s-big"), "go");
+
+    const hugeCommand = `echo start\n${"c".repeat(70_000)}\necho end`;
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-cmd",
+      name: "run_command",
+      title: "Run",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { CommandLine: hugeCommand, toolSummary: "Run build", blob: "x".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-cmd",
+      status: "completed",
+      rawOutput: { output: `head\n${"o".repeat(70_000)}\ntail`, exit_code: 0 },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-cmd",
+      status: "completed",
+    });
+
+    const cmdCall = store.getSession(sid("s-big"))!.activeTurn!.toolCalls[0]!;
+    expect(cmdCall.rawInput).toBeUndefined();
+    expect(cmdCall.rawInputOmitted).toBe(true);
+    expect(cmdCall.rawOutput).toBeUndefined();
+    expect(cmdCall.summary).toBe("Run build");
+    expect(cmdCall.command?.startsWith("echo start\n")).toBe(true);
+    expect(cmdCall.command?.endsWith("\necho end")).toBe(true);
+    expect(cmdCall.commandCut).toBe(32_768);
+    expect(cmdCall.outputText?.startsWith("head\n")).toBe(true);
+    expect(cmdCall.outputText?.endsWith("\ntail")).toBe(true);
+    expect(cmdCall.outputTextCut).toBe(32_768);
+    expect(cmdCall.exitCode).toBe(0);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-cmd",
+      rawInput: { CommandLine: "echo short" },
+      rawOutput: { output: "short" },
+    });
+    const replaced = store.getSession(sid("s-big"))!.activeTurn!.toolCalls[0]!;
+    expect(replaced.rawInput).toEqual({ CommandLine: "echo short" });
+    expect(replaced.rawInputOmitted).toBeUndefined();
+    expect(replaced.command).toBe("echo short");
+    expect(replaced.commandCut).toBeUndefined();
+    expect(replaced.outputText).toBe("short");
+    expect(replaced.outputTextCut).toBeUndefined();
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-sub",
+      name: "invoke_subagent",
+      title: "Run invoke_subagent",
+      status: "in_progress",
+      rawInput: { Role: "Codebase Researcher", Prompt: "p".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-sub",
+      status: "completed",
+    });
+    const subCall = store.getSession(sid("s-big"))!.activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-sub")!;
+    expect(subCall.rawInput).toBeUndefined();
+    expect(subCall.rawInputOmitted).toBe(true);
+    expect(subCall.subagent).toEqual({ role: "Codebase Researcher" });
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-swarm-title",
+      name: "swarm",
+      title: "Run swarm",
+      status: "in_progress",
+      rawInput: { action: "title", title: "x".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-swarm-title",
+      status: "completed",
+    });
+    const swarmTitle = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-swarm-title")!;
+    expect(swarmTitle.subagent).toBeUndefined();
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-unnamed-sub",
+      status: "in_progress",
+      rawInput: { Role: "Auditor", Prompt: "p".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-unnamed-sub",
+      name: "invoke_subagent",
+      status: "completed",
+    });
+    const unnamedSub = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-unnamed-sub")!;
+    expect(unnamedSub.rawInput).toBeUndefined();
+    expect(unnamedSub.rawInputOmitted).toBe(true);
+    expect(unnamedSub.subagent).toEqual({ role: "Auditor" });
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-unnamed-swarm-title",
+      status: "in_progress",
+      rawInput: { action: "title", title: "x".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-unnamed-swarm-title",
+      name: "swarm",
+      status: "completed",
+    });
+    const unnamedSwarmTitle = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-unnamed-swarm-title")!;
+    expect(unnamedSwarmTitle.rawInput).toBeUndefined();
+    expect(unnamedSwarmTitle.rawInputOmitted).toBe(true);
+    expect(unnamedSwarmTitle.subagent).toBeUndefined();
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-unnamed-swarm-add",
+      status: "in_progress",
+      rawInput: { action: "add", name: "worker-7", brief: "b".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-unnamed-swarm-add",
+      name: "swarm",
+      status: "completed",
+    });
+    const unnamedSwarmAdd = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-unnamed-swarm-add")!;
+    expect(unnamedSwarmAdd.subagent).toEqual({ role: "worker-7" });
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-steps",
+      status: "in_progress",
+      rawInput: { steps: [{ title: "Step 1", status: "in_progress", description: "d".repeat(70_000) }] },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-steps",
+      name: "update_steps",
+      status: "completed",
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-steps",
+      args: { toolSummary: "Plan" },
+    });
+    const stepsCall = store.getSession(sid("s-big"))!.activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-steps")!;
+    expect(stepsCall.rawInput).toBeUndefined();
+    expect(stepsCall.rawInputOmitted).toBe(true);
+    expect(stepsCall.summary).toBe("Plan");
+    expect(stepsCall.steps).toHaveLength(1);
+    expect(stepsCall.steps?.[0]?.title).toBe("Step 1");
+    expect(stepsCall.hasValidSteps).toBe(true);
+    expect(store.getSession(sid("s-big"))!.taskSteps?.[0]?.title).toBe("Step 1");
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-steps",
+      args: { steps: [{ title: "Step 2", status: "done" }] },
+    });
+    const replacedStepsCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-steps")!;
+    expect(replacedStepsCall.steps).toEqual([{ title: "Step 2", status: "done" }]);
+    expect(replacedStepsCall.hasValidSteps).toBe(true);
+    expect(store.getSession(sid("s-big"))!.taskSteps).toEqual([{ title: "Step 2", status: "done" }]);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-ask",
+      name: "ask_question",
+      status: "in_progress",
+      rawInput: {
+        questions: [{ question: "Proceed?", options: ["Yes", "No"] }],
+        padding: "q".repeat(70_000),
+      },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-ask",
+      status: "pending",
+    });
+    const askCall = store.getSession(sid("s-big"))!.activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-ask")!;
+    expect(askCall.rawInput).toBeUndefined();
+    expect(askCall.rawInputOmitted).toBe(true);
+    expect(askCall.questions).toEqual([{ question: "Proceed?", options: ["Yes", "No"] }]);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-bidi",
+      name: "run_command",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: "\u202e".repeat(65_536) },
+      rawOutput: { output: "\u202e".repeat(65_536), exit_code: 0 },
+      content: [{ type: "content", content: { type: "text", text: "\u202e".repeat(4096) } }],
+    });
+    const bidiCall = store.getSession(sid("s-big"))!.activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-bidi")!;
+    expect(bidiCall.command!.length).toBeLessThanOrEqual(65_536);
+    expect(bidiCall.commandCut).toBeGreaterThan(0);
+    expect(bidiCall.commandCut).toBeLessThan(bidiCall.command!.length);
+    expect(bidiCall.command!.slice(0, bidiCall.commandCut!).endsWith("\\u202e")).toBe(true);
+    expect(bidiCall.command!.slice(bidiCall.commandCut!).startsWith("\\u202e")).toBe(true);
+    expect(bidiCall.outputText!.length).toBeLessThanOrEqual(65_536);
+    expect(bidiCall.outputTextCut).toBeGreaterThan(0);
+    expect(bidiCall.outputText!.slice(0, bidiCall.outputTextCut!).endsWith("\\u202e")).toBe(true);
+    expect(bidiCall.outputText!.slice(bidiCall.outputTextCut!).startsWith("\\u202e")).toBe(true);
+    expect(bidiCall.resultText!.length).toBeLessThanOrEqual(4096);
+    expect(bidiCall.resultTextCut).toBeGreaterThan(0);
+    expect(bidiCall.resultText!.slice(0, bidiCall.resultTextCut!).endsWith("\\u202e")).toBe(true);
+    expect(bidiCall.resultText!.slice(bidiCall.resultTextCut!).startsWith("\\u202e")).toBe(true);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-result-surrogate",
+      name: "read_file",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: `${"x".repeat(150_000)}😀${"z".repeat(2_047)}` } }],
+    });
+    const resultSurrogateCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-result-surrogate")!;
+    expect(resultSurrogateCall.resultText).not.toMatch(LONE_SURROGATE);
+    expect(resultSurrogateCall.resultText!.endsWith("z".repeat(2_047))).toBe(true);
+    expect(resultSurrogateCall.resultTextCut).toBe(2_048);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-huge-fields",
+      name: "invoke_subagent",
+      title: "t".repeat(1_000_000),
+      status: "in_progress",
+      rawInput: {
+        Role: "r".repeat(1_000_000),
+        toolSummary: "s".repeat(1_000_000),
+      },
+    });
+    const hugeFieldsCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-huge-fields")!;
+    expect(hugeFieldsCall.rawInput).toBeUndefined();
+    expect(hugeFieldsCall.rawInputOmitted).toBe(true);
+    expect(hugeFieldsCall.title.length).toBeLessThanOrEqual(4096);
+    expect(hugeFieldsCall.summary!.length).toBeLessThanOrEqual(4096);
+    expect(hugeFieldsCall.subagent!.role.length).toBeLessThanOrEqual(4096);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-late-surrogate",
+      status: "in_progress",
+      rawInput: {
+        Role: `${"a".repeat(4095)}😀`,
+        toolSummary: `${"b".repeat(4095)}😀`,
+        padding: "p".repeat(70_000),
+      },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-late-surrogate",
+      name: "invoke_subagent",
+      status: "completed",
+    });
+    const lateSurrogate = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-late-surrogate")!;
+    expect(lateSurrogate.rawInputOmitted).toBe(true);
+    expect(lateSurrogate.subagent).toEqual({ role: "a".repeat(4095) });
+    expect(lateSurrogate.subagent!.role).not.toMatch(LONE_SURROGATE);
+    expect(lateSurrogate.summary).toBe("b".repeat(4095));
+    expect(lateSurrogate.summary).not.toMatch(LONE_SURROGATE);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-late-action-surrogate",
+      status: "in_progress",
+      rawInput: {
+        action: `${"c".repeat(63)}😀`,
+        Role: "\u202e".repeat(4096),
+        padding: "p".repeat(70_000),
+      },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-late-action-surrogate",
+      name: "swarm",
+      status: "completed",
+    });
+    const lateAction = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-late-action-surrogate")!;
+    expect(lateAction.subagent).toBeUndefined();
+    expect(lateAction.subagentHints?.action).toBe("c".repeat(63));
+    expect(lateAction.subagentHints?.action).not.toMatch(LONE_SURROGATE);
+    expect(lateAction.subagentHints?.role!.length).toBeLessThanOrEqual(4096);
+    expect(lateAction.subagentHints?.role!.endsWith("\\u202e")).toBe(true);
+    expect(resultSurrogateCall.resultText!.slice(resultSurrogateCall.resultTextCut!)).toBe("z".repeat(2_047));
+
+    const manyLineCmd = `${"x\n".repeat(50_000)}end`;
+    const bigCrCmd = `${"x\r".repeat(266_500)}\u001bP${"H".repeat(4_096)}\u001b\\done\u202e`;
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-many-lines-cmd",
+      name: "run_command",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: manyLineCmd },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-big-cr-cmd",
+      name: "run_command",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: bigCrCmd },
+    });
+    const manyLineCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-many-lines-cmd")!;
+    expect(manyLineCall.command!.length).toBe(65_536);
+    expect(manyLineCall.commandCut).toBe(32_768);
+    expect(manyLineCall.command!.startsWith("x\nx\n")).toBe(true);
+    expect(manyLineCall.command!.endsWith("x\nend")).toBe(true);
+
+    const bigCrCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-big-cr-cmd")!;
+    expect(bigCrCall.command!.length).toBeLessThanOrEqual(65_536);
+    expect(bigCrCall.commandCut).toBe(32_768);
+    expect(bigCrCall.command!.startsWith("x\nx\n")).toBe(true);
+    expect(bigCrCall.command!.endsWith("x\ndone\\u202e")).toBe(true);
+    expect(bigCrCall.command).not.toContain("HHHH");
+    expect(bigCrCall.command).not.toMatch(LONE_SURROGATE);
   });
 });
 
@@ -2825,6 +3273,7 @@ describe("property tests: store sanitization and split invariance", () => {
           name: "invoke_subagent",
           title: text,
           rawInput: { Role: text, command: text, toolSummary: text },
+          rawOutput: { output: text },
           status: "completed",
           content: [
             { type: "content", content: { type: "text", text } },
@@ -2839,6 +3288,7 @@ describe("property tests: store sanitization and split invariance", () => {
           call.title,
           call.summary,
           call.command,
+          call.outputText,
           call.subagent?.role,
           call.resultText,
           call.diffPaths?.[0],

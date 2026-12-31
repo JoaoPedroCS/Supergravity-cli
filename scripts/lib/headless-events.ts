@@ -146,6 +146,7 @@ export type HeadlessEvent =
       summary?: string;
       exitCode?: number;
       input?: unknown;
+      inputOmitted?: true;
       status: ToolCallStatus;
     })
   | (HeadlessEventBase & {
@@ -351,6 +352,7 @@ export function mapDriverEventToHeadless(event: DriverEvent): HeadlessEventPaylo
         ...(event.summary ? { summary: event.summary } : {}),
         ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
         ...(event.rawInput !== undefined ? { input: event.rawInput } : {}),
+        ...(event.rawInputOmitted ? { inputOmitted: true } : {}),
         status: event.status,
       };
     case "permission_requested":

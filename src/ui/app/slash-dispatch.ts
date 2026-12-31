@@ -22,6 +22,7 @@ import { resolveUserPath } from "../../util/workspace-path.js";
 import type { AcpClientLike } from "../App.js";
 import { type ClipboardTextWriter, copyNotice, extractCopyTargets } from "../copy-targets.js";
 import { createSessionWithDefaults, type NewSessionDefaults, resetCurrentSessionInPlace } from "../new-session.js";
+import { buildScrollbackText } from "../scrollback.js";
 import { normalizeSessionColor, SESSION_ACCENT_COLORS } from "../session-colors.js";
 import {
   AGY_BUILTIN_COMMANDS,
@@ -47,6 +48,7 @@ export interface SlashContext {
   toggleChatDetail(explicit?: ChatDetail): ChatDetail;
   showStatusNotice(message: string): void;
   writeClipboardText?: ClipboardTextWriter;
+  openScrollback?: (text: string) => void;
   newSessionDefaults?: NewSessionDefaults | null;
   sendInitPrompt(): void;
   restartBackend(): void;
@@ -56,6 +58,7 @@ export interface SlashContext {
   updateConfig?: (patch: LocalConfigPatch) => void;
   transcriptView?: {
     columns: number;
+    contentWidth?: () => number;
     expanded: boolean;
     find?: (query: string) => void;
     overrides?: ReadonlyMap<string, boolean>;
@@ -617,6 +620,34 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
 
 export const DIFF_USAGE = "Usage: /diff (takes no arguments)";
 export const VIEW_USAGE = "Usage: /view (the newest tool call with hidden content; [ and ] move between calls)";
+export const SCROLLBACK_USAGE = "Usage: /scrollback (takes no arguments)";
+
+const scrollbackHandler: SlashHandler = (ctx, args) => {
+  if (args.trim().length > 0) {
+    ctx.setBannerError(SCROLLBACK_USAGE);
+    return;
+  }
+  const entries = ctx.session.activeTurn ? [...ctx.session.entries, ctx.session.activeTurn] : ctx.session.entries;
+  const view = ctx.transcriptView ?? { columns: 80, expanded: false };
+  const snapshot = buildScrollbackText(entries, {
+    width: view.columns,
+    chatDetail: ctx.localConfig?.chatDetail ?? "detailed",
+    fileIcons: ctx.localConfig?.fileIcons ?? "unicode",
+    workspaceRoot: ctx.session.cwd || ctx.launchFolder || ctx.workspaceRoot,
+    transcriptExpanded: view.expanded,
+    expansionOverrides: view.overrides,
+    ...(ctx.session.activeTurn ? { activeEntryId: ctx.session.activeTurn.id } : {}),
+  });
+  if (!snapshot) {
+    ctx.showStatusNotice("No transcript to view yet");
+    return;
+  }
+  if (!ctx.openScrollback) {
+    ctx.showStatusNotice("Scrollback view isn't supported on this terminal");
+    return;
+  }
+  ctx.openScrollback(snapshot.text);
+};
 
 const viewHandler: SlashHandler = (ctx, args) => {
   if (args.trim().length > 0) {
@@ -625,7 +656,7 @@ const viewHandler: SlashHandler = (ctx, args) => {
   }
   const view = ctx.transcriptView ?? { columns: 80, expanded: false };
   const target = pickViewTarget(ctx.session, {
-    width: transcriptToolRowWidth(view.columns),
+    width: transcriptToolRowWidth(view.contentWidth?.() ?? view.columns),
     workspaceRoot: ctx.session.cwd || ctx.launchFolder || ctx.workspaceRoot,
     fileIcons: ctx.localConfig?.fileIcons ?? "unicode",
     chatDetail: ctx.localConfig?.chatDetail ?? "detailed",
@@ -664,6 +695,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   ...SESSIONLESS_HANDLERS,
   context: (ctx) => ctx.openOverlay({ kind: "context" }),
   find: (ctx, args) => ctx.transcriptView?.find?.(args.trim()),
+  scrollback: scrollbackHandler,
   view: viewHandler,
   diff: (ctx, args) => {
     if (args.trim().length > 0) ctx.setBannerError(DIFF_USAGE);

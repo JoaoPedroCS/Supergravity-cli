@@ -17,6 +17,7 @@ import {
   resolveEvalLifecyclePermissionPolicy,
   runOrchestratorEval,
   summarizeBridgeDiscovery,
+  toolCallTargetsExactFile,
   type CaseEvidence,
 } from "../../scripts/eval-orchestrator.js";
 import { scoreRun, STEP5_CASE_IDS } from "../../scripts/lib/delegation-score.js";
@@ -39,11 +40,19 @@ import {
   type DriverPermissionProposal,
   type SessionDriverOptions,
 } from "../../scripts/lib/session-driver.js";
-import { parseNdjsonEvents, type HeadlessEvent, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
+import {
+  mapDriverEventToHeadless,
+  parseNdjsonEvents,
+  type HeadlessEvent,
+  type HeadlessResultEvent,
+} from "../../scripts/lib/headless-events.js";
+import { syncSessionSnapshot, type DriverEvent, type SessionCursor } from "../../scripts/lib/session-driver-types.js";
+import { parseToolCall } from "../../src/store/tool-call-model.js";
 import { createBoundedStderrWriter, createHeadlessRedactor } from "../../scripts/lib/headless-redaction.js";
 import { runHeadless } from "../../scripts/headless-runner.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { createLoggedStream, teardownChildAndConnection } from "../../src/acp/transport.js";
+import { formatAgyTooOldError, validateAgyVersion } from "../../src/acp/agy-command.js";
 import {
   AcpClient,
   checkAgyAvailability,
@@ -166,7 +175,57 @@ describe("checkAgyAvailability & startup error mapping", () => {
       }),
     );
     expect(old.ok).toBe(false);
-    if (!old.ok) expect(old.error).toMatch(/1\.5\.0/);
+    if (!old.ok) {
+      expect(old.error).toMatch(/1\.5\.0/);
+      expect(validateAgyVersion("1.4.2")).toEqual({ kind: "too_old", version: "1.4.2", error: old.error });
+    }
+    expect(validateAgyVersion("v1.5.25")).toEqual({ kind: "supported", version: "1.5.25" });
+    expect(validateAgyVersion("1.5.25-rc.1")).toEqual({ kind: "supported", version: "1.5.25-rc.1" });
+    expect(validateAgyVersion("1.5.25+build.7")).toEqual({ kind: "supported", version: "1.5.25+build.7" });
+    expect(validateAgyVersion("1.5.25oops")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("1.5.25.4")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("1.4.0\u001b[31m")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("\u001b[31m1.4.0\u001b[0m")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion(undefined)).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("dev-build")).toEqual({ kind: "unknown" });
+    expect(formatAgyTooOldError("1.4.0\u001b[31m")).not.toContain("\u001b");
+
+    const ansiOldHelp = await checkAgyAvailability(
+      asSpawn(() => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => {
+          child.stdout.write("agy \u001b[31m1.4.0\u001b[0m\n");
+          child.exitCode = 0;
+          child.emit("exit", 0, null);
+          child.emit("close", 0, null);
+        });
+        return child as unknown as ChildProcess;
+      }),
+    );
+    expect(ansiOldHelp.ok).toBe(false);
+    if (!ansiOldHelp.ok) {
+      expect(ansiOldHelp.error).toContain("v1.4.0");
+      expect(ansiOldHelp.error).not.toContain("\u001b");
+    }
+
+    const ansiErrHelp = await checkAgyAvailability(
+      asSpawn(() => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => {
+          child.stderr.write("\u001b[31mbad flag\u001b[0m\n");
+          child.exitCode = 1;
+          child.emit("exit", 1, null);
+          child.emit("close", 1, null);
+        });
+        return child as unknown as ChildProcess;
+      }),
+    );
+    expect(ansiErrHelp.ok).toBe(false);
+    if (!ansiErrHelp.ok) {
+      expect(ansiErrHelp.error).toContain("bad flag");
+      expect(ansiErrHelp.error).not.toContain("\u001b");
+    }
 
     const missing = await checkAgyAvailability(
       asSpawn(() => {
@@ -371,6 +430,32 @@ describe("ACP protocol & AcpClient", () => {
       /agy acp --login/,
     ],
     [
+      "auth text on stderr before exit and immediate close during initialize",
+      () => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => {
+          child.stderr.write("\u001b[31mNot logged in\u001b[0m");
+          child.crash(1);
+          child.emit("close", 1, null);
+        });
+        return child as unknown as ChildProcess;
+      },
+      /agy acp --login/,
+    ],
+    [
+      "other stderr before exit and immediate close strips terminal controls",
+      () => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => {
+          child.stderr.write("\u001b[31msegfault\u001b[0m\u001b]0;title\u0007");
+          child.crash(1);
+          child.emit("close", 1, null);
+        });
+        return child as unknown as ChildProcess;
+      },
+      /^Failed to start 'agy acp': agy acp exited with code 1 \(segfault\)$/,
+    ],
+    [
       "other stderr before initialize",
       () => {
         const child = new FakeChildProcess();
@@ -398,6 +483,120 @@ describe("ACP protocol & AcpClient", () => {
       }),
     );
     await expect(client.start()).rejects.toThrow(expected);
+  });
+
+  it("drains >128 KiB post-init stderr, logs bounded scrubbed unexpected-exit tails, and releases listeners on close or teardown", {
+    timeout: 5_000,
+  }, async () => {
+    const logged: Array<{ direction: string; payload: unknown }> = [];
+    const debugLogger = {
+      filePath: "memory://debug.jsonl",
+      log(direction: string, payload: unknown) {
+        logged.push({ direction, payload });
+      },
+      redact() {},
+      close() {},
+    };
+    let bridgeSecret = "";
+    const { client, server } = createConnectedClient(
+      {
+        onSessionNew(msg, child) {
+          const mcpServers = (msg.params?.mcpServers ?? []) as Array<{
+            env?: Array<{ name?: string; value?: string }>;
+          }>;
+          const token = mcpServers.flatMap((s) => s.env ?? []).find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")?.value;
+          if (token) bridgeSecret = token;
+          child.respond(msg.id!, defaultSessionNewPayload("stderr-s1"));
+        },
+        onSessionPrompt(msg, child) {
+          const chunk = Buffer.alloc(8192, "z");
+          let remaining = 160 * 1024;
+          const pump = (): void => {
+            while (remaining > 0) {
+              const size = Math.min(chunk.length, remaining);
+              remaining -= size;
+              if (!child.stderr.write(chunk.subarray(0, size))) {
+                child.stderr.once("drain", pump);
+                return;
+              }
+            }
+            child.notify("session/update", {
+              sessionId: msg.params?.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "drained" } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          };
+          pump();
+        },
+      },
+      {
+        debugLogger,
+        orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true },
+      },
+    );
+    track(client);
+    await client.start();
+
+    const sessionId = await client.createSession(wsRoot("/workspace"));
+    expect(bridgeSecret.length).toBeGreaterThanOrEqual(16);
+    await client.sendPrompt(sessionId, "trigger post-init stderr");
+
+    const firstChild = server.children[0]!;
+    expect(firstChild.stderr.listenerCount("data")).toBe(1);
+
+    firstChild.stderr.write(
+      `${"A".repeat(4000)}\u001b[31mcrash token=${bridgeSecret.slice(0, 16)}\u001b[0m${bridgeSecret.slice(16)}\u001b]0;title\u0007 tail-marker\n`,
+    );
+    firstChild.crash(1);
+    firstChild.stderr.write("post-exit-tail\n");
+    firstChild.emit("close", 1, null);
+
+    expect(firstChild.stderr.listenerCount("data")).toBe(0);
+    const unexpectedLogs = logged.filter(
+      (entry) =>
+        entry.direction === "app" &&
+        typeof entry.payload === "object" &&
+        entry.payload !== null &&
+        (entry.payload as { event?: unknown }).event === "agy_unexpected_exit_stderr",
+    );
+    expect(unexpectedLogs).toHaveLength(1);
+    const stderrDiag = (unexpectedLogs[0]!.payload as { stderr: string }).stderr;
+    expect(stderrDiag.length).toBeLessThanOrEqual(4096);
+    expect(stderrDiag).toContain("tail-marker");
+    expect(stderrDiag).toContain("post-exit-tail");
+    expect(stderrDiag).toContain("[redacted]");
+    expect(stderrDiag).not.toContain(bridgeSecret);
+    expect(stderrDiag).not.toContain("\u001b");
+
+    await vi.waitFor(() => expect(server.children.length).toBe(2));
+    const recoveredChild = server.children[1]!;
+    await vi.waitFor(() => expect(recoveredChild.stderr.listenerCount("data")).toBe(1));
+
+    const logsBeforeRestart = logged.length;
+    recoveredChild.stderr.write("replaced child noise\n");
+    await client.restart();
+    recoveredChild.emit("close", 1, null);
+    expect(recoveredChild.stderr.listenerCount("data")).toBe(0);
+
+    await vi.waitFor(() => expect(server.children.length).toBe(3));
+    const thirdChild = server.children[2]!;
+    expect(thirdChild.stderr.listenerCount("data")).toBe(1);
+    thirdChild.stderr.write("shutdown noise\n");
+    await client.stop();
+    thirdChild.emit("close", 0, null);
+    expect(thirdChild.stderr.listenerCount("data")).toBe(0);
+    expect(
+      logged
+        .slice(logsBeforeRestart)
+        .filter(
+          (entry) =>
+            entry.direction === "app" &&
+            typeof entry.payload === "object" &&
+            entry.payload !== null &&
+            (entry.payload as { event?: unknown }).event === "agy_unexpected_exit_stderr",
+        ),
+    ).toHaveLength(0);
+    expect(server.invariantErrors).toEqual([]);
   });
 
   type Held = Array<(ok: boolean) => void>;
@@ -7346,6 +7545,9 @@ describe("bounded session driver (in-process over createConnectedClient)", () =>
     },
     {
       name: "checkAgyAvailability failure",
+      handlers: {
+        onInitialize: (msg, child) => child.respond(msg.id!, { protocolVersion: 1 }),
+      },
       extraDeps: { checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) },
       expectedCode: "STARTUP_FAILED",
     },
@@ -12507,6 +12709,98 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
     expect(isReadOnlyFileRequest(makeProposal({ name: "run_command", rawInput: { command: "cat README.md" } }))).toBe(
       false,
     );
+
+    const exactDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-exact-file-"));
+    onTestFinished(() => fs.rmSync(exactDir, { recursive: true, force: true }));
+    const smallWrite = parseToolCall({
+      toolCallId: "tc-write-small",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      rawInput: { Path: "hello.txt", Content: "hello\n" },
+      locations: [{ path: path.join(exactDir, "hello.txt") }],
+    });
+    expect(toolCallTargetsExactFile(smallWrite, exactDir, "hello.txt")).toBe(true);
+
+    const hugeWrite = parseToolCall({
+      toolCallId: "tc-write-huge",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      rawInput: { Path: "hello.txt", Content: "h".repeat(70_000) },
+      locations: [{ path: path.join(exactDir, "hello.txt") }],
+      content: [{ type: "diff", path: path.join(exactDir, "hello.txt"), oldText: null, newText: "hello\n" }],
+    });
+    expect(hugeWrite.rawInputOmitted).toBe(true);
+    expect(toolCallTargetsExactFile(hugeWrite, exactDir, "hello.txt")).toBe(false);
+
+    const truncatedDiffPath = `${"./".repeat(2042)}.//hello.txt.bak`;
+    const truncatedDiffWrite = parseToolCall({
+      toolCallId: "tc-write-trunc-diff",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      content: [{ type: "diff", path: truncatedDiffPath, oldText: null, newText: "hello\n" }],
+    });
+    expect(truncatedDiffWrite.diffPathsTruncated).toBe(true);
+    expect(truncatedDiffWrite.diffs?.[0]?.pathTruncated).toBe(true);
+    expect(toolCallTargetsExactFile(truncatedDiffWrite, exactDir, "hello.txt")).toBe(false);
+
+    const truncatedPathOnly = parseToolCall(
+      {
+        toolCallId: "tc-write-trunc-path-only",
+        status: "completed",
+      },
+      parseToolCall({
+        toolCallId: "tc-write-trunc-path-only",
+        name: "write_file",
+        kind: "edit",
+        status: "in_progress",
+        content: [{ type: "diff", path: truncatedDiffPath }],
+      }),
+    );
+    expect(truncatedPathOnly.diffPathsTruncated).toBe(true);
+    expect(toolCallTargetsExactFile(truncatedPathOnly, exactDir, "hello.txt")).toBe(false);
+
+    const store = new SessionStore();
+    store.upsertSession(createSessionState(sid("s-hl"), absPath(exactDir)));
+    store.beginTurn(sid("s-hl"), "run");
+    store.applySessionUpdate(sid("s-hl"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-small",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      rawInput: { Path: "hello.txt", Content: "hi" },
+    });
+    store.applySessionUpdate(sid("s-hl"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-huge",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      rawInput: { Path: "hello.txt", Content: "x".repeat(70_000) },
+    });
+    const cursors = new Map<string, SessionCursor>();
+    const emitted: DriverEvent[] = [];
+    syncSessionSnapshot(store.getSession(sid("s-hl"))!, cursors, undefined, 64_000, (payload) => {
+      emitted.push({ seq: emitted.length + 1, ts: 1, ...payload } as DriverEvent);
+    });
+    const headlessCalls = emitted.filter((ev) => ev.type === "tool_call").map((ev) => mapDriverEventToHeadless(ev));
+    expect(headlessCalls).toEqual([
+      expect.objectContaining({
+        type: "tool_call",
+        toolCallId: "tc-small",
+        input: { Path: "hello.txt", Content: "hi" },
+      }),
+      expect.objectContaining({
+        type: "tool_call",
+        toolCallId: "tc-huge",
+        inputOmitted: true,
+      }),
+    ]);
+    expect("inputOmitted" in headlessCalls[0]!).toBe(false);
+    expect("input" in headlessCalls[1]!).toBe(false);
 
     const expectedPlannerMcp = {
       servers: { "supergravity-orchestrator": REQUIRED_ORCHESTRATOR_TOOLS },

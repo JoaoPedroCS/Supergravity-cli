@@ -430,6 +430,8 @@ export async function main(
     const tuiResult = await tuiModule.runTui({
       engine: bootResult.engine,
       stdout: outStream,
+      stdin: inStream,
+      env,
       alternateScreen,
       mouseEnabled,
       detectedBackground,

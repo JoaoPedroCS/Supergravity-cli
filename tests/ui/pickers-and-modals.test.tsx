@@ -22,6 +22,9 @@ import {
 import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
+import { PermissionBroker } from "../../src/acp/permissions.js";
+import { createSessionState, SessionStore } from "../../src/store/session-store.js";
+import { COMMAND_LOSS_TEXT, OUTPUT_LOSS_TEXT } from "../../src/ui/tool-output.js";
 import { WelcomeSetup } from "../../src/ui/WelcomeSetup.js";
 import { App } from "../../src/ui/App.js";
 import {
@@ -41,11 +44,15 @@ import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { ContextPanel } from "../../src/ui/ContextPanel.js";
 import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
+import { SCROLLBAR_THUMB_CHAR, SCROLLBAR_TRACK_CHAR } from "../../src/ui/Scrollbar.js";
+import { ToolCallViewer } from "../../src/ui/ToolCallViewer.js";
+import { clampTop, PAGER_START, resolvePagerDocument, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
 import { computeDistinguishingIds, fitDistinguishingId } from "../../src/ui/resume-list.js";
 import { computeDiffStats } from "../../src/util/diff.js";
+import { buildEffortSliderLayout } from "../../src/ui/EffortBar.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
@@ -832,6 +839,45 @@ describe("PermissionModal", () => {
     const both = text({ command: "ls", CommandLine: "rm -rf ~" });
     expect(both).toContain("$ ls");
     expect(both.join("\n")).toContain("rm -rf ~");
+  });
+
+  it("preserves full oversized rawInput and content through PermissionBroker and PermissionModal", async () => {
+    const store = new SessionStore();
+    store.upsertSession(createSessionState(sid("s-perm"), absPath("/ws")));
+    const broker = new PermissionBroker(store);
+    const hugeCommand = `echo start-${"a".repeat(35_000)}-MIDDLE_SENTINEL-${"b".repeat(35_000)}-end`;
+    const hugeContent = `content-start-${"c".repeat(35_000)}-CONTENT_SENTINEL-${"d".repeat(35_000)}-content-end`;
+    const ac = new AbortController();
+
+    const pending = broker.handleRequest(
+      {
+        sessionId: sid("s-perm"),
+        toolCall: {
+          toolCallId: "tc-perm-huge",
+          name: "run_command",
+          title: "Run huge command",
+          rawInput: { CommandLine: hugeCommand },
+          content: [{ type: "content", content: { type: "text", text: hugeContent } }],
+        },
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      } as never,
+      ac.signal,
+    );
+
+    const perm = store.getSession(sid("s-perm"))!.pendingPermission!;
+    expect(perm.rawInput).toEqual({ CommandLine: hugeCommand });
+    expect(perm.content).toEqual([{ kind: "text", text: hugeContent }]);
+
+    const detailText = buildPermissionDetailLines(perm, 120, "none")
+      .map((line) => line.text)
+      .join("\n");
+    expect(detailText).toContain("MIDDLE_SENTINEL");
+    expect(detailText).toContain("CONTENT_SENTINEL");
+    expect(detailText).not.toContain(COMMAND_LOSS_TEXT);
+    expect(detailText).not.toContain(OUTPUT_LOSS_TEXT);
+
+    ac.abort();
+    await pending;
   });
 });
 
@@ -1849,6 +1895,45 @@ describe("EffortPicker", () => {
     if (shown) expect(view.frame()).toContain(`≈2× vs medium · your last ${highTurns} turns`);
     else expect(view.frame()).not.toContain("vs medium");
   });
+
+  it.each([
+    ["CJK", ["低速", "最高"], 4],
+    ["emoji", ["🐢a", "🔥b"], 3],
+    ["combining marks", ["a\u0301b", "e\u0301c"], 2],
+  ] as const)(
+    "buildEffortSliderLayout uses cellWidth and cell-aware truncation for %s at exact-fit and one-cell-short widths",
+    (_kind, labels, selectedCells) => {
+      const wide = buildEffortSliderLayout(labels, 1, 80);
+      expect(wide.mode).toBe("track");
+      if (wide.mode !== "track") throw new Error("expected track");
+      const labelRow = wide.labelCells.map((c) => c.text).join("");
+      const exactTrackWidth = Math.max(cellWidth(wide.trackSegments.map((s) => s.text).join("")), cellWidth(labelRow));
+      expect(buildEffortSliderLayout(labels, 1, exactTrackWidth).mode).toBe("track");
+      const shortTrack = buildEffortSliderLayout(labels, 1, exactTrackWidth - 1);
+      expect(shortTrack.mode).toBe("compact");
+
+      const minTrackCells = 3; // "●─◉" (2 levels, connector=1, no arrows)
+      const exactCompactWidth = minTrackCells + 1 + selectedCells;
+      const exactCompact = buildEffortSliderLayout(labels, 1, exactCompactWidth, true);
+      expect(exactCompact.mode).toBe("compact");
+      if (exactCompact.mode !== "compact") throw new Error("expected compact");
+      expect(exactCompact.selectedLabel).toBe(labels[1]);
+      expect(
+        exactCompact.trackSegments.reduce((sum, seg) => sum + cellWidth(seg.text), 0) +
+          1 +
+          cellWidth(exactCompact.selectedLabel),
+      ).toBeLessThanOrEqual(exactCompactWidth);
+
+      const oneShortCompact = buildEffortSliderLayout(labels, 1, exactCompactWidth - 1, true);
+      expect(oneShortCompact.mode).toBe("compact");
+      if (oneShortCompact.mode !== "compact") throw new Error("expected compact");
+      expect(oneShortCompact.selectedLabel).not.toBe(labels[1]);
+      expect(
+        oneShortCompact.trackSegments.reduce((sum, seg) => sum + cellWidth(seg.text), 0) +
+          (oneShortCompact.selectedLabel ? 1 + cellWidth(oneShortCompact.selectedLabel) : 0),
+      ).toBeLessThanOrEqual(exactCompactWidth - 1);
+    },
+  );
 });
 
 describe("ConfigPicker", () => {
@@ -2740,6 +2825,58 @@ describe("SettingsModal tabs, colors and motion", () => {
         );
       });
       expect(instance.lastFrame() ?? "").not.toMatch(COLOR_SGR);
+    } finally {
+      chalk.level = prevLevel;
+    }
+  });
+
+  it("renders StatsTab heatmaps from semantic heat tokens across dark, light, colorblind, and monochrome themes", async () => {
+    const prevLevel = chalk.level;
+    chalk.level = 3;
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const turns = [100, 400, 700, 1000].map((tokens, i) => ({
+      ts: now - i * day,
+      sessionId: sid(`s-${i}`),
+      modelId: "gemini-4-neon",
+      effort: "medium",
+      totalTokens: tokens * 2,
+      inputTokens: tokens,
+      outputTokens: tokens,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      thoughtTokens: 0,
+    }));
+    const renderTheme = async (
+      colorMode: "truecolor" | "ansi16" | "none",
+      background: "dark" | "light",
+      colorblind: boolean,
+    ) => {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode={colorMode} background={background} colorblind={colorblind}>
+            <SettingsModal {...makeProps({ initialTab: "stats", statsTurns: turns, columns: 80, maxHeightRows: 22 })} />
+          </ThemeProvider>,
+        );
+      });
+      const out = inst.lastFrame() ?? "";
+      inst.unmount();
+      return out;
+    };
+    try {
+      const dark = await renderTheme("truecolor", "dark", false);
+      const light = await renderTheme("truecolor", "light", false);
+      const darkCb = await renderTheme("truecolor", "dark", true);
+      const lightCb = await renderTheme("truecolor", "light", true);
+      const mono = await renderTheme("none", "dark", false);
+
+      expect(dark).toContain("█");
+      expect(dark).not.toBe(light);
+      expect(dark).not.toBe(darkCb);
+      expect(light).not.toBe(lightCb);
+      expect(dark).toMatch(/\u001b\[38;2;/);
+      expect(mono).not.toMatch(COLOR_SGR);
     } finally {
       chalk.level = prevLevel;
     }
@@ -4278,5 +4415,228 @@ describe("/diff overlay", () => {
     expect(driftStatusFrame).toContain("verified for agy 1.5.28");
     expect(driftStatusFrame).toContain("1 model from this agy is unknown and shown with default colors");
     await cleanStatus.unmount();
+
+    const authTty = await renderTty(
+      <SettingsModal
+        {...makeProps({
+          initialTab: "status",
+          session: baseSession,
+          launchFolder: "/repo",
+          accountTier: { id: "opaque-tier-id", name: "Pro" },
+          loggedOut: false,
+          quotaState: null,
+          columns: 120,
+          maxHeightRows: 20,
+        })}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    const withPlan = await waitForFrame(authTty.getLastFrame, (f) => f.includes("Auth: active · Plan: Pro"));
+    expect(withPlan).not.toContain("Account: unavailable");
+    expect(withPlan).not.toContain("opaque-tier-id");
+
+    authTty.rerender(
+      <SettingsModal
+        {...makeProps({
+          initialTab: "status",
+          session: baseSession,
+          launchFolder: "/repo",
+          accountTier: null,
+          loggedOut: false,
+          quotaState: null,
+          columns: 120,
+          maxHeightRows: 20,
+        })}
+      />,
+    );
+    const withoutPlan = await waitForFrame(
+      authTty.getLastFrame,
+      (f) => f.includes("Auth: active") && !f.includes("Plan:"),
+    );
+    expect(withoutPlan).not.toContain("Account: unavailable");
+
+    authTty.rerender(
+      <SettingsModal
+        {...makeProps({
+          initialTab: "status",
+          session: null,
+          launchFolder: "/repo",
+          accountTier: { id: "opaque-tier-id", name: "Pro" },
+          loggedOut: true,
+          quotaState: null,
+          columns: 120,
+          maxHeightRows: 20,
+        })}
+      />,
+    );
+    const loggedOutFrame = await waitForFrame(authTty.getLastFrame, (f) => f.includes("Auth: logged out"));
+    expect(loggedOutFrame).not.toContain("Auth: active");
+    expect(loggedOutFrame).not.toContain("opaque-tier-id");
+    await authTty.unmount();
+  });
+});
+
+describe("pager scrollbars in ToolCallViewer and DiffOverlay", () => {
+  it("caches WrappedDocument row counts by document and width and renders clamped scrollbars in ToolCallViewer and single/split DiffOverlay", async () => {
+    const wrappedLines = Array.from({ length: 20 }, (_, i) => ({
+      text: `line-${i} ${"x".repeat(30)}`,
+      tone: "plain" as const,
+    }));
+    const docA = new WrappedDocument(wrappedLines, 20);
+    expect(docA.totalRows).toBe(40);
+    expect(docA.rowIndex({ line: 0, offset: 0 })).toBe(0);
+    expect(docA.rowIndex({ line: 1, offset: 1 })).toBe(3);
+
+    const rowsSpy = vi.spyOn(WrappedDocument.prototype, "rows");
+    const docB = new WrappedDocument(wrappedLines, 20);
+    expect(docB.totalRows).toBe(40);
+    expect(rowsSpy).not.toHaveBeenCalled();
+    rowsSpy.mockRestore();
+
+    const hugeDiffLines = Array.from({ length: 40_000 }, (_, i) => ({
+      text: `+ line ${i} ${"a".repeat(110)}`,
+      tone: "add" as const,
+    }));
+    const hugeRowsSpy = vi.spyOn(WrappedDocument.prototype, "rows");
+    const hugeCountSpy = vi.spyOn(WrappedDocument.prototype, "rowCount");
+    try {
+      const resolvedHuge = resolvePagerDocument(hugeDiffLines, 80, 20);
+      expect(resolvedHuge.showScrollbar).toBe(true);
+      expect(resolvedHuge.contentWidth).toBe(79);
+      expect(hugeRowsSpy).not.toHaveBeenCalled();
+      expect(hugeCountSpy).not.toHaveBeenCalled();
+
+      expect(resolvedHuge.doc.totalRows).toBe(80_000);
+      expect(resolvedHuge.doc.rowIndex({ line: 100, offset: 1 })).toBe(201);
+      expect(hugeRowsSpy).not.toHaveBeenCalled();
+
+      hugeCountSpy.mockClear();
+      const resolvedAgain = resolvePagerDocument(hugeDiffLines, 80, 20);
+      expect(resolvedAgain.doc.totalRows).toBe(80_000);
+      expect(hugeCountSpy).not.toHaveBeenCalled();
+      expect(hugeRowsSpy).not.toHaveBeenCalled();
+
+      const fewWrappedLines = [
+        { text: "w".repeat(2_000), tone: "plain" as const },
+        ...Array.from({ length: 9 }, (_, i) => ({ text: `tail-${i}`, tone: "plain" as const })),
+      ];
+      hugeCountSpy.mockClear();
+      const resolvedFew = resolvePagerDocument(fewWrappedLines, 80, 20);
+      expect(resolvedFew.showScrollbar).toBe(true);
+      expect(resolvedFew.contentWidth).toBe(79);
+      expect(hugeRowsSpy).not.toHaveBeenCalled();
+      expect(hugeCountSpy.mock.calls.map(([index]) => index)).toEqual([0]);
+    } finally {
+      hugeRowsSpy.mockRestore();
+      hugeCountSpy.mockRestore();
+    }
+
+    const wideLines = [
+      { text: "ab漢cd", tone: "plain" as const },
+      { text: "😀".repeat(6), tone: "plain" as const },
+      { text: "plain", tone: "plain" as const },
+    ];
+    const wideDoc = new WrappedDocument(wideLines, 3);
+    expect(wideDoc.rowCount(0)).toBe(wideDoc.rows(0).length);
+    expect(wideDoc.rowCount(1)).toBe(wideDoc.rows(1).length);
+    expect(wideDoc.rowCount(2)).toBe(wideDoc.rows(2).length);
+    expect(wideDoc.totalRows).toBe(wideDoc.rows(0).length + wideDoc.rows(1).length + wideDoc.rows(2).length);
+
+    const emptyDoc = new WrappedDocument([], 20);
+    expect(emptyDoc.totalRows).toBe(0);
+    expect(emptyDoc.rowCount(0)).toBe(1);
+    expect(clampTop(emptyDoc, PAGER_START, 10)).toEqual(PAGER_START);
+
+    const session = {
+      sessionId: sid("s-view-sb"),
+      entries: [
+        {
+          id: "e-sb",
+          role: "assistant" as const,
+          text: "",
+          thought: "",
+          steps: [],
+          blocks: [],
+          toolCalls: [
+            {
+              toolCallId: "tc-sb",
+              name: "run_command",
+              title: "Run long output",
+              kind: "execute" as const,
+              status: "completed" as const,
+              locations: [],
+              rawOutput: { output: Array.from({ length: 30 }, (_, i) => `out-row-${i + 1}`).join("\n") },
+            },
+          ],
+        },
+      ],
+      activeTurn: null,
+    };
+
+    const viewer = await renderTty(
+      <ToolCallViewer
+        session={session}
+        target={{ sessionId: "s-view-sb", entryId: "e-sb", toolCallId: "tc-sb" }}
+        columns={60}
+        maxHeightRows={14}
+        onClose={vi.fn()}
+        onNavigate={vi.fn()}
+      />,
+      { columns: 60, rows: 16 },
+    );
+    const vTop = await waitForFrame(viewer.getLastFrame, (f) => f.includes("out-row-1"));
+    expect(vTop).toContain(SCROLLBAR_THUMB_CHAR);
+    expect(vTop).toContain(SCROLLBAR_TRACK_CHAR);
+    const topThumbRow = vTop.split("\n").findIndex((l) => l.includes(SCROLLBAR_THUMB_CHAR));
+    await act(async () => {
+      viewer.stdin.write("\u001b[F");
+    });
+    const vEnd = await waitForFrame(viewer.getLastFrame, (f) => f.includes("out-row-30"));
+    const endThumbRow = vEnd.split("\n").findIndex((l) => l.includes(SCROLLBAR_THUMB_CHAR));
+    expect(endThumbRow).toBeGreaterThan(topThumbRow);
+    await viewer.unmount();
+
+    const longHunkLines = Array.from({ length: 30 }, (_, i) => ({
+      kind: "add" as const,
+      text: `diff-added-line-${i + 1}`,
+      newNo: i + 1,
+    }));
+    const manyFiles: ChangedFile[] = Array.from({ length: 15 }, (_, i) => ({
+      path: `src/file-${i}.ts`,
+      side: "unstaged" as const,
+      kind: "M" as const,
+      added: 30,
+      removed: 0,
+    }));
+    const diffReader: DiffReader = {
+      readStatus: async () => ({ kind: "repo", root: "/work/repo", branch: "main", files: manyFiles, omitted: 0 }),
+      readDiff: async () => ({
+        kind: "patch",
+        hunks: [{ header: "@@ -1,0 +1,30 @@", lines: longHunkLines }],
+      }),
+    };
+
+    const splitTty = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={110} maxHeightRows={16} onClose={vi.fn()} reader={diffReader} />,
+      { columns: 110, rows: 20 },
+    );
+    const splitFrame = await waitForFrame(splitTty.getLastFrame, (f) => f.includes("diff-added-line-1"));
+    expect(splitFrame).toContain(SCROLLBAR_THUMB_CHAR);
+    expect(splitFrame).toContain(SCROLLBAR_TRACK_CHAR);
+    await splitTty.unmount();
+
+    const singleTty = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={60} maxHeightRows={12} onClose={vi.fn()} reader={diffReader} />,
+      { columns: 60, rows: 14 },
+    );
+    const listFrame = await waitForFrame(singleTty.getLastFrame, (f) => f.includes("file-0.ts"));
+    expect(listFrame).toContain(SCROLLBAR_THUMB_CHAR);
+    await act(async () => {
+      singleTty.stdin.write("\r");
+    });
+    const singleDiffFrame = await waitForFrame(singleTty.getLastFrame, (f) => f.includes("diff-added-line-1"));
+    expect(singleDiffFrame).toContain(SCROLLBAR_THUMB_CHAR);
+    expect(singleDiffFrame).toContain(SCROLLBAR_TRACK_CHAR);
+    await singleTty.unmount();
   });
 });

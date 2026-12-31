@@ -15,8 +15,8 @@ import { parseConfigUpdate, parseModeUpdate } from "../acp/session-config.js";
 import { resolveTurnTokens } from "../acp/usage.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
 import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
-import { parseToolCall } from "./tool-call-model.js";
-import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
+import { MAX_TOOL_DISPLAY_CHARS, parseToolCall } from "./tool-call-model.js";
+import { extractSteps, freezeTaskSteps, sanitizeSteps, stepsFromPlanEntries } from "./task-steps.js";
 
 export interface UpdateContext {
   nextEntryId(): string;
@@ -280,15 +280,7 @@ export function releaseHeldEscape(session: SessionState): SessionState {
 }
 
 function safeSteps(steps: TaskStep[] | null): TaskStep[] | null {
-  return (
-    steps?.map((step) => ({
-      ...step,
-      title: cleanTranscriptText(step.title, { scope: "prose" }),
-      ...(step.description !== undefined
-        ? { description: cleanTranscriptText(step.description, { keepLayout: true, scope: "prose" }) }
-        : {}),
-    })) ?? null
-  );
+  return sanitizeSteps(steps, MAX_TOOL_DISPLAY_CHARS);
 }
 
 function safeToolCall(record: ToolCallRecord, existing?: ToolCallRecord): ToolCallRecord {
@@ -386,7 +378,9 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     session.status === "waiting_approval" ? "waiting_approval" : deriveInFlightStatus(toolCalls);
   const steps =
     existing === undefined || existing.name !== updatedRecord.name || u.args !== undefined || u.rawInput !== undefined
-      ? safeSteps(extractSteps(updatedRecord, u))
+      ? updatedRecord.name === "update_steps" && updatedRecord.steps !== undefined
+        ? updatedRecord.steps
+        : safeSteps(extractSteps(updatedRecord, u))
       : null;
   const taskSteps = steps === null ? session.taskSteps : steps.length > 0 ? steps : null;
   return {

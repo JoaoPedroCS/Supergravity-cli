@@ -59,7 +59,7 @@ export function useTerminalLayout({
   activity,
   activeQueueLength,
 }: TerminalLayoutOptions) {
-  useRedraw();
+  useRedraw(terminalModes);
   useSuspendKey(
     terminalModes,
     () => store.listSessions().some((session) => isSessionTurnRunning(session.status)),

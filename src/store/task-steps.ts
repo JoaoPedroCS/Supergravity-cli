@@ -1,6 +1,6 @@
 import type { SessionState, TaskStep, ToolCallRecord } from "../types/acp.js";
 import { isRecord } from "../util/guards.js";
-import { toolInputRecords } from "./tool-call-model.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 
 function mapStatus(status: unknown): TaskStep["status"] {
   if (status === "done" || status === "completed") return "done";
@@ -11,7 +11,7 @@ function mapStatus(status: unknown): TaskStep["status"] {
   return "pending";
 }
 
-function parseStepList(raw: unknown, titleKey: string): TaskStep[] | null {
+export function parseStepList(raw: unknown, titleKey: string): TaskStep[] | null {
   if (!Array.isArray(raw)) return null;
   const steps: TaskStep[] = [];
   for (const item of raw) {
@@ -28,12 +28,47 @@ function parseStepList(raw: unknown, titleKey: string): TaskStep[] | null {
   return steps;
 }
 
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+
+function capStepText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  if (end > 0 && isHighSurrogate(text.charCodeAt(end - 1))) end -= 1;
+  return Buffer.from(text.slice(0, end), "utf16le").toString("utf16le");
+}
+
+export function sanitizeSteps(steps: TaskStep[] | null, maxTextChars?: number): TaskStep[] | null {
+  return (
+    steps?.map((step) => {
+      const title = cleanTranscriptText(step.title, { scope: "prose" });
+      const description =
+        step.description !== undefined
+          ? cleanTranscriptText(step.description, { keepLayout: true, scope: "prose" })
+          : undefined;
+      return {
+        ...step,
+        title: maxTextChars !== undefined ? capStepText(title, maxTextChars) : title,
+        ...(description !== undefined
+          ? { description: maxTextChars !== undefined ? capStepText(description, maxTextChars) : description }
+          : {}),
+      };
+    }) ?? null
+  );
+}
+
 export function extractSteps(toolCall: ToolCallRecord, raw: Record<string, unknown>): TaskStep[] | null {
   if (toolCall.name !== "update_steps") return null;
-  for (const src of toolInputRecords(toolCall, raw)) {
-    if (Array.isArray(src.steps)) {
-      return parseStepList(src.steps, "title");
-    }
+  if (isRecord(raw.args) && Array.isArray(raw.args.steps)) {
+    return parseStepList(raw.args.steps, "title");
+  }
+  if (isRecord(raw.rawInput) && Array.isArray(raw.rawInput.steps)) {
+    return parseStepList(raw.rawInput.steps, "title");
+  }
+  if (toolCall.steps !== undefined) {
+    return toolCall.steps;
+  }
+  if (isRecord(toolCall.rawInput) && toolCall.rawInput !== raw.rawInput && Array.isArray(toolCall.rawInput.steps)) {
+    return parseStepList(toolCall.rawInput.steps, "title");
   }
   return null;
 }

@@ -23,13 +23,16 @@ import { supportsHyperlinks, type LinkRenderOptions } from "./chat-markdown.js";
 import { computeUserBubbleMaxWidth, TranscriptEntryView } from "./ChatEntryView.js";
 import {
   computeVirtualWindow,
+  createMarkdownEstimateCache,
   entryRowOffset,
   extractUnmountedVirtualRows,
   recordMeasuredEntryHeight,
   type EntryHeightCache,
+  type MarkdownEstimateCache,
 } from "./chat-virtual.js";
 import { cellWidth } from "./text-layout.js";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
+import { Scrollbar } from "./Scrollbar.js";
 import type { Match } from "./transcript-search.js";
 import { keyHints } from "./shortcuts.js";
 
@@ -50,6 +53,7 @@ export interface ChatStreamHandle {
   setScroll(anchor: ScrollAnchor | null): void;
   scrollToEntry(entryId: string, line: number): void;
   viewEnd(): { index: number; prefix?: string };
+  contentWidth(): number;
 }
 
 export interface ScrollAnchor {
@@ -207,13 +211,16 @@ export const ChatStream = memo(function ChatStream({
     }),
     [workspaceRoot, hyperlinksEnabled, fileIcons, chatDetail],
   );
+  const outerRef = useRef<DOMElement>(null);
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);
   const headerRef = useRef<DOMElement>(null);
+  const outer = useBoxMetrics(outerRef);
   const viewport = useBoxMetrics(viewportRef);
   const content = useBoxMetrics(contentRef);
   const headerMetrics = useBoxMetrics(headerRef);
   const entryHeightCacheRef = useRef<EntryHeightCache>(new WeakMap());
+  const markdownEstimateCacheRef = useRef<MarkdownEstimateCache>(createMarkdownEstimateCache());
 
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
   const lastUserEntryId = visibleTranscriptEntries.findLast((entry) => entry.role === "user")?.id;
@@ -227,22 +234,97 @@ export const ChatStream = memo(function ChatStream({
   const { stdout } = useStdout();
   const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
   const stdoutRows = (stdout as { rows?: number } | undefined)?.rows ?? 24;
-  const contentWidth =
-    columns !== undefined && columns > 0
-      ? columns
-      : viewport.hasMeasured && viewport.width > 0
-        ? viewport.width
-        : stdoutColumns;
-  const viewportHeight = viewport.hasMeasured && viewport.height > 0 ? viewport.height : stdoutRows;
+  const outerWidth =
+    columns !== undefined && columns > 0 ? columns : outer.hasMeasured && outer.width > 0 ? outer.width : stdoutColumns;
+  const outerHeight = outer.hasMeasured && outer.height > 0 ? outer.height : stdoutRows;
+  const viewportHeight = viewport.hasMeasured && viewport.height > 0 ? viewport.height : outerHeight;
   const headerRows = headerNode && headerMetrics.hasMeasured ? headerMetrics.height : 0;
-  const maxUserWidth = computeUserBubbleMaxWidth(contentWidth);
   const maxScroll = Math.max(0, content.height - viewport.height);
-  const maxScrollRef = useRef(maxScroll);
-  maxScrollRef.current = maxScroll;
   const offsetTop = pinnedTop === null ? maxScroll : Math.min(pinnedTop, maxScroll);
+  const rowsBelow = maxScroll - offsetTop;
+  const canReservePillRow = outerHeight > MIN_VISIBLE_CHAT_ROWS;
+  const showScrollPill = rowsBelow > 0 && canReservePillRow;
+  const tooShort = viewport.hasMeasured && viewport.height < MIN_VISIBLE_CHAT_ROWS && maxScroll > 0;
+  const squeezed = viewport.hasMeasured && (viewport.height === 0 || tooShort);
+  const scrollbarLayoutToken = useMemo(
+    () => ({
+      outerWidth,
+      outerHeight,
+      headerRows,
+      visibleTranscriptEntries,
+      visibleActiveTurn,
+      chatDetail,
+      fileIcons,
+      hideTrailingChoices,
+      workspaceRoot,
+      hyperlinksEnabled: linkOptions.hyperlinksEnabled,
+      transcriptExpanded,
+      expansionOverrides,
+    }),
+    [
+      outerWidth,
+      outerHeight,
+      headerRows,
+      visibleTranscriptEntries,
+      visibleActiveTurn,
+      chatDetail,
+      fileIcons,
+      hideTrailingChoices,
+      workspaceRoot,
+      linkOptions.hyperlinksEnabled,
+      transcriptExpanded,
+      expansionOverrides,
+    ],
+  );
+  const scrollbarLatchRef = useRef<{ token: object; reserved: boolean }>({
+    token: scrollbarLayoutToken,
+    reserved: false,
+  });
+  const committedScrollbarRef = useRef<{ token: object; reserved: boolean } | null>(null);
+  if (scrollbarLatchRef.current.token !== scrollbarLayoutToken) {
+    scrollbarLatchRef.current = { token: scrollbarLayoutToken, reserved: false };
+  }
+  const lastShowScrollbarRef = useRef(false);
+  const measuredScrollbar =
+    outerWidth >= 4 && viewport.hasMeasured && viewport.height > 0 && content.height > viewport.height && !tooShort;
+  if (
+    measuredScrollbar &&
+    !squeezed &&
+    committedScrollbarRef.current !== null &&
+    committedScrollbarRef.current.token === scrollbarLayoutToken &&
+    !committedScrollbarRef.current.reserved
+  ) {
+    scrollbarLatchRef.current.reserved = true;
+  }
+  const showScrollbar = squeezed
+    ? lastShowScrollbarRef.current
+    : measuredScrollbar || (outerWidth >= 4 && scrollbarLatchRef.current.reserved);
+  lastShowScrollbarRef.current = showScrollbar;
+  const contentWidth = showScrollbar ? Math.max(1, outerWidth - 1) : outerWidth;
+  useLayoutEffect(() => {
+    committedScrollbarRef.current = { token: scrollbarLayoutToken, reserved: showScrollbar };
+  });
+  const contentWidthRef = useRef(contentWidth);
+  contentWidthRef.current = contentWidth;
+  const maxUserWidth = computeUserBubbleMaxWidth(contentWidth);
+  const scrollStateRef = useRef({
+    pinnedTop,
+    offsetTop,
+    maxScroll,
+    contentHeight: content.height,
+    outerHeight,
+    canReservePillRow,
+  });
+  scrollStateRef.current = {
+    pinnedTop,
+    offsetTop,
+    maxScroll,
+    contentHeight: content.height,
+    outerHeight,
+    canReservePillRow,
+  };
   const liveOffsetRef = useRef(offsetTop);
   liveOffsetRef.current = offsetTop;
-  const rowsBelow = maxScroll - offsetTop;
   const [pinnedTranscript, setPinnedTranscript] = useState<{
     entryCount: number;
     activeTurn: TranscriptEntry | null;
@@ -271,11 +353,24 @@ export const ChatStream = memo(function ChatStream({
       if (events.length === 0) {
         return;
       }
-      const limit = maxScrollRef.current;
-      let next = Math.min(liveOffsetRef.current, limit);
+      const state = scrollStateRef.current;
+      const scrolledViewport = state.canReservePillRow ? state.outerHeight - 1 : state.outerHeight;
+      let pinned = state.pinnedTop !== null;
+      let limit = pinned ? state.maxScroll : Math.max(0, state.contentHeight - scrolledViewport);
+      let next = pinned ? Math.min(liveOffsetRef.current, limit) : limit;
       for (const dir of events) {
+        if (!pinned) {
+          if (dir !== "up" || state.maxScroll <= 0) {
+            continue;
+          }
+          pinned = true;
+          limit = Math.max(0, state.contentHeight - scrolledViewport);
+          next = Math.max(0, limit - MOUSE_WHEEL_STEP);
+          continue;
+        }
         next = dir === "up" ? Math.max(0, next - MOUSE_WHEEL_STEP) : Math.min(limit, next + MOUSE_WHEEL_STEP);
       }
+      if (!pinned) return;
       liveOffsetRef.current = next;
       setPinnedTop(next >= limit ? null : next);
     });
@@ -295,6 +390,7 @@ export const ChatStream = memo(function ChatStream({
       fileIcons,
       holdLastEntry,
       cache: entryHeightCacheRef.current,
+      markdownCache: markdownEstimateCacheRef.current,
       workspaceRoot,
       hyperlinksEnabled: linkOptions.hyperlinksEnabled,
       transcriptExpanded,
@@ -349,6 +445,9 @@ export const ChatStream = memo(function ChatStream({
       anchoredLayoutKeyRef.current = layoutKey;
       return;
     }
+    if (squeezed) {
+      return;
+    }
     const laidOut = Math.round(contentNode.yogaNode?.getComputedWidth() ?? 0) === contentWidth;
     const anchor = scrollAnchorRef.current;
     if (anchoredLayoutKeyRef.current !== layoutKey) {
@@ -386,13 +485,14 @@ export const ChatStream = memo(function ChatStream({
     },
     viewEnd() {
       if (pinnedTop === null) return { index: visibleTranscriptEntries.length };
-      const end = offsetTop + viewportHeight - 2;
+      const end = offsetTop + viewportHeight - 1;
       const last = anchorAt(end);
       if (!last) return { index: -1 };
       const index = virtualWindow.startIndex + mounted.findIndex((entry) => entry.id === last.entryId);
       const rows = extractContentRowsFromViewport(viewportRef.current, end - last.rowOffset, end);
       return { index, prefix: joinedRows(rows).joined.toLowerCase() };
     },
+    contentWidth: () => contentWidthRef.current,
   }));
 
   const matchEntryId = match?.entryId;
@@ -437,7 +537,6 @@ export const ChatStream = memo(function ChatStream({
     setJump(null);
   });
 
-  const tooShort = viewport.hasMeasured && viewport.height < MIN_VISIBLE_CHAT_ROWS && maxScroll > 0;
   const maskedRows = tooShort ? viewport.height : orphanBubbleRows;
 
   useEffect(() => {
@@ -558,11 +657,20 @@ export const ChatStream = memo(function ChatStream({
       if (!key.pageUp && !key.pageDown) {
         return;
       }
-      const page = Math.max(1, viewport.height - 2);
       if (key.pageUp) {
+        if (pinnedTop === null) {
+          if (maxScroll <= 0) return;
+          const scrolledViewport = canReservePillRow ? outerHeight - 1 : outerHeight;
+          const scrolledMax = Math.max(0, content.height - scrolledViewport);
+          const page = Math.max(1, scrolledViewport - 2);
+          setPinnedTop(Math.max(0, Math.min(maxScroll - 1, scrolledMax - page)));
+          return;
+        }
+        const page = Math.max(1, viewport.height - 2);
         setPinnedTop(Math.max(0, offsetTop - page));
         return;
       }
+      const page = Math.max(1, viewport.height - 2);
       const nextTop = offsetTop + page;
       setPinnedTop(nextTop >= maxScroll ? null : nextTop);
     },
@@ -570,85 +678,96 @@ export const ChatStream = memo(function ChatStream({
   );
 
   return (
-    <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden">
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden">
-        <Box
-          ref={viewportRef}
-          flexDirection="column"
-          flexGrow={1}
-          flexShrink={1}
-          minHeight={0}
-          overflow="hidden"
-          contentOffsetY={offsetTop}
-        >
-          <Box ref={contentRef} flexDirection="column" flexShrink={0}>
-            {headerNode ? (
-              <Box ref={headerRef} flexDirection="column" flexShrink={0}>
-                {headerNode}
-              </Box>
-            ) : null}
-            {virtualWindow.topSpacerRows > 0 ? <Box height={virtualWindow.topSpacerRows} flexShrink={0} /> : null}
-            {visibleEntries.map((entry, offset) => {
-              const index = virtualWindow.startIndex + offset;
-              return (
+    <Box ref={outerRef} flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden">
+      <Box flexDirection="row" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden">
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden">
+          <Box
+            ref={viewportRef}
+            flexDirection="column"
+            flexGrow={1}
+            flexShrink={1}
+            minHeight={0}
+            overflow="hidden"
+            contentOffsetY={offsetTop}
+          >
+            <Box ref={contentRef} flexDirection="column" flexShrink={0}>
+              {headerNode ? (
+                <Box ref={headerRef} flexDirection="column" flexShrink={0}>
+                  {headerNode}
+                </Box>
+              ) : null}
+              {virtualWindow.topSpacerRows > 0 ? <Box height={virtualWindow.topSpacerRows} flexShrink={0} /> : null}
+              {visibleEntries.map((entry, offset) => {
+                const index = virtualWindow.startIndex + offset;
+                return (
+                  <TranscriptEntryView
+                    key={entry.id}
+                    entry={entry}
+                    stripChoices={
+                      entry.hideNumberedChoices === true ||
+                      (holdLastEntry && index === visibleTranscriptEntries.length - 1)
+                    }
+                    linkOptions={linkOptions}
+                    clock={clock}
+                    maxUserWidth={entry.role === "user" ? maxUserWidth : undefined}
+                    contentWidth={contentWidth}
+                    transcriptExpanded={expanded(entry)}
+                    matchBlock={match?.entryId === entry.id ? match.block : undefined}
+                    matchRef={matchRef}
+                  />
+                );
+              })}
+              {virtualWindow.bottomSpacerRows > 0 ? (
+                <Box height={virtualWindow.bottomSpacerRows} flexShrink={0} />
+              ) : null}
+              {visibleActiveTurn ? (
                 <TranscriptEntryView
-                  key={entry.id}
-                  entry={entry}
-                  stripChoices={
-                    entry.hideNumberedChoices === true ||
-                    (holdLastEntry && index === visibleTranscriptEntries.length - 1)
-                  }
+                  key={visibleActiveTurn.id}
+                  entry={visibleActiveTurn}
+                  stripChoices={hideTrailingChoices || visibleActiveTurn.hideNumberedChoices === true}
+                  isStreaming={true}
                   linkOptions={linkOptions}
                   clock={clock}
-                  maxUserWidth={entry.role === "user" ? maxUserWidth : undefined}
+                  maxUserWidth={visibleActiveTurn.role === "user" ? maxUserWidth : undefined}
                   contentWidth={contentWidth}
-                  transcriptExpanded={expanded(entry)}
-                  matchBlock={match?.entryId === entry.id ? match.block : undefined}
+                  transcriptExpanded={expanded(visibleActiveTurn)}
+                  matchBlock={match?.entryId === visibleActiveTurn.id ? match.block : undefined}
                   matchRef={matchRef}
                 />
-              );
-            })}
-            {virtualWindow.bottomSpacerRows > 0 ? <Box height={virtualWindow.bottomSpacerRows} flexShrink={0} /> : null}
-            {visibleActiveTurn ? (
-              <TranscriptEntryView
-                key={visibleActiveTurn.id}
-                entry={visibleActiveTurn}
-                stripChoices={hideTrailingChoices || visibleActiveTurn.hideNumberedChoices === true}
-                isStreaming={true}
-                linkOptions={linkOptions}
-                clock={clock}
-                maxUserWidth={visibleActiveTurn.role === "user" ? maxUserWidth : undefined}
-                contentWidth={contentWidth}
-                transcriptExpanded={expanded(visibleActiveTurn)}
-                matchBlock={match?.entryId === visibleActiveTurn.id ? match.block : undefined}
-                matchRef={matchRef}
-              />
-            ) : null}
+              ) : null}
+            </Box>
           </Box>
+          {maskedRows > 0 ? (
+            <Box position="absolute" top={0} left={0} width="100%" flexDirection="column">
+              {Array.from({ length: maskedRows }, (_, row) => (
+                <Text key={row}>{" ".repeat(contentWidth)}</Text>
+              ))}
+            </Box>
+          ) : null}
+          {showMark ? (
+            <Box position="absolute" top={markRow} left={0}>
+              <Text bold>▶</Text>
+            </Box>
+          ) : null}
+          {[...selectionSlices, ...highlight].map((slice) => (
+            <Box key={`sel-${slice.row}`} position="absolute" top={slice.row} left={slice.col}>
+              <Text inverse>{slice.text}</Text>
+            </Box>
+          ))}
         </Box>
-        {maskedRows > 0 ? (
-          <Box position="absolute" top={0} left={0} width="100%" flexDirection="column">
-            {Array.from({ length: maskedRows }, (_, row) => (
-              <Text key={row}>{" ".repeat(contentWidth)}</Text>
-            ))}
-          </Box>
+        {showScrollbar ? (
+          tooShort || !measuredScrollbar ? (
+            <Box width={1} flexShrink={0} />
+          ) : (
+            <Scrollbar total={content.height} viewport={viewport.height} offset={offsetTop} />
+          )
         ) : null}
-        {showMark ? (
-          <Box position="absolute" top={markRow} left={0}>
-            <Text bold>▶</Text>
-          </Box>
-        ) : null}
-        {[...selectionSlices, ...highlight].map((slice) => (
-          <Box key={`sel-${slice.row}`} position="absolute" top={slice.row} left={slice.col}>
-            <Text inverse>{slice.text}</Text>
-          </Box>
-        ))}
       </Box>
-      {rowsBelow > 0 && !tooShort ? (
-        <Box position="absolute" bottom={0} left={0} width="100%" height={1}>
+      {showScrollPill ? (
+        <Box height={1} flexShrink={0} width="100%" overflow="hidden">
           <Text wrap="truncate">
             <Text inverse>{scrollHint}</Text>
-            {" ".repeat(Math.max(0, contentWidth - cellWidth(scrollHint)))}
+            {" ".repeat(Math.max(0, outerWidth - cellWidth(scrollHint)))}
           </Text>
         </Box>
       ) : null}

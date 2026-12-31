@@ -10,7 +10,10 @@ import {
   scanFences,
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
+  updateIncrementalMarkdown,
   type FenceSegment,
+  type IncrementalMarkdownState,
+  type KeyedMarkdownBlock,
   type LinkRenderOptions,
   type MarkdownBlock,
   type TextSegment,
@@ -26,7 +29,10 @@ export {
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
   supportsHyperlinks,
+  updateIncrementalMarkdown,
   type FenceSegment,
+  type IncrementalMarkdownState,
+  type KeyedMarkdownBlock,
   type LinkRenderOptions,
   type MarkdownBlock,
   type TextSegment,
@@ -34,7 +40,7 @@ export {
 
 function renderSegments(
   segments: readonly TextSegment[],
-  linkOptions: LinkRenderOptions,
+  linkOptions: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
   semantic: SemanticPalette,
 ): React.ReactNode {
   return segments.map((seg, i) => {
@@ -72,7 +78,7 @@ function renderSegments(
 export function renderInlineLine(
   line: string,
   keyPrefix: string,
-  linkOptions: LinkRenderOptions,
+  linkOptions: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
   semantic: SemanticPalette,
 ): React.JSX.Element {
   const parsed = classifyMarkdownLine(line);

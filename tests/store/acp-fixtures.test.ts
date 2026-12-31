@@ -216,6 +216,18 @@ describe("task steps parsing", () => {
     const steps = extractSteps(rec(name), raw);
     expect(steps === null ? null : steps.map((s) => s.title)).toEqual(titles);
   });
+
+  it("preserves parsed steps on a record after oversized rawInput is omitted", () => {
+    const parsed = parseToolCall({
+      toolCallId: "s-huge",
+      name: "update_steps",
+      rawInput: { steps: [{ title: "Keep me", status: "in_progress", description: "x".repeat(70_000) }] },
+    });
+    expect(parsed.rawInput).toBeUndefined();
+    expect(parsed.rawInputOmitted).toBe(true);
+    expect(parsed.hasValidSteps).toBe(true);
+    expect(extractSteps(parsed, {})).toMatchObject([{ title: "Keep me", status: "in_progress" }]);
+  });
 });
 
 describe("task steps in the store", () => {

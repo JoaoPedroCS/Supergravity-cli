@@ -145,6 +145,7 @@ export type DriverEvent =
       summary?: string;
       exitCode?: number;
       rawInput?: unknown;
+      rawInputOmitted?: true;
       status: ToolCallStatus;
     })
   | (DriverEventBase & {
@@ -579,6 +580,7 @@ export function syncSessionSnapshot(
           ...(tc.summary ? { summary: tc.summary } : {}),
           ...(tc.exitCode !== undefined ? { exitCode: tc.exitCode } : {}),
           ...(tc.rawInput !== undefined ? { rawInput: tc.rawInput } : {}),
+          ...(tc.rawInputOmitted ? { rawInputOmitted: true } : {}),
           status: tc.status,
         });
       }

@@ -5,8 +5,8 @@ import type { MascotState } from "../types/acp.js";
 import { AnimationClock, sharedAnimationClock, useAnimationTick } from "../ui/animation-clock.js";
 import { getAbsoluteBoxRect, isClickInsideRect } from "../ui/layout-rect.js";
 import { subscribeSgrMouse } from "../ui/mouse-events.js";
-import { extractSgrMouseClicks, supportsTruecolor } from "../ui/terminal.js";
-import { ThemeProvider, useTheme } from "../ui/theme.js";
+import { extractSgrMouseClicks } from "../ui/terminal.js";
+import { resolveModelTheme, ThemeProvider, useTheme } from "../ui/theme.js";
 import {
   MODEL_BIG_COLS,
   MODEL_NORMAL_COLS,
@@ -133,11 +133,16 @@ export function CustomOrchestratorBigArt({
   const theme = useTheme();
   const colorDisabled = theme.colorMode === "none";
   const orchestratorSpec = useMemo(() => resolveModelSpec("orchestrator"), []);
-  const arrowColor = colorDisabled
-    ? undefined
-    : theme.supportsTint
-      ? orchestratorSpec.accentHex
-      : orchestratorSpec.ansi16;
+  const orchestratorTheme = useMemo(
+    () =>
+      resolveModelTheme("orchestrator", undefined, {
+        colorMode: theme.colorMode,
+        background: theme.background,
+        colorblind: theme.colorblind,
+      }),
+    [theme.colorMode, theme.background, theme.colorblind],
+  );
+  const arrowColor = colorDisabled ? undefined : orchestratorTheme.accent;
 
   if (columns !== undefined && columns < CUSTOM_ORCH_SMALL_MIN_COLS) {
     return (
@@ -265,10 +270,9 @@ function SingleModelArt({
 
   const modelSpec = useMemo(() => resolveModelSpec(modelId), [modelId]);
   const spec = useMemo(() => tileSpecFromModelSpec(modelSpec), [modelSpec]);
-  const truecolorSupported = useMemo(() => supportsTruecolor(), []);
   const effectiveSize = resolveEffectiveSize(size, columns);
 
-  const staticAccent = colorDisabled ? undefined : theme.supportsTint ? spec.accentHex : theme.accent;
+  const staticAccent = colorDisabled ? undefined : theme.accent;
   const pulsedAccent = colorDisabled
     ? undefined
     : shouldAnimate && theme.shimmerPalette.length > 0
@@ -276,14 +280,21 @@ function SingleModelArt({
       : staticAccent;
   const staticSymbolFg = colorDisabled
     ? undefined
-    : theme.supportsTint
-      ? (spec.symbolHex ?? spec.secondaryHex ?? spec.accentHex)
-      : theme.accent;
+    : theme.background === "light"
+      ? theme.accent
+      : theme.supportsTint
+        ? (spec.symbolHex ?? spec.secondaryHex ?? theme.accent)
+        : theme.accent;
   const symbolFg =
     !colorDisabled && shouldAnimate && theme.shimmerPalette.length > 0
       ? theme.shimmerPalette[tick % theme.shimmerPalette.length]
       : staticSymbolFg;
-  const bgColor = !colorDisabled && theme.supportsTint ? spec.bgHex : undefined;
+  const bgColor =
+    !colorDisabled && theme.supportsTint
+      ? theme.background === "light"
+        ? theme.semantic.surfaceCode
+        : spec.bgHex
+      : undefined;
   const railChar = colorDisabled ? "|" : "▎";
 
   if (effectiveSize === "symbol") {
@@ -357,15 +368,16 @@ function SingleModelArt({
     );
   }
 
-  const bigMode: ModelArtColorMode = colorDisabled ? "none" : truecolorSupported ? "truecolor" : "ansi256";
+  const bigMode: ModelArtColorMode = theme.colorMode === "truecolor" ? "truecolor" : "none";
   const isHighEffort = effort === "high" || effort === "xhigh" || effort === "max";
   const frameIndex = shouldAnimate ? (isHighEffort ? tick % 4 : tick % 2) : 0;
   const lines = getModelBigArtLines(modelSpec.artKey, bigMode, frameIndex);
+  const monochromeTint = theme.colorMode === "ansi16" ? pulsedAccent : undefined;
 
   return (
     <Box ref={boxRef} flexDirection="column" flexShrink={0}>
       {lines.map((line, index) => (
-        <Text key={index} wrap="truncate">
+        <Text key={index} color={monochromeTint} wrap="truncate">
           {line}
         </Text>
       ))}

@@ -152,6 +152,7 @@ const LAYOUT_UI_FILES = new Set([
   "src/ui/Header.tsx",
   "src/ui/Footer.tsx",
   "src/ui/ChatStream.tsx",
+  "src/ui/Scrollbar.tsx",
   "src/ui/prompt-window.tsx",
   "src/ui/PromptInput.tsx",
   "src/ui/PromptDropdown.tsx",

@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import v8 from "node:v8";
+import vm from "node:vm";
 import React, { act } from "react";
 import fc from "fast-check";
 import stringWidth from "string-width";
@@ -35,12 +37,25 @@ import {
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
 import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
-import { formatInlineLineText, parseInlineSegments, splitMarkdownBlocks } from "../../src/ui/chat-markdown.js";
+import {
+  formatInlineLineText,
+  parseInlineSegments,
+  splitMarkdownBlocks,
+  updateIncrementalMarkdown,
+  type IncrementalMarkdownState,
+  type MarkdownBlock,
+} from "../../src/ui/chat-markdown.js";
 import { cleanTranscriptText } from "../../src/util/terminal-text.js";
 import { markdownDocArb, PROPERTY_RUNS, PROPERTY_SEED } from "../helpers/terminal-text-arb.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
 import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
-import { computeVirtualWindow, estimateEntryRows, extractUnmountedVirtualRows } from "../../src/ui/chat-virtual.js";
+import {
+  computeVirtualWindow,
+  createMarkdownEstimateCache,
+  estimateEntryRows,
+  extractUnmountedVirtualRows,
+  iterateTranscriptPlainLines,
+} from "../../src/ui/chat-virtual.js";
 import {
   clipContentSelectionToViewport,
   extractSelectedText,
@@ -56,9 +71,18 @@ import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { getModelPaletteEntry, ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { createSessionState, SessionStore } from "../../src/store/session-store.js";
+import { parseToolCall } from "../../src/store/tool-call-model.js";
+import { COMMAND_LOSS_TEXT, OUTPUT_LOSS_TEXT } from "../../src/ui/tool-output.js";
+import { buildBalancedRenderItems } from "../../src/ui/transcript-groups.js";
 import { absPath, sid } from "../helpers/ids.js";
 import { type ChatDetail } from "../../src/store/local-config.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
+import {
+  computeScrollbarGeometry,
+  SCROLLBAR_THUMB_CHAR,
+  SCROLLBAR_TRACK_CHAR,
+  Scrollbar,
+} from "../../src/ui/Scrollbar.js";
 
 type Instance = ReturnType<typeof render>;
 type ChatStreamProps = React.ComponentProps<typeof ChatStream>;
@@ -469,6 +493,24 @@ describe("ChatStream", () => {
       inst.rerender(view(assistantEntry({ id: "a1", text: "streamed reply\nline two\nline three" })));
     });
     expect(frameOf(inst)).toContain("line three");
+
+    const fourRowLines = Array.from({ length: 9 }, (_, i) => `L${String(i + 1).padStart(2, "0")}`).join("\n");
+    const fourRow = await mount(
+      React.createElement(
+        Box,
+        { height: 4, width: 40, flexDirection: "column" },
+        React.createElement(ChatStream, {
+          entries: [assistantEntry({ id: "four-row", text: fourRowLines })],
+          activeTurn: null,
+          hideTrailingChoices: false,
+          columns: 40,
+        }),
+      ),
+    );
+    expect(frameOf(fourRow)).toContain("L07");
+    expect(frameOf(fourRow)).not.toContain("L06");
+    await press(fourRow, PAGE_UP);
+    expect(await until(fourRow, (f) => /↓ \d+ more lines/.test(f))).toContain("L06");
   });
 
   it.each([
@@ -1616,6 +1658,30 @@ describe("virtual rows and height estimates", () => {
       props: { chatDetail: "balanced" as const },
       copied: /Thought[\s\S]*Done\.[\s\S]*Explored 1 file \(a\.ts\)[\s\S]*Ran 1 command \(npm test\)/,
     },
+    {
+      name: "expanded checklist with empty steps block omitted",
+      entry: assistantEntry({
+        id: "exp-steps",
+        text: "Finished.",
+        blocks: [
+          { kind: "thought", text: "Checking plan" },
+          { kind: "steps", steps: [] },
+          {
+            kind: "steps",
+            steps: Array.from({ length: 14 }, (_, idx) => ({
+              title: `Task ${idx + 1}`,
+              status: idx < 3 ? ("done" as const) : idx === 3 ? ("in_progress" as const) : ("pending" as const),
+            })),
+          },
+          { kind: "text", text: "Finished." },
+        ],
+        toolCalls: [readCall, execCall],
+      }),
+      width: 60,
+      extra: { chatDetail: "detailed", transcriptExpanded: true },
+      props: { chatDetail: "detailed" as const, transcriptExpanded: true },
+      copied: /Tasks 3\/14[\s\S]*Task 4[\s\S]*Finished\./,
+    },
   ])(
     "unmounted rows match the mounted render: $name",
     async ({ entry, width, extra, props, copied, notCopied, alsoShown }) => {
@@ -2049,6 +2115,109 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
     expect(colored[1]?.[0]).toEqual({ kind: "comment", text: "   comment */" });
     expect(colored[1]).toContainEqual({ kind: "keyword", text: "const" });
     expect(tokenizeCodeLines(lines, "ts", "none")[1]).toEqual([{ kind: "plain", text: lines[1] }]);
+  });
+
+  it("renders fenced code blocks with full-width truecolor surface geometry, clean ANSI-16/NO_COLOR parity, and exact row/copy/plain parity", () => {
+    withChalkColor();
+    const codeText = [
+      "```ts",
+      "const msg = 'hi'; // note",
+      "",
+      "const wide = '你好世界';",
+      "const veryLongIdentifierName = computeSomething(alpha, beta);",
+      "```",
+    ].join("\n");
+    const entry = assistantEntry({ id: "code-surface-1", text: codeText });
+    const contentWidth = 34;
+
+    const renderMode = (colorMode: ColorMode, background: "dark" | "light" = "dark") =>
+      renderToString(
+        <ThemeProvider modelId="gemini-4-neon" colorMode={colorMode} background={background}>
+          <Box width={contentWidth} flexDirection="column">
+            <FormattedMarkdown
+              text={codeText}
+              contentWidth={contentWidth}
+              linkOptions={{ hyperlinksEnabled: false, fileIcons: "unicode", chatDetail: "detailed" }}
+            />
+          </Box>
+        </ThemeProvider>,
+        { columns: contentWidth },
+      );
+
+    const truecolorDark = renderMode("truecolor", "dark");
+    const truecolorLight = renderMode("truecolor", "light");
+    const ansi16 = renderMode("ansi16", "dark");
+    const noColor = renderMode("none", "dark");
+
+    const renderedLines = stripAnsi(truecolorDark).split("\n");
+    const lightLines = stripAnsi(truecolorLight).split("\n");
+    const ansiLines = stripAnsi(ansi16).split("\n");
+    const noColorLines = stripAnsi(noColor).split("\n");
+    expect(renderedLines.length).toBe(lightLines.length);
+    expect(renderedLines.length).toBe(ansiLines.length);
+    expect(renderedLines.length).toBe(noColorLines.length);
+    const trimmedNoColor = noColorLines.map((line) => line.trimEnd());
+    expect(renderedLines.map((line) => line.trimEnd())).toEqual(trimmedNoColor);
+    expect(lightLines.map((line) => line.trimEnd())).toEqual(trimmedNoColor);
+    expect(ansiLines.map((line) => line.trimEnd())).toEqual(trimmedNoColor);
+    expect(noColor).toBe(stripAnsi(noColor));
+    expect(renderedLines.some((line) => line.includes("const msg = 'hi'; // note"))).toBe(true);
+    expect(renderedLines.some((line) => line.includes("const wide = '你好世界';"))).toBe(true);
+    for (const line of renderedLines) {
+      expect(cellWidthOf(line)).toBe(contentWidth);
+    }
+    for (const line of lightLines) {
+      expect(cellWidthOf(line)).toBe(contentWidth);
+    }
+    expect(ansiLines.some((line) => cellWidthOf(line) < contentWidth)).toBe(true);
+    expect(noColorLines.some((line) => cellWidthOf(line) < contentWidth)).toBe(true);
+    expect(
+      estimateEntryRows(entry, contentWidth + 2, {
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        stripChoices: false,
+      }),
+    ).toBe(renderedLines.length + 1);
+
+    const copyRef = React.createRef<DOMElement>();
+    const copyInst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor" background="dark">
+        <Box ref={copyRef} width={contentWidth} flexDirection="column">
+          <FormattedMarkdown
+            text={codeText}
+            contentWidth={contentWidth}
+            linkOptions={{ hyperlinksEnabled: false, fileIcons: "unicode", chatDetail: "detailed" }}
+          />
+        </Box>
+      </ThemeProvider>,
+    );
+    try {
+      const copiedRows = extractVisibleLinesFromViewport(copyRef.current);
+      expect(copiedRows.length).toBe(renderedLines.length);
+      expect(copiedRows.every((line) => line === line.trimEnd())).toBe(true);
+      expect(copiedRows.some((line) => line.includes("const msg = 'hi'; // note"))).toBe(true);
+      expect(copiedRows.some((line) => line.includes("const wide = '你好世界';"))).toBe(true);
+    } finally {
+      copyInst.unmount();
+    }
+
+    const plainOutput = Array.from(
+      iterateTranscriptPlainLines([entry], {
+        width: contentWidth + 2,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+      }),
+    );
+    const msgPlainLine = plainOutput.find((line) => line.includes("const msg = 'hi'; // note"));
+    expect(msgPlainLine).toBeDefined();
+    expect(msgPlainLine).toBe(msgPlainLine!.trimEnd());
+    expect(cellWidthOf(msgPlainLine!)).toBeLessThan(contentWidth);
+    expect(plainOutput.every((line) => !line.endsWith("  "))).toBe(true);
+
+    const searchMatches = findTranscriptMatches([entry], "// note", "text");
+    expect(searchMatches).toHaveLength(1);
+    expect(searchMatches[0]?.offset).toBe(18);
+    expect(findTranscriptMatches([entry], "const wide", "text")).toMatchObject([{ line: 2, offset: 0 }]);
   });
 
   it.each([
@@ -2897,6 +3066,37 @@ describe("failure reasons under tool rows", () => {
     expect(frame).toContain("… (output too long: middle not kept)");
   });
 
+  it("falls back to resultText when oversized raw output is blank", async () => {
+    const parsedBlank = parseToolCall({
+      toolCallId: "blank-65537",
+      name: "run_command",
+      title: "Run",
+      kind: "execute",
+      status: "completed",
+      rawOutput: { output: " ".repeat(65_537), exit_code: 1 },
+      content: [{ type: "content", content: { type: "text", text: "useful error" } }],
+    });
+    expect(parsedBlank.outputText).toBeUndefined();
+    expect(parsedBlank.outputTextCut).toBeUndefined();
+
+    const blankRecord = {
+      ...failedRead,
+      toolCallId: "blank-cut",
+      outputText: " ".repeat(65_536),
+      outputTextCut: 32_768,
+      resultText: "useful error",
+    };
+    const entry = assistantEntry({ text: "Failed.", toolCalls: [parsedBlank, blankRecord] });
+    const inst = await chat(
+      { entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 80 },
+      { width: 80, height: 40 },
+      "none",
+    );
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame.match(/useful error/g)).toHaveLength(2);
+    expect(frame).not.toContain("… (output too long: middle not kept)");
+  });
+
   it("strips terminal controls from failed command output", () => {
     const failedRun = {
       toolCallId: "r",
@@ -2917,6 +3117,83 @@ describe("failure reasons under tool rows", () => {
     expect(frame).toContain("FAIL");
     expect(frame).toContain("link");
     expect(frame).not.toMatch(/[\u001b\u009b]/);
+  });
+
+  it("shares ingested bounds and loss markers across preview, balanced summary, /view, search and unmounted copy", () => {
+    const parsed = parseToolCall({
+      toolCallId: "tc-huge-io",
+      name: "run_command",
+      title: "Build",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: `echo cmd-head\n${"c".repeat(70_000)}\necho cmd-tail`, extra: "z".repeat(70_000) },
+      rawOutput: {
+        output: `Command exited with code 1.\nCommand output:\nhead-line\n${"😀".repeat(40_000)}\ntail-needle`,
+        exit_code: 1,
+      },
+    });
+    expect(parsed.rawInput).toBeUndefined();
+    expect(parsed.rawInputOmitted).toBe(true);
+    expect(parsed.rawOutput).toBeUndefined();
+
+    const entry = assistantEntry({ text: "Failed.", toolCalls: [parsed] });
+    const previewFrame = renderChat({ entries: [entry], chatDetail: "detailed", transcriptExpanded: true });
+    expect(previewFrame).toContain("echo cmd-head");
+    expect(previewFrame).toContain(COMMAND_LOSS_TEXT);
+    expect(previewFrame).toContain("head-line");
+    expect(previewFrame).toContain("tail-needle");
+    expect(previewFrame).toContain(OUTPUT_LOSS_TEXT);
+
+    const docTexts = buildToolCallDocument(parsed).map((line) => line.text);
+    expect(docTexts).toContain("$ echo cmd-head");
+    expect(docTexts).toContain(COMMAND_LOSS_TEXT);
+    expect(docTexts).toContain("  echo cmd-tail");
+    expect(docTexts).toContain("head-line");
+    expect(docTexts).toContain(OUTPUT_LOSS_TEXT);
+    expect(docTexts).toContain("tail-needle");
+
+    const matches = findTranscriptMatches([entry], "tail-needle", "text");
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.part).toBe("output");
+    expect(docTexts[matches[0]!.line]).toBe("tail-needle");
+
+    const balancedOk = parseToolCall({
+      toolCallId: "tc-bal-cmd",
+      name: "run_command",
+      title: "Run",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: "npm run lint", pad: "x".repeat(70_000) },
+      rawOutput: { output: "ok", exit_code: 0 },
+    });
+    const balancedItems = buildBalancedRenderItems(assistantEntry({ text: "Done.", toolCalls: [balancedOk] }), {
+      isStreaming: false,
+      stripChoices: false,
+    });
+    expect(balancedItems.some((item) => item.kind === "action_group" && item.summary.includes("npm run lint"))).toBe(
+      true,
+    );
+
+    const unmounted = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 20,
+        headerRows: 0,
+        width: 80,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+        transcriptExpanded: true,
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      2000,
+    );
+    const copied = [...unmounted.values()].map((line) => line.text).join("\n");
+    expect(copied).toContain("head-line");
+    expect(copied).toContain(OUTPUT_LOSS_TEXT);
+    expect(copied).toContain("tail-needle");
   });
 });
 
@@ -3166,12 +3443,105 @@ describe("transcript viewport and markdown", () => {
       instance.stdin.write("\u001b[5~");
       await tick();
     });
-    expect(instance.lastFrame() ?? "").toContain("↓ 8 more lines");
+    expect(instance.lastFrame() ?? "").toContain("↓ 7 more lines");
     await act(async () => {
       instance.stdin.write("\u001b[5~");
       await tick();
     });
-    expect(instance.lastFrame() ?? "").toContain("↓ 16 more lines");
+    expect(instance.lastFrame() ?? "").toContain("↓ 14 more lines");
+  });
+
+  it("renders a proportional scrollbar, keeps drag-selection offsets clean, and does not occlude the last visible row above the scroll pill", async () => {
+    expect(computeScrollbarGeometry({ total: 10, viewport: 10, offset: 0 }).visible).toBe(false);
+    expect(computeScrollbarGeometry({ total: 20, viewport: 10, offset: 0, trackHeight: 0 }).visible).toBe(false);
+    const atTop = computeScrollbarGeometry({ total: 100, viewport: 10, offset: 0 });
+    expect(atTop).toEqual({ visible: true, height: 10, thumbStart: 0, thumbSize: 1 });
+    const atBottom = computeScrollbarGeometry({ total: 100, viewport: 10, offset: 90 });
+    expect(atBottom).toEqual({ visible: true, height: 10, thumbStart: 9, thumbSize: 1 });
+    expect(computeScrollbarGeometry({ total: 100, viewport: 10, offset: 999 }).thumbStart).toBe(9);
+    expect(computeScrollbarGeometry({ total: 100, viewport: 10, offset: -50 }).thumbStart).toBe(0);
+
+    const shortEntry = [assistantEntry({ id: "short-sb", text: "fits in viewport" })];
+    const shortInst = await chat({ entries: shortEntry }, { height: 8, width: 40 });
+    expect(plainLines(shortInst).every((l) => !l.endsWith(SCROLLBAR_THUMB_CHAR))).toBe(true);
+
+    const longLines = Array.from({ length: 24 }, (_, i) => `Row_${String(i + 1).padStart(2, "0")}_payload`);
+    const onCopy = vi.fn();
+    const longInst = await chat(
+      {
+        entries: [assistantEntry({ id: "long-sb", text: longLines.join("\n") })],
+        mouseScrollActive: true,
+        onCopySelection: onCopy,
+      },
+      { height: 8, width: 40 },
+    );
+
+    const bottomRows = plainLines(longInst);
+    expect(bottomRows).toHaveLength(8);
+    expect(bottomRows.at(-1)?.endsWith(SCROLLBAR_THUMB_CHAR)).toBe(true);
+    expect(bottomRows[0]?.endsWith(SCROLLBAR_TRACK_CHAR)).toBe(true);
+
+    await press(longInst, "\u001b[<64;10;4M");
+    await until(longInst, (f) => f.includes("↓ 3 more lines"));
+    const scrolledRows = plainLines(longInst);
+    expect(scrolledRows).toHaveLength(8);
+    expect(scrolledRows[7]).toContain("↓ 3 more lines");
+    const visibleRowNums = scrolledRows
+      .slice(0, 7)
+      .map((r) => /Row_(\d+)_payload/.exec(r)?.[1])
+      .filter((v): v is string => v !== undefined)
+      .map(Number);
+    expect(visibleRowNums).toHaveLength(7);
+    expect(visibleRowNums[6]).toBe(visibleRowNums[0]! + 6);
+    expect(scrolledRows[6]).not.toContain("more lines");
+
+    await press(longInst, "\u001b[1;5H");
+    await until(longInst, (f) => f.includes("Row_01_payload"));
+    const topRows = plainLines(longInst);
+    expect(topRows[0]?.endsWith(SCROLLBAR_THUMB_CHAR)).toBe(true);
+    expect(topRows[6]?.endsWith(SCROLLBAR_TRACK_CHAR)).toBe(true);
+
+    await press(longInst, "\u001b[<0;3;1M", "\u001b[<32;25;1M", "\u001b[<0;25;1m");
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copied = onCopy.mock.calls[0]![0] as string;
+    expect(copied).toContain("Row_01_payload");
+    expect(copied).not.toContain(SCROLLBAR_THUMB_CHAR);
+    expect(copied).not.toContain(SCROLLBAR_TRACK_CHAR);
+
+    const narrowInst = await chat(
+      { entries: [assistantEntry({ id: "narrow-sb", text: longLines.join("\n") })] },
+      { height: 8, width: 3 },
+    );
+    expect(plainLines(narrowInst).every((l) => !l.includes(SCROLLBAR_THUMB_CHAR))).toBe(true);
+    expect(renderToString(<Scrollbar total={10} viewport={10} offset={0} />)).toBe("");
+  });
+
+  it("stabilizes scrollbar visibility when reserving the scrollbar switches a table layout", async () => {
+    const tableText = `a|b\n---|---\n${"x".repeat(27)}|y`;
+    const entries = [assistantEntry({ id: "table-osc", text: tableText })];
+    const streamRef = React.createRef<ChatStreamHandle>();
+    const inst = await chat(
+      {
+        ref: streamRef,
+        entries,
+        columns: 40,
+      },
+      { height: 5, width: 40 },
+    );
+    const frame = inst.lastFrame() ?? "";
+    expect(frame).toContain("x".repeat(27));
+    expect(frame).toContain("y");
+    expect(streamRef.current?.contentWidth()).toBe(39);
+
+    await act(async () => {
+      inst.rerender(
+        <Box height={10} width={40} flexDirection="column">
+          <ChatStream ref={streamRef} entries={entries} activeTurn={null} hideTrailingChoices={false} columns={40} />
+        </Box>,
+      );
+      await tick();
+    });
+    expect(streamRef.current?.contentWidth()).toBe(40);
   });
 
   it("jumps to the top with Ctrl+Home and back to the followed tail with Ctrl+End", async () => {
@@ -3356,6 +3726,37 @@ describe("transcript viewport and markdown", () => {
     expect(onCopy).toHaveBeenCalledWith(
       "◆ first sentence wraps across rows here\n\n    const value = compute(alpha,    betaGammaDeltaEpsilon);",
     );
+
+    const onTruecolorCopy = vi.fn();
+    const truecolorCodeEntry = assistantEntry({
+      id: "soft-truecolor",
+      text: "```ts\nabcdefghijklmnopqrstuvwxyz\nsecondLine\n```",
+      toolCalls: [],
+    });
+    let tcInst!: ReturnType<typeof render>;
+    await act(async () => {
+      tcInst = render(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor" background="dark">
+          <Box width={20} height={8} flexDirection="column">
+            <ChatStream
+              entries={[truecolorCodeEntry]}
+              activeTurn={null}
+              hideTrailingChoices={false}
+              columns={20}
+              onCopySelection={onTruecolorCopy}
+            />
+          </Box>
+        </ThemeProvider>,
+      );
+      await tick();
+    });
+    await act(async () => {
+      tcInst.stdin.write("\u001b[<0;5;2M");
+      tcInst.stdin.write("\u001b[<32;20;4M");
+      tcInst.stdin.write("\u001b[<0;20;4m");
+      await tick();
+    });
+    expect(onTruecolorCopy).toHaveBeenCalledWith("abcdefghijklmnopqrstuvwxyz\n    secondLine");
   });
 
   it("leaves delimiters literal when they cannot open or close a span", () => {
@@ -3415,7 +3816,7 @@ describe("transcript viewport and markdown", () => {
       chatDetail?: ChatDetail;
       transcriptExpanded?: boolean;
     }) => (
-      <Box width={width} height={10} flexDirection="column">
+      <Box width={width} height={11} flexDirection="column">
         <ChatStream
           entries={entries}
           activeTurn={null}
@@ -3819,6 +4220,48 @@ describe("tool call viewer (/view) over the real App", () => {
     expect(store.getSession(sid)?.pendingPermission).not.toBeNull();
   });
 
+  it("accounts for the scrollbar's reserved column when /view picks the newest truncated call", async () => {
+    const { frame, submit, store, sid } = await startViewerApp({ columns: 50, rows: 16 });
+    const edgeOutput = `EDGE_${"x".repeat(41)}`;
+    const entries: TranscriptEntry[] = [
+      assistantEntry({ id: "pad", text: "pad line\n".repeat(25) }),
+      assistantEntry({
+        id: "calls",
+        text: "Finished.",
+        toolCalls: [
+          {
+            toolCallId: "tc-old",
+            name: "run_command",
+            title: "Run old",
+            kind: "execute",
+            status: "completed",
+            locations: [],
+            command: "echo old",
+            outputText: "old 1\nold 2\nold 3\nold 4\nold 5\nold 6",
+            exitCode: 0,
+          },
+          {
+            toolCallId: "tc-edge",
+            name: "run_command",
+            title: "echo edge",
+            kind: "execute",
+            status: "completed",
+            locations: [],
+            command: "echo edge",
+            outputText: edgeOutput,
+            exitCode: 0,
+          },
+        ],
+      }),
+    ];
+    await act(async () => store.upsertSession({ ...store.getSession(sid)!, entries }));
+    await frame((f) => f.includes("EDGE_") && f.includes(SCROLLBAR_THUMB_CHAR));
+    await submit("/view");
+    const opened = await frame((f) => viewerOpen(f));
+    expect(opened).toContain("call 2/2");
+    expect(opened).toContain("echo edge");
+  });
+
   it("keeps a wrapped line visible when resizing removes its previous top row", () => {
     const lines = Array.from({ length: 20 }, (_, i) => ({ text: `line ${i}`, tone: "plain" as const }));
     lines[2]!.text = "wrap ".repeat(18);
@@ -4030,6 +4473,23 @@ describe("transcript search", () => {
     await until(inst, (f) => f.includes("message-39."));
   });
 
+  it("includes the last visible row above the scroll pill in viewEnd", async () => {
+    const ref = React.createRef<ChatStreamHandle>();
+    const entries = Array.from({ length: 20 }, (_, i) => assistantEntry({ id: String(i), text: `entry-${i}` }));
+    const inst = await chat({ ref, entries }, { width: 60, height: 10 });
+    await until(inst, (f) => f.includes("entry-19"));
+    await act(async () => ref.current!.scrollToEntry("0", 0));
+    const frame = stripAnsi(await until(inst, (f) => f.includes("entry-0") && f.includes("↓")));
+    const lines = frame.split("\n");
+    const pillIndex = lines.findIndex((line) => line.includes("↓"));
+    expect(pillIndex).toBeGreaterThan(0);
+    const lastVisibleLine = lines[pillIndex - 1]!.trim();
+    const lastEntryIndex = entries.findIndex((entry) => lastVisibleLine.includes(entry.text));
+    expect(lastEntryIndex).toBeGreaterThanOrEqual(0);
+    expect(ref.current!.viewEnd()).toMatchObject({ index: lastEntryIndex });
+    expect(ref.current!.viewEnd().prefix).toContain(entries[lastEntryIndex]!.text.toLowerCase());
+  });
+
   it("renders generated Markdown without throwing, fitting every row within width and preserving visible words", () => {
     const longWord = "tok12345678901234567890";
     const fence = ["```long-language-name", longWord, "```"].join("\n");
@@ -4054,6 +4514,270 @@ describe("transcript search", () => {
         numRuns: PROPERTY_RUNS,
         examples: [[{ markdown: fence, words: [longWord], width: 20 }]],
       },
+    );
+  });
+
+  function mergeAdjacentTextBlocks(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
+    const out: MarkdownBlock[] = [];
+    for (const block of blocks) {
+      const prev = out.at(-1);
+      if (block.kind === "text" && prev?.kind === "text") {
+        out[out.length - 1] = { kind: "text", lines: [...prev.lines, ...block.lines] };
+      } else if (block.kind === "text") {
+        out.push({ kind: "text", lines: [...block.lines] });
+      } else if (block.kind === "code") {
+        out.push({ kind: "code", lang: block.lang, lines: [...block.lines] });
+      } else {
+        out.push({
+          kind: "table",
+          headers: [...block.headers],
+          alignments: [...block.alignments],
+          rows: block.rows.map((r) => [...r]),
+        });
+      }
+    }
+    return out;
+  }
+
+  it.each<[string, string]>([
+    ["blank rows and multiple paragraphs", "Intro line\n\nSecond paragraph\ncontinues\n\n\nThird\n"],
+    ["split fence delimiters and nested closing run", "Before\n```ts\nconst x = 1;\n```\nAfter\n~~~sh\necho hi\n~~~\n"],
+    [
+      "setext underlines after heading, blank line, two-line paragraph and before fence",
+      "## Top\nHeading A\n===\n\nLine 1\nLine 2\n---\n\nHeading B\n---\n```js\n1\n```\n",
+    ],
+    [
+      "table headers, separators and closing line",
+      "Summary\n\n| Col A | Col B |\n| --- | ---: |\n| 1 | 2 |\n| 3 | 4 |\n\nDone\n",
+    ],
+    [
+      "OSC 8 links and CRLF splits",
+      "Check [docs](https://example.test/docs) and https://example.test/a\r\n\r\nNext [file](https://example.test/b)\r\n",
+    ],
+  ])("incremental markdown matches full parse and rendered frame at every character split: %s", async (_name, doc) => {
+    let state: IncrementalMarkdownState | null = null;
+    const linkOpts = { hyperlinksEnabled: true, fileIcons: "unicode" as const, chatDetail: "detailed" as const };
+    const estimateCache = createMarkdownEstimateCache();
+    let streamedInst!: ReturnType<typeof render>;
+    await act(async () => {
+      streamedInst = render(
+        <Box width={60} flexDirection="column">
+          <FormattedMarkdown text="" linkOptions={linkOpts} contentWidth={60} entryKey="inc-test" />
+        </Box>,
+      );
+    });
+
+    for (let i = 1; i <= doc.length; i += 1) {
+      const prefix = doc.slice(0, i);
+      const prevCommitted = state?.committed ?? [];
+      const prevGen = state?.generation ?? 0;
+      state = updateIncrementalMarkdown(state, prefix);
+      expect(state.generation).toBe(prevGen);
+      expect(state.committed.length).toBeGreaterThanOrEqual(prevCommitted.length);
+      for (let k = 0; k < prevCommitted.length; k += 1) {
+        expect(state.committed[k]).toBe(prevCommitted[k]);
+        expect(state.committed[k]!.id).toBe(prevCommitted[k]!.id);
+      }
+      expect(mergeAdjacentTextBlocks(state.blocks)).toEqual(splitMarkdownBlocks(prefix));
+
+      const entry = assistantEntry({ id: "inc-entry", text: prefix, toolCalls: [] });
+      const cachedRows = estimateEntryRows(entry, 62, {
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        stripChoices: false,
+        hyperlinksEnabled: true,
+        markdownCache: estimateCache,
+      });
+      const fullRows = estimateEntryRows(entry, 62, {
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        stripChoices: false,
+        hyperlinksEnabled: true,
+      });
+      expect(cachedRows).toBe(fullRows);
+
+      if (i % 4 === 0 || i === doc.length) {
+        await act(async () => {
+          streamedInst.rerender(
+            <Box width={60} flexDirection="column">
+              <FormattedMarkdown text={prefix} linkOptions={linkOpts} contentWidth={60} entryKey="inc-test" />
+            </Box>,
+          );
+        });
+        const fullFrame = renderToString(
+          <Box width={60} flexDirection="column">
+            <FormattedMarkdown text={prefix} linkOptions={linkOpts} contentWidth={60} />
+          </Box>,
+          { columns: 60 },
+        );
+        expect(streamedInst.lastFrame()).toBe(fullFrame);
+      }
+    }
+
+    const finalEntry = assistantEntry({ id: "inc-entry", text: doc, toolCalls: [] });
+    const finalFrame = stripAnsi(streamedInst.lastFrame() ?? "");
+    const expectedRows = estimateEntryRows(finalEntry, 62, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: true,
+      markdownCache: estimateCache,
+    });
+    const unmounted = extractUnmountedVirtualRows(
+      [finalEntry],
+      {
+        viewportHeight: 30,
+        headerRows: 0,
+        width: 62,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+        markdownCache: estimateCache,
+        hyperlinksEnabled: true,
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      500,
+    );
+    expect(unmounted.size).toBe(expectedRows);
+    expect(finalFrame.trimEnd().split("\n").length).toBeLessThanOrEqual(expectedRows);
+  });
+
+  it("reuses completed blocks on append and invalidates on replacement, truncation, width or link-option change", async () => {
+    const first = "## Section 1\n\nFirst paragraph.\n\n```ts\nconst a = 1;\n```\n\n";
+    const s1 = updateIncrementalMarkdown(null, first);
+    expect(s1.committed.length).toBeGreaterThanOrEqual(3);
+    const s2 = updateIncrementalMarkdown(s1, `${first}Tail text`);
+    expect(s2.generation).toBe(s1.generation);
+    for (let i = 0; i < s1.committed.length; i += 1) {
+      expect(s2.committed[i]).toBe(s1.committed[i]);
+    }
+
+    const truncated = updateIncrementalMarkdown(s2, "## Section 1\n");
+    expect(truncated.generation).toBe(s2.generation + 1);
+    expect(mergeAdjacentTextBlocks(truncated.blocks)).toEqual(splitMarkdownBlocks("## Section 1\n"));
+
+    const replaced = updateIncrementalMarkdown(s2, "## Different\n\nReplaced body.\n");
+    expect(replaced.generation).toBe(s2.generation + 1);
+    expect(mergeAdjacentTextBlocks(replaced.blocks)).toEqual(splitMarkdownBlocks("## Different\n\nReplaced body.\n"));
+
+    const linkDoc = "See [example](https://example.test/path/to/page) for details.\n\nSecond paragraph.\n";
+    const linkTrue = { hyperlinksEnabled: true, fileIcons: "unicode" as const, chatDetail: "detailed" as const };
+    const linkFalse = { hyperlinksEnabled: false, fileIcons: "unicode" as const, chatDetail: "detailed" as const };
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <Box width={70} flexDirection="column">
+          <FormattedMarkdown text={linkDoc} linkOptions={linkTrue} contentWidth={70} entryKey="inv" />
+        </Box>,
+      );
+    });
+    expect(inst.lastFrame()).toContain("\u001b]8;;https://example.test/path/to/page\u0007");
+    await act(async () => {
+      inst.rerender(
+        <Box width={70} flexDirection="column">
+          <FormattedMarkdown text={linkDoc} linkOptions={linkFalse} contentWidth={70} entryKey="inv" />
+        </Box>,
+      );
+    });
+    expect(inst.lastFrame()).not.toContain("\u001b]8;;");
+    expect(stripAnsi(inst.lastFrame() ?? "")).toContain("example (https://example.test/path/to/page)");
+
+    const cache = createMarkdownEstimateCache();
+    const linkEntry = assistantEntry({ id: "inv-e", text: linkDoc, toolCalls: [] });
+    const rowsWideTrue = estimateEntryRows(linkEntry, 70, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: true,
+      markdownCache: cache,
+    });
+    const rowsNarrowFalse = estimateEntryRows(linkEntry, 24, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: false,
+      markdownCache: cache,
+    });
+    const fullNarrowFalse = estimateEntryRows(linkEntry, 24, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: false,
+    });
+    expect(rowsNarrowFalse).toBe(fullNarrowFalse);
+    expect(rowsNarrowFalse).toBeGreaterThan(rowsWideTrue);
+  });
+
+  it("detaches committed paragraph, fence, and table strings from historical stream buffers", () => {
+    v8.setFlagsFromString("--expose_gc");
+    const gc = vm.runInNewContext("gc") as () => void;
+
+    const buildChunks = (kind: "paragraph" | "fence" | "table", count: number): string[] =>
+      Array.from({ length: count }, (_, i) => {
+        if (kind === "paragraph") {
+          return `Paragraph ${i}: ${"word ".repeat(32)}end.\n\n`;
+        }
+        if (kind === "fence") {
+          return `\`\`\`typescript-fence-${i}\nconst item_${i} = "${"x".repeat(120)}";\n\`\`\`\n\n`;
+        }
+        return `| HeaderAlpha_${i}_${"a".repeat(24)} | HeaderBeta_${i}_${"b".repeat(24)} |\n| --- | --- |\n| CellAlpha_${i}_${"c".repeat(32)} | CellBeta_${i}_${"d".repeat(32)} |\n\n`;
+      });
+
+    const measureRetained = (chunks: string[]) => {
+      let state: IncrementalMarkdownState | null = null;
+      let text = "";
+      for (const chunk of chunks) {
+        text = `${text}${chunk}`;
+        text.indexOf("\u0000");
+        state = updateIncrementalMarkdown(state, text);
+      }
+      const committed = state!.committed;
+      state = null;
+      text = "";
+      gc();
+      gc();
+      const retainedAfter = process.memoryUsage().heapUsed;
+      return { committed, retainedAfter };
+    };
+
+    for (const kind of ["paragraph", "fence", "table"] as const) {
+      const chunks = buildChunks(kind, 500);
+      gc();
+      gc();
+      const baseline = process.memoryUsage().heapUsed;
+      const { committed, retainedAfter } = measureRetained(chunks);
+      expect(committed.length).toBeGreaterThanOrEqual(400);
+      const retainedBytes = Math.max(0, retainedAfter - baseline);
+      expect(retainedBytes).toBeLessThan(4 * 1024 * 1024);
+    }
+  });
+
+  it("property: incremental markdown matches splitMarkdownBlocks across arbitrary random chunk splits", () => {
+    fc.assert(
+      fc.property(
+        markdownDocArb,
+        fc.array(fc.integer({ min: 1, max: 19 }), { minLength: 1, maxLength: 30 }),
+        ({ markdown }, stepSizes) => {
+          let state: IncrementalMarkdownState | null = null;
+          let pos = 0;
+          let stepIdx = 0;
+          while (pos < markdown.length) {
+            const step = stepSizes[stepIdx % stepSizes.length]!;
+            stepIdx += 1;
+            pos = Math.min(markdown.length, pos + step);
+            const prefix = markdown.slice(0, pos);
+            const prevCommitted = state?.committed ?? [];
+            state = updateIncrementalMarkdown(state, prefix);
+            for (let i = 0; i < prevCommitted.length; i += 1) {
+              expect(state.committed[i]).toBe(prevCommitted[i]);
+            }
+            expect(mergeAdjacentTextBlocks(state.blocks)).toEqual(splitMarkdownBlocks(prefix));
+          }
+        },
+      ),
+      { seed: PROPERTY_SEED, numRuns: PROPERTY_RUNS },
     );
   });
 });

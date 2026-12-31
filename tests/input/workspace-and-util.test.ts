@@ -342,23 +342,34 @@ describe("listWorkspaceEntries", () => {
   it("marks a readdir listing incomplete only when it skipped work", async () => {
     const dir = makeTempDir("sgy-ws-readdir-full-");
     for (let i = 0; i < 5; i += 1) writeFile(dir, `f${i}.txt`);
+    const formatListing = (label: string, listing: Awaited<ReturnType<typeof listWorkspaceEntries>>) =>
+      `[${label}] source=${listing.source} complete=${String(listing.complete)} entries.length=${listing.entries.length}`;
+
     const exact = await listWorkspaceEntries(dir, { maxEntries: 5 });
-    expect(exact).toMatchObject({ source: "readdir", complete: true });
+    expect(exact, formatListing("exact-cap", exact)).toMatchObject({ source: "readdir", complete: true });
     clearWorkspaceFileCache();
     writeFile(dir, "f5.txt");
-    expect((await listWorkspaceEntries(dir, { maxEntries: 5 })).complete).toBe(false);
+    const overCap = await listWorkspaceEntries(dir, { maxEntries: 5 });
+    expect(overCap.complete, formatListing("over-cap", overCap)).toBe(false);
     clearWorkspaceFileCache();
-    expect((await listWorkspaceEntries(dir, { timeoutMs: 0 })).complete).toBe(false);
+    const timedOut = await listWorkspaceEntries(dir, { timeoutMs: 0 });
+    expect(timedOut.complete, formatListing("timeout-0", timedOut)).toBe(false);
   });
 
   it("does not cache a timed-out partial listing", async () => {
     const dir = makeTempDir("sgy-ws-timeout-");
     writeFile(dir, "present.txt");
 
-    await expect(listEntries(dir, { timeoutMs: 0 })).resolves.toEqual([]);
-    await expect(listEntries(dir, { timeoutMs: 5_000 })).resolves.toContainEqual(
-      expect.objectContaining({ path: "present.txt", isDir: false }),
-    );
+    const first = await listWorkspaceEntries(dir, { timeoutMs: 0 });
+    expect(
+      first.entries,
+      `[timeout-0] source=${first.source} complete=${String(first.complete)} entries.length=${first.entries.length}`,
+    ).toEqual([]);
+    const second = await listWorkspaceEntries(dir, { timeoutMs: 5_000 });
+    expect(
+      second.entries,
+      `[retry-present.txt] source=${second.source} complete=${String(second.complete)} entries.length=${second.entries.length}`,
+    ).toContainEqual(expect.objectContaining({ path: "present.txt", isDir: false }));
   });
 
   it.runIf(hasCommand("git")).each(GIT_OVERRIDE_ROWS)(
@@ -1247,13 +1258,38 @@ describe("semver", () => {
     expect(compareSemver("1.5.3", "1.5.3")).toBe(0);
     expect(compareSemver("x", "1.0.0")).toBeNull();
     expect(compareSemver("v1.5.20", "1.5.22")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-rc.1", "1.5.0")).toBeLessThan(0);
+    expect(compareSemver("1.5.0", "1.5.0-rc.1")).toBeGreaterThan(0);
+    expect(compareSemver("1.5.0-alpha", "1.5.0-alpha.1")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-alpha.2", "1.5.0-alpha.10")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-alpha.1", "1.5.0-alpha.beta")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-beta.2", "1.5.0-beta.11")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-beta.11", "1.5.0-rc.1")).toBeLessThan(0);
+    expect(compareSemver("1.5.0+build.1", "1.5.0+build.2")).toBe(0);
     expect(parseSemver("v1.5.20")).toEqual([1, 5, 20]);
   });
   it("parses and extracts", () => {
     expect(parseSemver(" 1.2.3-beta")).toEqual([1, 2, 3]);
+    expect(parseSemver("1.5.25-0a")).toEqual([1, 5, 25]);
+    expect(parseSemver("1.5.25-0")).toEqual([1, 5, 25]);
+    expect(parseSemver("1.5.25+001")).toEqual([1, 5, 25]);
+    expect(parseSemver("01.5.25")).toBeNull();
+    expect(parseSemver("1.05.25")).toBeNull();
+    expect(parseSemver("1.5.05")).toBeNull();
+    expect(parseSemver("1.5.25-01")).toBeNull();
+    expect(parseSemver("1.5.25-rc.01")).toBeNull();
     expect(parseSemver("nope")).toBeNull();
     expect(parseSemver("")).toBeNull();
     expect(extractVersion("agy v1.5.22 ok")).toBe("1.5.22");
+    expect(extractVersion("agy 1.5.0-rc.1")).toBe("1.5.0-rc.1");
+    expect(extractVersion("agy 1.5.22-rc.1")).toBe("1.5.22-rc.1");
+    expect(extractVersion("agy v1.5.25+build.7 ok")).toBe("1.5.25+build.7");
+    expect(extractVersion("version: 1.5.0-rc.1")).toBe("1.5.0-rc.1");
+    expect(extractVersion("agy 1.5.25.4")).toBeUndefined();
+    expect(extractVersion("agy 1.5.25oops")).toBeUndefined();
+    expect(extractVersion("agy 01.5.25")).toBeUndefined();
+    expect(extractVersion("agy 1.5.25-01")).toBeUndefined();
+    expect(extractVersion("agy vv1.5.25")).toBeUndefined();
     expect(extractVersion("none")).toBeUndefined();
     expect(extractVersion("")).toBeUndefined();
   });

@@ -13,6 +13,7 @@ import type { AcpClientLike } from "../App.js";
 import type { ClipboardTextWriter } from "../copy-targets.js";
 import type { NewSessionDefaults } from "../new-session.js";
 import type { PromptInputHandle } from "../PromptInput.js";
+import { type ScrollbackTerminalIo, useScrollback } from "../scrollback.js";
 import type { TerminalModes } from "../terminal-suspend.js";
 import { type EditDraft, useExternalEditor } from "../use-external-editor.js";
 import type { MainPromptSharedProps } from "./MainPrompt.js";
@@ -24,6 +25,7 @@ import { useActiveSessionUserPrompts } from "./use-store-snapshots.js";
 
 export interface TranscriptViewState {
   columns: number;
+  contentWidth?: () => number;
   expanded: boolean;
   find: (query: string) => void;
   overrides: ReadonlyMap<string, boolean>;
@@ -53,6 +55,7 @@ export interface PromptControllerOptions {
   readClipboardImage: (() => Promise<PromptImage>) | undefined;
   localHistoryStore: LocalHistoryStore | undefined;
   terminalModes: TerminalModes | undefined;
+  scrollbackIo: ScrollbackTerminalIo | undefined;
   editText: EditDraft | undefined;
   localCommandDeps: LocalCommandDeps | undefined;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
@@ -91,6 +94,7 @@ export function usePromptController({
   readClipboardImage,
   localHistoryStore,
   terminalModes,
+  scrollbackIo,
   editText,
   localCommandDeps,
   promptInputRef,
@@ -105,6 +109,7 @@ export function usePromptController({
   onRemovePersistedSession,
 }: PromptControllerOptions) {
   const editDraft = useExternalEditor(terminalModes, editText);
+  const openScrollback = useScrollback(terminalModes, scrollbackIo, showStatusNotice, setBannerError);
   const localCommands = useLocalCommands(store, launchFolder, showStatusNotice, localCommandDeps);
   const activePrompts = useActiveSessionUserPrompts(store);
 
@@ -134,6 +139,7 @@ export function usePromptController({
     hasLocalConfigStore,
     onAutoCompactApplied,
     writeClipboardText,
+    openScrollback,
     setOverlay,
     setBannerError,
     toggleQuota,
