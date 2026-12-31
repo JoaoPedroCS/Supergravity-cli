@@ -2790,6 +2790,58 @@ describe("SettingsModal tabs, colors and motion", () => {
     }
   });
 
+  it("renders StatsTab heatmaps from semantic heat tokens across dark, light, colorblind, and monochrome themes", async () => {
+    const prevLevel = chalk.level;
+    chalk.level = 3;
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const turns = [100, 400, 700, 1000].map((tokens, i) => ({
+      ts: now - i * day,
+      sessionId: sid(`s-${i}`),
+      modelId: "gemini-4-neon",
+      effort: "medium",
+      totalTokens: tokens * 2,
+      inputTokens: tokens,
+      outputTokens: tokens,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      thoughtTokens: 0,
+    }));
+    const renderTheme = async (
+      colorMode: "truecolor" | "ansi16" | "none",
+      background: "dark" | "light",
+      colorblind: boolean,
+    ) => {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode={colorMode} background={background} colorblind={colorblind}>
+            <SettingsModal {...makeProps({ initialTab: "stats", statsTurns: turns, columns: 80, maxHeightRows: 22 })} />
+          </ThemeProvider>,
+        );
+      });
+      const out = inst.lastFrame() ?? "";
+      inst.unmount();
+      return out;
+    };
+    try {
+      const dark = await renderTheme("truecolor", "dark", false);
+      const light = await renderTheme("truecolor", "light", false);
+      const darkCb = await renderTheme("truecolor", "dark", true);
+      const lightCb = await renderTheme("truecolor", "light", true);
+      const mono = await renderTheme("none", "dark", false);
+
+      expect(dark).toContain("█");
+      expect(dark).not.toBe(light);
+      expect(dark).not.toBe(darkCb);
+      expect(light).not.toBe(lightCb);
+      expect(dark).toMatch(/\u001b\[38;2;/);
+      expect(mono).not.toMatch(COLOR_SGR);
+    } finally {
+      chalk.level = prevLevel;
+    }
+  });
+
   it("keeps setup actions and the selected value readable in a narrow monochrome pane", async () => {
     const baseConfig = makeProps().localConfig;
     const onFinish = vi.fn();

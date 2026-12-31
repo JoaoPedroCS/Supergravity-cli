@@ -2,6 +2,7 @@ import { Box, Text } from "ink";
 import React, { useMemo } from "react";
 import type { StatsRange, StatsSummary, TurnStatRecord } from "../../store/local-stats.js";
 import { useShowHints } from "../hint-preference.js";
+import type { SemanticPalette } from "../semantic-colors.js";
 import { padRight, truncateText } from "../slash-menu-layout.js";
 import { useTheme } from "../theme.js";
 import { formatTokenCount } from "../token-format.js";
@@ -14,10 +15,25 @@ const RANGE_LABELS: Record<StatsRange, string> = {
   "30d": "30d",
 };
 
-const HEAT_COLORS: Readonly<Record<string, string>> = { "█": "greenBright", "▓": "green", "░": "blue" };
+function heatTokenColor(ch: string, semantic: SemanticPalette): string | undefined {
+  switch (ch) {
+    case "·":
+      return semantic.heat0;
+    case "░":
+      return semantic.heat1;
+    case "▒":
+      return semantic.heat2;
+    case "▓":
+      return semantic.heat3;
+    case "█":
+      return semantic.heat4;
+    default:
+      return undefined;
+  }
+}
 
 function HeatmapLine({ prefix, cells }: { prefix?: string; cells: string }): React.JSX.Element {
-  const { accent, colorMode } = useTheme();
+  const { colorMode, semantic } = useTheme();
   const segments = groupRuns([...cells], (ch) => ch).map(({ key, items }) => ({
     ch: key,
     text: key.repeat(items.length),
@@ -29,8 +45,8 @@ function HeatmapLine({ prefix, cells }: { prefix?: string; cells: string }): Rea
         {segments.map((seg, idx) => (
           <Text
             key={idx}
-            color={colorMode === "none" ? undefined : seg.ch === "▒" ? accent : HEAT_COLORS[seg.ch]}
-            dimColor={seg.ch === "·"}
+            color={colorMode === "none" ? undefined : heatTokenColor(seg.ch, semantic)}
+            dimColor={seg.ch === "·" && colorMode !== "none"}
           >
             {seg.text}
           </Text>

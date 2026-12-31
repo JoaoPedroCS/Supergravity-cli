@@ -564,6 +564,11 @@ describe("palette contrast and colorblind distinguishability", () => {
     "usageLow",
     "usageMid",
     "usageHigh",
+    "heat0",
+    "heat1",
+    "heat2",
+    "heat3",
+    "heat4",
   ];
   const BORDER_ROLES: ReadonlyArray<keyof SemanticPalette> = ["border", "borderSubtle", "borderStrong"];
 
@@ -659,6 +664,13 @@ describe("palette contrast and colorblind distinguishability", () => {
     const ansiLightPalette = resolveSemanticPalette({ colorMode: "ansi16", background: "light" });
     expect(ansiLightPalette.borderStrong).toBe("black");
     expect(ansiLightPalette.link).toBe("blue");
+    for (const key of ["heat0", "heat1", "heat2", "heat3", "heat4"] as const) {
+      expect(ansiLightPalette[key]?.endsWith("Bright")).toBe(false);
+    }
+    const nonePalette = resolveSemanticPalette({ colorMode: "none" });
+    for (const key of ["heat0", "heat1", "heat2", "heat3", "heat4"] as const) {
+      expect(nonePalette[key]).toBeUndefined();
+    }
   });
 
   it.each([

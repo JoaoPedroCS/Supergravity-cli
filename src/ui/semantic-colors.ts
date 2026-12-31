@@ -43,6 +43,11 @@ export interface SemanticPalette {
   readonly usageLow: string | undefined;
   readonly usageMid: string | undefined;
   readonly usageHigh: string | undefined;
+  readonly heat0: string | undefined;
+  readonly heat1: string | undefined;
+  readonly heat2: string | undefined;
+  readonly heat3: string | undefined;
+  readonly heat4: string | undefined;
 }
 
 const HEX_RE = /^#([0-9a-f]{6})$/i;
@@ -120,6 +125,11 @@ const TRUECOLOR_DARK_PALETTE: SemanticPalette = {
   usageLow: "#FDE047",
   usageMid: "#FB923C",
   usageHigh: "#F87171",
+  heat0: "#7B8BA3",
+  heat1: "#229954",
+  heat2: "#22C55E",
+  heat3: "#4ADE80",
+  heat4: "#BBF7D0",
 };
 
 const TRUECOLOR_LIGHT_PALETTE: SemanticPalette = {
@@ -157,6 +167,11 @@ const TRUECOLOR_LIGHT_PALETTE: SemanticPalette = {
   usageLow: "#8A5A00",
   usageMid: "#B44D00",
   usageHigh: "#B91C1C",
+  heat0: "#64748B",
+  heat1: "#238636",
+  heat2: "#1A7F37",
+  heat3: "#116329",
+  heat4: "#0B4619",
 };
 
 const TRUECOLOR_DARK_COLORBLIND_PALETTE: SemanticPalette = {
@@ -171,6 +186,11 @@ const TRUECOLOR_DARK_COLORBLIND_PALETTE: SemanticPalette = {
   usageLow: "#F0E442",
   usageMid: "#F59E0B",
   usageHigh: "#F07142",
+  heat0: "#7B8BA3",
+  heat1: "#3888C2",
+  heat2: "#56B4E9",
+  heat3: "#9AD5F5",
+  heat4: "#F0E442",
 };
 
 const TRUECOLOR_LIGHT_COLORBLIND_PALETTE: SemanticPalette = {
@@ -185,6 +205,11 @@ const TRUECOLOR_LIGHT_COLORBLIND_PALETTE: SemanticPalette = {
   usageLow: "#946200",
   usageMid: "#8A4500",
   usageHigh: "#6B2400",
+  heat0: "#64748B",
+  heat1: "#0275B8",
+  heat2: "#00629B",
+  heat3: "#004470",
+  heat4: "#002B49",
 };
 
 const ANSI16_DARK_PALETTE: SemanticPalette = {
@@ -222,6 +247,11 @@ const ANSI16_DARK_PALETTE: SemanticPalette = {
   usageLow: "yellow",
   usageMid: "redBright",
   usageHigh: "red",
+  heat0: "gray",
+  heat1: "blue",
+  heat2: "cyan",
+  heat3: "green",
+  heat4: "greenBright",
 };
 
 const ANSI16_LIGHT_PALETTE: SemanticPalette = {
@@ -259,18 +289,31 @@ const ANSI16_LIGHT_PALETTE: SemanticPalette = {
   usageLow: "yellow",
   usageMid: "red",
   usageHigh: "red",
+  heat0: "gray",
+  heat1: "blue",
+  heat2: "cyan",
+  heat3: "green",
+  heat4: "green",
 };
 
 const ANSI16_DARK_COLORBLIND_PALETTE: SemanticPalette = {
   ...ANSI16_DARK_PALETTE,
   diffAdd: "cyan",
   statusSuccess: "cyan",
+  heat1: "blue",
+  heat2: "cyan",
+  heat3: "cyanBright",
+  heat4: "yellowBright",
 };
 
 const ANSI16_LIGHT_COLORBLIND_PALETTE: SemanticPalette = {
   ...ANSI16_LIGHT_PALETTE,
   diffAdd: "blue",
   statusSuccess: "blue",
+  heat1: "cyan",
+  heat2: "blue",
+  heat3: "blue",
+  heat4: "black",
 };
 
 const NONE_PALETTE: SemanticPalette = {
@@ -308,6 +351,11 @@ const NONE_PALETTE: SemanticPalette = {
   usageLow: undefined,
   usageMid: undefined,
   usageHigh: undefined,
+  heat0: undefined,
+  heat1: undefined,
+  heat2: undefined,
+  heat3: undefined,
+  heat4: undefined,
 };
 
 export function resolveSemanticPalette(input: ColorMode | SemanticPaletteOptions): SemanticPalette {
