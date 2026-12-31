@@ -137,6 +137,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "usage", description: "Show session token totals and context usage" },
   { name: "context", description: "Open context window occupancy panel" },
   { name: "find", description: "Search the transcript, failures and edits (/find [text])" },
+  { name: "scrollback", description: "View transcript in native terminal scrollback" },
   { name: "view", description: "Show a tool call in full (command, whole diff, all output)" },
   { name: "diff", description: "Review working-tree changes (staged, unstaged, untracked)" },
   { name: "help", description: "Show available commands and shortcuts" },

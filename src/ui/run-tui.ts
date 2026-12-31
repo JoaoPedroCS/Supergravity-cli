@@ -8,6 +8,7 @@ import { stripTerminalControls } from "../util/terminal-text.js";
 import { App } from "./App.js";
 import type { InternalErrorChannel } from "./app/internal-errors.js";
 import { INK_RENDER_OPTIONS } from "./ink-options.js";
+import type { ScrollbackStdin, ScrollbackTerminalIo } from "./scrollback.js";
 import type { ThemeBackground } from "./semantic-colors.js";
 import type { TerminalModes } from "./terminal-suspend.js";
 import {
@@ -21,7 +22,10 @@ import {
 
 export { INK_RENDER_OPTIONS };
 
-export type TuiStdout = Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "isTTY" | "prependListener" | "off">;
+export type TuiStdout = Pick<
+  NodeJS.WriteStream,
+  "write" | "columns" | "rows" | "isTTY" | "prependListener" | "once" | "off"
+>;
 
 export interface TuiController {
   restoreTerminal(): void;
@@ -31,6 +35,8 @@ export interface TuiController {
 export interface RunTuiOptions {
   engine: BootstrappedEngine;
   stdout: TuiStdout;
+  stdin?: ScrollbackStdin;
+  env?: NodeJS.ProcessEnv;
   alternateScreen: boolean;
   mouseEnabled: boolean;
   detectedBackground: ThemeBackground;
@@ -79,6 +85,7 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
   let mouseReportingActive = false;
   let autowrapDisabled = false;
   let terminalReleased = false;
+  const teardownListeners = new Set<() => void>();
 
   const restoreModes = (): void => {
     if (mouseReportingActive) {
@@ -97,6 +104,12 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
 
   const restoreTerminal = (): void => {
     terminalReleased = true;
+    for (const listener of teardownListeners) {
+      try {
+        listener();
+      } catch {}
+    }
+    teardownListeners.clear();
     if (resizeController) {
       resizeController.dispose();
       resizeController = null;
@@ -138,6 +151,20 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
   const rc = createDefaultRemoteControl();
   remoteControl = rc;
 
+  const scrollbackIo: ScrollbackTerminalIo = {
+    stdout,
+    stdin: options.stdin ?? process.stdin,
+    alternateScreen,
+    ...(options.env ? { env: options.env } : {}),
+    isReleased: () => terminalReleased,
+    onTeardown: (abort) => {
+      teardownListeners.add(abort);
+      return () => {
+        teardownListeners.delete(abort);
+      };
+    },
+  };
+
   const element = React.createElement(App, {
     store: engine.store,
     client: engine.client,
@@ -155,6 +182,7 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
     appVersion: engine.appVersion,
     internalErrors,
     terminalModes,
+    scrollbackIo,
     detectedBackground,
     ...(engine.startupWarning ? { startupWarning: engine.startupWarning } : {}),
     ...(engine.agyVersion ? { agyVersion: engine.agyVersion } : {}),

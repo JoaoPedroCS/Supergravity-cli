@@ -1,5 +1,6 @@
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import {
   computeUserBubbleMaxWidth,
   entryGutter,
@@ -582,6 +583,60 @@ function renderEntryPlainLines(entry: TranscriptEntry, width: number, options: E
   }
   prefixed.push("");
   return prefixed;
+}
+
+export interface TranscriptPlainLineOptions {
+  width: number;
+  chatDetail: ChatDetail;
+  fileIcons: FileIconMode;
+  workspaceRoot?: string;
+  transcriptExpanded?: boolean;
+  expansionOverrides?: ReadonlyMap<string, boolean>;
+  holdLastEntry?: boolean;
+  reverse?: boolean;
+}
+
+export function* iterateTranscriptPlainLines(
+  entries: readonly TranscriptEntry[],
+  options: TranscriptPlainLineOptions,
+): Generator<string> {
+  const visible = entries.filter((entry) => !entry.hidden);
+  const safeWidth = Number.isFinite(options.width) && options.width > 0 ? Math.floor(options.width) : 80;
+  const reverse = options.reverse === true;
+  const lastIndex = visible.length - 1;
+
+  if (reverse) {
+    for (let i = lastIndex; i >= 0; i -= 1) {
+      const entry = visible[i]!;
+      const lines = renderEntryPlainLines(entry, safeWidth, {
+        chatDetail: options.chatDetail,
+        fileIcons: options.fileIcons,
+        stripChoices: entry.hideNumberedChoices === true || (Boolean(options.holdLastEntry) && i === lastIndex),
+        workspaceRoot: options.workspaceRoot,
+        hyperlinksEnabled: false,
+        transcriptExpanded: options.expansionOverrides?.get(entry.id) ?? options.transcriptExpanded,
+      });
+      for (let j = lines.length - 1; j >= 0; j -= 1) {
+        yield stripTerminalControls(lines[j]!);
+      }
+    }
+    return;
+  }
+
+  for (let i = 0; i < visible.length; i += 1) {
+    const entry = visible[i]!;
+    const lines = renderEntryPlainLines(entry, safeWidth, {
+      chatDetail: options.chatDetail,
+      fileIcons: options.fileIcons,
+      stripChoices: entry.hideNumberedChoices === true || (Boolean(options.holdLastEntry) && i === lastIndex),
+      workspaceRoot: options.workspaceRoot,
+      hyperlinksEnabled: false,
+      transcriptExpanded: options.expansionOverrides?.get(entry.id) ?? options.transcriptExpanded,
+    });
+    for (const line of lines) {
+      yield stripTerminalControls(line);
+    }
+  }
 }
 
 export function extractUnmountedVirtualRows(

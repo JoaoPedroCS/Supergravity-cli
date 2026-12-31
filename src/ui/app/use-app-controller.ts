@@ -271,6 +271,7 @@ export function useAppController(props: AppProps) {
     readClipboardImage: props.readClipboardImage,
     localHistoryStore,
     terminalModes,
+    scrollbackIo: props.scrollbackIo,
     editText: props.editText,
     localCommandDeps: props.localCommandDeps,
     promptInputRef,

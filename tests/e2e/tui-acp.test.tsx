@@ -1003,6 +1003,28 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         },
       },
       {
+        name: "/scrollback stays local when advertised, handles empty transcript, and dumps unmounted entries with zero prompt RPCs",
+        handlers: advertise("scrollback"),
+        run: async (c) => {
+          const requestsBefore = c.server.requests.length;
+          await c.submit("/scrollback");
+          await waitForFrame(c.frame, (f) => f.includes("No transcript"));
+          expect(c.server.requests.slice(requestsBefore)).toEqual([]);
+          expect(c.texts()).toEqual([]);
+
+          const activeId = c.store.getActiveSession()!.sessionId;
+          for (let i = 0; i < 16; i += 1) {
+            c.store.appendSystemMessage(activeId, `unmounted-scrollback-item-${i}`);
+          }
+          await waitForFrame(c.frame, (f) => f.includes("unmounted-scrollback-item-15"));
+
+          await c.submit("/scrollback");
+          await waitForFrame(c.frame, (f) => f.includes("Scrollback view isn't supported"));
+          expect(c.server.requests.slice(requestsBefore)).toEqual([]);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
         name: "an unadvertised command stays local",
         run: async (c) => {
           await c.submit("/bogus arg");

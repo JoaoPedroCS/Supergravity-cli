@@ -2818,6 +2818,65 @@ setInterval(() => {}, 10000);
       }
     });
 
+    it("dumps transcript to primary screen on /scrollback, returns on one key without forwarding it, and accepts subsequent typing", {
+      timeout: 30_000,
+    }, async () => {
+      const { env } = makeEnv({ FAKE_AGY_PROMPT_REPLY: "scrollback-reply-marker-42" });
+      const session = spawnCliSession([], env, { cols: 80, rows: 24 });
+      try {
+        await waitForCliPrompt(session);
+
+        const promptMark = await session.sendKeys("scrollback-user-prompt-11\r");
+        await session.waitForText("scrollback-reply-marker-42", {
+          afterMark: promptMark,
+          timeoutMs: 10_000,
+        });
+
+        const dumpMark = await session.sendKeys("/scrollback\r");
+        const primarySnap = await session.waitForIdle({
+          afterMark: dumpMark,
+          until: (s) =>
+            s.bufferType === "normal" &&
+            s.text.includes("scrollback-user-prompt-11") &&
+            s.text.includes("scrollback-reply-marker-42") &&
+            s.text.includes("Scrollback view"),
+          timeoutMs: 10_000,
+        });
+        expect(primarySnap.bufferType).toBe("normal");
+        expect(primarySnap.text).toContain("scrollback-user-prompt-11");
+        expect(primarySnap.text).toContain("scrollback-reply-marker-42");
+
+        const returnMark = await session.sendKeys("q");
+        const returnedSnap = await session.waitForIdle({
+          afterMark: returnMark,
+          until: (s) =>
+            s.bufferType === "alternate" &&
+            s.text.includes("scrollback-reply-marker-42") &&
+            PROMPT_PLACEHOLDER_RE.test(s.text),
+          timeoutMs: 10_000,
+        });
+        expect(returnedSnap.bufferType).toBe("alternate");
+
+        const typeMark = await session.sendKeys("after-scrollback-typed");
+        const typedSnap = await session.waitForText("after-scrollback-typed", {
+          afterMark: typeMark,
+          timeoutMs: 10_000,
+        });
+        expect(typedSnap.text).toContain("after-scrollback-typed");
+        expect(typedSnap.text).not.toContain("qafter-scrollback-typed");
+
+        await session.signal("SIGTERM");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+        });
+      } finally {
+        session.dispose();
+      }
+    });
+
     it("renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells", {
       timeout: 30_000,
     }, async () => {

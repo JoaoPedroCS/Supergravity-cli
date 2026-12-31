@@ -109,6 +109,7 @@ function harness(mode: Mode = "idle", commands: string[] = ["compact"]) {
     toggleChatDetail: vi.fn((explicit?: string) => explicit ?? "detailed"),
     showStatusNotice: vi.fn(),
     writeClipboardText: vi.fn(async (_text: string) => false),
+    openScrollback: vi.fn(),
     sendInitPrompt: vi.fn(),
     restartBackend: vi.fn(),
     agentsFileExists: (() => false) as (() => boolean) | undefined,
@@ -183,6 +184,66 @@ const DISPATCH: DispatchRow[] = [
   { input: "/view", mode: "none", result: "needs_session" },
   { input: "/diff", commands: ["diff"], opened: [{ kind: "diff" }] },
   { input: "/diff HEAD~1", commands: ["diff"], banner: /Usage: \/diff/ },
+  { input: "/scrollback", mode: "none", result: "needs_session" },
+  {
+    input: "/scrollback",
+    commands: ["scrollback"],
+    notice: /No transcript/,
+    check: (h) => {
+      expect(h.ctx.openScrollback).not.toHaveBeenCalled();
+      expect(h.client.sendPrompt).not.toHaveBeenCalled();
+    },
+  },
+  {
+    input: "/scrollback extra",
+    commands: ["scrollback"],
+    banner: /Usage: \/scrollback/,
+    check: (h) => {
+      expect(h.ctx.openScrollback).not.toHaveBeenCalled();
+      expect(h.client.sendPrompt).not.toHaveBeenCalled();
+    },
+  },
+  {
+    input: "/scrollback",
+    commands: ["scrollback"],
+    setup: (h) => {
+      h.session!.entries = [
+        {
+          ...reply("e1", "first visible line"),
+          toolCalls: [],
+          blocks: [{ kind: "text", text: "first visible line" }],
+        } as TranscriptEntry,
+        {
+          ...reply("e2", "hidden internal"),
+          hidden: true,
+          toolCalls: [],
+          blocks: [{ kind: "text", text: "hidden internal" }],
+        } as TranscriptEntry,
+      ];
+    },
+    check: (h) => {
+      expect(h.ctx.openScrollback).toHaveBeenCalledTimes(1);
+      const dumped = h.ctx.openScrollback.mock.calls[0]?.[0] as string;
+      expect(dumped).toContain("first visible line");
+      expect(dumped).not.toContain("hidden internal");
+      expect(h.client.sendPrompt).not.toHaveBeenCalled();
+    },
+  },
+  {
+    input: "/scrollback",
+    setup: (h) => {
+      delete (h.ctx as Partial<Harness["ctx"]>).openScrollback;
+      h.session!.entries = [
+        {
+          ...reply("e1", "visible line"),
+          toolCalls: [],
+          blocks: [{ kind: "text", text: "visible line" }],
+        } as TranscriptEntry,
+      ];
+    },
+    notice: /isn't supported/,
+    check: (h) => expect(h.client.sendPrompt).not.toHaveBeenCalled(),
+  },
   {
     input: "/view",
     setup: (h) => {

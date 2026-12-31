@@ -1,0 +1,407 @@
+import { useApp, type SuspendTerminal } from "ink";
+import { useCallback, useRef } from "react";
+import type { TranscriptEntry } from "../types/acp.js";
+import { errorMessage } from "../util/guards.js";
+import { iterateTranscriptPlainLines, type TranscriptPlainLineOptions } from "./chat-virtual.js";
+import type { TerminalModes } from "./terminal-suspend.js";
+
+export const SCROLLBACK_MAX_BYTES = 1024 * 1024;
+export const SCROLLBACK_OMISSION_NOTICE = "[… earlier transcript omitted; showing newest 1 MiB …]";
+export const SCROLLBACK_RETURN_PROMPT =
+  "— Scrollback view · scroll with your terminal · press Enter, q, or Esc to return —";
+
+const WRITE_CHUNK_CHARS = 16_384;
+const ABORT_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+export interface ScrollbackStdout {
+  isTTY?: boolean;
+  write(chunk: string | Uint8Array, cb?: (err?: Error | null) => void): boolean;
+  once?(event: "drain" | "error" | "close", listener: (...args: unknown[]) => void): unknown;
+  off?(event: "drain" | "error" | "close", listener: (...args: unknown[]) => void): unknown;
+}
+
+export interface ScrollbackStdin {
+  isTTY?: boolean;
+  isRaw?: boolean;
+  setRawMode?(mode: boolean): unknown;
+  isPaused?(): boolean;
+  pause?(): unknown;
+  resume?(): unknown;
+  listeners?(event: string): ReturnType<NodeJS.EventEmitter["listeners"]>;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  readableEnded?: boolean;
+  destroyed?: boolean;
+}
+
+export interface ScrollbackSignalTarget {
+  on(event: NodeJS.Signals, listener: () => void): unknown;
+  off(event: NodeJS.Signals, listener: () => void): unknown;
+}
+
+export interface ScrollbackTerminalIo {
+  stdout: ScrollbackStdout;
+  stdin: ScrollbackStdin;
+  alternateScreen: boolean;
+  env?: NodeJS.ProcessEnv;
+  isReleased?: () => boolean;
+  onTeardown?: (abort: () => void) => () => void;
+  signalTarget?: ScrollbackSignalTarget;
+}
+
+export type ScrollbackOutcome =
+  | { kind: "ok" }
+  | { kind: "unsupported"; message: string }
+  | { kind: "busy"; message: string }
+  | { kind: "failed"; message: string };
+
+export interface ScrollbackSnapshot {
+  text: string;
+  truncated: boolean;
+}
+
+function tailUtf8Safe(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text.length === 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let used = 0;
+  let start = text.length;
+  while (start > 0) {
+    const unit = text.charCodeAt(start - 1);
+    let step = 1;
+    if (unit >= 0xdc00 && unit <= 0xdfff && start >= 2) {
+      const high = text.charCodeAt(start - 2);
+      if (high >= 0xd800 && high <= 0xdbff) {
+        step = 2;
+      }
+    }
+    const bytes = Buffer.byteLength(text.slice(start - step, start), "utf8");
+    if (used + bytes > maxBytes) break;
+    used += bytes;
+    start -= step;
+  }
+  return text.slice(start);
+}
+
+export function buildScrollbackText(
+  entries: readonly TranscriptEntry[],
+  options: Omit<TranscriptPlainLineOptions, "reverse">,
+  maxBytes = SCROLLBACK_MAX_BYTES,
+): ScrollbackSnapshot | null {
+  const visible = entries.filter((entry) => !entry.hidden);
+  if (visible.length === 0) {
+    return null;
+  }
+
+  const limit = Math.max(0, Math.floor(maxBytes));
+  const noticeBytes = Buffer.byteLength(SCROLLBACK_OMISSION_NOTICE, "utf8");
+  const keptReversed: string[] = [];
+  let usedBytes = 0;
+  let truncated = false;
+  let sawContent = false;
+
+  for (const line of iterateTranscriptPlainLines(visible, { ...options, reverse: true })) {
+    if (!sawContent && line.length === 0) {
+      continue;
+    }
+    sawContent = true;
+
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    const sepBytes = keptReversed.length > 0 ? 1 : 0;
+    if (usedBytes + sepBytes + lineBytes <= limit) {
+      keptReversed.push(line);
+      usedBytes += sepBytes + lineBytes;
+      continue;
+    }
+
+    truncated = true;
+    if (keptReversed.length === 0) {
+      const room = Math.max(0, limit - noticeBytes - 1);
+      const tail = tailUtf8Safe(line, room);
+      if (tail.length > 0) {
+        keptReversed.push(tail);
+        usedBytes = Buffer.byteLength(tail, "utf8");
+      }
+    }
+    break;
+  }
+
+  if (!sawContent) {
+    return null;
+  }
+
+  if (truncated) {
+    let lastPopped: string | undefined;
+    while (keptReversed.length > 0 && usedBytes + 1 + noticeBytes > limit) {
+      const removed = keptReversed.pop()!;
+      lastPopped = removed;
+      const removedBytes = Buffer.byteLength(removed, "utf8");
+      usedBytes -= keptReversed.length > 0 ? removedBytes + 1 : removedBytes;
+    }
+    if (keptReversed.length === 0 && lastPopped !== undefined) {
+      const room = Math.max(0, limit - noticeBytes - 1);
+      const tail = tailUtf8Safe(lastPopped, room);
+      if (tail.length > 0) {
+        keptReversed.push(tail);
+      }
+    }
+    keptReversed.push(SCROLLBACK_OMISSION_NOTICE);
+  }
+
+  return {
+    text: keptReversed.reverse().join("\n"),
+    truncated,
+  };
+}
+
+export function isScrollbackSupported(io: ScrollbackTerminalIo | undefined): boolean {
+  if (!io) return false;
+  if (!io.alternateScreen) return false;
+  if (!io.stdout.isTTY || !io.stdin.isTTY) return false;
+  if (
+    typeof io.stdin.on !== "function" ||
+    typeof io.stdin.off !== "function" ||
+    typeof io.stdin.resume !== "function" ||
+    typeof io.stdin.pause !== "function"
+  ) {
+    return false;
+  }
+  const term = (io.env ?? process.env).TERM?.trim().toLowerCase();
+  if (term === "dumb") return false;
+  return true;
+}
+
+async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, signal: AbortSignal): Promise<void> {
+  for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_CHARS) {
+    if (signal.aborted) return;
+    const chunk = data.slice(offset, offset + WRITE_CHUNK_CHARS);
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        stdout.off?.("drain", onDrain);
+        stdout.off?.("error", onError);
+        stdout.off?.("close", onClose);
+        signal.removeEventListener("abort", onAbort);
+      };
+      const finish = (err?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve();
+      };
+      const onDrain = () => finish();
+      const onError = (err: unknown) => finish(err instanceof Error ? err : new Error(String(err)));
+      const onClose = () => finish(new Error("stdout closed while writing scrollback"));
+      const onAbort = () => finish();
+
+      stdout.once?.("error", onError);
+      stdout.once?.("close", onClose);
+      signal.addEventListener("abort", onAbort, { once: true });
+
+      let canContinue: boolean;
+      try {
+        canContinue = stdout.write(chunk, (err) => {
+          if (err) finish(err);
+        });
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+
+      if (canContinue) {
+        finish();
+      } else if (typeof stdout.once === "function") {
+        stdout.once("drain", onDrain);
+      } else {
+        finish();
+      }
+    });
+  }
+}
+
+async function waitForReturnKey(stdin: ScrollbackStdin, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || stdin.readableEnded || stdin.destroyed) {
+    return;
+  }
+
+  const priorDataListeners = [...(stdin.listeners?.("data") ?? [])] as Array<(...args: unknown[]) => void>;
+  const priorReadableListeners = [...(stdin.listeners?.("readable") ?? [])] as Array<(...args: unknown[]) => void>;
+  const wasRaw = Boolean(stdin.isRaw);
+  const wasPaused = typeof stdin.isPaused === "function" ? stdin.isPaused() : true;
+
+  for (const listener of priorDataListeners) stdin.off?.("data", listener);
+  for (const listener of priorReadableListeners) stdin.off?.("readable", listener);
+
+  let switchedRaw = false;
+  if (typeof stdin.setRawMode === "function" && !wasRaw) {
+    try {
+      stdin.setRawMode(true);
+      switchedRaw = true;
+    } catch {}
+  }
+
+  try {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        stdin.off?.("data", onData);
+        stdin.off?.("end", onEnd);
+        stdin.off?.("close", onEnd);
+        stdin.off?.("error", onEnd);
+        signal.removeEventListener("abort", onEnd);
+        resolve();
+      };
+      const onData = (chunk: unknown) => {
+        const text = typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : "";
+        if (text.length === 0) return;
+        done();
+      };
+      const onEnd = () => done();
+
+      if (signal.aborted || stdin.readableEnded || stdin.destroyed) {
+        done();
+        return;
+      }
+
+      stdin.on?.("data", onData);
+      stdin.on?.("end", onEnd);
+      stdin.on?.("close", onEnd);
+      stdin.on?.("error", onEnd);
+      signal.addEventListener("abort", onEnd, { once: true });
+      stdin.resume?.();
+    });
+  } finally {
+    if (switchedRaw && typeof stdin.setRawMode === "function") {
+      try {
+        stdin.setRawMode(wasRaw);
+      } catch {}
+    }
+    if (wasPaused) {
+      stdin.pause?.();
+    }
+    const currentData = stdin.listeners?.("data") ?? [];
+    for (const listener of priorDataListeners) {
+      if (!currentData.includes(listener)) stdin.on?.("data", listener);
+    }
+    const currentReadable = stdin.listeners?.("readable") ?? [];
+    for (const listener of priorReadableListeners) {
+      if (!currentReadable.includes(listener)) stdin.on?.("readable", listener);
+    }
+  }
+}
+
+const activeScrollbacks = new WeakSet<ScrollbackTerminalIo>();
+
+export interface ShowScrollbackOptions {
+  text: string;
+  suspendTerminal: SuspendTerminal;
+  terminalModes: TerminalModes | undefined;
+  io: ScrollbackTerminalIo | undefined;
+}
+
+export async function showScrollback({
+  text,
+  suspendTerminal,
+  terminalModes,
+  io,
+}: ShowScrollbackOptions): Promise<ScrollbackOutcome> {
+  if (!isScrollbackSupported(io)) {
+    return { kind: "unsupported", message: "Scrollback view isn't supported on this terminal" };
+  }
+  const activeIo = io!;
+  if (activeIo.isReleased?.()) {
+    return { kind: "unsupported", message: "Terminal is already closed" };
+  }
+  if (activeScrollbacks.has(activeIo)) {
+    return { kind: "busy", message: "Scrollback view is already open" };
+  }
+
+  activeScrollbacks.add(activeIo);
+  const abortController = new AbortController();
+  let tornDown = false;
+  let leftModes = false;
+
+  const triggerTeardown = () => {
+    tornDown = true;
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
+  };
+
+  const signalTarget = activeIo.signalTarget ?? process;
+  for (const sig of ABORT_SIGNALS) {
+    signalTarget.on(sig, triggerTeardown);
+  }
+  const unsubscribeTeardown = activeIo.onTeardown?.(triggerTeardown);
+
+  try {
+    await suspendTerminal(async () => {
+      terminalModes?.leave();
+      leftModes = true;
+      if (abortController.signal.aborted || activeIo.isReleased?.()) {
+        return;
+      }
+      const payload = `\n${text}\n\n${SCROLLBACK_RETURN_PROMPT}\n`;
+      await writeWithBackpressure(activeIo.stdout, payload, abortController.signal);
+      if (abortController.signal.aborted || activeIo.isReleased?.()) {
+        return;
+      }
+      await waitForReturnKey(activeIo.stdin, abortController.signal);
+    });
+    return { kind: "ok" };
+  } catch (error) {
+    const message = errorMessage(error);
+    if (!leftModes && /already suspended/i.test(message)) {
+      return { kind: "busy", message: "Terminal is already suspended" };
+    }
+    return { kind: "failed", message: `Failed to show scrollback: ${message}` };
+  } finally {
+    unsubscribeTeardown?.();
+    for (const sig of ABORT_SIGNALS) {
+      signalTarget.off(sig, triggerTeardown);
+    }
+    activeScrollbacks.delete(activeIo);
+    if (leftModes && !tornDown && !activeIo.isReleased?.()) {
+      terminalModes?.enter();
+      terminalModes?.repaint?.();
+    }
+  }
+}
+
+export function useScrollback(
+  terminalModes: TerminalModes | undefined,
+  io: ScrollbackTerminalIo | undefined,
+  onNotice: (message: string) => void,
+  onError: (message: string) => void,
+): ((text: string) => void) | undefined {
+  const { suspendTerminal } = useApp();
+  const busyRef = useRef(false);
+  const latestRef = useRef({ onNotice, onError });
+  latestRef.current = { onNotice, onError };
+
+  const open = useCallback(
+    (text: string): void => {
+      if (busyRef.current) {
+        latestRef.current.onNotice("Scrollback view is already open");
+        return;
+      }
+      busyRef.current = true;
+      void showScrollback({ text, suspendTerminal, terminalModes, io })
+        .then((outcome) => {
+          if (outcome.kind === "unsupported" || outcome.kind === "busy") {
+            latestRef.current.onNotice(outcome.message);
+          } else if (outcome.kind === "failed") {
+            latestRef.current.onError(outcome.message);
+          }
+        })
+        .finally(() => {
+          busyRef.current = false;
+        });
+    },
+    [suspendTerminal, terminalModes, io],
+  );
+
+  return io ? open : undefined;
+}

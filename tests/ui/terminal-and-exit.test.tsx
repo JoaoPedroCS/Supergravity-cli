@@ -12,6 +12,13 @@ import { INK_RENDER_OPTIONS } from "../../src/cli.js";
 import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
 import { AnimationClock, animationsEnabled, useAnimationTick } from "../../src/ui/animation-clock.js";
+import {
+  buildScrollbackText,
+  SCROLLBACK_OMISSION_NOTICE,
+  SCROLLBACK_RETURN_PROMPT,
+  showScrollback,
+  type ScrollbackTerminalIo,
+} from "../../src/ui/scrollback.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { useRedraw } from "../../src/ui/app/use-redraw.js";
 import { useSuspendKey } from "../../src/ui/app/use-suspend-key.js";
@@ -1566,5 +1573,359 @@ describe("cli startup", () => {
       process.exitCode = prevExitCode;
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("scrollback dump", () => {
+  const mkEntry = (id: string, role: "user" | "assistant", text: string, hidden?: boolean) => ({
+    id,
+    role,
+    text,
+    thought: "",
+    toolCalls: [],
+    steps: [],
+    blocks: role === "assistant" && text.length > 0 ? [{ kind: "text" as const, text }] : [],
+    ...(hidden ? { hidden } : {}),
+  });
+
+  it("snapshots non-hidden entries in chronological order, strips controls and hyperlinks, and bounds newest UTF-8 bytes", () => {
+    expect(
+      buildScrollbackText([mkEntry("h1", "assistant", "secret", true)], {
+        width: 80,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+      }),
+    ).toBeNull();
+
+    const many = Array.from({ length: 20 }, (_, i) =>
+      mkEntry(
+        `e-${i}`,
+        i % 2 === 0 ? "user" : "assistant",
+        i === 0
+          ? "oldest-unmounted \u001b[31mred\u001b[0m \u001b]8;;https://example.com\u0007click\u001b]8;;\u0007"
+          : `entry-${i}`,
+      ),
+    );
+    many.push(mkEntry("hidden-entry", "assistant", "never-shown", true));
+
+    const full = buildScrollbackText(many, {
+      width: 80,
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+    });
+    expect(full).not.toBeNull();
+    expect(full!.truncated).toBe(false);
+    expect(full!.text).toContain("oldest-unmounted red click");
+    expect(full!.text).toContain("entry-19");
+    expect(full!.text).not.toContain("\u001b");
+    expect(full!.text).not.toContain("never-shown");
+    expect(full!.text.indexOf("oldest-unmounted")).toBeLessThan(full!.text.indexOf("entry-19"));
+
+    const boundedEntries = [
+      mkEntry("old", "assistant", "A".repeat(400)),
+      mkEntry("mid", "assistant", "middle-line"),
+      mkEntry("new", "assistant", "🎉".repeat(8) + " newest-end"),
+    ];
+    const maxBytes = 120;
+    const bounded = buildScrollbackText(
+      boundedEntries,
+      { width: 80, chatDetail: "detailed", fileIcons: "unicode" },
+      maxBytes,
+    );
+    expect(bounded).not.toBeNull();
+    expect(bounded!.truncated).toBe(true);
+    expect(bounded!.text.startsWith(SCROLLBACK_OMISSION_NOTICE)).toBe(true);
+    expect(bounded!.text).toContain("newest-end");
+    expect(bounded!.text).not.toContain("AAAA");
+    expect(Buffer.byteLength(bounded!.text, "utf8")).toBeLessThanOrEqual(maxBytes);
+    expect(Buffer.from(bounded!.text, "utf8").toString("utf8")).toBe(bounded!.text);
+
+    const hugeSingleLine = [mkEntry("huge", "assistant", "🚀".repeat(50))];
+    const singleBounded = buildScrollbackText(
+      hugeSingleLine,
+      { width: 200, chatDetail: "detailed", fileIcons: "unicode" },
+      100,
+    );
+    expect(singleBounded).not.toBeNull();
+    expect(singleBounded!.truncated).toBe(true);
+    expect(singleBounded!.text.startsWith(SCROLLBACK_OMISSION_NOTICE)).toBe(true);
+    expect(Buffer.byteLength(singleBounded!.text, "utf8")).toBeLessThanOrEqual(100);
+    expect(singleBounded!.text.includes("\uFFFD")).toBe(false);
+    expect(singleBounded!.text).toContain("🚀");
+  });
+
+  function makeScrollbackHarness(overrides?: {
+    alternateScreen?: boolean;
+    stdoutIsTTY?: boolean;
+    stdinIsTTY?: boolean;
+    env?: NodeJS.ProcessEnv;
+    backpressure?: boolean;
+    writeError?: Error;
+    initialRaw?: boolean;
+    initialPaused?: boolean;
+  }) {
+    const events: string[] = [];
+    const writes: string[] = [];
+    let released = false;
+    const teardownCallbacks = new Set<() => void>();
+    const signalTarget = new EventEmitter();
+
+    const stdout = Object.assign(new EventEmitter(), {
+      isTTY: overrides?.stdoutIsTTY ?? true,
+      write(chunk: string | Uint8Array, cb?: (err?: Error | null) => void): boolean {
+        const str = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        writes.push(str);
+        if (overrides?.writeError) {
+          if (cb) {
+            queueMicrotask(() => cb(overrides.writeError));
+          } else {
+            throw overrides.writeError;
+          }
+          return false;
+        }
+        if (overrides?.backpressure) {
+          queueMicrotask(() => stdout.emit("drain"));
+          return false;
+        }
+        cb?.(null);
+        return true;
+      },
+    });
+
+    let paused = overrides?.initialPaused ?? true;
+    const rawTransitions: boolean[] = [];
+    const stdin = Object.assign(new EventEmitter(), {
+      isTTY: overrides?.stdinIsTTY ?? true,
+      isRaw: overrides?.initialRaw ?? false,
+      readableEnded: false,
+      destroyed: false,
+      setRawMode(mode: boolean) {
+        stdin.isRaw = mode;
+        rawTransitions.push(mode);
+        return stdin;
+      },
+      isPaused() {
+        return paused;
+      },
+      pause() {
+        paused = true;
+        return stdin;
+      },
+      resume() {
+        paused = false;
+        return stdin;
+      },
+    });
+
+    const terminalModes = {
+      leave: vi.fn(() => {
+        events.push("leave");
+      }),
+      enter: vi.fn(() => {
+        events.push("enter");
+      }),
+      repaint: vi.fn(() => {
+        events.push("repaint");
+      }),
+    };
+
+    const suspendTerminal = vi.fn(async (cb?: () => void | Promise<void>) => {
+      events.push("suspend:start");
+      try {
+        await cb?.();
+      } finally {
+        events.push("suspend:end");
+      }
+    });
+
+    const io: ScrollbackTerminalIo = {
+      stdout,
+      stdin,
+      alternateScreen: overrides?.alternateScreen ?? true,
+      env: overrides?.env ?? { TERM: "xterm-256color" },
+      isReleased: () => released,
+      onTeardown: (cb) => {
+        teardownCallbacks.add(cb);
+        return () => teardownCallbacks.delete(cb);
+      },
+      signalTarget,
+    };
+
+    return {
+      events,
+      writes,
+      stdout,
+      stdin,
+      rawTransitions,
+      terminalModes,
+      suspendTerminal,
+      io,
+      signalTarget,
+      triggerTeardown: () => {
+        released = true;
+        for (const cb of teardownCallbacks) cb();
+      },
+    };
+  }
+
+  it("writes with backpressure, restores stdin mode and listeners before callback exits, does not forward return key, and repaints after resume", async () => {
+    const h = makeScrollbackHarness({ backpressure: true, initialRaw: false, initialPaused: true });
+    const leakedData = vi.fn();
+    const priorReadable = vi.fn();
+    h.stdin.on("data", leakedData);
+    h.stdin.on("readable", priorReadable);
+
+    let listenersInsideAfterCallback: { data: number; readable: number; isRaw: boolean; isPaused: boolean } | null =
+      null;
+    const suspend = vi.fn(async (cb?: () => void | Promise<void>) => {
+      h.events.push("suspend:start");
+      try {
+        await cb?.();
+        listenersInsideAfterCallback = {
+          data: h.stdin.listenerCount("data"),
+          readable: h.stdin.listenerCount("readable"),
+          isRaw: h.stdin.isRaw,
+          isPaused: h.stdin.isPaused(),
+        };
+      } finally {
+        h.events.push("suspend:end");
+      }
+    });
+
+    const pending = showScrollback({
+      text: "line-one\nline-two",
+      suspendTerminal: suspend as never,
+      terminalModes: h.terminalModes,
+      io: h.io,
+    });
+
+    await vi.waitFor(() => {
+      expect(h.writes.join("")).toContain(SCROLLBACK_RETURN_PROMPT);
+      expect(h.stdin.isRaw).toBe(true);
+    });
+    expect(h.stdin.listenerCount("data")).toBe(1);
+    h.stdin.emit("data", Buffer.from("q"));
+
+    expect(await pending).toEqual({ kind: "ok" });
+    expect(leakedData).not.toHaveBeenCalled();
+    expect(listenersInsideAfterCallback).toEqual({
+      data: 1,
+      readable: 1,
+      isRaw: false,
+      isPaused: true,
+    });
+    expect(h.stdin.listeners("data")).toEqual([leakedData]);
+    expect(h.stdin.listeners("readable")).toEqual([priorReadable]);
+    expect(h.rawTransitions).toEqual([true, false]);
+    expect(h.events).toEqual(["suspend:start", "leave", "suspend:end", "enter", "repaint"]);
+  });
+
+  it("handles EOF, signals, teardown, write failure, nested suspension, and dumb/unsupported terminals without hanging", async () => {
+    const dumb = makeScrollbackHarness({ env: { TERM: "dumb" } });
+    expect(
+      await showScrollback({
+        text: "hi",
+        suspendTerminal: dumb.suspendTerminal as never,
+        terminalModes: dumb.terminalModes,
+        io: dumb.io,
+      }),
+    ).toMatchObject({ kind: "unsupported" });
+    expect(dumb.suspendTerminal).not.toHaveBeenCalled();
+
+    const noAlt = makeScrollbackHarness({ alternateScreen: false });
+    expect(
+      await showScrollback({
+        text: "hi",
+        suspendTerminal: noAlt.suspendTerminal as never,
+        terminalModes: noAlt.terminalModes,
+        io: noAlt.io,
+      }),
+    ).toMatchObject({ kind: "unsupported" });
+
+    const eof = makeScrollbackHarness();
+    const eofPending = showScrollback({
+      text: "eof-test",
+      suspendTerminal: eof.suspendTerminal as never,
+      terminalModes: eof.terminalModes,
+      io: eof.io,
+    });
+    await vi.waitFor(() => expect(eof.stdin.isRaw).toBe(true));
+    eof.stdin.emit("end");
+    expect(await eofPending).toEqual({ kind: "ok" });
+    expect(eof.terminalModes.enter).toHaveBeenCalledTimes(1);
+    expect(eof.terminalModes.repaint).toHaveBeenCalledTimes(1);
+
+    const teardown = makeScrollbackHarness();
+    const teardownPending = showScrollback({
+      text: "teardown-test",
+      suspendTerminal: teardown.suspendTerminal as never,
+      terminalModes: teardown.terminalModes,
+      io: teardown.io,
+    });
+    await vi.waitFor(() => expect(teardown.stdin.isRaw).toBe(true));
+    teardown.triggerTeardown();
+    expect(await teardownPending).toEqual({ kind: "ok" });
+    expect(teardown.terminalModes.enter).not.toHaveBeenCalled();
+    expect(teardown.terminalModes.repaint).not.toHaveBeenCalled();
+
+    const signaled = makeScrollbackHarness();
+    const sigPending = showScrollback({
+      text: "signal-test",
+      suspendTerminal: signaled.suspendTerminal as never,
+      terminalModes: signaled.terminalModes,
+      io: signaled.io,
+    });
+    await vi.waitFor(() => expect(signaled.stdin.isRaw).toBe(true));
+    signaled.signalTarget.emit("SIGTERM");
+    expect(await sigPending).toEqual({ kind: "ok" });
+    expect(signaled.terminalModes.enter).not.toHaveBeenCalled();
+    expect(signaled.terminalModes.repaint).not.toHaveBeenCalled();
+    expect(signaled.signalTarget.listenerCount("SIGTERM")).toBe(0);
+
+    const failedWrite = makeScrollbackHarness({ writeError: new Error("EPIPE") });
+    expect(
+      await showScrollback({
+        text: "write-fail",
+        suspendTerminal: failedWrite.suspendTerminal as never,
+        terminalModes: failedWrite.terminalModes,
+        io: failedWrite.io,
+      }),
+    ).toEqual({ kind: "failed", message: "Failed to show scrollback: EPIPE" });
+    expect(failedWrite.terminalModes.enter).toHaveBeenCalledTimes(1);
+    expect(failedWrite.terminalModes.repaint).toHaveBeenCalledTimes(1);
+
+    const nested = makeScrollbackHarness();
+    const first = showScrollback({
+      text: "first-open",
+      suspendTerminal: nested.suspendTerminal as never,
+      terminalModes: nested.terminalModes,
+      io: nested.io,
+    });
+    await vi.waitFor(() => expect(nested.stdin.isRaw).toBe(true));
+    expect(
+      await showScrollback({
+        text: "second-open",
+        suspendTerminal: nested.suspendTerminal as never,
+        terminalModes: nested.terminalModes,
+        io: nested.io,
+      }),
+    ).toMatchObject({ kind: "busy" });
+    nested.stdin.emit("data", Buffer.from("\r"));
+    expect(await first).toEqual({ kind: "ok" });
+
+    const externalSuspend = makeScrollbackHarness();
+    const rejectingSuspend = vi.fn(async () => {
+      throw new Error("The terminal is already suspended.");
+    });
+    expect(
+      await showScrollback({
+        text: "ext",
+        suspendTerminal: rejectingSuspend as never,
+        terminalModes: externalSuspend.terminalModes,
+        io: externalSuspend.io,
+      }),
+    ).toMatchObject({ kind: "busy" });
+    expect(externalSuspend.terminalModes.enter).not.toHaveBeenCalled();
+    expect(externalSuspend.terminalModes.repaint).not.toHaveBeenCalled();
   });
 });

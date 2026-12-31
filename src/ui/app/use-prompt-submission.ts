@@ -57,6 +57,7 @@ export interface PromptSubmissionDeps {
   hasLocalConfigStore?: boolean;
   onAutoCompactApplied?: (next: ParsedAutoCompactOverride | null) => void;
   writeClipboardText?: ClipboardTextWriter | undefined;
+  openScrollback?: ((text: string) => void) | undefined;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   setBannerError: (message: string | null) => void;
   toggleQuota: (enabled: boolean) => void;
@@ -98,6 +99,7 @@ export function usePromptSubmission({
   hasLocalConfigStore = false,
   onAutoCompactApplied,
   writeClipboardText,
+  openScrollback,
   setOverlay,
   setBannerError,
   toggleQuota,
@@ -265,6 +267,7 @@ export function usePromptSubmission({
       },
       showStatusNotice,
       ...(writeClipboardText ? { writeClipboardText } : {}),
+      ...(openScrollback ? { openScrollback } : {}),
       newSessionDefaults: newSessionDefaultsRef.current,
       sendInitPrompt,
       restartBackend,
@@ -288,6 +291,7 @@ export function usePromptSubmission({
       updateConfig,
       showStatusNotice,
       writeClipboardText,
+      openScrollback,
       newSessionDefaultsRef,
       sendInitPrompt,
       restartBackend,
