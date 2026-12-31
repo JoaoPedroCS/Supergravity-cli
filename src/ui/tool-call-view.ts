@@ -206,8 +206,11 @@ export interface PagerPosition {
   offset: number;
 }
 
+const wrappedRowPrefixCache = new WeakMap<readonly ViewLine[], Map<number, number[]>>();
+
 export class WrappedDocument {
   private readonly cache = new Map<number, string[]>();
+  private cachedPrefixes: number[] | null = null;
 
   constructor(
     readonly lines: readonly ViewLine[],
@@ -216,6 +219,40 @@ export class WrappedDocument {
 
   get lineCount(): number {
     return this.lines.length;
+  }
+
+  private prefixSums(): number[] {
+    if (this.cachedPrefixes) {
+      return this.cachedPrefixes;
+    }
+    let byWidth = wrappedRowPrefixCache.get(this.lines);
+    if (!byWidth) {
+      byWidth = new Map();
+      wrappedRowPrefixCache.set(this.lines, byWidth);
+    }
+    let prefixes = byWidth.get(this.width);
+    if (!prefixes) {
+      prefixes = new Array<number>(this.lines.length + 1);
+      prefixes[0] = 0;
+      for (let i = 0; i < this.lines.length; i += 1) {
+        prefixes[i + 1] = prefixes[i]! + this.rows(i).length;
+      }
+      byWidth.set(this.width, prefixes);
+    }
+    this.cachedPrefixes = prefixes;
+    return prefixes;
+  }
+
+  get totalRows(): number {
+    return this.prefixSums()[this.lines.length] ?? 0;
+  }
+
+  rowIndex(pos: PagerPosition): number {
+    if (this.lines.length === 0) return 0;
+    const line = Math.max(0, Math.min(this.lines.length - 1, pos.line));
+    const maxOffset = Math.max(0, this.rows(line).length - 1);
+    const offset = Math.max(0, Math.min(maxOffset, pos.offset));
+    return (this.prefixSums()[line] ?? 0) + offset;
   }
 
   position(line: number, char: number): PagerPosition {
@@ -239,6 +276,25 @@ export class WrappedDocument {
     }
     return rows;
   }
+}
+
+export function resolvePagerDocument(
+  lines: readonly ViewLine[],
+  width: number,
+  height: number,
+): { doc: WrappedDocument; contentWidth: number; showScrollbar: boolean } {
+  const safeWidth = Math.max(1, Math.floor(width));
+  const safeHeight = Math.max(0, Math.floor(height));
+  const fullDoc = new WrappedDocument(lines, safeWidth);
+  if (safeWidth > 2 && safeHeight > 0 && fullDoc.totalRows > safeHeight) {
+    const contentWidth = safeWidth - 1;
+    return {
+      doc: new WrappedDocument(lines, contentWidth),
+      contentWidth,
+      showScrollbar: true,
+    };
+  }
+  return { doc: fullDoc, contentWidth: safeWidth, showScrollbar: false };
 }
 
 export const PAGER_START: PagerPosition = { line: 0, offset: 0 };

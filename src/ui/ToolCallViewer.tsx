@@ -1,18 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Text, useInput } from "ink";
+import { Box, Text, useInput } from "ink";
 import type { ViewableSession } from "./tool-call-view.js";
+import { Scrollbar } from "./Scrollbar.js";
 import { truncateCells } from "./text-layout.js";
 import { useTheme, type SemanticPalette } from "./theme.js";
 import { oneLine, toolCallHeader, toolCallStatusWord } from "./ToolCallRow.js";
 import {
   PAGER_START,
-  WrappedDocument,
   buildToolCallDocument,
   clampTop,
   endPosition,
   isAtEnd,
   moveRows,
   pageRows,
+  resolvePagerDocument,
   resolveViewTarget,
   type PagerPosition,
   type ToolViewTarget,
@@ -77,7 +78,10 @@ export function ToolCallViewer({
     () => (toolCall ? buildToolCallDocument(toolCall, workspaceRoot) : []),
     [toolCall, workspaceRoot],
   );
-  const doc = useMemo(() => new WrappedDocument(lines, width), [lines, width]);
+  const { doc, contentWidth, showScrollbar } = useMemo(
+    () => resolvePagerDocument(lines, width, height),
+    [lines, width, height],
+  );
   const [state, setState] = useState<PagerState>(() => ({
     top: doc.position(target.initialLine ?? 0, target.initialOffset ?? 0),
     follow: false,
@@ -123,7 +127,11 @@ export function ToolCallViewer({
     const d =
       indexRef.current === resolved.index
         ? doc
-        : new WrappedDocument(buildToolCallDocument(resolved.calls[indexRef.current]!.toolCall, workspaceRoot), width);
+        : resolvePagerDocument(
+            buildToolCallDocument(resolved.calls[indexRef.current]!.toolCall, workspaceRoot),
+            width,
+            h,
+          ).doc;
     setState((prev) => {
       const from = prev.follow ? endPosition(d, h) : clampTop(d, prev.top, h);
       const page = Math.max(1, h - 1);
@@ -150,15 +158,22 @@ export function ToolCallViewer({
       hint={shortcutHints("viewScroll", "viewCalls", "viewClose")}
       columns={columns}
     >
-      {rows.map((row, i) => {
-        const line = lines[row.line]!;
-        const tone = toneColor(line.tone, semantic);
-        return (
-          <Text key={i} wrap="truncate-end" color={tone.color} dimColor={tone.dim} bold={line.bold}>
-            {row.text.length > 0 ? row.text : " "}
-          </Text>
-        );
-      })}
+      <Box flexDirection="row">
+        <Box flexDirection="column" width={contentWidth} flexShrink={0}>
+          {rows.map((row, i) => {
+            const line = lines[row.line]!;
+            const tone = toneColor(line.tone, semantic);
+            return (
+              <Text key={i} wrap="truncate-end" color={tone.color} dimColor={tone.dim} bold={line.bold}>
+                {row.text.length > 0 ? row.text : " "}
+              </Text>
+            );
+          })}
+        </Box>
+        {showScrollbar ? (
+          <Scrollbar total={doc.totalRows} viewport={height} offset={doc.rowIndex(top)} trackHeight={rows.length} />
+        ) : null}
+      </Box>
       <ScrollIndicators above={rowsAbove} below={below} />
     </PickerFrame>
   );

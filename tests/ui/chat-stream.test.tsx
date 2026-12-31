@@ -75,6 +75,12 @@ import { buildBalancedRenderItems } from "../../src/ui/transcript-groups.js";
 import { absPath, sid } from "../helpers/ids.js";
 import { type ChatDetail } from "../../src/store/local-config.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
+import {
+  computeScrollbarGeometry,
+  SCROLLBAR_THUMB_CHAR,
+  SCROLLBAR_TRACK_CHAR,
+  Scrollbar,
+} from "../../src/ui/Scrollbar.js";
 
 type Instance = ReturnType<typeof render>;
 type ChatStreamProps = React.ComponentProps<typeof ChatStream>;
@@ -3384,12 +3390,77 @@ describe("transcript viewport and markdown", () => {
       instance.stdin.write("\u001b[5~");
       await tick();
     });
-    expect(instance.lastFrame() ?? "").toContain("↓ 8 more lines");
+    expect(instance.lastFrame() ?? "").toContain("↓ 7 more lines");
     await act(async () => {
       instance.stdin.write("\u001b[5~");
       await tick();
     });
-    expect(instance.lastFrame() ?? "").toContain("↓ 16 more lines");
+    expect(instance.lastFrame() ?? "").toContain("↓ 14 more lines");
+  });
+
+  it("renders a proportional scrollbar, keeps drag-selection offsets clean, and does not occlude the last visible row above the scroll pill", async () => {
+    expect(computeScrollbarGeometry({ total: 10, viewport: 10, offset: 0 }).visible).toBe(false);
+    expect(computeScrollbarGeometry({ total: 20, viewport: 10, offset: 0, trackHeight: 0 }).visible).toBe(false);
+    const atTop = computeScrollbarGeometry({ total: 100, viewport: 10, offset: 0 });
+    expect(atTop).toEqual({ visible: true, height: 10, thumbStart: 0, thumbSize: 1 });
+    const atBottom = computeScrollbarGeometry({ total: 100, viewport: 10, offset: 90 });
+    expect(atBottom).toEqual({ visible: true, height: 10, thumbStart: 9, thumbSize: 1 });
+    expect(computeScrollbarGeometry({ total: 100, viewport: 10, offset: 999 }).thumbStart).toBe(9);
+    expect(computeScrollbarGeometry({ total: 100, viewport: 10, offset: -50 }).thumbStart).toBe(0);
+
+    const shortEntry = [assistantEntry({ id: "short-sb", text: "fits in viewport" })];
+    const shortInst = await chat({ entries: shortEntry }, { height: 8, width: 40 });
+    expect(plainLines(shortInst).every((l) => !l.endsWith(SCROLLBAR_THUMB_CHAR))).toBe(true);
+
+    const longLines = Array.from({ length: 24 }, (_, i) => `Row_${String(i + 1).padStart(2, "0")}_payload`);
+    const onCopy = vi.fn();
+    const longInst = await chat(
+      {
+        entries: [assistantEntry({ id: "long-sb", text: longLines.join("\n") })],
+        mouseScrollActive: true,
+        onCopySelection: onCopy,
+      },
+      { height: 8, width: 40 },
+    );
+
+    const bottomRows = plainLines(longInst);
+    expect(bottomRows).toHaveLength(8);
+    expect(bottomRows.at(-1)?.endsWith(SCROLLBAR_THUMB_CHAR)).toBe(true);
+    expect(bottomRows[0]?.endsWith(SCROLLBAR_TRACK_CHAR)).toBe(true);
+
+    await press(longInst, "\u001b[<64;10;4M");
+    await until(longInst, (f) => f.includes("↓ 3 more lines"));
+    const scrolledRows = plainLines(longInst);
+    expect(scrolledRows).toHaveLength(8);
+    expect(scrolledRows[7]).toContain("↓ 3 more lines");
+    const visibleRowNums = scrolledRows
+      .slice(0, 7)
+      .map((r) => /Row_(\d+)_payload/.exec(r)?.[1])
+      .filter((v): v is string => v !== undefined)
+      .map(Number);
+    expect(visibleRowNums).toHaveLength(7);
+    expect(visibleRowNums[6]).toBe(visibleRowNums[0]! + 6);
+    expect(scrolledRows[6]).not.toContain("more lines");
+
+    await press(longInst, "\u001b[1;5H");
+    await until(longInst, (f) => f.includes("Row_01_payload"));
+    const topRows = plainLines(longInst);
+    expect(topRows[0]?.endsWith(SCROLLBAR_THUMB_CHAR)).toBe(true);
+    expect(topRows[6]?.endsWith(SCROLLBAR_TRACK_CHAR)).toBe(true);
+
+    await press(longInst, "\u001b[<0;3;1M", "\u001b[<32;25;1M", "\u001b[<0;25;1m");
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copied = onCopy.mock.calls[0]![0] as string;
+    expect(copied).toContain("Row_01_payload");
+    expect(copied).not.toContain(SCROLLBAR_THUMB_CHAR);
+    expect(copied).not.toContain(SCROLLBAR_TRACK_CHAR);
+
+    const narrowInst = await chat(
+      { entries: [assistantEntry({ id: "narrow-sb", text: longLines.join("\n") })] },
+      { height: 8, width: 3 },
+    );
+    expect(plainLines(narrowInst).every((l) => !l.includes(SCROLLBAR_THUMB_CHAR))).toBe(true);
+    expect(renderToString(<Scrollbar total={10} viewport={10} offset={0} />)).toBe("");
   });
 
   it("jumps to the top with Ctrl+Home and back to the followed tail with Ctrl+End", async () => {
@@ -3633,7 +3704,7 @@ describe("transcript viewport and markdown", () => {
       chatDetail?: ChatDetail;
       transcriptExpanded?: boolean;
     }) => (
-      <Box width={width} height={10} flexDirection="column">
+      <Box width={width} height={11} flexDirection="column">
         <ChatStream
           entries={entries}
           activeTurn={null}

@@ -44,6 +44,9 @@ import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { ContextPanel } from "../../src/ui/ContextPanel.js";
 import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
+import { SCROLLBAR_THUMB_CHAR, SCROLLBAR_TRACK_CHAR } from "../../src/ui/Scrollbar.js";
+import { ToolCallViewer } from "../../src/ui/ToolCallViewer.js";
+import { WrappedDocument } from "../../src/ui/tool-call-view.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
@@ -4320,5 +4323,116 @@ describe("/diff overlay", () => {
     expect(driftStatusFrame).toContain("verified for agy 1.5.28");
     expect(driftStatusFrame).toContain("1 model from this agy is unknown and shown with default colors");
     await cleanStatus.unmount();
+  });
+});
+
+describe("pager scrollbars in ToolCallViewer and DiffOverlay", () => {
+  it("caches WrappedDocument row counts by document and width and renders clamped scrollbars in ToolCallViewer and single/split DiffOverlay", async () => {
+    const wrappedLines = Array.from({ length: 20 }, (_, i) => ({
+      text: `line-${i} ${"x".repeat(30)}`,
+      tone: "plain" as const,
+    }));
+    const docA = new WrappedDocument(wrappedLines, 20);
+    expect(docA.totalRows).toBe(40);
+    expect(docA.rowIndex({ line: 0, offset: 0 })).toBe(0);
+    expect(docA.rowIndex({ line: 1, offset: 1 })).toBe(3);
+
+    const rowsSpy = vi.spyOn(WrappedDocument.prototype, "rows");
+    const docB = new WrappedDocument(wrappedLines, 20);
+    expect(docB.totalRows).toBe(40);
+    expect(rowsSpy).not.toHaveBeenCalled();
+    rowsSpy.mockRestore();
+
+    const session = {
+      sessionId: sid("s-view-sb"),
+      entries: [
+        {
+          id: "e-sb",
+          role: "assistant" as const,
+          text: "",
+          thought: "",
+          steps: [],
+          blocks: [],
+          toolCalls: [
+            {
+              toolCallId: "tc-sb",
+              name: "run_command",
+              title: "Run long output",
+              kind: "execute" as const,
+              status: "completed" as const,
+              locations: [],
+              rawOutput: { output: Array.from({ length: 30 }, (_, i) => `out-row-${i + 1}`).join("\n") },
+            },
+          ],
+        },
+      ],
+      activeTurn: null,
+    };
+
+    const viewer = await renderTty(
+      <ToolCallViewer
+        session={session}
+        target={{ sessionId: "s-view-sb", entryId: "e-sb", toolCallId: "tc-sb" }}
+        columns={60}
+        maxHeightRows={14}
+        onClose={vi.fn()}
+        onNavigate={vi.fn()}
+      />,
+      { columns: 60, rows: 16 },
+    );
+    const vTop = await waitForFrame(viewer.getLastFrame, (f) => f.includes("out-row-1"));
+    expect(vTop).toContain(SCROLLBAR_THUMB_CHAR);
+    expect(vTop).toContain(SCROLLBAR_TRACK_CHAR);
+    const topThumbRow = vTop.split("\n").findIndex((l) => l.includes(SCROLLBAR_THUMB_CHAR));
+    await act(async () => {
+      viewer.stdin.write("\u001b[F");
+    });
+    const vEnd = await waitForFrame(viewer.getLastFrame, (f) => f.includes("out-row-30"));
+    const endThumbRow = vEnd.split("\n").findIndex((l) => l.includes(SCROLLBAR_THUMB_CHAR));
+    expect(endThumbRow).toBeGreaterThan(topThumbRow);
+    await viewer.unmount();
+
+    const longHunkLines = Array.from({ length: 30 }, (_, i) => ({
+      kind: "add" as const,
+      text: `diff-added-line-${i + 1}`,
+      newNo: i + 1,
+    }));
+    const manyFiles: ChangedFile[] = Array.from({ length: 15 }, (_, i) => ({
+      path: `src/file-${i}.ts`,
+      side: "unstaged" as const,
+      kind: "M" as const,
+      added: 30,
+      removed: 0,
+    }));
+    const diffReader: DiffReader = {
+      readStatus: async () => ({ kind: "repo", root: "/work/repo", branch: "main", files: manyFiles, omitted: 0 }),
+      readDiff: async () => ({
+        kind: "patch",
+        hunks: [{ header: "@@ -1,0 +1,30 @@", lines: longHunkLines }],
+      }),
+    };
+
+    const splitTty = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={110} maxHeightRows={16} onClose={vi.fn()} reader={diffReader} />,
+      { columns: 110, rows: 20 },
+    );
+    const splitFrame = await waitForFrame(splitTty.getLastFrame, (f) => f.includes("diff-added-line-1"));
+    expect(splitFrame).toContain(SCROLLBAR_THUMB_CHAR);
+    expect(splitFrame).toContain(SCROLLBAR_TRACK_CHAR);
+    await splitTty.unmount();
+
+    const singleTty = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={60} maxHeightRows={12} onClose={vi.fn()} reader={diffReader} />,
+      { columns: 60, rows: 14 },
+    );
+    const listFrame = await waitForFrame(singleTty.getLastFrame, (f) => f.includes("file-0.ts"));
+    expect(listFrame).toContain(SCROLLBAR_THUMB_CHAR);
+    await act(async () => {
+      singleTty.stdin.write("\r");
+    });
+    const singleDiffFrame = await waitForFrame(singleTty.getLastFrame, (f) => f.includes("diff-added-line-1"));
+    expect(singleDiffFrame).toContain(SCROLLBAR_THUMB_CHAR);
+    expect(singleDiffFrame).toContain(SCROLLBAR_TRACK_CHAR);
+    await singleTty.unmount();
   });
 });

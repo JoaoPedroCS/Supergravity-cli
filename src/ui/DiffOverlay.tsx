@@ -9,16 +9,17 @@ import {
 } from "../git/working-tree.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { adjacentHunk, buildDiffDocument, buildFileList, displayPath, fileRowText } from "./diff-view.js";
+import { Scrollbar } from "./Scrollbar.js";
 import { truncateCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { toneColor } from "./ToolCallViewer.js";
 import {
   PAGER_START,
-  WrappedDocument,
   clampTop,
   endPosition,
   moveRows,
   pageRows,
+  resolvePagerDocument,
   type PagerPosition,
 } from "./tool-call-view.js";
 import { PickerFrame } from "./use-windowed-list.js";
@@ -125,7 +126,11 @@ export function DiffOverlay({
     () => (shown ? buildDiffDocument(shown) : { lines: [], hunkStarts: [] }),
     [shown],
   );
-  const doc = useMemo(() => new WrappedDocument(lines, diffWidth), [lines, diffWidth]);
+  const {
+    doc,
+    contentWidth: diffContentWidth,
+    showScrollbar: showDiffScrollbar,
+  } = useMemo(() => resolvePagerDocument(lines, diffWidth, diffHeight), [lines, diffWidth, diffHeight]);
   const hunkTop = (start: number): PagerPosition => {
     let line = start;
     if (focusedFile) {
@@ -251,42 +256,65 @@ export function DiffOverlay({
 
   const selectedRow = listRows.findIndex((row) => row.kind === "file" && row.index === index);
   const listStart = Math.max(0, Math.min(selectedRow - Math.floor(listHeight / 2), listRows.length - listHeight));
+  const showListScrollbar = listWidth > 2 && listHeight > 0 && listRows.length > listHeight;
+  const listContentWidth = showListScrollbar ? listWidth - 1 : listWidth;
+  const visibleListRows = listRows.slice(listStart, listStart + listHeight);
   const list = (
-    <Box flexDirection="column" width={listWidth} flexShrink={0}>
-      {listRows.slice(listStart, listStart + listHeight).map((row, i) =>
-        row.kind === "group" ? (
-          <Text key={`g${i}`} bold wrap="truncate-end">
-            {row.title}
-          </Text>
-        ) : (
-          <Text
-            key={`f${row.index}`}
-            wrap="truncate-end"
-            inverse={row.index === index && focus === "list"}
-            bold={row.index === index}
-            dimColor={row.file.filtered}
-          >
-            {truncateCells(` ${fileRowText(row.file)}`, listWidth)}
-          </Text>
-        ),
-      )}
+    <Box flexDirection="row" width={listWidth} flexShrink={0}>
+      <Box flexDirection="column" width={listContentWidth} flexShrink={0}>
+        {visibleListRows.map((row, i) =>
+          row.kind === "group" ? (
+            <Text key={`g${i}`} bold wrap="truncate-end">
+              {row.title}
+            </Text>
+          ) : (
+            <Text
+              key={`f${row.index}`}
+              wrap="truncate-end"
+              inverse={row.index === index && focus === "list"}
+              bold={row.index === index}
+              dimColor={row.file.filtered}
+            >
+              {truncateCells(` ${fileRowText(row.file)}`, listContentWidth)}
+            </Text>
+          ),
+        )}
+      </Box>
+      {showListScrollbar ? (
+        <Scrollbar
+          total={listRows.length}
+          viewport={listHeight}
+          offset={listStart}
+          trackHeight={visibleListRows.length}
+        />
+      ) : null}
     </Box>
   );
   const page = pageRows(doc, pageTop, diffHeight);
   const pane = (
-    <Box flexDirection="column" width={diffWidth}>
-      {shown === null ? (
-        <Text dimColor>Reading diff…</Text>
-      ) : (
-        page.map((row, i) => {
-          const tone = toneColor(lines[row.line]!.tone, semantic);
-          return (
-            <Text key={i} wrap="truncate-end" color={tone.color} dimColor={tone.dim}>
-              {row.text.length > 0 ? row.text : " "}
-            </Text>
-          );
-        })
-      )}
+    <Box flexDirection="row" width={diffWidth}>
+      <Box flexDirection="column" width={diffContentWidth} flexShrink={0}>
+        {shown === null ? (
+          <Text dimColor>Reading diff…</Text>
+        ) : (
+          page.map((row, i) => {
+            const tone = toneColor(lines[row.line]!.tone, semantic);
+            return (
+              <Text key={i} wrap="truncate-end" color={tone.color} dimColor={tone.dim}>
+                {row.text.length > 0 ? row.text : " "}
+              </Text>
+            );
+          })
+        )}
+      </Box>
+      {shown !== null && showDiffScrollbar ? (
+        <Scrollbar
+          total={doc.totalRows}
+          viewport={diffHeight}
+          offset={doc.rowIndex(pageTop)}
+          trackHeight={page.length}
+        />
+      ) : null}
     </Box>
   );
   const hunk = hunkStarts.filter((start) => start <= (hunkLine ?? pageTop.line)).length;
