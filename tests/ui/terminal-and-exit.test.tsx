@@ -2226,6 +2226,7 @@ describe("scrollback dump", () => {
       stdin: inkStdin as never,
       stdout: inkStdout as never,
       stderr: inkStdout as never,
+      interactive: true,
       exitOnCtrlC: false,
       patchConsole: false,
     });
