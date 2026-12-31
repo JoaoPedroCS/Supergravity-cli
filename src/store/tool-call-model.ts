@@ -213,6 +213,9 @@ function stripTail(raw: string, cap: number, maxStripWindow: number, normalizeCr
   for (;;) {
     const start = Math.max(0, raw.length - length);
     let window = raw.slice(start);
+    if (start > 0 && window.length > 0 && isLowSurrogate(window.charCodeAt(0))) {
+      window = window.slice(1);
+    }
     if (start > 0) {
       const boundary = /\u001b\]|\u009d|\u0007|\u001b\\|\u009c/.exec(window);
       if (boundary && boundary[0] !== "\u001b]" && boundary[0] !== "\u009d") {
@@ -222,7 +225,12 @@ function stripTail(raw: string, cap: number, maxStripWindow: number, normalizeCr
     if (normalizeCr) window = window.replace(/\r\n?/g, "\n");
     const stripped = stripTerminalControls(window, { keepLayout: true });
     if (start === 0 || length >= maxStripWindow || stripped.length >= cap + STRIP_MARGIN) {
-      return stripped.length > cap ? stripped.slice(-cap) : stripped;
+      if (stripped.length <= cap) return stripped;
+      let tailStart = stripped.length - cap;
+      if (isLowSurrogate(stripped.charCodeAt(tailStart))) {
+        tailStart += 1;
+      }
+      return stripped.slice(tailStart);
     }
     length = Math.min(length * 2, maxStripWindow);
   }
@@ -254,7 +262,7 @@ function revealHeadWithin(text: string, limit: number): string {
 function revealTailWithin(text: string, limit: number): string {
   if (limit <= 0 || text.length === 0) return "";
   let sliceStart = Math.max(0, text.length - limit);
-  if (sliceStart > 0 && sliceStart < text.length && isLowSurrogate(text.charCodeAt(sliceStart))) {
+  if (sliceStart < text.length && isLowSurrogate(text.charCodeAt(sliceStart))) {
     sliceStart += 1;
   }
   const candidate = text.slice(sliceStart);

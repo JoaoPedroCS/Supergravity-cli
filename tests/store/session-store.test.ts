@@ -2169,6 +2169,11 @@ describe("tool result text", () => {
       `Command exited with code 1.\nCommand output:\na${"😀".repeat(40_000)}b`,
       { head: "a😀", tail: "😀b", cut: 32_767, maxLength: 65_536 },
     ],
+    [
+      "oversized raw output drops lone low surrogate at tail slice boundary",
+      `${"x".repeat(150_000)}😀${"z".repeat(32_767)}`,
+      { head: "x", tail: "z".repeat(32_767), cut: 32_768, maxLength: 65_536 },
+    ],
   ])("ingested rawOutput.output sanitization and bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-ro"));
@@ -2408,6 +2413,21 @@ describe("tool result text", () => {
     expect(bidiCall.resultTextCut).toBeGreaterThan(0);
     expect(bidiCall.resultText!.slice(0, bidiCall.resultTextCut!).endsWith("\\u202e")).toBe(true);
     expect(bidiCall.resultText!.slice(bidiCall.resultTextCut!).startsWith("\\u202e")).toBe(true);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-result-surrogate",
+      name: "read_file",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: `${"x".repeat(150_000)}😀${"z".repeat(2_047)}` } }],
+    });
+    const resultSurrogateCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-result-surrogate")!;
+    expect(resultSurrogateCall.resultText).not.toMatch(LONE_SURROGATE);
+    expect(resultSurrogateCall.resultText!.endsWith("z".repeat(2_047))).toBe(true);
+    expect(resultSurrogateCall.resultTextCut).toBe(2_048);
+    expect(resultSurrogateCall.resultText!.slice(resultSurrogateCall.resultTextCut!)).toBe("z".repeat(2_047));
   });
 });
 
