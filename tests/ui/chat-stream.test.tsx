@@ -493,6 +493,24 @@ describe("ChatStream", () => {
       inst.rerender(view(assistantEntry({ id: "a1", text: "streamed reply\nline two\nline three" })));
     });
     expect(frameOf(inst)).toContain("line three");
+
+    const fourRowLines = Array.from({ length: 9 }, (_, i) => `L${String(i + 1).padStart(2, "0")}`).join("\n");
+    const fourRow = await mount(
+      React.createElement(
+        Box,
+        { height: 4, width: 40, flexDirection: "column" },
+        React.createElement(ChatStream, {
+          entries: [assistantEntry({ id: "four-row", text: fourRowLines })],
+          activeTurn: null,
+          hideTrailingChoices: false,
+          columns: 40,
+        }),
+      ),
+    );
+    expect(frameOf(fourRow)).toContain("L07");
+    expect(frameOf(fourRow)).not.toContain("L06");
+    await press(fourRow, PAGE_UP);
+    expect(await until(fourRow, (f) => /↓ \d+ more lines/.test(f))).toContain("L06");
   });
 
   it.each([

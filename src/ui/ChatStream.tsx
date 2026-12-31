@@ -663,7 +663,7 @@ export const ChatStream = memo(function ChatStream({
           const scrolledViewport = canReservePillRow ? outerHeight - 1 : outerHeight;
           const scrolledMax = Math.max(0, content.height - scrolledViewport);
           const page = Math.max(1, scrolledViewport - 2);
-          setPinnedTop(Math.max(0, scrolledMax - page));
+          setPinnedTop(Math.max(0, Math.min(maxScroll - 1, scrolledMax - page)));
           return;
         }
         const page = Math.max(1, viewport.height - 2);
