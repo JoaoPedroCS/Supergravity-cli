@@ -40,6 +40,7 @@ After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new 
 - Offer `/handoff [focus]` to start a fresh session with a user-reviewed summary. (Planned in [0.13.0](../plans/0.13.0.md).)
 - Expose `sgy` sessions over MCP so external agents can list, start, read, message and settle them. Define authentication and approval limits first.
 - Explore voice input.
+- **Recommendation prompt generator.** Explore generating suggested prompts if feasible, without adding hidden overhead to sent prompts.
 - Let users control `sgy` from phones and other computers through a secure, self-hosted web UI.
 - **Very low priority.** Choose provider (Claude, Antigravity or Codex), model and approval mode per agent. This requires revisiting the current agy-only scope.
 
