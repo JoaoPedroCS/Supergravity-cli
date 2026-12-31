@@ -27,7 +27,6 @@ import {
   type OrchestratorConfig,
 } from "../../src/store/local-config.js";
 import { getModelBigArtLines } from "../../src/mascot/model-art.generated.js";
-import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
@@ -2862,7 +2861,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     vi.stubEnv("NO_COLOR", undefined);
     const { server, store, sessionId, instance } = await mountRealApp();
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    const artMode = resolveColorMode() === "none" ? "none" : supportsTruecolor() ? "truecolor" : "ansi256";
+    const artMode = resolveColorMode() === "truecolor" ? "truecolor" : "none";
     const neonBigLine = stripAnsi(getModelBigArtLines("neon", artMode, 0)[1]!).trim();
     const opusBigLine = stripAnsi(getModelBigArtLines("opus", artMode, 0)[1]!).trim();
 
