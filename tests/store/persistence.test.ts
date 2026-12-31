@@ -2579,4 +2579,136 @@ describe("per-file state lock (state-lock.ts)", () => {
       }
     });
   });
+
+  it("bounds Windows releaseOwnedLock retries to 30s for transient inspection, busy removal, and reclaim gates while rechecking ownership", () => {
+    withPlatform("win32", () => {
+      vi.useFakeTimers();
+      try {
+        // 1. Eventual success after transient inspection and busy removal
+        const file1 = path.join(mk(), "eventual.json");
+        const lock1 = lockPathFor(file1);
+        const h1 = tryAcquireFileLock(file1, { pid: 1001 });
+        expect(h1.status).toBe("acquired");
+        if (h1.status !== "acquired") return;
+
+        const origReadFileSync = fs.readFileSync;
+        const origUnlinkSync = fs.unlinkSync;
+        let transientReads = 2;
+        let busyUnlinks = 5;
+        const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+          if (String(target) === lock1 && transientReads > 0) {
+            transientReads -= 1;
+            throw errno("EBUSY");
+          }
+          return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+        });
+        const unlinkSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+          if (String(target) === lock1 && busyUnlinks > 0) {
+            busyUnlinks -= 1;
+            throw errno("EPERM");
+          }
+          return origUnlinkSync.call(fs, target);
+        });
+        try {
+          expect(h1.handle.release()).toBe(false);
+          expect(vi.getTimerCount()).toBe(1);
+          vi.advanceTimersByTime(1000);
+          expect(fs.existsSync(lock1)).toBe(false);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          readSpy.mockRestore();
+          unlinkSpy.mockRestore();
+        }
+
+        // 2. Replacement ownership rechecked on retry: newer owner is preserved and timer stops
+        const file2 = path.join(mk(), "replaced.json");
+        const lock2 = lockPathFor(file2);
+        const h2 = tryAcquireFileLock(file2, { pid: 2001 });
+        expect(h2.status).toBe("acquired");
+        if (h2.status !== "acquired") return;
+        const blockRead = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+          if (String(target) === lock2) throw errno("EBUSY");
+          return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+        });
+        try {
+          expect(h2.handle.release()).toBe(false);
+          expect(vi.getTimerCount()).toBe(1);
+        } finally {
+          blockRead.mockRestore();
+        }
+        const replacementOwner = { pid: 2002, token: "replacement-token", createdAt: Date.now() };
+        fs.writeFileSync(lock2, `${JSON.stringify(replacementOwner)}\n`, "utf8");
+        vi.advanceTimersByTime(100);
+        expect(JSON.parse(fs.readFileSync(lock2, "utf8"))).toEqual(replacementOwner);
+        expect(vi.getTimerCount()).toBe(0);
+
+        // 3. Permanent transient inspection failure stops at 30s with no remaining timer
+        const file3 = path.join(mk(), "perm-inspect.json");
+        const lock3 = lockPathFor(file3);
+        const h3 = tryAcquireFileLock(file3, { pid: 3001 });
+        expect(h3.status).toBe("acquired");
+        if (h3.status !== "acquired") return;
+        const permRead = vi.spyOn(fs, "readFileSync").mockImplementation((target, ...rest) => {
+          if (String(target) === lock3) throw errno("EBUSY");
+          return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, target, ...rest) as string;
+        });
+        try {
+          expect(h3.handle.release()).toBe(false);
+          vi.advanceTimersByTime(29_999);
+          expect(vi.getTimerCount()).toBe(1);
+          vi.advanceTimersByTime(1);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          permRead.mockRestore();
+        }
+
+        // 4. Permanent busy removal failure stops at 30s with no remaining timer
+        const file4 = path.join(mk(), "perm-remove.json");
+        const lock4 = lockPathFor(file4);
+        const h4 = tryAcquireFileLock(file4, { pid: 4001 });
+        expect(h4.status).toBe("acquired");
+        if (h4.status !== "acquired") return;
+        const permUnlink = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+          if (String(target) === lock4) throw errno("EACCES");
+          return origUnlinkSync.call(fs, target);
+        });
+        try {
+          expect(h4.handle.release()).toBe(false);
+          vi.advanceTimersByTime(29_999);
+          expect(vi.getTimerCount()).toBe(1);
+          vi.advanceTimersByTime(1);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          permUnlink.mockRestore();
+        }
+
+        // 5. Reclaim gate busy removal also stops at 30s with no remaining timer
+        const file5 = path.join(mk(), "perm-gate.json");
+        const lock5 = lockPathFor(file5);
+        fs.writeFileSync(lock5, `${JSON.stringify({ pid: 999991, token: "dead-owner", createdAt: 1 })}\n`, "utf8");
+        const gateUnlink = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+          if (String(target).includes(".reclaim.") && !String(target).endsWith(".tmp")) {
+            throw errno("EBUSY");
+          }
+          return origUnlinkSync.call(fs, target);
+        });
+        try {
+          const reclaimed = tryAcquireFileLock(file5, { pid: 5001, isPidAlive: (p) => p !== 999991 });
+          expect(reclaimed.status).toBe("acquired");
+          expect(vi.getTimerCount()).toBe(1);
+          vi.advanceTimersByTime(29_999);
+          expect(vi.getTimerCount()).toBe(1);
+          vi.advanceTimersByTime(1);
+          expect(vi.getTimerCount()).toBe(0);
+          if (reclaimed.status === "acquired") {
+            expect(reclaimed.handle.release()).toBe(true);
+          }
+        } finally {
+          gateUnlink.mockRestore();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });
