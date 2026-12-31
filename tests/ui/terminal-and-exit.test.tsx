@@ -1875,9 +1875,13 @@ describe("scrollback dump", () => {
   it("writes with backpressure, restores stdin mode and listeners before callback exits, does not forward return key, and repaints after resume", async () => {
     const h = makeScrollbackHarness({ backpressure: true, initialRaw: false, initialPaused: true });
     const leakedData = vi.fn();
+    const onceData = vi.fn();
     const priorReadable = vi.fn();
+    const onceReadable = vi.fn();
     h.stdin.on("data", leakedData);
+    h.stdin.once("data", onceData);
     h.stdin.on("readable", priorReadable);
+    h.stdin.once("readable", onceReadable);
 
     let listenersInsideAfterCallback: { data: number; readable: number; isRaw: boolean; isPaused: boolean } | null =
       null;
@@ -1916,14 +1920,23 @@ describe("scrollback dump", () => {
 
     expect(await pending).toEqual({ kind: "ok" });
     expect(leakedData).not.toHaveBeenCalled();
+    expect(onceData).not.toHaveBeenCalled();
     expect(listenersInsideAfterCallback).toEqual({
-      data: 1,
-      readable: 1,
+      data: 2,
+      readable: 2,
       isRaw: false,
       isPaused: true,
     });
-    expect(h.stdin.listeners("data")).toEqual([leakedData]);
-    expect(h.stdin.listeners("readable")).toEqual([priorReadable]);
+    expect(h.stdin.listeners("data")).toEqual([leakedData, onceData]);
+    expect(h.stdin.listeners("readable")).toEqual([priorReadable, onceReadable]);
+    h.stdin.emit("data", Buffer.from("a"));
+    h.stdin.emit("data", Buffer.from("b"));
+    h.stdin.emit("readable");
+    h.stdin.emit("readable");
+    expect(leakedData).toHaveBeenCalledTimes(2);
+    expect(onceData).toHaveBeenCalledTimes(1);
+    expect(priorReadable).toHaveBeenCalledTimes(2);
+    expect(onceReadable).toHaveBeenCalledTimes(1);
     expect(h.rawTransitions).toEqual([true, false]);
     expect(h.events).toEqual(["suspend:start", "leave", "suspend:end", "enter", "repaint"]);
   });

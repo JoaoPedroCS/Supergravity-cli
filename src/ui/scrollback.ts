@@ -29,7 +29,9 @@ export interface ScrollbackStdin {
   resume?(): unknown;
   unshift?(chunk: string | Uint8Array): unknown;
   listeners?(event: string): ReturnType<NodeJS.EventEmitter["listeners"]>;
+  rawListeners?(event: string): ReturnType<NodeJS.EventEmitter["rawListeners"]>;
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  once?(event: string, listener: (...args: unknown[]) => void): unknown;
   off?(event: string, listener: (...args: unknown[]) => void): unknown;
   readableEnded?: boolean;
   destroyed?: boolean;
@@ -349,18 +351,49 @@ function consumeOneReturnKey(chunk: unknown): { consumed: boolean; remainder?: s
   return { consumed: false };
 }
 
+interface SavedStdinListener {
+  listener: (...args: unknown[]) => void;
+  once: boolean;
+}
+
+function captureAndRemoveListeners(stdin: ScrollbackStdin, event: "data" | "readable"): SavedStdinListener[] {
+  const entries = [...(stdin.rawListeners?.(event) ?? stdin.listeners?.(event) ?? [])];
+  const saved: SavedStdinListener[] = [];
+  for (const entry of entries) {
+    const wrapped = entry as ((...args: unknown[]) => void) & { listener?: (...args: unknown[]) => void };
+    const once = typeof wrapped.listener === "function";
+    const listener = once ? wrapped.listener! : wrapped;
+    saved.push({ listener, once });
+    stdin.off?.(event, listener);
+  }
+  return saved;
+}
+
+function restoreListeners(
+  stdin: ScrollbackStdin,
+  event: "data" | "readable",
+  saved: readonly SavedStdinListener[],
+): void {
+  const current = stdin.listeners?.(event) ?? [];
+  for (const { listener, once } of saved) {
+    if (current.includes(listener)) continue;
+    if (once && typeof stdin.once === "function") {
+      stdin.once(event, listener);
+    } else {
+      stdin.on?.(event, listener);
+    }
+  }
+}
+
 async function waitForReturnKey(stdin: ScrollbackStdin, signal: AbortSignal): Promise<void> {
   if (signal.aborted || stdin.readableEnded || stdin.destroyed) {
     return;
   }
 
-  const priorDataListeners = [...(stdin.listeners?.("data") ?? [])] as Array<(...args: unknown[]) => void>;
-  const priorReadableListeners = [...(stdin.listeners?.("readable") ?? [])] as Array<(...args: unknown[]) => void>;
+  const priorDataListeners = captureAndRemoveListeners(stdin, "data");
+  const priorReadableListeners = captureAndRemoveListeners(stdin, "readable");
   const wasRaw = Boolean(stdin.isRaw);
   const wasPaused = typeof stdin.isPaused === "function" ? stdin.isPaused() : true;
-
-  for (const listener of priorDataListeners) stdin.off?.("data", listener);
-  for (const listener of priorReadableListeners) stdin.off?.("readable", listener);
 
   let switchedRaw = false;
   if (typeof stdin.setRawMode === "function" && !wasRaw) {
@@ -412,14 +445,8 @@ async function waitForReturnKey(stdin: ScrollbackStdin, signal: AbortSignal): Pr
         stdin.setRawMode(wasRaw);
       } catch {}
     }
-    const currentData = stdin.listeners?.("data") ?? [];
-    for (const listener of priorDataListeners) {
-      if (!currentData.includes(listener)) stdin.on?.("data", listener);
-    }
-    const currentReadable = stdin.listeners?.("readable") ?? [];
-    for (const listener of priorReadableListeners) {
-      if (!currentReadable.includes(listener)) stdin.on?.("readable", listener);
-    }
+    restoreListeners(stdin, "data", priorDataListeners);
+    restoreListeners(stdin, "readable", priorReadableListeners);
     if (wasPaused) {
       stdin.pause?.();
     } else {
