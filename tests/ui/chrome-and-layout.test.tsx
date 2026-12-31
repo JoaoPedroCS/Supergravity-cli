@@ -1828,6 +1828,53 @@ describe("model art", () => {
     expect(small.split("\n")).toEqual(["|10", "|Ne"]);
   });
 
+  it("derives ModelArt big mode from theme.colorMode, maps ansi16 to monochrome fallback, and adapts light tile colors", () => {
+    const prevColorterm = process.env.COLORTERM;
+    const prevLevel = chalk.level;
+    process.env.COLORTERM = "truecolor";
+    chalk.level = 3;
+    try {
+      const truecolorBig =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+            <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={64} />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      expect(truecolorBig).toMatch(/\u001b\[38;2;/);
+
+      const ansi16Big =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="ansi16">
+            <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={64} />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      expect(ansi16Big).not.toMatch(/\u001b\[38;2;/);
+      expect(ansi16Big).not.toMatch(/\u001b\[38;5;/);
+      expect(ansi16Big.split("\n")).toHaveLength(9);
+
+      const darkTile =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor" background="dark">
+            <ModelArt modelId="gemini-4-neon" state="idle" size="normal" />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      const lightTile =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor" background="light">
+            <ModelArt modelId="gemini-4-neon" state="idle" size="normal" />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      expect(darkTile).toMatch(/\u001b\[48;2;/);
+      expect(lightTile).toMatch(/\u001b\[48;2;/);
+      expect(lightTile).not.toBe(darkTile);
+      expect(stripAnsi(lightTile)).toBe(stripAnsi(darkTile));
+    } finally {
+      chalk.level = prevLevel;
+      if (prevColorterm === undefined) delete process.env.COLORTERM;
+      else process.env.COLORTERM = prevColorterm;
+    }
+  });
+
   it("subscribes to the clock while working at high effort, and an idle tile only after a click inside it", async () => {
     const clock = new AnimationClock({ intervalMs: 60, enabled: true });
     const working = render(
@@ -2063,7 +2110,7 @@ describe("<Header />", () => {
   });
 });
 
-const neonBigLine = stripAnsi(getModelBigArtLines("neon", supportsTruecolor() ? "truecolor" : "ansi256", 0)[1]!).trim();
+const neonBigLine = stripAnsi(getModelBigArtLines("neon", "truecolor", 0)[1]!).trim();
 
 describe("<Welcome />", () => {
   const pair = {
