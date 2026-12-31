@@ -1,4 +1,4 @@
-import { Box, Text, render as inkRender } from "ink";
+import { Box, Text, render as inkRender, useApp, useInput } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
@@ -2080,5 +2080,104 @@ describe("scrollback dump", () => {
     ).toMatchObject({ kind: "busy" });
     expect(externalSuspend.terminalModes.enter).not.toHaveBeenCalled();
     expect(externalSuspend.terminalModes.repaint).not.toHaveBeenCalled();
+  });
+
+  it("consumes only one return key and preserves trailing input for Ink across string and Buffer chunks", async () => {
+    for (const [label, chunk, expectedRemainder, utf8] of [
+      ["single ASCII key + draft (utf8)", "qnext draft", "next draft", true],
+      ["single ASCII key + draft (Buffer)", Buffer.from("qnext draft"), "next draft", false],
+      ["CRLF + draft (utf8)", "\r\nnext draft", "next draft", true],
+      ["CRLF + draft (Buffer)", Buffer.from("\r\nnext draft"), "next draft", false],
+      ["Kitty Enter CSI + draft", "\u001b[13unext draft", "next draft", true],
+      ["Kitty Enter CSI + draft (Buffer)", Buffer.from("\u001b[13unext draft"), "next draft", false],
+      ["standalone Esc + draft", "\u001bnext draft", "next draft", true],
+      ["emoji + draft (utf8)", "😀next draft", "next draft", true],
+      ["emoji + draft (Buffer)", Buffer.from("😀next draft"), "next draft", false],
+    ] as const) {
+      const h = makeScrollbackHarness();
+      const streamStdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        isRaw: false,
+        setRawMode(mode: boolean) {
+          streamStdin.isRaw = mode;
+          return streamStdin;
+        },
+      });
+      if (utf8) streamStdin.setEncoding("utf8");
+      streamStdin.pause();
+
+      const pending = showScrollback({
+        text: label,
+        suspendTerminal: h.suspendTerminal as never,
+        terminalModes: h.terminalModes,
+        io: { ...h.io, stdin: streamStdin },
+      });
+      await vi.waitFor(() => expect(streamStdin.isRaw).toBe(true));
+      streamStdin.write(chunk);
+      expect(await pending).toEqual({ kind: "ok" });
+
+      const chunks: string[] = [];
+      streamStdin.setEncoding("utf8");
+      streamStdin.on("readable", () => {
+        let part: unknown;
+        while ((part = streamStdin.read()) !== null) {
+          chunks.push(String(part));
+        }
+      });
+      await vi.waitFor(() => expect(chunks.join("")).toBe(expectedRemainder));
+    }
+
+    const inkStdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      isRaw: false,
+      setRawMode(mode: boolean) {
+        inkStdin.isRaw = mode;
+        return inkStdin;
+      },
+      ref() {
+        return inkStdin;
+      },
+      unref() {
+        return inkStdin;
+      },
+    });
+    const inkStdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 80,
+      rows: 24,
+    });
+    const received: string[] = [];
+    let openScrollback: (() => Promise<unknown>) | undefined;
+    function Harness() {
+      const { suspendTerminal } = useApp();
+      useInput((input) => {
+        received.push(input);
+      });
+      openScrollback = () =>
+        showScrollback({
+          text: "scrollback body",
+          suspendTerminal,
+          terminalModes: { leave: () => {}, enter: () => {}, repaint: () => {} },
+          io: { stdout: inkStdout, stdin: inkStdin, alternateScreen: true, env: { TERM: "xterm-256color" } },
+        });
+      return <Text>ready</Text>;
+    }
+    const inst = inkRender(<Harness />, {
+      stdin: inkStdin as never,
+      stdout: inkStdout as never,
+      stderr: inkStdout as never,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    try {
+      await vi.waitFor(() => expect(openScrollback).toBeDefined());
+      const outcomePromise = openScrollback!();
+      await vi.waitFor(() => expect(inkStdin.isRaw).toBe(true));
+      inkStdin.write("qnext draft");
+      expect(await outcomePromise).toEqual({ kind: "ok" });
+      await vi.waitFor(() => expect(received.join("")).toBe("next draft"));
+    } finally {
+      inst.unmount();
+    }
   });
 });

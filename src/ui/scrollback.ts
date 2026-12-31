@@ -27,6 +27,7 @@ export interface ScrollbackStdin {
   isPaused?(): boolean;
   pause?(): unknown;
   resume?(): unknown;
+  unshift?(chunk: string | Uint8Array): unknown;
   listeners?(event: string): ReturnType<NodeJS.EventEmitter["listeners"]>;
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
   off?(event: string, listener: (...args: unknown[]) => void): unknown;
@@ -282,6 +283,72 @@ async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, sig
   }
 }
 
+const LEADING_CSI_RE = /^\u001b\[[0-?]*[ -/]*[@-~]/;
+const LEADING_SS3_RE = /^\u001bO[@-~]/;
+
+function consumedStringKeyLength(text: string): number {
+  if (text.startsWith("\r\n")) return 2;
+  if (text.charCodeAt(0) === 0x1b) {
+    const csi = LEADING_CSI_RE.exec(text);
+    if (csi) return csi[0].length;
+    const ss3 = LEADING_SS3_RE.exec(text);
+    if (ss3) return ss3[0].length;
+    return 1;
+  }
+  if (text.length >= 2) {
+    const high = text.charCodeAt(0);
+    const low = text.charCodeAt(1);
+    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) {
+      return 2;
+    }
+  }
+  return 1;
+}
+
+function consumedBufferKeyLength(buf: Uint8Array): number {
+  const first = buf[0]!;
+  if (first === 0x0d && buf.length >= 2 && buf[1] === 0x0a) return 2;
+  if (first === 0x1b && buf.length >= 2) {
+    if (buf[1] === 0x5b) {
+      let i = 2;
+      while (i < buf.length && buf[i]! >= 0x30 && buf[i]! <= 0x3f) i += 1;
+      while (i < buf.length && buf[i]! >= 0x20 && buf[i]! <= 0x2f) i += 1;
+      if (i < buf.length && buf[i]! >= 0x40 && buf[i]! <= 0x7e) return i + 1;
+    } else if (buf[1] === 0x4f && buf.length >= 3 && buf[2]! >= 0x40 && buf[2]! <= 0x7e) {
+      return 3;
+    }
+    return 1;
+  }
+  if (first >= 0xc0) {
+    const expected = (first & 0xe0) === 0xc0 ? 2 : (first & 0xf0) === 0xe0 ? 3 : (first & 0xf8) === 0xf0 ? 4 : 1;
+    if (expected > 1 && buf.length >= expected) {
+      let valid = true;
+      for (let i = 1; i < expected; i += 1) {
+        if ((buf[i]! & 0xc0) !== 0x80) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) return expected;
+    }
+  }
+  return 1;
+}
+
+function consumeOneReturnKey(chunk: unknown): { consumed: boolean; remainder?: string | Uint8Array } {
+  if (typeof chunk === "string") {
+    if (chunk.length === 0) return { consumed: false };
+    const len = consumedStringKeyLength(chunk);
+    return len < chunk.length ? { consumed: true, remainder: chunk.slice(len) } : { consumed: true };
+  }
+  if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
+    if (chunk.length === 0) return { consumed: false };
+    const len = consumedBufferKeyLength(chunk);
+    return len < chunk.length ? { consumed: true, remainder: chunk.subarray(len) } : { consumed: true };
+  }
+  return { consumed: false };
+}
+
 async function waitForReturnKey(stdin: ScrollbackStdin, signal: AbortSignal): Promise<void> {
   if (signal.aborted || stdin.readableEnded || stdin.destroyed) {
     return;
@@ -317,9 +384,13 @@ async function waitForReturnKey(stdin: ScrollbackStdin, signal: AbortSignal): Pr
         resolve();
       };
       const onData = (chunk: unknown) => {
-        const text = typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : "";
-        if (text.length === 0) return;
+        const result = consumeOneReturnKey(chunk);
+        if (!result.consumed) return;
         done();
+        if (result.remainder !== undefined && typeof stdin.unshift === "function") {
+          stdin.pause?.();
+          stdin.unshift(result.remainder);
+        }
       };
       const onEnd = () => done();
 
@@ -341,9 +412,6 @@ async function waitForReturnKey(stdin: ScrollbackStdin, signal: AbortSignal): Pr
         stdin.setRawMode(wasRaw);
       } catch {}
     }
-    if (wasPaused) {
-      stdin.pause?.();
-    }
     const currentData = stdin.listeners?.("data") ?? [];
     for (const listener of priorDataListeners) {
       if (!currentData.includes(listener)) stdin.on?.("data", listener);
@@ -351,6 +419,11 @@ async function waitForReturnKey(stdin: ScrollbackStdin, signal: AbortSignal): Pr
     const currentReadable = stdin.listeners?.("readable") ?? [];
     for (const listener of priorReadableListeners) {
       if (!currentReadable.includes(listener)) stdin.on?.("readable", listener);
+    }
+    if (wasPaused) {
+      stdin.pause?.();
+    } else {
+      stdin.resume?.();
     }
   }
 }
