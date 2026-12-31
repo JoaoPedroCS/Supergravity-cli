@@ -1873,6 +1873,18 @@ describe("concurrent state-file transactions (§1.1)", () => {
       vi.advanceTimersByTime(15);
       expect(loadPromptHistory(histFile).map((e) => e.text)).toContain("contended");
 
+      const heldForFlush = tryAcquireFileLock(histFile);
+      expect(heldForFlush.status).toBe("acquired");
+      if (heldForFlush.status !== "acquired") return;
+      store.record("contended-after-flush-timeout", "/w");
+      const flushPromise = store.flush?.(30);
+      vi.advanceTimersByTime(30);
+      expect(await flushPromise).toBe(false);
+      expect(loadPromptHistory(histFile).map((e) => e.text)).not.toContain("contended-after-flush-timeout");
+      heldForFlush.handle.release();
+      vi.advanceTimersByTime(15);
+      expect(loadPromptHistory(histFile).map((e) => e.text)).toContain("contended-after-flush-timeout");
+
       const errors: string[] = [];
       const stopErrors = onStateWriteError((m) => errors.push(m));
       try {

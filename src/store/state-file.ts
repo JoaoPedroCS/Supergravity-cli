@@ -296,7 +296,18 @@ export function createStateFile<T, Op>({
 
         // Keep explicit flush timers referenced so Node stays alive through completion
         // or deadline even when no other handles remain (ordinary retry timers stay unref).
-        deadlineTimer = setTimeout(() => finish(false), timeoutMs);
+        deadlineTimer = setTimeout(() => {
+          finish(false);
+          if (
+            !disposed &&
+            pendingOps.length > 0 &&
+            commitTimer === null &&
+            retryTimer === null &&
+            flushWaiters.size === 0
+          ) {
+            scheduleNextRetry();
+          }
+        }, timeoutMs);
         pollTimer = setTimeout(poll, pollDelayMs);
       });
     },
