@@ -10,34 +10,34 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 ## 2. Reliability and release
 
 - **Release 0.8.0.** Tag the verified commit and publish to npm with provenance when authorized. The package includes the 0.7.0 changes.
-- **Async `history.json` writes.** Now that per-file state locking is in place (0.8.0), move `history.json` persistence off the synchronous prompt-submit path (or onto an append-only `.jsonl` log) so large histories never block input.
-- **0.9.0 optional AST policy follow-ups.** Two non-blocking P3 notes from PR #26's Round 7 approval in `tests/acp/subprocess-policy.test.ts`: switch sibling/branch fixtures to `afterEach` with default `true` factory flags (`clearBranch*(false)`), and optionally transfer ownership for unconditional overwrites of provably fresh `vi.hoisted` object results.
-- **Intermittent test flakes under full-suite load.** Observed during 0.8.1 and 0.8.3 verification on unchanged code (each passed in isolation): a timeout in the `--cwd` launch-folder PTY test (`tests/e2e/cli-process.test.ts`, whose failure did not log the last completed step or PTY output), an incomplete exact-cap listing in the `readdir` test and a workspace timeout failure at the second listing of `present.txt` (`tests/input/workspace-and-util.test.ts`), and an incomplete file index in the Agents history test. Capture step and PTY diagnostics on recurrence before adjusting any deadlines.
+- **Async `history.json` writes.** Now that per-file state locking is in place (0.8.0), move `history.json` persistence off the synchronous prompt-submit path (or onto an append-only `.jsonl` log) so large histories never block input. (Planned in [0.10.0](../plans/0.10.0.md).)
+- **0.9.0 optional AST policy follow-ups.** Two non-blocking P3 notes from PR #26's Round 7 approval in `tests/acp/subprocess-policy.test.ts`: switch sibling/branch fixtures to `afterEach` with default `true` factory flags (`clearBranch*(false)`), and optionally transfer ownership for unconditional overwrites of provably fresh `vi.hoisted` object results. (Planned in [0.10.0](../plans/0.10.0.md).)
+- **Intermittent test flakes under full-suite load.** Observed during 0.8.1 and 0.8.3 verification on unchanged code (each passed in isolation): a timeout in the `--cwd` launch-folder PTY test (`tests/e2e/cli-process.test.ts`, whose failure did not log the last completed step or PTY output), an incomplete exact-cap listing in the `readdir` test and a workspace timeout failure at the second listing of `present.txt` (`tests/input/workspace-and-util.test.ts`), and an incomplete file index in the Agents history test. Capture step and PTY diagnostics on recurrence before adjusting any deadlines. (Diagnostics planned in [0.10.0](../plans/0.10.0.md).)
 
 ## 3. Everyday use
 
-- **[Launch options][launch].** Add `-c`/`--continue` for the latest session here and `-r`/`--resume <id>` for a specific session. Restore the saved folder and settings without creating a session. Follow with `--model`, `--effort`, `--mode` and `sgy "prompt"`.
-- **Terminals.** Offer a transcript dump to native scrollback. See the [input](../../MANUAL-TESTS.html#input), [tmux](../../MANUAL-TESTS.html#tmux) and [macOS and Windows](../../MANUAL-TESTS.html#platforms) checks.
+- **[Launch options][launch].** Add `-c`/`--continue` for the latest session here and `-r`/`--resume <id>` for a specific session. Restore the saved folder and settings without creating a session. Follow with `--model`, `--effort`, `--mode` and `sgy "prompt"`. (Planned in [0.12.0](../plans/0.12.0.md).)
+- **Terminals.** Offer a transcript dump to native scrollback. See the [input](../../MANUAL-TESTS.html#input), [tmux](../../MANUAL-TESTS.html#tmux) and [macOS and Windows](../../MANUAL-TESTS.html#platforms) checks. (Planned in [0.10.0](../plans/0.10.0.md).)
 
 ## 4. Parallel sessions
 
-After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new --worktree [name]` and a matching Agents row. Keep ordinary `/new` unchanged. Create `.sgy/worktrees/<name>` on a fresh `sgy/<name>` branch. If startup fails, keep the draft and any new checkout. [Joao’s design][worktrees]
+After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new --worktree [name]` and a matching Agents row. Keep ordinary `/new` unchanged. Create `.sgy/worktrees/<name>` on a fresh `sgy/<name>` branch. If startup fails, keep the draft and any new checkout. [Joao’s design][worktrees] (Planned in [0.13.0](../plans/0.13.0.md).)
 
 ## 5. Decisions for Joao
 
-- **[File checkpoints][restore].** Allow opt-in, local `/restore`? Preview each turn’s writes, preserve earlier edits, leave ambiguous files unselected and block restoration during active work in that checkout. Leave conversation history untouched.
-- **Approvals.** Add `y` for allow once and `n` for reject? Match by option kind and keep the 250 ms guard.
-- **Notifications.** Offer completion alerts for long turns when the session is hidden or the terminal is unfocused?
-- **Keys.** Should Ctrl+C close an open overlay and interrupt a running turn in chat? Keep ← for Agents on an empty prompt?
-- **Layout.** Default to compact in small panes unless the user chose standard? This frees five chat rows at 80×24.
+- **[File checkpoints][restore].** Allow opt-in, local `/restore`? Preview each turn’s writes, preserve earlier edits, leave ambiguous files unselected and block restoration during active work in that checkout. Leave conversation history untouched. (Owner decision in [0.12.0](../plans/0.12.0.md).)
+- **Approvals.** Add `y` for allow once and `n` for reject? Match by option kind and keep the 250 ms guard. (Owner decision in [0.11.0](../plans/0.11.0.md).)
+- **Notifications.** Offer completion alerts for long turns when the session is hidden or the terminal is unfocused? (Owner decision in [0.11.0](../plans/0.11.0.md).)
+- **Keys.** Should Ctrl+C close an open overlay and interrupt a running turn in chat? Keep ← for Agents on an empty prompt? (Owner decision in [0.11.0](../plans/0.11.0.md).)
+- **Layout.** Default to compact in small panes unless the user chose standard? This frees five chat rows at 80×24. (Owner decision in [0.10.0](../plans/0.10.0.md).)
 
 ## 6. Owner requests and ideas
 
-- **Account identity.** If agy exposes a supported identity field, show it in Status and the full header. Keep it in memory and clear it on logout or account change.
+- **Account identity.** If agy exposes a supported identity field, show it in Status and the full header. Keep it in memory and clear it on logout or account change. (Blocked on agy; [0.10.0](../plans/0.10.0.md) only updates Status copy from `Account: unavailable` to `Auth: active`.)
 - **Multi-account support and quota-aware `delegate_task` auto-balancing.** Support multiple logged-in Antigravity accounts in `sgy` with an in-TUI add-account / login flow similar to T3 Code—letting users log in directly from Supergravity and keep adding named accounts, each backed by its own isolated `agy` state/config directory (staying policy-safe: only through supported `agy` commands/isolation, never reading tokens, the keyring or `~/.gemini/antigravity*`). Persist a lightweight snapshot of each account’s current quota/limit usage (from `agy usage --json`) and use it to auto-route Custom Orchestrator `delegate_task` calls across accounts to balance usage with less manual switching. Expose account management, routing preferences and the auto-balancing toggle in the TUI’s `/settings` config.
 - **Detailed usage and token breakdown.** Upgrade `/stats` to give dashboard-level visibility into token usage (inspired by T3 Code’s Usage view): switchable time windows (`24h`, `7d`, `30d`, `90d`, `all`) and views (Tokens, Cost estimate, Limits); clear totals and proportional splits for processed tokens, cached input (read), cache write, uncached input, output, and thought tokens (already recorded in `stats.jsonl`), plus cache savings; daily trend chart and a ranked breakdown by model or day with share % and session counts. Prioritize understanding the different token types; estimated API-equivalent pricing is a secondary nice-to-have.
-- Add a `$` skills picker. Hint at `@` files, `$` skills and `/` commands in the empty prompt. Send skills as advertised `/name` commands.
-- Offer `/handoff [focus]` to start a fresh session with a user-reviewed summary.
+- Add a `$` skills picker. Hint at `@` files, `$` skills and `/` commands in the empty prompt. Send skills as advertised `/name` commands. (Planned in [0.11.0](../plans/0.11.0.md).)
+- Offer `/handoff [focus]` to start a fresh session with a user-reviewed summary. (Planned in [0.13.0](../plans/0.13.0.md).)
 - Expose `sgy` sessions over MCP so external agents can list, start, read, message and settle them. Define authentication and approval limits first.
 - Explore voice input.
 - Let users control `sgy` from phones and other computers through a secure, self-hosted web UI.
