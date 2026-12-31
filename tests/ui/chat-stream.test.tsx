@@ -4394,6 +4394,23 @@ describe("transcript search", () => {
     await until(inst, (f) => f.includes("message-39."));
   });
 
+  it("includes the last visible row above the scroll pill in viewEnd", async () => {
+    const ref = React.createRef<ChatStreamHandle>();
+    const entries = Array.from({ length: 20 }, (_, i) => assistantEntry({ id: String(i), text: `entry-${i}` }));
+    const inst = await chat({ ref, entries }, { width: 60, height: 10 });
+    await until(inst, (f) => f.includes("entry-19"));
+    await act(async () => ref.current!.scrollToEntry("0", 0));
+    const frame = stripAnsi(await until(inst, (f) => f.includes("entry-0") && f.includes("↓")));
+    const lines = frame.split("\n");
+    const pillIndex = lines.findIndex((line) => line.includes("↓"));
+    expect(pillIndex).toBeGreaterThan(0);
+    const lastVisibleLine = lines[pillIndex - 1]!.trim();
+    const lastEntryIndex = entries.findIndex((entry) => lastVisibleLine.includes(entry.text));
+    expect(lastEntryIndex).toBeGreaterThanOrEqual(0);
+    expect(ref.current!.viewEnd()).toMatchObject({ index: lastEntryIndex });
+    expect(ref.current!.viewEnd().prefix).toContain(entries[lastEntryIndex]!.text.toLowerCase());
+  });
+
   it("renders generated Markdown without throwing, fitting every row within width and preserving visible words", () => {
     const longWord = "tok12345678901234567890";
     const fence = ["```long-language-name", longWord, "```"].join("\n");

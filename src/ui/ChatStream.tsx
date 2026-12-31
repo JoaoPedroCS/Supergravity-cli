@@ -433,7 +433,7 @@ export const ChatStream = memo(function ChatStream({
     },
     viewEnd() {
       if (pinnedTop === null) return { index: visibleTranscriptEntries.length };
-      const end = offsetTop + viewportHeight - 2;
+      const end = offsetTop + viewportHeight - 1;
       const last = anchorAt(end);
       if (!last) return { index: -1 };
       const index = virtualWindow.startIndex + mounted.findIndex((entry) => entry.id === last.entryId);
