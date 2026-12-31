@@ -108,6 +108,13 @@ interface BenchmarkReport {
     maxBytes: number;
     samplesBytes: number[];
   };
+  streamingMixedMarkdown300LinesMs: BenchStats;
+  streamingMixedMarkdown300LinesStdoutBytes: {
+    medianBytes: number;
+    minBytes: number;
+    maxBytes: number;
+    samplesBytes: number[];
+  };
   streamingRenderCounts: StreamingRenderBenchmark;
   longChatScrollAndDragMs: BenchStats;
   transcriptSearchMs: Record<string, BenchStats>;
@@ -359,17 +366,70 @@ function buildStreamingChunks(totalChunks: number): string[] {
   return chunks;
 }
 
-async function benchStreaming500Chunks(): Promise<{
+function buildMixedMarkdown300Lines(): string {
+  const lines: string[] = [];
+  let section = 1;
+  while (lines.length < 300) {
+    lines.push(`## Section ${section}: Streaming Pipeline Diagnostics`);
+    lines.push("");
+    lines.push(
+      `Inspecting section ${section} for incremental markdown parsing, **inline emphasis**, and \`SessionStore\` state transitions without redundant reparsing.`,
+    );
+    lines.push(
+      `Each chunk updates only the active tail block while completed headings, fences, and tables keep stable identities across frames.`,
+    );
+    lines.push("");
+    lines.push("```ts");
+    lines.push(`export function processSection${section}(input: readonly string[]): number {`);
+    lines.push(`  let total = ${section};`);
+    lines.push("  for (const item of input) {");
+    lines.push("    total += item.trim().length;");
+    lines.push("  }");
+    lines.push("  return total;");
+    lines.push("}");
+    lines.push("```");
+    lines.push("");
+    lines.push("| Stage | Metric | Status | Notes |");
+    lines.push("| --- | ---: | --- | --- |");
+    lines.push(`| parse-${section} | ${section * 12} ms | ok | Reuse completed prefix blocks |`);
+    lines.push(`| wrap-${section} | ${section * 4} rows | ok | Cache wrapped block heights |`);
+    lines.push(`| paint-${section} | ${section * 128} B | ok | Preserve stable row keys |`);
+    lines.push("");
+    section += 1;
+  }
+  return `${lines.slice(0, 300).join("\n")}\n`;
+}
+
+function splitIntoStreamChunks(text: string, chunkSize = 24): string[] {
+  const chunks: string[] = [];
+  for (let i = 0; i < text.length; i += chunkSize) {
+    chunks.push(text.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
+
+async function benchRenderedStreamingTurn(
+  sessionIdName: string,
+  chunks: readonly string[],
+  options: {
+    batchSize?: number;
+    activeEmitIntervalMs?: number;
+    flushEachBatch?: boolean;
+  } = {},
+): Promise<{
   stats: BenchStats;
   bytes: { medianBytes: number; minBytes: number; maxBytes: number; samplesBytes: number[] };
 }> {
-  const chunks = buildStreamingChunks(500);
+  const batchSize = options.batchSize ?? 10;
   const client = createStubClient();
 
   const { results } = await measureAsync(async () => {
-    const benchSessionId = requireSessionId("bench-stream");
+    const benchSessionId = requireSessionId(sessionIdName);
     const benchRoot = requireWorkspaceRoot(ROOT_DIR);
-    const store = new SessionStore({ badgeThrottleMs: 100 });
+    const store = new SessionStore({
+      badgeThrottleMs: 100,
+      ...(options.activeEmitIntervalMs !== undefined ? { activeEmitIntervalMs: options.activeEmitIntervalMs } : {}),
+    });
     store.upsertSession(createPrePopulatedSession(benchSessionId, 40, 14));
     store.setActiveSession(benchSessionId);
 
@@ -397,15 +457,19 @@ async function benchStreaming500Chunks(): Promise<{
 
       const start = performance.now();
       store.beginTurn(benchSessionId, "Explain the render pipeline.");
-      for (let i = 0; i < chunks.length; i += 10) {
-        const end = Math.min(chunks.length, i + 10);
+      for (let i = 0; i < chunks.length; i += batchSize) {
+        const end = Math.min(chunks.length, i + batchSize);
         for (let j = i; j < end; j += 1) {
           store.applySessionUpdate(benchSessionId, {
             sessionUpdate: "agent_message_chunk",
             content: { type: "text", text: chunks[j]! },
           });
         }
-        await yieldImmediate();
+        if (options.flushEachBatch) {
+          await instance.waitUntilRenderFlush();
+        } else {
+          await yieldImmediate();
+        }
       }
       store.completeTurn(benchSessionId, "end_turn");
       await instance.waitUntilRenderFlush();
@@ -431,6 +495,25 @@ async function benchStreaming500Chunks(): Promise<{
       samplesBytes: byteSamples,
     },
   };
+}
+
+async function benchStreaming500Chunks(): Promise<{
+  stats: BenchStats;
+  bytes: { medianBytes: number; minBytes: number; maxBytes: number; samplesBytes: number[] };
+}> {
+  return benchRenderedStreamingTurn("bench-stream", buildStreamingChunks(500));
+}
+
+async function benchStreamingMixedMarkdown300Lines(): Promise<{
+  stats: BenchStats;
+  bytes: { medianBytes: number; minBytes: number; maxBytes: number; samplesBytes: number[] };
+}> {
+  const chunks = splitIntoStreamChunks(buildMixedMarkdown300Lines(), 32);
+  return benchRenderedStreamingTurn("bench-stream-mixed-300", chunks, {
+    batchSize: 10,
+    activeEmitIntervalMs: 0,
+    flushEachBatch: true,
+  });
 }
 
 async function benchStreamingRenderCounts(): Promise<StreamingRenderBenchmark> {
@@ -1011,6 +1094,16 @@ function formatMarkdownTable(report: BenchmarkReport): string {
       `${report.streamingStdoutBytes.minBytes}..${report.streamingStdoutBytes.maxBytes} B`,
     ],
     [
+      "streamingMixedMarkdown300LinesMs",
+      `${report.streamingMixedMarkdown300LinesMs.medianMs} ms`,
+      `${report.streamingMixedMarkdown300LinesMs.minMs}..${report.streamingMixedMarkdown300LinesMs.maxMs} ms`,
+    ],
+    [
+      "streamingMixedMarkdown300LinesStdoutBytes",
+      `${report.streamingMixedMarkdown300LinesStdoutBytes.medianBytes} B`,
+      `${report.streamingMixedMarkdown300LinesStdoutBytes.minBytes}..${report.streamingMixedMarkdown300LinesStdoutBytes.maxBytes} B`,
+    ],
+    [
       "streamingRenderCounts (text-only)",
       `chat=${report.streamingRenderCounts.textOnlyStream.chatStream}`,
       `appRoot=${report.streamingRenderCounts.textOnlyStream.appRoot}, header=${report.streamingRenderCounts.textOnlyStream.header}, footer=${report.streamingRenderCounts.textOnlyStream.footer}, dock=${report.streamingRenderCounts.textOnlyStream.activityDock}, overlay=${report.streamingRenderCounts.textOnlyStream.overlay}`,
@@ -1118,6 +1211,7 @@ async function main(): Promise<void> {
   };
 
   const streaming = await benchStreaming500Chunks();
+  const streamingMixed300 = await benchStreamingMixedMarkdown300Lines();
   const streamingRenderCounts = await benchStreamingRenderCounts();
   const longChatScrollAndDragMs = await benchLongChatScrollAndDrag();
   const atMention10kMs = benchAtMention10k();
@@ -1135,6 +1229,8 @@ async function main(): Promise<void> {
     moduleImportMs,
     streaming500ChunksMs: streaming.stats,
     streamingStdoutBytes: streaming.bytes,
+    streamingMixedMarkdown300LinesMs: streamingMixed300.stats,
+    streamingMixedMarkdown300LinesStdoutBytes: streamingMixed300.bytes,
     streamingRenderCounts,
     longChatScrollAndDragMs,
     transcriptSearchMs: benchTranscriptSearch(),
