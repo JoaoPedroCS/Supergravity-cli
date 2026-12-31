@@ -24,6 +24,7 @@ import {
 import { scrubBridgePayload, type DebugLogger } from "./debug-log.js";
 import { formatStartupError } from "./startup-errors.js";
 import { isRecord } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 export const SESSION_UPDATE_INTERNAL_METHOD = "_supergravity/session_update";
 const MAX_STDERR_CHARS = 4096;
@@ -41,10 +42,16 @@ export function appendTail(current: string, chunk: unknown, maxChars: number = M
   return next.length <= maxChars ? next : next.slice(next.length - maxChars);
 }
 
-function safeLog(debugLogger: DebugLogger, direction: "in" | "out", payload: AnyMessage): void {
+function safeLog(debugLogger: DebugLogger, direction: "in" | "out" | "app", payload: unknown): void {
   try {
     debugLogger.log(direction, payload);
   } catch {}
+}
+
+function sanitizeUnexpectedExitStderr(stderrText: string, bridgeSecrets: ReadonlySet<string>): string {
+  if (stderrText.length === 0) return "";
+  const stripped = stripTerminalControls(scrubBridgePayload(stderrText, bridgeSecrets), { keepLayout: true });
+  return appendTail("", scrubBridgePayload(stripped, bridgeSecrets), MAX_STDERR_CHARS).trim();
 }
 
 export function createLoggedStream(
@@ -183,8 +190,17 @@ export class AgyTransport {
     platform: NodeJS.Platform;
     promise: Promise<void>;
   }>();
+  private readonly stderrDetachers = new Map<ChildProcess, () => void>();
   child: ChildProcess | null = null;
   connection: ClientConnection | null = null;
+
+  private detachChildStderr(child: ChildProcess | null): void {
+    if (!child) return;
+    const detach = this.stderrDetachers.get(child);
+    if (!detach) return;
+    this.stderrDetachers.delete(child);
+    detach();
+  }
 
   registerBridgeSecret(secret: string): void {
     this.bridgeSecrets.add(secret);
@@ -228,6 +244,7 @@ export class AgyTransport {
     };
     const promise = terminateChildProcess(child, killGraceMs, platform).finally(() => {
       this.terminatingChildren.delete(entry);
+      this.detachChildStderr(child);
       if (wrapped) {
         teardownChildAndConnection(child, conn, { kill: false, wrapped: true });
       }
@@ -242,9 +259,11 @@ export class AgyTransport {
     const child = this.child;
     this.connection = null;
     this.child = null;
+    this.detachChildStderr(child);
     teardownChildAndConnection(child, conn, { kill, wrapped: this.wrapped });
     if (kill) {
       for (const entry of this.terminatingChildren) {
+        this.detachChildStderr(entry.child);
         killChildProcessSync(entry.child, entry.platform, true);
       }
     }
@@ -329,11 +348,16 @@ export class AgyTransport {
     const onStderr = (chunk: unknown): void => {
       stderrText = appendTail(stderrText, chunk);
     };
-    child.stderr?.on("data", onStderr);
+    let stderrDetached = false;
     const detachStderr = (): void => {
+      if (stderrDetached) return;
+      stderrDetached = true;
       child.stderr?.off("data", onStderr);
       stderrText = "";
+      this.stderrDetachers.delete(child);
     };
+    child.stderr?.on("data", onStderr);
+    this.stderrDetachers.set(child, detachStderr);
 
     const rawStream = ndJsonStream(
       Writable.toWeb(child.stdin) as unknown as WritableStream<Uint8Array>,
@@ -363,6 +387,21 @@ export class AgyTransport {
 
     let initialized = false;
     let deathHandled = false;
+    let unexpectedExit = false;
+    let unexpectedExitLogged = false;
+    let unexpectedExitReason = "agy acp exited unexpectedly";
+
+    const logUnexpectedExitStderr = (): void => {
+      if (unexpectedExitLogged || !unexpectedExit) return;
+      const stderr = sanitizeUnexpectedExitStderr(stderrText, this.bridgeSecrets);
+      if (stderr.length === 0) return;
+      unexpectedExitLogged = true;
+      safeLog(options.debugLogger, "app", {
+        event: "agy_unexpected_exit_stderr",
+        reason: unexpectedExitReason,
+        stderr,
+      });
+    };
 
     const handleChildDeath = (reasonError?: Error): void => {
       if (deathHandled) {
@@ -377,6 +416,9 @@ export class AgyTransport {
       if (options.isStopped() || this.child !== child) {
         return;
       }
+      unexpectedExit = true;
+      unexpectedExitReason = reasonError?.message ?? "agy acp exited unexpectedly";
+      logUnexpectedExitStderr();
       options.onUnexpectedExit(child, conn);
     };
 
@@ -390,6 +432,8 @@ export class AgyTransport {
     child.once("close", (code, signal) => {
       const detail = signal ? `signal ${signal}` : `code ${code ?? "unknown"}`;
       handleChildDeath(new Error(`agy acp closed with ${detail}`));
+      logUnexpectedExitStderr();
+      detachStderr();
     });
 
     try {
@@ -403,7 +447,6 @@ export class AgyTransport {
         throw new Error("agy acp stopped during initialization");
       }
       initialized = true;
-      detachStderr();
       return initResponse;
     } catch (error) {
       const capturedStderr = scrubBridgePayload(stderrText, this.bridgeSecrets);

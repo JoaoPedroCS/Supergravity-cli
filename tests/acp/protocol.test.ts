@@ -400,6 +400,118 @@ describe("ACP protocol & AcpClient", () => {
     await expect(client.start()).rejects.toThrow(expected);
   });
 
+  it("drains >128 KiB post-init stderr, logs bounded scrubbed unexpected-exit tails, and releases listeners on close or teardown", {
+    timeout: 5_000,
+  }, async () => {
+    const logged: Array<{ direction: string; payload: unknown }> = [];
+    const debugLogger = {
+      filePath: "memory://debug.jsonl",
+      log(direction: string, payload: unknown) {
+        logged.push({ direction, payload });
+      },
+      redact() {},
+      close() {},
+    };
+    let bridgeSecret = "";
+    const { client, server } = createConnectedClient(
+      {
+        onSessionNew(msg, child) {
+          const mcpServers = (msg.params?.mcpServers ?? []) as Array<{
+            env?: Array<{ name?: string; value?: string }>;
+          }>;
+          const token = mcpServers.flatMap((s) => s.env ?? []).find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")?.value;
+          if (token) bridgeSecret = token;
+          child.respond(msg.id!, defaultSessionNewPayload("stderr-s1"));
+        },
+        onSessionPrompt(msg, child) {
+          const chunk = Buffer.alloc(8192, "z");
+          let remaining = 160 * 1024;
+          const pump = (): void => {
+            while (remaining > 0) {
+              const size = Math.min(chunk.length, remaining);
+              remaining -= size;
+              if (!child.stderr.write(chunk.subarray(0, size))) {
+                child.stderr.once("drain", pump);
+                return;
+              }
+            }
+            child.notify("session/update", {
+              sessionId: msg.params?.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "drained" } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          };
+          pump();
+        },
+      },
+      {
+        debugLogger,
+        orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true },
+      },
+    );
+    track(client);
+    await client.start();
+
+    const sessionId = await client.createSession(wsRoot("/workspace"));
+    expect(bridgeSecret.length).toBeGreaterThanOrEqual(16);
+    await client.sendPrompt(sessionId, "trigger post-init stderr");
+
+    const firstChild = server.children[0]!;
+    expect(firstChild.stderr.listenerCount("data")).toBe(1);
+
+    firstChild.stderr.write(
+      `${"A".repeat(4000)}\u001b[31mcrash token=${bridgeSecret.slice(0, 16)}\u001b[0m${bridgeSecret.slice(16)}\u001b]0;title\u0007 tail-marker\n`,
+    );
+    firstChild.crash(1);
+    firstChild.emit("close", 1, null);
+
+    expect(firstChild.stderr.listenerCount("data")).toBe(0);
+    const unexpectedLogs = logged.filter(
+      (entry) =>
+        entry.direction === "app" &&
+        typeof entry.payload === "object" &&
+        entry.payload !== null &&
+        (entry.payload as { event?: unknown }).event === "agy_unexpected_exit_stderr",
+    );
+    expect(unexpectedLogs).toHaveLength(1);
+    const stderrDiag = (unexpectedLogs[0]!.payload as { stderr: string }).stderr;
+    expect(stderrDiag.length).toBeLessThanOrEqual(4096);
+    expect(stderrDiag).toContain("tail-marker");
+    expect(stderrDiag).toContain("[redacted]");
+    expect(stderrDiag).not.toContain(bridgeSecret);
+    expect(stderrDiag).not.toContain("\u001b");
+
+    await vi.waitFor(() => expect(server.children.length).toBe(2));
+    const recoveredChild = server.children[1]!;
+    await vi.waitFor(() => expect(recoveredChild.stderr.listenerCount("data")).toBe(1));
+
+    const logsBeforeRestart = logged.length;
+    recoveredChild.stderr.write("replaced child noise\n");
+    await client.restart();
+    recoveredChild.emit("close", 1, null);
+    expect(recoveredChild.stderr.listenerCount("data")).toBe(0);
+
+    await vi.waitFor(() => expect(server.children.length).toBe(3));
+    const thirdChild = server.children[2]!;
+    expect(thirdChild.stderr.listenerCount("data")).toBe(1);
+    thirdChild.stderr.write("shutdown noise\n");
+    await client.stop();
+    thirdChild.emit("close", 0, null);
+    expect(thirdChild.stderr.listenerCount("data")).toBe(0);
+    expect(
+      logged
+        .slice(logsBeforeRestart)
+        .filter(
+          (entry) =>
+            entry.direction === "app" &&
+            typeof entry.payload === "object" &&
+            entry.payload !== null &&
+            (entry.payload as { event?: unknown }).event === "agy_unexpected_exit_stderr",
+        ),
+    ).toHaveLength(0);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   type Held = Array<(ok: boolean) => void>;
   const holdInitialize = (childIndex: number, held: Held): FakeAgyHandlers => ({
     onMessage(msg, child, index) {

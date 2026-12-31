@@ -108,6 +108,32 @@ const send = (obj) => {
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
 };
 
+function writeStderrAndThen(totalBytes, done) {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+    done();
+    return;
+  }
+  const chunk = Buffer.alloc(8192, "e");
+  let remaining = totalBytes;
+  const pump = () => {
+    while (remaining > 0) {
+      const size = Math.min(chunk.length, remaining);
+      const slice = size === chunk.length ? chunk : chunk.subarray(0, size);
+      remaining -= size;
+      if (remaining === 0) {
+        process.stderr.write(slice, done);
+        return;
+      }
+      if (!process.stderr.write(slice)) {
+        process.stderr.once("drain", pump);
+        return;
+      }
+    }
+    done();
+  };
+  pump();
+}
+
 const sendSplitUtf8 = (obj) => {
   const buf = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`, "utf8");
   const emojiIdx = buf.indexOf(0xf0);
@@ -269,7 +295,9 @@ process.stdin.on("data", (chunk) => {
         }
       } else if (msg.method === "session/prompt" && msg.id != null) {
         const sid = msg.params?.sessionId;
-        const finish = (stopReason = "end_turn", extra = {}) => send({ id: msg.id, result: { stopReason, ...extra } });
+        const postInitStderrBytes = Number(process.env.FAKE_AGY_POST_INIT_STDERR_BYTES ?? "0");
+        const finish = (stopReason = "end_turn", extra = {}) =>
+          writeStderrAndThen(postInitStderrBytes, () => send({ id: msg.id, result: { stopReason, ...extra } }));
         if (process.env.FAKE_AGY_REQUEST_PERMISSION) {
           const permMode = process.env.FAKE_AGY_REQUEST_PERMISSION;
           const permId = `perm-${++permissionSeq}`;

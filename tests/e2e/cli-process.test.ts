@@ -6022,6 +6022,27 @@ describe.concurrent("headless runner command (scripts/headless-runner.ts)", () =
     });
   });
 
+  it("drains >128 KiB of post-init child stderr over a real OS pipe before completing a turn", {
+    timeout: 15_000,
+  }, async () => {
+    const { env } = makeFakeAgyEnv({
+      FAKE_AGY_POST_INIT_STDERR_BYTES: String(160 * 1024),
+      FAKE_AGY_PROMPT_REPLY: "post-init stderr drained",
+    });
+
+    const res = await runHeadlessProc(["-p", "drain real stderr", "--json"], env);
+    expect(res.status).toBe(0);
+    const events = parseNdjsonEvents(res.stdout.toString("utf8"));
+    const final = events.at(-1) as HeadlessResultEvent;
+    expect(final).toMatchObject({
+      v: 1,
+      type: "result",
+      ok: true,
+      exitCode: 0,
+      output: "post-init stderr drained",
+    });
+  });
+
   it.each<{
     name: string;
     args: string[];
