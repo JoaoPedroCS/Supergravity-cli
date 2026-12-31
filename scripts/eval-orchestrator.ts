@@ -397,8 +397,9 @@ export function resolveEvalLifecyclePermissionPolicy(
   return null;
 }
 
-function toolCallTargetsExactFile(tc: ToolCallRecord, caseDir: string, relativeFile: string): boolean {
+export function toolCallTargetsExactFile(tc: ToolCallRecord, caseDir: string, relativeFile: string): boolean {
   if (!isWriteTool(tc.name, tc.kind)) return false;
+  if (tc.rawInputOmitted) return false;
   const content: PermissionContent[] = [];
   if (tc.diffs && tc.diffs.length > 0) {
     for (const diff of tc.diffs) {

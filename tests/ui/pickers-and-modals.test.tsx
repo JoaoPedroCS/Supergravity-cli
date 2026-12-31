@@ -22,6 +22,9 @@ import {
 import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
+import { PermissionBroker } from "../../src/acp/permissions.js";
+import { createSessionState, SessionStore } from "../../src/store/session-store.js";
+import { COMMAND_LOSS_TEXT, OUTPUT_LOSS_TEXT } from "../../src/ui/tool-output.js";
 import { WelcomeSetup } from "../../src/ui/WelcomeSetup.js";
 import { App } from "../../src/ui/App.js";
 import {
@@ -832,6 +835,45 @@ describe("PermissionModal", () => {
     const both = text({ command: "ls", CommandLine: "rm -rf ~" });
     expect(both).toContain("$ ls");
     expect(both.join("\n")).toContain("rm -rf ~");
+  });
+
+  it("preserves full oversized rawInput and content through PermissionBroker and PermissionModal", async () => {
+    const store = new SessionStore();
+    store.upsertSession(createSessionState(sid("s-perm"), absPath("/ws")));
+    const broker = new PermissionBroker(store);
+    const hugeCommand = `echo start-${"a".repeat(35_000)}-MIDDLE_SENTINEL-${"b".repeat(35_000)}-end`;
+    const hugeContent = `content-start-${"c".repeat(35_000)}-CONTENT_SENTINEL-${"d".repeat(35_000)}-content-end`;
+    const ac = new AbortController();
+
+    const pending = broker.handleRequest(
+      {
+        sessionId: sid("s-perm"),
+        toolCall: {
+          toolCallId: "tc-perm-huge",
+          name: "run_command",
+          title: "Run huge command",
+          rawInput: { CommandLine: hugeCommand },
+          content: [{ type: "content", content: { type: "text", text: hugeContent } }],
+        },
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      } as never,
+      ac.signal,
+    );
+
+    const perm = store.getSession(sid("s-perm"))!.pendingPermission!;
+    expect(perm.rawInput).toEqual({ CommandLine: hugeCommand });
+    expect(perm.content).toEqual([{ kind: "text", text: hugeContent }]);
+
+    const detailText = buildPermissionDetailLines(perm, 120, "none")
+      .map((line) => line.text)
+      .join("\n");
+    expect(detailText).toContain("MIDDLE_SENTINEL");
+    expect(detailText).toContain("CONTENT_SENTINEL");
+    expect(detailText).not.toContain(COMMAND_LOSS_TEXT);
+    expect(detailText).not.toContain(OUTPUT_LOSS_TEXT);
+
+    ac.abort();
+    await pending;
   });
 });
 

@@ -9,10 +9,12 @@ import { countCompactDiffRows } from "./permission-details.js";
 import { cellWidth, expandTabsInkCompat } from "./text-layout.js";
 import { classifyToolCallCategory, fittedToolHeader, oneLine, resolveInlineDiffMaxLines } from "./ToolCallRow.js";
 import {
+  COMMAND_LOSS_TEXT,
+  commandItems,
   commandLines,
   OUTPUT_LOSS_TEXT,
   outputItems,
-  toolCallCommand,
+  toolCallCommandSource,
   toolCallOutputSource,
   toolOutputPreview,
 } from "./tool-output.js";
@@ -70,8 +72,9 @@ export function hidesContent(toolCall: ToolCallRecord, shownAsRow: boolean, view
   if (!shownAsRow) return true;
   const detailed = toolCall.local || view.chatDetail === "detailed" || view.expanded;
   if (!view.expanded && classifyToolCallCategory(toolCall) === "execute") {
-    const command = toolCallCommand(toolCall);
+    const command = toolCallCommandSource(toolCall);
     if (command) {
+      if (command.cut !== undefined) return true;
       const header = fittedToolHeader(toolCall, view.width, {
         workspaceRoot: view.workspaceRoot,
         fileIcons: view.fileIcons,
@@ -151,11 +154,17 @@ function opLines(ops: readonly CollapsedDiffOp[]): ViewLine[] {
 
 export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: string): ViewLine[] {
   const lines: ViewLine[] = [];
-  const command = toolCallCommand(toolCall);
+  const command = toolCallCommandSource(toolCall);
   if (command !== null && classifyToolCallCategory(toolCall) === "execute") {
-    commandLines(command).forEach((text, i) =>
-      lines.push({ text: `${i === 0 ? "$ " : "  "}${text}`, tone: "command" }),
-    );
+    let firstLine = true;
+    for (const item of commandItems(command)) {
+      if (item.kind === "loss") {
+        lines.push({ text: COMMAND_LOSS_TEXT, tone: "faint" });
+      } else {
+        lines.push({ text: `${firstLine ? "$ " : "  "}${item.text}`, tone: "command" });
+        firstLine = false;
+      }
+    }
   }
   for (const diff of toolCall.diffs ?? []) {
     if (lines.length > 0) lines.push({ text: "", tone: "plain" });

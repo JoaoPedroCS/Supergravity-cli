@@ -11,7 +11,13 @@ import { buildCompactDiffPreview, type DetailLine } from "./permission-details.j
 import { cellWidth, truncateCells, truncateMiddleCells } from "./text-layout.js";
 import { wrapTextInkCompat } from "./chat-selection-paint.js";
 import wrapAnsi from "wrap-ansi";
-import { commandLines, EXPANDED_MAX_LINES, toolCallCommand, toolOutputPreview } from "./tool-output.js";
+import {
+  commandLines,
+  EXPANDED_MAX_LINES,
+  toolCallCommand,
+  toolCallCommandSource,
+  toolOutputPreview,
+} from "./tool-output.js";
 
 export { EXPANDED_MAX_LINES, toolCallCommand } from "./tool-output.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
@@ -347,7 +353,7 @@ function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowO
         })
       : null;
   const header = fittedToolHeader(toolCall, width, options, diffPreview);
-  const command = expanded && header.style.category === "execute" ? toolCallCommand(toolCall) : null;
+  const command = expanded && header.style.category === "execute" ? toolCallCommandSource(toolCall) : null;
   return {
     ...header,
     commandRows:

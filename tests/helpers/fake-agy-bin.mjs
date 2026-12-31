@@ -408,6 +408,26 @@ process.stdin.on("data", (chunk) => {
               },
             });
           }
+          if (process.env.FAKE_AGY_OVERSIZED_TOOL_CALL === "1") {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "tc-fake-huge",
+                  name: "write_file",
+                  title: "Write huge file",
+                  kind: "edit",
+                  status: "completed",
+                  rawInput: {
+                    Path: "huge.txt",
+                    Content: "h".repeat(70_000),
+                  },
+                },
+              },
+            });
+          }
           if (process.env.FAKE_AGY_SPLIT_UTF8 === "1") {
             sendSplitUtf8({
               method: "session/update",

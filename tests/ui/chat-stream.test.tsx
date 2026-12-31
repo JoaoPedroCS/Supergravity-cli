@@ -56,6 +56,9 @@ import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { getModelPaletteEntry, ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { createSessionState, SessionStore } from "../../src/store/session-store.js";
+import { parseToolCall } from "../../src/store/tool-call-model.js";
+import { COMMAND_LOSS_TEXT, OUTPUT_LOSS_TEXT } from "../../src/ui/tool-output.js";
+import { buildBalancedRenderItems } from "../../src/ui/transcript-groups.js";
 import { absPath, sid } from "../helpers/ids.js";
 import { type ChatDetail } from "../../src/store/local-config.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
@@ -2917,6 +2920,83 @@ describe("failure reasons under tool rows", () => {
     expect(frame).toContain("FAIL");
     expect(frame).toContain("link");
     expect(frame).not.toMatch(/[\u001b\u009b]/);
+  });
+
+  it("shares ingested bounds and loss markers across preview, balanced summary, /view, search and unmounted copy", () => {
+    const parsed = parseToolCall({
+      toolCallId: "tc-huge-io",
+      name: "run_command",
+      title: "Build",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: `echo cmd-head\n${"c".repeat(70_000)}\necho cmd-tail`, extra: "z".repeat(70_000) },
+      rawOutput: {
+        output: `Command exited with code 1.\nCommand output:\nhead-line\n${"😀".repeat(40_000)}\ntail-needle`,
+        exit_code: 1,
+      },
+    });
+    expect(parsed.rawInput).toBeUndefined();
+    expect(parsed.rawInputOmitted).toBe(true);
+    expect(parsed.rawOutput).toBeUndefined();
+
+    const entry = assistantEntry({ text: "Failed.", toolCalls: [parsed] });
+    const previewFrame = renderChat({ entries: [entry], chatDetail: "detailed", transcriptExpanded: true });
+    expect(previewFrame).toContain("echo cmd-head");
+    expect(previewFrame).toContain(COMMAND_LOSS_TEXT);
+    expect(previewFrame).toContain("head-line");
+    expect(previewFrame).toContain("tail-needle");
+    expect(previewFrame).toContain(OUTPUT_LOSS_TEXT);
+
+    const docTexts = buildToolCallDocument(parsed).map((line) => line.text);
+    expect(docTexts).toContain("$ echo cmd-head");
+    expect(docTexts).toContain(COMMAND_LOSS_TEXT);
+    expect(docTexts).toContain("  echo cmd-tail");
+    expect(docTexts).toContain("head-line");
+    expect(docTexts).toContain(OUTPUT_LOSS_TEXT);
+    expect(docTexts).toContain("tail-needle");
+
+    const matches = findTranscriptMatches([entry], "tail-needle", "text");
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.part).toBe("output");
+    expect(docTexts[matches[0]!.line]).toBe("tail-needle");
+
+    const balancedOk = parseToolCall({
+      toolCallId: "tc-bal-cmd",
+      name: "run_command",
+      title: "Run",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: "npm run lint", pad: "x".repeat(70_000) },
+      rawOutput: { output: "ok", exit_code: 0 },
+    });
+    const balancedItems = buildBalancedRenderItems(assistantEntry({ text: "Done.", toolCalls: [balancedOk] }), {
+      isStreaming: false,
+      stripChoices: false,
+    });
+    expect(balancedItems.some((item) => item.kind === "action_group" && item.summary.includes("npm run lint"))).toBe(
+      true,
+    );
+
+    const unmounted = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 20,
+        headerRows: 0,
+        width: 80,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+        transcriptExpanded: true,
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      2000,
+    );
+    const copied = [...unmounted.values()].map((line) => line.text).join("\n");
+    expect(copied).toContain("head-line");
+    expect(copied).toContain(OUTPUT_LOSS_TEXT);
+    expect(copied).toContain("tail-needle");
   });
 });
 

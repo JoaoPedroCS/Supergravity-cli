@@ -1,8 +1,9 @@
-import type { ToolCallDiff, ToolCallKind, ToolCallRecord, ToolCallStatus } from "../types/acp.js";
+import type { TaskStep, ToolCallDiff, ToolCallKind, ToolCallRecord, ToolCallStatus } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
 import { cleanTranscriptText, revealHiddenFormat, stripTerminalControls } from "../util/terminal-text.js";
 import { extractQuestions } from "./ask-question.js";
+import { parseStepList, sanitizeSteps } from "./task-steps.js";
 
 const TOOL_KINDS: ReadonlySet<string> = new Set<ToolCallKind>([
   "read",
@@ -23,6 +24,10 @@ const TOOL_STATUSES: ReadonlySet<string> = new Set<ToolCallStatus>([
   "failed",
   "answered",
 ]);
+
+export const MAX_TOOL_DISPLAY_CHARS = 65_536;
+export const MAX_RAW_PAYLOAD_CHARS = 65_536;
+export const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.(?:\s*Command output:)?(?:[ \t]*\r?\n|[ \t]?)/;
 
 export function isUnfinishedToolCall(tc: ToolCallRecord): boolean {
   return tc.status === "in_progress" || tc.status === "pending";
@@ -102,16 +107,69 @@ const MAX_RAW_DIFF_CHARS = 64_000;
 const MAX_PRECOMPUTED_DIFF_OPS = 250;
 
 const MAX_RESULT_TEXT_CHARS = 4096;
-const RESULT_TEXT_HALF = MAX_RESULT_TEXT_CHARS / 2;
 const STRIP_MARGIN = 64;
-const MAX_STRIP_WINDOW = MAX_RESULT_TEXT_CHARS * 64;
+const PREAMBLE_MARGIN = 256;
+const MIN_STRIP_WINDOW = MAX_RESULT_TEXT_CHARS * 64;
 
-interface ResultText {
+export interface BoundedText {
   text: string;
   cut?: number;
 }
 
-function parseResultText(content: unknown): ResultText | undefined {
+function detachString(value: string): string {
+  if (value.length === 0) return "";
+  return Buffer.from(value, "utf16le").toString("utf16le");
+}
+
+function exceedsRawPayloadLimit(value: unknown, limit = MAX_RAW_PAYLOAD_CHARS): boolean {
+  const seen = new WeakSet<object>();
+  let used = 0;
+
+  function measure(current: unknown, depth: number): boolean {
+    if (depth > 32) return true;
+    if (typeof current === "string") {
+      used += current.length + 2;
+      return used > limit;
+    }
+    if (current === null || current === undefined) {
+      used += 4;
+      return used > limit;
+    }
+    if (typeof current === "number" || typeof current === "boolean") {
+      used += 8;
+      return used > limit;
+    }
+    if (typeof current !== "object") {
+      used += 16;
+      return used > limit;
+    }
+    if (seen.has(current)) return true;
+    seen.add(current);
+    try {
+      if (Array.isArray(current)) {
+        used += 2;
+        if (used > limit) return true;
+        for (const item of current) {
+          if (measure(item, depth + 1)) return true;
+        }
+        return false;
+      }
+      used += 2;
+      if (used > limit) return true;
+      for (const [key, val] of Object.entries(current)) {
+        used += key.length + 3;
+        if (used > limit || measure(val, depth + 1)) return true;
+      }
+      return false;
+    } finally {
+      seen.delete(current);
+    }
+  }
+
+  return measure(value, 0);
+}
+
+function parseResultText(content: unknown): BoundedText | undefined {
   if (!Array.isArray(content)) return undefined;
   const texts = content.flatMap((item) =>
     isRecord(item) &&
@@ -123,27 +181,34 @@ function parseResultText(content: unknown): ResultText | undefined {
       : [],
   );
   if (texts.length === 0) return undefined;
-  return boundResultText(texts.join("\n"));
+  return boundText(texts.join("\n"), MAX_RESULT_TEXT_CHARS);
 }
 
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
-function stripHead(raw: string, cap: number): { text: string; whole: boolean } {
+function stripHead(
+  raw: string,
+  cap: number,
+  maxStripWindow: number,
+  normalizeCr: boolean,
+): { text: string; whole: boolean } {
   let end = cap * 2;
   for (;;) {
-    const stripped = stripTerminalControls(raw.slice(0, end), { keepLayout: true });
+    let slice = raw.slice(0, end);
+    if (normalizeCr) slice = slice.replace(/\r\n?/g, "\n");
+    const stripped = stripTerminalControls(slice, { keepLayout: true });
     if (end >= raw.length) return { text: stripped, whole: true };
-    if (end >= MAX_STRIP_WINDOW || stripped.length >= cap + STRIP_MARGIN) {
+    if (end >= maxStripWindow || stripped.length >= cap + STRIP_MARGIN) {
       return { text: stripped, whole: false };
     }
-    end = Math.min(end * 2, MAX_STRIP_WINDOW);
+    end = Math.min(end * 2, maxStripWindow);
   }
 }
 
 /** If the window starts inside an OSC, its terminator precedes any opening OSC.
  * Drop that fragment before measuring the tail, even on a very long single line. */
-function stripTail(raw: string, cap: number): string {
+function stripTail(raw: string, cap: number, maxStripWindow: number, normalizeCr: boolean): string {
   let length = cap * 2;
   for (;;) {
     const start = Math.max(0, raw.length - length);
@@ -154,23 +219,46 @@ function stripTail(raw: string, cap: number): string {
         window = window.slice(boundary.index + boundary[0].length);
       }
     }
+    if (normalizeCr) window = window.replace(/\r\n?/g, "\n");
     const stripped = stripTerminalControls(window, { keepLayout: true });
-    if (start === 0 || length >= MAX_STRIP_WINDOW || stripped.length >= cap + STRIP_MARGIN) {
+    if (start === 0 || length >= maxStripWindow || stripped.length >= cap + STRIP_MARGIN) {
       return stripped.length > cap ? stripped.slice(-cap) : stripped;
     }
-    length = Math.min(length * 2, MAX_STRIP_WINDOW);
+    length = Math.min(length * 2, maxStripWindow);
   }
 }
 
-function boundResultText(raw: string): ResultText {
-  const head = stripHead(raw, MAX_RESULT_TEXT_CHARS);
-  if (head.whole && head.text.length <= MAX_RESULT_TEXT_CHARS) return { text: revealHiddenFormat(head.text, "all") };
-  let first = head.text.slice(0, RESULT_TEXT_HALF);
+function boundText(
+  raw: string,
+  cap: number,
+  options: { stripPreamble?: boolean; dropBlank?: boolean; normalizeCr?: boolean } = {},
+): BoundedText | undefined {
+  const half = cap >>> 1;
+  const maxStripWindow = Math.max(cap * 8, MIN_STRIP_WINDOW);
+  const headCap = options.stripPreamble ? cap + PREAMBLE_MARGIN : cap;
+  const normalizeCr = Boolean(options.normalizeCr);
+  const head = stripHead(raw, headCap, maxStripWindow, normalizeCr);
+  const headText = options.stripPreamble ? head.text.replace(OUTPUT_PREAMBLE_RE, "") : head.text;
+  if (head.whole && headText.length <= cap) {
+    if (options.dropBlank && headText.trim().length === 0) return undefined;
+    const revealed = revealHiddenFormat(headText, "all");
+    return { text: raw.length > cap || revealed !== raw ? detachString(revealed) : revealed };
+  }
+  let first = headText.slice(0, half);
   if (first.length > 0 && isHighSurrogate(first.charCodeAt(first.length - 1))) first = first.slice(0, -1);
-  let last = head.whole ? head.text.slice(-RESULT_TEXT_HALF) : stripTail(raw, RESULT_TEXT_HALF);
+  let last = head.whole ? headText.slice(-half) : stripTail(raw, half, maxStripWindow, normalizeCr);
   if (last.length > 0 && isLowSurrogate(last.charCodeAt(0))) last = last.slice(1);
   first = revealHiddenFormat(first, "all");
-  return { text: first + revealHiddenFormat(last, "all"), cut: first.length };
+  last = revealHiddenFormat(last, "all");
+  return { text: detachString(first + last), cut: first.length };
+}
+
+export function boundToolOutputText(raw: string): BoundedText | undefined {
+  return boundText(raw, MAX_TOOL_DISPLAY_CHARS, { stripPreamble: true, dropBlank: true });
+}
+
+export function boundToolCommandText(raw: string): BoundedText {
+  return boundText(raw, MAX_TOOL_DISPLAY_CHARS, { normalizeCr: true })!;
 }
 
 function parseToolDiffs(content: unknown): {
@@ -220,11 +308,15 @@ function parseToolDiffs(content: unknown): {
 const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set(["invoke_subagent", "run_workflow", "swarm"]);
 
 export function extractSubagent(
-  toolCall: Pick<ToolCallRecord, "name" | "title" | "rawInput">,
+  toolCall: Pick<ToolCallRecord, "name" | "title" | "rawInput" | "subagent">,
   raw: Record<string, unknown>,
 ): { role: string } | null {
   if (!SUBAGENT_TOOL_NAMES.has(toolCall.name)) return null;
-  const args = toolInputRecords(toolCall, raw)[0] ?? {};
+  const records = toolInputRecords(toolCall, raw);
+  if (records.length === 0 && toolCall.subagent !== undefined) {
+    return toolCall.subagent;
+  }
+  const args = records[0] ?? {};
   if (toolCall.name === "swarm" && typeof args.action === "string" && args.action !== "add") {
     return null;
   }
@@ -238,6 +330,15 @@ export function extractSubagent(
   return { role };
 }
 
+function extractStepsFromUpdate(update: Record<string, unknown>): TaskStep[] | undefined {
+  for (const src of toolInputRecords(undefined, update)) {
+    if (Array.isArray(src.steps)) {
+      return sanitizeSteps(parseStepList(src.steps, "title"), MAX_TOOL_DISPLAY_CHARS) ?? undefined;
+    }
+  }
+  return undefined;
+}
+
 export function parseToolCall(update: Record<string, unknown>, existing?: ToolCallRecord): ToolCallRecord {
   const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : (existing?.toolCallId ?? "");
   const name = typeof update.name === "string" ? update.name : (existing?.name ?? "");
@@ -248,15 +349,19 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
     (typeof update.name === "string" ? cleanTranscriptText(update.name, { scope: "all" }) : "");
   const hasInputPayload = update.args !== undefined || update.rawInput !== undefined;
   const isAskQuestion = name === "ask_question" || (name === "" && title === "ask_question");
-  const questions = (isAskQuestion && hasInputPayload ? extractQuestions(update) : undefined) ?? existing?.questions;
+  const questions =
+    isAskQuestion || name === ""
+      ? ((hasInputPayload ? extractQuestions(update) : undefined) ?? existing?.questions)
+      : undefined;
   const kind =
     typeof update.kind === "string" && TOOL_KINDS.has(update.kind) ? (update.kind as ToolCallKind) : existing?.kind;
   const rawSummary = parseSummary(update);
   const summary =
     (rawSummary !== undefined ? cleanTranscriptText(rawSummary, { scope: "prose" }) : undefined) ?? existing?.summary;
   const rawCommand = parseCommand(update);
-  const command =
-    (rawCommand !== undefined ? cleanTranscriptText(rawCommand, { scope: "all" }) : undefined) ?? existing?.command;
+  const parsedCommand = rawCommand !== undefined ? boundToolCommandText(rawCommand) : undefined;
+  const command = parsedCommand !== undefined ? parsedCommand.text : existing?.command;
+  const commandCut = parsedCommand !== undefined ? parsedCommand.cut : existing?.commandCut;
   const locations = parseLocations(update.locations) ?? existing?.locations ?? [];
   const exitCode = parseExitCode(update.rawOutput) ?? existing?.exitCode;
   const parsedDiffs = parseToolDiffs(update.content);
@@ -265,18 +370,66 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
   const parsedResult = parseResultText(update.content);
   const resultText = parsedResult?.text ?? existing?.resultText;
   const resultTextCut = parsedResult ? parsedResult.cut : existing?.resultTextCut;
-  const rawInput = update.rawInput !== undefined ? update.rawInput : existing?.rawInput;
-  const rawOutput = update.rawOutput !== undefined ? update.rawOutput : existing?.rawOutput;
-  const hasValidSteps =
-    name === "update_steps"
-      ? existing?.name === "update_steps" && !hasInputPayload
-        ? existing.hasValidSteps
-        : toolInputRecords({ rawInput }, update).some((src) => Array.isArray(src.steps))
-      : undefined;
-  const rawSubagent = extractSubagent({ name, title, rawInput }, update);
+
+  const hasRawOutputText = isRecord(update.rawOutput) && typeof update.rawOutput.output === "string";
+  const parsedOutput = hasRawOutputText
+    ? boundToolOutputText((update.rawOutput as { output: string }).output)
+    : undefined;
+  const outputText = hasRawOutputText ? parsedOutput?.text : existing?.outputText;
+  const outputTextCut = hasRawOutputText ? parsedOutput?.cut : existing?.outputTextCut;
+
+  let steps: TaskStep[] | undefined;
+  let hasValidSteps: boolean | undefined;
+  if (name === "update_steps" || name === "") {
+    if (hasInputPayload) {
+      steps = extractStepsFromUpdate(update);
+      hasValidSteps = name === "update_steps" ? steps !== undefined : undefined;
+    } else {
+      steps = existing?.steps;
+      if (name === "update_steps") {
+        hasValidSteps =
+          steps !== undefined
+            ? true
+            : existing?.name === "update_steps"
+              ? existing.hasValidSteps
+              : toolInputRecords(existing).some((src) => Array.isArray(src.steps));
+      }
+    }
+  }
+
+  const rawSubagent =
+    !hasInputPayload && existing !== undefined && existing.name === name
+      ? existing.subagent
+      : extractSubagent(
+          { name, title, rawInput: update.rawInput !== undefined ? update.rawInput : existing?.rawInput },
+          update,
+        );
   const subagent =
-    (rawSubagent ? { role: cleanTranscriptText(rawSubagent.role, { scope: "prose" }) } : undefined) ??
-    existing?.subagent;
+    rawSubagent !== null && rawSubagent !== undefined
+      ? { role: cleanTranscriptText(rawSubagent.role, { scope: "prose" }) }
+      : undefined;
+
+  let rawInput: unknown;
+  let rawInputOmitted: true | undefined;
+  if (update.rawInput !== undefined) {
+    if (exceedsRawPayloadLimit(update.rawInput)) {
+      rawInput = undefined;
+      rawInputOmitted = true;
+    } else {
+      rawInput = update.rawInput;
+      rawInputOmitted = undefined;
+    }
+  } else {
+    rawInput = existing?.rawInput;
+    rawInputOmitted = existing?.rawInputOmitted;
+  }
+
+  const rawOutput =
+    update.rawOutput !== undefined
+      ? hasRawOutputText || exceedsRawPayloadLimit(update.rawOutput)
+        ? undefined
+        : update.rawOutput
+      : existing?.rawOutput;
 
   return {
     toolCallId,
@@ -287,19 +440,25 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
         ? (update.status as ToolCallStatus)
         : (existing?.status ?? "in_progress"),
     ...(rawInput !== undefined ? { rawInput } : {}),
+    ...(rawInputOmitted ? { rawInputOmitted: true } : {}),
     ...(rawOutput !== undefined ? { rawOutput } : {}),
     ...(questions !== undefined ? { questions } : {}),
+    ...(steps !== undefined ? { steps } : {}),
     ...(kind !== undefined ? { kind } : {}),
     ...(summary !== undefined ? { summary } : {}),
     ...(command !== undefined ? { command } : {}),
+    ...(commandCut !== undefined ? { commandCut } : {}),
     locations,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(diffPaths !== undefined ? { diffPaths } : {}),
     ...(diffs !== undefined ? { diffs } : {}),
+    ...(outputText !== undefined ? { outputText } : {}),
+    ...(outputTextCut !== undefined ? { outputTextCut } : {}),
     ...(resultText !== undefined ? { resultText } : {}),
     ...(resultTextCut !== undefined ? { resultTextCut } : {}),
     ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
     ...(subagent !== undefined ? { subagent } : {}),
+    ...(existing?.local ? { local: true } : {}),
     ...(existing?.interrupted ? { interrupted: true } : {}),
   };
 }

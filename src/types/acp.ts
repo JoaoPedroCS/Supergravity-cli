@@ -68,8 +68,10 @@ export interface ToolCallRecord {
   title: string;
   status: ToolCallStatus;
   rawInput?: unknown;
+  rawInputOmitted?: true;
   rawOutput?: unknown;
   questions?: AskQuestionItem[];
+  steps?: TaskStep[];
   kind?: ToolCallKind;
   summary?: string;
   locations: string[];
@@ -78,9 +80,12 @@ export interface ToolCallRecord {
   diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };
+  outputText?: string;
+  outputTextCut?: number;
   resultText?: string;
   resultTextCut?: number;
   command?: string;
+  commandCut?: number;
   local?: true;
   interrupted?: boolean;
 }

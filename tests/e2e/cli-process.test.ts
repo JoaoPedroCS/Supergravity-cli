@@ -6188,6 +6188,7 @@ describe.concurrent("headless runner command (scripts/headless-runner.ts)", () =
       FAKE_AGY_PROMPT_REPLY: "pong over npm headless",
       FAKE_AGY_USAGE: "1",
       FAKE_AGY_TOOL_CALL: "1",
+      FAKE_AGY_OVERSIZED_TOOL_CALL: "1",
       FAKE_AGY_STDERR_WARNING: "agy stderr advisory warning",
     });
     const workspace = path.join(tmp, "work");
@@ -6238,7 +6239,19 @@ describe.concurrent("headless runner command (scripts/headless-runner.ts)", () =
     });
     expect(events.some((e) => e.type === "startup")).toBe(true);
     expect(events.some((e) => e.type === "settings" && e.status === "applied")).toBe(true);
-    expect(events.some((e) => e.type === "tool_call" && e.toolCallId === "tc-fake-1")).toBe(true);
+    const smallToolEvent = events.find((e) => e.type === "tool_call" && e.toolCallId === "tc-fake-1");
+    expect(smallToolEvent).toMatchObject({
+      type: "tool_call",
+      toolCallId: "tc-fake-1",
+      input: expect.objectContaining({ url: "https://example.test/api" }),
+    });
+    const hugeToolEvent = events.find((e) => e.type === "tool_call" && e.toolCallId === "tc-fake-huge");
+    expect(hugeToolEvent).toMatchObject({
+      type: "tool_call",
+      toolCallId: "tc-fake-huge",
+      inputOmitted: true,
+    });
+    expect(hugeToolEvent && "input" in hugeToolEvent).toBe(false);
     expect(events.some((e) => e.type === "usage")).toBe(true);
 
     const records = readRecords(recordFile);

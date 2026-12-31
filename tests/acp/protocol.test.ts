@@ -17,6 +17,7 @@ import {
   resolveEvalLifecyclePermissionPolicy,
   runOrchestratorEval,
   summarizeBridgeDiscovery,
+  toolCallTargetsExactFile,
   type CaseEvidence,
 } from "../../scripts/eval-orchestrator.js";
 import { scoreRun, STEP5_CASE_IDS } from "../../scripts/lib/delegation-score.js";
@@ -39,7 +40,14 @@ import {
   type DriverPermissionProposal,
   type SessionDriverOptions,
 } from "../../scripts/lib/session-driver.js";
-import { parseNdjsonEvents, type HeadlessEvent, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
+import {
+  mapDriverEventToHeadless,
+  parseNdjsonEvents,
+  type HeadlessEvent,
+  type HeadlessResultEvent,
+} from "../../scripts/lib/headless-events.js";
+import { syncSessionSnapshot, type DriverEvent, type SessionCursor } from "../../scripts/lib/session-driver-types.js";
+import { parseToolCall } from "../../src/store/tool-call-model.js";
 import { createBoundedStderrWriter, createHeadlessRedactor } from "../../scripts/lib/headless-redaction.js";
 import { runHeadless } from "../../scripts/headless-runner.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
@@ -12630,6 +12638,70 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
     expect(isReadOnlyFileRequest(makeProposal({ name: "run_command", rawInput: { command: "cat README.md" } }))).toBe(
       false,
     );
+
+    const exactDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-exact-file-"));
+    onTestFinished(() => fs.rmSync(exactDir, { recursive: true, force: true }));
+    const smallWrite = parseToolCall({
+      toolCallId: "tc-write-small",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      rawInput: { Path: "hello.txt", Content: "hello\n" },
+      locations: [{ path: path.join(exactDir, "hello.txt") }],
+    });
+    expect(toolCallTargetsExactFile(smallWrite, exactDir, "hello.txt")).toBe(true);
+
+    const hugeWrite = parseToolCall({
+      toolCallId: "tc-write-huge",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      rawInput: { Path: "hello.txt", Content: "h".repeat(70_000) },
+      locations: [{ path: path.join(exactDir, "hello.txt") }],
+      content: [{ type: "diff", path: path.join(exactDir, "hello.txt"), oldText: null, newText: "hello\n" }],
+    });
+    expect(hugeWrite.rawInputOmitted).toBe(true);
+    expect(toolCallTargetsExactFile(hugeWrite, exactDir, "hello.txt")).toBe(false);
+
+    const store = new SessionStore();
+    store.upsertSession(createSessionState(sid("s-hl"), absPath(exactDir)));
+    store.beginTurn(sid("s-hl"), "run");
+    store.applySessionUpdate(sid("s-hl"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-small",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      rawInput: { Path: "hello.txt", Content: "hi" },
+    });
+    store.applySessionUpdate(sid("s-hl"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-huge",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      rawInput: { Path: "hello.txt", Content: "x".repeat(70_000) },
+    });
+    const cursors = new Map<string, SessionCursor>();
+    const emitted: DriverEvent[] = [];
+    syncSessionSnapshot(store.getSession(sid("s-hl"))!, cursors, undefined, 64_000, (payload) => {
+      emitted.push({ seq: emitted.length + 1, ts: 1, ...payload } as DriverEvent);
+    });
+    const headlessCalls = emitted.filter((ev) => ev.type === "tool_call").map((ev) => mapDriverEventToHeadless(ev));
+    expect(headlessCalls).toEqual([
+      expect.objectContaining({
+        type: "tool_call",
+        toolCallId: "tc-small",
+        input: { Path: "hello.txt", Content: "hi" },
+      }),
+      expect.objectContaining({
+        type: "tool_call",
+        toolCallId: "tc-huge",
+        inputOmitted: true,
+      }),
+    ]);
+    expect("inputOmitted" in headlessCalls[0]!).toBe(false);
+    expect("input" in headlessCalls[1]!).toBe(false);
 
     const expectedPlannerMcp = {
       servers: { "supergravity-orchestrator": REQUIRED_ORCHESTRATOR_TOOLS },
