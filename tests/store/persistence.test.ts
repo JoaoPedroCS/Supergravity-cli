@@ -1809,7 +1809,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
       const metaFile = path.join(dir, "sessions.json");
       const openFile = path.join(dir, "open-sessions.json");
 
-      // Metadata and open-sessions stay immediately durable
       const meta = createLocalSessionMetaStore(metaFile);
       meta.setSessionTitleOverride(sid("s-1"), "Immediate");
       expect(loadSessionMeta(metaFile)[sid("s-1")]?.title).toBe("Immediate");
@@ -1817,7 +1816,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
       open.upsert(wsRoot("/w"), { sessionId: sid("s-1"), cwd: absPath("/w") });
       expect(loadOpenSessions(openFile)["/w"]?.map((s) => s.sessionId)).toEqual(["s-1"]);
 
-      // Burst coalescing + continuous input non-starvation (timer anchored to first pending op)
       const writes: number[] = [];
       let now = 1000;
       const store = createLocalHistoryStore(histFile, () => ++now, {
@@ -1835,13 +1833,11 @@ describe("concurrent state-file transactions (§1.1)", () => {
       expect(store.list("/w").map((e) => e.text)).toEqual(["p1", "p2", "p3"]);
       expect(writes).toHaveLength(0);
 
-      // At t=25ms from first op (only 5ms after p3), single coalesced write commits all 3
       vi.advanceTimersByTime(5);
       expect(writes).toHaveLength(1);
       expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["p1", "p2", "p3"]);
       expect(vi.getTimerCount()).toBe(0);
 
-      // Concurrent stores scheduling into the same file merge cleanly without clobbering
       const storeB = createLocalHistoryStore(histFile, () => ++now);
       store.record("from-a", "/w");
       vi.advanceTimersByTime(10);
@@ -1852,7 +1848,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
       expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["p1", "p2", "p3", "from-a", "from-b"]);
       expect(vi.getTimerCount()).toBe(0);
 
-      // Shutdown before timer via flushSync and flush cancels redundant timer
       const writesBeforeFlush = writes.length;
       store.record("before-sync-flush", "/w");
       expect(vi.getTimerCount()).toBe(1);
@@ -1868,7 +1863,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
       expect(writes).toHaveLength(writesBeforeFlush + 2);
       expect(vi.getTimerCount()).toBe(0);
 
-      // Contention on scheduled commit enters busy backoff and commits once released
       const held = tryAcquireFileLock(histFile);
       expect(held.status).toBe("acquired");
       if (held.status !== "acquired") return;
@@ -1879,7 +1873,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
       vi.advanceTimersByTime(15);
       expect(loadPromptHistory(histFile).map((e) => e.text)).toContain("contended");
 
-      // Failed scheduled write retains pending ops, reports once, and retries on next mutation
       const errors: string[] = [];
       const stopErrors = onStateWriteError((m) => errors.push(m));
       try {
@@ -1903,7 +1896,6 @@ describe("concurrent state-file transactions (§1.1)", () => {
         stopErrors();
       }
 
-      // Disposal cancels pending timer and prevents any later writes
       const writesBeforeDispose = writes.length;
       store.record("dropped-on-dispose", "/w");
       expect(vi.getTimerCount()).toBe(1);
@@ -2584,7 +2576,6 @@ describe("per-file state lock (state-lock.ts)", () => {
     withPlatform("win32", () => {
       vi.useFakeTimers();
       try {
-        // 1. Eventual success after transient inspection and busy removal
         const file1 = path.join(mk(), "eventual.json");
         const lock1 = lockPathFor(file1);
         const h1 = tryAcquireFileLock(file1, { pid: 1001 });
@@ -2620,7 +2611,6 @@ describe("per-file state lock (state-lock.ts)", () => {
           unlinkSpy.mockRestore();
         }
 
-        // 2. Replacement ownership rechecked on retry: newer owner is preserved and timer stops
         const file2 = path.join(mk(), "replaced.json");
         const lock2 = lockPathFor(file2);
         const h2 = tryAcquireFileLock(file2, { pid: 2001 });
@@ -2642,7 +2632,6 @@ describe("per-file state lock (state-lock.ts)", () => {
         expect(JSON.parse(fs.readFileSync(lock2, "utf8"))).toEqual(replacementOwner);
         expect(vi.getTimerCount()).toBe(0);
 
-        // 3. Permanent transient inspection failure stops at 30s with no remaining timer
         const file3 = path.join(mk(), "perm-inspect.json");
         const lock3 = lockPathFor(file3);
         const h3 = tryAcquireFileLock(file3, { pid: 3001 });
@@ -2662,7 +2651,6 @@ describe("per-file state lock (state-lock.ts)", () => {
           permRead.mockRestore();
         }
 
-        // 4. Permanent busy removal failure stops at 30s with no remaining timer
         const file4 = path.join(mk(), "perm-remove.json");
         const lock4 = lockPathFor(file4);
         const h4 = tryAcquireFileLock(file4, { pid: 4001 });
@@ -2682,7 +2670,6 @@ describe("per-file state lock (state-lock.ts)", () => {
           permUnlink.mockRestore();
         }
 
-        // 5. Reclaim gate busy removal also stops at 30s with no remaining timer
         const file5 = path.join(mk(), "perm-gate.json");
         const lock5 = lockPathFor(file5);
         fs.writeFileSync(lock5, `${JSON.stringify({ pid: 999991, token: "dead-owner", createdAt: 1 })}\n`, "utf8");
