@@ -418,7 +418,6 @@ export class AgyTransport {
       }
       unexpectedExit = true;
       unexpectedExitReason = reasonError?.message ?? "agy acp exited unexpectedly";
-      logUnexpectedExitStderr();
       options.onUnexpectedExit(child, conn);
     };
 

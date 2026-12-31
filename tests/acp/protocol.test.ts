@@ -522,6 +522,7 @@ describe("ACP protocol & AcpClient", () => {
       `${"A".repeat(4000)}\u001b[31mcrash token=${bridgeSecret.slice(0, 16)}\u001b[0m${bridgeSecret.slice(16)}\u001b]0;title\u0007 tail-marker\n`,
     );
     firstChild.crash(1);
+    firstChild.stderr.write("post-exit-tail\n");
     firstChild.emit("close", 1, null);
 
     expect(firstChild.stderr.listenerCount("data")).toBe(0);
@@ -536,6 +537,7 @@ describe("ACP protocol & AcpClient", () => {
     const stderrDiag = (unexpectedLogs[0]!.payload as { stderr: string }).stderr;
     expect(stderrDiag.length).toBeLessThanOrEqual(4096);
     expect(stderrDiag).toContain("tail-marker");
+    expect(stderrDiag).toContain("post-exit-tail");
     expect(stderrDiag).toContain("[redacted]");
     expect(stderrDiag).not.toContain(bridgeSecret);
     expect(stderrDiag).not.toContain("\u001b");
