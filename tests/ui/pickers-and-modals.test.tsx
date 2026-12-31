@@ -46,7 +46,7 @@ import { ContextPanel } from "../../src/ui/ContextPanel.js";
 import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import { SCROLLBAR_THUMB_CHAR, SCROLLBAR_TRACK_CHAR } from "../../src/ui/Scrollbar.js";
 import { ToolCallViewer } from "../../src/ui/ToolCallViewer.js";
-import { WrappedDocument } from "../../src/ui/tool-call-view.js";
+import { resolvePagerDocument, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
@@ -4492,6 +4492,55 @@ describe("pager scrollbars in ToolCallViewer and DiffOverlay", () => {
     expect(docB.totalRows).toBe(40);
     expect(rowsSpy).not.toHaveBeenCalled();
     rowsSpy.mockRestore();
+
+    const hugeDiffLines = Array.from({ length: 40_000 }, (_, i) => ({
+      text: `+ line ${i} ${"a".repeat(110)}`,
+      tone: "add" as const,
+    }));
+    const hugeRowsSpy = vi.spyOn(WrappedDocument.prototype, "rows");
+    const hugeCountSpy = vi.spyOn(WrappedDocument.prototype, "rowCount");
+    try {
+      const resolvedHuge = resolvePagerDocument(hugeDiffLines, 80, 20);
+      expect(resolvedHuge.showScrollbar).toBe(true);
+      expect(resolvedHuge.contentWidth).toBe(79);
+      expect(hugeRowsSpy).not.toHaveBeenCalled();
+      expect(hugeCountSpy).not.toHaveBeenCalled();
+
+      expect(resolvedHuge.doc.totalRows).toBe(80_000);
+      expect(resolvedHuge.doc.rowIndex({ line: 100, offset: 1 })).toBe(201);
+      expect(hugeRowsSpy).not.toHaveBeenCalled();
+
+      hugeCountSpy.mockClear();
+      const resolvedAgain = resolvePagerDocument(hugeDiffLines, 80, 20);
+      expect(resolvedAgain.doc.totalRows).toBe(80_000);
+      expect(hugeCountSpy).not.toHaveBeenCalled();
+      expect(hugeRowsSpy).not.toHaveBeenCalled();
+
+      const fewWrappedLines = [
+        { text: "w".repeat(2_000), tone: "plain" as const },
+        ...Array.from({ length: 9 }, (_, i) => ({ text: `tail-${i}`, tone: "plain" as const })),
+      ];
+      hugeCountSpy.mockClear();
+      const resolvedFew = resolvePagerDocument(fewWrappedLines, 80, 20);
+      expect(resolvedFew.showScrollbar).toBe(true);
+      expect(resolvedFew.contentWidth).toBe(79);
+      expect(hugeRowsSpy).not.toHaveBeenCalled();
+      expect(hugeCountSpy.mock.calls.map(([index]) => index)).toEqual([0]);
+    } finally {
+      hugeRowsSpy.mockRestore();
+      hugeCountSpy.mockRestore();
+    }
+
+    const wideLines = [
+      { text: "ab漢cd", tone: "plain" as const },
+      { text: "😀".repeat(6), tone: "plain" as const },
+      { text: "plain", tone: "plain" as const },
+    ];
+    const wideDoc = new WrappedDocument(wideLines, 3);
+    expect(wideDoc.rowCount(0)).toBe(wideDoc.rows(0).length);
+    expect(wideDoc.rowCount(1)).toBe(wideDoc.rows(1).length);
+    expect(wideDoc.rowCount(2)).toBe(wideDoc.rows(2).length);
+    expect(wideDoc.totalRows).toBe(wideDoc.rows(0).length + wideDoc.rows(1).length + wideDoc.rows(2).length);
 
     const session = {
       sessionId: sid("s-view-sb"),

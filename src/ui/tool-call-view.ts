@@ -206,6 +206,23 @@ export interface PagerPosition {
   offset: number;
 }
 
+const PRINTABLE_ASCII_RE = /^[ -~]*$/;
+
+function countWrappedRows(text: string, width: number): number {
+  const safeWidth = Math.max(1, width);
+  if (text.length === 0) return 1;
+  if (PRINTABLE_ASCII_RE.test(text)) {
+    return Math.ceil(text.length / safeWidth);
+  }
+  if (cellWidth(text) <= safeWidth) return 1;
+  const wrapped = wrapAnsi(text, safeWidth, { trim: false, hard: true, wordWrap: false });
+  let count = 1;
+  for (let idx = wrapped.indexOf("\n"); idx !== -1; idx = wrapped.indexOf("\n", idx + 1)) {
+    count += 1;
+  }
+  return count;
+}
+
 const wrappedRowPrefixCache = new WeakMap<readonly ViewLine[], Map<number, number[]>>();
 
 export class WrappedDocument {
@@ -219,6 +236,34 @@ export class WrappedDocument {
 
   get lineCount(): number {
     return this.lines.length;
+  }
+
+  rowCount(index: number): number {
+    const cached = this.cache.get(index);
+    if (cached) return cached.length;
+    if (this.cachedPrefixes) {
+      return this.cachedPrefixes[index + 1]! - this.cachedPrefixes[index]!;
+    }
+    return countWrappedRows(this.lines[index]?.text ?? "", this.width);
+  }
+
+  exceedsRows(limit: number): boolean {
+    if (limit < 0) return true;
+    if (this.lines.length > limit) return true;
+    if (this.cachedPrefixes) {
+      return (this.cachedPrefixes[this.lines.length] ?? 0) > limit;
+    }
+    const cached = wrappedRowPrefixCache.get(this.lines)?.get(this.width);
+    if (cached) {
+      this.cachedPrefixes = cached;
+      return (cached[this.lines.length] ?? 0) > limit;
+    }
+    let sum = 0;
+    for (let i = 0; i < this.lines.length; i += 1) {
+      sum += this.rowCount(i);
+      if (sum > limit) return true;
+    }
+    return false;
   }
 
   private prefixSums(): number[] {
@@ -235,7 +280,7 @@ export class WrappedDocument {
       prefixes = new Array<number>(this.lines.length + 1);
       prefixes[0] = 0;
       for (let i = 0; i < this.lines.length; i += 1) {
-        prefixes[i + 1] = prefixes[i]! + this.rows(i).length;
+        prefixes[i + 1] = prefixes[i]! + this.rowCount(i);
       }
       byWidth.set(this.width, prefixes);
     }
@@ -250,9 +295,10 @@ export class WrappedDocument {
   rowIndex(pos: PagerPosition): number {
     if (this.lines.length === 0) return 0;
     const line = Math.max(0, Math.min(this.lines.length - 1, pos.line));
-    const maxOffset = Math.max(0, this.rows(line).length - 1);
+    const prefixes = this.prefixSums();
+    const maxOffset = Math.max(0, prefixes[line + 1]! - prefixes[line]! - 1);
     const offset = Math.max(0, Math.min(maxOffset, pos.offset));
-    return (this.prefixSums()[line] ?? 0) + offset;
+    return prefixes[line]! + offset;
   }
 
   position(line: number, char: number): PagerPosition {
@@ -268,10 +314,23 @@ export class WrappedDocument {
     let rows = this.cache.get(index);
     if (!rows) {
       const text = this.lines[index]?.text ?? "";
-      rows =
-        text.length === 0 || cellWidth(text) <= this.width
-          ? [text]
-          : wrapAnsi(text, Math.max(1, this.width), { trim: false, hard: true, wordWrap: false }).split("\n");
+      const safeWidth = Math.max(1, this.width);
+      if (text.length === 0) {
+        rows = [""];
+      } else if (PRINTABLE_ASCII_RE.test(text)) {
+        if (text.length <= safeWidth) {
+          rows = [text];
+        } else {
+          rows = [];
+          for (let i = 0; i < text.length; i += safeWidth) {
+            rows.push(text.slice(i, i + safeWidth));
+          }
+        }
+      } else if (cellWidth(text) <= safeWidth) {
+        rows = [text];
+      } else {
+        rows = wrapAnsi(text, safeWidth, { trim: false, hard: true, wordWrap: false }).split("\n");
+      }
       this.cache.set(index, rows);
     }
     return rows;
@@ -285,16 +344,27 @@ export function resolvePagerDocument(
 ): { doc: WrappedDocument; contentWidth: number; showScrollbar: boolean } {
   const safeWidth = Math.max(1, Math.floor(width));
   const safeHeight = Math.max(0, Math.floor(height));
-  const fullDoc = new WrappedDocument(lines, safeWidth);
-  if (safeWidth > 2 && safeHeight > 0 && fullDoc.totalRows > safeHeight) {
-    const contentWidth = safeWidth - 1;
-    return {
-      doc: new WrappedDocument(lines, contentWidth),
-      contentWidth,
-      showScrollbar: true,
-    };
+  if (safeWidth > 2 && safeHeight > 0) {
+    if (lines.length > safeHeight) {
+      const contentWidth = safeWidth - 1;
+      return {
+        doc: new WrappedDocument(lines, contentWidth),
+        contentWidth,
+        showScrollbar: true,
+      };
+    }
+    const fullDoc = new WrappedDocument(lines, safeWidth);
+    if (fullDoc.exceedsRows(safeHeight)) {
+      const contentWidth = safeWidth - 1;
+      return {
+        doc: new WrappedDocument(lines, contentWidth),
+        contentWidth,
+        showScrollbar: true,
+      };
+    }
+    return { doc: fullDoc, contentWidth: safeWidth, showScrollbar: false };
   }
-  return { doc: fullDoc, contentWidth: safeWidth, showScrollbar: false };
+  return { doc: new WrappedDocument(lines, safeWidth), contentWidth: safeWidth, showScrollbar: false };
 }
 
 export const PAGER_START: PagerPosition = { line: 0, offset: 0 };
@@ -303,7 +373,7 @@ export function moveRows(doc: WrappedDocument, from: PagerPosition, delta: numbe
   let { line, offset } = from;
   let left = delta;
   while (left > 0) {
-    const rows = doc.rows(line).length;
+    const rows = doc.rowCount(line);
     if (offset + 1 < rows) offset += 1;
     else if (line + 1 < doc.lineCount) {
       line += 1;
@@ -315,7 +385,7 @@ export function moveRows(doc: WrappedDocument, from: PagerPosition, delta: numbe
     if (offset > 0) offset -= 1;
     else if (line > 0) {
       line -= 1;
-      offset = doc.rows(line).length - 1;
+      offset = doc.rowCount(line) - 1;
     } else break;
     left += 1;
   }
@@ -325,7 +395,7 @@ export function moveRows(doc: WrappedDocument, from: PagerPosition, delta: numbe
 export function endPosition(doc: WrappedDocument, height: number): PagerPosition {
   if (doc.lineCount === 0) return PAGER_START;
   const last = doc.lineCount - 1;
-  return moveRows(doc, { line: last, offset: doc.rows(last).length - 1 }, -(Math.max(1, height) - 1));
+  return moveRows(doc, { line: last, offset: doc.rowCount(last) - 1 }, -(Math.max(1, height) - 1));
 }
 
 export function comparePositions(a: PagerPosition, b: PagerPosition): number {
@@ -335,7 +405,7 @@ export function comparePositions(a: PagerPosition, b: PagerPosition): number {
 export function clampTop(doc: WrappedDocument, pos: PagerPosition, height: number): PagerPosition {
   const end = endPosition(doc, height);
   if (comparePositions(pos, end) > 0) return end;
-  return { line: pos.line, offset: Math.min(pos.offset, doc.rows(pos.line).length - 1) };
+  return { line: pos.line, offset: Math.min(pos.offset, doc.rowCount(pos.line) - 1) };
 }
 
 export function isAtEnd(doc: WrappedDocument, pos: PagerPosition, height: number): boolean {
