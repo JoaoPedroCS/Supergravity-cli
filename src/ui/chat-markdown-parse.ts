@@ -659,6 +659,33 @@ function collectCompleteLines(suffix: string): CompleteLine[] {
   return lines;
 }
 
+function detachString(value: string): string {
+  if (value.length === 0) return "";
+  return Buffer.from(value, "utf16le").toString("utf16le");
+}
+
+function detachBlock(block: MarkdownBlock): MarkdownBlock {
+  if (block.kind === "code") {
+    return {
+      kind: "code",
+      lang: detachString(block.lang),
+      lines: block.lines.map(detachString),
+    };
+  }
+  if (block.kind === "table") {
+    return {
+      kind: "table",
+      headers: block.headers.map(detachString),
+      alignments: block.alignments,
+      rows: block.rows.map((row) => row.map(detachString)),
+    };
+  }
+  return {
+    kind: "text",
+    lines: block.lines.map(detachString),
+  };
+}
+
 export function updateIncrementalMarkdown(
   prev: IncrementalMarkdownState | null,
   text: string,
@@ -686,7 +713,7 @@ export function updateIncrementalMarkdown(
 
   const pushCommitted = (block: MarkdownBlock): void => {
     if (nextCommitted === null) nextCommitted = baseCommitted.slice();
-    nextCommitted.push({ ...block, id: nextId++ });
+    nextCommitted.push({ ...detachBlock(block), id: nextId++ });
     hasOutput = true;
   };
 

@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import v8 from "node:v8";
+import vm from "node:vm";
 import React, { act } from "react";
 import fc from "fast-check";
 import stringWidth from "string-width";
@@ -4537,6 +4539,50 @@ describe("transcript search", () => {
     });
     expect(rowsNarrowFalse).toBe(fullNarrowFalse);
     expect(rowsNarrowFalse).toBeGreaterThan(rowsWideTrue);
+  });
+
+  it("detaches committed paragraph, fence, and table strings from historical stream buffers", () => {
+    v8.setFlagsFromString("--expose_gc");
+    const gc = vm.runInNewContext("gc") as () => void;
+
+    const buildChunks = (kind: "paragraph" | "fence" | "table", count: number): string[] =>
+      Array.from({ length: count }, (_, i) => {
+        if (kind === "paragraph") {
+          return `Paragraph ${i}: ${"word ".repeat(32)}end.\n\n`;
+        }
+        if (kind === "fence") {
+          return `\`\`\`typescript-fence-${i}\nconst item_${i} = "${"x".repeat(120)}";\n\`\`\`\n\n`;
+        }
+        return `| HeaderAlpha_${i}_${"a".repeat(24)} | HeaderBeta_${i}_${"b".repeat(24)} |\n| --- | --- |\n| CellAlpha_${i}_${"c".repeat(32)} | CellBeta_${i}_${"d".repeat(32)} |\n\n`;
+      });
+
+    const measureRetained = (chunks: string[]) => {
+      let state: IncrementalMarkdownState | null = null;
+      let text = "";
+      for (const chunk of chunks) {
+        text = `${text}${chunk}`;
+        text.indexOf("\u0000");
+        state = updateIncrementalMarkdown(state, text);
+      }
+      const committed = state!.committed;
+      state = null;
+      text = "";
+      gc();
+      gc();
+      const retainedAfter = process.memoryUsage().heapUsed;
+      return { committed, retainedAfter };
+    };
+
+    for (const kind of ["paragraph", "fence", "table"] as const) {
+      const chunks = buildChunks(kind, 500);
+      gc();
+      gc();
+      const baseline = process.memoryUsage().heapUsed;
+      const { committed, retainedAfter } = measureRetained(chunks);
+      expect(committed.length).toBeGreaterThanOrEqual(400);
+      const retainedBytes = Math.max(0, retainedAfter - baseline);
+      expect(retainedBytes).toBeLessThan(4 * 1024 * 1024);
+    }
   });
 
   it("property: incremental markdown matches splitMarkdownBlocks across arbitrary random chunk splits", () => {
