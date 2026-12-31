@@ -1,7 +1,11 @@
 import type { TaskStep, ToolCallDiff, ToolCallKind, ToolCallRecord, ToolCallStatus } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
-import { cleanTranscriptText, revealHiddenFormat, stripTerminalControls } from "../util/terminal-text.js";
+import {
+  cleanTranscriptText,
+  createTerminalControlScanner,
+  revealHiddenFormat,
+} from "../util/terminal-text.js";
 import { extractQuestions } from "./ask-question.js";
 import { parseStepList, sanitizeSteps } from "./task-steps.js";
 
@@ -107,9 +111,7 @@ const MAX_RAW_DIFF_CHARS = 64_000;
 const MAX_PRECOMPUTED_DIFF_OPS = 250;
 
 const MAX_RESULT_TEXT_CHARS = 4096;
-const STRIP_MARGIN = 64;
 const PREAMBLE_MARGIN = 256;
-const MIN_STRIP_WINDOW = MAX_RESULT_TEXT_CHARS * 64;
 
 export interface BoundedText {
   text: string;
@@ -187,53 +189,165 @@ function parseResultText(content: unknown): BoundedText | undefined {
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
+const FIRST_CTRL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const FIRST_CTRL_LAYOUT_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+
 function stripHead(
   raw: string,
-  cap: number,
-  maxStripWindow: number,
-  normalizeCr: boolean,
-): { text: string; whole: boolean } {
-  let end = cap * 2;
-  for (;;) {
-    let slice = raw.slice(0, end);
-    if (normalizeCr) slice = slice.replace(/\r\n?/g, "\n");
-    const stripped = stripTerminalControls(slice, { keepLayout: true });
-    if (end >= raw.length) return { text: stripped, whole: true };
-    if (end >= maxStripWindow || stripped.length >= cap + STRIP_MARGIN) {
-      return { text: stripped, whole: false };
+  targetLen: number,
+  options: { keepLayout: boolean; normalizeCr: boolean },
+): { text: string; whole: boolean; endPos: number } {
+  const { keepLayout, normalizeCr } = options;
+  const re = createTerminalControlScanner({ keepLayout, normalizeCr });
+  const firstCtrlRe = keepLayout ? FIRST_CTRL_LAYOUT_RE : FIRST_CTRL_RE;
+  const parts: string[] = [];
+  let cleanLen = 0;
+  let pos = 0;
+  while (pos < raw.length && cleanLen < targetLen) {
+    const remaining = targetLen - cleanLen;
+    const probeEnd = Math.min(raw.length, pos + Math.max(remaining, 4096));
+    const chunk = raw.slice(pos, probeEnd);
+    const firstCtrl = firstCtrlRe.exec(chunk);
+    if (!firstCtrl) {
+      let take = Math.min(remaining, probeEnd - pos);
+      if (
+        pos + take < raw.length &&
+        take > 0 &&
+        isHighSurrogate(raw.charCodeAt(pos + take - 1)) &&
+        isLowSurrogate(raw.charCodeAt(pos + take))
+      ) {
+        take += 1;
+      }
+      parts.push(raw.slice(pos, pos + take));
+      cleanLen += take;
+      pos += take;
+      continue;
     }
-    end = Math.min(end * 2, maxStripWindow);
+    const ctrlOffset = firstCtrl.index;
+    if (ctrlOffset > 0) {
+      let take = Math.min(remaining, ctrlOffset);
+      if (
+        take < ctrlOffset &&
+        take > 0 &&
+        isHighSurrogate(raw.charCodeAt(pos + take - 1)) &&
+        isLowSurrogate(raw.charCodeAt(pos + take))
+      ) {
+        take += 1;
+      }
+      parts.push(raw.slice(pos, pos + take));
+      cleanLen += take;
+      pos += take;
+      if (cleanLen >= targetLen) break;
+    }
+    re.lastIndex = pos;
+    const m = re.exec(raw);
+    if (!m || m.index !== pos) {
+      pos += 1;
+      continue;
+    }
+    if (normalizeCr && m[0].charCodeAt(0) === 0x0d) {
+      parts.push("\n");
+      cleanLen += 1;
+    }
+    pos = m.index + m[0].length;
   }
+  return { text: parts.join(""), whole: pos >= raw.length, endPos: pos };
 }
 
-/** If the window starts inside an OSC, its terminator precedes any opening OSC.
- * Drop that fragment before measuring the tail, even on a very long single line. */
-function stripTail(raw: string, cap: number, maxStripWindow: number, normalizeCr: boolean): string {
-  let length = cap * 2;
+function stripLineTail(
+  raw: string,
+  lineStart: number,
+  lineEnd: number,
+  need: number,
+  normalizeCr: boolean,
+): string {
+  const re = createTerminalControlScanner({ keepLayout: true, normalizeCr });
+  re.lastIndex = lineStart;
+  let prev = "";
+  let curr = "";
+  let pos = lineStart;
+  const pushClean = (start: number, end: number) => {
+    if (end <= start) return;
+    const len = end - start;
+    if (len >= need) {
+      prev = "";
+      curr = raw.slice(end - need, end);
+      return;
+    }
+    curr += raw.slice(start, end);
+    if (curr.length >= need) {
+      prev = curr.slice(curr.length - need);
+      curr = "";
+    }
+  };
   for (;;) {
-    const start = Math.max(0, raw.length - length);
-    let window = raw.slice(start);
-    if (start > 0 && window.length > 0 && isLowSurrogate(window.charCodeAt(0))) {
-      window = window.slice(1);
+    const m = re.exec(raw);
+    if (!m || m.index >= lineEnd) {
+      pushClean(pos, lineEnd);
+      break;
     }
-    if (start > 0) {
-      const boundary = /\u001b\]|\u009d|\u0007|\u001b\\|\u009c/.exec(window);
-      if (boundary && boundary[0] !== "\u001b]" && boundary[0] !== "\u009d") {
-        window = window.slice(boundary.index + boundary[0].length);
-      }
-    }
-    if (normalizeCr) window = window.replace(/\r\n?/g, "\n");
-    const stripped = stripTerminalControls(window, { keepLayout: true });
-    if (start === 0 || length >= maxStripWindow || stripped.length >= cap + STRIP_MARGIN) {
-      if (stripped.length <= cap) return stripped;
-      let tailStart = stripped.length - cap;
-      if (isLowSurrogate(stripped.charCodeAt(tailStart))) {
-        tailStart += 1;
-      }
-      return stripped.slice(tailStart);
-    }
-    length = Math.min(length * 2, maxStripWindow);
+    pushClean(pos, m.index);
+    pos = m.index + m[0].length;
+    if (pos >= lineEnd) break;
   }
+  const combined = prev + curr;
+  return combined.length > need ? combined.slice(combined.length - need) : combined;
+}
+
+function stripTail(raw: string, cap: number, normalizeCr: boolean): string {
+  const lineParts: string[] = [];
+  let total = 0;
+  let lineEnd = raw.length;
+  while (lineEnd > 0 && total < cap) {
+    let breakIdx = raw.lastIndexOf("\n", lineEnd - 1);
+    let breakLen = 1;
+    if (normalizeCr) {
+      const crIdx = raw.lastIndexOf("\r", lineEnd - 1);
+      if (crIdx > breakIdx) {
+        breakIdx = crIdx;
+      } else if (breakIdx > 0 && raw.charCodeAt(breakIdx - 1) === 0x0d) {
+        breakIdx -= 1;
+        breakLen = 2;
+      }
+    }
+    const lineStart = breakIdx >= 0 ? breakIdx + breakLen : 0;
+    const need = cap - total;
+    const cleanLine = stripLineTail(raw, lineStart, lineEnd, need, normalizeCr);
+    lineParts.push(cleanLine);
+    total += cleanLine.length;
+    if (breakIdx < 0) break;
+    if (total < cap) {
+      lineParts.push("\n");
+      total += 1;
+    }
+    lineEnd = breakIdx;
+  }
+  const combined = lineParts.reverse().join("");
+  if (combined.length <= cap) return combined;
+  let tailStart = combined.length - cap;
+  if (isLowSurrogate(combined.charCodeAt(tailStart))) {
+    tailStart += 1;
+  }
+  return combined.slice(tailStart);
+}
+
+function hasNonWhitespaceAfter(raw: string, startPos: number, normalizeCr: boolean): boolean {
+  const re = createTerminalControlScanner({ keepLayout: true, normalizeCr });
+  let pos = startPos;
+  while (pos < raw.length) {
+    re.lastIndex = pos;
+    const m = re.exec(raw);
+    const cleanEnd = m ? m.index : raw.length;
+    for (let i = pos; i < cleanEnd; i += 1) {
+      const ch = raw[i]!;
+      if (ch !== " " && ch !== "\t" && ch !== "\n" && ch.trim().length > 0) {
+        return true;
+      }
+    }
+    if (!m) return false;
+    pos = m.index + m[0].length;
+  }
+  return false;
 }
 
 function revealHeadWithin(text: string, limit: number): string {
@@ -289,16 +403,12 @@ function boundText(
   options: { stripPreamble?: boolean; dropBlank?: boolean; normalizeCr?: boolean } = {},
 ): BoundedText | undefined {
   const half = cap >>> 1;
-  const maxStripWindow = Math.max(cap * 8, MIN_STRIP_WINDOW);
   const headCap = options.stripPreamble ? cap + PREAMBLE_MARGIN : cap;
   const normalizeCr = Boolean(options.normalizeCr);
-  const head = stripHead(raw, headCap, maxStripWindow, normalizeCr);
+  const head = stripHead(raw, headCap + 1, { keepLayout: true, normalizeCr });
   const headText = options.stripPreamble ? head.text.replace(OUTPUT_PREAMBLE_RE, "") : head.text;
   if (options.dropBlank && headText.trim().length === 0) {
-    if (head.whole || raw.trim().length === 0) return undefined;
-    const fullStripped = stripTerminalControls(normalizeCr ? raw.replace(/\r\n?/g, "\n") : raw, { keepLayout: true });
-    const fullText = options.stripPreamble ? fullStripped.replace(OUTPUT_PREAMBLE_RE, "") : fullStripped;
-    if (fullText.trim().length === 0) return undefined;
+    if (head.whole || !hasNonWhitespaceAfter(raw, head.endPos, normalizeCr)) return undefined;
   }
   if (head.whole && headText.length <= cap) {
     const revealed = revealHiddenFormat(headText, "all");
@@ -307,7 +417,7 @@ function boundText(
     }
   }
   const first = revealHeadWithin(headText, half);
-  const tailSource = head.whole ? headText : stripTail(raw, half, maxStripWindow, normalizeCr);
+  const tailSource = head.whole ? headText : stripTail(raw, half, normalizeCr);
   const last = revealTailWithin(tailSource, half);
   return { text: detachString(first + last), cut: first.length };
 }

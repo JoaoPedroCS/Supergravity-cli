@@ -2174,6 +2174,26 @@ describe("tool result text", () => {
       `${"x".repeat(150_000)}😀${"z".repeat(32_767)}`,
       { head: "x", tail: "z".repeat(32_767), cut: 32_768, maxLength: 65_536 },
     ],
+    [
+      "long DCS spanning head window stays hidden without duplicating visible text",
+      `start\u001bP${"H".repeat(160_000)}\u001b\\end`,
+      { text: "startend" },
+    ],
+    [
+      "long DCS between oversized head and tail stays hidden across both windows",
+      `${"A".repeat(40_000)}\u001bP${"H".repeat(160_000)}\u001b\\${"B".repeat(40_000)}`,
+      { head: "A".repeat(32_768), tail: "B".repeat(32_768), cut: 32_768, maxLength: 65_536 },
+    ],
+    [
+      "long CSI and OSC spanning head window stay hidden",
+      `start\u001b[${"0".repeat(160_000)}m\u001b]0;${"H".repeat(160_000)}\u0007end`,
+      { text: "startend" },
+    ],
+    [
+      "whitespace plus long hidden DCS past display cap is omitted",
+      `${" ".repeat(70_000)}\u001bP${"H".repeat(160_000)}\u001b\\`,
+      { absent: true },
+    ],
     ["whitespace-only raw output past display cap is omitted", " ".repeat(65_537), { absent: true }],
   ])("ingested rawOutput.output sanitization and bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
