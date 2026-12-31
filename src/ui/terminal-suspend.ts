@@ -3,6 +3,7 @@ import type { SuspendTerminal } from "ink";
 export interface TerminalModes {
   leave(): void;
   enter(): void;
+  repaint?(): void;
 }
 
 export type SuspendOutcome = "resumed" | "no-job-control" | "unsupported";

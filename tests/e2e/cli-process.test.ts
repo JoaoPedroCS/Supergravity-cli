@@ -2729,6 +2729,95 @@ setInterval(() => {}, 10000);
       }
     });
 
+    it("restores the full frame on idle Ctrl+L before and after resize without extra input", {
+      timeout: 30_000,
+    }, async () => {
+      const { env } = makeEnv();
+      const rawChunks: string[] = [];
+      const session = createPtySession({
+        command: process.execPath,
+        args: [getBuiltCliEntry()],
+        env,
+        cols: 80,
+        rows: 24,
+        onStdoutChunk: (chunk) => rawChunks.push(chunk.toString("utf8")),
+      });
+      trackCleanup(() => session.dispose(), session.relay.exited);
+      try {
+        await waitForCliPrompt(session);
+
+        const draft = "idle-redraw-draft";
+        const draftMark = await session.sendKeys(draft);
+        await session.waitForIdle({
+          afterMark: draftMark,
+          until: (s) => s.cols === 80 && s.rows === 24 && s.text.includes(draft),
+          timeoutMs: 10_000,
+        });
+
+        await session.terminal.write("\u001b[1;1HSCRAMBLED-NOISE");
+        await session.terminal.drain();
+        expect(session.terminal.snapshot().text).toContain("SCRAMBLED-NOISE");
+        rawChunks.length = 0;
+
+        const ctrlLMark = await session.sendKeys("\u000c");
+        const repainted = await session.waitForIdle({
+          afterMark: ctrlLMark,
+          until: (s) =>
+            s.syncFrames > ctrlLMark.syncFrames &&
+            !s.text.includes("SCRAMBLED-NOISE") &&
+            s.text.includes("Current chat") &&
+            s.text.includes(draft) &&
+            s.text.includes("Ctx"),
+          timeoutMs: 5_000,
+        });
+        await assertSemanticLayoutRegions(session, repainted, { cols: 80, rows: 24, draft });
+        expect(rawChunks.join("")).not.toContain("\u001b[2J");
+
+        const resizeMark = await session.resize(64, 18);
+        await session.waitForIdle({
+          afterMark: resizeMark,
+          until: (s) =>
+            s.cols === 64 &&
+            s.rows === 18 &&
+            s.syncFrames > resizeMark.syncFrames &&
+            s.text.includes("Current chat") &&
+            s.text.includes(draft),
+          timeoutMs: 10_000,
+        });
+
+        await session.terminal.write("\u001b[1;1HSCRAMBLED-RESIZED");
+        await session.terminal.drain();
+        expect(session.terminal.snapshot().text).toContain("SCRAMBLED-RESIZED");
+        rawChunks.length = 0;
+
+        const postResizeMark = await session.sendKeys("\u000c");
+        const postResizeRepaint = await session.waitForIdle({
+          afterMark: postResizeMark,
+          until: (s) =>
+            s.syncFrames > postResizeMark.syncFrames &&
+            !s.text.includes("SCRAMBLED-RESIZED") &&
+            s.cols === 64 &&
+            s.rows === 18 &&
+            s.text.includes("Current chat") &&
+            s.text.includes(draft) &&
+            s.text.includes("Ctx"),
+          timeoutMs: 5_000,
+        });
+        await assertSemanticLayoutRegions(session, postResizeRepaint, { cols: 64, rows: 18, draft });
+        expect(rawChunks.join("")).not.toContain("\u001b[2J");
+
+        await session.signal("SIGTERM");
+        await session.assertCleanExit({
+          expectedCode: EXIT_CODE_SIGTERM,
+          expectAltScreen: true,
+          expectMouse: true,
+          requireAttrs: true,
+        });
+      } finally {
+        session.dispose();
+      }
+    });
+
     it("renders disposable /diff overlay and non-truncated PermissionModal approval cleanly in xterm cells", {
       timeout: 30_000,
     }, async () => {

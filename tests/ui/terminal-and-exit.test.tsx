@@ -13,6 +13,7 @@ import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js"
 import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
 import { AnimationClock, animationsEnabled, useAnimationTick } from "../../src/ui/animation-clock.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
+import { useRedraw } from "../../src/ui/app/use-redraw.js";
 import { useSuspendKey } from "../../src/ui/app/use-suspend-key.js";
 import { AcpClient } from "../../src/acp/client.js";
 import { FakeAgyServer } from "../helpers/fake-agy.js";
@@ -292,6 +293,167 @@ describe("createSmoothResizeStdout", () => {
         expect(chunk).not.toContain("\u001b[2J");
         expect(stripVTControlCharacters(chunk)).not.toContain("100x30");
       }
+    } finally {
+      controller.dispose();
+      instance.unmount();
+      await instance.waitUntilExit().catch(() => {});
+      await terminal.drain();
+      terminal.dispose();
+    }
+  });
+
+  it("forceRepaint clears Ink silently, repaints unchanged dimensions, preserves queued resizes, and ignores calls after dispose", () => {
+    vi.useFakeTimers();
+    try {
+      const realStdout = new FakeStdout();
+      const controller = createSmoothResizeStdout(realStdout as unknown as NodeJS.WriteStream, { throttleMs: 34 });
+      const listener = vi.fn();
+      const subscribe = (controller.stdout as unknown as Record<symbol, (fn: () => void) => () => void>)[
+        RESIZE_SUBSCRIBE_SYMBOL
+      ];
+      if (!subscribe) throw new Error("Missing resize subscription");
+      subscribe(listener);
+
+      const instance = {
+        clear: vi.fn(() => {
+          controller.stdout.write("\u001b[2K\u001b[1A");
+        }),
+      };
+      controller.attach(instance);
+
+      controller.forceRepaint();
+      expect(instance.clear).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(realStdout.writes).toEqual([]);
+
+      const lines = Array.from({ length: 24 }, (_, i) => `row-${i}`);
+      controller.stdout.write(BEGIN_SYNC_OUTPUT);
+      controller.stdout.write(lines.join("\n"));
+      controller.stdout.write(END_SYNC_OUTPUT);
+
+      expect(realStdout.writes).toHaveLength(1);
+      expect(realStdout.writes[0]).toContain(CURSOR_HOME);
+      expect(realStdout.writes[0]).toContain("row-0");
+      expect(realStdout.writes[0]).toContain("row-23");
+
+      realStdout.columns = 96;
+      realStdout.emit("resize");
+      controller.forceRepaint();
+      expect(controller.stdout.columns).toBe(80);
+      expect(instance.clear).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(34);
+      expect(controller.stdout.columns).toBe(96);
+      expect(instance.clear).toHaveBeenCalledTimes(3);
+      expect(listener).toHaveBeenCalledTimes(3);
+
+      controller.dispose();
+      controller.forceRepaint();
+      expect(instance.clear).toHaveBeenCalledTimes(3);
+      expect(listener).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("restores the entire frame on idle Ctrl+L before and after resize without extra input", async () => {
+    const rawChunks: string[] = [];
+    const realStdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 80,
+      rows: 20,
+    });
+    const terminal = createXtermTerminal({ cols: realStdout.columns, rows: realStdout.rows });
+    const origWrite = realStdout.write.bind(realStdout);
+    realStdout.write = ((chunk: unknown, ...args: unknown[]) => {
+      const data = typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
+      rawChunks.push(data);
+      void terminal.write(data);
+      return (origWrite as (...a: unknown[]) => boolean)(chunk, ...args);
+    }) as typeof realStdout.write;
+
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    const controller = createSmoothResizeStdout(realStdout as unknown as NodeJS.WriteStream, { throttleMs: 20 });
+    const terminalModes = {
+      leave: () => {},
+      enter: () => {},
+      repaint: () => controller.forceRepaint(),
+    };
+
+    function RedrawDemo(): React.JSX.Element {
+      const { columns, rows } = useTerminalSize();
+      useRedraw(terminalModes);
+      return (
+        <Box flexDirection="column" width={columns} height={rows}>
+          <Text>{`HEADER ${columns}x${rows}`}</Text>
+          <Box flexGrow={1} />
+          <Text>{`FOOTER ${columns}x${rows}`}</Text>
+        </Box>
+      );
+    }
+
+    const instance = inkRender(<RedrawDemo />, {
+      ...INK_RENDER_OPTIONS,
+      interactive: true,
+      stdout: controller.stdout,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    });
+    controller.attach(instance);
+
+    const waitForFrameText = (expected: string) =>
+      vi.waitFor(async () => {
+        await terminal.drain();
+        const { text } = terminal.snapshot();
+        expect(text).toContain(expected);
+        expect(text).not.toContain("SCRAMBLED");
+      });
+
+    try {
+      await waitForFrameText("HEADER 80x20");
+      await waitForFrameText("FOOTER 80x20");
+
+      await terminal.write("\u001b[1;1HSCRAMBLED-NOISE");
+      await terminal.drain();
+      expect(terminal.snapshot().text).toContain("SCRAMBLED");
+      rawChunks.length = 0;
+
+      await act(async () => {
+        stdin.write("\u000c");
+      });
+
+      await waitForFrameText("HEADER 80x20");
+      await waitForFrameText("FOOTER 80x20");
+      expect(rawChunks.some((c) => c.includes(BEGIN_SYNC_OUTPUT) && c.includes(CURSOR_HOME))).toBe(true);
+      expect(rawChunks.every((c) => !c.includes("\u001b[2J"))).toBe(true);
+
+      await terminal.resize(64, 16);
+      realStdout.columns = 64;
+      realStdout.rows = 16;
+      realStdout.emit("resize");
+      await waitForFrameText("HEADER 64x16");
+      await waitForFrameText("FOOTER 64x16");
+
+      await terminal.write("\u001b[1;1HSCRAMBLED-POST-RESIZE");
+      await terminal.drain();
+      expect(terminal.snapshot().text).toContain("SCRAMBLED");
+      rawChunks.length = 0;
+
+      await act(async () => {
+        stdin.write("\u000c");
+      });
+
+      await waitForFrameText("HEADER 64x16");
+      await waitForFrameText("FOOTER 64x16");
+      expect(rawChunks.some((c) => c.includes(BEGIN_SYNC_OUTPUT) && c.includes(CURSOR_HOME))).toBe(true);
+      expect(rawChunks.every((c) => !c.includes("\u001b[2J"))).toBe(true);
     } finally {
       controller.dispose();
       instance.unmount();

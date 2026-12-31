@@ -9,6 +9,7 @@ import { App } from "./App.js";
 import type { InternalErrorChannel } from "./app/internal-errors.js";
 import { INK_RENDER_OPTIONS } from "./ink-options.js";
 import type { ThemeBackground } from "./semantic-colors.js";
+import type { TerminalModes } from "./terminal-suspend.js";
 import {
   createSmoothResizeStdout,
   DISABLE_AUTOWRAP,
@@ -113,7 +114,7 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
   };
 
   let suspendedModes: { mouse: boolean; autowrap: boolean } | null = null;
-  const terminalModes = {
+  const terminalModes: TerminalModes = {
     leave: (): void => {
       suspendedModes = { mouse: mouseReportingActive, autowrap: autowrapDisabled };
       restoreModes();
@@ -125,6 +126,10 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
       stdout.write((modes.autowrap ? DISABLE_AUTOWRAP : "") + (modes.mouse ? ENABLE_SGR_MOUSE : ""));
       autowrapDisabled = modes.autowrap;
       mouseReportingActive = modes.mouse;
+    },
+    repaint: (): void => {
+      if (terminalReleased) return;
+      resizeController?.forceRepaint();
     },
   };
 
