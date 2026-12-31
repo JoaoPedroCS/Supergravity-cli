@@ -52,6 +52,7 @@ export type { CollapsedDiffOp } from "../util/diff.js";
 
 export interface ToolCallDiff {
   path: string;
+  pathTruncated?: true;
   oldText: string | null;
   newText: string;
   precomputed?: {
@@ -77,6 +78,7 @@ export interface ToolCallRecord {
   locations: string[];
   exitCode?: number;
   diffPaths?: string[];
+  diffPathsTruncated?: true;
   diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };

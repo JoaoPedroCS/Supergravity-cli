@@ -12734,6 +12734,34 @@ describe("orchestrator evaluation runner and bridge diagnostics", () => {
     expect(hugeWrite.rawInputOmitted).toBe(true);
     expect(toolCallTargetsExactFile(hugeWrite, exactDir, "hello.txt")).toBe(false);
 
+    const truncatedDiffPath = `${"./".repeat(2042)}.//hello.txt.bak`;
+    const truncatedDiffWrite = parseToolCall({
+      toolCallId: "tc-write-trunc-diff",
+      name: "write_file",
+      kind: "edit",
+      status: "completed",
+      content: [{ type: "diff", path: truncatedDiffPath, oldText: null, newText: "hello\n" }],
+    });
+    expect(truncatedDiffWrite.diffPathsTruncated).toBe(true);
+    expect(truncatedDiffWrite.diffs?.[0]?.pathTruncated).toBe(true);
+    expect(toolCallTargetsExactFile(truncatedDiffWrite, exactDir, "hello.txt")).toBe(false);
+
+    const truncatedPathOnly = parseToolCall(
+      {
+        toolCallId: "tc-write-trunc-path-only",
+        status: "completed",
+      },
+      parseToolCall({
+        toolCallId: "tc-write-trunc-path-only",
+        name: "write_file",
+        kind: "edit",
+        status: "in_progress",
+        content: [{ type: "diff", path: truncatedDiffPath }],
+      }),
+    );
+    expect(truncatedPathOnly.diffPathsTruncated).toBe(true);
+    expect(toolCallTargetsExactFile(truncatedPathOnly, exactDir, "hello.txt")).toBe(false);
+
     const store = new SessionStore();
     store.upsertSession(createSessionState(sid("s-hl"), absPath(exactDir)));
     store.beginTurn(sid("s-hl"), "run");

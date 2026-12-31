@@ -293,10 +293,19 @@ function sliceHeadSurrogateSafe(text: string, limit: number): string {
   return detachString(text.slice(0, end));
 }
 
-function boundDisplayField(raw: string, cap = MAX_TOOL_FIELD_CHARS, scope: HiddenFormatScope = "prose"): string {
+function boundDisplayFieldWithLoss(
+  raw: string,
+  cap = MAX_TOOL_FIELD_CHARS,
+  scope: HiddenFormatScope = "prose",
+): { text: string; lossy: boolean } {
   const head = stripHead(raw, cap, { keepLayout: false, normalizeCr: false });
   const bounded = revealHeadWithin(head.text, cap, scope);
-  return raw.length > cap || bounded !== raw ? detachString(bounded) : bounded;
+  const lossy = !head.whole || bounded !== raw;
+  return { text: raw.length > cap || bounded !== raw ? detachString(bounded) : bounded, lossy };
+}
+
+function boundDisplayField(raw: string, cap = MAX_TOOL_FIELD_CHARS, scope: HiddenFormatScope = "prose"): string {
+  return boundDisplayFieldWithLoss(raw, cap, scope).text;
 }
 
 function revealTailWithin(text: string, limit: number): string {
@@ -456,16 +465,19 @@ export function boundToolCommandText(raw: string): BoundedText {
 
 function parseToolDiffs(content: unknown): {
   diffPaths?: string[];
+  diffPathsTruncated?: true;
   diffs?: ToolCallDiff[];
 } {
   if (!Array.isArray(content)) return {};
   const paths: string[] = [];
   const diffs: ToolCallDiff[] = [];
+  let diffPathsTruncated = false;
   for (const item of content) {
     if (isRecord(item) && item.type === "diff") {
       const rawPath = nonEmptyString(item.path);
       if (!rawPath) continue;
-      const p = boundDisplayField(rawPath, MAX_TOOL_FIELD_CHARS, "all");
+      const { text: p, lossy } = boundDisplayFieldWithLoss(rawPath, MAX_TOOL_FIELD_CHARS, "all");
+      if (lossy) diffPathsTruncated = true;
       if (!paths.includes(p)) paths.push(p);
       if (typeof item.newText === "string") {
         const oldText = typeof item.oldText === "string" ? item.oldText : null;
@@ -477,6 +489,7 @@ function parseToolDiffs(content: unknown): {
           const omittedOps = Math.max(0, collapsed.length - MAX_PRECOMPUTED_DIFF_OPS);
           diffs.push({
             path: p,
+            ...(lossy ? { pathTruncated: true as const } : {}),
             oldText: null,
             newText: "",
             precomputed: {
@@ -487,13 +500,14 @@ function parseToolDiffs(content: unknown): {
             },
           });
         } else {
-          diffs.push({ path: p, oldText, newText });
+          diffs.push({ path: p, ...(lossy ? { pathTruncated: true as const } : {}), oldText, newText });
         }
       }
     }
   }
   return {
     ...(paths.length > 0 ? { diffPaths: paths } : {}),
+    ...(diffPathsTruncated ? { diffPathsTruncated: true as const } : {}),
     ...(diffs.length > 0 ? { diffs } : {}),
   };
 }
@@ -592,6 +606,8 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
   const exitCode = parseExitCode(update.rawOutput) ?? existing?.exitCode;
   const parsedDiffs = parseToolDiffs(update.content);
   const diffPaths = parsedDiffs.diffPaths ?? existing?.diffPaths;
+  const diffPathsTruncated =
+    parsedDiffs.diffPaths !== undefined ? parsedDiffs.diffPathsTruncated : existing?.diffPathsTruncated;
   const diffs = parsedDiffs.diffs ?? existing?.diffs;
   const parsedResult = parseResultText(update.content);
   const resultText = parsedResult?.text ?? existing?.resultText;
@@ -684,6 +700,7 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
     locations,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(diffPaths !== undefined ? { diffPaths } : {}),
+    ...(diffPathsTruncated ? { diffPathsTruncated: true } : {}),
     ...(diffs !== undefined ? { diffs } : {}),
     ...(outputText !== undefined ? { outputText } : {}),
     ...(outputTextCut !== undefined ? { outputTextCut } : {}),
