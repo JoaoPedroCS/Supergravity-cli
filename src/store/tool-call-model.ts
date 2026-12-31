@@ -352,15 +352,50 @@ function parseToolDiffs(content: unknown): {
 }
 
 const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set(["invoke_subagent", "run_workflow", "swarm"]);
+const MAX_SUBAGENT_HINT_CHARS = 4096;
+
+function extractSubagentHints(update: Record<string, unknown>): { role?: string; action?: string } | undefined {
+  const args = toolInputRecords(undefined, update)[0];
+  if (!args) return undefined;
+  const rawRole =
+    nonEmptyString(args.Role) ??
+    nonEmptyString(args.TypeName) ??
+    nonEmptyString(args.name) ??
+    nonEmptyString(args.toolSummary);
+  const rawAction = typeof args.action === "string" ? args.action : undefined;
+  const role =
+    rawRole !== undefined
+      ? detachString(cleanTranscriptText(rawRole.slice(0, MAX_SUBAGENT_HINT_CHARS), { scope: "prose" }))
+      : undefined;
+  const action = rawAction !== undefined ? detachString(rawAction.slice(0, 64)) : undefined;
+  if (role === undefined && action === undefined) return undefined;
+  return {
+    ...(role !== undefined ? { role } : {}),
+    ...(action !== undefined ? { action } : {}),
+  };
+}
 
 export function extractSubagent(
-  toolCall: Pick<ToolCallRecord, "name" | "title" | "rawInput" | "subagent">,
+  toolCall: Pick<ToolCallRecord, "name" | "title" | "rawInput" | "subagent" | "subagentHints">,
   raw: Record<string, unknown>,
 ): { role: string } | null {
   if (!SUBAGENT_TOOL_NAMES.has(toolCall.name)) return null;
   const records = toolInputRecords(toolCall, raw);
-  if (records.length === 0 && toolCall.subagent !== undefined) {
-    return toolCall.subagent;
+  if (records.length === 0) {
+    if (toolCall.subagent !== undefined) {
+      return toolCall.subagent;
+    }
+    if (toolCall.subagentHints !== undefined) {
+      if (
+        toolCall.name === "swarm" &&
+        typeof toolCall.subagentHints.action === "string" &&
+        toolCall.subagentHints.action !== "add"
+      ) {
+        return null;
+      }
+      const role = nonEmptyString(toolCall.subagentHints.role) ?? nonEmptyString(toolCall.title) ?? toolCall.name;
+      return { role };
+    }
   }
   const args = records[0] ?? {};
   if (toolCall.name === "swarm" && typeof args.action === "string" && args.action !== "add") {
@@ -443,11 +478,17 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
     }
   }
 
+  const subagentHintsInput = hasInputPayload ? extractSubagentHints(update) : existing?.subagentHints;
   const rawSubagent =
     !hasInputPayload && existing !== undefined && existing.name === name
       ? existing.subagent
       : extractSubagent(
-          { name, title, rawInput: update.rawInput !== undefined ? update.rawInput : existing?.rawInput },
+          {
+            name,
+            title,
+            rawInput: update.rawInput !== undefined ? update.rawInput : existing?.rawInput,
+            ...(hasInputPayload ? {} : existing?.subagentHints ? { subagentHints: existing.subagentHints } : {}),
+          },
           update,
         );
   const subagent =
@@ -469,6 +510,7 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
     rawInput = existing?.rawInput;
     rawInputOmitted = existing?.rawInputOmitted;
   }
+  const subagentHints = rawInput === undefined ? subagentHintsInput : undefined;
 
   const rawOutput =
     update.rawOutput !== undefined
@@ -504,6 +546,7 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
     ...(resultTextCut !== undefined ? { resultTextCut } : {}),
     ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
     ...(subagent !== undefined ? { subagent } : {}),
+    ...(subagentHints !== undefined ? { subagentHints } : {}),
     ...(existing?.local ? { local: true } : {}),
     ...(existing?.interrupted ? { interrupted: true } : {}),
   };

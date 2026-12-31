@@ -80,6 +80,7 @@ export interface ToolCallRecord {
   diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };
+  subagentHints?: { role?: string; action?: string };
   outputText?: string;
   outputTextCut?: number;
   resultText?: string;

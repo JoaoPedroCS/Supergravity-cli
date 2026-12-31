@@ -2293,6 +2293,61 @@ describe("tool result text", () => {
 
     store.applySessionUpdate(sid("s-big"), {
       sessionUpdate: "tool_call",
+      toolCallId: "tc-unnamed-sub",
+      status: "in_progress",
+      rawInput: { Role: "Auditor", Prompt: "p".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-unnamed-sub",
+      name: "invoke_subagent",
+      status: "completed",
+    });
+    const unnamedSub = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-unnamed-sub")!;
+    expect(unnamedSub.rawInput).toBeUndefined();
+    expect(unnamedSub.rawInputOmitted).toBe(true);
+    expect(unnamedSub.subagent).toEqual({ role: "Auditor" });
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-unnamed-swarm-title",
+      status: "in_progress",
+      rawInput: { action: "title", title: "x".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-unnamed-swarm-title",
+      name: "swarm",
+      status: "completed",
+    });
+    const unnamedSwarmTitle = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-unnamed-swarm-title")!;
+    expect(unnamedSwarmTitle.rawInput).toBeUndefined();
+    expect(unnamedSwarmTitle.rawInputOmitted).toBe(true);
+    expect(unnamedSwarmTitle.subagent).toBeUndefined();
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-unnamed-swarm-add",
+      status: "in_progress",
+      rawInput: { action: "add", name: "worker-7", brief: "b".repeat(70_000) },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-unnamed-swarm-add",
+      name: "swarm",
+      status: "completed",
+    });
+    const unnamedSwarmAdd = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-unnamed-swarm-add")!;
+    expect(unnamedSwarmAdd.subagent).toEqual({ role: "worker-7" });
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
       toolCallId: "tc-steps",
       status: "in_progress",
       rawInput: { steps: [{ title: "Step 1", status: "in_progress", description: "d".repeat(70_000) }] },
