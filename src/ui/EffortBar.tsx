@@ -4,7 +4,7 @@ import { isValidEffortLevel } from "../domain/models.js";
 import type { AvailableThoughtLevel } from "../types/acp.js";
 import { getEffortDescription } from "./effort-catalog.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
-import { useTerminalColumns } from "./text-layout.js";
+import { cellWidth, graphemes, truncateCells, useTerminalColumns } from "./text-layout.js";
 import { sharedAnimationClock, useAnimationTick, type AnimationClock } from "./animation-clock.js";
 import { shimmerColorAt, shimmerStrengthForEffort } from "./EffortShimmer.js";
 
@@ -98,18 +98,19 @@ export function buildEffortSliderLayout(
   }
   const selected = Math.max(0, Math.min(selectedIndex, labels.length - 1));
   const width = Number.isFinite(maxWidth) ? Math.max(1, Math.floor(maxWidth)) : 80;
+  const labelWidths = labels.map((label) => cellWidth(label));
   if (!forceCompact) {
     const minLabelGap = 2;
     const dotCols: number[] = [];
     const labelStarts: number[] = [];
     for (let index = 0; index < labels.length; index += 1) {
-      const half = Math.floor(labels[index]!.length / 2);
+      const half = Math.floor(labelWidths[index]! / 2);
       if (index === 0) {
         const dot = Math.max(2, half);
         dotCols.push(dot);
         labelStarts.push(dot - half);
       } else {
-        const prevEnd = labelStarts[index - 1]! + labels[index - 1]!.length;
+        const prevEnd = labelStarts[index - 1]! + labelWidths[index - 1]!;
         const fromLabel = prevEnd + minLabelGap + half;
         const fromTrack = dotCols[index - 1]! + 2;
         const dot = Math.max(fromLabel, fromTrack);
@@ -118,7 +119,7 @@ export function buildEffortSliderLayout(
       }
     }
     const lastDot = dotCols.at(-1)!;
-    const lastLabelEnd = labelStarts.at(-1)! + labels.at(-1)!.length;
+    const lastLabelEnd = labelStarts.at(-1)! + labelWidths.at(-1)!;
     if (Math.max(lastDot + 3, lastLabelEnd) <= width) {
       const trackSegments: EffortTrackSegment[] = [
         {
@@ -176,39 +177,42 @@ export function buildEffortSliderLayout(
           selected: index === selected,
           levelIndex: index,
         });
-        cursor = start + labels[index]!.length;
+        cursor = start + labelWidths[index]!;
       }
       return { mode: "track", trackSegments, labelCells };
     }
   }
 
-  let selectedLabel = labels[selected] ?? "";
+  const selectedLabel = labels[selected] ?? "";
   let trackSegments = buildCompactSegments(labels.length, selected, 2, true);
   const measureWidth = (segments: EffortTrackSegment[], label: string) =>
-    segments.reduce((sum, segment) => sum + segment.text.length, 0) + (label ? 1 + label.length : 0);
+    segments.reduce((sum, segment) => sum + cellWidth(segment.text), 0) + (label ? 1 + cellWidth(label) : 0);
   if (measureWidth(trackSegments, selectedLabel) > width) {
     trackSegments = buildCompactSegments(labels.length, selected, 1, true);
   }
   if (measureWidth(trackSegments, selectedLabel) > width) {
     trackSegments = buildCompactSegments(labels.length, selected, 1, false);
   }
-  const trackOnlyWidth = trackSegments.reduce((sum, segment) => sum + segment.text.length, 0);
+  const trackOnlyWidth = trackSegments.reduce((sum, segment) => sum + cellWidth(segment.text), 0);
   const labelBudget = width - trackOnlyWidth - 1;
   const fittedLabel =
     labelBudget <= 0
       ? ""
-      : selectedLabel.length <= labelBudget
+      : cellWidth(selectedLabel) <= labelBudget
         ? selectedLabel
-        : labelBudget > 1
-          ? `${selectedLabel.slice(0, labelBudget - 1)}…`
-          : selectedLabel.slice(0, labelBudget);
+        : truncateCells(selectedLabel, labelBudget);
   if (trackOnlyWidth > width) {
     let remaining = width;
     trackSegments = trackSegments.flatMap((segment) => {
       if (remaining <= 0) return [];
-      const text = segment.text.slice(0, remaining);
-      remaining -= text.length;
-      return [{ ...segment, text }];
+      let text = "";
+      for (const part of graphemes(segment.text)) {
+        const w = cellWidth(part);
+        if (w > remaining) break;
+        text += part;
+        remaining -= w;
+      }
+      return text.length > 0 ? [{ ...segment, text }] : [];
     });
   }
   return { mode: "compact", trackSegments, selectedLabel: fittedLabel };

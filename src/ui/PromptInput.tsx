@@ -35,7 +35,7 @@ import { computeVisualRows, visualRowOf, type VisualRow } from "./prompt-wrap.js
 import { IDLE_HISTORY_NAV, type HistoryNav } from "./prompt-history.js";
 import { PromptWindow, promptInsets, promptBodyRows, promptPlaceholder } from "./prompt-window.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
-import { useTerminalSize } from "./text-layout.js";
+import { cellWidth, useTerminalSize } from "./text-layout.js";
 import { usePromptPaste } from "./use-prompt-paste.js";
 import { useDraftEditor, type EditDraft } from "./use-external-editor.js";
 import { useKeyChord } from "./use-key-chord.js";
@@ -624,7 +624,8 @@ export const PromptInput = React.memo(function PromptInput({
   });
 
   const labelText = borderLabel?.text ?? "";
-  const showBorderLabel = borderLabel !== undefined && labelText.length > 0 && terminalColumns >= labelText.length + 6;
+  const labelWidth = cellWidth(labelText);
+  const showBorderLabel = borderLabel !== undefined && labelWidth > 0 && terminalColumns >= labelWidth + 6;
   const promptBoxRef = useRef<DOMElement | null>(null);
 
   usePromptMouseSelection({
@@ -678,7 +679,7 @@ export const PromptInput = React.memo(function PromptInput({
       {showBorderLabel ? (
         <Text wrap="truncate">
           <Text color={effectiveBorderColor}>
-            {`${compact ? "─" : "╭"}${"─".repeat(terminalColumns - labelText.length - 5)}`}
+            {`${compact ? "─" : "╭"}${"─".repeat(Math.max(0, terminalColumns - labelWidth - 5))}`}
           </Text>
           <Text {...(borderLabel?.color ? { color: borderLabel.color } : {})}>{` ${labelText} `}</Text>
           <Text color={effectiveBorderColor}>{compact ? "──" : "─╮"}</Text>

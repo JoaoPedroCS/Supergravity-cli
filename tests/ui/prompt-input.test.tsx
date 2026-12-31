@@ -29,6 +29,7 @@ import {
   visualPointToHit,
 } from "../../src/ui/prompt-wrap.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
+import { cellWidth } from "../../src/ui/text-layout.js";
 import { formatHistorySearchLine } from "../../src/ui/use-history-search.js";
 
 const ESC = "\u001b";
@@ -1856,6 +1857,57 @@ describe("PromptInput chrome", () => {
       { columns: 8, borderLabel: { text: "xhigh" } },
       (f: string) => {
         expect(f).not.toContain("xhigh");
+      },
+    ],
+    [
+      "CJK border label fits at exact cell width and aligns with bottom border",
+      { columns: 10, borderLabel: { text: "最高" } },
+      (f: string) => {
+        const lines = f.split("\n");
+        expect(lines[0]).toContain(" 最高 ");
+        expect(cellWidth(lines[0]!)).toBe(10);
+        expect(cellWidth(lines[0]!)).toBe(cellWidth(lines[lines.length - 1]!));
+      },
+    ],
+    [
+      "CJK border label is dropped one cell short of exact fit",
+      { columns: 9, borderLabel: { text: "最高" } },
+      (f: string) => {
+        expect(f).not.toContain("最高");
+      },
+    ],
+    [
+      "emoji border label fits at exact cell width and aligns with bottom border",
+      { columns: 8, borderLabel: { text: "🔥" } },
+      (f: string) => {
+        const lines = f.split("\n");
+        expect(lines[0]).toContain(" 🔥 ");
+        expect(cellWidth(lines[0]!)).toBe(8);
+        expect(cellWidth(lines[0]!)).toBe(cellWidth(lines[lines.length - 1]!));
+      },
+    ],
+    [
+      "emoji border label is dropped one cell short of exact fit",
+      { columns: 7, borderLabel: { text: "🔥" } },
+      (f: string) => {
+        expect(f).not.toContain("🔥");
+      },
+    ],
+    [
+      "combining-mark border label fits at exact cell width",
+      { columns: 7, borderLabel: { text: "e\u0301" } },
+      (f: string) => {
+        const lines = f.split("\n");
+        expect(lines[0]).toContain(" e\u0301 ");
+        expect(cellWidth(lines[0]!)).toBe(7);
+        expect(cellWidth(lines[0]!)).toBe(cellWidth(lines[lines.length - 1]!));
+      },
+    ],
+    [
+      "combining-mark border label drops at one cell short",
+      { columns: 6, borderLabel: { text: "e\u0301" } },
+      (f: string) => {
+        expect(f).not.toContain("e\u0301");
       },
     ],
     [

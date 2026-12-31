@@ -52,6 +52,7 @@ import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
 import { computeDistinguishingIds, fitDistinguishingId } from "../../src/ui/resume-list.js";
 import { computeDiffStats } from "../../src/util/diff.js";
+import { buildEffortSliderLayout } from "../../src/ui/EffortBar.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
@@ -1894,6 +1895,45 @@ describe("EffortPicker", () => {
     if (shown) expect(view.frame()).toContain(`≈2× vs medium · your last ${highTurns} turns`);
     else expect(view.frame()).not.toContain("vs medium");
   });
+
+  it.each([
+    ["CJK", ["低速", "最高"], 4],
+    ["emoji", ["🐢a", "🔥b"], 3],
+    ["combining marks", ["a\u0301b", "e\u0301c"], 2],
+  ] as const)(
+    "buildEffortSliderLayout uses cellWidth and cell-aware truncation for %s at exact-fit and one-cell-short widths",
+    (_kind, labels, selectedCells) => {
+      const wide = buildEffortSliderLayout(labels, 1, 80);
+      expect(wide.mode).toBe("track");
+      if (wide.mode !== "track") throw new Error("expected track");
+      const labelRow = wide.labelCells.map((c) => c.text).join("");
+      const exactTrackWidth = Math.max(cellWidth(wide.trackSegments.map((s) => s.text).join("")), cellWidth(labelRow));
+      expect(buildEffortSliderLayout(labels, 1, exactTrackWidth).mode).toBe("track");
+      const shortTrack = buildEffortSliderLayout(labels, 1, exactTrackWidth - 1);
+      expect(shortTrack.mode).toBe("compact");
+
+      const minTrackCells = 3; // "●─◉" (2 levels, connector=1, no arrows)
+      const exactCompactWidth = minTrackCells + 1 + selectedCells;
+      const exactCompact = buildEffortSliderLayout(labels, 1, exactCompactWidth, true);
+      expect(exactCompact.mode).toBe("compact");
+      if (exactCompact.mode !== "compact") throw new Error("expected compact");
+      expect(exactCompact.selectedLabel).toBe(labels[1]);
+      expect(
+        exactCompact.trackSegments.reduce((sum, seg) => sum + cellWidth(seg.text), 0) +
+          1 +
+          cellWidth(exactCompact.selectedLabel),
+      ).toBeLessThanOrEqual(exactCompactWidth);
+
+      const oneShortCompact = buildEffortSliderLayout(labels, 1, exactCompactWidth - 1, true);
+      expect(oneShortCompact.mode).toBe("compact");
+      if (oneShortCompact.mode !== "compact") throw new Error("expected compact");
+      expect(oneShortCompact.selectedLabel).not.toBe(labels[1]);
+      expect(
+        oneShortCompact.trackSegments.reduce((sum, seg) => sum + cellWidth(seg.text), 0) +
+          (oneShortCompact.selectedLabel ? 1 + cellWidth(oneShortCompact.selectedLabel) : 0),
+      ).toBeLessThanOrEqual(exactCompactWidth - 1);
+    },
+  );
 });
 
 describe("ConfigPicker", () => {
