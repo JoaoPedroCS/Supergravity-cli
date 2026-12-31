@@ -31,12 +31,15 @@ export const DEFAULT_LOCK_RETRY_DELAYS_MS: readonly number[] = [15, 30, 60, 120,
 
 export const DEFAULT_STATE_FLUSH_TIMEOUT_MS = 500;
 
+export const DEFAULT_SCHEDULED_COMMIT_DELAY_MS = 25;
+
 export interface StateFileTransactionHooks<T> {
   afterRead?: (fresh: T) => void;
   beforeWrite?: (next: T) => void;
 }
 
 export interface StateFileOptions<T> {
+  commitDelayMs?: number;
   retryDelaysMs?: readonly number[];
   lockOptions?: FileLockOptions;
   hooks?: StateFileTransactionHooks<T>;
@@ -72,13 +75,23 @@ export function createStateFile<T, Op>({
   equals,
   options = {},
 }: CreateStateFileParams<T, Op>): StateFile<T, Op> {
+  const commitDelayMs = Math.max(0, options.commitDelayMs ?? 0);
   const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_LOCK_RETRY_DELAYS_MS;
   let currentState: T = loadInitial(filePath);
   const pendingOps: Op[] = [];
   let reportedError = false;
+  let disposed = false;
   let retryIndex = 0;
+  let commitTimer: ReturnType<typeof setTimeout> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   const flushWaiters = new Set<(ok: boolean) => void>();
+
+  const clearCommitTimer = (): void => {
+    if (commitTimer !== null) {
+      clearTimeout(commitTimer);
+      commitTimer = null;
+    }
+  };
 
   const clearRetryTimer = (): void => {
     if (retryTimer !== null) {
@@ -101,7 +114,12 @@ export function createStateFile<T, Op>({
   };
 
   const tryCommitOnce = (): CommitOutcome => {
+    if (disposed) {
+      return pendingOps.length === 0 ? "committed" : "error";
+    }
     if (pendingOps.length === 0) {
+      clearCommitTimer();
+      clearRetryTimer();
       return "committed";
     }
     let lockHandle: ReturnType<typeof tryAcquireFileLock> | null = null;
@@ -131,10 +149,12 @@ export function createStateFile<T, Op>({
       }
       reportedError = false;
       retryIndex = 0;
+      clearCommitTimer();
       clearRetryTimer();
       notifyFlushWaiters(true);
       return "committed";
     } catch (error) {
+      clearCommitTimer();
       clearRetryTimer();
       reportOnce(errorMessage(error));
       return "error";
@@ -147,7 +167,7 @@ export function createStateFile<T, Op>({
 
   const scheduleNextRetry = (): void => {
     clearRetryTimer();
-    if (pendingOps.length === 0) {
+    if (disposed || pendingOps.length === 0) {
       return;
     }
     if (retryIndex >= retryDelaysMs.length) {
@@ -158,6 +178,7 @@ export function createStateFile<T, Op>({
     retryIndex += 1;
     retryTimer = setTimeout(() => {
       retryTimer = null;
+      if (disposed) return;
       const outcome = tryCommitOnce();
       if (outcome === "busy") {
         scheduleNextRetry();
@@ -166,18 +187,40 @@ export function createStateFile<T, Op>({
     retryTimer.unref?.();
   };
 
+  const scheduleDeferredCommit = (): void => {
+    if (disposed || commitTimer !== null || pendingOps.length === 0) {
+      return;
+    }
+    commitTimer = setTimeout(() => {
+      commitTimer = null;
+      if (disposed) return;
+      const outcome = tryCommitOnce();
+      if (outcome === "busy") {
+        scheduleNextRetry();
+      }
+    }, commitDelayMs);
+    commitTimer.unref?.();
+  };
+
   return {
     get(): T {
       return currentState;
     },
     apply(op: Op): T {
-      pendingOps.push(op);
       currentState = reduce(currentState, op).state;
+      if (disposed) {
+        return currentState;
+      }
+      pendingOps.push(op);
       retryIndex = 0;
       clearRetryTimer();
-      const outcome = tryCommitOnce();
-      if (outcome === "busy") {
-        scheduleNextRetry();
+      if (commitDelayMs > 0) {
+        scheduleDeferredCommit();
+      } else {
+        const outcome = tryCommitOnce();
+        if (outcome === "busy") {
+          scheduleNextRetry();
+        }
       }
       return currentState;
     },
@@ -185,12 +228,26 @@ export function createStateFile<T, Op>({
       return pendingOps.length;
     },
     flushSync(): boolean {
+      if (disposed) {
+        return pendingOps.length === 0;
+      }
+      clearCommitTimer();
+      clearRetryTimer();
       if (pendingOps.length === 0) {
         return true;
       }
-      return tryCommitOnce() === "committed";
+      const outcome = tryCommitOnce();
+      if (outcome === "busy") {
+        scheduleNextRetry();
+      }
+      return outcome === "committed";
     },
     flush(timeoutMs: number = DEFAULT_STATE_FLUSH_TIMEOUT_MS): Promise<boolean> {
+      if (disposed) {
+        return Promise.resolve(pendingOps.length === 0);
+      }
+      clearCommitTimer();
+      clearRetryTimer();
       if (pendingOps.length === 0) {
         return Promise.resolve(true);
       }
@@ -199,6 +256,9 @@ export function createStateFile<T, Op>({
         return Promise.resolve(true);
       }
       if (immediate === "error" || timeoutMs <= 0) {
+        if (immediate === "busy") {
+          scheduleNextRetry();
+        }
         return Promise.resolve(false);
       }
 
@@ -221,7 +281,7 @@ export function createStateFile<T, Op>({
         flushWaiters.add(onCommitted);
 
         const poll = (): void => {
-          if (settled) return;
+          if (settled || disposed) return;
           const outcome = tryCommitOnce();
           if (outcome === "committed") {
             finish(true);
@@ -241,6 +301,8 @@ export function createStateFile<T, Op>({
       });
     },
     dispose(): void {
+      disposed = true;
+      clearCommitTimer();
       clearRetryTimer();
       notifyFlushWaiters(false);
     },

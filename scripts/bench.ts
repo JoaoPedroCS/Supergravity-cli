@@ -930,12 +930,14 @@ function benchHistoryRecord(): HistoryRecordBreakdown {
       const prompt = `Bench prompt ${seq++}: analyze module and summarize findings.`;
       const start = performance.now();
       store.record(prompt, "/bench/workspace-0");
-      const elapsed = performance.now() - start;
+      const enqueue = performance.now() - start;
+      store.flushSync?.();
+      const durable = performance.now() - start;
       const saved = loadPromptHistory(historyPath).at(-1);
       if (saved?.text !== prompt || saved.cwd !== "/bench/workspace-0") {
         throw new Error("historyRecordMs failed to persist the recorded prompt");
       }
-      return { enqueue: elapsed, durable: elapsed };
+      return { enqueue, durable };
     };
 
     for (let i = 0; i < WARMUP_RUNS; i += 1) {

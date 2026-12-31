@@ -1077,6 +1077,7 @@ describe("local-history (history.json)", () => {
     store.record("first prompt", "/ws/a");
     store.record("other workspace", "/ws/b");
     store.record("second prompt", "/ws/a");
+    store.flushSync?.();
 
     const reloaded = createLocalHistoryStore(file);
     expect(reloaded.list("/ws/a").map((e) => e.text)).toEqual(["first prompt", "second prompt"]);
@@ -1104,6 +1105,7 @@ describe("local-history (history.json)", () => {
       boundary.record(`entry-${i}`, "/ws/cap");
     }
     boundary.record("third prompt", "/ws/a");
+    boundary.flushSync?.();
     const capped = loadPromptHistory(file);
     const capEntries = capped.filter((e) => e.cwd === "/ws/cap");
     expect(capEntries).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
@@ -1191,12 +1193,15 @@ describe("local-history (history.json)", () => {
     const storeB = createLocalHistoryStore(file, () => ++now);
 
     storeA.record("from A", "/ws/a");
+    storeA.flushSync?.();
     storeB.record("from B", "/ws/b");
+    storeB.flushSync?.();
 
     expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
     expect(storeB.list().map((e) => e.text)).toEqual(["from A", "from B"]);
 
     storeA.record("from B", "/ws/b");
+    storeA.flushSync?.();
     expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
     expect(storeA.list().map((e) => e.text)).toEqual(["from A", "from B"]);
   });
@@ -1213,7 +1218,9 @@ function writeEveryStore(env: NodeJS.ProcessEnv): void {
     sessionId: sid("s-1"),
     cwd: absPath("/ws"),
   });
-  createLocalHistoryStore(resolveHistoryPath(env), () => 7).record("hello", "/ws");
+  const history = createLocalHistoryStore(resolveHistoryPath(env), () => 7);
+  history.record("hello", "/ws");
+  history.flushSync?.();
   const stats = createLocalStatsStore(resolveStatsPath(env));
   stats.recordTurn({
     ts: 1,
@@ -1233,7 +1240,10 @@ describe("state files that cannot be written", () => {
       (file: string) => {
         const store = createLocalHistoryStore(file);
         return {
-          put: (text: string) => store.record(text, "/w"),
+          put: (text: string) => {
+            store.record(text, "/w");
+            store.flushSync?.();
+          },
           held: () => store.list("/w").map((entry) => entry.text),
           saved: () => loadPromptHistory(file).map((entry) => entry.text),
         };
@@ -1372,6 +1382,7 @@ describe("local-history (history.json)", () => {
       for (let i = seededCount; i < recorded; i += 1) {
         history.record(`${i} ${big}`, `/ws/${i}`);
       }
+      history.flushSync?.();
 
       const texts = createLocalHistoryStore(file)
         .list()
@@ -1405,6 +1416,7 @@ describe("local-history (history.json)", () => {
         history.record(`prompt ${i}`, "/a");
       }
       history.record("x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1), "/a");
+      history.flushSync?.();
 
       const reloaded = createLocalHistoryStore(file);
       expect(reloaded.list("/a")).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
@@ -1425,9 +1437,18 @@ describe("concurrent state-file transactions (§1.1)", () => {
         const a = createLocalHistoryStore(file, () => 100);
         const b = createLocalHistoryStore(file, () => 200);
         return {
-          writeA1: () => a.record("from-a-1", "/w"),
-          writeB: () => b.record("from-b", "/w"),
-          writeA2: () => a.record("from-a-2", "/w"),
+          writeA1: () => {
+            a.record("from-a-1", "/w");
+            a.flushSync?.();
+          },
+          writeB: () => {
+            b.record("from-b", "/w");
+            b.flushSync?.();
+          },
+          writeA2: () => {
+            a.record("from-a-2", "/w");
+            a.flushSync?.();
+          },
           readAll: () => loadPromptHistory(file).map((e) => e.text),
           expected: ["from-b", "from-a-1", "from-a-2"],
         };
@@ -1499,7 +1520,10 @@ describe("concurrent state-file transactions (§1.1)", () => {
       (file: string) => {
         const store = createLocalHistoryStore(file, () => 100);
         return {
-          mutate: (v: string) => store.record(v, "/w"),
+          mutate: (v: string) => {
+            store.record(v, "/w");
+            store.flushSync?.();
+          },
           held: () => store.list("/w").map((e) => e.text),
           readDisk: () => loadPromptHistory(file).map((e) => e.text),
           validSeed: JSON.stringify([{ text: "disk-entry", ts: 1, cwd: "/w" }]),
@@ -1587,7 +1611,13 @@ describe("concurrent state-file transactions (§1.1)", () => {
       "history.json",
       (file: string) => {
         const store = createLocalHistoryStore(file, () => 1);
-        return { mutate: (v: string) => store.record(v, "/w"), dispose: () => store.dispose?.() };
+        return {
+          mutate: (v: string) => {
+            store.record(v, "/w");
+            store.flushSync?.();
+          },
+          dispose: () => store.dispose?.(),
+        };
       },
     ],
     [
@@ -1632,6 +1662,7 @@ describe("concurrent state-file transactions (§1.1)", () => {
       (file: string) => {
         const a = createLocalHistoryStore(file, () => 100, { retryDelaysMs: [10, 20, 40] });
         a.record("seed", "/w");
+        a.flushSync?.();
         const b = createLocalHistoryStore(file, () => 200, { retryDelaysMs: [10, 20, 40] });
         return {
           writerB: () => {
@@ -1761,11 +1792,137 @@ describe("concurrent state-file transactions (§1.1)", () => {
 
       held.handle.release();
       store.record("third", "/w");
+      store.flushSync?.();
       expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["first", "second", "third"]);
       expect(messages).toHaveLength(1);
     } finally {
       held.handle.release();
       stop();
+    }
+  });
+
+  it("coalesces history bursts on a single 25ms timer without starvation, handles concurrency, contention, failures, flush, and disposal, while keeping metadata/open-sessions immediate", async () => {
+    vi.useFakeTimers();
+    try {
+      const dir = mk();
+      const histFile = path.join(dir, "history.json");
+      const metaFile = path.join(dir, "sessions.json");
+      const openFile = path.join(dir, "open-sessions.json");
+
+      // Metadata and open-sessions stay immediately durable
+      const meta = createLocalSessionMetaStore(metaFile);
+      meta.setSessionTitleOverride(sid("s-1"), "Immediate");
+      expect(loadSessionMeta(metaFile)[sid("s-1")]?.title).toBe("Immediate");
+      const open = createLocalOpenSessionsStore(openFile);
+      open.upsert(wsRoot("/w"), { sessionId: sid("s-1"), cwd: absPath("/w") });
+      expect(loadOpenSessions(openFile)["/w"]?.map((s) => s.sessionId)).toEqual(["s-1"]);
+
+      // Burst coalescing + continuous input non-starvation (timer anchored to first pending op)
+      const writes: number[] = [];
+      let now = 1000;
+      const store = createLocalHistoryStore(histFile, () => ++now, {
+        hooks: { beforeWrite: () => writes.push(Date.now()) },
+      });
+      store.record("p1", "/w");
+      expect(store.list("/w").map((e) => e.text)).toEqual(["p1"]);
+      expect(fs.existsSync(histFile)).toBe(false);
+      expect(writes).toHaveLength(0);
+
+      vi.advanceTimersByTime(10);
+      store.record("p2", "/w");
+      vi.advanceTimersByTime(10);
+      store.record("p3", "/w");
+      expect(store.list("/w").map((e) => e.text)).toEqual(["p1", "p2", "p3"]);
+      expect(writes).toHaveLength(0);
+
+      // At t=25ms from first op (only 5ms after p3), single coalesced write commits all 3
+      vi.advanceTimersByTime(5);
+      expect(writes).toHaveLength(1);
+      expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["p1", "p2", "p3"]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Concurrent stores scheduling into the same file merge cleanly without clobbering
+      const storeB = createLocalHistoryStore(histFile, () => ++now);
+      store.record("from-a", "/w");
+      vi.advanceTimersByTime(10);
+      storeB.record("from-b", "/w");
+      vi.advanceTimersByTime(15);
+      expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["p1", "p2", "p3", "from-a"]);
+      vi.advanceTimersByTime(10);
+      expect(loadPromptHistory(histFile).map((e) => e.text)).toEqual(["p1", "p2", "p3", "from-a", "from-b"]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Shutdown before timer via flushSync and flush cancels redundant timer
+      const writesBeforeFlush = writes.length;
+      store.record("before-sync-flush", "/w");
+      expect(vi.getTimerCount()).toBe(1);
+      expect(store.flushSync?.()).toBe(true);
+      expect(writes).toHaveLength(writesBeforeFlush + 1);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(50);
+      expect(writes).toHaveLength(writesBeforeFlush + 1);
+
+      store.record("before-async-flush", "/w");
+      expect(vi.getTimerCount()).toBe(1);
+      expect(await store.flush?.(500)).toBe(true);
+      expect(writes).toHaveLength(writesBeforeFlush + 2);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Contention on scheduled commit enters busy backoff and commits once released
+      const held = tryAcquireFileLock(histFile);
+      expect(held.status).toBe("acquired");
+      if (held.status !== "acquired") return;
+      store.record("contended", "/w");
+      vi.advanceTimersByTime(25);
+      expect(loadPromptHistory(histFile).map((e) => e.text)).not.toContain("contended");
+      held.handle.release();
+      vi.advanceTimersByTime(15);
+      expect(loadPromptHistory(histFile).map((e) => e.text)).toContain("contended");
+
+      // Failed scheduled write retains pending ops, reports once, and retries on next mutation
+      const errors: string[] = [];
+      const stopErrors = onStateWriteError((m) => errors.push(m));
+      try {
+        const failSpy = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+          throw errno("ENOSPC");
+        });
+        store.record("failed-first", "/w");
+        vi.advanceTimersByTime(25);
+        failSpy.mockRestore();
+        expect(errors).toHaveLength(1);
+        expect(loadPromptHistory(histFile).map((e) => e.text)).not.toContain("failed-first");
+
+        store.record("retry-second", "/w");
+        vi.advanceTimersByTime(25);
+        expect(
+          loadPromptHistory(histFile)
+            .map((e) => e.text)
+            .slice(-2),
+        ).toEqual(["failed-first", "retry-second"]);
+      } finally {
+        stopErrors();
+      }
+
+      // Disposal cancels pending timer and prevents any later writes
+      const writesBeforeDispose = writes.length;
+      store.record("dropped-on-dispose", "/w");
+      expect(vi.getTimerCount()).toBe(1);
+      store.dispose?.();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(100);
+      store.record("after-dispose", "/w");
+      expect(store.flushSync?.()).toBe(false);
+      expect(await store.flush?.(100)).toBe(false);
+      vi.advanceTimersByTime(100);
+      expect(writes).toHaveLength(writesBeforeDispose);
+      expect(loadPromptHistory(histFile).map((e) => e.text)).not.toContain("dropped-on-dispose");
+      expect(loadPromptHistory(histFile).map((e) => e.text)).not.toContain("after-dispose");
+
+      storeB.dispose?.();
+      meta.dispose?.();
+      open.dispose?.();
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -2213,6 +2370,7 @@ describe("per-file state lock (state-lock.ts)", () => {
         const histFile = path.join(mk(), "history.json");
         const store = createLocalHistoryStore(histFile, () => 1);
         store.record("unsaved-entry", "/w");
+        store.flushSync?.();
         expect(store.list("/w").map((e) => e.text)).toEqual(["unsaved-entry"]);
         expect(fs.existsSync(histFile)).toBe(false);
         expect(messages).toHaveLength(1);

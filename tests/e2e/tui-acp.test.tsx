@@ -4389,6 +4389,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       let failNew = false;
       let newCount = 0;
       const folders = { launchFolder: absPath("/workspace/app/pkg"), workspaceRoot: wsRoot("/workspace/app") };
+      const localHistoryStore = createLocalHistoryStore(file);
       const { server, store, instance } = await mountRealApp(
         {
           onSessionNew: (msg, child) => {
@@ -4396,7 +4397,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             else child.respond(msg.id!, { sessionId: `s-${(newCount += 1)}` });
           },
         },
-        { localHistoryStore: createLocalHistoryStore(file), ...folders },
+        { localHistoryStore, ...folders },
       );
       const openAgents = async () => {
         await writeKeys(instance, ["\u001b[D"]);
@@ -4424,6 +4425,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         [{ type: "text", text: "from agents" }],
         [{ type: "text", text: "from main" }],
       ]);
+      localHistoryStore.flushSync?.();
       expect(loadPromptHistory(file).map(({ text, cwd }) => ({ text, cwd }))).toEqual([
         { text: "from agents", cwd: "/workspace/app/pkg" },
         { text: "from main", cwd: "/workspace/app/pkg" },
@@ -4474,9 +4476,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     it("keeps an Agents draft in history when its send fails, and records nothing for a sessionless command", async () => {
       const file = path.join(mkTemp("sgy-e2e-history-"), "history.json");
+      const localHistoryStore = createLocalHistoryStore(file);
       const { server, instance } = await mountRealApp(
         { onSessionPrompt: (msg, child) => child.respondError(msg.id!, -32000, "send boom") },
-        { localHistoryStore: createLocalHistoryStore(file) },
+        { localHistoryStore },
         { createInitial: false },
       );
       const openAgents = async () => {
@@ -4501,6 +4504,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (f) => f.includes("send boom") && f.includes("> will fail"),
       );
       expect(server.prompts).toHaveLength(1);
+      localHistoryStore.flushSync?.();
       expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["will fail"]);
     });
 
@@ -4917,6 +4921,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       ] as const) {
         seed.record(text, cwd);
       }
+      seed.flushSync?.();
       return { file, localHistoryStore: createLocalHistoryStore(file) };
     }
 
