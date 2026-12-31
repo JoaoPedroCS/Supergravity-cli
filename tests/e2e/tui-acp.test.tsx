@@ -3446,7 +3446,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(chat.split("\n")[2]).toMatch(/Neon.*agy 1\.9\.8 │$/);
     expect(frame()).not.toContain("unavailable");
     await openStatusTab(instance);
-    const status = await waitForFrame(frame, (f) => f.includes("Account: unavailable"));
+    const status = await waitForFrame(frame, (f) => f.includes("Auth: active"));
     expect(status).toContain("agy: 1.9.8");
     expect(status).not.toContain("private-id");
     if (plan) expect(status).toContain(plan);

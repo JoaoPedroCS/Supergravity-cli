@@ -4415,6 +4415,64 @@ describe("/diff overlay", () => {
     expect(driftStatusFrame).toContain("verified for agy 1.5.28");
     expect(driftStatusFrame).toContain("1 model from this agy is unknown and shown with default colors");
     await cleanStatus.unmount();
+
+    const authTty = await renderTty(
+      <SettingsModal
+        {...makeProps({
+          initialTab: "status",
+          session: baseSession,
+          launchFolder: "/repo",
+          accountTier: { id: "opaque-tier-id", name: "Pro" },
+          loggedOut: false,
+          quotaState: null,
+          columns: 120,
+          maxHeightRows: 20,
+        })}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    const withPlan = await waitForFrame(authTty.getLastFrame, (f) => f.includes("Auth: active · Plan: Pro"));
+    expect(withPlan).not.toContain("Account: unavailable");
+    expect(withPlan).not.toContain("opaque-tier-id");
+
+    authTty.rerender(
+      <SettingsModal
+        {...makeProps({
+          initialTab: "status",
+          session: baseSession,
+          launchFolder: "/repo",
+          accountTier: null,
+          loggedOut: false,
+          quotaState: null,
+          columns: 120,
+          maxHeightRows: 20,
+        })}
+      />,
+    );
+    const withoutPlan = await waitForFrame(
+      authTty.getLastFrame,
+      (f) => f.includes("Auth: active") && !f.includes("Plan:"),
+    );
+    expect(withoutPlan).not.toContain("Account: unavailable");
+
+    authTty.rerender(
+      <SettingsModal
+        {...makeProps({
+          initialTab: "status",
+          session: null,
+          launchFolder: "/repo",
+          accountTier: { id: "opaque-tier-id", name: "Pro" },
+          loggedOut: true,
+          quotaState: null,
+          columns: 120,
+          maxHeightRows: 20,
+        })}
+      />,
+    );
+    const loggedOutFrame = await waitForFrame(authTty.getLastFrame, (f) => f.includes("Auth: logged out"));
+    expect(loggedOutFrame).not.toContain("Auth: active");
+    expect(loggedOutFrame).not.toContain("opaque-tier-id");
+    await authTty.unmount();
   });
 });
 

@@ -33,6 +33,7 @@ export interface SettingsModalProps {
   agyVersion?: string;
   agentInfo?: AgentInfo | null;
   accountTier?: AccountTier | null;
+  loggedOut?: boolean;
   localConfig: LocalConfig;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   quotaState: QuotaViewState | null;
@@ -106,6 +107,7 @@ export function SettingsModal({
   agyVersion,
   agentInfo,
   accountTier,
+  loggedOut = false,
   localConfig,
   launchAutoCompact,
   quotaState,
@@ -288,6 +290,7 @@ export function SettingsModal({
               agyVersion={agyVersion}
               agentInfo={agentInfo}
               accountTier={accountTier}
+              loggedOut={loggedOut}
               remoteStatus={remoteStatus}
               orchestratorText={describeOrchestratorLink(session, resolveOrchestratorConfig(localConfig).enabled)}
               contentBudget={layout.contentBudget}

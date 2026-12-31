@@ -399,6 +399,7 @@ function OverlayHostContent({
           agyVersion={agyVersion}
           agentInfo={agentInfo}
           accountTier={accountTier}
+          loggedOut={client.isLoggedOut?.() ?? false}
           localConfig={localConfig}
           launchAutoCompact={launchAutoCompact}
           quotaState={quotaState}
