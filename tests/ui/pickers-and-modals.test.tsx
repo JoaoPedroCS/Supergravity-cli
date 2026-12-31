@@ -46,7 +46,7 @@ import { ContextPanel } from "../../src/ui/ContextPanel.js";
 import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import { SCROLLBAR_THUMB_CHAR, SCROLLBAR_TRACK_CHAR } from "../../src/ui/Scrollbar.js";
 import { ToolCallViewer } from "../../src/ui/ToolCallViewer.js";
-import { resolvePagerDocument, WrappedDocument } from "../../src/ui/tool-call-view.js";
+import { clampTop, PAGER_START, resolvePagerDocument, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
@@ -4541,6 +4541,11 @@ describe("pager scrollbars in ToolCallViewer and DiffOverlay", () => {
     expect(wideDoc.rowCount(1)).toBe(wideDoc.rows(1).length);
     expect(wideDoc.rowCount(2)).toBe(wideDoc.rows(2).length);
     expect(wideDoc.totalRows).toBe(wideDoc.rows(0).length + wideDoc.rows(1).length + wideDoc.rows(2).length);
+
+    const emptyDoc = new WrappedDocument([], 20);
+    expect(emptyDoc.totalRows).toBe(0);
+    expect(emptyDoc.rowCount(0)).toBe(1);
+    expect(clampTop(emptyDoc, PAGER_START, 10)).toEqual(PAGER_START);
 
     const session = {
       sessionId: sid("s-view-sb"),

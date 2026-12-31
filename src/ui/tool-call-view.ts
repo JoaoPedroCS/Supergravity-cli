@@ -241,7 +241,7 @@ export class WrappedDocument {
   rowCount(index: number): number {
     const cached = this.cache.get(index);
     if (cached) return cached.length;
-    if (this.cachedPrefixes) {
+    if (this.cachedPrefixes && index >= 0 && index < this.lines.length) {
       return this.cachedPrefixes[index + 1]! - this.cachedPrefixes[index]!;
     }
     return countWrappedRows(this.lines[index]?.text ?? "", this.width);
