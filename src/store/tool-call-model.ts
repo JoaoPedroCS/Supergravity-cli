@@ -623,7 +623,10 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
   let steps: TaskStep[] | undefined;
   let hasValidSteps: boolean | undefined;
   if (name === "update_steps" || name === "") {
-    if (hasInputPayload) {
+    const hasStepPayload =
+      hasInputPayload &&
+      toolInputRecords(undefined, update).some((src) => Object.hasOwn(src, "steps") && src.steps !== undefined);
+    if (hasStepPayload) {
       steps = extractStepsFromUpdate(update);
       hasValidSteps = name === "update_steps" ? steps !== undefined : undefined;
     } else {

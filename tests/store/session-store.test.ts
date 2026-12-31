@@ -2394,11 +2394,31 @@ describe("tool result text", () => {
       name: "update_steps",
       status: "completed",
     });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-steps",
+      args: { toolSummary: "Plan" },
+    });
     const stepsCall = store.getSession(sid("s-big"))!.activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-steps")!;
     expect(stepsCall.rawInput).toBeUndefined();
     expect(stepsCall.rawInputOmitted).toBe(true);
+    expect(stepsCall.summary).toBe("Plan");
+    expect(stepsCall.steps).toHaveLength(1);
+    expect(stepsCall.steps?.[0]?.title).toBe("Step 1");
     expect(stepsCall.hasValidSteps).toBe(true);
     expect(store.getSession(sid("s-big"))!.taskSteps?.[0]?.title).toBe("Step 1");
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-steps",
+      args: { steps: [{ title: "Step 2", status: "done" }] },
+    });
+    const replacedStepsCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-steps")!;
+    expect(replacedStepsCall.steps).toEqual([{ title: "Step 2", status: "done" }]);
+    expect(replacedStepsCall.hasValidSteps).toBe(true);
+    expect(store.getSession(sid("s-big"))!.taskSteps).toEqual([{ title: "Step 2", status: "done" }]);
 
     store.applySessionUpdate(sid("s-big"), {
       sessionUpdate: "tool_call",
