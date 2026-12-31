@@ -451,25 +451,44 @@ export function computeVirtualWindow(entries: readonly TranscriptEntry[], params
   };
 }
 
-function extractMarkdownPlainLines(
+function* yieldArray<T>(items: readonly T[], reverse: boolean): Generator<T> {
+  if (reverse) {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      yield items[i]!;
+    }
+    return;
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    yield items[i]!;
+  }
+}
+
+function* iterateMarkdownPlainLines(
   text: string,
   innerWidth: number,
   options: Pick<EstimateEntryOptions, "workspaceRoot" | "hyperlinksEnabled">,
-): string[] {
+  reverse: boolean,
+): Generator<string> {
   const mdBlocks = splitMarkdownBlocks(text);
   const linkOpts = {
     workspaceRoot: options.workspaceRoot,
     hyperlinksEnabled: Boolean(options.hyperlinksEnabled),
   };
-  const lines: string[] = [];
 
-  for (const block of mdBlocks) {
+  for (const block of yieldArray(mdBlocks, reverse)) {
     if (block.kind === "code") {
       const codeWidth = Math.max(1, innerWidth - 2);
       const langHeader = formatCodeLangHeader(block.lang, codeWidth);
-      if (langHeader.length > 0) lines.push(`  ${langHeader}`);
-      for (const line of block.lines) {
-        lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => (row.length > 0 ? `  ${row}` : "")));
+      if (!reverse && langHeader.length > 0) {
+        yield `  ${langHeader}`;
+      }
+      for (const line of yieldArray(block.lines, reverse)) {
+        for (const row of yieldArray(wrapTextInkCompat(line, codeWidth), reverse)) {
+          yield row.length > 0 ? `  ${row}` : "";
+        }
+      }
+      if (reverse && langHeader.length > 0) {
+        yield `  ${langHeader}`;
       }
       continue;
     }
@@ -479,28 +498,95 @@ function extractMarkdownPlainLines(
         formatInlineLineText(cell, linkOpts),
       );
       if (layout.mode === "cards") {
-        for (const line of layout.lines) {
+        for (const line of yieldArray(layout.lines, reverse)) {
           const header = line.header ? `${line.header}: ` : "";
-          lines.push(line.isSpacer ? "" : `▎ ${header}${line.value}`);
+          yield line.isSpacer ? "" : `▎ ${header}${line.value}`;
         }
       } else {
-        for (const line of layout.lines) {
-          lines.push(line.kind === "border" ? line.text : `│ ${line.cells.join(" │ ")} │`);
+        for (const line of yieldArray(layout.lines, reverse)) {
+          yield line.kind === "border" ? line.text : `│ ${line.cells.join(" │ ")} │`;
         }
       }
       continue;
     }
 
-    for (const line of block.lines) {
+    for (const line of yieldArray(block.lines, reverse)) {
       const visible = formatInlineLineText(line, linkOpts);
-      lines.push(...(visible.length === 0 ? [""] : wrapTextInkCompat(visible, innerWidth)));
+      if (visible.length === 0) {
+        yield "";
+      } else {
+        yield* yieldArray(wrapTextInkCompat(visible, innerWidth), reverse);
+      }
     }
   }
-
-  return lines;
 }
 
-function renderEntryPlainLines(entry: TranscriptEntry, width: number, options: EstimateEntryOptions): string[] {
+function* iteratePlanItemLines(
+  item: ReturnType<typeof buildEntryRenderPlan>[number],
+  innerWidth: number,
+  thoughtWidth: number,
+  expanded: boolean,
+  options: EstimateEntryOptions,
+  reverse: boolean,
+): Generator<string> {
+  switch (item.kind) {
+    case "thought": {
+      const labelRows = wrapTextInkCompat(item.label, innerWidth);
+      const thoughtLines = item.thought.split(/\r?\n/);
+      if (!reverse) {
+        yield* yieldArray(labelRows, false);
+        for (const line of thoughtLines) {
+          if (line.length > 0) {
+            for (const wrapped of wrapTextInkCompat(line, thoughtWidth)) {
+              yield `  ${wrapped}`;
+            }
+          }
+        }
+      } else {
+        for (let i = thoughtLines.length - 1; i >= 0; i -= 1) {
+          const line = thoughtLines[i]!;
+          if (line.length > 0) {
+            for (const wrapped of yieldArray(wrapTextInkCompat(line, thoughtWidth), true)) {
+              yield `  ${wrapped}`;
+            }
+          }
+        }
+        yield* yieldArray(labelRows, true);
+      }
+      break;
+    }
+    case "thought_summary":
+    case "action_group":
+    case "collapsed_run":
+      yield* yieldArray(
+        wrapTextInkCompat(item.kind === "thought_summary" ? item.label : item.summary, innerWidth),
+        reverse,
+      );
+      break;
+    case "focused_thinking":
+      yield item.label ?? "Thinking…";
+      break;
+    case "tool_summary":
+      yield* yieldArray(minimalSummaryLines(item.summary, innerWidth), reverse);
+      break;
+    case "tool_call":
+      yield* yieldArray(toolRowLines(item.toolCall, innerWidth, options), reverse);
+      break;
+    case "text":
+      yield* iterateMarkdownPlainLines(item.text, innerWidth, options, reverse);
+      break;
+    case "steps":
+      yield* yieldArray(expanded ? expandedStepsPlainLines(item.steps) : [formatChecklistSummary(item.steps)], reverse);
+      break;
+  }
+}
+
+function* iterateEntryPlainLines(
+  entry: TranscriptEntry,
+  width: number,
+  options: EstimateEntryOptions,
+  reverse: boolean,
+): Generator<string> {
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
 
   if (entry.role === "user") {
@@ -508,20 +594,40 @@ function renderEntryPlainLines(entry: TranscriptEntry, width: number, options: E
     const maxUserWidth = computeUserBubbleMaxWidth(safeWidth);
     const innerWidth = Math.max(1, maxUserWidth - 4);
     const body = displayText.length === 0 ? [] : wrapTextInkCompat(displayText, innerWidth);
-    const lines = ["", ...body, ""];
     const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
-    if (timeLabel.length > 0) lines.push(timeLabel);
-    lines.push("");
-    return lines;
+    if (!reverse) {
+      yield "";
+      yield* yieldArray(body, false);
+      yield "";
+      if (timeLabel.length > 0) yield timeLabel;
+      yield "";
+      return;
+    }
+    yield "";
+    if (timeLabel.length > 0) yield timeLabel;
+    yield "";
+    yield* yieldArray(body, true);
+    yield "";
+    return;
   }
 
   if (entry.role === "system" && !entry.local) {
     const displayText = options.stripChoices ? stripTrailingNumberedChoices(entry.text) : entry.text;
     const innerWidth = Math.max(1, safeWidth - 2);
     const wrapped = displayText.length === 0 ? [""] : wrapTextInkCompat(displayText, innerWidth);
-    const lines = wrapped.map((line, i) => `${i === 0 ? systemGutter(entry) : " "} ${line}`);
-    lines.push("");
-    return lines;
+    const gutter = systemGutter(entry);
+    if (!reverse) {
+      for (let i = 0; i < wrapped.length; i += 1) {
+        yield `${i === 0 ? gutter : " "} ${wrapped[i]!}`;
+      }
+      yield "";
+      return;
+    }
+    yield "";
+    for (let i = wrapped.length - 1; i >= 0; i -= 1) {
+      yield `${i === 0 ? gutter : " "} ${wrapped[i]!}`;
+    }
+    return;
   }
 
   const innerWidth = Math.max(1, safeWidth - 2);
@@ -533,56 +639,56 @@ function renderEntryPlainLines(entry: TranscriptEntry, width: number, options: E
     transcriptExpanded: expanded,
     isStreaming: false,
   });
+  const gutter = entryGutter(entry);
+  const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
 
-  const contentLines: string[] = [];
-  for (const item of plan) {
-    if (item.needsGap) contentLines.push("");
-    switch (item.kind) {
-      case "thought":
-        contentLines.push(...wrapTextInkCompat(item.label, innerWidth));
-        for (const line of item.thought.split(/\r?\n/)) {
-          if (line.length > 0) {
-            contentLines.push(...wrapTextInkCompat(line, thoughtWidth).map((l) => `  ${l}`));
-          }
-        }
-        break;
-      case "thought_summary":
-        contentLines.push(...wrapTextInkCompat(item.label, innerWidth));
-        break;
-      case "focused_thinking":
-        contentLines.push(item.label ?? "Thinking…");
-        break;
-      case "tool_summary":
-        contentLines.push(...minimalSummaryLines(item.summary, innerWidth));
-        break;
-      case "action_group":
-      case "collapsed_run":
-        contentLines.push(...wrapTextInkCompat(item.summary, innerWidth));
-        break;
-      case "tool_call":
-        contentLines.push(...toolRowLines(item.toolCall, innerWidth, options));
-        break;
-      case "text":
-        contentLines.push(...extractMarkdownPlainLines(item.text, innerWidth, options));
-        break;
-      case "steps":
-        contentLines.push(...(expanded ? expandedStepsPlainLines(item.steps) : [formatChecklistSummary(item.steps)]));
-        break;
+  if (!reverse) {
+    let first = true;
+    for (const item of plan) {
+      if (item.needsGap) {
+        yield first ? `${gutter} ` : "";
+        first = false;
+      }
+      for (const line of iteratePlanItemLines(item, innerWidth, thoughtWidth, expanded, options, false)) {
+        yield first ? `${gutter} ${line}` : line.length > 0 ? `  ${line}` : "";
+        first = false;
+      }
+    }
+    if (first) {
+      yield `${gutter} `;
+    }
+    if (timeLabel.length > 0) {
+      yield `  ${timeLabel}`;
+    }
+    yield "";
+    return;
+  }
+
+  yield "";
+  if (timeLabel.length > 0) {
+    yield `  ${timeLabel}`;
+  }
+  let pending: string | undefined;
+  for (let i = plan.length - 1; i >= 0; i -= 1) {
+    const item = plan[i]!;
+    for (const line of iteratePlanItemLines(item, innerWidth, thoughtWidth, expanded, options, true)) {
+      if (pending !== undefined) {
+        yield pending.length > 0 ? `  ${pending}` : "";
+      }
+      pending = line;
+    }
+    if (item.needsGap) {
+      if (pending !== undefined) {
+        yield pending.length > 0 ? `  ${pending}` : "";
+      }
+      pending = "";
     }
   }
-  if (contentLines.length === 0) {
-    contentLines.push("");
-  }
+  yield `${gutter} ${pending ?? ""}`;
+}
 
-  const prefixed = contentLines.map((line, idx) =>
-    idx === 0 ? `${entryGutter(entry)} ${line}` : line.length > 0 ? `  ${line}` : "",
-  );
-  const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
-  if (timeLabel.length > 0) {
-    prefixed.push(`  ${timeLabel}`);
-  }
-  prefixed.push("");
-  return prefixed;
+function renderEntryPlainLines(entry: TranscriptEntry, width: number, options: EstimateEntryOptions): string[] {
+  return Array.from(iterateEntryPlainLines(entry, width, options, false));
 }
 
 export interface TranscriptPlainLineOptions {
@@ -608,16 +714,20 @@ export function* iterateTranscriptPlainLines(
   if (reverse) {
     for (let i = lastIndex; i >= 0; i -= 1) {
       const entry = visible[i]!;
-      const lines = renderEntryPlainLines(entry, safeWidth, {
-        chatDetail: options.chatDetail,
-        fileIcons: options.fileIcons,
-        stripChoices: entry.hideNumberedChoices === true || (Boolean(options.holdLastEntry) && i === lastIndex),
-        workspaceRoot: options.workspaceRoot,
-        hyperlinksEnabled: false,
-        transcriptExpanded: options.expansionOverrides?.get(entry.id) ?? options.transcriptExpanded,
-      });
-      for (let j = lines.length - 1; j >= 0; j -= 1) {
-        yield stripTerminalControls(lines[j]!);
+      for (const line of iterateEntryPlainLines(
+        entry,
+        safeWidth,
+        {
+          chatDetail: options.chatDetail,
+          fileIcons: options.fileIcons,
+          stripChoices: entry.hideNumberedChoices === true || (Boolean(options.holdLastEntry) && i === lastIndex),
+          workspaceRoot: options.workspaceRoot,
+          hyperlinksEnabled: false,
+          transcriptExpanded: options.expansionOverrides?.get(entry.id) ?? options.transcriptExpanded,
+        },
+        true,
+      )) {
+        yield stripTerminalControls(line);
       }
     }
     return;
@@ -625,15 +735,19 @@ export function* iterateTranscriptPlainLines(
 
   for (let i = 0; i < visible.length; i += 1) {
     const entry = visible[i]!;
-    const lines = renderEntryPlainLines(entry, safeWidth, {
-      chatDetail: options.chatDetail,
-      fileIcons: options.fileIcons,
-      stripChoices: entry.hideNumberedChoices === true || (Boolean(options.holdLastEntry) && i === lastIndex),
-      workspaceRoot: options.workspaceRoot,
-      hyperlinksEnabled: false,
-      transcriptExpanded: options.expansionOverrides?.get(entry.id) ?? options.transcriptExpanded,
-    });
-    for (const line of lines) {
+    for (const line of iterateEntryPlainLines(
+      entry,
+      safeWidth,
+      {
+        chatDetail: options.chatDetail,
+        fileIcons: options.fileIcons,
+        stripChoices: entry.hideNumberedChoices === true || (Boolean(options.holdLastEntry) && i === lastIndex),
+        workspaceRoot: options.workspaceRoot,
+        hyperlinksEnabled: false,
+        transcriptExpanded: options.expansionOverrides?.get(entry.id) ?? options.transcriptExpanded,
+      },
+      false,
+    )) {
       yield stripTerminalControls(line);
     }
   }

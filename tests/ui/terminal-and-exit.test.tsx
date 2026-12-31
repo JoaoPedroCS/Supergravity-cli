@@ -19,6 +19,8 @@ import {
   showScrollback,
   type ScrollbackTerminalIo,
 } from "../../src/ui/scrollback.js";
+import { iterateTranscriptPlainLines } from "../../src/ui/chat-virtual.js";
+import type { TranscriptEntry } from "../../src/types/acp.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { useRedraw } from "../../src/ui/app/use-redraw.js";
 import { useSuspendKey } from "../../src/ui/app/use-suspend-key.js";
@@ -1678,6 +1680,79 @@ describe("scrollback dump", () => {
     expect(Buffer.byteLength(singleBounded!.text, "utf8")).toBeLessThanOrEqual(100);
     expect(singleBounded!.text.includes("\uFFFD")).toBe(false);
     expect(singleBounded!.text).toContain("🚀");
+
+    const hugeRules = [mkEntry("rules", "assistant", `${"---\n".repeat(140_000)}tail`)];
+    const boundedRules = buildScrollbackText(
+      hugeRules,
+      { width: 80, chatDetail: "detailed", fileIcons: "unicode" },
+      1024,
+    );
+    expect(boundedRules).not.toBeNull();
+    expect(boundedRules!.truncated).toBe(true);
+    expect(boundedRules!.text.startsWith(SCROLLBACK_OMISSION_NOTICE)).toBe(true);
+    expect(boundedRules!.text.endsWith("tail")).toBe(true);
+    expect(Buffer.byteLength(boundedRules!.text, "utf8")).toBeLessThanOrEqual(1024);
+
+    const fullRules = buildScrollbackText(hugeRules, {
+      width: 80,
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+    });
+    expect(fullRules).not.toBeNull();
+    expect(fullRules!.truncated).toBe(false);
+    expect(fullRules!.text.endsWith("tail")).toBe(true);
+
+    const richEntries: TranscriptEntry[] = [
+      { id: "u1", role: "user", text: "Hello there", toolCalls: [], blocks: [], timestamp: 1_700_000_000_000 },
+      { id: "s1", role: "system", text: "Notice line", toolCalls: [], blocks: [] },
+      {
+        id: "a1",
+        role: "assistant",
+        text: "Done",
+        timestamp: 1_700_000_001_000,
+        toolCalls: [
+          {
+            toolCallId: "tc-1",
+            name: "read_file",
+            title: "Read README.md",
+            kind: "read",
+            status: "completed",
+            locations: ["README.md"],
+          },
+        ],
+        blocks: [
+          { kind: "thought", text: "Thinking line 1\nThinking line 2" },
+          { kind: "tool_call", toolCallId: "tc-1" },
+          {
+            kind: "text",
+            text: "```ts\nconst x = 1;\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nFinal text",
+          },
+          { kind: "steps", steps: [{ title: "Step one", status: "done" }] },
+        ],
+      },
+    ];
+    for (const width of [80, 18]) {
+      for (const chatDetail of ["detailed", "minimal"] as const) {
+        const forward = Array.from(
+          iterateTranscriptPlainLines(richEntries, {
+            width,
+            chatDetail,
+            fileIcons: "unicode",
+            transcriptExpanded: true,
+          }),
+        );
+        const reversed = Array.from(
+          iterateTranscriptPlainLines(richEntries, {
+            width,
+            chatDetail,
+            fileIcons: "unicode",
+            transcriptExpanded: true,
+            reverse: true,
+          }),
+        ).reverse();
+        expect(reversed).toEqual(forward);
+      }
+    }
   });
 
   function makeScrollbackHarness(overrides?: {
