@@ -469,7 +469,7 @@ function extractMarkdownPlainLines(
       const langHeader = formatCodeLangHeader(block.lang, codeWidth);
       if (langHeader.length > 0) lines.push(`  ${langHeader}`);
       for (const line of block.lines) {
-        lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => `  ${row}`));
+        lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => (row.length > 0 ? `  ${row}` : "")));
       }
       continue;
     }

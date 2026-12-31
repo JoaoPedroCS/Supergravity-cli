@@ -52,6 +52,7 @@ import {
   createMarkdownEstimateCache,
   estimateEntryRows,
   extractUnmountedVirtualRows,
+  iterateTranscriptPlainLines,
 } from "../../src/ui/chat-virtual.js";
 import {
   clipContentSelectionToViewport,
@@ -2088,6 +2089,107 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
     expect(colored[1]?.[0]).toEqual({ kind: "comment", text: "   comment */" });
     expect(colored[1]).toContainEqual({ kind: "keyword", text: "const" });
     expect(tokenizeCodeLines(lines, "ts", "none")[1]).toEqual([{ kind: "plain", text: lines[1] }]);
+  });
+
+  it("renders fenced code blocks with surfaceCode padding in truecolor, bold keywords, italic comments, clean ANSI-16/NO_COLOR fallback, and exact row/copy/plain parity", () => {
+    withChalkColor();
+    const codeText = [
+      "```ts",
+      "const msg = 'hi'; // note",
+      "",
+      "const wide = '你好世界';",
+      "const veryLongIdentifierName = computeSomething(alpha, beta);",
+      "```",
+    ].join("\n");
+    const entry = assistantEntry({ id: "code-surface-1", text: codeText });
+    const contentWidth = 34;
+
+    const renderMode = (colorMode: ColorMode, background: "dark" | "light" = "dark") =>
+      renderToString(
+        <ThemeProvider modelId="gemini-4-neon" colorMode={colorMode} background={background}>
+          <Box width={contentWidth} flexDirection="column">
+            <FormattedMarkdown
+              text={codeText}
+              contentWidth={contentWidth}
+              linkOptions={{ hyperlinksEnabled: false, fileIcons: "unicode", chatDetail: "detailed" }}
+            />
+          </Box>
+        </ThemeProvider>,
+        { columns: contentWidth },
+      );
+
+    const truecolorDark = renderMode("truecolor", "dark");
+    expect(truecolorDark).toMatch(/\u001b\[48;2;\d+;\d+;\d+m/);
+    expect(truecolorDark).toMatch(/\u001b\[1m(?:\u001b\[[0-9;]*m)*const\b/);
+    expect(truecolorDark).toMatch(/\u001b\[3m(?:\u001b\[[0-9;]*m)*\/\/ note/);
+
+    const truecolorLight = renderMode("truecolor", "light");
+    expect(truecolorLight).toMatch(/\u001b\[48;2;\d+;\d+;\d+m/);
+    expect(truecolorLight).not.toBe(truecolorDark);
+
+    const ansi16 = renderMode("ansi16", "dark");
+    expect(ansi16).not.toMatch(/\u001b\[48;/);
+    expect(ansi16).toMatch(/\u001b\[1m(?:\u001b\[[0-9;]*m)*const\b/);
+    expect(ansi16).toMatch(/\u001b\[3m(?:\u001b\[[0-9;]*m)*\/\/ note/);
+
+    const noColor = renderMode("none", "dark");
+    expect(noColor).not.toContain("\u001b[");
+
+    const renderedLines = stripAnsi(truecolorDark).split("\n");
+    const ansiLines = stripAnsi(ansi16).split("\n");
+    const noColorLines = stripAnsi(noColor).split("\n");
+    expect(renderedLines.length).toBe(ansiLines.length);
+    expect(renderedLines.length).toBe(noColorLines.length);
+    for (const line of renderedLines) {
+      expect(cellWidthOf(line)).toBe(contentWidth);
+    }
+    expect(
+      estimateEntryRows(entry, contentWidth + 2, {
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        stripChoices: false,
+      }),
+    ).toBe(renderedLines.length + 1);
+
+    const copyRef = React.createRef<DOMElement>();
+    const copyInst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor" background="dark">
+        <Box ref={copyRef} width={contentWidth} flexDirection="column">
+          <FormattedMarkdown
+            text={codeText}
+            contentWidth={contentWidth}
+            linkOptions={{ hyperlinksEnabled: false, fileIcons: "unicode", chatDetail: "detailed" }}
+          />
+        </Box>
+      </ThemeProvider>,
+    );
+    try {
+      const copiedRows = extractVisibleLinesFromViewport(copyRef.current);
+      expect(copiedRows.length).toBe(renderedLines.length);
+      expect(copiedRows.every((line) => line === line.trimEnd())).toBe(true);
+      expect(copiedRows.some((line) => line.includes("const msg = 'hi'; // note"))).toBe(true);
+      expect(copiedRows.some((line) => line.includes("const wide = '你好世界';"))).toBe(true);
+    } finally {
+      copyInst.unmount();
+    }
+
+    const plainOutput = Array.from(
+      iterateTranscriptPlainLines([entry], {
+        width: contentWidth + 2,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+      }),
+    );
+    const msgPlainLine = plainOutput.find((line) => line.includes("const msg = 'hi'; // note"));
+    expect(msgPlainLine).toBeDefined();
+    expect(msgPlainLine).toBe(msgPlainLine!.trimEnd());
+    expect(cellWidthOf(msgPlainLine!)).toBeLessThan(contentWidth);
+    expect(plainOutput.every((line) => !line.endsWith("  "))).toBe(true);
+
+    const searchMatches = findTranscriptMatches([entry], "// note", "text");
+    expect(searchMatches).toHaveLength(1);
+    expect(searchMatches[0]?.offset).toBe(18);
+    expect(findTranscriptMatches([entry], "const wide", "text")).toMatchObject([{ line: 2, offset: 0 }]);
   });
 
   it.each([

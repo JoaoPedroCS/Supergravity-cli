@@ -589,6 +589,20 @@ describe("palette contrast and colorblind distinguishability", () => {
       }
       expect(contrastRatio(palette.diffAdd!, palette.diffAddBg!)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(palette.diffRemove!, palette.diffRemoveBg!)).toBeGreaterThanOrEqual(4.5);
+      for (const role of [
+        "syntaxKeyword",
+        "syntaxString",
+        "syntaxNumber",
+        "syntaxComment",
+        "syntaxType",
+        "syntaxFunction",
+        "textFaint",
+      ] as const) {
+        expect(
+          contrastRatio(palette[role]!, palette.surfaceCode!),
+          `${role} on surfaceCode (${palette.surfaceCode})`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
 
       for (let pct = 0; pct <= 100; pct += 5) {
         const color = usageColor(pct, "truecolor", palette)!;
