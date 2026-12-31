@@ -31,6 +31,7 @@ import { SessionStore } from "../store/session-store.js";
 import { migrateLegacyStateDir, resolveStateDir } from "../store/state-dir.js";
 import { DEFAULT_STATE_FLUSH_TIMEOUT_MS } from "../store/state-file.js";
 import { errorMessage } from "../util/guards.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 import { createSessionWithDefaults, formatSessionWarnings, newSessionDefaultsFromConfig } from "./new-session.js";
 
 export type EngineBootstrapFlags = Pick<CliFlags, "isolated" | "debug" | "cwd">;
@@ -553,7 +554,7 @@ export async function bootstrapEngine(
       if (!preflightAbort.signal.aborted) preflightAbort.abort();
       await teardown.drainRollback();
       throwIfCancelled();
-      return { ok: false, error };
+      return { ok: false, error: cleanTranscriptText(error, { keepLayout: true }) };
     };
 
     // Migrate before the debug logger / meta store create `supergravity/`.

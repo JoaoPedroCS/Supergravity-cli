@@ -52,7 +52,7 @@ import { createBoundedStderrWriter, createHeadlessRedactor } from "../../scripts
 import { runHeadless } from "../../scripts/headless-runner.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { createLoggedStream, teardownChildAndConnection } from "../../src/acp/transport.js";
-import { validateAgyVersion } from "../../src/acp/agy-command.js";
+import { formatAgyTooOldError, validateAgyVersion } from "../../src/acp/agy-command.js";
 import {
   AcpClient,
   checkAgyAvailability,
@@ -180,9 +180,52 @@ describe("checkAgyAvailability & startup error mapping", () => {
       expect(validateAgyVersion("1.4.2")).toEqual({ kind: "too_old", version: "1.4.2", error: old.error });
     }
     expect(validateAgyVersion("v1.5.25")).toEqual({ kind: "supported", version: "1.5.25" });
+    expect(validateAgyVersion("1.5.25-rc.1")).toEqual({ kind: "supported", version: "1.5.25-rc.1" });
+    expect(validateAgyVersion("1.5.25+build.7")).toEqual({ kind: "supported", version: "1.5.25+build.7" });
+    expect(validateAgyVersion("1.5.25oops")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("1.5.25.4")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("1.4.0\u001b[31m")).toEqual({ kind: "unknown" });
+    expect(validateAgyVersion("\u001b[31m1.4.0\u001b[0m")).toEqual({ kind: "unknown" });
     expect(validateAgyVersion(undefined)).toEqual({ kind: "unknown" });
     expect(validateAgyVersion("")).toEqual({ kind: "unknown" });
     expect(validateAgyVersion("dev-build")).toEqual({ kind: "unknown" });
+    expect(formatAgyTooOldError("1.4.0\u001b[31m")).not.toContain("\u001b");
+
+    const ansiOldHelp = await checkAgyAvailability(
+      asSpawn(() => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => {
+          child.stdout.write("agy \u001b[31m1.4.0\u001b[0m\n");
+          child.exitCode = 0;
+          child.emit("exit", 0, null);
+          child.emit("close", 0, null);
+        });
+        return child as unknown as ChildProcess;
+      }),
+    );
+    expect(ansiOldHelp.ok).toBe(false);
+    if (!ansiOldHelp.ok) {
+      expect(ansiOldHelp.error).toContain("v1.4.0");
+      expect(ansiOldHelp.error).not.toContain("\u001b");
+    }
+
+    const ansiErrHelp = await checkAgyAvailability(
+      asSpawn(() => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => {
+          child.stderr.write("\u001b[31mbad flag\u001b[0m\n");
+          child.exitCode = 1;
+          child.emit("exit", 1, null);
+          child.emit("close", 1, null);
+        });
+        return child as unknown as ChildProcess;
+      }),
+    );
+    expect(ansiErrHelp.ok).toBe(false);
+    if (!ansiErrHelp.ok) {
+      expect(ansiErrHelp.error).toContain("bad flag");
+      expect(ansiErrHelp.error).not.toContain("\u001b");
+    }
 
     const missing = await checkAgyAvailability(
       asSpawn(() => {

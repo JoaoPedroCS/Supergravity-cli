@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { errorMessage, isRecord } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
+import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
 const EXIT_DRAIN_IDLE_MS = 250;
@@ -165,7 +166,8 @@ export type AgyVersionValidation =
   { kind: "supported"; version: string } | { kind: "too_old"; version: string; error: string } | { kind: "unknown" };
 
 export function formatAgyTooOldError(version: string): string {
-  return `Found agy v${version}, but Supergravity needs v${MINIMUM_AGY_VERSION} or newer.\n  Update agy, check it with \`agy --version\`, and start sgy again.`;
+  const safeVersion = cleanTranscriptText(version).trim();
+  return `Found agy v${safeVersion}, but Supergravity needs v${MINIMUM_AGY_VERSION} or newer.\n  Update agy, check it with \`agy --version\`, and start sgy again.`;
 }
 
 export function validateAgyVersion(rawVersion: string | undefined): AgyVersionValidation {
@@ -548,14 +550,15 @@ export async function checkAgyAvailability(
 
   const { code, signal, stdout, stderr } = result;
   if (code !== 0) {
-    const reason = stderr.trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
+    const reason =
+      cleanTranscriptText(stderr).trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
     return {
       ok: false,
       error: `'agy acp --help' failed (${reason}). Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
     };
   }
 
-  const version = extractVersion(`${stdout}\n${stderr}`);
+  const version = extractVersion(stripTerminalControls(`${stdout}\n${stderr}`, { keepLayout: true }));
   if (version) {
     const validation = validateAgyVersion(version);
     if (validation.kind === "too_old") {

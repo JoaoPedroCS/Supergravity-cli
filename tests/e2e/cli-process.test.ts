@@ -5999,6 +5999,50 @@ describe("bootstrapEngine lifecycle", () => {
     expect(fallback.agyVersion).toBe("1.5.25");
     expect(fallback.helpCount).toBe(1);
     expect(fallback.usageCount).toBe(1);
+
+    for (const malformed of ["1.5.25oops", "1.5.25.4", "1.4.0\u001b[31m"]) {
+      const routed = await runWithFakeBinary({
+        FAKE_AGY_INIT_VERSION: malformed,
+        FAKE_AGY_HELP: "agy 1.5.25\n",
+      });
+      expect(routed.agyVersion).toBe("1.5.25");
+      expect(routed.helpCount).toBe(1);
+    }
+
+    const ansiTmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-boot-ansi-"));
+    tempDirs.push(ansiTmp);
+    const ansiStateHome = path.join(ansiTmp, "state");
+    fs.mkdirSync(ansiStateHome, { recursive: true });
+    const ansiRejected = await bootstrapEngine(
+      { isolated: false, debug: false, cwd: undefined },
+      {
+        env: { ...process.env, XDG_STATE_HOME: ansiStateHome, LOCALAPPDATA: ansiStateHome },
+        launchDir: ansiTmp,
+        resolveWorkspaceRoot: async () => wsRoot(ansiTmp),
+        createClient: ({ store }) =>
+          ({
+            start: async () => {
+              store.setAgentInfo({
+                version: "1.4.0\u001b[31m",
+                authMethods: [],
+                canLogout: false,
+                sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+              });
+            },
+            createSession: async () => {
+              throw new Error("should not create session");
+            },
+            stop: async () => {},
+            stopSync: () => {},
+          }) as never,
+        checkAgyAvailability: async () => ({ ok: false, error: "Found \u001b[31magy v1.4.0\u001b[0m" }),
+      },
+    );
+    expect(ansiRejected.ok).toBe(false);
+    if (!ansiRejected.ok) {
+      expect(ansiRejected.error).toContain("agy v1.4.0");
+      expect(ansiRejected.error).not.toContain("\u001b");
+    }
   });
 });
 

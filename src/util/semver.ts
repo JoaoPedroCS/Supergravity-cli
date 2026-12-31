@@ -1,5 +1,8 @@
+const SEMVER_RE =
+  /^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i;
+
 export function parseSemver(version: string): [number, number, number] | null {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(version.trim());
+  const match = SEMVER_RE.exec(version.trim());
   if (!match) {
     return null;
   }
