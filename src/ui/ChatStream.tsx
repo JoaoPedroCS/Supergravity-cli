@@ -246,12 +246,64 @@ export const ChatStream = memo(function ChatStream({
   const showScrollPill = rowsBelow > 0 && canReservePillRow;
   const tooShort = viewport.hasMeasured && viewport.height < MIN_VISIBLE_CHAT_ROWS && maxScroll > 0;
   const squeezed = viewport.hasMeasured && (viewport.height === 0 || tooShort);
+  const scrollbarLayoutToken = useMemo(
+    () => ({
+      outerWidth,
+      outerHeight,
+      headerRows,
+      visibleTranscriptEntries,
+      visibleActiveTurn,
+      chatDetail,
+      fileIcons,
+      hideTrailingChoices,
+      workspaceRoot,
+      hyperlinksEnabled: linkOptions.hyperlinksEnabled,
+      transcriptExpanded,
+      expansionOverrides,
+    }),
+    [
+      outerWidth,
+      outerHeight,
+      headerRows,
+      visibleTranscriptEntries,
+      visibleActiveTurn,
+      chatDetail,
+      fileIcons,
+      hideTrailingChoices,
+      workspaceRoot,
+      linkOptions.hyperlinksEnabled,
+      transcriptExpanded,
+      expansionOverrides,
+    ],
+  );
+  const scrollbarLatchRef = useRef<{ token: object; reserved: boolean }>({
+    token: scrollbarLayoutToken,
+    reserved: false,
+  });
+  const committedScrollbarRef = useRef<{ token: object; reserved: boolean } | null>(null);
+  if (scrollbarLatchRef.current.token !== scrollbarLayoutToken) {
+    scrollbarLatchRef.current = { token: scrollbarLayoutToken, reserved: false };
+  }
   const lastShowScrollbarRef = useRef(false);
   const measuredScrollbar =
     outerWidth >= 4 && viewport.hasMeasured && viewport.height > 0 && content.height > viewport.height && !tooShort;
-  const showScrollbar = squeezed ? lastShowScrollbarRef.current : measuredScrollbar;
+  if (
+    measuredScrollbar &&
+    !squeezed &&
+    committedScrollbarRef.current !== null &&
+    committedScrollbarRef.current.token === scrollbarLayoutToken &&
+    !committedScrollbarRef.current.reserved
+  ) {
+    scrollbarLatchRef.current.reserved = true;
+  }
+  const showScrollbar = squeezed
+    ? lastShowScrollbarRef.current
+    : measuredScrollbar || (outerWidth >= 4 && scrollbarLatchRef.current.reserved);
   lastShowScrollbarRef.current = showScrollbar;
   const contentWidth = showScrollbar ? Math.max(1, outerWidth - 1) : outerWidth;
+  useLayoutEffect(() => {
+    committedScrollbarRef.current = { token: scrollbarLayoutToken, reserved: showScrollbar };
+  });
   const contentWidthRef = useRef(contentWidth);
   contentWidthRef.current = contentWidth;
   const maxUserWidth = computeUserBubbleMaxWidth(contentWidth);
@@ -704,7 +756,7 @@ export const ChatStream = memo(function ChatStream({
           ))}
         </Box>
         {showScrollbar ? (
-          tooShort ? (
+          tooShort || !measuredScrollbar ? (
             <Box width={1} flexShrink={0} />
           ) : (
             <Scrollbar total={content.height} viewport={viewport.height} offset={offsetTop} />

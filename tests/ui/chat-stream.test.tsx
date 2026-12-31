@@ -3496,6 +3496,34 @@ describe("transcript viewport and markdown", () => {
     expect(renderToString(<Scrollbar total={10} viewport={10} offset={0} />)).toBe("");
   });
 
+  it("stabilizes scrollbar visibility when reserving the scrollbar switches a table layout", async () => {
+    const tableText = `a|b\n---|---\n${"x".repeat(27)}|y`;
+    const entries = [assistantEntry({ id: "table-osc", text: tableText })];
+    const streamRef = React.createRef<ChatStreamHandle>();
+    const inst = await chat(
+      {
+        ref: streamRef,
+        entries,
+        columns: 40,
+      },
+      { height: 5, width: 40 },
+    );
+    const frame = inst.lastFrame() ?? "";
+    expect(frame).toContain("x".repeat(27));
+    expect(frame).toContain("y");
+    expect(streamRef.current?.contentWidth()).toBe(39);
+
+    await act(async () => {
+      inst.rerender(
+        <Box height={10} width={40} flexDirection="column">
+          <ChatStream ref={streamRef} entries={entries} activeTurn={null} hideTrailingChoices={false} columns={40} />
+        </Box>,
+      );
+      await tick();
+    });
+    expect(streamRef.current?.contentWidth()).toBe(40);
+  });
+
   it("jumps to the top with Ctrl+Home and back to the followed tail with Ctrl+End", async () => {
     const entries = Array.from({ length: 30 }, (_, i) => userEntry(`j${i}`, `message ${i}`));
     const view = (activeTurn: TranscriptEntry | null) => (
