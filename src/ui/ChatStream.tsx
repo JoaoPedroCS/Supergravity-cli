@@ -23,10 +23,12 @@ import { supportsHyperlinks, type LinkRenderOptions } from "./chat-markdown.js";
 import { computeUserBubbleMaxWidth, TranscriptEntryView } from "./ChatEntryView.js";
 import {
   computeVirtualWindow,
+  createMarkdownEstimateCache,
   entryRowOffset,
   extractUnmountedVirtualRows,
   recordMeasuredEntryHeight,
   type EntryHeightCache,
+  type MarkdownEstimateCache,
 } from "./chat-virtual.js";
 import { cellWidth } from "./text-layout.js";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
@@ -214,6 +216,7 @@ export const ChatStream = memo(function ChatStream({
   const content = useBoxMetrics(contentRef);
   const headerMetrics = useBoxMetrics(headerRef);
   const entryHeightCacheRef = useRef<EntryHeightCache>(new WeakMap());
+  const markdownEstimateCacheRef = useRef<MarkdownEstimateCache>(createMarkdownEstimateCache());
 
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
   const lastUserEntryId = visibleTranscriptEntries.findLast((entry) => entry.role === "user")?.id;
@@ -295,6 +298,7 @@ export const ChatStream = memo(function ChatStream({
       fileIcons,
       holdLastEntry,
       cache: entryHeightCacheRef.current,
+      markdownCache: markdownEstimateCacheRef.current,
       workspaceRoot,
       hyperlinksEnabled: linkOptions.hyperlinksEnabled,
       transcriptExpanded,

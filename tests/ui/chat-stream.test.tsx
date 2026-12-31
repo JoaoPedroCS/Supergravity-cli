@@ -35,12 +35,24 @@ import {
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
 import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
-import { formatInlineLineText, parseInlineSegments, splitMarkdownBlocks } from "../../src/ui/chat-markdown.js";
+import {
+  formatInlineLineText,
+  parseInlineSegments,
+  splitMarkdownBlocks,
+  updateIncrementalMarkdown,
+  type IncrementalMarkdownState,
+  type MarkdownBlock,
+} from "../../src/ui/chat-markdown.js";
 import { cleanTranscriptText } from "../../src/util/terminal-text.js";
 import { markdownDocArb, PROPERTY_RUNS, PROPERTY_SEED } from "../helpers/terminal-text-arb.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
 import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
-import { computeVirtualWindow, estimateEntryRows, extractUnmountedVirtualRows } from "../../src/ui/chat-virtual.js";
+import {
+  computeVirtualWindow,
+  createMarkdownEstimateCache,
+  estimateEntryRows,
+  extractUnmountedVirtualRows,
+} from "../../src/ui/chat-virtual.js";
 import {
   clipContentSelectionToViewport,
   extractSelectedText,
@@ -4134,6 +4146,226 @@ describe("transcript search", () => {
         numRuns: PROPERTY_RUNS,
         examples: [[{ markdown: fence, words: [longWord], width: 20 }]],
       },
+    );
+  });
+
+  function mergeAdjacentTextBlocks(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
+    const out: MarkdownBlock[] = [];
+    for (const block of blocks) {
+      const prev = out.at(-1);
+      if (block.kind === "text" && prev?.kind === "text") {
+        out[out.length - 1] = { kind: "text", lines: [...prev.lines, ...block.lines] };
+      } else if (block.kind === "text") {
+        out.push({ kind: "text", lines: [...block.lines] });
+      } else if (block.kind === "code") {
+        out.push({ kind: "code", lang: block.lang, lines: [...block.lines] });
+      } else {
+        out.push({
+          kind: "table",
+          headers: [...block.headers],
+          alignments: [...block.alignments],
+          rows: block.rows.map((r) => [...r]),
+        });
+      }
+    }
+    return out;
+  }
+
+  it.each<[string, string]>([
+    ["blank rows and multiple paragraphs", "Intro line\n\nSecond paragraph\ncontinues\n\n\nThird\n"],
+    ["split fence delimiters and nested closing run", "Before\n```ts\nconst x = 1;\n```\nAfter\n~~~sh\necho hi\n~~~\n"],
+    [
+      "setext underlines after heading, blank line, two-line paragraph and before fence",
+      "## Top\nHeading A\n===\n\nLine 1\nLine 2\n---\n\nHeading B\n---\n```js\n1\n```\n",
+    ],
+    [
+      "table headers, separators and closing line",
+      "Summary\n\n| Col A | Col B |\n| --- | ---: |\n| 1 | 2 |\n| 3 | 4 |\n\nDone\n",
+    ],
+    [
+      "OSC 8 links and CRLF splits",
+      "Check [docs](https://example.test/docs) and https://example.test/a\r\n\r\nNext [file](https://example.test/b)\r\n",
+    ],
+  ])("incremental markdown matches full parse and rendered frame at every character split: %s", async (_name, doc) => {
+    let state: IncrementalMarkdownState | null = null;
+    const linkOpts = { hyperlinksEnabled: true, fileIcons: "unicode" as const, chatDetail: "detailed" as const };
+    const estimateCache = createMarkdownEstimateCache();
+    let streamedInst!: ReturnType<typeof render>;
+    await act(async () => {
+      streamedInst = render(
+        <Box width={60} flexDirection="column">
+          <FormattedMarkdown text="" linkOptions={linkOpts} contentWidth={60} entryKey="inc-test" />
+        </Box>,
+      );
+    });
+
+    for (let i = 1; i <= doc.length; i += 1) {
+      const prefix = doc.slice(0, i);
+      const prevCommitted = state?.committed ?? [];
+      const prevGen = state?.generation ?? 0;
+      state = updateIncrementalMarkdown(state, prefix);
+      expect(state.generation).toBe(prevGen);
+      expect(state.committed.length).toBeGreaterThanOrEqual(prevCommitted.length);
+      for (let k = 0; k < prevCommitted.length; k += 1) {
+        expect(state.committed[k]).toBe(prevCommitted[k]);
+        expect(state.committed[k]!.id).toBe(prevCommitted[k]!.id);
+      }
+      expect(mergeAdjacentTextBlocks(state.blocks)).toEqual(splitMarkdownBlocks(prefix));
+
+      const entry = assistantEntry({ id: "inc-entry", text: prefix, toolCalls: [] });
+      const cachedRows = estimateEntryRows(entry, 62, {
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        stripChoices: false,
+        hyperlinksEnabled: true,
+        markdownCache: estimateCache,
+      });
+      const fullRows = estimateEntryRows(entry, 62, {
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        stripChoices: false,
+        hyperlinksEnabled: true,
+      });
+      expect(cachedRows).toBe(fullRows);
+
+      if (i % 4 === 0 || i === doc.length) {
+        await act(async () => {
+          streamedInst.rerender(
+            <Box width={60} flexDirection="column">
+              <FormattedMarkdown text={prefix} linkOptions={linkOpts} contentWidth={60} entryKey="inc-test" />
+            </Box>,
+          );
+        });
+        const fullFrame = renderToString(
+          <Box width={60} flexDirection="column">
+            <FormattedMarkdown text={prefix} linkOptions={linkOpts} contentWidth={60} />
+          </Box>,
+          { columns: 60 },
+        );
+        expect(streamedInst.lastFrame()).toBe(fullFrame);
+      }
+    }
+
+    const finalEntry = assistantEntry({ id: "inc-entry", text: doc, toolCalls: [] });
+    const finalFrame = stripAnsi(streamedInst.lastFrame() ?? "");
+    const expectedRows = estimateEntryRows(finalEntry, 62, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: true,
+      markdownCache: estimateCache,
+    });
+    const unmounted = extractUnmountedVirtualRows(
+      [finalEntry],
+      {
+        viewportHeight: 30,
+        headerRows: 0,
+        width: 62,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+        markdownCache: estimateCache,
+        hyperlinksEnabled: true,
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      500,
+    );
+    expect(unmounted.size).toBe(expectedRows);
+    expect(finalFrame.trimEnd().split("\n").length).toBeLessThanOrEqual(expectedRows);
+  });
+
+  it("reuses completed blocks on append and invalidates on replacement, truncation, width or link-option change", async () => {
+    const first = "## Section 1\n\nFirst paragraph.\n\n```ts\nconst a = 1;\n```\n\n";
+    const s1 = updateIncrementalMarkdown(null, first);
+    expect(s1.committed.length).toBeGreaterThanOrEqual(3);
+    const s2 = updateIncrementalMarkdown(s1, `${first}Tail text`);
+    expect(s2.generation).toBe(s1.generation);
+    for (let i = 0; i < s1.committed.length; i += 1) {
+      expect(s2.committed[i]).toBe(s1.committed[i]);
+    }
+
+    const truncated = updateIncrementalMarkdown(s2, "## Section 1\n");
+    expect(truncated.generation).toBe(s2.generation + 1);
+    expect(mergeAdjacentTextBlocks(truncated.blocks)).toEqual(splitMarkdownBlocks("## Section 1\n"));
+
+    const replaced = updateIncrementalMarkdown(s2, "## Different\n\nReplaced body.\n");
+    expect(replaced.generation).toBe(s2.generation + 1);
+    expect(mergeAdjacentTextBlocks(replaced.blocks)).toEqual(splitMarkdownBlocks("## Different\n\nReplaced body.\n"));
+
+    const linkDoc = "See [example](https://example.test/path/to/page) for details.\n\nSecond paragraph.\n";
+    const linkTrue = { hyperlinksEnabled: true, fileIcons: "unicode" as const, chatDetail: "detailed" as const };
+    const linkFalse = { hyperlinksEnabled: false, fileIcons: "unicode" as const, chatDetail: "detailed" as const };
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <Box width={70} flexDirection="column">
+          <FormattedMarkdown text={linkDoc} linkOptions={linkTrue} contentWidth={70} entryKey="inv" />
+        </Box>,
+      );
+    });
+    expect(inst.lastFrame()).toContain("\u001b]8;;https://example.test/path/to/page\u0007");
+    await act(async () => {
+      inst.rerender(
+        <Box width={70} flexDirection="column">
+          <FormattedMarkdown text={linkDoc} linkOptions={linkFalse} contentWidth={70} entryKey="inv" />
+        </Box>,
+      );
+    });
+    expect(inst.lastFrame()).not.toContain("\u001b]8;;");
+    expect(stripAnsi(inst.lastFrame() ?? "")).toContain("example (https://example.test/path/to/page)");
+
+    const cache = createMarkdownEstimateCache();
+    const linkEntry = assistantEntry({ id: "inv-e", text: linkDoc, toolCalls: [] });
+    const rowsWideTrue = estimateEntryRows(linkEntry, 70, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: true,
+      markdownCache: cache,
+    });
+    const rowsNarrowFalse = estimateEntryRows(linkEntry, 24, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: false,
+      markdownCache: cache,
+    });
+    const fullNarrowFalse = estimateEntryRows(linkEntry, 24, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: false,
+    });
+    expect(rowsNarrowFalse).toBe(fullNarrowFalse);
+    expect(rowsNarrowFalse).toBeGreaterThan(rowsWideTrue);
+  });
+
+  it("property: incremental markdown matches splitMarkdownBlocks across arbitrary random chunk splits", () => {
+    fc.assert(
+      fc.property(
+        markdownDocArb,
+        fc.array(fc.integer({ min: 1, max: 19 }), { minLength: 1, maxLength: 30 }),
+        ({ markdown }, stepSizes) => {
+          let state: IncrementalMarkdownState | null = null;
+          let pos = 0;
+          let stepIdx = 0;
+          while (pos < markdown.length) {
+            const step = stepSizes[stepIdx % stepSizes.length]!;
+            stepIdx += 1;
+            pos = Math.min(markdown.length, pos + step);
+            const prefix = markdown.slice(0, pos);
+            const prevCommitted = state?.committed ?? [];
+            state = updateIncrementalMarkdown(state, prefix);
+            for (let i = 0; i < prevCommitted.length; i += 1) {
+              expect(state.committed[i]).toBe(prevCommitted[i]);
+            }
+            expect(mergeAdjacentTextBlocks(state.blocks)).toEqual(splitMarkdownBlocks(prefix));
+          }
+        },
+      ),
+      { seed: PROPERTY_SEED, numRuns: PROPERTY_RUNS },
     );
   });
 });

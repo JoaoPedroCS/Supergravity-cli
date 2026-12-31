@@ -1,4 +1,4 @@
-import React, { memo } from "react";
+import React, { memo, useMemo, useRef } from "react";
 import { Box, Text, type DOMElement } from "ink";
 import { extractSteps } from "../store/task-steps.js";
 import { isUnfinishedToolCall, toolCallOutcome } from "../store/tool-call-model.js";
@@ -9,14 +9,17 @@ import {
   formatCodeLangHeader,
   formatInlineLineText,
   renderInlineLine,
-  splitMarkdownBlocks,
   stripTrailingNumberedChoices,
+  updateIncrementalMarkdown,
+  type IncrementalMarkdownState,
+  type KeyedMarkdownBlock,
   type LinkRenderOptions,
 } from "./chat-markdown.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
+import type { SemanticPalette } from "./semantic-colors.js";
 import { syntaxTokenColor, tokenizeCodeLines } from "./syntax-highlight.js";
 import { formatChecklistSummary, TaskChecklist } from "./TaskChecklist.js";
-import { useTheme } from "./theme.js";
+import { useTheme, type ColorMode } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
 import { CODE_RAIL_BORDER, TOOL_STATUS_ICONS, ToolCallPill, toolOutcomeColor, toolResultLines } from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
@@ -45,124 +48,166 @@ export const isHiddenToolCall = (tc: ToolCallRecord): boolean =>
   HIDDEN_TOOL_NAMES.has(tc.name) && (tc.hasValidSteps ?? extractSteps(tc, {}) !== null);
 export const FROZEN_CHECKLIST_ROWS = 12;
 
+const MarkdownBlockView = memo(function MarkdownBlockView({
+  block,
+  contentWidth,
+  workspaceRoot,
+  hyperlinksEnabled,
+  colorMode,
+  semantic,
+}: {
+  block: KeyedMarkdownBlock;
+  contentWidth: number;
+  workspaceRoot: string | undefined;
+  hyperlinksEnabled: boolean;
+  colorMode: ColorMode;
+  semantic: SemanticPalette;
+}): React.JSX.Element {
+  const inlineLinkOptions = useMemo(() => ({ workspaceRoot, hyperlinksEnabled }), [workspaceRoot, hyperlinksEnabled]);
+
+  if (block.kind === "code") {
+    const tokenizedLines = tokenizeCodeLines(block.lines, block.lang, colorMode);
+    const langHeader = formatCodeLangHeader(block.lang, Math.max(1, contentWidth - 2));
+    return (
+      <Box
+        flexDirection="column"
+        borderStyle={CODE_RAIL_BORDER}
+        borderLeft={true}
+        borderTop={false}
+        borderRight={false}
+        borderBottom={false}
+        borderLeftColor={semantic.borderSubtle}
+        paddingLeft={1}
+        marginY={0}
+      >
+        {langHeader ? (
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate">
+            {langHeader}
+          </Text>
+        ) : null}
+        {tokenizedLines.map((tokens, lIdx) =>
+          tokens.length === 0 ? (
+            <Text key={`c-${lIdx}`}> </Text>
+          ) : tokens.length === 1 && tokens[0]!.kind === "plain" ? (
+            <Text key={`c-${lIdx}`}>{tokens[0]!.text}</Text>
+          ) : (
+            <Text key={`c-${lIdx}`}>
+              {tokens.map((tok, tIdx) => {
+                const color = syntaxTokenColor(tok.kind, semantic);
+                return color ? (
+                  <Text key={tIdx} color={color}>
+                    {tok.text}
+                  </Text>
+                ) : (
+                  tok.text
+                );
+              })}
+            </Text>
+          ),
+        )}
+      </Box>
+    );
+  }
+
+  if (block.kind === "table") {
+    const formatCell = (cell: string) => formatInlineLineText(cell, inlineLinkOptions);
+    const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, contentWidth, formatCell);
+    if (layout.mode === "cards") {
+      return (
+        <Box flexDirection="column">
+          {layout.lines.map((line, lIdx) =>
+            line.isSpacer ? (
+              <Text key={`tc-${lIdx}`}> </Text>
+            ) : (
+              <Text key={`tc-${lIdx}`}>
+                <Text color={semantic.borderSubtle}>{"▎ "}</Text>
+                {line.header ? (
+                  <>
+                    <Text bold>{line.header}</Text>
+                    <Text color={semantic.textMuted}>{": "}</Text>
+                  </>
+                ) : null}
+                {line.value}
+              </Text>
+            ),
+          )}
+        </Box>
+      );
+    }
+    return (
+      <Box flexDirection="column">
+        {layout.lines.map((line, lIdx) => {
+          if (line.kind === "border") {
+            return (
+              <Text key={`tb-${lIdx}`} color={semantic.borderSubtle}>
+                {line.text}
+              </Text>
+            );
+          }
+          const isHeader = line.kind === "header";
+          return (
+            <Text key={`tr-${lIdx}`}>
+              <Text color={semantic.borderSubtle}>{"│"}</Text>
+              {line.cells.map((cell, cIdx) => (
+                <React.Fragment key={cIdx}>
+                  <Text bold={isHeader}>{` ${cell} `}</Text>
+                  <Text color={semantic.borderSubtle}>{"│"}</Text>
+                </React.Fragment>
+              ))}
+            </Text>
+          );
+        })}
+      </Box>
+    );
+  }
+
+  if (block.lines.length === 1) {
+    return renderInlineLine(block.lines[0]!, `l-${block.id}-0`, inlineLinkOptions, semantic);
+  }
+
+  return (
+    <Box flexDirection="column">
+      {block.lines.map((line, lIdx) => renderInlineLine(line, `l-${block.id}-${lIdx}`, inlineLinkOptions, semantic))}
+    </Box>
+  );
+});
+
 export const FormattedMarkdown = memo(function FormattedMarkdown({
   text,
   linkOptions,
   contentWidth = 78,
+  entryKey,
 }: {
   text: string;
   linkOptions: LinkRenderOptions;
   contentWidth?: number;
+  entryKey?: string;
 }): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
-  const blocks = splitMarkdownBlocks(text);
-  const formatCell = (cell: string) => formatInlineLineText(cell, linkOptions);
+  const parserRef = useRef<{ key: string | undefined; state: IncrementalMarkdownState | null }>({
+    key: entryKey,
+    state: null,
+  });
+  const parsed = useMemo(() => {
+    const prev = parserRef.current.key === entryKey ? parserRef.current.state : null;
+    const next = updateIncrementalMarkdown(prev, text);
+    parserRef.current = { key: entryKey, state: next };
+    return next;
+  }, [entryKey, text]);
 
   return (
     <Box flexDirection="column">
-      {blocks.map((block, bIdx) => {
-        if (block.kind === "code") {
-          const tokenizedLines = tokenizeCodeLines(block.lines, block.lang, colorMode);
-          const langHeader = formatCodeLangHeader(block.lang, Math.max(1, contentWidth - 2));
-          return (
-            <Box
-              key={`b-${bIdx}`}
-              flexDirection="column"
-              borderStyle={CODE_RAIL_BORDER}
-              borderLeft={true}
-              borderTop={false}
-              borderRight={false}
-              borderBottom={false}
-              borderLeftColor={semantic.borderSubtle}
-              paddingLeft={1}
-              marginY={0}
-            >
-              {langHeader ? (
-                <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate">
-                  {langHeader}
-                </Text>
-              ) : null}
-              {tokenizedLines.map((tokens, lIdx) =>
-                tokens.length === 0 ? (
-                  <Text key={`c-${lIdx}`}> </Text>
-                ) : tokens.length === 1 && tokens[0]!.kind === "plain" ? (
-                  <Text key={`c-${lIdx}`}>{tokens[0]!.text}</Text>
-                ) : (
-                  <Text key={`c-${lIdx}`}>
-                    {tokens.map((tok, tIdx) => {
-                      const color = syntaxTokenColor(tok.kind, semantic);
-                      return color ? (
-                        <Text key={tIdx} color={color}>
-                          {tok.text}
-                        </Text>
-                      ) : (
-                        tok.text
-                      );
-                    })}
-                  </Text>
-                ),
-              )}
-            </Box>
-          );
-        }
-
-        if (block.kind === "table") {
-          const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, contentWidth, formatCell);
-          if (layout.mode === "cards") {
-            return (
-              <Box key={`b-${bIdx}`} flexDirection="column">
-                {layout.lines.map((line, lIdx) =>
-                  line.isSpacer ? (
-                    <Text key={`tc-${lIdx}`}> </Text>
-                  ) : (
-                    <Text key={`tc-${lIdx}`}>
-                      <Text color={semantic.borderSubtle}>{"▎ "}</Text>
-                      {line.header ? (
-                        <>
-                          <Text bold>{line.header}</Text>
-                          <Text color={semantic.textMuted}>{": "}</Text>
-                        </>
-                      ) : null}
-                      {line.value}
-                    </Text>
-                  ),
-                )}
-              </Box>
-            );
-          }
-          return (
-            <Box key={`b-${bIdx}`} flexDirection="column">
-              {layout.lines.map((line, lIdx) => {
-                if (line.kind === "border") {
-                  return (
-                    <Text key={`tb-${lIdx}`} color={semantic.borderSubtle}>
-                      {line.text}
-                    </Text>
-                  );
-                }
-                const isHeader = line.kind === "header";
-                return (
-                  <Text key={`tr-${lIdx}`}>
-                    <Text color={semantic.borderSubtle}>{"│"}</Text>
-                    {line.cells.map((cell, cIdx) => (
-                      <React.Fragment key={cIdx}>
-                        <Text bold={isHeader}>{` ${cell} `}</Text>
-                        <Text color={semantic.borderSubtle}>{"│"}</Text>
-                      </React.Fragment>
-                    ))}
-                  </Text>
-                );
-              })}
-            </Box>
-          );
-        }
-
-        return (
-          <Box key={`b-${bIdx}`} flexDirection="column">
-            {block.lines.map((line, lIdx) => renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, semantic))}
-          </Box>
-        );
-      })}
+      {parsed.blocks.map((block) => (
+        <MarkdownBlockView
+          key={`${parsed.generation}-${block.id}`}
+          block={block}
+          contentWidth={contentWidth}
+          workspaceRoot={linkOptions.workspaceRoot}
+          hyperlinksEnabled={linkOptions.hyperlinksEnabled}
+          colorMode={colorMode}
+          semantic={semantic}
+        />
+      ))}
     </Box>
   );
 });
@@ -423,7 +468,14 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         renderedBlocks.push({
           key: item.key,
           kind: "text",
-          node: <FormattedMarkdown text={item.text} linkOptions={linkOptions} contentWidth={blockWidth} />,
+          node: (
+            <FormattedMarkdown
+              text={item.text}
+              linkOptions={linkOptions}
+              contentWidth={blockWidth}
+              entryKey={`${entry.id}:${item.key}`}
+            />
+          ),
         });
       } else if (item.kind === "steps") {
         renderedBlocks.push({
@@ -516,7 +568,14 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
           renderedBlocks.push({
             key: `blk-text-${i}`,
             kind: "text",
-            node: <FormattedMarkdown text={blockText} linkOptions={linkOptions} contentWidth={blockWidth} />,
+            node: (
+              <FormattedMarkdown
+                text={blockText}
+                linkOptions={linkOptions}
+                contentWidth={blockWidth}
+                entryKey={`${entry.id}:blk-text-${i}`}
+              />
+            ),
           });
         }
       } else if (block.kind === "steps") {

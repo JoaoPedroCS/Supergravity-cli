@@ -489,6 +489,23 @@ function splitTextAndTableBlocks(lines: readonly string[]): MarkdownBlock[] {
   return out;
 }
 
+function parseFenceOpen(line: string): { marker: string; indent: RegExp; lang: string } | null {
+  const open = FENCE_RE.exec(line);
+  if (!open) return null;
+  const info = open[3]?.trim() ?? "";
+  if (open[2]!.startsWith("`") && info.includes("`")) return null;
+  return {
+    marker: open[2]!,
+    indent: new RegExp(`^ {0,${open[1]!.length}}`),
+    lang: info,
+  };
+}
+
+function isFenceClose(line: string, marker: string): boolean {
+  const close = FENCE_RE.exec(line);
+  return close !== null && close[3]!.trim() === "" && close[2]!.startsWith(marker);
+}
+
 export function scanFences(text: string): FenceSegment[] {
   const segments: FenceSegment[] = [];
   let prose: string[] = [];
@@ -496,8 +513,7 @@ export function scanFences(text: string): FenceSegment[] {
 
   for (const line of text.split(/\r?\n/)) {
     if (fence) {
-      const close = FENCE_RE.exec(line);
-      if (close && close[3]!.trim() === "" && close[2]!.startsWith(fence.marker)) {
+      if (isFenceClose(line, fence.marker)) {
         segments.push({ kind: "code", lang: fence.lang, lines: fence.lines });
         fence = null;
       } else {
@@ -505,19 +521,13 @@ export function scanFences(text: string): FenceSegment[] {
       }
       continue;
     }
-    const open = FENCE_RE.exec(line);
-    const info = open?.[3]?.trim() ?? "";
-    if (open && !(open[2]!.startsWith("`") && info.includes("`"))) {
+    const open = parseFenceOpen(line);
+    if (open) {
       if (prose.length > 0) {
         segments.push({ kind: "text", lines: prose });
         prose = [];
       }
-      fence = {
-        marker: open[2]!,
-        indent: new RegExp(`^ {0,${open[1]!.length}}`),
-        lang: info,
-        lines: [],
-      };
+      fence = { ...open, lines: [] };
     } else {
       prose.push(line);
     }
@@ -542,7 +552,7 @@ export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
   const blocks = scanFences(text).flatMap((segment) =>
     segment.kind === "code" ? [segment] : splitTextAndTableBlocks(segment.lines),
   );
-  return normalizeTextLines(blocks);
+  return normalizeTextLinesFrom(blocks);
 }
 
 function isParagraphLine(line: string): boolean {
@@ -555,10 +565,20 @@ function isParagraphLine(line: string): boolean {
   );
 }
 
-function normalizeTextLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
+interface NormalizeCarry {
+  spacerPending: boolean;
+  hasOutput: boolean;
+  prevWasParagraph: boolean;
+}
+
+function normalizeTextLinesFrom(
+  blocks: readonly MarkdownBlock[],
+  initial: NormalizeCarry = { spacerPending: false, hasOutput: false, prevWasParagraph: false },
+): MarkdownBlock[] {
   const out: MarkdownBlock[] = [];
   let lines: string[] = [];
-  let spacerPending = false;
+  let spacerPending = initial.spacerPending;
+  let hasOutput = initial.hasOutput;
 
   for (const block of blocks) {
     if (block.kind === "text") {
@@ -571,17 +591,14 @@ function normalizeTextLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
         const isLastLine = block === blocks.at(-1) && index === block.lines.length - 1;
         const setext = isLastLine ? null : SETEXT_UNDERLINE_RE.exec(line);
         const previous = lines.at(-1);
-        const beforePrevious = lines.at(-2);
-        const oneLineParagraph =
-          previous !== undefined &&
-          isParagraphLine(previous) &&
-          (beforePrevious === undefined || !isParagraphLine(beforePrevious));
+        const beforePreviousIsParagraph = lines.length >= 2 ? isParagraphLine(lines.at(-2)!) : initial.prevWasParagraph;
+        const oneLineParagraph = previous !== undefined && isParagraphLine(previous) && !beforePreviousIsParagraph;
         if (setext && !spacerPending && oneLineParagraph) {
           lines.pop();
           line = `${setext[1]!.startsWith("=") ? "#" : "##"} ${previous.trim()}`;
         }
         const needsSpacer = spacerPending || HEADING_RE.test(line);
-        if (needsSpacer && (lines.length > 0 || out.length > 0) && lines.at(-1) !== "") {
+        if (needsSpacer && (lines.length > 0 || hasOutput) && lines.at(-1) !== "") {
           lines.push("");
         }
         spacerPending = false;
@@ -589,14 +606,16 @@ function normalizeTextLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
       }
       continue;
     }
-    if (lines.length > 0 || out.length > 0) {
+    if (lines.length > 0 || hasOutput) {
       lines.push("");
     }
     if (lines.length > 0) {
       out.push({ kind: "text", lines });
       lines = [];
+      hasOutput = true;
     }
     out.push(block);
+    hasOutput = true;
     spacerPending = true;
   }
 
@@ -604,4 +623,240 @@ function normalizeTextLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
     out.push({ kind: "text", lines });
   }
   return out;
+}
+
+export type KeyedMarkdownBlock = MarkdownBlock & { readonly id: number };
+
+export interface IncrementalMarkdownState {
+  readonly source: string;
+  readonly generation: number;
+  readonly committedOffset: number;
+  readonly committedSpacerPending: boolean;
+  readonly committedHasOutput: boolean;
+  readonly committedPrevWasParagraph: boolean;
+  readonly committed: readonly KeyedMarkdownBlock[];
+  readonly nextId: number;
+  readonly tail: readonly KeyedMarkdownBlock[];
+  readonly blocks: readonly KeyedMarkdownBlock[];
+}
+
+interface CompleteLine {
+  text: string;
+  start: number;
+  end: number;
+}
+
+function collectCompleteLines(suffix: string): CompleteLine[] {
+  const lines: CompleteLine[] = [];
+  let pos = 0;
+  while (pos < suffix.length) {
+    const nl = suffix.indexOf("\n", pos);
+    if (nl === -1) break;
+    const lineEnd = nl > pos && suffix.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    lines.push({ text: suffix.slice(pos, lineEnd), start: pos, end: nl + 1 });
+    pos = nl + 1;
+  }
+  return lines;
+}
+
+export function updateIncrementalMarkdown(
+  prev: IncrementalMarkdownState | null,
+  text: string,
+): IncrementalMarkdownState {
+  if (prev !== null && text === prev.source) {
+    return prev;
+  }
+
+  const isAppend = prev !== null && text.length > prev.source.length && text.startsWith(prev.source);
+  const generation = prev === null ? 0 : isAppend ? prev.generation : prev.generation + 1;
+  const baseCommitted = isAppend ? prev.committed : [];
+  let committedOffset = isAppend ? prev.committedOffset : 0;
+  let spacerPending = isAppend ? prev.committedSpacerPending : false;
+  let hasOutput = isAppend ? prev.committedHasOutput : false;
+  let prevWasParagraph = isAppend ? prev.committedPrevWasParagraph : false;
+  let nextId = isAppend ? prev.nextId : 0;
+
+  const suffix = text.slice(committedOffset);
+  const completeLines = collectCompleteLines(suffix);
+  const totalComplete = completeLines.length;
+
+  let nextCommitted: KeyedMarkdownBlock[] | null = null;
+  let pendingLines: string[] = [];
+  let advanceRel = 0;
+
+  const pushCommitted = (block: MarkdownBlock): void => {
+    if (nextCommitted === null) nextCommitted = baseCommitted.slice();
+    nextCommitted.push({ ...block, id: nextId++ });
+    hasOutput = true;
+  };
+
+  const flushPendingLines = (): void => {
+    if (pendingLines.length > 0) {
+      pushCommitted({ kind: "text", lines: pendingLines });
+      pendingLines = [];
+    }
+  };
+
+  const commitPendingBeforeStop = (stopRel: number): void => {
+    if (pendingLines.length > 0) {
+      const lastIsPara = isParagraphLine(pendingLines.at(-1)!);
+      flushPendingLines();
+      prevWasParagraph = !spacerPending && lastIsPara;
+    }
+    advanceRel = stopRel;
+  };
+
+  let i = 0;
+  while (i < totalComplete) {
+    const raw = completeLines[i]!;
+
+    const fenceOpen = parseFenceOpen(raw.text);
+    if (fenceOpen !== null) {
+      let closeIdx = -1;
+      for (let j = i + 1; j < totalComplete; j += 1) {
+        if (isFenceClose(completeLines[j]!.text, fenceOpen.marker)) {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx === -1) {
+        commitPendingBeforeStop(raw.start);
+        break;
+      }
+      if (pendingLines.length > 0 || hasOutput) {
+        pendingLines.push("");
+      }
+      flushPendingLines();
+      const codeLines: string[] = [];
+      for (let j = i + 1; j < closeIdx; j += 1) {
+        codeLines.push(completeLines[j]!.text.replace(fenceOpen.indent, ""));
+      }
+      pushCommitted({ kind: "code", lang: fenceOpen.lang, lines: codeLines });
+      spacerPending = true;
+      prevWasParagraph = false;
+      advanceRel = completeLines[closeIdx]!.end;
+      i = closeIdx + 1;
+      continue;
+    }
+
+    const headerCells = parseTableRowCells(raw.text);
+    if (headerCells !== null) {
+      if (i + 1 >= totalComplete) {
+        commitPendingBeforeStop(raw.start);
+        break;
+      }
+      const alignments = parseTableSeparator(completeLines[i + 1]!.text, headerCells.length);
+      if (alignments !== null) {
+        const rows: string[][] = [];
+        let j = i + 2;
+        while (j < totalComplete) {
+          const rowText = completeLines[j]!.text;
+          if (rowText.trim().length === 0 || parseFenceOpen(rowText) !== null) break;
+          const cells = parseTableRowCells(rowText);
+          if (!cells) break;
+          rows.push(Array.from({ length: headerCells.length }, (_, idx) => cells[idx] ?? ""));
+          j += 1;
+        }
+        if (j === totalComplete) {
+          commitPendingBeforeStop(raw.start);
+          break;
+        }
+        if (pendingLines.length > 0 || hasOutput) {
+          pendingLines.push("");
+        }
+        flushPendingLines();
+        pushCommitted({ kind: "table", headers: headerCells, alignments, rows });
+        spacerPending = true;
+        prevWasParagraph = false;
+        advanceRel = completeLines[j - 1]!.end;
+        i = j;
+        continue;
+      }
+    }
+
+    if (raw.text.trim().length === 0) {
+      flushPendingLines();
+      spacerPending = true;
+      prevWasParagraph = false;
+      advanceRel = raw.end;
+      i += 1;
+      continue;
+    }
+
+    let line = raw.text;
+    const setext = SETEXT_UNDERLINE_RE.exec(line);
+    const previous = pendingLines.at(-1);
+    const beforePreviousIsParagraph =
+      pendingLines.length >= 2 ? isParagraphLine(pendingLines.at(-2)!) : prevWasParagraph;
+    const prevOneLineParagraph = previous !== undefined && isParagraphLine(previous) && !beforePreviousIsParagraph;
+    if (setext && !spacerPending && prevOneLineParagraph) {
+      pendingLines.pop();
+      line = `${setext[1]!.startsWith("=") ? "#" : "##"} ${previous.trim()}`;
+    }
+
+    const lineIsPara = isParagraphLine(line);
+    const prevLineIsPara = spacerPending
+      ? false
+      : pendingLines.length > 0
+        ? isParagraphLine(pendingLines.at(-1)!)
+        : prevWasParagraph;
+    if (lineIsPara && !prevLineIsPara && i + 1 === totalComplete) {
+      commitPendingBeforeStop(raw.start);
+      break;
+    }
+
+    if (HEADING_RE.test(line) && pendingLines.length > 0 && pendingLines.at(-1) !== "") {
+      flushPendingLines();
+      prevWasParagraph = false;
+    }
+
+    const needsSpacer = spacerPending || HEADING_RE.test(line);
+    if (needsSpacer && (pendingLines.length > 0 || hasOutput) && pendingLines.at(-1) !== "") {
+      pendingLines.push("");
+    }
+    spacerPending = false;
+    pendingLines.push(line);
+    i += 1;
+
+    if (i === totalComplete) {
+      const lastIsPara = isParagraphLine(pendingLines.at(-1)!);
+      flushPendingLines();
+      prevWasParagraph = lastIsPara;
+      advanceRel = raw.end;
+    }
+  }
+
+  committedOffset += advanceRel;
+  const committed = nextCommitted ?? baseCommitted;
+
+  const tailSource = text.slice(committedOffset);
+  let tail: KeyedMarkdownBlock[];
+  if (tailSource.length === 0) {
+    tail = [];
+  } else {
+    const rawTailBlocks = scanFences(tailSource).flatMap((segment) =>
+      segment.kind === "code" ? [segment] : splitTextAndTableBlocks(segment.lines),
+    );
+    const normalizedTail = normalizeTextLinesFrom(rawTailBlocks, {
+      spacerPending,
+      hasOutput,
+      prevWasParagraph,
+    });
+    tail = normalizedTail.map((block, idx) => ({ ...block, id: nextId + idx }));
+  }
+
+  const blocks = tail.length === 0 ? committed : committed.length === 0 ? tail : [...committed, ...tail];
+
+  return {
+    source: text,
+    generation,
+    committedOffset,
+    committedSpacerPending: spacerPending,
+    committedHasOutput: hasOutput,
+    committedPrevWasParagraph: prevWasParagraph,
+    committed,
+    nextId,
+    tail,
+    blocks,
+  };
 }

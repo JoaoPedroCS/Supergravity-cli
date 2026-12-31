@@ -16,6 +16,9 @@ import {
   formatInlineLineText,
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
+  updateIncrementalMarkdown,
+  type IncrementalMarkdownState,
+  type MarkdownBlock,
 } from "./chat-markdown.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
 import type { ViewportLine } from "./chat-selection-model.js";
@@ -29,6 +32,105 @@ export const VIRTUAL_OVERSCAN_ENTRIES = 2;
 
 export type EntryHeightCache = WeakMap<TranscriptEntry, Map<string, number>>;
 
+interface MarkdownEstimateSlot {
+  state: IncrementalMarkdownState;
+  layoutKey: string;
+  committedCount: number;
+  committedRows: number;
+}
+
+export interface MarkdownEstimateCache {
+  estimate(
+    cacheKey: string,
+    text: string,
+    innerWidth: number,
+    options: Pick<EstimateEntryOptions, "workspaceRoot" | "hyperlinksEnabled">,
+  ): number;
+  clear(): void;
+}
+
+const MAX_MARKDOWN_ESTIMATE_SLOTS = 64;
+
+function estimateMarkdownBlockRows(
+  block: MarkdownBlock,
+  innerWidth: number,
+  linkOpts: { workspaceRoot?: string; hyperlinksEnabled: boolean },
+): number {
+  if (block.kind === "code") {
+    const codeWidth = Math.max(1, innerWidth - 2);
+    let rows = formatCodeLangHeader(block.lang, codeWidth).length > 0 ? 1 : 0;
+    for (const line of block.lines) {
+      rows += wrapTextInkCompat(line, codeWidth).length;
+    }
+    return rows;
+  }
+
+  if (block.kind === "table") {
+    const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, innerWidth, (cell) =>
+      formatInlineLineText(cell, linkOpts),
+    );
+    return layout.totalRows;
+  }
+
+  let rows = 0;
+  for (const line of block.lines) {
+    const visible = formatInlineLineText(line, linkOpts);
+    rows += visible.length === 0 ? 1 : wrapTextInkCompat(visible, innerWidth).length;
+  }
+  return rows;
+}
+
+export function createMarkdownEstimateCache(): MarkdownEstimateCache {
+  const slots = new Map<string, MarkdownEstimateSlot>();
+
+  return {
+    estimate(cacheKey, text, innerWidth, options) {
+      const linkOpts = {
+        workspaceRoot: options.workspaceRoot,
+        hyperlinksEnabled: Boolean(options.hyperlinksEnabled),
+      };
+      const layoutKey = `${innerWidth}:${linkOpts.hyperlinksEnabled ? 1 : 0}:${linkOpts.workspaceRoot ?? ""}`;
+      const prev = slots.get(cacheKey);
+      const nextState = updateIncrementalMarkdown(prev?.state ?? null, text);
+
+      const canReuse =
+        prev !== undefined &&
+        prev.layoutKey === layoutKey &&
+        prev.state.generation === nextState.generation &&
+        nextState.committed.length >= prev.committedCount;
+
+      let committedRows = canReuse ? prev.committedRows : 0;
+      const startIdx = canReuse ? prev.committedCount : 0;
+      for (let i = startIdx; i < nextState.committed.length; i += 1) {
+        committedRows += estimateMarkdownBlockRows(nextState.committed[i]!, innerWidth, linkOpts);
+      }
+
+      let tailRows = 0;
+      for (const block of nextState.tail) {
+        tailRows += estimateMarkdownBlockRows(block, innerWidth, linkOpts);
+      }
+
+      if (prev !== undefined) slots.delete(cacheKey);
+      slots.set(cacheKey, {
+        state: nextState,
+        layoutKey,
+        committedCount: nextState.committed.length,
+        committedRows,
+      });
+      while (slots.size > MAX_MARKDOWN_ESTIMATE_SLOTS) {
+        const oldest = slots.keys().next().value;
+        if (oldest === undefined) break;
+        slots.delete(oldest);
+      }
+
+      return committedRows + tailRows;
+    },
+    clear() {
+      slots.clear();
+    },
+  };
+}
+
 export interface EstimateEntryOptions {
   chatDetail: ChatDetail;
   fileIcons: FileIconMode;
@@ -36,6 +138,7 @@ export interface EstimateEntryOptions {
   workspaceRoot?: string;
   hyperlinksEnabled?: boolean;
   transcriptExpanded?: boolean;
+  markdownCache?: MarkdownEstimateCache;
 }
 
 export interface VirtualWindowParams {
@@ -47,6 +150,7 @@ export interface VirtualWindowParams {
   fileIcons: FileIconMode;
   holdLastEntry: boolean;
   cache: EntryHeightCache;
+  markdownCache?: MarkdownEstimateCache;
   workspaceRoot?: string;
   hyperlinksEnabled?: boolean;
   transcriptExpanded?: boolean;
@@ -66,39 +170,21 @@ export interface VirtualWindow {
 function estimateMarkdownRows(
   text: string,
   innerWidth: number,
-  options: Pick<EstimateEntryOptions, "workspaceRoot" | "hyperlinksEnabled">,
+  options: Pick<EstimateEntryOptions, "workspaceRoot" | "hyperlinksEnabled" | "markdownCache">,
+  cacheKey?: string,
 ): number {
+  if (options.markdownCache && cacheKey !== undefined) {
+    return options.markdownCache.estimate(cacheKey, text, innerWidth, options);
+  }
   const mdBlocks = splitMarkdownBlocks(text);
   const linkOpts = {
     workspaceRoot: options.workspaceRoot,
     hyperlinksEnabled: Boolean(options.hyperlinksEnabled),
   };
   let rows = 0;
-
   for (const block of mdBlocks) {
-    if (block.kind === "code") {
-      const codeWidth = Math.max(1, innerWidth - 2);
-      if (formatCodeLangHeader(block.lang, codeWidth).length > 0) rows += 1;
-      for (const line of block.lines) {
-        rows += wrapTextInkCompat(line, codeWidth).length;
-      }
-      continue;
-    }
-
-    if (block.kind === "table") {
-      const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, innerWidth, (cell) =>
-        formatInlineLineText(cell, linkOpts),
-      );
-      rows += layout.totalRows;
-      continue;
-    }
-
-    for (const line of block.lines) {
-      const visible = formatInlineLineText(line, linkOpts);
-      rows += visible.length === 0 ? 1 : wrapTextInkCompat(visible, innerWidth).length;
-    }
+    rows += estimateMarkdownBlockRows(block, innerWidth, linkOpts);
   }
-
   return rows;
 }
 
@@ -184,7 +270,7 @@ export function estimateEntryRows(entry: TranscriptEntry, width: number, options
       } else if (item.kind === "text") {
         blocks.push({
           kind: "text",
-          rows: estimateMarkdownRows(item.text, innerWidth, options),
+          rows: estimateMarkdownRows(item.text, innerWidth, options, `${entry.id}:${item.key}`),
         });
       } else if (item.kind === "steps") {
         blocks.push({
@@ -220,7 +306,7 @@ export function estimateEntryRows(entry: TranscriptEntry, width: number, options
         if (blockText.length > 0) {
           blocks.push({
             kind: "text",
-            rows: estimateMarkdownRows(blockText, innerWidth, options),
+            rows: estimateMarkdownRows(blockText, innerWidth, options, `${entry.id}:blk-text-${i}`),
           });
         }
       } else if (block.kind === "steps") {
@@ -326,6 +412,7 @@ function entryOptions(entry: TranscriptEntry, last: boolean, params: RowParams):
     workspaceRoot: params.workspaceRoot,
     hyperlinksEnabled: params.hyperlinksEnabled,
     transcriptExpanded: params.expansionOverrides?.get(entry.id) ?? params.transcriptExpanded,
+    markdownCache: params.markdownCache,
   };
 }
 
