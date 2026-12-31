@@ -2448,6 +2448,76 @@ describe("tool result text", () => {
     expect(resultSurrogateCall.resultText).not.toMatch(LONE_SURROGATE);
     expect(resultSurrogateCall.resultText!.endsWith("z".repeat(2_047))).toBe(true);
     expect(resultSurrogateCall.resultTextCut).toBe(2_048);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-huge-fields",
+      name: "invoke_subagent",
+      title: "t".repeat(1_000_000),
+      status: "in_progress",
+      rawInput: {
+        Role: "r".repeat(1_000_000),
+        toolSummary: "s".repeat(1_000_000),
+      },
+    });
+    const hugeFieldsCall = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-huge-fields")!;
+    expect(hugeFieldsCall.rawInput).toBeUndefined();
+    expect(hugeFieldsCall.rawInputOmitted).toBe(true);
+    expect(hugeFieldsCall.title.length).toBeLessThanOrEqual(4096);
+    expect(hugeFieldsCall.summary!.length).toBeLessThanOrEqual(4096);
+    expect(hugeFieldsCall.subagent!.role.length).toBeLessThanOrEqual(4096);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-late-surrogate",
+      status: "in_progress",
+      rawInput: {
+        Role: `${"a".repeat(4095)}😀`,
+        toolSummary: `${"b".repeat(4095)}😀`,
+        padding: "p".repeat(70_000),
+      },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-late-surrogate",
+      name: "invoke_subagent",
+      status: "completed",
+    });
+    const lateSurrogate = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-late-surrogate")!;
+    expect(lateSurrogate.rawInputOmitted).toBe(true);
+    expect(lateSurrogate.subagent).toEqual({ role: "a".repeat(4095) });
+    expect(lateSurrogate.subagent!.role).not.toMatch(LONE_SURROGATE);
+    expect(lateSurrogate.summary).toBe("b".repeat(4095));
+    expect(lateSurrogate.summary).not.toMatch(LONE_SURROGATE);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-late-action-surrogate",
+      status: "in_progress",
+      rawInput: {
+        action: `${"c".repeat(63)}😀`,
+        Role: "\u202e".repeat(4096),
+        padding: "p".repeat(70_000),
+      },
+    });
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-late-action-surrogate",
+      name: "swarm",
+      status: "completed",
+    });
+    const lateAction = store
+      .getSession(sid("s-big"))!
+      .activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-late-action-surrogate")!;
+    expect(lateAction.subagent).toBeUndefined();
+    expect(lateAction.subagentHints?.action).toBe("c".repeat(63));
+    expect(lateAction.subagentHints?.action).not.toMatch(LONE_SURROGATE);
+    expect(lateAction.subagentHints?.role!.length).toBeLessThanOrEqual(4096);
+    expect(lateAction.subagentHints?.role!.endsWith("\\u202e")).toBe(true);
     expect(resultSurrogateCall.resultText!.slice(resultSurrogateCall.resultTextCut!)).toBe("z".repeat(2_047));
   });
 });

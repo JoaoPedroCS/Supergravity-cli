@@ -1,11 +1,7 @@
 import type { TaskStep, ToolCallDiff, ToolCallKind, ToolCallRecord, ToolCallStatus } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
-import {
-  cleanTranscriptText,
-  createTerminalControlScanner,
-  revealHiddenFormat,
-} from "../util/terminal-text.js";
+import { createTerminalControlScanner, revealHiddenFormat, type HiddenFormatScope } from "../util/terminal-text.js";
 import { extractQuestions } from "./ask-question.js";
 import { parseStepList, sanitizeSteps } from "./task-steps.js";
 
@@ -111,6 +107,8 @@ const MAX_RAW_DIFF_CHARS = 64_000;
 const MAX_PRECOMPUTED_DIFF_OPS = 250;
 
 const MAX_RESULT_TEXT_CHARS = 4096;
+const MAX_TOOL_FIELD_CHARS = 4096;
+const MAX_SUBAGENT_ACTION_CHARS = 64;
 const PREAMBLE_MARGIN = 256;
 
 export interface BoundedText {
@@ -254,13 +252,7 @@ function stripHead(
   return { text: parts.join(""), whole: pos >= raw.length, endPos: pos };
 }
 
-function stripLineTail(
-  raw: string,
-  lineStart: number,
-  lineEnd: number,
-  need: number,
-  normalizeCr: boolean,
-): string {
+function stripLineTail(raw: string, lineStart: number, lineEnd: number, need: number, normalizeCr: boolean): string {
   const re = createTerminalControlScanner({ keepLayout: true, normalizeCr });
   re.lastIndex = lineStart;
   let prev = "";
@@ -350,14 +342,14 @@ function hasNonWhitespaceAfter(raw: string, startPos: number, normalizeCr: boole
   return false;
 }
 
-function revealHeadWithin(text: string, limit: number): string {
+function revealHeadWithin(text: string, limit: number, scope: HiddenFormatScope = "all"): string {
   if (limit <= 0 || text.length === 0) return "";
   let sliceEnd = Math.min(text.length, limit);
   if (sliceEnd < text.length && sliceEnd > 0 && isHighSurrogate(text.charCodeAt(sliceEnd - 1))) {
     sliceEnd -= 1;
   }
   const candidate = text.slice(0, sliceEnd);
-  const revealed = revealHiddenFormat(candidate, "all");
+  const revealed = revealHiddenFormat(candidate, scope);
   if (revealed.length <= limit) return revealed;
 
   let out = "";
@@ -365,12 +357,27 @@ function revealHeadWithin(text: string, limit: number): string {
     const code = candidate.charCodeAt(i);
     const step =
       isHighSurrogate(code) && i + 1 < candidate.length && isLowSurrogate(candidate.charCodeAt(i + 1)) ? 2 : 1;
-    const piece = revealHiddenFormat(candidate.slice(i, i + step), "all");
+    const piece = revealHiddenFormat(candidate.slice(i, i + step), scope);
     if (out.length + piece.length > limit) break;
     out += piece;
     i += step;
   }
   return out;
+}
+
+function sliceHeadSurrogateSafe(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  let end = limit;
+  if (end > 0 && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) {
+    end -= 1;
+  }
+  return detachString(text.slice(0, end));
+}
+
+function boundDisplayField(raw: string, cap = MAX_TOOL_FIELD_CHARS, scope: HiddenFormatScope = "prose"): string {
+  const head = stripHead(raw, cap, { keepLayout: false, normalizeCr: false });
+  const bounded = revealHeadWithin(head.text, cap, scope);
+  return raw.length > cap || bounded !== raw ? detachString(bounded) : bounded;
 }
 
 function revealTailWithin(text: string, limit: number): string {
@@ -441,7 +448,7 @@ function parseToolDiffs(content: unknown): {
     if (isRecord(item) && item.type === "diff") {
       const rawPath = nonEmptyString(item.path);
       if (!rawPath) continue;
-      const p = cleanTranscriptText(rawPath);
+      const p = boundDisplayField(rawPath, MAX_TOOL_FIELD_CHARS, "all");
       if (!paths.includes(p)) paths.push(p);
       if (typeof item.newText === "string") {
         const oldText = typeof item.oldText === "string" ? item.oldText : null;
@@ -475,7 +482,6 @@ function parseToolDiffs(content: unknown): {
 }
 
 const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set(["invoke_subagent", "run_workflow", "swarm"]);
-const MAX_SUBAGENT_HINT_CHARS = 4096;
 
 function extractSubagentHints(update: Record<string, unknown>): { role?: string; action?: string } | undefined {
   const args = toolInputRecords(undefined, update)[0];
@@ -486,11 +492,8 @@ function extractSubagentHints(update: Record<string, unknown>): { role?: string;
     nonEmptyString(args.name) ??
     nonEmptyString(args.toolSummary);
   const rawAction = typeof args.action === "string" ? args.action : undefined;
-  const role =
-    rawRole !== undefined
-      ? detachString(cleanTranscriptText(rawRole.slice(0, MAX_SUBAGENT_HINT_CHARS), { scope: "prose" }))
-      : undefined;
-  const action = rawAction !== undefined ? detachString(rawAction.slice(0, 64)) : undefined;
+  const role = rawRole !== undefined ? boundDisplayField(rawRole, MAX_TOOL_FIELD_CHARS, "prose") : undefined;
+  const action = rawAction !== undefined ? sliceHeadSurrogateSafe(rawAction, MAX_SUBAGENT_ACTION_CHARS) : undefined;
   if (role === undefined && action === undefined) return undefined;
   return {
     ...(role !== undefined ? { role } : {}),
@@ -546,11 +549,12 @@ function extractStepsFromUpdate(update: Record<string, unknown>): TaskStep[] | u
 export function parseToolCall(update: Record<string, unknown>, existing?: ToolCallRecord): ToolCallRecord {
   const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : (existing?.toolCallId ?? "");
   const name = typeof update.name === "string" ? update.name : (existing?.name ?? "");
-  const rawTitle = typeof update.title === "string" ? cleanTranscriptText(update.title, { scope: "prose" }) : undefined;
+  const rawTitle =
+    typeof update.title === "string" ? boundDisplayField(update.title, MAX_TOOL_FIELD_CHARS, "prose") : undefined;
   const title =
     rawTitle ??
     existing?.title ??
-    (typeof update.name === "string" ? cleanTranscriptText(update.name, { scope: "all" }) : "");
+    (typeof update.name === "string" ? boundDisplayField(update.name, MAX_TOOL_FIELD_CHARS, "all") : "");
   const hasInputPayload = update.args !== undefined || update.rawInput !== undefined;
   const isAskQuestion = name === "ask_question" || (name === "" && title === "ask_question");
   const questions =
@@ -561,7 +565,8 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
     typeof update.kind === "string" && TOOL_KINDS.has(update.kind) ? (update.kind as ToolCallKind) : existing?.kind;
   const rawSummary = parseSummary(update);
   const summary =
-    (rawSummary !== undefined ? cleanTranscriptText(rawSummary, { scope: "prose" }) : undefined) ?? existing?.summary;
+    (rawSummary !== undefined ? boundDisplayField(rawSummary, MAX_TOOL_FIELD_CHARS, "prose") : undefined) ??
+    existing?.summary;
   const rawCommand = parseCommand(update);
   const parsedCommand = rawCommand !== undefined ? boundToolCommandText(rawCommand) : undefined;
   const command = parsedCommand !== undefined ? parsedCommand.text : existing?.command;
@@ -616,7 +621,7 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
         );
   const subagent =
     rawSubagent !== null && rawSubagent !== undefined
-      ? { role: cleanTranscriptText(rawSubagent.role, { scope: "prose" }) }
+      ? { role: boundDisplayField(rawSubagent.role, MAX_TOOL_FIELD_CHARS, "prose") }
       : undefined;
 
   let rawInput: unknown;
