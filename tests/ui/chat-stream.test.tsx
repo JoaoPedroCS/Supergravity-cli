@@ -1631,6 +1631,30 @@ describe("virtual rows and height estimates", () => {
       props: { chatDetail: "balanced" as const },
       copied: /Thought[\s\S]*Done\.[\s\S]*Explored 1 file \(a\.ts\)[\s\S]*Ran 1 command \(npm test\)/,
     },
+    {
+      name: "expanded checklist with empty steps block omitted",
+      entry: assistantEntry({
+        id: "exp-steps",
+        text: "Finished.",
+        blocks: [
+          { kind: "thought", text: "Checking plan" },
+          { kind: "steps", steps: [] },
+          {
+            kind: "steps",
+            steps: Array.from({ length: 14 }, (_, idx) => ({
+              title: `Task ${idx + 1}`,
+              status: idx < 3 ? ("done" as const) : idx === 3 ? ("in_progress" as const) : ("pending" as const),
+            })),
+          },
+          { kind: "text", text: "Finished." },
+        ],
+        toolCalls: [readCall, execCall],
+      }),
+      width: 60,
+      extra: { chatDetail: "detailed", transcriptExpanded: true },
+      props: { chatDetail: "detailed" as const, transcriptExpanded: true },
+      copied: /Tasks 3\/14[\s\S]*Task 4[\s\S]*Finished\./,
+    },
   ])(
     "unmounted rows match the mounted render: $name",
     async ({ entry, width, extra, props, copied, notCopied, alsoShown }) => {

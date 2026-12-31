@@ -1,14 +1,11 @@
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
-import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
+import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import {
   computeUserBubbleMaxWidth,
+  entryGutter,
   formatMessageTime,
   FROZEN_CHECKLIST_ROWS,
-  isHiddenToolCall,
-  summarizeToolActivity,
-  entryGutter,
   systemGutter,
-  type ToolActivitySummary,
   userBubbleText,
 } from "./ChatEntryView.js";
 import {
@@ -20,12 +17,12 @@ import {
   type IncrementalMarkdownState,
   type MarkdownBlock,
 } from "./chat-markdown.js";
-import { layoutMarkdownTable } from "./markdown-table.js";
 import type { ViewportLine } from "./chat-selection-model.js";
 import { wrapTextInkCompat } from "./chat-selection-paint.js";
+import { buildEntryRenderPlan, type ToolActivitySummary } from "./entry-render-plan.js";
+import { layoutMarkdownTable } from "./markdown-table.js";
+import { checklistWindow, formatChecklistSummary } from "./TaskChecklist.js";
 import { TOOL_STATUS_ICONS, toolCallPlainLines } from "./ToolCallRow.js";
-import { formatChecklistSummary } from "./TaskChecklist.js";
-import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
 export const VIRTUALIZATION_MIN_ENTRIES = 13;
 export const VIRTUAL_OVERSCAN_ENTRIES = 2;
@@ -210,6 +207,22 @@ function toolRowLines(
   });
 }
 
+function expandedStepsPlainLines(steps: TaskStep[]): string[] {
+  const { start: hidden, end } = checklistWindow(steps, FROZEN_CHECKLIST_ROWS);
+  const later = steps.length - end;
+  const lines = [formatChecklistSummary(steps)];
+  if (hidden > 0) {
+    lines.push(`⋮ ${hidden} earlier`);
+  }
+  for (const step of steps.slice(hidden, end)) {
+    lines.push(step.title);
+  }
+  if (later > 0) {
+    lines.push(`⋮ ${later} more`);
+  }
+  return lines;
+}
+
 export function estimateEntryRows(entry: TranscriptEntry, width: number, options: EstimateEntryOptions): number {
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
 
@@ -231,124 +244,51 @@ export function estimateEntryRows(entry: TranscriptEntry, width: number, options
 
   const innerWidth = Math.max(1, safeWidth - 2);
   const thoughtWidth = Math.max(1, innerWidth - 2);
-  const toolMap = new Map(entry.toolCalls.map((tc) => [tc.toolCallId, tc]));
-
-  let lastTextBlockIdx = -1;
-  for (let i = entry.blocks.length - 1; i >= 0; i -= 1) {
-    if (entry.blocks[i]?.kind === "text") {
-      lastTextBlockIdx = i;
-      break;
-    }
-  }
-
   const expanded = Boolean(options.transcriptExpanded);
-  const isMinimal = !entry.local && !expanded && options.chatDetail === "minimal";
-  const isBalanced = !entry.local && !expanded && options.chatDetail === "balanced";
-  const blocks: Array<{ kind: "thought" | "text" | "steps" | "tool_call"; rows: number }> = [];
-
-  if (isBalanced) {
-    const balancedItems = buildBalancedRenderItems(entry, {
-      isStreaming: false,
-      stripChoices: options.stripChoices,
-    });
-    for (const item of balancedItems) {
-      if (item.kind === "thought_summary") {
-        blocks.push({
-          kind: "thought",
-          rows: wrapTextInkCompat(item.label, innerWidth).length,
-        });
-      } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
-        blocks.push({
-          kind: "tool_call",
-          rows: wrapTextInkCompat(item.summary, innerWidth).length,
-        });
-      } else if (item.kind === "tool_call") {
-        blocks.push({
-          kind: "tool_call",
-          rows: toolRowLines(item.toolCall, innerWidth, options).length,
-        });
-      } else if (item.kind === "text") {
-        blocks.push({
-          kind: "text",
-          rows: estimateMarkdownRows(item.text, innerWidth, options, `${entry.id}:${item.key}`),
-        });
-      } else if (item.kind === "steps") {
-        blocks.push({
-          kind: "steps",
-          rows: item.steps.length === 0 ? 0 : 1,
-        });
-      }
-    }
-  } else {
-    if (isMinimal) {
-      const summary = summarizeToolActivity(entry.toolCalls);
-      if (summary) {
-        blocks.push({ kind: "tool_call", rows: minimalSummaryLines(summary, innerWidth).length });
-      }
-    }
-
-    for (let i = 0; i < entry.blocks.length; i += 1) {
-      const block = entry.blocks[i]!;
-      if (block.kind === "thought") {
-        const trimmed = block.text.trim();
-        if (trimmed.length > 0 && !isMinimal) {
-          let rows = wrapTextInkCompat(finishedThoughtLabel(block), innerWidth).length;
-          for (const line of trimmed.split(/\r?\n/)) {
-            if (line.length > 0) {
-              rows += wrapTextInkCompat(line, thoughtWidth).length;
-            }
-          }
-          blocks.push({ kind: "thought", rows });
-        }
-      } else if (block.kind === "text") {
-        const blockText =
-          options.stripChoices && i === lastTextBlockIdx ? stripTrailingNumberedChoices(block.text) : block.text;
-        if (blockText.length > 0) {
-          blocks.push({
-            kind: "text",
-            rows: estimateMarkdownRows(blockText, innerWidth, options, `${entry.id}:blk-text-${i}`),
-          });
-        }
-      } else if (block.kind === "steps") {
-        blocks.push({
-          kind: "steps",
-          rows: block.steps.length === 0 ? 0 : expanded ? Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1) : 1,
-        });
-      } else if (block.kind === "tool_call" && !isMinimal) {
-        const tc = toolMap.get(block.toolCallId);
-        if (tc && !isHiddenToolCall(tc)) {
-          blocks.push({
-            kind: "tool_call",
-            rows: toolRowLines(tc, innerWidth, options).length,
-          });
-        }
-      }
-    }
-
-    if (!isMinimal) {
-      const placedToolCallIds = new Set(
-        entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
-      );
-      for (const tc of entry.toolCalls) {
-        if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
-          blocks.push({
-            kind: "tool_call",
-            rows: toolRowLines(tc, innerWidth, options).length,
-          });
-        }
-      }
-    }
-  }
+  const plan = buildEntryRenderPlan(entry, {
+    chatDetail: options.chatDetail,
+    stripChoices: options.stripChoices,
+    transcriptExpanded: expanded,
+    isStreaming: false,
+  });
 
   let contentRows = 0;
-  for (let idx = 0; idx < blocks.length; idx += 1) {
-    const item = blocks[idx]!;
-    const prev = idx > 0 ? blocks[idx - 1] : undefined;
-    const needsGap = prev !== undefined && !(prev.kind === "tool_call" && item.kind === "tool_call");
-    if (needsGap) {
-      contentRows += 1;
+  for (const item of plan) {
+    if (item.needsGap) contentRows += 1;
+    switch (item.kind) {
+      case "thought": {
+        let rows = wrapTextInkCompat(item.label, innerWidth).length;
+        for (const line of item.thought.split(/\r?\n/)) {
+          if (line.length > 0) {
+            rows += wrapTextInkCompat(line, thoughtWidth).length;
+          }
+        }
+        contentRows += rows;
+        break;
+      }
+      case "thought_summary":
+        contentRows += wrapTextInkCompat(item.label, innerWidth).length;
+        break;
+      case "focused_thinking":
+        contentRows += 1;
+        break;
+      case "tool_summary":
+        contentRows += minimalSummaryLines(item.summary, innerWidth).length;
+        break;
+      case "action_group":
+      case "collapsed_run":
+        contentRows += wrapTextInkCompat(item.summary, innerWidth).length;
+        break;
+      case "tool_call":
+        contentRows += toolRowLines(item.toolCall, innerWidth, options).length;
+        break;
+      case "text":
+        contentRows += estimateMarkdownRows(item.text, innerWidth, options, `${entry.id}:${item.key}`);
+        break;
+      case "steps":
+        contentRows += expanded ? Math.min(FROZEN_CHECKLIST_ROWS, item.steps.length + 1) : 1;
+        break;
     }
-    contentRows += item.rows;
   }
 
   const timestampRows = entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
@@ -585,99 +525,49 @@ function renderEntryPlainLines(entry: TranscriptEntry, width: number, options: E
 
   const innerWidth = Math.max(1, safeWidth - 2);
   const thoughtWidth = Math.max(1, innerWidth - 2);
-  const toolMap = new Map(entry.toolCalls.map((tc) => [tc.toolCallId, tc]));
-  let lastTextBlockIdx = -1;
-  for (let i = entry.blocks.length - 1; i >= 0; i -= 1) {
-    if (entry.blocks[i]?.kind === "text") {
-      lastTextBlockIdx = i;
-      break;
-    }
-  }
-
   const expanded = Boolean(options.transcriptExpanded);
-  const isMinimal = !entry.local && !expanded && options.chatDetail === "minimal";
-  const isBalanced = !entry.local && !expanded && options.chatDetail === "balanced";
-  const blocks: Array<{ kind: "thought" | "text" | "steps" | "tool_call"; lines: string[] }> = [];
-
-  if (isBalanced) {
-    const balancedItems = buildBalancedRenderItems(entry, {
-      isStreaming: false,
-      stripChoices: options.stripChoices,
-    });
-    for (const item of balancedItems) {
-      if (item.kind === "thought_summary") {
-        blocks.push({ kind: "thought", lines: wrapTextInkCompat(item.label, innerWidth) });
-      } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
-        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(item.summary, innerWidth) });
-      } else if (item.kind === "tool_call") {
-        blocks.push({ kind: "tool_call", lines: toolRowLines(item.toolCall, innerWidth, options) });
-      } else if (item.kind === "text") {
-        blocks.push({ kind: "text", lines: extractMarkdownPlainLines(item.text, innerWidth, options) });
-      } else if (item.kind === "steps" && item.steps.length > 0) {
-        blocks.push({ kind: "steps", lines: [formatChecklistSummary(item.steps)] });
-      }
-    }
-  } else {
-    if (isMinimal) {
-      const summary = summarizeToolActivity(entry.toolCalls);
-      if (summary) {
-        blocks.push({ kind: "tool_call", lines: minimalSummaryLines(summary, innerWidth) });
-      }
-    }
-    for (let i = 0; i < entry.blocks.length; i += 1) {
-      const block = entry.blocks[i]!;
-      if (block.kind === "thought") {
-        const trimmed = block.text.trim();
-        if (trimmed.length > 0 && !isMinimal) {
-          const thoughtLines = [...wrapTextInkCompat(finishedThoughtLabel(block), innerWidth)];
-          for (const line of trimmed.split(/\r?\n/)) {
-            if (line.length > 0) {
-              thoughtLines.push(...wrapTextInkCompat(line, thoughtWidth).map((l) => `  ${l}`));
-            }
-          }
-          blocks.push({ kind: "thought", lines: thoughtLines });
-        }
-      } else if (block.kind === "text") {
-        const blockText =
-          options.stripChoices && i === lastTextBlockIdx ? stripTrailingNumberedChoices(block.text) : block.text;
-        if (blockText.length > 0) {
-          blocks.push({
-            kind: "text",
-            lines: extractMarkdownPlainLines(blockText, innerWidth, options),
-          });
-        }
-      } else if (block.kind === "steps" && block.steps.length > 0) {
-        blocks.push({
-          kind: "steps",
-          lines: options.transcriptExpanded ? block.steps.map((s) => s.title) : [formatChecklistSummary(block.steps)],
-        });
-      } else if (block.kind === "tool_call" && !isMinimal) {
-        const tc = toolMap.get(block.toolCallId);
-        if (tc && !isHiddenToolCall(tc)) {
-          blocks.push({ kind: "tool_call", lines: toolRowLines(tc, innerWidth, options) });
-        }
-      }
-    }
-    if (!isMinimal) {
-      const placedToolCallIds = new Set(
-        entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
-      );
-      for (const tc of entry.toolCalls) {
-        if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
-          blocks.push({ kind: "tool_call", lines: toolRowLines(tc, innerWidth, options) });
-        }
-      }
-    }
-  }
+  const plan = buildEntryRenderPlan(entry, {
+    chatDetail: options.chatDetail,
+    stripChoices: options.stripChoices,
+    transcriptExpanded: expanded,
+    isStreaming: false,
+  });
 
   const contentLines: string[] = [];
-  for (let idx = 0; idx < blocks.length; idx += 1) {
-    const item = blocks[idx]!;
-    const prev = idx > 0 ? blocks[idx - 1] : undefined;
-    if (prev !== undefined && !(prev.kind === "tool_call" && item.kind === "tool_call")) {
-      contentLines.push("");
+  for (const item of plan) {
+    if (item.needsGap) contentLines.push("");
+    switch (item.kind) {
+      case "thought":
+        contentLines.push(...wrapTextInkCompat(item.label, innerWidth));
+        for (const line of item.thought.split(/\r?\n/)) {
+          if (line.length > 0) {
+            contentLines.push(...wrapTextInkCompat(line, thoughtWidth).map((l) => `  ${l}`));
+          }
+        }
+        break;
+      case "thought_summary":
+        contentLines.push(...wrapTextInkCompat(item.label, innerWidth));
+        break;
+      case "focused_thinking":
+        contentLines.push(item.label ?? "Thinking…");
+        break;
+      case "tool_summary":
+        contentLines.push(...minimalSummaryLines(item.summary, innerWidth));
+        break;
+      case "action_group":
+      case "collapsed_run":
+        contentLines.push(...wrapTextInkCompat(item.summary, innerWidth));
+        break;
+      case "tool_call":
+        contentLines.push(...toolRowLines(item.toolCall, innerWidth, options));
+        break;
+      case "text":
+        contentLines.push(...extractMarkdownPlainLines(item.text, innerWidth, options));
+        break;
+      case "steps":
+        contentLines.push(...(expanded ? expandedStepsPlainLines(item.steps) : [formatChecklistSummary(item.steps)]));
+        break;
     }
-    contentLines.push(...item.lines);
   }
   if (contentLines.length === 0) {
     contentLines.push("");
