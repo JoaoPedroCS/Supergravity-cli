@@ -42,8 +42,10 @@ const WLI = "wl-paste --no-newline --type image/png";
 const XI = "xclip -selection clipboard -t image/png -o";
 const WLT = "wl-paste --no-newline";
 const XT = "xclip -selection clipboard -o";
+const XST = "xsel --clipboard --output";
 const WLC = "wl-copy";
 const XC = "xclip -selection clipboard";
+const XSW = "xsel --clipboard --input";
 const PNGP = "pngpaste -";
 const OSA = "osascript";
 const PS = "powershell.exe";
@@ -373,6 +375,24 @@ describe("per-platform clipboard matrix", () => {
       value: "fallback text",
     },
     {
+      name: "missing xclip falls back to xsel on X11",
+      platform: "linux",
+      env: X11,
+      kind: "text",
+      run: { xsel: "from xsel" },
+      calls: [XT, XST],
+      value: "from xsel",
+    },
+    {
+      name: "missing wl-paste and xclip falls back to xsel",
+      platform: "linux",
+      env: BOTH,
+      kind: "text",
+      run: { xsel: "fallback xsel" },
+      calls: [WLT, XT, XST],
+      value: "fallback xsel",
+    },
+    {
       name: "empty clipboard",
       platform: "linux",
       env: WL,
@@ -390,7 +410,15 @@ describe("per-platform clipboard matrix", () => {
       calls: [WLT],
       code: "no_content",
     },
-    { name: "no Linux tool", platform: "linux", env: BOTH, kind: "text", run: {}, calls: [WLT, XT], code: "no_tool" },
+    {
+      name: "no Linux tool",
+      platform: "linux",
+      env: BOTH,
+      kind: "text",
+      run: {},
+      calls: [WLT, XT, XST],
+      code: "no_tool",
+    },
     {
       name: "pbpaste",
       platform: "darwin",
@@ -446,14 +474,40 @@ describe("per-platform clipboard matrix", () => {
       calls: [WLC, XC],
       value: "hi",
     },
-    { name: "no Linux tool", platform: "linux", env: BOTH, kind: "write", run: {}, calls: [WLC, XC], code: "no_tool" },
+    {
+      name: "missing xclip falls back to xsel on X11",
+      platform: "linux",
+      env: X11,
+      kind: "write",
+      run: { xsel: OK },
+      calls: [XC, XSW],
+      value: "hi",
+    },
+    {
+      name: "missing wl-copy and xclip falls back to xsel",
+      platform: "linux",
+      env: BOTH,
+      kind: "write",
+      run: { xsel: OK },
+      calls: [WLC, XC, XSW],
+      value: "hi",
+    },
+    {
+      name: "no Linux tool",
+      platform: "linux",
+      env: BOTH,
+      kind: "write",
+      run: {},
+      calls: [WLC, XC, XSW],
+      code: "no_tool",
+    },
     {
       name: "a failing tool surfaces its error",
       platform: "linux",
       env: X11,
       kind: "write",
       run: { xclip: EXIT3 },
-      calls: [XC],
+      calls: [XC, XSW],
       code: "failed",
     },
     {
@@ -507,6 +561,10 @@ describe("per-platform clipboard matrix", () => {
         if (toolPlatform === platform) expect(error.message).toMatch(names!);
         else expect(error.message).not.toMatch(names!);
       }
+      if (platform === "linux") {
+        if (kind === "image") expect(error.message).not.toContain("xsel");
+        else expect(error.message).toContain("xsel");
+      }
     }
   });
 });
@@ -524,6 +582,19 @@ describe("clipboard reads", () => {
     const third = fakeRunners({ "wl-paste": "text", xclip: "text" });
     await readClipboardText({ env: x11Env, run: third.run, platform: "linux" });
     expect(third.calls).toEqual([XT]);
+
+    const xselEnv = { WAYLAND_DISPLAY: "xsel-wayland", DISPLAY: ":10" };
+    const xselText = fakeRunners({ xsel: "hello via xsel" });
+    await expect(readClipboardText({ env: xselEnv, run: xselText.run, platform: "linux" })).resolves.toBe(
+      "hello via xsel",
+    );
+    expect(xselText.calls).toEqual([WLT, XT, XST]);
+
+    const followUpImage = fakeRunners({ xsel: PNG_BYTES });
+    await expect(readClipboardImage({ env: xselEnv, run: followUpImage.run, platform: "linux" })).rejects.toMatchObject(
+      { code: "no_tool" },
+    );
+    expect(followUpImage.calls).toEqual([XI, WLI]);
   });
 
   it.each<{ name: string; platform: NodeJS.Platform; env: NodeJS.ProcessEnv; run: Record<string, Outcome> }>([
@@ -581,6 +652,84 @@ describe("clipboard reads", () => {
     };
     expect(await settle(readClipboardContent({ env: WL, run, platform: "linux" }))).toEqual(expected);
     expect(seen).toEqual(calls);
+  });
+
+  it.each<{
+    name: string;
+    outcomes: Record<string, Outcome>;
+    calls: string[];
+    expected: { value?: unknown; error?: unknown };
+  }>([
+    {
+      name: "image on clipboard in one powershell.exe invocation",
+      outcomes: { [PS]: `IMAGE\n${PNG_B64}` },
+      calls: [PS],
+      expected: { value: { kind: "image", image: PNG_IMAGE } },
+    },
+    {
+      name: "multiline UTF-8 text in one powershell.exe invocation",
+      outcomes: { [PS]: "TEXT\nhello 世界\r\nsecond line\n" },
+      calls: [PS],
+      expected: { value: { kind: "text", text: "hello 世界\r\nsecond line\n" } },
+    },
+    {
+      name: "missing powershell.exe falls back to one pwsh invocation",
+      outcomes: { [PWSH]: "TEXT\npwsh line 1\r\nline 2" },
+      calls: [PS, PWSH],
+      expected: { value: { kind: "text", text: "pwsh line 1\r\nline 2" } },
+    },
+    {
+      name: "empty clipboard tag stops after one invocation",
+      outcomes: { [PS]: "EMPTY\n", [PWSH]: "TEXT\nshould-not-run" },
+      calls: [PS],
+      expected: { error: expect.objectContaining({ code: "no_content" }) },
+    },
+    {
+      name: "blank stdout treated as empty clipboard after one invocation",
+      outcomes: { [PS]: "", [PWSH]: "TEXT\nshould-not-run" },
+      calls: [PS],
+      expected: { error: expect.objectContaining({ code: "no_content" }) },
+    },
+    {
+      name: "malformed tag fails without invoking pwsh",
+      outcomes: { [PS]: "UNKNOWN\nhello", [PWSH]: "TEXT\nshould-not-run" },
+      calls: [PS],
+      expected: { error: expect.objectContaining({ code: "failed" }) },
+    },
+    {
+      name: "non-PNG image payload fails without invoking pwsh",
+      outcomes: { [PS]: `IMAGE\n${Buffer.from("not a png").toString("base64")}` },
+      calls: [PS],
+      expected: { error: expect.objectContaining({ code: "failed" }) },
+    },
+    {
+      name: "decoded image over 20 MiB fails with too_large in one invocation",
+      outcomes: { [PS]: `IMAGE\n${HUGE_PNG.toString("base64")}` },
+      calls: [PS],
+      expected: { error: expect.objectContaining({ code: "too_large" }) },
+    },
+    {
+      name: "maxBuffer error fails with too_large in one invocation",
+      outcomes: { [PS]: MAXBUF, [PWSH]: "TEXT\nshould-not-run" },
+      calls: [PS],
+      expected: { error: expect.objectContaining({ code: "too_large" }) },
+    },
+    {
+      name: "timeout fails in one invocation without falling back to pwsh",
+      outcomes: { [PS]: fail({ killed: true }), [PWSH]: "TEXT\nshould-not-run" },
+      calls: [PS],
+      expected: { error: expect.objectContaining({ code: "failed" }) },
+    },
+    {
+      name: "no PowerShell executable reports no_tool",
+      outcomes: {},
+      calls: [PS, PWSH],
+      expected: { error: expect.objectContaining({ code: "no_tool" }) },
+    },
+  ])("Windows readClipboardContent single tagged probe: $name", async ({ outcomes, calls, expected }) => {
+    const fake = fakeRunners(outcomes);
+    expect(await settle(readClipboardContent({ env: NONE, run: fake.run, platform: "win32" }))).toEqual(expected);
+    expect(fake.calls).toEqual(calls);
   });
 });
 
@@ -689,6 +838,20 @@ describe.runIf(isPosix)("real runners with fake clipboard binaries on PATH", () 
       code: "no_content",
     });
     await expect(writeClipboardText("x", { env: { DISPLAY: ":1" }, platform: "linux" })).rejects.toThrow(/code 3/);
+
+    fs.rmSync(path.join(bin, "xclip"));
+    fake(
+      "xsel",
+      `echo "$@" > "${bin}/xsel.args"\ncase "$*" in *--input*) /bin/cat > "${bin}/xsel.copied" ;; *) printf 'from-xsel' ;; esac`,
+    );
+    await expect(readClipboardText({ env: { DISPLAY: ":2" }, platform: "linux" })).resolves.toBe("from-xsel");
+    expect(read("xsel.args").trim()).toBe("--clipboard --output");
+    await writeClipboardText("xsel ✓", { env: { DISPLAY: ":2" }, platform: "linux" });
+    expect(read("xsel.copied")).toBe("xsel ✓");
+    expect(read("xsel.args").trim()).toBe("--clipboard --input");
+    await expect(readClipboardImage({ env: { DISPLAY: ":2" }, platform: "linux" })).rejects.toMatchObject({
+      code: "no_tool",
+    });
 
     fake("pngpaste", "exit 1");
     fake("osascript", `printf '%s' '${PNG_B64}'`);
