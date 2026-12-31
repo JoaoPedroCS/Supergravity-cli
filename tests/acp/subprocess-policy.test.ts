@@ -697,6 +697,9 @@ describe("resolveAgySpawn (Windows absolute PATH lookup)", () => {
 describe("semver & checkAgyAvailability policy", () => {
   it("compareSemver returns null for unparseable versions so version gates fail closed", () => {
     expect(compareSemver("not-a-version", "1.5.0")).toBeNull();
+    expect(compareSemver("01.5.25", "1.5.0")).toBeNull();
+    expect(compareSemver("1.5.25-01", "1.5.0")).toBeNull();
+    expect(compareSemver("1.5.0-rc.1", "1.5.0")).toBeLessThan(0);
     expect(compareSemver("1.5.25", "1.5.0")).toBeGreaterThan(0);
   });
 

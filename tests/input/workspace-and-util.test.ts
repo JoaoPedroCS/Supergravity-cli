@@ -1258,10 +1258,26 @@ describe("semver", () => {
     expect(compareSemver("1.5.3", "1.5.3")).toBe(0);
     expect(compareSemver("x", "1.0.0")).toBeNull();
     expect(compareSemver("v1.5.20", "1.5.22")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-rc.1", "1.5.0")).toBeLessThan(0);
+    expect(compareSemver("1.5.0", "1.5.0-rc.1")).toBeGreaterThan(0);
+    expect(compareSemver("1.5.0-alpha", "1.5.0-alpha.1")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-alpha.2", "1.5.0-alpha.10")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-alpha.1", "1.5.0-alpha.beta")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-beta.2", "1.5.0-beta.11")).toBeLessThan(0);
+    expect(compareSemver("1.5.0-beta.11", "1.5.0-rc.1")).toBeLessThan(0);
+    expect(compareSemver("1.5.0+build.1", "1.5.0+build.2")).toBe(0);
     expect(parseSemver("v1.5.20")).toEqual([1, 5, 20]);
   });
   it("parses and extracts", () => {
     expect(parseSemver(" 1.2.3-beta")).toEqual([1, 2, 3]);
+    expect(parseSemver("1.5.25-0a")).toEqual([1, 5, 25]);
+    expect(parseSemver("1.5.25-0")).toEqual([1, 5, 25]);
+    expect(parseSemver("1.5.25+001")).toEqual([1, 5, 25]);
+    expect(parseSemver("01.5.25")).toBeNull();
+    expect(parseSemver("1.05.25")).toBeNull();
+    expect(parseSemver("1.5.05")).toBeNull();
+    expect(parseSemver("1.5.25-01")).toBeNull();
+    expect(parseSemver("1.5.25-rc.01")).toBeNull();
     expect(parseSemver("nope")).toBeNull();
     expect(parseSemver("")).toBeNull();
     expect(extractVersion("agy v1.5.22 ok")).toBe("1.5.22");
