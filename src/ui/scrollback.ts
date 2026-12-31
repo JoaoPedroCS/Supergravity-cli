@@ -10,7 +10,7 @@ export const SCROLLBACK_OMISSION_NOTICE = "[… earlier transcript omitted; show
 export const SCROLLBACK_RETURN_PROMPT =
   "— Scrollback view · scroll with your terminal · press Enter, q, or Esc to return —";
 
-const WRITE_CHUNK_CHARS = 16_384;
+const WRITE_CHUNK_BYTES = 16_384;
 const ABORT_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 export interface ScrollbackStdout {
@@ -170,10 +170,22 @@ export function isScrollbackSupported(io: ScrollbackTerminalIo | undefined): boo
   return true;
 }
 
+function nextUtf8ChunkEnd(bytes: Buffer, offset: number, maxBytes: number): number {
+  let end = Math.min(bytes.length, offset + maxBytes);
+  if (end >= bytes.length) return end;
+  while (end > offset && (bytes[end]! & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return end > offset ? end : Math.min(bytes.length, offset + maxBytes);
+}
+
 async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, signal: AbortSignal): Promise<void> {
-  for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_CHARS) {
+  const bytes = Buffer.from(data, "utf8");
+  for (let offset = 0; offset < bytes.length; ) {
     if (signal.aborted) return;
-    const chunk = data.slice(offset, offset + WRITE_CHUNK_CHARS);
+    const end = nextUtf8ChunkEnd(bytes, offset, WRITE_CHUNK_BYTES);
+    const chunk = bytes.subarray(offset, end);
+    offset = end;
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       let writeReturned = false;

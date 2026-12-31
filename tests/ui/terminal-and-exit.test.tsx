@@ -1774,8 +1774,8 @@ describe("scrollback dump", () => {
     const stdout = Object.assign(new EventEmitter(), {
       isTTY: overrides?.stdoutIsTTY ?? true,
       write(chunk: string | Uint8Array, cb?: (err?: Error | null) => void): boolean {
-        const str = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-        writes.push(str);
+        const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+        writes.push(bytes.toString("utf8"));
         if (overrides?.writeError) {
           if (cb) {
             queueMicrotask(() => cb(overrides.writeError));
@@ -1896,8 +1896,9 @@ describe("scrollback dump", () => {
       }
     });
 
+    const boundaryText = `${"a".repeat(16_382)}😀 tail`;
     const pending = showScrollback({
-      text: "line-one\nline-two",
+      text: boundaryText,
       suspendTerminal: suspend as never,
       terminalModes: h.terminalModes,
       io: h.io,
@@ -1907,6 +1908,9 @@ describe("scrollback dump", () => {
       expect(h.writes.join("")).toContain(SCROLLBACK_RETURN_PROMPT);
       expect(h.stdin.isRaw).toBe(true);
     });
+    expect(h.writes.length).toBeGreaterThanOrEqual(2);
+    expect(h.writes.join("")).toContain("😀 tail");
+    expect(h.writes.join("")).not.toContain("\uFFFD");
     expect(h.stdin.listenerCount("data")).toBe(1);
     h.stdin.emit("data", Buffer.from("q"));
 
