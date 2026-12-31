@@ -228,6 +228,53 @@ function stripTail(raw: string, cap: number, maxStripWindow: number, normalizeCr
   }
 }
 
+function revealHeadWithin(text: string, limit: number): string {
+  if (limit <= 0 || text.length === 0) return "";
+  let sliceEnd = Math.min(text.length, limit);
+  if (sliceEnd < text.length && sliceEnd > 0 && isHighSurrogate(text.charCodeAt(sliceEnd - 1))) {
+    sliceEnd -= 1;
+  }
+  const candidate = text.slice(0, sliceEnd);
+  const revealed = revealHiddenFormat(candidate, "all");
+  if (revealed.length <= limit) return revealed;
+
+  let out = "";
+  for (let i = 0; i < candidate.length; ) {
+    const code = candidate.charCodeAt(i);
+    const step =
+      isHighSurrogate(code) && i + 1 < candidate.length && isLowSurrogate(candidate.charCodeAt(i + 1)) ? 2 : 1;
+    const piece = revealHiddenFormat(candidate.slice(i, i + step), "all");
+    if (out.length + piece.length > limit) break;
+    out += piece;
+    i += step;
+  }
+  return out;
+}
+
+function revealTailWithin(text: string, limit: number): string {
+  if (limit <= 0 || text.length === 0) return "";
+  let sliceStart = Math.max(0, text.length - limit);
+  if (sliceStart > 0 && sliceStart < text.length && isLowSurrogate(text.charCodeAt(sliceStart))) {
+    sliceStart += 1;
+  }
+  const candidate = text.slice(sliceStart);
+  const revealed = revealHiddenFormat(candidate, "all");
+  if (revealed.length <= limit) return revealed;
+
+  const parts: string[] = [];
+  let used = 0;
+  for (let i = candidate.length; i > 0; ) {
+    const code = candidate.charCodeAt(i - 1);
+    const step = isLowSurrogate(code) && i >= 2 && isHighSurrogate(candidate.charCodeAt(i - 2)) ? 2 : 1;
+    const piece = revealHiddenFormat(candidate.slice(i - step, i), "all");
+    if (used + piece.length > limit) break;
+    parts.push(piece);
+    used += piece.length;
+    i -= step;
+  }
+  return parts.reverse().join("");
+}
+
 function boundText(
   raw: string,
   cap: number,
@@ -242,14 +289,13 @@ function boundText(
   if (head.whole && headText.length <= cap) {
     if (options.dropBlank && headText.trim().length === 0) return undefined;
     const revealed = revealHiddenFormat(headText, "all");
-    return { text: raw.length > cap || revealed !== raw ? detachString(revealed) : revealed };
+    if (revealed.length <= cap) {
+      return { text: raw.length > cap || revealed !== raw ? detachString(revealed) : revealed };
+    }
   }
-  let first = headText.slice(0, half);
-  if (first.length > 0 && isHighSurrogate(first.charCodeAt(first.length - 1))) first = first.slice(0, -1);
-  let last = head.whole ? headText.slice(-half) : stripTail(raw, half, maxStripWindow, normalizeCr);
-  if (last.length > 0 && isLowSurrogate(last.charCodeAt(0))) last = last.slice(1);
-  first = revealHiddenFormat(first, "all");
-  last = revealHiddenFormat(last, "all");
+  const first = revealHeadWithin(headText, half);
+  const tailSource = head.whole ? headText : stripTail(raw, half, maxStripWindow, normalizeCr);
+  const last = revealTailWithin(tailSource, half);
   return { text: detachString(first + last), cut: first.length };
 }
 

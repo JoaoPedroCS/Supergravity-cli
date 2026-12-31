@@ -2061,8 +2061,8 @@ describe("tool result text", () => {
     ["a hidden mark well before the cut is spelled out", `x\u200by\u202e`, { text: "x\\u200by\\u202e" }],
     [
       "hidden marks on both sides of the cut keep the cut at the real boundary",
-      `\u202e${"a".repeat(2046)}\u202e${"m".repeat(3000)}\u2066${"t".repeat(2046)}\u2066`,
-      { head: "\\u202e", tail: "t\\u2066", cut: 2058, cutStartsWith: "\\u2066t", maxLength: 4096 + 20 },
+      `\u202e${"a".repeat(2036)}\u202e${"m".repeat(3000)}\u2066${"t".repeat(2036)}\u2066`,
+      { head: "\\u202e", tail: "t\\u2066", cut: 2048, cutStartsWith: "\\u2066t", maxLength: 4096 },
     ],
   ])("tool result text bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
@@ -2328,6 +2328,31 @@ describe("tool result text", () => {
     expect(askCall.rawInput).toBeUndefined();
     expect(askCall.rawInputOmitted).toBe(true);
     expect(askCall.questions).toEqual([{ question: "Proceed?", options: ["Yes", "No"] }]);
+
+    store.applySessionUpdate(sid("s-big"), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-bidi",
+      name: "run_command",
+      kind: "execute",
+      status: "completed",
+      rawInput: { CommandLine: "\u202e".repeat(65_536) },
+      rawOutput: { output: "\u202e".repeat(65_536), exit_code: 0 },
+      content: [{ type: "content", content: { type: "text", text: "\u202e".repeat(4096) } }],
+    });
+    const bidiCall = store.getSession(sid("s-big"))!.activeTurn!.toolCalls.find((c) => c.toolCallId === "tc-bidi")!;
+    expect(bidiCall.command!.length).toBeLessThanOrEqual(65_536);
+    expect(bidiCall.commandCut).toBeGreaterThan(0);
+    expect(bidiCall.commandCut).toBeLessThan(bidiCall.command!.length);
+    expect(bidiCall.command!.slice(0, bidiCall.commandCut!).endsWith("\\u202e")).toBe(true);
+    expect(bidiCall.command!.slice(bidiCall.commandCut!).startsWith("\\u202e")).toBe(true);
+    expect(bidiCall.outputText!.length).toBeLessThanOrEqual(65_536);
+    expect(bidiCall.outputTextCut).toBeGreaterThan(0);
+    expect(bidiCall.outputText!.slice(0, bidiCall.outputTextCut!).endsWith("\\u202e")).toBe(true);
+    expect(bidiCall.outputText!.slice(bidiCall.outputTextCut!).startsWith("\\u202e")).toBe(true);
+    expect(bidiCall.resultText!.length).toBeLessThanOrEqual(4096);
+    expect(bidiCall.resultTextCut).toBeGreaterThan(0);
+    expect(bidiCall.resultText!.slice(0, bidiCall.resultTextCut!).endsWith("\\u202e")).toBe(true);
+    expect(bidiCall.resultText!.slice(bidiCall.resultTextCut!).startsWith("\\u202e")).toBe(true);
   });
 });
 
