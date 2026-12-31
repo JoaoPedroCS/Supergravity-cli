@@ -191,28 +191,39 @@ async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, sig
       let writeReturned = false;
       let writeDone = false;
       let drained = false;
-      const cleanup = (keepError?: Error) => {
+      let waitingForCallbackError = false;
+      let errorAbsorberArmed = false;
+      const armErrorAbsorb = (keepError: Error) => {
+        if (errorAbsorberArmed || typeof stdout.once !== "function") return;
+        errorAbsorberArmed = true;
+        const absorb = (emitted: unknown) => {
+          if (emitted !== keepError) {
+            throw emitted;
+          }
+        };
+        stdout.once("error", absorb);
+        const detach = setImmediate(() => {
+          stdout.off?.("error", absorb);
+        });
+        detach.unref?.();
+      };
+      const cleanup = (keepError?: Error, keepErrorUntilCallback = false) => {
         stdout.off?.("drain", onDrain);
-        stdout.off?.("error", onError);
+        if (!keepErrorUntilCallback) {
+          stdout.off?.("error", onError);
+        }
         stdout.off?.("close", onClose);
         signal.removeEventListener("abort", onAbort);
-        if (keepError && typeof stdout.once === "function") {
-          const absorb = (emitted: unknown) => {
-            if (emitted !== keepError) {
-              throw emitted;
-            }
-          };
-          stdout.once("error", absorb);
-          const detach = setImmediate(() => {
-            stdout.off?.("error", absorb);
-          });
-          detach.unref?.();
+        if (keepError) {
+          armErrorAbsorb(keepError);
         }
       };
-      const finish = (err?: Error | null, fromCallback = false) => {
+      const finish = (err?: Error | null, fromCallback = false, fromAbort = false) => {
         if (settled) return;
         settled = true;
-        cleanup(fromCallback && err ? err : undefined);
+        const keepErrorUntilCallback = fromAbort && !writeDone;
+        waitingForCallbackError = keepErrorUntilCallback;
+        cleanup(fromCallback && err ? err : undefined, keepErrorUntilCallback);
         if (err) reject(err);
         else resolve();
       };
@@ -223,9 +234,15 @@ async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, sig
         drained = true;
         maybeFinish();
       };
-      const onError = (err: unknown) => finish(err instanceof Error ? err : new Error(String(err)));
+      const onError = (err: unknown) => {
+        if (waitingForCallbackError) {
+          waitingForCallbackError = false;
+          return;
+        }
+        finish(err instanceof Error ? err : new Error(String(err)));
+      };
       const onClose = () => finish(new Error("stdout closed while writing scrollback"));
-      const onAbort = () => finish();
+      const onAbort = () => finish(undefined, false, true);
 
       stdout.once?.("error", onError);
       stdout.once?.("close", onClose);
@@ -234,6 +251,12 @@ async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, sig
       let canContinue: boolean;
       try {
         canContinue = stdout.write(chunk, (err) => {
+          if (settled) {
+            waitingForCallbackError = false;
+            stdout.off?.("error", onError);
+            if (err) armErrorAbsorb(err);
+            return;
+          }
           if (err) {
             finish(err, true);
             return;
@@ -242,6 +265,8 @@ async function writeWithBackpressure(stdout: ScrollbackStdout, data: string, sig
           maybeFinish();
         });
       } catch (err) {
+        waitingForCallbackError = false;
+        stdout.off?.("error", onError);
         finish(err instanceof Error ? err : new Error(String(err)));
         return;
       }

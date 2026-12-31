@@ -2022,6 +2022,31 @@ describe("scrollback dump", () => {
     expect(asyncEioHarness.terminalModes.enter).toHaveBeenCalledTimes(1);
     expect(asyncEioHarness.terminalModes.repaint).toHaveBeenCalledTimes(1);
 
+    const abortedWriteHarness = makeScrollbackHarness();
+    let releaseHeldWrite: ((err?: Error | null) => void) | undefined;
+    const heldStdout = Object.assign(
+      new Writable({
+        write(_chunk, _encoding, callback) {
+          releaseHeldWrite = callback;
+        },
+      }),
+      { isTTY: true },
+    );
+    const abortedWritePending = showScrollback({
+      text: "aborted-eio",
+      suspendTerminal: abortedWriteHarness.suspendTerminal as never,
+      terminalModes: abortedWriteHarness.terminalModes,
+      io: { ...abortedWriteHarness.io, stdout: heldStdout },
+    });
+    await vi.waitFor(() => expect(releaseHeldWrite).toBeDefined());
+    abortedWriteHarness.signalTarget.emit("SIGTERM");
+    expect(await abortedWritePending).toEqual({ kind: "ok" });
+    releaseHeldWrite!(new Error("EIO"));
+    await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
+    expect(heldStdout.listenerCount("error")).toBe(0);
+    expect(abortedWriteHarness.terminalModes.enter).not.toHaveBeenCalled();
+    expect(abortedWriteHarness.terminalModes.repaint).not.toHaveBeenCalled();
+
     const nested = makeScrollbackHarness();
     const first = showScrollback({
       text: "first-open",
