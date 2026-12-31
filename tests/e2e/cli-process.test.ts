@@ -32,17 +32,17 @@ import { runPilotCli } from "../../scripts/sgy-pilot.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGHUP, EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
-import { saveLocalConfig } from "../../src/store/local-config.js";
+import { createLocalConfigStore, saveLocalConfig } from "../../src/store/local-config.js";
 import { createLocalHistoryStore, loadPromptHistory, type LocalHistoryStore } from "../../src/store/local-history.js";
-import type { LocalOpenSessionsStore } from "../../src/store/local-open-sessions.js";
-import type { LocalSessionMetaStore } from "../../src/store/local-session-meta.js";
+import { createLocalOpenSessionsStore, type LocalOpenSessionsStore } from "../../src/store/local-open-sessions.js";
+import { createLocalSessionMetaStore, type LocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { tryAcquireFileLock } from "../../src/store/state-lock.js";
 import {
   createInternalErrorChannel,
   describeRejection,
   type InternalErrorChannel,
 } from "../../src/ui/app/internal-errors.js";
-import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
+import { createLocalStatsStore, loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
 import type { SessionStore } from "../../src/store/session-store.js";
 import {
   BEGIN_SYNC_OUTPUT,
@@ -6043,6 +6043,210 @@ describe("bootstrapEngine lifecycle", () => {
       expect(ansiRejected.error).toContain("agy v1.4.0");
       expect(ansiRejected.error).not.toContain("\u001b");
     }
+  });
+
+  it("covers cwd resolution, migration warnings, auto-compact, bridge diagnostics, versionless fallback, folder failures, and abort reasons", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-boot-branches-"));
+    tempDirs.push(tmp);
+    const cwdDir = path.join(tmp, "target");
+    const stateHome = path.join(tmp, "state");
+    fs.mkdirSync(cwdDir, { recursive: true });
+    fs.mkdirSync(path.join(stateHome, "anti-friction"), { recursive: true });
+    fs.mkdirSync(path.join(stateHome, "supergravity"), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateHome, "supergravity", "config.json"),
+      JSON.stringify({ autoCompactOverride: "600k", quotaEnabled: false }),
+      "utf8",
+    );
+
+    await expect(
+      bootstrapEngine(
+        { isolated: false, debug: false, cwd: path.join(tmp, "does-not-exist") },
+        { env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome } },
+      ),
+    ).rejects.toThrow();
+
+    const bridgeEvents: unknown[] = [];
+    const seenOptions: Array<{ autoCompactOverride?: string }> = [];
+    const okRes = await bootstrapEngine(
+      { isolated: false, debug: true, cwd: cwdDir },
+      {
+        env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome },
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
+        checkAgyAvailability: async () => ({ ok: true }),
+        diagnostics: {
+          onBridgeEvent: (ev) => bridgeEvents.push(ev),
+        },
+        createClient: ({ store, debugLogger, autoCompactOverride }) => {
+          seenOptions.push({ ...(autoCompactOverride ? { autoCompactOverride: autoCompactOverride.normalized } : {}) });
+          return {
+            start: async () => {
+              debugLogger?.log("mcp", { kind: "probe" });
+              store.setAgentInfo({
+                authMethods: [],
+                canLogout: false,
+                sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+              });
+            },
+            createSession: async (folder: string) => {
+              const id = sid("s-branches");
+              store.upsertSession({
+                sessionId: id,
+                cwd: absPath(folder),
+                additionalDirectories: [],
+                status: "idle",
+                modelId: "gemini-4-neon",
+                availableModels: [],
+                modeId: "default",
+                availableModes: [],
+                thoughtLevel: "medium",
+                availableThoughtLevels: [],
+                availableCommands: [],
+                entries: [],
+                activeTurn: null,
+                taskSteps: null,
+                pendingPermission: null,
+                turnUsage: null,
+                contextUsage: null,
+              });
+              return id;
+            },
+            stop: async () => {},
+            stopSync: () => {},
+          } as never;
+        },
+      },
+    );
+    expect(okRes.ok).toBe(true);
+    if (!okRes.ok) throw new Error(okRes.error);
+    expect(okRes.engine.agyVersion).toBeUndefined();
+    expect(okRes.engine.launchAutoCompact?.normalized).toBe("600K");
+    expect(seenOptions[0]?.autoCompactOverride).toBe("600K");
+    expect(bridgeEvents).toEqual([{ kind: "probe" }]);
+    const debugLogPath = okRes.engine.debugLogger.filePath;
+    await okRes.engine.stop();
+    okRes.engine.stopSync();
+    okRes.engine.stopSync();
+    if (debugLogPath) {
+      expect(fs.readFileSync(debugLogPath, "utf8")).toContain("state_migration_warning");
+    }
+
+    const noEnvStateDir = path.join(tmp, "no-env-state");
+    fs.mkdirSync(noEnvStateDir, { recursive: true });
+    const noEnvRes = await bootstrapEngine(
+      { isolated: false, debug: false, cwd: undefined },
+      {
+        launchDir: cwdDir,
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
+        checkAgyAvailability: async () => ({ ok: true }),
+        localConfigStore: createLocalConfigStore(path.join(noEnvStateDir, "config.json")),
+        localMetaStore: createLocalSessionMetaStore(path.join(noEnvStateDir, "sessions.json")),
+        openSessionsStore: createLocalOpenSessionsStore(path.join(noEnvStateDir, "open-sessions.json")),
+        localHistoryStore: createLocalHistoryStore(path.join(noEnvStateDir, "history.json")),
+        statsStore: createLocalStatsStore(path.join(noEnvStateDir, "stats.jsonl")),
+        quotaManager: makeQuotaStub(),
+        createClient: ({ store }) =>
+          ({
+            start: async () => {
+              store.setAgentInfo({
+                authMethods: [],
+                canLogout: false,
+                sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+              });
+            },
+            createSession: async (folder: string) => {
+              const id = sid("s-no-env");
+              store.upsertSession({
+                sessionId: id,
+                cwd: absPath(folder),
+                additionalDirectories: [],
+                status: "idle",
+                modelId: "gemini-4-neon",
+                availableModels: [],
+                modeId: "default",
+                availableModes: [],
+                thoughtLevel: "medium",
+                availableThoughtLevels: [],
+                availableCommands: [],
+                entries: [],
+                activeTurn: null,
+                taskSteps: null,
+                pendingPermission: null,
+                turnUsage: null,
+                contextUsage: null,
+              });
+              return id;
+            },
+            stop: async () => {},
+            stopSync: () => {},
+          }) as never,
+      },
+    );
+    expect(noEnvRes.ok).toBe(true);
+    if (!noEnvRes.ok) throw new Error(noEnvRes.error);
+    await noEnvRes.engine.stop();
+
+    await expect(
+      bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome },
+          launchDir: cwdDir,
+          resolveLaunchFolders: async () => {
+            throw new Error("folder exploded");
+          },
+          createClient: () =>
+            ({
+              start: async () => {
+                await Promise.resolve();
+              },
+              createSession: async () => sid("never"),
+              stop: async () => {},
+              stopSync: () => {},
+            }) as never,
+        },
+      ),
+    ).rejects.toThrow("folder exploded");
+
+    const nonStringAbort = new AbortController();
+    nonStringAbort.abort(42);
+    await expect(
+      bootstrapEngine(
+        { isolated: false, debug: false, cwd: undefined },
+        {
+          env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome },
+          launchDir: cwdDir,
+          signal: nonStringAbort.signal,
+        },
+      ),
+    ).rejects.toThrow("Engine bootstrap aborted");
+
+    let stopDuringBoot: (() => void) | undefined;
+    const heldStart = new Promise<void>(() => {});
+    const stoppingBoot = bootstrapEngine(
+      { isolated: false, debug: false, cwd: undefined },
+      {
+        env: { ...process.env, XDG_STATE_HOME: stateHome, LOCALAPPDATA: stateHome },
+        launchDir: cwdDir,
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: absPath(dir), projectRoot: wsRoot(dir) }),
+        diagnostics: {
+          onTeardownReady: (handle) => {
+            stopDuringBoot = () => handle.stopSync();
+          },
+        },
+        createClient: () =>
+          ({
+            start: () => {
+              queueMicrotask(() => stopDuringBoot?.());
+              return heldStart;
+            },
+            createSession: async () => sid("never"),
+            stop: async () => {},
+            stopSync: () => {},
+          }) as never,
+      },
+    );
+    await expect(stoppingBoot).rejects.toThrow("Engine bootstrap aborted");
   });
 });
 
