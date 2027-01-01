@@ -281,6 +281,8 @@ export const SHORTCUTS = {
   diffSplit: { keys: "v", hint: "split", action: "Toggle split view at 140 columns" },
   diffFilter: { keys: "f", hint: "session", action: "Filter by session tool paths (incomplete)" },
   diffQuote: { keys: "a", hint: "quote", action: "Append hunk range to prompt" },
+  diffStage: { keys: "Space", hint: "stage/unstage", action: "Stage or unstage selected file" },
+  diffDiscard: { keys: "d", hint: "discard", action: "Confirm discard of unstaged changes against the index" },
   diffReload: { keys: "r", action: "Reload the changes", terms: "diff refresh", hint: "reload" },
   diffClose: { keys: KEYS.esc, action: "Close the changes view", terms: "diff", hint: "close" },
 } as const satisfies Record<string, Shortcut>;
@@ -371,6 +373,8 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       "diffSplit",
       "diffFilter",
       "diffQuote",
+      "diffStage",
+      "diffDiscard",
       "diffReload",
       "diffClose",
     ],

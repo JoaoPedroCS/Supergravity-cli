@@ -1,3 +1,4 @@
+import { prepareDiffAction, stageFile, unstageFile, discardFile } from "../../src/git/diff-actions.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -995,6 +996,50 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     git(repo, "commit", "-q", "-m", "init");
     return repo;
   };
+  it("stages literal paths, unstages renames and discards only the unstaged side", async () => {
+    const repo = repoWith({ "[x]": "first\n" });
+    const target = async (name: string, side: ChangedFile["side"]) => {
+      const status = await readWorkingTreeStatus(repo);
+      if (status.kind !== "repo") throw Error("not repo");
+      return prepareDiffAction(repo, status, status.files.find((f) => f.path === name && f.side === side)!);
+    };
+    writeFile(repo, "[x]", "second\n");
+    writeFile(repo, "x", "untouched");
+    await stageFile(await target("[x]", "unstaged"));
+    expect(git(repo, "diff", "--cached", "--name-only").trim()).toBe("[x]");
+    writeFile(repo, "[x]", "third\n");
+    const stale = await target("[x]", "unstaged");
+    writeFile(repo, "[x]", "fourth\n");
+    await expect(discardFile(stale)).rejects.toThrow();
+    expect(fs.readFileSync(path.join(repo, "[x]"), "utf8")).toBe("fourth\n");
+    await discardFile(await target("[x]", "unstaged"));
+    expect(fs.readFileSync(path.join(repo, "[x]"), "utf8")).toBe("second\n");
+    expect(git(repo, "show", ":[x]")).toBe("second\n");
+    git(repo, "mv", "b.txt", "renamed");
+    await unstageFile(await target("renamed", "staged"));
+    expect(git(repo, "diff", "--cached", "--name-only").trim()).toBe("[x]");
+    expect(fs.existsSync(path.join(repo, "renamed"))).toBe(true);
+    await stageFile(await target("x", "untracked"));
+    expect(git(repo, "show", ":x")).toBe("untouched");
+  });
+
+  it.runIf(isPosix)("refuses binary, filtered, non-UTF-8, linked and incomplete action targets", async () => {
+    const repo = repoWith();
+    writeFile(repo, ".gitattributes", "a.txt filter=unsafe\n");
+    append(repo, "a.txt", "changed");
+    fs.writeFileSync(path.join(repo, "binary"), Buffer.from([0, 1]));
+    fs.writeFileSync(path.join(repo, "invalid"), Buffer.from([255]));
+    fs.symlinkSync("b.txt", path.join(repo, "link"));
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    for (const name of ["a.txt", "binary", "invalid", "link"]) {
+      await expect(prepareDiffAction(repo, status, status.files.find((f) => f.path === name)!)).rejects.toThrow();
+    }
+    await expect(
+      prepareDiffAction(repo, { ...status, omitted: 1 }, status.files.find((f) => f.path === ".gitattributes")!),
+    ).rejects.toThrow();
+  });
+
   it("pins moving refs, rejects option-like revisions and compares local bytes without refreshing the index", async () => {
     const repo = repoWith();
     git(repo, "branch", "base");

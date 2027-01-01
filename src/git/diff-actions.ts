@@ -1,0 +1,144 @@
+import { devNull } from "node:os";
+import fs from "node:fs";
+import path from "node:path";
+import { isUtf8 } from "node:buffer";
+import {
+  openRepository,
+  readWorkingTreeStatus,
+  type ChangedFile,
+  type WorkingTreeStatus,
+  type Repository,
+} from "./working-tree.js";
+
+type Status = Extract<WorkingTreeStatus, { kind: "repo" }>;
+const LIMIT = 4 * 1024 * 1024;
+
+function reject(): never {
+  throw new Error("Unsafe or stale change. Refresh with r.");
+}
+
+async function output(repo: Repository, args: string[]) {
+  const result = await repo.git(["--literal-pathspecs", ...args], LIMIT);
+  if (!result.ok) throw new Error(result.message);
+  return result.stdout;
+}
+
+function validateText(bytes: Buffer) {
+  if (!isUtf8(bytes) || bytes.includes(0)) throw new Error("Binary or invalid UTF-8 file");
+}
+
+async function identity(root: string, name: string) {
+  if (
+    !name ||
+    path.isAbsolute(name) ||
+    name.split(/[\\/]/).some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")
+  )
+    reject();
+  const full = path.join(root, name);
+  if ((await fs.promises.realpath(path.dirname(full))) !== path.dirname(full)) reject();
+  const stat = await fs.promises.lstat(full, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  });
+  if (!stat) return null;
+  if (!stat.isFile() || stat.size > LIMIT || stat.nlink !== 1n) reject();
+  const handle = await fs.promises.open(
+    full,
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.ctimeNs !== stat.ctimeNs) reject();
+    const data = Buffer.alloc(Number(stat.size) + 1);
+    let total = 0;
+    while (total < data.length) {
+      const { bytesRead } = await handle.read(data, total, data.length - total, null);
+      if (!bytesRead) break;
+      total += bytesRead;
+    }
+    if (total !== Number(stat.size)) reject();
+    validateText(data.subarray(0, total));
+    return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size, stat.mode].join(":");
+  } finally {
+    await handle.close();
+  }
+}
+
+export interface DiffAction {
+  folder: string;
+  root: string;
+  file: ChangedFile;
+  evidence: string;
+}
+
+async function inspect(folder: string, status: Status, file: ChangedFile) {
+  if (
+    status.baseId ||
+    status.omitted ||
+    status.countsError ||
+    !status.files.includes(file) ||
+    file.filtered ||
+    file.notUtf8 ||
+    file.conflict ||
+    !["M", "A", "D", "R", "?"].includes(file.kind)
+  )
+    reject();
+  const repo = await openRepository(folder, 5000);
+  if ("kind" in repo || repo.root !== status.root || (await fs.promises.realpath(repo.root)) !== status.root) reject();
+  const names = file.origPath ? [file.path, file.origPath] : [file.path];
+  const attrs = await output(repo, ["check-attr", "-z", "filter", "working-tree-encoding", "--", ...names]);
+  const values = attrs.toString().split("\0");
+  if (
+    values.length !== names.length * 6 + 1 ||
+    values.some((v, i) => i % 3 === 2 && v !== "unspecified" && v !== "unset")
+  )
+    reject();
+  const head = await repo.git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 1024);
+  if (!head.ok && head.exitCode !== 1) reject();
+  const base = head.ok ? head.stdout.toString().trim() : null;
+  const index = (await output(repo, ["ls-files", "--stage", "-z", "--", ...names])).toString();
+  const tree = base ? (await output(repo, ["ls-tree", "-z", base, "--", ...names])).toString() : "";
+  for (const row of [...index.split("\0"), ...tree.split("\0")]) {
+    if (!row) continue;
+    const m = /^100(?:644|755) (?:blob )?([a-f0-9]+)(?: 0)?\t/.exec(row);
+    if (!m) reject();
+    validateText(await output(repo, ["cat-file", "blob", m[1]!]));
+  }
+  const ids = await Promise.all(names.map((n) => identity(repo.root, n)));
+  if (file.kind === "R" && ids[1] !== null) reject();
+  const evidence = JSON.stringify([base, index, tree, ids, file]);
+  return { repo, base, names, evidence };
+}
+
+export async function prepareDiffAction(folder: string, status: Status, file: ChangedFile): Promise<DiffAction> {
+  const { evidence } = await inspect(folder, status, file);
+  return { folder, root: status.root, file, evidence };
+}
+
+async function apply(action: DiffAction, kind: "stage" | "unstage" | "discard", current: () => boolean) {
+  const { folder, root, file } = action;
+  if (
+    (kind === "unstage") !== (file.side === "staged") ||
+    (kind === "discard" && (file.side !== "unstaged" || !["M", "D"].includes(file.kind)))
+  )
+    reject();
+  const status = await readWorkingTreeStatus(folder);
+  if (status.kind !== "repo" || root !== status.root) reject();
+  const live = status.files.find((f) => f.path === file.path && f.side === file.side);
+  if (!live) reject();
+  const { repo, base, names, evidence } = await inspect(folder, status, live);
+  if (evidence !== action.evidence || !current()) reject();
+  const command =
+    kind === "stage"
+      ? ["add"]
+      : kind === "discard"
+        ? ["restore", "--worktree"]
+        : base
+          ? ["restore", "--staged", "--source=" + base]
+          : ["rm", "--cached", "-f"];
+  await output(repo, ["-c", "core.hooksPath=" + devNull, ...command, "--", ...names]);
+}
+
+export const stageFile = (action: DiffAction, current = () => true) => apply(action, "stage", current);
+export const unstageFile = (action: DiffAction, current = () => true) => apply(action, "unstage", current);
+export const discardFile = (action: DiffAction, current = () => true) => apply(action, "discard", current);

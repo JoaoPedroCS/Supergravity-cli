@@ -62,7 +62,7 @@ const GIT_PATH_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_C
 type GitFailure = Extract<GitResult, { ok: false }> & { message: string };
 type GitRun = { ok: true; stdout: Buffer } | GitFailure;
 
-interface Repository {
+export interface Repository {
   root: string;
   filters: readonly string[];
   git(args: readonly string[], maxBytes: number, input?: string): Promise<GitRun>;
@@ -102,12 +102,21 @@ function filterOverrides(configOutput: string): { names: string[]; args: string[
   for (const name of names) {
     // `-c` splits at the first `=`, so such a name can't be overridden.
     if (name.includes("=")) return null;
-    args.push("-c", `filter.${name}.clean=`, "-c", `filter.${name}.process=`, "-c", `filter.${name}.required=false`);
+    args.push(
+      "-c",
+      `filter.${name}.smudge=`,
+      "-c",
+      `filter.${name}.clean=`,
+      "-c",
+      `filter.${name}.process=`,
+      "-c",
+      `filter.${name}.required=false`,
+    );
   }
   return { names: [...names], args };
 }
 
-async function openRepository(
+export async function openRepository(
   folder: string,
   budgetMs: number,
 ): Promise<Repository | Exclude<WorkingTreeStatus, { kind: "repo" }>> {

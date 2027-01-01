@@ -1154,6 +1154,34 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     const rows: SlashRow[] = [
       {
+        name: "/diff defaults to Cancel, refuses changed files and stages once after refresh",
+        run: async (c) => {
+          initNotes(c.workspace);
+          const file = path.join(c.workspace, "notes.txt");
+          fs.appendFileSync(file, "third\n");
+          await c.submit("/diff");
+          await waitForFrame(c.frame, (f) => f.includes("+ third"));
+          await c.keys("d");
+          await waitForFrame(c.frame, (f) => f.includes("[Cancel]"));
+          await c.keys("\r");
+          await waitForFrame(c.frame, (f) => !f.includes("[Cancel]"));
+          expect(fs.readFileSync(file, "utf8")).toContain("third");
+          await c.keys("d");
+          await waitForFrame(c.frame, (f) => f.includes("[Cancel]"));
+          await c.keys("\x1b[C");
+          await waitForFrame(c.frame, (f) => f.includes("[Discard]"));
+          fs.appendFileSync(file, "fourth\n");
+          await c.keys("\r", "\r");
+          await waitForFrame(c.frame, (f) => f.includes("stale"));
+          expect(fs.readFileSync(file, "utf8")).toContain("fourth");
+          await c.keys("r");
+          await waitForFrame(c.frame, (f) => f.includes("+ fourth"));
+          await c.keys(" ", " ");
+          await waitForFrame(c.frame, (f) => f.includes("Staged (1)") && f.includes("+ fourth"));
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
         name: "/diff lists a modified file and opens its hunk, locally even when agy advertises diff",
         handlers: advertise("diff"),
         run: async (c) => {

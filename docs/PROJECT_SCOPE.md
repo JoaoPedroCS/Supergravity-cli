@@ -56,7 +56,7 @@ What sgy is, what it refuses to be and why, then what each version shipped and w
 | Non-TTY runs exit 2 | Needs raw mode and the alternate screen | Piping `sgy` fails |
 | Mid-session Custom Orchestrator applies to new sessions only (0.2.1) | The open session can't get `delegate_task` without a re-attach | User must open a new session |
 | Native `invoke_subagent` is never blocked | agy has no switch; only the tool description steers the Planner | Planner may still use native subagents |
-| `/diff` is local and read-only (0.4.0) | Native agy has `/diff` but 1.5.25 doesn't advertise it over ACP; a local command shadows an advertised one of the same name | A future advertised agy `/diff` isn't reachable as `/diff` (rename ours then); work-tree sides of files under a configured Git filter aren't shown, since the filter would run a program; files whose names aren't valid UTF-8 are listed but not shown |
+| `/diff` stays local. Opening, preview and refresh are read-only. Space stages or unstages one selection. Discard requires explicit confirmation with Cancel focused and restores only tracked unstaged changes from the index. Ref comparisons stay read-only (0.4.0 amended for 0.12.0) | Native agy has `/diff` but 1.5.25 doesn't advertise it over ACP; a local command shadows an advertised one of the same name | A future advertised agy `/diff` isn't reachable as `/diff` (rename ours then); work-tree sides of files under a configured Git filter aren't shown, since the filter would run a program; files whose names aren't valid UTF-8 are listed but not shown |
 
 ## Deferred
 - `/native`: close the session, leave the alternate screen, run `agy --conversation <id>`, then reload on return.

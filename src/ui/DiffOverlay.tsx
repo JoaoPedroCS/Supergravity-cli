@@ -1,3 +1,4 @@
+import { prepareDiffAction, stageFile, unstageFile, discardFile, type DiffAction } from "../git/diff-actions.js";
 import path from "node:path";
 import { Box, Text } from "ink";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -104,10 +105,27 @@ export function DiffOverlay({
   } | null>(null);
   const [selected, setSelected] = useState(0);
   const [focus, setFocus] = useState<"list" | "diff">("list");
-  const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff } | null>(null);
+  const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff; action?: DiffAction; refusal?: string } | null>(
+    null,
+  );
   const [top, setTop] = useState<PagerPosition | null>(null);
   const [hunkLine, setHunkLine] = useState<number | null>(null);
   const closedRef = useRef(false);
+
+  const [confirm, setConfirm] = useState<"cancel" | "discard" | null>(null);
+  const [notice, setNotice] = useState("");
+  const pending = useRef(false);
+  const refresh = () => {
+    transitioning.current = true;
+    setNotice("");
+    setLoad((previous) => ({ ...previous, generation: previous.generation + 1 }));
+  };
+  React.useLayoutEffect(
+    () => () => {
+      active.current = false;
+    },
+    [],
+  );
 
   const { generation } = activeLoad;
 
@@ -150,13 +168,23 @@ export function DiffOverlay({
     setDiff(null);
     setTop(null);
     setHunkLine(null);
-    void (
-      status?.kind === "repo" && status.baseId
-        ? readRefFileDiff(folder, file, status.baseId)
-        : reader.readDiff(folder, file)
-    )
-      .then((next) => {
-        if (live && current()) setDiff({ file, diff: next });
+    setNotice("");
+    setConfirm(null);
+    const prepare = async (): Promise<{ action?: DiffAction; refusal?: string }> => {
+      if (reader !== GIT_READER || baseRef || status?.kind !== "repo") return {};
+      try {
+        return { action: await prepareDiffAction(folder, status, file) };
+      } catch (error) {
+        return { refusal: errorMessage(error) };
+      }
+    };
+    void prepare()
+      .then(async (evidence) => {
+        if (!live || !current()) return;
+        const next = await (status?.kind === "repo" && status.baseId
+          ? readRefFileDiff(folder, file, status.baseId)
+          : reader.readDiff(folder, file));
+        if (live && current()) setDiff({ file, diff: next, ...evidence });
       })
       .catch((error: unknown) => {
         if (live && current()) setDiff({ file, diff: { kind: "notice", message: errorMessage(error) } });
@@ -220,10 +248,51 @@ export function DiffOverlay({
     setHunkLine(hunk);
   }, []);
 
+  const action = shown?.kind === "patch" && diff?.file === file ? diff?.action : undefined;
+  const apply = (discard: boolean) => {
+    if (!action || pending.current) return;
+    pending.current = true;
+    setConfirm(null);
+    setNotice("Applying…");
+    const run = discard ? discardFile : action.file.side === "staged" ? unstageFile : stageFile;
+    void run(action, current).then(
+      () => {
+        pending.current = false;
+        if (current()) refresh();
+      },
+      (error) => {
+        pending.current = false;
+        if (current()) setNotice(stripTerminalControls(errorMessage(error)));
+      },
+    );
+  };
   useSafeInput(
     (input, key, controls) => {
-      if (closedRef.current || !current()) return;
+      if (closedRef.current || !current() || pending.current) return;
+      if (confirm) {
+        if (transitioning.current || !isPlainKey(key)) return;
+        transitioning.current = true;
+        if (key.escape || input === "q") setConfirm(null);
+        else if (key.leftArrow || key.rightArrow || key.tab) setConfirm(confirm === "cancel" ? "discard" : "cancel");
+        else if (key.return) {
+          if (confirm === "discard") apply(true);
+          else setConfirm(null);
+        } else transitioning.current = false;
+        return;
+      }
       if (isPlainKey(key) && !transitioning.current) {
+        if (!baseRef && (input === " " || input === "d") && file) {
+          if (!action) {
+            setNotice(stripTerminalControls(diff?.refusal ?? "Action unavailable for this preview"));
+            return;
+          }
+          if (input === " ") apply(false);
+          else if (file.side === "unstaged" && ["M", "D"].includes(file.kind)) {
+            transitioning.current = true;
+            setConfirm("cancel");
+          } else setNotice("Discard requires tracked unstaged changes");
+          return;
+        }
         if (input === "v" && columns >= 140) {
           setSplit((v) => !v);
           scrollTo(PAGER_START);
@@ -253,8 +322,7 @@ export function DiffOverlay({
         return;
       }
       if (isPlainKey(key) && input === "r") {
-        transitioning.current = true;
-        setLoad((current) => ({ ...current, generation: current.generation + 1 }));
+        refresh();
         return;
       }
       if (key.home || key.end) {
@@ -283,7 +351,7 @@ export function DiffOverlay({
         const step = key.upArrow ? -1 : 1;
         if (focus === "diff") scrollTo(clampTop(doc, moveRows(doc, topRef.current, step), diffHeight));
         else {
-          transitioning.current = true;
+          if (index + step >= 0 && index + step < ordered.length) transitioning.current = true;
           setSelected((current) => Math.max(0, Math.min(ordered.length - 1, current + step)));
         }
       }
@@ -318,6 +386,7 @@ export function DiffOverlay({
                 "diffFiles",
                 "diffOpen",
                 "diffHunk",
+                ...(!baseRef ? ["diffStage" as const, "diffDiscard" as const] : []),
                 "diffQuote",
                 "diffFilter",
                 ...(columns >= 140 ? ["diffSplit" as const] : []),
@@ -330,11 +399,14 @@ export function DiffOverlay({
       showSpacer={false}
     >
       <Text dimColor wrap="truncate-end">
-        {filtered
-          ? "Session paths only · incomplete attribution · f shows all"
-          : singlePane
-            ? "Not attributed to sessions · all local edits"
-            : NOT_ATTRIBUTED}
+        {confirm && file
+          ? `${confirm === "cancel" ? "[Cancel]  Discard" : " Cancel  [Discard]"}  ${displayPath(file.path)}`
+          : notice ||
+            (filtered
+              ? "Session paths only · incomplete attribution · f shows all"
+              : singlePane
+                ? "Not attributed to sessions · all local edits"
+                : NOT_ATTRIBUTED)}
       </Text>
       <Box flexDirection="column" marginTop={singlePane ? 0 : 1}>
         {body}
