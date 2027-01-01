@@ -186,7 +186,6 @@ export function usePromptQueue({
       }
       if (!isSessionBusy(session.status)) {
         pendingForceSendRef.current.delete(sessionId);
-        setPausedState(sessionId, false);
         dispatchPrompt(sessionId, pending);
       }
     }
@@ -202,7 +201,7 @@ export function usePromptQueue({
       if (pendingForceSendRef.current.has(sessionId)) continue;
       if (FLUSH_STATUSES.has(session.status)) dispatchNext(sessionId);
     }
-  }, [store, dispatchNext, dispatchPrompt, pruneClosedSession, setPausedState]);
+  }, [store, dispatchNext, dispatchPrompt, pruneClosedSession]);
   flushRef.current = flush;
 
   useEffect(() => {

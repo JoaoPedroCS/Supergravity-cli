@@ -477,6 +477,26 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.sent()).toEqual(prompts("running", "three", "beta"));
   });
 
+  it("keeps a pause requested while a force-send waits for cancellation", async () => {
+    const q = await mount();
+    await q.submit("running");
+    await q.expectSent("running");
+    await q.submit("remaining");
+    await q.submit("forced");
+    await q.waitFrame(/2 queued/);
+    await q.key(UP);
+    await q.key(CTRL_ENTER);
+    await q.expectCancels(1);
+    await q.key(ALT_Q);
+    await q.key("p");
+    await q.waitFrame(/1 queued · paused/);
+    await q.finish(undefined, "cancelled");
+    await q.expectSent("forced");
+    await q.finish();
+    await q.waitFrame(/1 queued · paused/);
+    expect(q.sent()).toEqual(prompts("running", "forced"));
+  });
+
   it("revalidates selected item across background drain and clears pending force-send without resurrecting on late failure", async () => {
     const q = await mount(2);
     const [a, b] = q.ids as [SessionId, SessionId];
