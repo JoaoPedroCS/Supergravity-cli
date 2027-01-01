@@ -589,4 +589,60 @@ describe("prompt queue title", () => {
       await tty.unmount();
     }
   });
+
+  it.each<["delete" | "edit" | "force-send" | "force-send-xterm", string]>([
+    ["delete", "d"],
+    ["edit", "e"],
+    ["force-send", CTRL_ENTER],
+    ["force-send-xterm", "\u001b[27;5;13~"],
+  ])("rejects %s when the selected item drained before rerender and refreshes selection", async (kind, keySeq) => {
+    const itemA = { id: 1, text: "first" };
+    const itemB = { id: 2, text: "second" };
+    let liveQueue = [itemA, itemB];
+    const onRemove = vi.fn();
+    const onEdit = vi.fn();
+    const onForceSend = vi.fn();
+    const tty = await renderTty(
+      React.createElement(QueuedPrompts, {
+        prompts: [itemA, itemB],
+        paused: false,
+        maxRows: 6,
+        focused: true,
+        readCanHandleInput: () => true,
+        readLiveQueue: () => liveQueue,
+        onRemove,
+        onEdit,
+        onForceSend,
+      }),
+      { columns: 80 },
+    );
+    try {
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("▎ › second"));
+      await act(async () => {
+        tty.stdin.write(UP);
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("▎ › first"));
+
+      // Drain itemA from the live queue before React rerenders prompts
+      liveQueue = [itemB];
+      await act(async () => {
+        tty.stdin.write(keySeq);
+      });
+      await flushMicrotasks();
+      expect(onRemove).not.toHaveBeenCalled();
+      expect(onEdit).not.toHaveBeenCalled();
+      expect(onForceSend).not.toHaveBeenCalled();
+
+      // Now selection has refreshed to itemB, so a second press intentionally acts on itemB
+      await act(async () => {
+        tty.stdin.write(keySeq);
+      });
+      await flushMicrotasks();
+      if (kind === "delete") expect(onRemove).toHaveBeenCalledWith(0, itemB);
+      else if (kind === "edit") expect(onEdit).toHaveBeenCalledWith(0, itemB);
+      else expect(onForceSend).toHaveBeenCalledWith(0, itemB);
+    } finally {
+      await tty.unmount();
+    }
+  });
 });

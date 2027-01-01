@@ -24,20 +24,24 @@ function firstLine(prompt: QueuedPrompt): string {
   return lines.length > 1 ? `${head} …` : head;
 }
 
+function findTrackedIndex(items: readonly QueuedPrompt[], trackedItem: QueuedPrompt | null): number {
+  if (trackedItem === null || items.length === 0) return -1;
+  const byRef = items.indexOf(trackedItem);
+  if (byRef !== -1) return byRef;
+  if (trackedItem.id !== undefined) {
+    return items.findIndex((item) => item.id === trackedItem.id);
+  }
+  return -1;
+}
+
 function resolveSelectedIndex(
   items: readonly QueuedPrompt[],
   trackedItem: QueuedPrompt | null,
   fallbackIndex: number,
 ): number {
   if (items.length === 0) return 0;
-  if (trackedItem !== null) {
-    const byRef = items.indexOf(trackedItem);
-    if (byRef !== -1) return byRef;
-    if (trackedItem.id !== undefined) {
-      const byId = items.findIndex((item) => item.id === trackedItem.id);
-      if (byId !== -1) return byId;
-    }
-  }
+  const tracked = findTrackedIndex(items, trackedItem);
+  if (tracked !== -1) return tracked;
   return Math.max(0, Math.min(fallbackIndex, items.length - 1));
 }
 
@@ -92,18 +96,28 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
   const promptsRef = useRef(prompts);
   promptsRef.current = prompts;
 
-  const syncSelection = (live: readonly QueuedPrompt[]): number => {
+  const syncSelection = (live: readonly QueuedPrompt[]): { index: number; item: QueuedPrompt; matched: boolean } => {
     if (!wasFocusedRef.current) {
       wasFocusedRef.current = true;
       const newest = Math.max(0, live.length - 1);
+      const item = live[newest]!;
       selectedIndexRef.current = newest;
-      selectedItemRef.current = live[newest] ?? null;
-      return newest;
+      selectedItemRef.current = item;
+      return { index: newest, item, matched: true };
     }
-    const resolved = resolveSelectedIndex(live, selectedItemRef.current, selectedIndexRef.current);
-    selectedIndexRef.current = resolved;
-    selectedItemRef.current = live[resolved] ?? null;
-    return resolved;
+    const tracked = findTrackedIndex(live, selectedItemRef.current);
+    if (tracked !== -1) {
+      const item = live[tracked]!;
+      selectedIndexRef.current = tracked;
+      selectedItemRef.current = item;
+      return { index: tracked, item, matched: true };
+    }
+    const fallback = Math.max(0, Math.min(selectedIndexRef.current, live.length - 1));
+    const item = live[fallback]!;
+    selectedIndexRef.current = fallback;
+    selectedItemRef.current = item;
+    setSelectedIndex(fallback);
+    return { index: fallback, item, matched: false };
   };
 
   useLayoutEffect(() => {
@@ -134,9 +148,11 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
       onBlur?.();
       return;
     }
-    const idx = syncSelection(live);
-    const item = live[idx];
-    if (!item) return;
+    const { index: idx, item, matched } = syncSelection(live);
+    if (!matched) {
+      onKeyConsumed?.();
+      return;
+    }
     wasFocusedRef.current = false;
     onKeyConsumed?.();
     onForceSend?.(idx, item);
@@ -174,8 +190,7 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
         onBlur?.();
         return;
       }
-      const currentIdx = syncSelection(live);
-      const currentItem = live[currentIdx]!;
+      const { index: currentIdx, item: currentItem, matched } = syncSelection(live);
 
       if (key.escape) {
         wasFocusedRef.current = false;
@@ -185,8 +200,9 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
       }
 
       if ((key.return && key.ctrl && !key.shift && !key.meta) || isCtrlEnterSequence(input)) {
-        wasFocusedRef.current = false;
         onKeyConsumed?.();
+        if (!matched) return;
+        wasFocusedRef.current = false;
         onForceSend?.(currentIdx, currentItem);
         return;
       }
@@ -196,7 +212,7 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
         const target = Math.max(0, Math.min(live.length - 1, currentIdx + delta));
         onKeyConsumed?.();
         if (key.shift) {
-          if (target !== currentIdx) {
+          if (matched && target !== currentIdx) {
             selectedIndexRef.current = target;
             selectedItemRef.current = currentItem;
             setSelectedIndex(target);
@@ -214,14 +230,16 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
         (key.return && !key.ctrl && !key.shift && !key.meta) ||
         (!key.ctrl && !key.meta && !key.shift && input === "e")
       ) {
-        wasFocusedRef.current = false;
         onKeyConsumed?.();
+        if (!matched) return;
+        wasFocusedRef.current = false;
         onEdit?.(currentIdx, currentItem);
         return;
       }
 
       if ((!key.ctrl && !key.meta && !key.shift && input === "d") || key.delete) {
         onKeyConsumed?.();
+        if (!matched) return;
         const nextIndex = Math.max(0, Math.min(currentIdx, live.length - 2));
         selectedIndexRef.current = nextIndex;
         selectedItemRef.current = live[currentIdx + 1] ?? live[currentIdx - 1] ?? null;
