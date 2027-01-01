@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, usePaste } from "ink";
 import type { ViewableSession } from "./tool-call-view.js";
 import { Scrollbar } from "./Scrollbar.js";
 import { truncateCells } from "./text-layout.js";
@@ -100,16 +100,23 @@ export function ToolCallViewer({
 
   const top = state.follow ? endPosition(doc, height) : clampTop(doc, state.top, height);
 
+  usePaste(() => {});
+
   useInput((input, key) => {
-    if (key.escape || input === "q") {
+    if (key.eventType === "release" || key.super || key.hyper) {
+      return;
+    }
+    const isUnmodifiedPress =
+      !key.ctrl && !key.meta && !key.shift && (key.eventType === undefined || key.eventType === "press");
+    if (isUnmodifiedPress && (key.escape || input === "q")) {
       onClose();
       return;
     }
     if (!resolved || indexRef.current === undefined) return;
-    if (/^[\[\]]+$/.test(input)) {
+    if (isUnmodifiedPress && /^[\[\]]+$/.test(input)) {
       let index = indexRef.current;
-      for (const key of input) {
-        index = Math.max(0, Math.min(resolved.calls.length - 1, index + (key === "[" ? -1 : 1)));
+      for (const ch of input) {
+        index = Math.max(0, Math.min(resolved.calls.length - 1, index + (ch === "[" ? -1 : 1)));
       }
       if (index !== indexRef.current) {
         const next = resolved.calls[index]!;
@@ -123,7 +130,7 @@ export function ToolCallViewer({
       }
       return;
     }
-    if (!key.ctrl && !key.meta && !key.shift && input === "c") {
+    if (isUnmodifiedPress && input === "c") {
       const active = resolved.calls[indexRef.current];
       if (active && onCopy) {
         onCopy({
@@ -134,7 +141,7 @@ export function ToolCallViewer({
       }
       return;
     }
-    if (!key.ctrl && !key.meta && !key.shift && input === "a") {
+    if (isUnmodifiedPress && input === "a") {
       const active = resolved.calls[indexRef.current];
       if (active && onQuote && !active.toolCall.local && !active.entry.local) {
         const quoted = onQuote({

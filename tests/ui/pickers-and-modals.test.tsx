@@ -5004,4 +5004,125 @@ describe("pager scrollbars in ToolCallViewer and DiffOverlay", () => {
     expect(singleDiffFrame).toContain(SCROLLBAR_TRACK_CHAR);
     await singleTty.unmount();
   });
+
+  it("ignores bracketed paste, repeat, release, and modified hotkeys in ToolCallViewer while accepting unmodified presses", async () => {
+    const session = {
+      sessionId: sid("s-hotkeys"),
+      entries: [
+        {
+          id: "e-hotkeys",
+          role: "assistant" as const,
+          text: "",
+          thought: "",
+          steps: [],
+          blocks: [],
+          toolCalls: [
+            {
+              toolCallId: "tc-1",
+              name: "read_file",
+              title: "Read one.ts",
+              kind: "read" as const,
+              status: "completed" as const,
+              locations: [],
+              rawOutput: { output: "file one" },
+            },
+            {
+              toolCallId: "tc-2",
+              name: "read_file",
+              title: "Read two.ts",
+              kind: "read" as const,
+              status: "completed" as const,
+              locations: [],
+              rawOutput: { output: "file two" },
+            },
+          ],
+        },
+      ],
+      activeTurn: null,
+    };
+
+    const onClose = vi.fn();
+    const onNavigate = vi.fn();
+    const onCopy = vi.fn();
+    const onQuote = vi.fn(() => true);
+
+    const viewer = await renderTty(
+      <ToolCallViewer
+        session={session}
+        target={{ sessionId: "s-hotkeys", entryId: "e-hotkeys", toolCallId: "tc-1" }}
+        columns={70}
+        maxHeightRows={12}
+        onClose={onClose}
+        onNavigate={onNavigate}
+        onCopy={onCopy}
+        onQuote={onQuote}
+      />,
+      { columns: 70, rows: 14 },
+    );
+    await waitForFrame(viewer.getLastFrame, (f) => f.includes("file one"));
+
+    const ignored = [
+      "\u001b[200~qca[]\u001b[201~",
+      "Q",
+      "C",
+      "A",
+      "\u001bq",
+      "\u001bc",
+      "\u001ba",
+      "\u001b[113;1:2u",
+      "\u001b[113;1:3u",
+      "\u001b[113;9u",
+      "\u001b[113;17u",
+      "\u001b[99;1:2u",
+      "\u001b[99;1:3u",
+      "\u001b[99;9u",
+      "\u001b[99;17u",
+      "\u001b[97;1:2u",
+      "\u001b[97;1:3u",
+      "\u001b[97;9u",
+      "\u001b[97;17u",
+      "\u001b[93;1:2u",
+      "\u001b[93;1:3u",
+      "\u001b[93;9u",
+      "\u001b[93;17u",
+      "\u001b[27;1:2u",
+      "\u001b[27;1:3u",
+    ];
+    for (const seq of ignored) {
+      await act(async () => {
+        viewer.stdin.write(seq);
+      });
+    }
+    await flushMicrotasks();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(onCopy).not.toHaveBeenCalled();
+    expect(onQuote).not.toHaveBeenCalled();
+
+    await act(async () => {
+      viewer.stdin.write("c");
+    });
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(onCopy).toHaveBeenCalledWith({ sessionId: "s-hotkeys", entryId: "e-hotkeys", toolCallId: "tc-1" });
+
+    await act(async () => {
+      viewer.stdin.write("]");
+    });
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith({ sessionId: "s-hotkeys", entryId: "e-hotkeys", toolCallId: "tc-2" });
+
+    await act(async () => {
+      viewer.stdin.write("a");
+    });
+    expect(onQuote).toHaveBeenCalledTimes(1);
+    expect(onQuote).toHaveBeenCalledWith({ sessionId: "s-hotkeys", entryId: "e-hotkeys", toolCallId: "tc-1" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      viewer.stdin.write("q");
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    await viewer.unmount();
+  });
 });
