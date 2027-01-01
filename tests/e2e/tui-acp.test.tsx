@@ -6050,6 +6050,37 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         expect(store.getSession(s1)?.entries.some((e) => e.text.includes("stale-result-marker"))).toBe(false);
         expect(store.getSession(s2)?.entries.some((e) => e.text.includes("stale-result-marker"))).toBe(false);
 
+        // Agents view with an active session delivers /doctor result while Agents stays open and drops it if Agents closes
+        await writeKeys(instance, ["\u001b[D"]);
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("New chat with"),
+        );
+        await typeAndSubmit(instance, "/doctor");
+        expect(runDoctor).toHaveBeenCalledTimes(3);
+        resolveProbe({
+          ok: true,
+          checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25-agents" }],
+        });
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("Doctor ok"),
+        );
+
+        await typeAndSubmit(instance, "/doctor");
+        expect(runDoctor).toHaveBeenCalledTimes(4);
+        await pressEsc(instance.stdin);
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => !f.includes("New chat with"),
+        );
+        resolveProbe({
+          ok: false,
+          checks: [{ id: "agy", label: "agy", required: true, status: "fail", detail: "stale-agents-fail" }],
+        });
+        await flushMicrotasks();
+        expect(instance.lastFrame() ?? "").not.toContain("stale-agents-fail");
+
         await act(async () => {
           store.removeSession(s1);
           store.removeSession(s2);
@@ -6059,7 +6090,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           (f) => f.includes("No active session"),
         );
         await typeAndSubmit(instance, "/doctor");
-        expect(runDoctor).toHaveBeenCalledTimes(3);
+        expect(runDoctor).toHaveBeenCalledTimes(5);
         resolveProbe({
           ok: true,
           checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25-sessionless" }],
@@ -6070,7 +6101,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         );
 
         await typeAndSubmit(instance, "/doctor");
-        expect(runDoctor).toHaveBeenCalledTimes(4);
+        expect(runDoctor).toHaveBeenCalledTimes(6);
         rejectProbe(new Error("probe exploded"));
         await waitForFrame(
           () => instance.lastFrame() ?? "",

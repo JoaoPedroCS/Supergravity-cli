@@ -52,6 +52,7 @@ export interface SlashContext {
   writeClipboardText?: ClipboardTextWriter;
   openScrollback?: (text: string) => void;
   runDoctor?: () => Promise<DoctorReport>;
+  readOverlayKind?: () => Overlay["kind"] | null;
   newSessionDefaults?: NewSessionDefaults | null;
   sendInitPrompt(): void;
   restartBackend(): void;
@@ -607,6 +608,16 @@ const doctorHandler: SessionlessSlashHandler = (ctx, args) => {
   }
   ctx.setBannerError(null);
   const initiatingSessionId = ctx.session?.sessionId ?? null;
+  const initiatedFromAgents = initiatingSessionId === null && ctx.readOverlayKind?.() === "sessions";
+  const isTargetStillActive = (): boolean => {
+    if (initiatingSessionId !== null) {
+      return Boolean(ctx.store.getSession(initiatingSessionId)) && ctx.store.getActiveSessionId() === initiatingSessionId;
+    }
+    if (initiatedFromAgents) {
+      return ctx.readOverlayKind?.() === "sessions";
+    }
+    return ctx.store.getActiveSessionId() === null && ctx.readOverlayKind?.() !== "sessions";
+  };
   nextDoctorToken += 1;
   const token = nextDoctorToken;
   let pending = pendingDoctorRuns.get(ctx.store);
@@ -628,17 +639,11 @@ const doctorHandler: SessionlessSlashHandler = (ctx, args) => {
   const activeRun = pending;
   void activeRun.promise
     .then((report) => {
-      if (activeRun.token !== token) {
+      if (activeRun.token !== token || !isTargetStillActive()) {
         return;
       }
       if (initiatingSessionId !== null) {
-        if (!ctx.store.getSession(initiatingSessionId) || ctx.store.getActiveSessionId() !== initiatingSessionId) {
-          return;
-        }
         ctx.store.appendSystemMessage(initiatingSessionId, formatDoctorReport(report));
-        return;
-      }
-      if (ctx.store.getActiveSessionId() !== null) {
         return;
       }
       if (report.ok) {
@@ -648,16 +653,10 @@ const doctorHandler: SessionlessSlashHandler = (ctx, args) => {
       }
     })
     .catch((error) => {
-      if (activeRun.token !== token) {
+      if (activeRun.token !== token || !isTargetStillActive()) {
         return;
       }
-      const stillTarget =
-        initiatingSessionId !== null
-          ? ctx.store.getActiveSessionId() === initiatingSessionId
-          : ctx.store.getActiveSessionId() === null;
-      if (stillTarget) {
-        ctx.setBannerError(`Doctor failed: ${errorMessage(error)}`);
-      }
+      ctx.setBannerError(`Doctor failed: ${errorMessage(error)}`);
     });
 };
 
