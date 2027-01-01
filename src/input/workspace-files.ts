@@ -4,7 +4,13 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { gitEnvForFolder } from "../acp/workspace.js";
 import { fuzzyFilter, fuzzyScore } from "../util/fuzzy.js";
-import { resolveUserPath } from "../util/workspace-path.js";
+import {
+  formatAddDirArg,
+  isRepresentableAddDirPath,
+  parseAddDirArg,
+  resolveUserPath,
+  unquoteAddDirQuery,
+} from "../util/workspace-path.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -714,23 +720,39 @@ export async function suggestWorkspaceDirectories(
   if (!dirents) return [];
 
   const needle = namePrefix.toLowerCase();
-  const candidates: Array<{ name: string; tier: number; score: number }> = [];
+  const candidates: Array<{ name: string; candidate: string; tier: number; score: number }> = [];
   for (const dirent of dirents) {
     if (!dirent.isDirectory() || dirent.isSymbolicLink()) continue;
     if (dirent.name.startsWith(".") || SKIPPED_SEGMENTS.has(dirent.name)) continue;
+    const isLiteralHomeMarker =
+      displayPrefix.length === 0 &&
+      (dirent.name === "~" ||
+        dirent.name.startsWith("~/") ||
+        (process.platform === "win32" && dirent.name.startsWith("~\\")));
+    const candidate = isLiteralHomeMarker ? `./${dirent.name}` : `${displayPrefix}${dirent.name}`;
+    if (!isRepresentableAddDirPath(candidate)) continue;
+    const expectedAbs = path.resolve(candidateParent, dirent.name);
+    const enterText = formatAddDirArg(candidate).text;
+    const tabText = formatAddDirArg(candidate, { trailingSlash: true }).text;
+    if (
+      resolveUserPath(parseAddDirArg(enterText), effectiveBase) !== expectedAbs ||
+      resolveUserPath(unquoteAddDirQuery(tabText).query, effectiveBase) !== expectedAbs
+    ) {
+      continue;
+    }
     if (needle.length === 0) {
-      candidates.push({ name: dirent.name, tier: 0, score: 0 });
+      candidates.push({ name: dirent.name, candidate, tier: 0, score: 0 });
       continue;
     }
     const score = fuzzyScore(needle, dirent.name);
     if (score === null) continue;
     const lower = dirent.name.toLowerCase();
     const tier = lower === needle ? 3 : lower.startsWith(needle) ? 2 : 1;
-    candidates.push({ name: dirent.name, tier, score });
+    candidates.push({ name: dirent.name, candidate, tier, score });
   }
 
   candidates.sort((a, b) => b.tier - a.tier || b.score - a.score || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return candidates.slice(0, limit).map((c) => `${displayPrefix}${c.name}`);
+  return candidates.slice(0, limit).map((c) => c.candidate);
 }
 
 export async function readWorkspaceFileLineCount(

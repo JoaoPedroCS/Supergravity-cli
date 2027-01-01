@@ -38,15 +38,27 @@ export function unquoteAddDirQuery(rawArg: string): { query: string; quote: '"' 
   return { query: trimmed.replace(escapes, "$1"), quote: null };
 }
 
+const UNREPRESENTABLE_ADD_DIR_RE = /[\r\n\0\ue000-\uf8ff]/;
+
+export function isRepresentableAddDirPath(dirPath: string): boolean {
+  return dirPath.length > 0 && !UNREPRESENTABLE_ADD_DIR_RE.test(dirPath);
+}
+
 export function formatAddDirArg(
   dirPath: string,
   options?: { quote?: '"' | "'" | null; trailingSlash?: boolean },
 ): { text: string; cursorOffset: number } {
-  const suffix = options?.trailingSlash && !dirPath.endsWith("/") && !dirPath.endsWith("\\") ? "/" : "";
-  const body = `${dirPath}${suffix}`;
-  const needsQuote = options?.quote !== null && options?.quote !== undefined ? true : /\s/.test(body);
+  const normalized = dirPath === "~" ? "./~" : dirPath;
+  const endsWithSep = normalized.endsWith("/") || (process.platform === "win32" && normalized.endsWith("\\"));
+  const suffix = options?.trailingSlash && !endsWithSep ? "/" : "";
+  const body = `${normalized}${suffix}`;
+  const needsQuote =
+    options?.quote !== null && options?.quote !== undefined
+      ? true
+      : /\s/.test(body) || body.startsWith('"') || body.startsWith("'");
   if (!needsQuote) {
-    return { text: body, cursorOffset: body.length };
+    const text = process.platform === "win32" ? body : body.replace(/\\/g, "\\\\");
+    return { text, cursorOffset: text.length };
   }
   const preferred = options?.quote ?? '"';
   const quote = body.includes(preferred) ? (preferred === '"' ? "'" : '"') : preferred;

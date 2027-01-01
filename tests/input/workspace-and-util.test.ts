@@ -30,7 +30,13 @@ import { compareSemver, extractVersion, parseSemver } from "../../src/util/semve
 import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
-import { workspaceRelativePath } from "../../src/util/workspace-path.js";
+import {
+  formatAddDirArg,
+  parseAddDirArg,
+  resolveUserPath,
+  unquoteAddDirQuery,
+  workspaceRelativePath,
+} from "../../src/util/workspace-path.js";
 import { editedDraftText, editTextInEditor, resolveEditor, splitCommandLine } from "../../src/input/external-editor.js";
 import {
   resolvePermissionTarget,
@@ -649,6 +655,46 @@ describe("suggestWorkspaceDirectories", () => {
     const top = await suggestWorkspaceDirectories(ws, "");
     expect(top).toEqual(["real"]);
   });
+
+  it.runIf(isPosix)(
+    "formats special directory names so every candidate resolves to the exact directory and excludes unrepresentable names",
+    async () => {
+      const fakeHome = makeTempDir("sgy-adddir-special-home-");
+      const ws = path.join(fakeHome, "ws");
+      const specialNames = ["a\\b", "ab", '"dest"', "dest", "'single'", '"a\'b"', "~"];
+      for (const name of specialNames) {
+        fs.mkdirSync(path.join(ws, name, "child"), { recursive: true });
+      }
+      fs.mkdirSync(path.join(ws, "bad\ndir"), { recursive: true });
+      vi.stubEnv("HOME", fakeHome);
+      vi.stubEnv("USERPROFILE", fakeHome);
+
+      const suggested = await suggestWorkspaceDirectories(ws, "");
+      expect(suggested).not.toContain("bad\ndir");
+      expect(suggested).toContain("./~");
+      expect(suggested).not.toContain("~");
+
+      const resolvedPaths = new Set<string>();
+      for (const candidate of suggested) {
+        const enterFormatted = formatAddDirArg(candidate);
+        const enterResolved = resolveUserPath(parseAddDirArg(enterFormatted.text), ws);
+        resolvedPaths.add(enterResolved);
+
+        const tabFormatted = formatAddDirArg(candidate, { trailingSlash: true });
+        const tabQuery = unquoteAddDirQuery(tabFormatted.text).query;
+        expect(resolveUserPath(tabQuery, ws)).toBe(enterResolved);
+        const children = await suggestWorkspaceDirectories(ws, tabQuery);
+        expect(children).toHaveLength(1);
+        const childEnter = formatAddDirArg(children[0]!);
+        expect(resolveUserPath(parseAddDirArg(childEnter.text), ws)).toBe(path.join(enterResolved, "child"));
+      }
+
+      for (const name of specialNames) {
+        expect(resolvedPaths.has(path.join(ws, name))).toBe(true);
+      }
+      expect(resolvedPaths.has(fakeHome)).toBe(false);
+    },
+  );
 });
 
 describe("readWorkspaceFileLineCount", () => {
