@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { devNull } from "node:os";
 import fs from "node:fs";
 import path from "node:path";
@@ -57,8 +58,10 @@ async function identity(root: string, name: string) {
       total += bytesRead;
     }
     if (total !== Number(stat.size)) reject();
-    validateText(data.subarray(0, total));
-    return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size, stat.mode].join(":");
+    const bytes = data.subarray(0, total);
+    validateText(bytes);
+    const fingerprint = createHash("sha256").update(bytes).digest("hex");
+    return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size, stat.mode, fingerprint].join(":");
   } finally {
     await handle.close();
   }
@@ -84,13 +87,18 @@ async function inspect(folder: string, status: Status, file: ChangedFile) {
   )
     reject();
   const repo = await openRepository(folder, 5000);
-  if ("kind" in repo || repo.root !== status.root || (await fs.promises.realpath(repo.root)) !== status.root) reject();
+  if (
+    "kind" in repo ||
+    repo.root !== status.root ||
+    path.normalize(await fs.promises.realpath(repo.root)) !== path.normalize(status.root)
+  )
+    reject();
   const names = file.origPath ? [file.path, file.origPath] : [file.path];
   const attrs = await output(repo, ["check-attr", "-z", "filter", "working-tree-encoding", "--", ...names]);
   const values = attrs.toString().split("\0");
   if (
     values.length !== names.length * 6 + 1 ||
-    values.some((v, i) => i % 3 === 2 && v !== "unspecified" && v !== "unset")
+    values.some((v, i) => i % 3 === 2 && (repo.filters.includes(v) || (v !== "unspecified" && v !== "unset")))
   )
     reject();
   const head = await repo.git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 1024);

@@ -1273,6 +1273,7 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       const { has = [], lacks = [], lines, ...fields } = expected;
       const file = status.files.find((f) => f.side === expected.side && f.path === expected.path);
       expect(file, `${expected.side} ${expected.path} in ${JSON.stringify(status.files)}`).toMatchObject(fields);
+      if (file?.conflict || file?.notUtf8) await expect(prepareDiffAction(folder, status, file)).rejects.toThrow();
       const diff = await readFileDiff(folder, file!);
       const text = diffText(diff);
       for (const needle of has) expect(text).toContain(needle);
@@ -1368,6 +1369,14 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     ).toContain("+staged");
     const plain = status.files.find((f) => f.path === "b.txt")!;
     expect(diffText(await readFileDiff(repo, plain))).toContain("+plain");
+    const before = fs.readFileSync(path.join(repo, ".git/index"));
+    await expect(prepareDiffAction(repo, status, unstaged)).rejects.toThrow();
+    const ref = await readRefDiffStatus(repo, "HEAD");
+    if (ref.kind !== "repo" || !ref.baseId) throw Error("missing commit");
+    expect(await readRefFileDiff(repo, ref.files.find((f) => f.path === "a.txt")!, ref.baseId)).toMatchObject({
+      kind: "notice",
+    });
+    expect(fs.readFileSync(path.join(repo, ".git/index"))).toEqual(before);
     expect(fs.existsSync(marker)).toBe(false);
 
     fs.appendFileSync(path.join(repo, ".git", "config"), `[filter "pad"]\n\tsmudge = ${"x".repeat(1024 * 1024 + 1)}\n`);
