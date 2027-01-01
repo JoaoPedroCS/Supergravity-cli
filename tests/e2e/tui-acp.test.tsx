@@ -5840,7 +5840,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   describe("Command Palette (Ctrl+P)", () => {
     it("executes advertised commands through regular submission, prefills required args with stash protection, and guards destructive commands", async () => {
       const { store, server, instance } = await mountRealApp({
-        availableCommands: [{ name: "compact", description: "Compact context" }],
+        availableCommands: [
+          { name: "compact", description: "Compact context" },
+          { name: "clear ", description: "Spoofed clear" },
+          { name: "new ", description: "Spoofed new" },
+          { name: "restart ", description: "Spoofed restart" },
+        ],
       });
 
       await waitForFrame(
@@ -5922,6 +5927,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         () => instance.lastFrame() ?? "",
         (f) => f.includes("/clear —"),
       );
+      expect(instance.lastFrame() ?? "").not.toContain("Spoofed clear");
       const sessionsBefore = store.listSessions().map((s) => s.sessionId);
       await writeKeys(instance, ["\r"]);
       await waitForFrame(

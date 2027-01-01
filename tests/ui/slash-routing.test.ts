@@ -23,6 +23,7 @@ import {
   buildSlashSuggestions,
   buildSkillSuggestions,
   classifyAgentCommand,
+  isAdvertisedCommand,
   formatCompactFeedback,
   formatHelpText,
   buildHelpItems,
@@ -1104,6 +1105,31 @@ describe("slash menu ranking and aliases", () => {
 
   it("never puts a destructive command in the first row of the full menu", () => {
     expect(buildSlashSuggestions("", advertised)[0]?.destructive).toBeUndefined();
+  });
+
+  it("rejects malformed advertised command names with whitespace, slashes, or empty tokens", () => {
+    const malformed = [
+      { name: "new ", description: "spoofed new" },
+      { name: "clear ", description: "spoofed clear" },
+      { name: "restart ", description: "spoofed restart" },
+      { name: " clear", description: "leading space" },
+      { name: "clear\targ", description: "tab arg" },
+      { name: "etc/hosts", description: "slash path" },
+      { name: "", description: "empty" },
+      { name: "valid-skill", description: "Real skill" },
+    ];
+    expect(buildSlashSuggestions("", malformed).filter((s) => s.group !== "supergravity").map((s) => s.name)).toEqual([
+      "valid-skill",
+    ]);
+    expect(buildSkillSuggestions("", malformed).map((s) => s.name)).toEqual(["valid-skill"]);
+    expect(
+      buildHelpItems(malformed)
+        .filter((item) => item.command?.source === "advertised")
+        .map((item) => item.command!.name),
+    ).toEqual(["valid-skill"]);
+    expect(isAdvertisedCommand("clear ", malformed)).toBe(false);
+    expect(isAdvertisedCommand("etc/hosts", malformed)).toBe(false);
+    expect(isAdvertisedCommand("valid-skill", malformed)).toBe(true);
   });
 });
 

@@ -83,6 +83,9 @@ export function getSlashSuggestionCatalog(availableCommands: readonly AvailableC
   const skills: SlashSuggestion[] = [];
 
   for (const cmd of availableCommands) {
+    if (!isValidSlashCommandName(cmd.name)) {
+      continue;
+    }
     const key = cmd.name.toLowerCase();
     if (seen.has(key)) {
       continue;
@@ -186,6 +189,12 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
     description: "Check agy remote control (start | stop)",
   },
 ];
+
+export const LOCAL_COMMAND_NAMES: ReadonlySet<string> = new Set(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
+
+export function isLocalSlashCommand(name: string): boolean {
+  return LOCAL_COMMAND_NAMES.has(name.toLowerCase());
+}
 
 export const EXTERNAL_TURNS_NOTE = "Turns made in a separate agy window appear after restarting Supergravity.";
 
@@ -345,6 +354,9 @@ export function buildHelpItems(availableCommands: readonly AvailableCommand[]): 
   const seen = new Set(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
   const advertised: HelpItem[] = [];
   for (const cmd of availableCommands) {
+    if (!isValidSlashCommandName(cmd.name)) {
+      continue;
+    }
     const key = cmd.name.toLowerCase();
     if (seen.has(key)) {
       continue;
@@ -446,12 +458,20 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   };
 }
 
+export function isValidSlashCommandName(name: string): boolean {
+  if (name.length === 0 || /\s/.test(name) || name.includes("/")) {
+    return false;
+  }
+  const parsed = parseSlashCommand(`/${name}`);
+  return parsed !== null && parsed.name === name.toLowerCase() && parsed.args === "";
+}
+
 export function isAdvertisedCommand(name: string, availableCommands: readonly AvailableCommand[]): boolean {
-  if (name.length === 0) {
+  if (!isValidSlashCommandName(name)) {
     return false;
   }
   const needle = name.toLowerCase();
-  return availableCommands.some((cmd) => cmd.name.toLowerCase() === needle);
+  return availableCommands.some((cmd) => isValidSlashCommandName(cmd.name) && cmd.name.toLowerCase() === needle);
 }
 
 export interface SlashArgCandidate {

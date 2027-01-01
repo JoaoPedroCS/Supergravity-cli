@@ -25,6 +25,8 @@ import {
   formatCompactFeedback,
   INIT_PROMPT,
   isAdvertisedCommand,
+  isLocalSlashCommand,
+  isValidSlashCommandName,
   LOCAL_SLASH_COMMANDS,
   type HelpItem,
   type ParsedSlashCommand,
@@ -640,9 +642,11 @@ export function usePromptSubmission({
       setOverlay(null);
       const cmdName = item.command.name;
       const session = store.getActiveSession();
-      const localDef = LOCAL_SLASH_COMMANDS.find(
-        (cmd) => cmd.aliasOf === undefined && cmd.name.toLowerCase() === cmdName.toLowerCase(),
-      );
+      const localEntry = LOCAL_SLASH_COMMANDS.find((cmd) => cmd.name.toLowerCase() === cmdName.toLowerCase());
+      const canonicalLocalName = localEntry?.aliasOf ?? localEntry?.name;
+      const localDef = canonicalLocalName
+        ? LOCAL_SLASH_COMMANDS.find((cmd) => cmd.aliasOf === undefined && cmd.name === canonicalLocalName)
+        : undefined;
       const prefillComposer = (prefillText: string, destructive: boolean): void => {
         const outcome = promptInputRef.current?.prefill(prefillText);
         if (outcome === "declined_full" || outcome === undefined) {
@@ -682,9 +686,25 @@ export function usePromptSubmission({
         setBannerError("No active session");
         return;
       }
-      const advertised = session.availableCommands.find((cmd) => cmd.name.toLowerCase() === cmdName.toLowerCase());
+      if (!isValidSlashCommandName(cmdName)) {
+        setBannerError(`Command /${cmdName} is not available in this session`);
+        return;
+      }
+      const advertised = session.availableCommands.find(
+        (cmd) => isValidSlashCommandName(cmd.name) && cmd.name.toLowerCase() === cmdName.toLowerCase(),
+      );
       if (!advertised) {
         setBannerError(`Command /${cmdName} is not available in this session`);
+        return;
+      }
+      const parsed = parseSlashCommand(`/${advertised.name}`);
+      if (
+        !parsed ||
+        parsed.name !== advertised.name.toLowerCase() ||
+        parsed.args !== "" ||
+        isLocalSlashCommand(parsed.name)
+      ) {
+        setBannerError(`Command /${advertised.name} is not available in this session`);
         return;
       }
       if (advertised.input?.hint) {
