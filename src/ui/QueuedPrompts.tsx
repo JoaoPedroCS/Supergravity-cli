@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Box, Text, useInput, useStdin } from "ink";
+import { Box, Text, useInput, usePaste, useStdin } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
 import { KeyHints, fitKeyHints } from "./KeyHints.js";
@@ -174,6 +174,8 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
       stdin.off("data", onData);
     };
   }, [stdin, focused]);
+
+  usePaste(() => {}, { isActive: focused });
 
   useInput(
     (input, key) => {

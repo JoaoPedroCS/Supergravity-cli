@@ -625,6 +625,26 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.frame()).not.toMatch(/\d+ queued/);
     sendSpy.mockRestore();
   });
+  it("ignores bracketed paste while queue is focused so destructive actions never fire", async () => {
+    const q = await mount();
+    await q.submit("running");
+    await q.expectSent("running");
+    await q.submit("q1");
+    await q.submit("q2");
+    await q.waitFrame(/2 queued/);
+
+    await q.key(ALT_Q);
+    await q.waitFrame(/▎ › q2/);
+
+    for (const pasted of ["d", "c", "e", "p", "dc"]) {
+      await q.key(`\u001b[200~${pasted}\u001b[201~`);
+      await flushMicrotasks();
+    }
+    expect(q.frame()).toContain("2 queued");
+    expect(q.frame()).toContain("▎ › q2");
+    expect(q.frame()).toContain("q1");
+    expect(q.frame()).not.toContain("paused");
+  });
 });
 
 describe("prompt queue title", () => {
