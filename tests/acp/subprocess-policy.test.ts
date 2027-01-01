@@ -70,6 +70,10 @@ vi.mock(import("node:child_process"), { spy: true });
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
+function syncPosixExecutableBit(filePath: string): void {
+  if (isPosix) fs.chmodSync(filePath, 0o755);
+}
+
 class FakeChild extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -1146,7 +1150,17 @@ describe("debug-log", () => {
       for (const file of [target, older]) {
         expect(fs.statSync(file).size).toBeLessThanOrEqual(1024);
         expect(fs.readFileSync(file, "utf8")).not.toContain(token);
-        if (isPosix) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      }
+    });
+
+    it.runIf(isPosix)("keeps rotated debug log parts mode 0600 on POSIX", () => {
+      const dir = tmpDir("sgy-debug-rotate-mode-");
+      const target = path.join(dir, "debug.jsonl");
+      const logger = createDebugLogger({ enabled: true, filePath: target, maxPartBytes: 1024 });
+      for (let id = 0; id < 7; id += 1) logger.log("in", { id, pad: "x".repeat(120) });
+      logger.close();
+      for (const file of [target, path.join(dir, "debug.1.jsonl")]) {
+        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
       }
     });
 
@@ -1905,6 +1919,119 @@ describe("workspace root & filtering", () => {
   });
 });
 
+const JSX_EXT_RE = /\.[jt]sx$/;
+
+type ScopeEntry<T> = {
+  value: T;
+  ownerNode: Node;
+  fnDepth: number;
+  regionId: number;
+  isParam: boolean;
+  isRestParam: boolean;
+  reassigned: boolean;
+  initialized: boolean;
+  mutatedBeforeInit?: boolean;
+  maybeResolveLazy?: () => void;
+  constString?: string | null;
+  restMutated?: boolean;
+};
+
+type LexicalScope<T> = {
+  kind: "function" | "block";
+  ownerNode: Node;
+  fnDepth: number;
+  regionId: number;
+  bindings: Map<string, ScopeEntry<T>>;
+  fnDecls?: Map<string, Extract<Node, { type: "FunctionDeclaration" }>>;
+};
+
+function lookupScopeEntry<T>(scopes: readonly LexicalScope<T>[], name: string): ScopeEntry<T> | undefined {
+  for (let i = scopes.length - 1; i >= 0; i -= 1) {
+    const entry = scopes[i]!.bindings.get(name);
+    if (entry !== undefined) {
+      entry.maybeResolveLazy?.();
+      return entry;
+    }
+  }
+  return undefined;
+}
+
+function unwrapExpr(node: Node | null | undefined): Node | undefined {
+  let current = node ?? undefined;
+  while (
+    current &&
+    (current.type === "ParenthesizedExpression" ||
+      current.type === "TSAsExpression" ||
+      current.type === "TSSatisfiesExpression" ||
+      current.type === "TSTypeAssertion" ||
+      current.type === "TSNonNullExpression")
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function evalStaticString<T = unknown>(
+  node: Node | null | undefined,
+  scopes?: readonly LexicalScope<T>[],
+): string | null {
+  const inner = unwrapExpr(node);
+  if (!inner) return null;
+  if (inner.type === "StringLiteral") return inner.value;
+  if (inner.type === "Identifier" && scopes) {
+    const entry = lookupScopeEntry(scopes, inner.name);
+    return entry && !entry.reassigned && typeof entry.constString === "string" ? entry.constString : null;
+  }
+  if (inner.type === "TemplateLiteral") {
+    if (inner.expressions.length === 0) return inner.quasis[0]?.value.cooked ?? null;
+    let result = "";
+    for (let i = 0; i < inner.quasis.length; i += 1) {
+      const cooked = inner.quasis[i]?.value.cooked;
+      if (cooked === null || cooked === undefined) return null;
+      result += cooked;
+      if (i < inner.expressions.length) {
+        const part = evalStaticString(inner.expressions[i], scopes);
+        if (part === null) return null;
+        result += part;
+      }
+    }
+    return result;
+  }
+  if (inner.type === "BinaryExpression" && inner.operator === "+") {
+    const left = evalStaticString(inner.left, scopes);
+    const right = evalStaticString(inner.right, scopes);
+    return left !== null && right !== null ? left + right : null;
+  }
+  return null;
+}
+
+function memberPropName<T = unknown>(
+  node: Node,
+  computed: boolean,
+  scopes?: readonly LexicalScope<T>[],
+): string | null {
+  if (!computed) {
+    if (node.type === "Identifier") return node.name;
+    if (node.type === "StringLiteral") return node.value;
+    if (node.type === "NumericLiteral") return String(node.value);
+    return null;
+  }
+  const str = evalStaticString(node, scopes);
+  if (str !== null) return str;
+  const inner = unwrapExpr(node);
+  if (inner?.type === "NumericLiteral") return String(inner.value);
+  return null;
+}
+
+function parseFileAst(text: string, rel: string) {
+  return parse(text, {
+    sourceFilename: rel,
+    sourceType: "unambiguous",
+    createImportExpressions: true,
+    plugins: JSX_EXT_RE.test(rel) ? ["typescript", "jsx"] : ["typescript"],
+  });
+}
+
 describe("policy static checks over src/", () => {
   const SRC = path.join(REPO_ROOT, "src");
   const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/;
@@ -2413,6 +2540,327 @@ describe("policy static checks over src/", () => {
     expect(findUncheckedBrandCasts(files)).toEqual([]);
   });
 
+  const INPUT_ADAPTER_REL = "ui/input-adapter.ts";
+  const RAW_STDIN_UI_ALLOWLIST = new Set([
+    INPUT_ADAPTER_REL,
+    "ui/mouse-events.ts",
+    "ui/scrollback.ts",
+    "ui/use-external-editor.ts",
+    "ui/terminal-background.ts",
+  ]);
+  const BANNED_INK_INPUT_HOOKS = new Set(["useInput", "usePaste"]);
+  const STDIN_LISTENER_METHODS = new Set(["on", "addListener", "once", "prependListener", "prependOnceListener"]);
+  const STDIN_NAME_RE = /(?:^stdin$|stdin$)/i;
+
+  function isInkModule(specifier: string | null): boolean {
+    return specifier === "ink" || Boolean(specifier?.startsWith("ink/"));
+  }
+
+  function isStdinReceiver(node: Node | null | undefined, stdinAliases?: ReadonlySet<string>): boolean {
+    const current = unwrapExpr(node);
+    if (!current) return false;
+    if (current.type === "Identifier") {
+      return STDIN_NAME_RE.test(current.name) || Boolean(stdinAliases?.has(current.name));
+    }
+    if (current.type === "MemberExpression" || current.type === "OptionalMemberExpression") {
+      const prop = memberPropName(current.property, current.computed);
+      return prop !== null && STDIN_NAME_RE.test(prop);
+    }
+    return false;
+  }
+
+  function collectStdinAliasesFromPattern(pattern: Node | null | undefined, aliases: Set<string>): boolean {
+    if (!pattern || pattern.type !== "ObjectPattern") return false;
+    let added = false;
+    for (const prop of pattern.properties) {
+      if (prop.type !== "ObjectProperty") continue;
+      const key = memberPropName(prop.key, prop.computed);
+      if (!key || !STDIN_NAME_RE.test(key)) continue;
+      const target = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
+      if (target.type === "Identifier" && !aliases.has(target.name)) {
+        aliases.add(target.name);
+        added = true;
+      }
+    }
+    return added;
+  }
+
+  function collectStdinAliases(ast: Node): Set<string> {
+    const aliases = new Set<string>();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      traverseFast(ast, (node) => {
+        if (node.type === "VariableDeclarator") {
+          if (collectStdinAliasesFromPattern(node.id, aliases)) changed = true;
+          if (node.id.type === "Identifier" && isStdinReceiver(node.init, aliases) && !aliases.has(node.id.name)) {
+            aliases.add(node.id.name);
+            changed = true;
+          }
+        } else if (node.type === "AssignmentExpression") {
+          if (collectStdinAliasesFromPattern(node.left, aliases)) changed = true;
+          if (node.left.type === "Identifier" && isStdinReceiver(node.right, aliases) && !aliases.has(node.left.name)) {
+            aliases.add(node.left.name);
+            changed = true;
+          }
+        }
+      });
+    }
+    return aliases;
+  }
+
+  function findDirectInputAdapterBypasses(entries: ReadonlyArray<{ rel: string; text: string }>): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parseFileAst(text, rel);
+
+      if (rel !== INPUT_ADAPTER_REL) {
+        traverseFast(ast, (node) => {
+          if (node.type === "ImportDeclaration" && isInkModule(node.source.value) && node.importKind !== "type") {
+            for (const spec of node.specifiers) {
+              if (spec.type === "ImportSpecifier" && spec.importKind !== "type") {
+                const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+                if (BANNED_INK_INPUT_HOOKS.has(imported)) {
+                  violations.push(`${rel} -> direct ${imported} import from "${node.source.value}"`);
+                }
+              } else if (spec.type === "ImportNamespaceSpecifier") {
+                violations.push(`${rel} -> namespace import from "${node.source.value}"`);
+              }
+            }
+          } else if (
+            node.type === "ExportNamedDeclaration" &&
+            isInkModule(node.source?.value ?? null) &&
+            node.exportKind !== "type"
+          ) {
+            for (const spec of node.specifiers) {
+              if (spec.type === "ExportSpecifier" && spec.exportKind !== "type") {
+                const local = spec.local.name;
+                if (BANNED_INK_INPUT_HOOKS.has(local)) {
+                  violations.push(`${rel} -> direct ${local} re-export from "${node.source!.value}"`);
+                }
+              } else if (spec.type === "ExportNamespaceSpecifier") {
+                violations.push(`${rel} -> wildcard re-export from "${node.source!.value}"`);
+              }
+            }
+          } else if (
+            node.type === "ExportAllDeclaration" &&
+            isInkModule(node.source.value) &&
+            node.exportKind !== "type"
+          ) {
+            violations.push(`${rel} -> wildcard re-export from "${node.source.value}"`);
+          } else if (node.type === "ImportExpression") {
+            const source = evalStaticString(node.source);
+            if (isInkModule(source)) {
+              violations.push(`${rel} -> dynamic import from "${source}"`);
+            }
+          }
+        });
+      }
+
+      if (rel.startsWith("ui/") && !RAW_STDIN_UI_ALLOWLIST.has(rel)) {
+        const stdinAliases = collectStdinAliases(ast);
+        traverseFast(ast, (node) => {
+          if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return;
+          const callee = unwrapExpr(node.callee);
+          if (!callee || (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression")) return;
+          const prop = memberPropName(callee.property, callee.computed);
+          if (!prop || !STDIN_LISTENER_METHODS.has(prop)) return;
+          if (!isStdinReceiver(callee.object, stdinAliases)) return;
+          if (evalStaticString(node.arguments[0]) === "data") {
+            violations.push(`${rel} -> direct stdin.${prop}("data") listener`);
+          }
+        });
+      }
+    }
+    return violations;
+  }
+
+  it("bans direct Ink useInput/usePaste and raw stdin data listeners outside src/ui/input-adapter.ts", () => {
+    expect(findDirectInputAdapterBypasses(files)).toEqual([]);
+  });
+
+  function isNullishOnRejected(node: Node | undefined): boolean {
+    const inner = unwrapExpr(node);
+    if (!inner) return true;
+    return (
+      inner.type === "NullLiteral" ||
+      (inner.type === "Identifier" && inner.name === "undefined") ||
+      (inner.type === "UnaryExpression" && inner.operator === "void")
+    );
+  }
+
+  function findUnsafeVoidPromises(entries: ReadonlyArray<{ rel: string; text: string }>): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parseFileAst(text, rel);
+      traverseFast(ast, (node) => {
+        if (node.type !== "UnaryExpression" || node.operator !== "void") return;
+        const target = unwrapExpr(node.argument);
+        if (!target || (target.type !== "CallExpression" && target.type !== "OptionalCallExpression")) return;
+        const callee = unwrapExpr(target.callee);
+        if (!callee || (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression")) return;
+        const prop = memberPropName(callee.property, callee.computed);
+        if (prop === "finally") {
+          violations.push(`${rel} -> void <expr>.finally(...)`);
+        } else if (prop === "then") {
+          if (target.arguments.length < 2 || isNullishOnRejected(target.arguments[1])) {
+            violations.push(`${rel} -> single-argument void <expr>.then(...)`);
+          }
+        }
+      });
+    }
+    return violations;
+  }
+
+  it("bans void .finally() and single-argument void .then() across src/", () => {
+    expect(findUnsafeVoidPromises(files)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects void .finally() and single-argument or undefined-rejected void .then()",
+      entries: [
+        {
+          rel: "ui/bad-async.ts",
+          text: [
+            "export function run(p: Promise<void>) {",
+            "  void p.finally(() => {});",
+            "  void p[`finally`](() => {});",
+            "  void p.then(() => {});",
+            "  void p.then(() => {}, undefined);",
+            "  void p.then(() => {}, null);",
+            "  void p.then(() => {}, void 0);",
+            "  void (p.then(() => {}));",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/bad-async.ts -> void <expr>.finally(...)",
+        "ui/bad-async.ts -> void <expr>.finally(...)",
+        "ui/bad-async.ts -> single-argument void <expr>.then(...)",
+        "ui/bad-async.ts -> single-argument void <expr>.then(...)",
+        "ui/bad-async.ts -> single-argument void <expr>.then(...)",
+        "ui/bad-async.ts -> single-argument void <expr>.then(...)",
+        "ui/bad-async.ts -> single-argument void <expr>.then(...)",
+      ],
+    },
+    {
+      name: "allows two-argument void .then(ok, err), void .catch(), and awaited/returned .finally()",
+      entries: [
+        {
+          rel: "ui/good-async.ts",
+          text: [
+            "export function run(p: Promise<void>) {",
+            "  void p.then(() => {}, () => {});",
+            "  void p.then(() => {}).catch(() => {});",
+            "  void p.catch(() => {});",
+            "  void p.finally(() => {}).catch(() => {});",
+            "  return p.finally(() => {});",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("void promise policy: $name", ({ entries, expected }) => {
+    expect(findUnsafeVoidPromises(entries)).toEqual(expected);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects direct useInput/usePaste imports, aliases, re-exports, namespace reads, and raw stdin data listeners in ui/",
+      entries: [
+        {
+          rel: "ui/BadModal.tsx",
+          text: [
+            'import { Box, useInput, usePaste as paste } from "ink";',
+            "export function BadModal() { useInput(() => {}); paste(() => {}); return <Box />; }",
+          ].join("\n"),
+        },
+        {
+          rel: "ui/BadNs.ts",
+          text: [
+            'import * as Ink from "ink";',
+            'export { useInput } from "ink";',
+            'export * from "ink";',
+            'export * as InkBarrel from "ink";',
+            "const { usePaste } = Ink;",
+            'export async function load() { return [usePaste, await import("ink"), await import(`ink`)]; }',
+          ].join("\n"),
+        },
+        {
+          rel: "ui/BadRaw.ts",
+          text: [
+            "export function attach(stdin: NodeJS.ReadableStream, io: { stdin: NodeJS.ReadableStream }) {",
+            '  stdin.on("data", () => {});',
+            '  stdin.addListener("data", () => {});',
+            "  io.stdin?.on?.(`data`, () => {});",
+            '  const { stdin: input } = io; input.on("data", () => {});',
+            '  const raw = process.stdin; raw.on("data", () => {});',
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/BadModal.tsx -> direct useInput import from "ink"',
+        'ui/BadModal.tsx -> direct usePaste import from "ink"',
+        'ui/BadNs.ts -> namespace import from "ink"',
+        'ui/BadNs.ts -> direct useInput re-export from "ink"',
+        'ui/BadNs.ts -> wildcard re-export from "ink"',
+        'ui/BadNs.ts -> wildcard re-export from "ink"',
+        'ui/BadNs.ts -> dynamic import from "ink"',
+        'ui/BadNs.ts -> dynamic import from "ink"',
+        'ui/BadRaw.ts -> direct stdin.on("data") listener',
+        'ui/BadRaw.ts -> direct stdin.addListener("data") listener',
+        'ui/BadRaw.ts -> direct stdin.on("data") listener',
+        'ui/BadRaw.ts -> direct stdin.on("data") listener',
+        'ui/BadRaw.ts -> direct stdin.on("data") listener',
+      ],
+    },
+    {
+      name: "allows input-adapter.ts, allowlisted terminal-IO files, type-only Key/namespace imports, and non-data listeners",
+      entries: [
+        {
+          rel: "ui/input-adapter.ts",
+          text: [
+            'import { useInput, usePaste, useStdin } from "ink";',
+            'export function ok() { const { stdin } = useStdin(); stdin.on("data", () => {}); useInput(() => {}); usePaste(() => {}); }',
+          ].join("\n"),
+        },
+        {
+          rel: "ui/mouse-events.ts",
+          text: 'export function sub(stdin: NodeJS.EventEmitter) { stdin.on("data", () => {}); }',
+        },
+        {
+          rel: "ui/GoodModal.tsx",
+          text: [
+            'import type * as InkTypes from "ink";',
+            'import { Box, type Key } from "ink";',
+            'import { useSafeInput } from "./input-adapter.js";',
+            "export type _Ink = InkTypes.Key;",
+            'export function GoodModal(stdin: NodeJS.ReadableStream) { stdin.on("end", () => {}); useSafeInput((_i, _k: Key) => {}, { onPaste: "ignore" }); return <Box />; }',
+          ].join("\n"),
+        },
+        {
+          rel: "acp/mcp-shim.ts",
+          text: 'export function shim(io: { stdin: NodeJS.ReadableStream }) { io.stdin.on("data", () => {}); }',
+        },
+      ],
+      expected: [],
+    },
+  ])("input adapter policy: $name", ({ entries, expected }) => {
+    expect(findDirectInputAdapterBypasses(entries)).toEqual(expected);
+  });
+
   it.each<{
     name: string;
     entries: Array<{ rel: string; text: string }>;
@@ -2541,8 +2989,6 @@ describe("policy static checks over tests/ and biome.json", () => {
   const SCRIPTS_DIR = path.join(REPO_ROOT, "scripts");
   const SRC_DIR = path.join(REPO_ROOT, "src");
   const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/;
-  const JSX_EXT_RE = /\.[jt]sx$/;
-
   function readTreeFiles(rootDir: string, prefix = ""): Array<{ rel: string; text: string }> {
     return fs
       .readdirSync(rootDir, { recursive: true, withFileTypes: true })
@@ -2582,117 +3028,6 @@ describe("policy static checks over tests/ and biome.json", () => {
     ...readTreeFiles(SCRIPTS_DIR, "scripts"),
     ...readBiomeRootFiles(),
   ];
-
-  function unwrapExpr(node: Node | null | undefined): Node | undefined {
-    let current = node ?? undefined;
-    while (
-      current &&
-      (current.type === "ParenthesizedExpression" ||
-        current.type === "TSAsExpression" ||
-        current.type === "TSSatisfiesExpression" ||
-        current.type === "TSTypeAssertion" ||
-        current.type === "TSNonNullExpression")
-    ) {
-      current = current.expression;
-    }
-    return current;
-  }
-
-  function evalStaticString<T = unknown>(
-    node: Node | null | undefined,
-    scopes?: readonly LexicalScope<T>[],
-  ): string | null {
-    const inner = unwrapExpr(node);
-    if (!inner) return null;
-    if (inner.type === "StringLiteral") return inner.value;
-    if (inner.type === "Identifier" && scopes) {
-      const entry = lookupScopeEntry(scopes, inner.name);
-      return entry && !entry.reassigned && typeof entry.constString === "string" ? entry.constString : null;
-    }
-    if (inner.type === "TemplateLiteral") {
-      if (inner.expressions.length === 0) return inner.quasis[0]?.value.cooked ?? null;
-      let result = "";
-      for (let i = 0; i < inner.quasis.length; i += 1) {
-        const cooked = inner.quasis[i]?.value.cooked;
-        if (cooked === null || cooked === undefined) return null;
-        result += cooked;
-        if (i < inner.expressions.length) {
-          const part = evalStaticString(inner.expressions[i], scopes);
-          if (part === null) return null;
-          result += part;
-        }
-      }
-      return result;
-    }
-    if (inner.type === "BinaryExpression" && inner.operator === "+") {
-      const left = evalStaticString(inner.left, scopes);
-      const right = evalStaticString(inner.right, scopes);
-      return left !== null && right !== null ? left + right : null;
-    }
-    return null;
-  }
-
-  function memberPropName<T = unknown>(
-    node: Node,
-    computed: boolean,
-    scopes?: readonly LexicalScope<T>[],
-  ): string | null {
-    if (!computed) {
-      if (node.type === "Identifier") return node.name;
-      if (node.type === "StringLiteral") return node.value;
-      if (node.type === "NumericLiteral") return String(node.value);
-      return null;
-    }
-    const str = evalStaticString(node, scopes);
-    if (str !== null) return str;
-    const inner = unwrapExpr(node);
-    if (inner?.type === "NumericLiteral") return String(inner.value);
-    return null;
-  }
-
-  function parseFileAst(text: string, rel: string) {
-    return parse(text, {
-      sourceFilename: rel,
-      sourceType: "unambiguous",
-      createImportExpressions: true,
-      plugins: JSX_EXT_RE.test(rel) ? ["typescript", "jsx"] : ["typescript"],
-    });
-  }
-
-  type ScopeEntry<T> = {
-    value: T;
-    ownerNode: Node;
-    fnDepth: number;
-    regionId: number;
-    isParam: boolean;
-    isRestParam: boolean;
-    reassigned: boolean;
-    initialized: boolean;
-    mutatedBeforeInit?: boolean;
-    maybeResolveLazy?: () => void;
-    constString?: string | null;
-    restMutated?: boolean;
-  };
-
-  type LexicalScope<T> = {
-    kind: "function" | "block";
-    ownerNode: Node;
-    fnDepth: number;
-    regionId: number;
-    bindings: Map<string, ScopeEntry<T>>;
-    fnDecls?: Map<string, Extract<Node, { type: "FunctionDeclaration" }>>;
-  };
-
-  function lookupScopeEntry<T>(scopes: readonly LexicalScope<T>[], name: string): ScopeEntry<T> | undefined {
-    for (let i = scopes.length - 1; i >= 0; i -= 1) {
-      const entry = scopes[i]!.bindings.get(name);
-      if (entry !== undefined) {
-        entry.maybeResolveLazy?.();
-        return entry;
-      }
-    }
-    return undefined;
-  }
 
   function lookupScopeFnDecl<T>(
     scopes: readonly LexicalScope<T>[],
@@ -5206,6 +5541,116 @@ describe("policy static checks over tests/ and biome.json", () => {
     expect(findInkMockViolations(testFiles)).toEqual([]);
   });
 
+  function isTestRegistrationCall(node: Node): boolean {
+    if (node.type !== "CallExpression") return false;
+    let callee: Node | undefined = unwrapExpr(node.callee);
+    while (callee) {
+      if (callee.type === "CallExpression" || callee.type === "OptionalCallExpression") {
+        callee = unwrapExpr(callee.callee);
+      } else if (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") {
+        callee = unwrapExpr(callee.object);
+      } else {
+        break;
+      }
+    }
+    return callee?.type === "Identifier" && (callee.name === "it" || callee.name === "test");
+  }
+
+  function conditionMentionsPlatform(node: Node): boolean {
+    let found = false;
+    traverseFast(node, (inner) => {
+      if (found) return;
+      if (inner.type === "Identifier" && inner.name === "isPosix") {
+        found = true;
+      } else if (
+        (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") &&
+        inner.object.type === "Identifier" &&
+        inner.object.name === "process"
+      ) {
+        const prop =
+          !inner.computed && inner.property.type === "Identifier"
+            ? inner.property.name
+            : inner.computed && inner.property.type === "StringLiteral"
+              ? inner.property.value
+              : null;
+        if (prop === "platform") {
+          found = true;
+        }
+      }
+    });
+    return found;
+  }
+
+  function findInlinePlatformBranchesInTests(entries: ReadonlyArray<{ rel: string; text: string }>): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parseFileAst(text, rel);
+      traverseFast(ast, (node) => {
+        if (!isTestRegistrationCall(node) || node.type !== "CallExpression") return;
+        for (const arg of node.arguments) {
+          if (arg.type !== "ArrowFunctionExpression" && arg.type !== "FunctionExpression") continue;
+          traverseFast(arg.body, (inner) => {
+            if (inner.type === "IfStatement" && conditionMentionsPlatform(inner.test)) {
+              const line = inner.loc?.start.line ?? 0;
+              violations.push(`${rel}:${line} -> inline platform if inside test body`);
+            }
+          });
+        }
+      });
+    }
+    return violations;
+  }
+
+  it("bans inline if (isPosix / process.platform) inside it/test bodies across tests/", () => {
+    expect(findInlinePlatformBranchesInTests(testFiles)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects if (isPosix), if (!isPosix), and if (process.platform ...) inside it/test and it.each bodies",
+      entries: [
+        {
+          rel: "bad-platform.test.ts",
+          text: [
+            'it("a", () => { if (isPosix) { expect(1).toBe(1); } });',
+            'test("b", () => { if (!isPosix) { expect(1).toBe(1); } });',
+            'it.each([1])("c %s", () => { if (process.platform === "win32") { expect(1).toBe(1); } });',
+            'it("d", () => { if (process["platform"] !== "win32") { expect(1).toBe(1); } });',
+            'it.runIf(hasCommand("git")).each([1])("e %s", () => { if (isPosix) { expect(1).toBe(1); } });',
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "bad-platform.test.ts:1 -> inline platform if inside test body",
+        "bad-platform.test.ts:2 -> inline platform if inside test body",
+        "bad-platform.test.ts:3 -> inline platform if inside test body",
+        "bad-platform.test.ts:4 -> inline platform if inside test body",
+        "bad-platform.test.ts:5 -> inline platform if inside test body",
+      ],
+    },
+    {
+      name: "allows it.runIf(isPosix), describe.runIf(isPosix), and describe-level fixture helpers",
+      entries: [
+        {
+          rel: "good-platform.test.ts",
+          text: [
+            'function makeBin() { if (process.platform === "win32") return "a.cmd"; return "a"; }',
+            'describe.runIf(isPosix)("posix suite", () => {',
+            '  it.runIf(isPosix)("checks mode", () => { expect(makeBin()).toBeTruthy(); });',
+            "});",
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("inline platform branch policy: $name", ({ entries, expected }) => {
+    expect(findInlinePlatformBranchesInTests(entries)).toEqual(expected);
+  });
+
   it.each<{
     name: string;
     entries: Array<{ rel: string; text: string }>;
@@ -7120,7 +7565,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     repo.git("checkout", "--", "src/app.ts");
 
     repo.git("update-index", "--chmod=+x", "src/app.ts");
-    if (isPosix) fs.chmodSync(path.join(repo.root, "src/app.ts"), 0o755);
+    syncPosixExecutableBit(path.join(repo.root, "src/app.ts"));
     const afterChmod = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(afterChmod.hash).not.toBe(afterUnusual.hash);
     repo.git("commit", "-m", "chmod +x");

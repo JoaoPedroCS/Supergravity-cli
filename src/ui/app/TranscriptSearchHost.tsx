@@ -1,5 +1,6 @@
-import { Text, useInput } from "ink";
+import { Text } from "ink";
 import React, { useEffect } from "react";
+import { useSafeInput } from "../input-adapter.js";
 import { useShowHints } from "../hint-preference.js";
 import { fitKeyHints, KeyHints } from "../KeyHints.js";
 import { shortcutHints } from "../shortcuts.js";
@@ -16,7 +17,7 @@ export function TranscriptSearchHost({
   columns: number;
 }): React.JSX.Element | null {
   const { search, handleKey, clearConsumedKey, position, count, wrapped, match } = controller;
-  useInput(handleKey, { isActive: active });
+  useSafeInput(handleKey, { isActive: active, onPaste: "ignore", allowRepeat: true });
   useEffect(() => {
     if (!active || !search) {
       clearConsumedKey();

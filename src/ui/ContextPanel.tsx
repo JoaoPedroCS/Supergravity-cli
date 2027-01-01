@@ -1,5 +1,6 @@
 import React from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import { useShowHints } from "./hint-preference.js";
 import {
   computeAutoCompactPercent,
@@ -239,11 +240,14 @@ export function ContextPanel({
   const safeColumns = useTerminalColumns(columns);
   const isWide = safeColumns >= WIDE_LAYOUT_MIN_COLUMNS;
 
-  useInput((_input, key) => {
-    if (key.escape || key.return) {
-      onClose();
-    }
-  });
+  useSafeInput(
+    (_input, key) => {
+      if (key.escape || key.return) {
+        onClose();
+      }
+    },
+    { onPaste: "ignore" },
+  );
 
   const rawModelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ?? (session.modelId || "default");

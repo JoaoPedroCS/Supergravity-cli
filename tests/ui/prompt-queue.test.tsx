@@ -735,6 +735,29 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await flushMicrotasks();
     expect(q.frame()).toContain("2 queued");
     expect(q.frame()).not.toContain("paused");
+
+    // Kitty Super, Hyper, and repeat events on e/d/p/c must be ignored while focused
+    for (const seq of [
+      "\u001b[101;1:2u",
+      "\u001b[101;9u",
+      "\u001b[101;17u",
+      "\u001b[100;1:2u",
+      "\u001b[100;9u",
+      "\u001b[100;17u",
+      "\u001b[112;1:2u",
+      "\u001b[112;9u",
+      "\u001b[112;17u",
+      "\u001b[99;1:2u",
+      "\u001b[99;9u",
+      "\u001b[99;17u",
+    ]) {
+      await q.key(seq);
+    }
+    await flushMicrotasks();
+    expect(q.frame()).toContain("2 queued");
+    expect(q.frame()).toContain("▎ › q2");
+    expect(q.frame()).toContain("q1");
+    expect(q.frame()).not.toContain("paused");
   });
   it("preserves pasted literal $ text across queue recall, queue edit, and failed-send restoration", async () => {
     const q = await mount();

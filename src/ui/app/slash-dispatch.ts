@@ -205,11 +205,20 @@ const reloadHandler: SlashHandler = (ctx) => {
 };
 
 const forkHandler: SlashHandler = (ctx) => {
+  const initiatingSessionId = ctx.session.sessionId;
   ctx.setBannerError(null);
   ctx.client
-    .forkSession(ctx.session.sessionId)
-    .then((newId) => ctx.store.setActiveSession(newId))
-    .catch((error) => ctx.setBannerError(errorMessage(error)));
+    .forkSession(initiatingSessionId)
+    .then((newId) => {
+      if (ctx.store.getActiveSessionId() === initiatingSessionId) {
+        ctx.store.setActiveSession(newId);
+      }
+    })
+    .catch((error) => {
+      if (ctx.store.getActiveSessionId() === initiatingSessionId) {
+        ctx.setBannerError(errorMessage(error));
+      }
+    });
 };
 
 const addDirHandler: SlashHandler = (ctx, args) => {

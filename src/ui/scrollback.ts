@@ -551,6 +551,9 @@ export function useScrollback(
         return;
       }
       busyRef.current = true;
+      const release = (): void => {
+        busyRef.current = false;
+      };
       void showScrollback({ text, suspendTerminal, terminalModes, io })
         .then((outcome) => {
           if (outcome.kind === "unsupported" || outcome.kind === "busy") {
@@ -559,9 +562,10 @@ export function useScrollback(
             latestRef.current.onError(outcome.message);
           }
         })
-        .finally(() => {
-          busyRef.current = false;
-        });
+        .catch((error: unknown) => {
+          latestRef.current.onError(error instanceof Error ? error.message : String(error));
+        })
+        .then(release, release);
     },
     [suspendTerminal, terminalModes, io],
   );

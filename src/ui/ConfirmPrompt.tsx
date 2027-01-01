@@ -1,5 +1,6 @@
-import React, { useRef } from "react";
-import { Box, Text, useInput } from "ink";
+import React, { useLayoutEffect, useRef } from "react";
+import { Box, Text } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import { KeyHints, type KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
 import { cellWidth, useTerminalColumns } from "./text-layout.js";
@@ -11,6 +12,7 @@ export interface ConfirmPromptProps {
   detail?: string;
   confirmLabel: string;
   focusConfirm?: boolean;
+  instanceKey?: unknown;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -26,43 +28,59 @@ export function ConfirmPrompt({
   detail,
   confirmLabel,
   focusConfirm = false,
+  instanceKey,
   onConfirm,
   onCancel,
 }: ConfirmPromptProps): React.JSX.Element {
   const { semantic } = useTheme();
   const columns = useTerminalColumns();
-  const busy = useRef(false);
+  const resolvedInstanceKey = instanceKey ?? `${title}\0${detail ?? ""}\0${confirmLabel}`;
   const [confirmFocused, readConfirmFocused, setConfirmFocused] = useChunkSafeState(focusConfirm);
+  const lastInstanceKeyRef = useRef(resolvedInstanceKey);
 
-  const finish = (confirm: boolean): void => {
-    busy.current = true;
-    if (confirm) {
-      onConfirm();
-    } else {
-      onCancel();
+  useLayoutEffect(() => {
+    if (!Object.is(lastInstanceKeyRef.current, resolvedInstanceKey)) {
+      lastInstanceKeyRef.current = resolvedInstanceKey;
+      setConfirmFocused(focusConfirm);
     }
-  };
+  }, [resolvedInstanceKey, focusConfirm, setConfirmFocused]);
 
-  useInput((input, key) => {
-    if (busy.current) return;
-    if (key.leftArrow || key.rightArrow || key.tab) {
-      setConfirmFocused((focused) => !focused);
-      return;
-    }
-    if (key.return) {
-      finish(readConfirmFocused());
-      return;
-    }
-    if (key.escape) {
-      finish(false);
-      return;
-    }
-    if (key.ctrl || key.meta) return;
-    const answer = input.toLowerCase();
-    if (answer === "y" || answer === "n") {
-      finish(answer === "y");
-    }
-  });
+  useSafeInput(
+    (input, key, { consume }) => {
+      if (key.leftArrow || key.rightArrow || key.tab) {
+        setConfirmFocused((focused) => !focused);
+        return;
+      }
+      if (key.return) {
+        consume();
+        if (readConfirmFocused()) {
+          onConfirm();
+        } else {
+          onCancel();
+        }
+        return;
+      }
+      if (key.escape) {
+        consume();
+        onCancel();
+        return;
+      }
+      if (key.ctrl || key.meta) return;
+      const answer = input.toLowerCase();
+      if (answer === "y" || answer === "n") {
+        consume();
+        if (answer === "y") {
+          onConfirm();
+        } else {
+          onCancel();
+        }
+      }
+    },
+    {
+      onPaste: "ignore",
+      singleShot: { instanceKey: resolvedInstanceKey },
+    },
+  );
 
   const button = (label: string, focused: boolean): React.JSX.Element => (
     <Text bold={focused} color={focused ? semantic.statusWarning : undefined} dimColor={!focused}>

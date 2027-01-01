@@ -1,4 +1,4 @@
-import { useInput } from "ink";
+import { useSafeInput } from "../input-adapter.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionId } from "../../domain/ids.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
@@ -150,32 +150,35 @@ export function useAgentsSelection({
     onHoveredPreviewChange?.(nextPreview);
   };
 
-  useInput((input, key) => {
-    if (input === "x" && key.ctrl) {
-      const targetId = getSelectedKey();
-      if (targetId === NEW_KEY) {
-        return;
-      }
-      const target = badges.find((badge) => badge.sessionId === targetId);
-      if (!target) {
-        return;
-      }
-      if (pendingRemoveSessionId === target.sessionId) {
-        clearConfirm();
-        onCloseSession(target.sessionId);
-        return;
-      }
+  useSafeInput(
+    (input, key) => {
+      if (input === "x" && key.ctrl) {
+        const targetId = getSelectedKey();
+        if (targetId === NEW_KEY) {
+          return;
+        }
+        const target = badges.find((badge) => badge.sessionId === targetId);
+        if (!target) {
+          return;
+        }
+        if (pendingRemoveSessionId === target.sessionId) {
+          clearConfirm();
+          onCloseSession(target.sessionId);
+          return;
+        }
 
-      clearConfirm();
-      setPendingRemoveWasBusy(isSessionBusy(target.status));
-      onCancelSession(target.sessionId);
-      setPendingRemoveSessionId(target.sessionId);
-      confirmTimerRef.current = setTimeout(() => {
-        confirmTimerRef.current = null;
-        setPendingRemoveSessionId(null);
-      }, REMOVE_CONFIRM_MS);
-    }
-  });
+        clearConfirm();
+        setPendingRemoveWasBusy(isSessionBusy(target.status));
+        onCancelSession(target.sessionId);
+        setPendingRemoveSessionId(target.sessionId);
+        confirmTimerRef.current = setTimeout(() => {
+          confirmTimerRef.current = null;
+          setPendingRemoveSessionId(null);
+        }, REMOVE_CONFIRM_MS);
+      }
+    },
+    { onPaste: "ignore" },
+  );
 
   return {
     groups,

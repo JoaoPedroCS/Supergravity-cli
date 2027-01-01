@@ -8,7 +8,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Box, Text, useBoxMetrics, useInput, useStdin, useStdout, type DOMElement } from "ink";
+import { Box, Text, useBoxMetrics, useStdin, useStdout, type DOMElement } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import { useShowHints } from "./hint-preference.js";
 import { noteRender } from "./app/render-observer.js";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
@@ -650,11 +651,8 @@ export const ChatStream = memo(function ChatStream({
   // the text measured at the destination, not a slice of that stale viewport.
   const highlight = showMark && mark.text && !selection ? [{ ...mark, row: markRow }] : [];
 
-  useInput(
+  useSafeInput(
     (_input, key) => {
-      if (isScrollKeySuppressed?.()) {
-        return;
-      }
       if (key.ctrl && (key.home || key.end)) {
         setPinnedTop(key.home && maxScroll > 0 ? 0 : null);
         return;
@@ -679,7 +677,12 @@ export const ChatStream = memo(function ChatStream({
       const nextTop = offsetTop + page;
       setPinnedTop(nextTop >= maxScroll ? null : nextTop);
     },
-    { isActive: scrollKeysActive },
+    {
+      isActive: scrollKeysActive,
+      onPaste: "ignore",
+      allowRepeat: true,
+      ...(isScrollKeySuppressed ? { isSuppressed: isScrollKeySuppressed } : {}),
+    },
   );
 
   return (

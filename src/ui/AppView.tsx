@@ -13,7 +13,7 @@ import { WelcomeSetup } from "./WelcomeSetup.js";
 import { useAppActions } from "./app/app-context.js";
 import { ChatTranscriptArea } from "./app/ChatTranscriptArea.js";
 import { MainPrompt } from "./app/MainPrompt.js";
-import type { Overlay } from "./app/overlay.js";
+import type { OpenedOverlay } from "./app/overlay.js";
 import { OverlayHost } from "./app/OverlayHost.js";
 import { useActiveSessionUsage, useOrchestratorFooterStatus } from "./app/use-store-snapshots.js";
 import { type AppControllerState, loadAskQuestionPicker, loadPermissionModal } from "./app/use-app-controller.js";
@@ -101,6 +101,7 @@ export function AppView({
   const setup =
     interaction.showSetup && overlay?.kind === "setup" ? (
       <WelcomeSetup
+        key={`setup:${overlay.instanceId}`}
         columns={columns}
         rows={rows}
         config={localConfig}
@@ -115,7 +116,7 @@ export function AppView({
       />
     ) : null;
 
-  const renderOverlay = (open: Overlay): React.JSX.Element | null =>
+  const renderOverlay = (open: OpenedOverlay): React.JSX.Element | null =>
     open.kind === "setup" ? null : (
       <OverlayHost
         imagesSupported={ctx.imagesSupported}

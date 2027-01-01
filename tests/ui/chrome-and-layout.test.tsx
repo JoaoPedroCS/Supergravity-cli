@@ -938,9 +938,12 @@ describe("direct session switching and jump-to-attention (real <App />)", () => 
     await waitForFrame(tty.getLastFrame, (f) => f.includes("> alpha draft"));
 
     await act(async () => {
-      tty.stdin.write("\u001b2");
+      tty.stdin.write("\u001b2\u001b[27;5;13~");
     });
     await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && f.includes("> beta draft"));
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+    expect(client.sendPrompt).not.toHaveBeenCalled();
 
     await act(async () => {
       tty.stdin.write("\u0015");
@@ -3983,6 +3986,7 @@ describe("interaction state machine and ownership", () => {
     const toolOverlay = {
       kind: "tool_view" as const,
       target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-1" },
+      instanceId: 1,
     };
 
     const cases: Array<
@@ -4005,7 +4009,7 @@ describe("interaction state machine and ownership", () => {
       ],
       [
         "context overlay keeps priority over permission",
-        { ...initial, overlay: { kind: "context" } },
+        { ...initial, overlay: { kind: "context", instanceId: 1 } },
         baseFacts({ permissionRequestId: "perm-1" }),
         "overlay",
       ],
@@ -4023,19 +4027,19 @@ describe("interaction state machine and ownership", () => {
       ],
       [
         "too-small beats context overlay and permission",
-        { ...initial, overlay: { kind: "context" } },
+        { ...initial, overlay: { kind: "context", instanceId: 1 } },
         baseFacts({ tooSmall: true, permissionRequestId: "perm-1" }),
         "too-small",
       ],
       [
         "setup stays overlay even when too-small or sessionless",
-        { ...initial, overlay: { kind: "setup", firstLaunch: true } },
+        { ...initial, overlay: { kind: "setup", firstLaunch: true, instanceId: 1 } },
         baseFacts({ sessionId: null, tooSmall: true }),
         "overlay",
       ],
       [
         "sessions stays overlay even when too-small or sessionless",
-        { ...initial, overlay: { kind: "sessions", focus: "open" } },
+        { ...initial, overlay: { kind: "sessions", focus: "open", instanceId: 1 } },
         baseFacts({ sessionId: null, tooSmall: true }),
         "overlay",
       ],
@@ -4276,11 +4280,35 @@ describe("interaction state machine and ownership", () => {
     expect(backgroundWhenIdle.effects.map((e) => e.kind)).toEqual(["cancel_background_tasks"]);
 
     const blockedByOverlay = transitionInteraction(
-      { ...initial, overlay: { kind: "context" } },
+      { ...initial, overlay: { kind: "context", instanceId: 1 } },
       { kind: "prompt_escape", localConsumed: false },
       baseFacts({ isTurnRunning: true, turnId: "t-1" }),
     );
     expect(blockedByOverlay.effects).toEqual([]);
+
+    const open1 = transitionInteraction(initial, { kind: "open_overlay", overlay: { kind: "help" } }, baseFacts());
+    const open2 = transitionInteraction(open1.state, { kind: "open_overlay", overlay: { kind: "help" } }, baseFacts());
+    const tool1 = transitionInteraction(
+      open2.state,
+      {
+        kind: "open_overlay",
+        overlay: { kind: "tool_view", target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-1" } },
+      },
+      baseFacts(),
+    );
+    const toolNav = transitionInteraction(
+      tool1.state,
+      {
+        kind: "open_overlay",
+        overlay: { kind: "tool_view", target: { sessionId: s1, entryId: "e-1", toolCallId: "tc-2" } },
+        preserveInstance: true,
+      },
+      baseFacts(),
+    );
+    expect(open1.state.overlay?.instanceId).toBe(1);
+    expect(open2.state.overlay?.instanceId).toBe(2);
+    expect(tool1.state.overlay?.instanceId).toBe(3);
+    expect(toolNav.state.overlay?.instanceId).toBe(3);
   });
 
   it("handles chunk-safe transitions and chord disarming across shell, turn change, session switch, and timeout", () => {
@@ -4350,7 +4378,7 @@ describe("interaction state machine and ownership", () => {
     expect(isChordArmedForFacts(armed, baseFacts({ isTurnRunning: true, turnId: "t-2" }))).toBe(false);
 
     // Owner changes (overlay, search, shell, permission, ask-question, too-small) or chordKeys=false disarm live view.
-    expect(isChordArmedForFacts({ ...armed, overlay: { kind: "context" } }, runningFacts)).toBe(false);
+    expect(isChordArmedForFacts({ ...armed, overlay: { kind: "context", instanceId: 1 } }, runningFacts)).toBe(false);
     expect(isChordArmedForFacts({ ...armed, search: { sessionId: s1 } }, runningFacts)).toBe(false);
     expect(isChordArmedForFacts({ ...armed, shellSessionId: s1 }, runningFacts)).toBe(false);
     expect(isChordArmedForFacts(armed, { ...runningFacts, permissionRequestId: "perm-1" })).toBe(false);
@@ -4710,6 +4738,10 @@ describe("interaction state machine and ownership", () => {
 
       if (event.kind === "open_overlay" && !overlayYields(event.overlay, facts)) {
         assert.equal(nextState.chord.armed, false);
+        assert.equal(typeof nextState.overlay?.instanceId, "number");
+        if (prevState.overlay) {
+          assert.ok(nextState.overlay!.instanceId > prevState.overlay.instanceId);
+        }
         if (prevState.chord.armed) assert.ok(effectKinds.includes("disarm_chord"));
       }
 

@@ -464,12 +464,17 @@ export class OrchestratorMcpServer {
         }
 
         pending += 1;
+        const finish = (): void => {
+          pending -= 1;
+          endWhenDrained();
+        };
         void this.handleJsonRpcLine(state, line)
-          .catch(() => socket.destroy())
-          .finally(() => {
-            pending -= 1;
-            endWhenDrained();
-          });
+          .catch(() => {
+            try {
+              socket.destroy();
+            } catch {}
+          })
+          .then(finish, finish);
       }
     });
   }

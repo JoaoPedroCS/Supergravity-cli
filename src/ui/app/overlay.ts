@@ -18,6 +18,8 @@ export type Overlay =
   | { kind: "tool_view"; target: ToolViewTarget }
   | { kind: "diff" };
 
+export type OpenedOverlay = Overlay & { readonly instanceId: number };
+
 export function isBlockingOverlay(overlay: Overlay | null): boolean {
   return overlay !== null;
 }

@@ -1,9 +1,10 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste, useStdin } from "ink";
+import React, { useLayoutEffect, useRef, useState } from "react";
+import { Box, Text } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
+import { isPlainKey, useRawCsiInput, useSafeInput } from "./input-adapter.js";
 import { KeyHints, fitKeyHints } from "./KeyHints.js";
-import { createBracketedPasteStripper, isCtrlEnterSequence, isEnterReleaseSequence } from "./prompt-keys.js";
+import { isCtrlEnterSequence } from "./prompt-keys.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTheme } from "./theme.js";
 import { cellWidth, useTerminalSize } from "./text-layout.js";
@@ -81,7 +82,6 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
 }: QueuedPromptsProps): React.JSX.Element | null {
   const { accent, semantic } = useTheme();
   const { columns } = useTerminalSize();
-  const { stdin } = useStdin();
   const routineHints = useShowHints();
 
   const [selectedIndex, setSelectedIndex] = useState(() => Math.max(0, prompts.length - 1));
@@ -163,43 +163,21 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
     onForceSend?.(idx, item);
   };
 
-  useEffect(() => {
-    if (!stdin) return undefined;
-    const stripPaste = createBracketedPasteStripper();
-    const onData = (raw: Buffer | string) => {
-      const chunk = stripPaste(typeof raw === "string" ? raw : raw.toString("utf8"));
-      if (chunk.length === 0) {
-        return;
-      }
-      if (maxRowsRef.current < MIN_FOCUSED_QUEUE_ROWS) {
-        return;
-      }
-      if (readCanHandleRef.current ? !readCanHandleRef.current() : !focusedRef.current) {
-        return;
-      }
+  const isQueueSuppressed = (): boolean =>
+    maxRowsRef.current < MIN_FOCUSED_QUEUE_ROWS ||
+    (readCanHandleRef.current ? !readCanHandleRef.current() : !focusedRef.current);
+
+  useRawCsiInput(
+    (chunk) => {
       if (chunk.includes("\u001b[27;5;13~")) {
         forceSendSelectedRef.current();
       }
-    };
-    stdin.on("data", onData);
-    return () => {
-      stdin.off("data", onData);
-    };
-  }, [stdin]);
+    },
+    { isSuppressed: isQueueSuppressed },
+  );
 
-  usePaste(() => {}, { isActive: focused && maxRows >= MIN_FOCUSED_QUEUE_ROWS });
-
-  useInput(
+  useSafeInput(
     (input, key) => {
-      if (maxRowsRef.current < MIN_FOCUSED_QUEUE_ROWS) {
-        return;
-      }
-      if (readCanHandleRef.current ? !readCanHandleRef.current() : !focused) {
-        return;
-      }
-      if (key.eventType === "release" || isEnterReleaseSequence(input)) {
-        return;
-      }
       const live = readLiveQueueRef.current ? readLiveQueueRef.current() : promptsRef.current;
       if (live.length === 0) {
         wasFocusedRef.current = false;
@@ -216,7 +194,10 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
         return;
       }
 
-      if ((key.return && key.ctrl && !key.shift && !key.meta) || isCtrlEnterSequence(input)) {
+      if (
+        ((key.return && key.ctrl && !key.shift && !key.meta) || isCtrlEnterSequence(input)) &&
+        key.eventType !== "repeat"
+      ) {
         onKeyConsumed?.();
         if (!matched) return;
         wasFocusedRef.current = false;
@@ -243,10 +224,7 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
         return;
       }
 
-      if (
-        (key.return && !key.ctrl && !key.shift && !key.meta) ||
-        (!key.ctrl && !key.meta && !key.shift && input === "e")
-      ) {
+      if (isPlainKey(key) && (key.return || input === "e")) {
         onKeyConsumed?.();
         if (!matched) return;
         wasFocusedRef.current = false;
@@ -254,7 +232,7 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
         return;
       }
 
-      if ((!key.ctrl && !key.meta && !key.shift && input === "d") || key.delete) {
+      if ((isPlainKey(key) && input === "d") || (key.delete && key.eventType !== "repeat")) {
         onKeyConsumed?.();
         if (!matched) return;
         const nextIndex = Math.max(0, Math.min(currentIdx, live.length - 2));
@@ -265,20 +243,25 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
         return;
       }
 
-      if (!key.ctrl && !key.meta && !key.shift && input === "p") {
+      if (isPlainKey(key) && input === "p") {
         onKeyConsumed?.();
         onTogglePause?.();
         return;
       }
 
-      if (!key.ctrl && !key.meta && !key.shift && input === "c") {
+      if (isPlainKey(key) && input === "c") {
         wasFocusedRef.current = false;
         onKeyConsumed?.();
         onClear?.();
         return;
       }
     },
-    { isActive: readCanHandleInput !== undefined || focused },
+    {
+      isActive: readCanHandleInput !== undefined || focused,
+      onPaste: "ignore",
+      allowRepeat: true,
+      isSuppressed: isQueueSuppressed,
+    },
   );
 
   if (prompts.length === 0 || maxRows < 1) return null;

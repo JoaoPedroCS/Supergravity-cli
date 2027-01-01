@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import {
   isCatalogVersionMatch,
   isValidEffortLevel,
@@ -170,28 +171,31 @@ export function EffortPicker({
   ];
   const selectedColor = selected ? getEffortLevelColor(selected.value, session.modelId, theme) : undefined;
 
-  useInput((input, key) => {
-    if (key.escape) {
-      onClose();
-      return;
-    }
-    if (levels.length === 0) {
-      if (key.return) onClose();
-      return;
-    }
-    if (key.leftArrow || key.upArrow || key.rightArrow || key.downArrow) {
-      const step = key.leftArrow || key.upArrow ? -1 : 1;
-      setSelectedIndex(readSelectedIndex() + step);
-      return;
-    }
-    const chosen = levels[readSelectedIndex()];
-    if (!chosen) return;
-    if (key.return) {
-      onSelect(chosen.value, { saveAsDefault: false });
-    } else if (!key.ctrl && !key.meta && (input === "s" || input === "S")) {
-      onSelect(chosen.value, { saveAsDefault: true });
-    }
-  });
+  useSafeInput(
+    (input, key) => {
+      if (key.escape) {
+        onClose();
+        return;
+      }
+      if (levels.length === 0) {
+        if (key.return && key.eventType !== "repeat") onClose();
+        return;
+      }
+      if (key.leftArrow || key.upArrow || key.rightArrow || key.downArrow) {
+        const step = key.leftArrow || key.upArrow ? -1 : 1;
+        setSelectedIndex(readSelectedIndex() + step);
+        return;
+      }
+      const chosen = levels[readSelectedIndex()];
+      if (!chosen) return;
+      if (key.return && key.eventType !== "repeat") {
+        onSelect(chosen.value, { saveAsDefault: false });
+      } else if (!key.ctrl && !key.meta && key.eventType !== "repeat" && (input === "s" || input === "S")) {
+        onSelect(chosen.value, { saveAsDefault: true });
+      }
+    },
+    { onPaste: "ignore", allowRepeat: true },
+  );
 
   const effortHints: readonly KeyHint[] =
     levels.length === 0

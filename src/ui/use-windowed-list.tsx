@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Box, Text, useInput, type Key } from "ink";
+import { Box, Text, type Key } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import { useShowHints } from "./hint-preference.js";
 import { KeyHints, type KeyHint } from "./KeyHints.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
@@ -100,12 +101,12 @@ export function useWindowedList({
       select(next);
       return;
     }
-    if (key.return) {
+    if (key.return && key.eventType !== "repeat") {
       onSelect(current);
     }
   };
 
-  useInput(handleKey, { isActive: enabled && listen });
+  useSafeInput(handleKey, { isActive: enabled && listen, onPaste: "ignore", allowRepeat: true });
   const { above, below } = windowedListIndicators(windowStart, count, visibleCount);
 
   return {

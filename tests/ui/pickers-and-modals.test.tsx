@@ -1253,8 +1253,14 @@ describe("AskQuestionPicker", () => {
       });
       await picker.run(ENTER, { quiet: true });
       now += ASK_QUESTION_ENTER_GUARD_MS;
+      await picker.run("\u001b[13;1:2u", { sees: ["[x] A", "[x] B", "Other: C"], quiet: true });
+      await picker.run("\u001b[1;1:2A", "\u001b[32;1:2u", { sees: ["[x] B"], quiet: true });
+      await picker.run("\u001b[1;1:2B", "\u001b[120;1:2u", "\u001b[32;1:2u", "\u001b[121;1:2u", {
+        sees: ["Other: Cx y"],
+        quiet: true,
+      });
       await picker.run(ENTER);
-      expect(onSubmit.mock.calls).toEqual([["A, B, C"]]);
+      expect(onSubmit.mock.calls).toEqual([["A, B, Cx y"]]);
       expect(onDismiss).not.toHaveBeenCalled();
 
       const onDismiss2 = vi.fn();
@@ -1314,6 +1320,53 @@ describe("shared picker primitives", () => {
     await prompt.run({ sees: ["Log out of agy?"] }, key);
     expect(onConfirm).toHaveBeenCalledTimes(outcome === "confirm" ? 1 : 0);
     expect(onCancel).toHaveBeenCalledTimes(outcome === "cancel" ? 1 : 0);
+  });
+
+  it("ConfirmPrompt ignores bracketed paste and Kitty release/repeat/Super/Hyper and resets on instance change", async () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const prompt = await mount(
+      React.createElement(ConfirmPrompt, {
+        title: "Restart agy?",
+        confirmLabel: "Restart",
+        focusConfirm: true,
+        instanceKey: 1,
+        onConfirm,
+        onCancel,
+      }),
+      [onConfirm, onCancel],
+    );
+    await prompt.run(
+      { sees: ["Restart agy?"] },
+      "\u001b[200~y\u001b[201~",
+      "\u001b[200~n\u001b[201~",
+      "\u001b[121;1:3u",
+      "\u001b[121;1:2u",
+      "\u001b[121;9u",
+      "\u001b[121;17u",
+      "\u001b[13;1:3u",
+      "\u001b[13;1:2u",
+      "\u001b[13;9u",
+      "\u001b[13;17u",
+    );
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    await prompt.run("\u001b[121u\u001b[121u");
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    await prompt.rerender(
+      React.createElement(ConfirmPrompt, {
+        title: "Restart agy?",
+        confirmLabel: "Restart",
+        focusConfirm: true,
+        instanceKey: 2,
+        onConfirm,
+        onCancel,
+      }),
+    );
+    await prompt.run("n");
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
   it("windowed lists ignore keys while inactive; groupRuns groups adjacent runs only", async () => {
@@ -3865,6 +3918,42 @@ describe("help overlay", () => {
     expect(onSelectTiny).not.toHaveBeenCalled();
     await tinyTty.unmount();
   });
+
+  it("discards bracketed paste and filters Kitty Super/Hyper keys in HelpOverlay", async () => {
+    const onClose = vi.fn();
+    const onSelectItem = vi.fn();
+    const tty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "foox", description: "Run foox" }],
+        columns: 100,
+        maxHeightRows: 12,
+        instanceKey: 1,
+        onClose,
+        onSelectItem,
+      }),
+      { columns: 100, rows: 16 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Help · Command Palette"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b[200~?\u001b[201~");
+      tty.stdin.write("\u001b[200~foox\r\u001b[201~");
+      tty.stdin.write("\u001b[63;9u");
+      tty.stdin.write("\u001b[63;17u");
+      tty.stdin.write("\u001b[13;9u");
+      tty.stdin.write("\u001b[13;17u");
+    });
+    await flushMicrotasks();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSelectItem).not.toHaveBeenCalled();
+    expect(tty.getLastFrame()).not.toContain("Search: foox");
+
+    await act(async () => {
+      tty.stdin.write("?");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await tty.unmount();
+  });
 });
 
 describe("list navigation keys", () => {
@@ -4769,6 +4858,50 @@ describe("/diff overlay", () => {
       expect(folderReadDiff).toHaveBeenCalledTimes(2);
     } finally {
       await switchTty.unmount();
+    }
+
+    const statusErrTty = await renderTty(
+      <DiffOverlay
+        folder="/work/repo"
+        columns={120}
+        maxHeightRows={20}
+        onClose={vi.fn()}
+        reader={{
+          readStatus: async () => {
+            throw new Error("git status crashed");
+          },
+          readDiff: async () => ({ kind: "notice", message: "unused" }),
+        }}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    try {
+      await waitForFrame(statusErrTty.getLastFrame, (f) => f.includes("git status crashed"));
+      expect(statusErrTty.getLastFrame()).not.toContain("Reading changes…");
+    } finally {
+      await statusErrTty.unmount();
+    }
+
+    const diffErrTty = await renderTty(
+      <DiffOverlay
+        folder="/work/repo"
+        columns={120}
+        maxHeightRows={20}
+        onClose={vi.fn()}
+        reader={{
+          readStatus: async () => REPO,
+          readDiff: async () => {
+            throw new Error("git diff crashed");
+          },
+        }}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    try {
+      await waitForFrame(diffErrTty.getLastFrame, (f) => f.includes("git diff crashed"));
+      expect(diffErrTty.getLastFrame()).not.toContain("Reading diff…");
+    } finally {
+      await diffErrTty.unmount();
     }
   });
 

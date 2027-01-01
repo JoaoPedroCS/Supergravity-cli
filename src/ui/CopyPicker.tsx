@@ -1,8 +1,8 @@
-import React, { useLayoutEffect, useRef } from "react";
-import { Box, Text, useInput, usePaste } from "ink";
+import React from "react";
+import { Box, Text } from "ink";
 import type { CopyTarget } from "./copy-targets.js";
+import { useSafeInput } from "./input-adapter.js";
 import type { KeyHint } from "./KeyHints.js";
-import { isEnterReleaseSequence } from "./prompt-keys.js";
 import { KEYS } from "./shortcuts.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { parseHotkeyDigit } from "./windowed-list.js";
@@ -40,24 +40,16 @@ export function CopyPicker({
     budget === undefined ? DEFAULT_MAX_VISIBLE_COPY_TARGETS : Math.max(1, budget - chromeRows),
   );
   const { accent } = useTheme();
-  const consumedRef = useRef(false);
-  const lastInstanceKeyRef = useRef(instanceKey);
-  useLayoutEffect(() => {
-    if (!Object.is(lastInstanceKeyRef.current, instanceKey)) {
-      lastInstanceKeyRef.current = instanceKey;
-      consumedRef.current = false;
-    }
-  }, [instanceKey]);
 
   const selectOnce = (target: CopyTarget): void => {
-    if (consumedRef.current) return;
-    consumedRef.current = true;
+    if (inputControls.isConsumed()) return;
+    inputControls.consume();
     onSelect(target);
   };
 
   const closeOnce = (): void => {
-    if (consumedRef.current) return;
-    consumedRef.current = true;
+    if (inputControls.isConsumed()) return;
+    inputControls.consume();
     onClose();
   };
 
@@ -73,28 +65,33 @@ export function CopyPicker({
     onCancel: closeOnce,
   });
 
-  usePaste(() => {});
-
-  useInput((input, key) => {
-    if (consumedRef.current || key.eventType === "release" || isEnterReleaseSequence(input)) {
-      return;
-    }
-    const digitOffset = parseHotkeyDigit(input, key);
-    if (digitOffset !== null) {
-      const windowStart = nav.currentWindowStart();
-      const visibleCount = Math.min(maxVisible, targets.length - windowStart);
-      if (digitOffset < visibleCount) {
-        const targetIndex = windowStart + digitOffset;
-        const target = targets[targetIndex];
-        if (target) {
-          nav.select(targetIndex);
-          selectOnce(target);
+  const inputControls = useSafeInput(
+    (input, key) => {
+      const digitOffset = parseHotkeyDigit(input, key);
+      if (digitOffset !== null) {
+        const windowStart = nav.currentWindowStart();
+        const visibleCount = Math.min(maxVisible, targets.length - windowStart);
+        if (digitOffset < visibleCount) {
+          const targetIndex = windowStart + digitOffset;
+          const target = targets[targetIndex];
+          if (target) {
+            nav.select(targetIndex);
+            selectOnce(target);
+          }
         }
+        return;
       }
-      return;
-    }
-    nav.handleKey(input, key);
-  });
+      if (key.return && key.eventType === "repeat") {
+        return;
+      }
+      nav.handleKey(input, key);
+    },
+    {
+      onPaste: "ignore",
+      allowRepeat: true,
+      singleShot: { instanceKey },
+    },
+  );
 
   const visible = targets.slice(nav.windowStart, nav.windowStart + maxVisible);
 

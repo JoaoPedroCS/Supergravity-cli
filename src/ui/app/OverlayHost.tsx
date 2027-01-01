@@ -1,5 +1,5 @@
-import { useInput } from "ink";
 import React from "react";
+import { useSafeInput } from "../input-adapter.js";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
@@ -21,7 +21,7 @@ import type { SessionAccentColor } from "../session-colors.js";
 import type { HelpItem, ParsedSlashCommand } from "../slash-commands.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import type { EditDraft } from "../use-external-editor.js";
-import type { Overlay } from "./overlay.js";
+import type { OpenedOverlay } from "./overlay.js";
 import { noteRender } from "./render-observer.js";
 import { type ActiveSessionChrome, useActiveSessionTranscript, useActiveSessionUsage } from "./use-store-snapshots.js";
 
@@ -115,7 +115,7 @@ export interface OverlayHandlers {
 }
 
 export interface OverlayHostProps {
-  overlay: Exclude<Overlay, { kind: "setup" }>;
+  overlay: Exclude<OpenedOverlay, { kind: "setup" }>;
   session: ActiveSessionChrome | null;
   store: SessionStore;
   client: AcpClientLike;
@@ -230,7 +230,6 @@ function OverlayHostContent({
       if (overlay.picker === "thought_level") {
         return (
           <LazyEffortPicker
-            key="thought_level"
             session={session}
             savedDefaultEffort={localConfig.defaultEffort}
             statsStore={statsStore}
@@ -245,7 +244,6 @@ function OverlayHostContent({
       if (overlay.picker === "model") {
         return (
           <LazyModelPicker
-            key="model"
             session={session}
             hasHistory={hasMessages}
             orchestratorConfig={resolveOrchestratorConfig(localConfig)}
@@ -259,7 +257,6 @@ function OverlayHostContent({
       }
       return (
         <LazyConfigPicker
-          key={overlay.picker}
           kind={overlay.picker}
           session={session}
           currentColor={accentColor}
@@ -276,7 +273,6 @@ function OverlayHostContent({
       }
       return (
         <LazyModelPicker
-          key="default_model_picker"
           session={buildDefaultsTemplateSession(session, newSessionDefaults)}
           hasHistory={false}
           title="Default model for new sessions"
@@ -293,7 +289,7 @@ function OverlayHostContent({
     case "logout":
       return (
         <LazyConfirmPrompt
-          key="logout"
+          instanceKey={overlay.instanceId}
           title="Log out of agy?"
           confirmLabel="Log out"
           onConfirm={() => {
@@ -315,7 +311,7 @@ function OverlayHostContent({
     case "init_confirm":
       return (
         <LazyConfirmPrompt
-          key="init_confirm"
+          instanceKey={overlay.instanceId}
           title="AGENTS.md already exists. Update it with /init?"
           confirmLabel="Update"
           onConfirm={handlers.onConfirmInit}
@@ -329,7 +325,7 @@ function OverlayHostContent({
           : `${overlay.activeTurnCount} turns are still running`;
       return (
         <LazyConfirmPrompt
-          key="restart_confirm"
+          instanceKey={overlay.instanceId}
           title={`${turnLabel}. Interrupt and restart agy acp?`}
           confirmLabel="Restart"
           onConfirm={() => {
@@ -343,8 +339,7 @@ function OverlayHostContent({
     case "copy":
       return (
         <LazyCopyPicker
-          key="copy"
-          instanceKey={overlay}
+          instanceKey={overlay.instanceId}
           targets={overlay.targets}
           maxHeightRows={overlayBudgetRows}
           onSelect={handlers.onCopyTarget}
@@ -357,7 +352,6 @@ function OverlayHostContent({
       }
       return (
         <ContextPanelOverlay
-          key="context"
           store={store}
           session={session}
           launchAutoCompact={launchAutoCompact}
@@ -392,8 +386,7 @@ function OverlayHostContent({
     case "help":
       return (
         <LazyHelpOverlay
-          key="help"
-          instanceKey={overlay}
+          instanceKey={overlay.instanceId}
           availableCommands={session?.availableCommands ?? []}
           columns={columns}
           maxHeightRows={overlayBudgetRows}
@@ -404,7 +397,6 @@ function OverlayHostContent({
     case "settings":
       return (
         <SettingsModalOverlay
-          key="settings"
           store={store}
           initialTab={overlay.tab}
           session={session}
@@ -531,20 +523,24 @@ function ToolViewOverlay({
 }
 
 export function SuspenseEscFallback({ onClose }: { onClose: () => void }): null {
-  useInput((_input, key) => {
-    if (key.escape) {
-      onClose();
-    }
-  });
+  useSafeInput(
+    (_input, key) => {
+      if (key.escape) {
+        onClose();
+      }
+    },
+    { onPaste: "ignore" },
+  );
   return null;
 }
 
 export const OverlayHost = React.memo(function OverlayHost(props: OverlayHostProps): React.JSX.Element {
   const onEscape =
     props.overlay.kind === "default_model_picker" ? props.handlers.onCloseDefaultModelPicker : props.handlers.onClose;
+  const overlayKey = `${props.overlay.kind}:${props.overlay.instanceId}`;
   return (
     <React.Suspense fallback={<SuspenseEscFallback onClose={onEscape} />}>
-      <OverlayHostContent {...props} />
+      <OverlayHostContent key={overlayKey} {...props} />
     </React.Suspense>
   );
 });

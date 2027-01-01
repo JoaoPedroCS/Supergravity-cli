@@ -1,7 +1,8 @@
 import React, { useImperativeHandle, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste, type Key } from "ink";
+import { Box, Text, type Key } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
+import { useSafeInput } from "./input-adapter.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
 import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
@@ -190,6 +191,9 @@ function AskQuestionStep({
     }
 
     if (isMultiSelect && input === " ") {
+      if (key.eventType === "repeat") {
+        return;
+      }
       toggleOption(focused);
       return;
     }
@@ -199,27 +203,31 @@ function AskQuestionStep({
     }
   };
 
-  usePaste((text) => {
-    if (readDraft().editing) {
-      otherInput.insertText(text);
-    }
-  });
+  useSafeInput(
+    (input, key) => {
+      const typed = splitTrailingEnter(input);
+      if (typed !== null) edit(typed, key, false);
+      else if (!key.return && !/^[\r\n]+$/.test(input)) return edit(input, key, true);
 
-  useInput((input, key) => {
-    if (key.eventType === "release") {
-      return;
-    }
-    const typed = splitTrailingEnter(input);
-    if (typed !== null) edit(typed, key, false);
-    else if (!key.return && !/^[\r\n]+$/.test(input)) return edit(input, key, true);
-
-    const now = performance.now();
-    if (now - shownAtRef.current < ASK_QUESTION_ENTER_GUARD_MS) {
-      shownAtRef.current = now;
-      return;
-    }
-    selectItem(nav.currentIndex());
-  });
+      if (key.eventType === "repeat") {
+        return;
+      }
+      const now = performance.now();
+      if (now - shownAtRef.current < ASK_QUESTION_ENTER_GUARD_MS) {
+        shownAtRef.current = now;
+        return;
+      }
+      selectItem(nav.currentIndex());
+    },
+    {
+      allowRepeat: true,
+      onPaste: (text) => {
+        if (readDraft().editing) {
+          otherInput.insertText(text);
+        }
+      },
+    },
+  );
 
   const hint: KeyHint[] = isMultiSelect
     ? [
@@ -377,14 +385,13 @@ function AskQuestionPickerBody({
   };
 
   const currentQuestion = questions[questionIndex];
-  usePaste(() => {}, { isActive: !currentQuestion });
-  useInput(
+  useSafeInput(
     (_input, key) => {
       if (key.escape) {
         dismissCurrent();
       }
     },
-    { isActive: !currentQuestion },
+    { isActive: !currentQuestion, onPaste: "ignore" },
   );
   if (!currentQuestion) {
     return (

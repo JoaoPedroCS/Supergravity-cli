@@ -20,7 +20,7 @@ import {
   type UiEffect,
 } from "./interaction-state.js";
 import type { OverlayHandlers } from "./OverlayHost.js";
-import type { Overlay } from "./overlay.js";
+import type { OpenedOverlay, Overlay } from "./overlay.js";
 import type { LocalConfigActions } from "./use-local-config.js";
 import type { PromptSubmissionActions } from "./use-prompt-submission.js";
 import type { useSessionActions } from "./use-session-actions.js";
@@ -54,8 +54,9 @@ export interface AppOverlayState {
   isSessionSwitchPending: () => boolean;
   dispatch: (event: InteractionEvent) => readonly UiEffect[];
   setEffectHandlers: (handlers: InteractionEffectHandlers) => void;
-  overlay: Overlay | null;
+  overlay: OpenedOverlay | null;
   setOverlay: Dispatch<SetStateAction<Overlay | null>>;
+  navigateToolView: (target: ToolViewTarget) => void;
   closeOverlay: () => void;
   closeOverlayKeepBanner: () => void;
   openDefaultModelPicker: () => void;
@@ -258,6 +259,18 @@ export function useAppOverlayState({
     dispatch({ kind: "open_overlay", overlay: { kind: "sessions", focus: "open" }, clearBanner: true });
   }, [dispatch]);
 
+  const navigateToolView = useCallback(
+    (target: ToolViewTarget) => {
+      dispatch({
+        kind: "open_overlay",
+        overlay: { kind: "tool_view", target },
+        clearBanner: false,
+        preserveInstance: true,
+      });
+    },
+    [dispatch],
+  );
+
   return {
     interactionState,
     readInteractionState,
@@ -269,6 +282,7 @@ export function useAppOverlayState({
     setEffectHandlers,
     overlay: interactionState.overlay,
     setOverlay,
+    navigateToolView,
     closeOverlay,
     closeOverlayKeepBanner,
     openDefaultModelPicker,
@@ -282,6 +296,7 @@ export interface UseOverlayHandlersOptions {
   openDefaultModelPicker: () => void;
   reopenConfigSettings: () => void;
   setOverlay: Dispatch<SetStateAction<Overlay | null>>;
+  navigateToolView: (target: ToolViewTarget) => void;
   setBannerError: (message: string | null) => void;
   actions: ReturnType<typeof useSessionActions>;
   config: LocalConfigActions;
@@ -298,6 +313,7 @@ export function useOverlayHandlers({
   openDefaultModelPicker,
   reopenConfigSettings,
   setOverlay,
+  navigateToolView,
   setBannerError,
   actions,
   config,
@@ -333,7 +349,7 @@ export function useOverlayHandlers({
       onSessionlessSlash: submission.runSessionlessSlash,
       onSelectHelpItem: submission.handleRunPaletteCommand,
       onHistoryRecorded: bumpHistoryRevision,
-      onNavigateToolView: (target) => setOverlay({ kind: "tool_view", target }),
+      onNavigateToolView: navigateToolView,
       onCopyToolView: handleCopyToolView,
       onQuoteToolView: handleQuoteToolView,
     }),
@@ -361,6 +377,7 @@ export function useOverlayHandlers({
       submission.runSessionlessSlash,
       submission.handleRunPaletteCommand,
       bumpHistoryRevision,
+      navigateToolView,
       setOverlay,
     ],
   );

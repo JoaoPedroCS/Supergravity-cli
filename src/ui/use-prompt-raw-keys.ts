@@ -1,5 +1,5 @@
-import { useEffect, useRef, type RefObject } from "react";
-import { createBracketedPasteStripper } from "./prompt-keys.js";
+import { useRef, type RefObject } from "react";
+import { useRawCsiInput } from "./input-adapter.js";
 
 export interface PromptRawKeyHandlers {
   stdin: NodeJS.ReadableStream | undefined;
@@ -26,8 +26,6 @@ export function usePromptRawKeys({
   onInsertNewline,
   onCopySelection,
 }: PromptRawKeyHandlers): void {
-  const disabledRef = useRef(disabled);
-  disabledRef.current = disabled;
   const callbacksRef = useRef({
     isHistorySearchActive,
     acceptHistorySearch,
@@ -43,16 +41,8 @@ export function usePromptRawKeys({
     onCopySelection,
   };
 
-  useEffect(() => {
-    if (!stdin) {
-      return undefined;
-    }
-    const stripPaste = createBracketedPasteStripper();
-    const onData = (raw: Buffer | string) => {
-      const chunk = stripPaste(typeof raw === "string" ? raw : raw.toString("utf8"));
-      if (chunk.length === 0 || disabledRef.current) {
-        return;
-      }
+  useRawCsiInput(
+    (chunk) => {
       if (consumePriorKeyRef.current?.()) {
         return;
       }
@@ -77,10 +67,7 @@ export function usePromptRawKeys({
       if (chunk.includes("\u001b[27;6;67~") || chunk.includes("\u001b[27;6;99~")) {
         callbacks.onCopySelection();
       }
-    };
-    stdin.on("data", onData);
-    return () => {
-      stdin.off("data", onData);
-    };
-  }, [stdin, consumePriorKeyRef, readCanHandleInputRef]);
+    },
+    { stdin, isActive: !disabled },
+  );
 }

@@ -1,7 +1,8 @@
 import { useShowHints } from "./hint-preference.js";
 import type { RemoteControl, RemoteControlStatus } from "../acp/remote-control.js";
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
@@ -169,42 +170,52 @@ export function SettingsModal({
     config.reset();
   };
 
-  useInput((input, key) => {
-    if (activeTab === "config") {
-      config.handleInput(input, key, { switchTab, onClose });
-      return;
-    }
-    if (key.tab) {
-      switchTab(key.shift ? -1 : 1);
-      return;
-    }
+  useSafeInput(
+    (input, key) => {
+      if (activeTab === "config") {
+        config.handleInput(input, key, { switchTab, onClose });
+        return;
+      }
+      if (key.tab) {
+        switchTab(key.shift ? -1 : 1);
+        return;
+      }
 
-    if (key.escape) {
-      onClose();
-      return;
-    }
+      if (key.escape) {
+        onClose();
+        return;
+      }
 
-    if (key.leftArrow) {
-      switchTab(-1);
-      return;
-    }
-    if (key.rightArrow) {
-      switchTab(1);
-      return;
-    }
+      if (key.leftArrow) {
+        switchTab(-1);
+        return;
+      }
+      if (key.rightArrow) {
+        switchTab(1);
+        return;
+      }
 
-    if (activeTab === "usage" && !key.ctrl && !key.meta && (input === "r" || input === "R")) {
-      onRefreshQuota();
-      return;
-    }
+      if (activeTab === "usage" && !key.ctrl && !key.meta && (input === "r" || input === "R")) {
+        onRefreshQuota();
+        return;
+      }
 
-    if (activeTab === "stats" && !key.ctrl && !key.meta && (input === "t" || input === "T")) {
-      setStatsRange((prev) => {
-        const idx = STATS_RANGES.indexOf(prev);
-        return STATS_RANGES[(idx + 1) % STATS_RANGES.length]!;
-      });
-    }
-  });
+      if (activeTab === "stats" && !key.ctrl && !key.meta && (input === "t" || input === "T")) {
+        setStatsRange((prev) => {
+          const idx = STATS_RANGES.indexOf(prev);
+          return STATS_RANGES[(idx + 1) % STATS_RANGES.length]!;
+        });
+      }
+    },
+    {
+      allowRepeat: true,
+      onPaste: (text) => {
+        if (activeTab === "config") {
+          config.handlePaste(text);
+        }
+      },
+    },
+  );
 
   const refreshQuotaHint = { keys: "r", action: "refresh quota" };
   const tabHints: readonly KeyHint[] =

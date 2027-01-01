@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
@@ -127,37 +128,45 @@ export function ResumePicker({
     },
   });
 
-  useInput((input, key) => {
-    if (key.escape) {
-      nav.handleKey(input, key);
-      return;
-    }
-    const isEnter = key.return || PURE_ENTER_RE.test(input);
-    const isCtrlR = Boolean(key.ctrl && input.toLowerCase() === "r");
-    if (listState.kind === "error" && (isEnter || isCtrlR)) {
-      if (retriedStateRef.current !== listState) {
-        retriedStateRef.current = listState;
-        onRetry?.();
-      }
-      return;
-    }
-    if (listState.kind === "loading" && (isEnter || isCtrlR)) {
-      return;
-    }
-    if (key.ctrl && !key.meta && !key.shift && (input === "p" || input === "n")) {
-      if (isPopulated) {
+  useSafeInput(
+    (input, key) => {
+      if (key.escape) {
         nav.handleKey(input, key);
+        return;
       }
-      return;
-    }
-    if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || key.home || key.end || isEnter) {
-      if (isPopulated) {
-        nav.handleKey(input, key.return ? key : { ...key, return: isEnter });
+      const isEnter = (key.return || PURE_ENTER_RE.test(input)) && key.eventType !== "repeat";
+      const isCtrlR = Boolean(key.ctrl && input.toLowerCase() === "r" && key.eventType !== "repeat");
+      if (listState.kind === "error" && (isEnter || isCtrlR)) {
+        if (retriedStateRef.current !== listState) {
+          retriedStateRef.current = listState;
+          onRetry?.();
+        }
+        return;
       }
-      return;
-    }
-    queryInput.handleKey(input, key);
-  });
+      if (listState.kind === "loading" && (isEnter || isCtrlR)) {
+        return;
+      }
+      if (key.ctrl && !key.meta && !key.shift && (input === "p" || input === "n")) {
+        if (isPopulated) {
+          nav.handleKey(input, key);
+        }
+        return;
+      }
+      if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || key.home || key.end || isEnter) {
+        if (isPopulated) {
+          nav.handleKey(input, key.return ? key : { ...key, return: isEnter });
+        }
+        return;
+      }
+      queryInput.handleKey(input, key);
+    },
+    {
+      allowRepeat: true,
+      onPaste: (text) => {
+        queryInput.insertText(text);
+      },
+    },
+  );
   const visible = items.slice(nav.windowStart, nav.windowStart + maxVisible);
 
   const countSuffix =

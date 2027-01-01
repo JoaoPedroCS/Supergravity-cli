@@ -1901,9 +1901,6 @@ describe("ACP protocol & AcpClient", () => {
     const sid = await first.client.createSession(absPath("/ws"));
     await first.client.addDirectory(sid, absPath("/a"));
     await first.client.stop();
-    if (process.platform !== "win32") {
-      expect(fs.statSync(metaFile).mode & 0o777).toBe(0o600);
-    }
 
     const second = make();
     track(second.client, second.server);
@@ -1912,6 +1909,22 @@ describe("ACP protocol & AcpClient", () => {
     const load = second.server.requests.find((r) => r.method === "session/load");
     expect(load?.params.additionalDirectories).toEqual(["/a"]);
     expect(second.store.getSession(sid)?.additionalDirectories).toEqual(["/a"]);
+  });
+
+  it.runIf(isPosix)("saves sessions.json with mode 0600 on POSIX when adding a directory", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-meta-mode-"));
+    tempDirs.push(dir);
+    const metaFile = path.join(dir, "sessions.json");
+    const { client, server } = createConnectedClient(
+      { capabilities: FORK_FIXTURE.initialize.agentCapabilities },
+      { store: new SessionStore({ localMetaStore: createLocalSessionMetaStore(metaFile) }) },
+    );
+    track(client, server);
+    await client.start();
+    const sid = await client.createSession(absPath("/ws"));
+    await client.addDirectory(sid, absPath("/a"));
+    await client.stop();
+    expect(fs.statSync(metaFile).mode & 0o777).toBe(0o600);
   });
 
   it("Review Focus #1: crash recovery reloads open sessions concurrently without blocking closeSession", async () => {
