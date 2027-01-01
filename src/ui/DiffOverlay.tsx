@@ -77,9 +77,12 @@ export function DiffOverlay({
 
   useEffect(() => {
     let live = true;
-    void reader.readStatus(folder).then((value) => {
-      if (live) setStatusState({ generation, value });
-    });
+    void reader
+      .readStatus(folder)
+      .then((value) => {
+        if (live) setStatusState({ generation, value });
+      })
+      .catch(() => {});
     return () => {
       live = false;
     };
@@ -100,9 +103,12 @@ export function DiffOverlay({
     setDiff(null);
     setTop(null);
     setHunkLine(null);
-    void reader.readDiff(folder, file).then((next) => {
-      if (live) setDiff({ file, diff: next });
-    });
+    void reader
+      .readDiff(folder, file)
+      .then((next) => {
+        if (live) setDiff({ file, diff: next });
+      })
+      .catch(() => {});
     return () => {
       live = false;
     };

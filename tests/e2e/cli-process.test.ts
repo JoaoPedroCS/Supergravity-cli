@@ -88,6 +88,29 @@ function isAlive(pid: number): boolean {
   }
 }
 
+function installFakeAgyBinary(binDir: string): void {
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(binDir, "agy.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`);
+  } else {
+    fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
+  }
+}
+
+function linkNodeBinaryOnPosix(binDir: string): void {
+  if (process.platform !== "win32") {
+    fs.symlinkSync(process.execPath, path.join(binDir, "node"));
+  }
+}
+
+function writeFakeDoctorAgy(binDir: string): void {
+  const fakeAgyPath = path.join(binDir, process.platform === "win32" ? "agy.cmd" : "agy");
+  if (process.platform === "win32") {
+    fs.writeFileSync(fakeAgyPath, "@echo off\r\necho agy 1.5.25\r\n");
+  } else {
+    fs.writeFileSync(fakeAgyPath, "#!/bin/sh\necho 'agy 1.5.25'\n", { mode: 0o755 });
+  }
+}
+
 function createSuiteCleanup() {
   const disposers = new Set<() => void>();
   const dirs = new Set<string>();
@@ -508,15 +531,6 @@ describe("CLI real subprocess & terminal contract", () => {
         argv: (tmp) => ["--cwd", path.join(tmp, "file.txt")],
         message: /--cwd: not a folder: .*file\.txt/,
       },
-      ...(isPosix
-        ? [
-            {
-              row: "a broken symlink",
-              argv: (tmp: string) => ["--cwd", path.join(tmp, "broken")],
-              message: /--cwd: not a folder: .*broken/,
-            },
-          ]
-        : []),
       {
         row: "a value with a terminal escape",
         argv: () => ["--cwd=\u001b[31m/no/such"],
@@ -529,14 +543,15 @@ describe("CLI real subprocess & terminal contract", () => {
       },
     ];
 
-    it.each(
-      argErrorRows().flatMap((r) =>
-        [[], ["--help"], ["--version"], ["-v", "stray"]].map((prefix) => ({ ...r, prefix })),
-      ),
-    )("$row, even alongside $prefix", async ({ argv, message, prefix }) => {
+    const assertArgError = async (
+      argv: (tmp: string) => string[],
+      message: RegExp,
+      prefix: string[],
+      setupTmp?: (tmp: string) => void,
+    ) => {
       const tmp = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-args-")));
       fs.writeFileSync(path.join(tmp, "file.txt"), "x");
-      if (isPosix) fs.symlinkSync(path.join(tmp, "gone"), path.join(tmp, "broken"));
+      setupTmp?.(tmp);
       const errs: string[] = [];
       const checkAgyAvailability = vi.fn();
       const render = vi.fn();
@@ -559,7 +574,27 @@ describe("CLI real subprocess & terminal contract", () => {
       expect(out.write).not.toHaveBeenCalled();
       expect(checkAgyAvailability).not.toHaveBeenCalled();
       expect(render).not.toHaveBeenCalled();
+    };
+
+    it.each(
+      argErrorRows().flatMap((r) =>
+        [[], ["--help"], ["--version"], ["-v", "stray"]].map((prefix) => ({ ...r, prefix })),
+      ),
+    )("$row, even alongside $prefix", async ({ argv, message, prefix }) => {
+      await assertArgError(argv, message, prefix);
     });
+
+    it.runIf(isPosix).each([[], ["--help"], ["--version"], ["-v", "stray"]].map((prefix) => ({ prefix })))(
+      "a broken symlink, even alongside $prefix",
+      async ({ prefix }) => {
+        await assertArgError(
+          (tmp) => ["--cwd", path.join(tmp, "broken")],
+          /--cwd: not a folder: .*broken/,
+          prefix,
+          (tmp) => fs.symlinkSync(path.join(tmp, "gone"), path.join(tmp, "broken")),
+        );
+      },
+    );
 
     it.runIf(isPosix && process.getuid?.() !== 0)("a folder that cannot be opened", async () => {
       const dir = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-denied-")));
@@ -4015,9 +4050,7 @@ setInterval(() => {}, 10000);
       "explains %s agy before the app starts, on every platform",
       async (_name, extra, hint, expectedHelpCalls) => {
         const { binDir, stateHome, recordFile } = makeEnv();
-        if (process.platform !== "win32") {
-          fs.symlinkSync(process.execPath, path.join(binDir, "node"));
-        }
+        linkNodeBinaryOnPosix(binDir);
         const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
         const savedEnv = { ...process.env };
         Object.assign(process.env, extra, { [pathKey]: binDir, FAKE_AGY_RECORD_FILE: recordFile });
@@ -5978,11 +6011,7 @@ describe("bootstrapEngine lifecycle", () => {
       const stateHome = path.join(tmp, "state");
       fs.mkdirSync(binDir, { recursive: true });
       fs.mkdirSync(stateHome, { recursive: true });
-      if (process.platform === "win32") {
-        fs.writeFileSync(path.join(binDir, "agy.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`);
-      } else {
-        fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
-      }
+      installFakeAgyBinary(binDir);
       const recordFile = path.join(tmp, "agy-record.jsonl");
       const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
       const env: NodeJS.ProcessEnv = {
@@ -7191,35 +7220,37 @@ describe("sgy doctor", () => {
     expect(Array.from(agyDetail).length).toBe(200);
     expect(winReport.checks.find((c) => c.id === "state_dir")?.status).toBe("fail");
     expect(formatDoctorSummary(winReport)).toContain("Doctor failed:");
+  });
 
-    if (isPosix && process.getuid?.() !== 0) {
-      const roDir = path.join(base, "readonly");
-      fs.mkdirSync(roDir, { mode: 0o555 });
-      try {
-        const roReport = await runDoctor({
-          env: { XDG_STATE_HOME: roDir, TERM: "xterm-256color" },
-          platform: "linux",
-          cwd: base,
-          checkAgy: async () => ({ ok: true, version: "1.5.25" }),
-          runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
-          findExecutable: () => "/usr/bin/vi",
-        });
-        expect(roReport.ok).toBe(false);
-        expect(roReport.checks.find((c) => c.id === "state_dir")?.status).toBe("fail");
-        const childOfRo = path.join(roDir, "missing-child");
-        const roParentReport = await runDoctor({
-          env: { XDG_STATE_HOME: childOfRo, TERM: "xterm-256color" },
-          platform: "linux",
-          cwd: base,
-          checkAgy: async () => ({ ok: true, version: "1.5.25" }),
-          runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
-          findExecutable: () => "/usr/bin/vi",
-        });
-        expect(roParentReport.ok).toBe(false);
-        expect(roParentReport.checks.find((c) => c.id === "state_dir")?.detail).toContain("parent");
-      } finally {
-        fs.chmodSync(roDir, 0o755);
-      }
+  it.runIf(isPosix)("reports unwritable POSIX state directories and parents in doctor", async () => {
+    if (process.getuid?.() === 0) return;
+    const base = makeTempDir("sgy-doctor-ro-");
+    const roDir = path.join(base, "readonly");
+    fs.mkdirSync(roDir, { mode: 0o555 });
+    try {
+      const roReport = await runDoctor({
+        env: { XDG_STATE_HOME: roDir, TERM: "xterm-256color" },
+        platform: "linux",
+        cwd: base,
+        checkAgy: async () => ({ ok: true, version: "1.5.25" }),
+        runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
+        findExecutable: () => "/usr/bin/vi",
+      });
+      expect(roReport.ok).toBe(false);
+      expect(roReport.checks.find((c) => c.id === "state_dir")?.status).toBe("fail");
+      const childOfRo = path.join(roDir, "missing-child");
+      const roParentReport = await runDoctor({
+        env: { XDG_STATE_HOME: childOfRo, TERM: "xterm-256color" },
+        platform: "linux",
+        cwd: base,
+        checkAgy: async () => ({ ok: true, version: "1.5.25" }),
+        runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
+        findExecutable: () => "/usr/bin/vi",
+      });
+      expect(roParentReport.ok).toBe(false);
+      expect(roParentReport.checks.find((c) => c.id === "state_dir")?.detail).toContain("parent");
+    } finally {
+      fs.chmodSync(roDir, 0o755);
     }
   });
 
@@ -7269,12 +7300,7 @@ describe("sgy doctor", () => {
     const base = makeTempDir("sgy-doc-cli-");
     const binDir = path.join(base, "bin");
     fs.mkdirSync(binDir, { recursive: true });
-    const fakeAgyPath = path.join(binDir, process.platform === "win32" ? "agy.cmd" : "agy");
-    if (process.platform === "win32") {
-      fs.writeFileSync(fakeAgyPath, "@echo off\r\necho agy 1.5.25\r\n");
-    } else {
-      fs.writeFileSync(fakeAgyPath, "#!/bin/sh\necho 'agy 1.5.25'\n", { mode: 0o755 });
-    }
+    writeFakeDoctorAgy(binDir);
     const stateHome = path.join(base, "state-home");
     const runSubprocess = (args: string[], extraEnv: NodeJS.ProcessEnv = {}) =>
       spawnSync(process.execPath, ["--import", TSX_LOADER, "--import", IMPORT_TRACE, CLI_ENTRY, ...args], {

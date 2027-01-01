@@ -124,23 +124,30 @@ export function useDraftEditor(args: {
     const snapshot = stateRef.current;
     const gen = sessionGenRef.current;
     invalidatePastes();
-    void editDraft(collectAttachments(snapshot).displayText).then((result) => {
-      if (!mountedRef.current || sessionGenRef.current !== gen || latest.current.sessionKey !== sessionKey) {
-        return;
-      }
-      const { onError, replaceDraft } = latest.current;
-      if (result.kind === "failed") {
-        onError?.(result.message);
-        return;
-      }
-      if (result.kind === "unchanged") return;
-      if (latest.current.stateRef.current !== snapshot) {
-        onError?.("The draft changed while the editor was open, so the edit was not applied");
-        return;
-      }
-      const next = draftFromEditor(snapshot, result.text);
-      if ("error" in next) onError?.(next.error);
-      else replaceDraft(next.state);
-    });
+    void editDraft(collectAttachments(snapshot).displayText)
+      .then((result) => {
+        if (!mountedRef.current || sessionGenRef.current !== gen || latest.current.sessionKey !== sessionKey) {
+          return;
+        }
+        const { onError, replaceDraft } = latest.current;
+        if (result.kind === "failed") {
+          onError?.(result.message);
+          return;
+        }
+        if (result.kind === "unchanged") return;
+        if (latest.current.stateRef.current !== snapshot) {
+          onError?.("The draft changed while the editor was open, so the edit was not applied");
+          return;
+        }
+        const next = draftFromEditor(snapshot, result.text);
+        if ("error" in next) onError?.(next.error);
+        else replaceDraft(next.state);
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current || sessionGenRef.current !== gen || latest.current.sessionKey !== sessionKey) {
+          return;
+        }
+        latest.current.onError?.(`The editor failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
   }, []);
 }

@@ -20,6 +20,9 @@ export function useSuspendKey(
     (input, key) => {
       if (!key.ctrl || key.meta || key.shift || input.toLowerCase() !== "z" || busyRef.current) return;
       busyRef.current = true;
+      const release = (): void => {
+        busyRef.current = false;
+      };
       void suspendToShell(suspendTerminal, modes, () => {
         stdout.write(hasRunningTurn() ? SUSPENDED_TURN_LINE : SUSPENDED_LINE);
       })
@@ -30,9 +33,7 @@ export function useSuspendKey(
         .catch(() => {
           showNotice("Suspend failed");
         })
-        .finally(() => {
-          busyRef.current = false;
-        });
+        .then(release, release);
     },
     { onPaste: "ignore", ...(isInputSuppressed ? { isSuppressed: isInputSuppressed } : {}) },
   );

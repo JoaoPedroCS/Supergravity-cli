@@ -525,9 +525,10 @@ export class OrchestratorManager {
   private closeServerInBackground(server: OrchestratorMcpServer): void {
     const closing = server.close().catch(() => {});
     this.closingServers.add(closing);
-    void closing.finally(() => {
+    const remove = (): void => {
       this.closingServers.delete(closing);
-    });
+    };
+    void closing.then(remove, remove);
   }
 
   private maybeReleaseIdleServer(): void {

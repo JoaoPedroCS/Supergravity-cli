@@ -80,6 +80,7 @@ function harness(mode: Mode = "idle", commands: string[] = ["compact"]) {
     setSessionLocalTitle: vi.fn(),
     setSessionLocalColor: vi.fn(),
     setActiveSession: vi.fn(),
+    getActiveSessionId: vi.fn((): string | null => session?.sessionId ?? null),
     getAgentInfo: vi.fn((): { canLogout?: boolean } | undefined => ({ canLogout: true })),
     listSessions: vi.fn(() => (session ? [session] : [])),
   };
@@ -613,6 +614,24 @@ const DISPATCH: DispatchRow[] = [
 ];
 
 describe("dispatchSlash", () => {
+  it("does not activate a forked session if the user switched away before forkSession resolves", async () => {
+    const h = harness("idle");
+    let resolveFork!: (id: string) => void;
+    const forkPromise = new Promise<string>((resolve) => {
+      resolveFork = resolve;
+    });
+    h.client.forkSession = vi.fn(() => forkPromise);
+
+    expect(dispatchSlash(h.ctx as unknown as SessionlessSlashContext, parse("/fork"))).toBe("handled");
+    h.store.getActiveSessionId.mockReturnValue("s-other");
+    resolveFork("s-fork");
+    await forkPromise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.store.setActiveSession).not.toHaveBeenCalled();
+  });
+
   it.each(DISPATCH)("$input (session: $mode, platform: $platform)", async (row) => {
     const h = harness(row.mode, row.commands);
     row.setup?.(h);

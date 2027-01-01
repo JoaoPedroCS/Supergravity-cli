@@ -140,7 +140,8 @@ export function usePromptQueue({
             return;
           }
           flushRef.current();
-        });
+        })
+        .catch(() => {});
     },
     [store, commit, setPausedState],
   );

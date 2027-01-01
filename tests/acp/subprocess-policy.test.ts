@@ -70,6 +70,10 @@ vi.mock(import("node:child_process"), { spy: true });
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
+function syncPosixExecutableBit(filePath: string): void {
+  if (isPosix) fs.chmodSync(filePath, 0o755);
+}
+
 class FakeChild extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -1146,7 +1150,17 @@ describe("debug-log", () => {
       for (const file of [target, older]) {
         expect(fs.statSync(file).size).toBeLessThanOrEqual(1024);
         expect(fs.readFileSync(file, "utf8")).not.toContain(token);
-        if (isPosix) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      }
+    });
+
+    it.runIf(isPosix)("keeps rotated debug log parts mode 0600 on POSIX", () => {
+      const dir = tmpDir("sgy-debug-rotate-mode-");
+      const target = path.join(dir, "debug.jsonl");
+      const logger = createDebugLogger({ enabled: true, filePath: target, maxPartBytes: 1024 });
+      for (let id = 0; id < 7; id += 1) logger.log("in", { id, pad: "x".repeat(120) });
+      logger.close();
+      for (const file of [target, path.join(dir, "debug.1.jsonl")]) {
+        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
       }
     });
 
@@ -2526,6 +2540,96 @@ describe("policy static checks over src/", () => {
 
   it("bans direct Ink useInput/usePaste and raw stdin data listeners outside src/ui/input-adapter.ts", () => {
     expect(findDirectInputAdapterBypasses(files)).toEqual([]);
+  });
+
+  function findUnsafeVoidPromises(entries: ReadonlyArray<{ rel: string; text: string }>): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parse(text, {
+        sourceType: "module",
+        plugins: rel.endsWith(".tsx") || rel.endsWith(".jsx") ? ["typescript", "jsx"] : ["typescript"],
+      });
+      traverseFast(ast, (node) => {
+        if (node.type !== "UnaryExpression" || node.operator !== "void") return;
+        let target: Node = node.argument;
+        while (
+          target.type === "ParenthesizedExpression" ||
+          target.type === "TSAsExpression" ||
+          target.type === "TSSatisfiesExpression" ||
+          target.type === "TSNonNullExpression"
+        ) {
+          target = target.expression;
+        }
+        if (target.type !== "CallExpression" && target.type !== "OptionalCallExpression") return;
+        const callee = target.callee;
+        if (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression") return;
+        const prop = memberPropName(callee.property, callee.computed);
+        if (prop === "finally") {
+          violations.push(`${rel} -> void <expr>.finally(...)`);
+        } else if (prop === "then") {
+          const second = target.arguments[1];
+          const missingOnRejected =
+            target.arguments.length < 2 || (second?.type === "Identifier" && second.name === "undefined");
+          if (missingOnRejected) {
+            violations.push(`${rel} -> single-argument void <expr>.then(...)`);
+          }
+        }
+      });
+    }
+    return violations;
+  }
+
+  it("bans void .finally() and single-argument void .then() across src/", () => {
+    expect(findUnsafeVoidPromises(files)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects void .finally() and single-argument or undefined-rejected void .then()",
+      entries: [
+        {
+          rel: "ui/bad-async.ts",
+          text: [
+            "export function run(p: Promise<void>) {",
+            "  void p.finally(() => {});",
+            "  void p.then(() => {});",
+            "  void p.then(() => {}, undefined);",
+            "  void (p.then(() => {}));",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "ui/bad-async.ts -> void <expr>.finally(...)",
+        "ui/bad-async.ts -> single-argument void <expr>.then(...)",
+        "ui/bad-async.ts -> single-argument void <expr>.then(...)",
+        "ui/bad-async.ts -> single-argument void <expr>.then(...)",
+      ],
+    },
+    {
+      name: "allows two-argument void .then(ok, err), void .catch(), and awaited/returned .finally()",
+      entries: [
+        {
+          rel: "ui/good-async.ts",
+          text: [
+            "export function run(p: Promise<void>) {",
+            "  void p.then(() => {}, () => {});",
+            "  void p.then(() => {}).catch(() => {});",
+            "  void p.catch(() => {});",
+            "  void p.finally(() => {}).catch(() => {});",
+            "  return p.finally(() => {});",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("void promise policy: $name", ({ entries, expected }) => {
+    expect(findUnsafeVoidPromises(entries)).toEqual(expected);
   });
 
   it.each<{
@@ -5398,6 +5502,109 @@ describe("policy static checks over tests/ and biome.json", () => {
     expect(findInkMockViolations(testFiles)).toEqual([]);
   });
 
+  function isTestRegistrationCall(node: Node): boolean {
+    if (node.type !== "CallExpression") return false;
+    let callee: Node = node.callee;
+    while (callee.type === "CallExpression") callee = callee.callee;
+    while (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") {
+      callee = callee.object;
+    }
+    return callee.type === "Identifier" && (callee.name === "it" || callee.name === "test");
+  }
+
+  function conditionMentionsPlatform(node: Node): boolean {
+    let found = false;
+    traverseFast(node, (inner) => {
+      if (found) return;
+      if (inner.type === "Identifier" && inner.name === "isPosix") {
+        found = true;
+      } else if (
+        (inner.type === "MemberExpression" || inner.type === "OptionalMemberExpression") &&
+        inner.object.type === "Identifier" &&
+        inner.object.name === "process"
+      ) {
+        const prop =
+          !inner.computed && inner.property.type === "Identifier"
+            ? inner.property.name
+            : inner.computed && inner.property.type === "StringLiteral"
+              ? inner.property.value
+              : null;
+        if (prop === "platform") {
+          found = true;
+        }
+      }
+    });
+    return found;
+  }
+
+  function findInlinePlatformBranchesInTests(entries: ReadonlyArray<{ rel: string; text: string }>): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parseFileAst(text, rel);
+      traverseFast(ast, (node) => {
+        if (!isTestRegistrationCall(node) || node.type !== "CallExpression") return;
+        for (const arg of node.arguments) {
+          if (arg.type !== "ArrowFunctionExpression" && arg.type !== "FunctionExpression") continue;
+          traverseFast(arg.body, (inner) => {
+            if (inner.type === "IfStatement" && conditionMentionsPlatform(inner.test)) {
+              const line = inner.loc?.start.line ?? 0;
+              violations.push(`${rel}:${line} -> inline platform if inside test body`);
+            }
+          });
+        }
+      });
+    }
+    return violations;
+  }
+
+  it("bans inline if (isPosix / process.platform) inside it/test bodies across tests/", () => {
+    expect(findInlinePlatformBranchesInTests(testFiles)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects if (isPosix), if (!isPosix), and if (process.platform ...) inside it/test and it.each bodies",
+      entries: [
+        {
+          rel: "bad-platform.test.ts",
+          text: [
+            'it("a", () => { if (isPosix) { expect(1).toBe(1); } });',
+            'test("b", () => { if (!isPosix) { expect(1).toBe(1); } });',
+            'it.each([1])("c %s", () => { if (process.platform === "win32") { expect(1).toBe(1); } });',
+            'it("d", () => { if (process["platform"] !== "win32") { expect(1).toBe(1); } });',
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        "bad-platform.test.ts:1 -> inline platform if inside test body",
+        "bad-platform.test.ts:2 -> inline platform if inside test body",
+        "bad-platform.test.ts:3 -> inline platform if inside test body",
+        "bad-platform.test.ts:4 -> inline platform if inside test body",
+      ],
+    },
+    {
+      name: "allows it.runIf(isPosix), describe.runIf(isPosix), and describe-level fixture helpers",
+      entries: [
+        {
+          rel: "good-platform.test.ts",
+          text: [
+            'function makeBin() { if (process.platform === "win32") return "a.cmd"; return "a"; }',
+            'describe.runIf(isPosix)("posix suite", () => {',
+            '  it.runIf(isPosix)("checks mode", () => { expect(makeBin()).toBeTruthy(); });',
+            "});",
+          ].join("\n"),
+        },
+      ],
+      expected: [],
+    },
+  ])("inline platform branch policy: $name", ({ entries, expected }) => {
+    expect(findInlinePlatformBranchesInTests(entries)).toEqual(expected);
+  });
+
   it.each<{
     name: string;
     entries: Array<{ rel: string; text: string }>;
@@ -7312,7 +7519,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     repo.git("checkout", "--", "src/app.ts");
 
     repo.git("update-index", "--chmod=+x", "src/app.ts");
-    if (isPosix) fs.chmodSync(path.join(repo.root, "src/app.ts"), 0o755);
+    syncPosixExecutableBit(path.join(repo.root, "src/app.ts"));
     const afterChmod = await computeWorkingTreeHash(repo.root, { env: repo.env });
     expect(afterChmod.hash).not.toBe(afterUnusual.hash);
     repo.git("commit", "-m", "chmod +x");

@@ -340,10 +340,11 @@ export async function main(
     }
     const deadline = setTimeout(() => process.exit(code), SIGNAL_TEARDOWN_DEADLINE_MS);
     deadline.unref?.();
-    void cleanupAsync().finally(() => {
+    const finish = (): void => {
       clearTimeout(deadline);
       process.exit(code);
-    });
+    };
+    void cleanupAsync().then(finish, finish);
   };
 
   const handleFatal = (error: unknown): void => {

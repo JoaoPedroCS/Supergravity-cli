@@ -250,7 +250,7 @@ export async function terminateChildProcess(
         clearTimeout(timer);
         timer = undefined;
       }
-      if (taskkill) void taskkill.then(resolve);
+      if (taskkill) void taskkill.then(resolve, () => resolve());
       else resolve();
     };
     const forceKill = (): void => {
