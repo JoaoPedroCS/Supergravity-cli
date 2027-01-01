@@ -6,6 +6,7 @@ import type { PromptAttachments, PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { createAndActivateSession, type NewSessionDefaults } from "../new-session.js";
+import type { DraftSnapshot } from "../prompt-editing.js";
 import { type ParsedSlashCommand, parseSlashCommand } from "../slash-commands.js";
 import { recordPromptHistory } from "./use-prompt-submission.js";
 
@@ -19,7 +20,8 @@ export interface AgentsDraftDeps {
   closeOverlay: () => void;
   onError: (message: string) => void;
   restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
-  clearDraft?: () => void;
+  readDraft?: () => DraftSnapshot | null;
+  clearDraft?: (submittedDraft?: DraftSnapshot | null) => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: (() => void) | undefined;
@@ -52,6 +54,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
   }, []);
 
   const submit = useCallback(async (text: string, attachments?: PromptAttachments): Promise<boolean> => {
+    const submittedDraft = depsRef.current.readDraft ? depsRef.current.readDraft() : undefined;
     const slash = parseSlashCommand(text);
     if (slash && attachments?.images?.length) {
       depsRef.current.onError("Images can't be attached to slash commands.");
@@ -59,7 +62,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     }
     if (slash) {
       if (depsRef.current.onSessionlessSlash?.(slash) === "handled") {
-        depsRef.current.clearDraft?.();
+        depsRef.current.clearDraft?.(submittedDraft);
         if (mountedRef.current) {
           setDraftState("");
           setHint(null);
@@ -86,7 +89,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
       return false;
     }
     busyRef.current = false;
-    d.clearDraft?.();
+    d.clearDraft?.(submittedDraft);
     // closeOverlay clears the banner, so the defaults warning is shown after it.
     d.closeOverlay();
     if (warning.message) {

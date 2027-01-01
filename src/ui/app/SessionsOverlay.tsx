@@ -304,9 +304,14 @@ export function SessionsOverlay({
     closeOverlay: onClose,
     onError,
     restorePrompt: (sessionId, text, images) => onRestorePrompt?.(sessionId, text, images),
-    clearDraft: () => {
-      draftBinding?.write(null);
-      if (stashRef) stashRef.current = null;
+    readDraft: () => draftBinding?.read() ?? null,
+    clearDraft: (submitted) => {
+      if (submitted === undefined || draftBinding?.read() === submitted) {
+        draftBinding?.write(null);
+      }
+      if (stashRef?.current?.ephemeral) {
+        stashRef.current = null;
+      }
     },
     ...(onSessionlessSlash ? { onSessionlessSlash } : {}),
     localHistoryStore,
