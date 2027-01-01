@@ -996,13 +996,51 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     git(repo, "commit", "-q", "-m", "init");
     return repo;
   };
+  it.each(["ancestor", "descendant", "unborn"] as const)("rejects index path collisions (%s)", async (collision) => {
+    const repo = repoWith();
+    if (collision === "unborn") git(repo, "checkout", "-q", "--orphan", "fresh");
+    const indexed = collision === "ancestor" ? "d" : "d/file";
+    const target = collision === "ancestor" ? "d/file" : "d";
+    writeFile(repo, indexed, "staged");
+    git(repo, "add", indexed);
+    fs.rmSync(path.join(repo, "d"), { recursive: true });
+    writeFile(repo, target, "replacement");
+    const before = git(repo, "ls-files", "--stage");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const file = status.files.find((f) => f.path === target && f.side === "untracked");
+    expect(file).toBeDefined();
+    await expect(prepareDiffAction(repo, status, file!)).rejects.toThrow();
+    expect(git(repo, "ls-files", "--stage")).toBe(before);
+  });
+
+  it.each(["deleted", "renamed"])("refuses to restore a %s path over staged descendants", async (kind) => {
+    const repo = repoWith();
+    if (kind === "renamed") git(repo, "mv", "a.txt", "moved");
+    else git(repo, "rm", "a.txt");
+    writeFile(repo, "a.txt/child", "unrelated");
+    git(repo, "add", "a.txt/child");
+    fs.rmSync(path.join(repo, "a.txt"), { recursive: true });
+    const before = git(repo, "ls-files", "--stage");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const file = status.files.find((f) => f.side === "staged" && (f.origPath ?? f.path) === "a.txt");
+    expect(file?.kind).toBe(kind === "renamed" ? "R" : "D");
+    await expect(prepareDiffAction(repo, status, file!)).rejects.toThrow();
+    expect(git(repo, "ls-files", "--stage")).toBe(before);
+  });
+
   it("stages literal paths, unstages renames and discards only the unstaged side", async () => {
-    const repo = repoWith({ "[x]": "first\n" });
+    const repo = repoWith({ "[x]": "first\n", "dir/file": "sibling", "dir/nested/file": "original" });
     const target = async (name: string, side: ChangedFile["side"]) => {
       const status = await readWorkingTreeStatus(repo);
       if (status.kind !== "repo") throw Error("not repo");
       return prepareDiffAction(repo, status, status.files.find((f) => f.path === name && f.side === side)!);
     };
+    writeFile(repo, "dir/nested/file", "updated");
+    await stageFile(await target("dir/nested/file", "unstaged"));
+    expect(git(repo, "show", ":dir/nested/file")).toBe("updated");
+    await unstageFile(await target("dir/nested/file", "staged"));
     writeFile(repo, "[x]", "second\n");
     writeFile(repo, "x", "untouched");
     await stageFile(await target("[x]", "unstaged"));

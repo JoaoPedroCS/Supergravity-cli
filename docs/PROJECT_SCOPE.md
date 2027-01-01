@@ -319,7 +319,7 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
 
 Checkpoint A reserves exact resume IDs even when only local metadata identifies an archived or excluded session. A pending picker load locks the selection until Esc or completion. In Agents, choosing another session, starting a new session, closing the pending row or leaving the view cancels later settings writes and activation. Exports follow transcript block order and mark gaps in retained tool output and diffs. Context estimates reuse completed counts while a reply streams.
 
-Checkpoint B pins `/diff` comparisons to a commit until refresh. Split view needs 140 columns. Session paths only reflect recorded tool edits, so the filter can miss changes or include other edits to the same file. Hunk quotes append a new-side range to the active draft.
+Checkpoint B pins `/diff` comparisons to a commit until refresh. Git actions reject file and directory collisions on either side of a rename. Split view needs 140 columns. Session paths only reflect recorded tool edits, so the filter can miss changes or include other edits to the same file. Hunk quotes append a new-side range to the active draft.
 
 `/review` drafts a visible prompt for all local changes, index changes or the configured upstream merge base. It forks when available. Only user submission sends the draft.
 

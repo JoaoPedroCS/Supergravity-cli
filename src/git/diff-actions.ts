@@ -104,12 +104,32 @@ async function inspect(folder: string, status: Status, file: ChangedFile) {
   const head = await repo.git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 1024);
   if (!head.ok && head.exitCode !== 1) reject();
   const base = head.ok ? head.stdout.toString().trim() : null;
-  const index = (await output(repo, ["ls-files", "--stage", "-z", "--", ...names])).toString();
+  const parents = new Set(
+    names.flatMap((name) => {
+      const parts = name.split("/");
+      return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join("/"));
+    }),
+  );
+  if (parents.size) {
+    const entries = await output(repo, ["ls-files", "--stage", "-z", "--", ...parents]);
+    for (const row of entries.toString().split("\0")) {
+      if (parents.has(row.slice(row.indexOf("\t") + 1))) reject();
+    }
+    if (base) {
+      const tree = await output(repo, ["ls-tree", "-z", base, "--", ...parents]);
+      for (const row of tree.toString().split("\0")) {
+        if (parents.has(row.slice(row.indexOf("\t") + 1)) && !row.startsWith("040000 tree ")) reject();
+      }
+    }
+  }
+  const entries = await output(repo, ["ls-files", "--stage", "-z", "--", ...names]);
+  if (!isUtf8(entries)) reject();
+  const index = entries.toString();
   const tree = base ? (await output(repo, ["ls-tree", "-z", base, "--", ...names])).toString() : "";
   for (const row of [...index.split("\0"), ...tree.split("\0")]) {
     if (!row) continue;
     const m = /^100(?:644|755) (?:blob )?([a-f0-9]+)(?: 0)?\t/.exec(row);
-    if (!m) reject();
+    if (!m || !names.includes(row.slice(m[0].length))) reject();
     validateText(await output(repo, ["cat-file", "blob", m[1]!]));
   }
   const ids = await Promise.all(names.map((n) => identity(repo.root, n)));
