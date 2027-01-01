@@ -69,7 +69,7 @@ export interface PromptInputHandle {
   prefill(text: string): PromptPrefillResult;
   appendQuotedPaste(text: string): boolean;
   copySelection(): boolean;
-  hasDraft(): boolean;
+  hasDraft(expectedSessionKey?: string): boolean;
 }
 
 export interface PendingDraft {
@@ -572,7 +572,10 @@ export const PromptInput = React.memo(function PromptInput({
       return true;
     },
     copySelection: () => copySelectedTextRef.current(),
-    hasDraft: () => {
+    hasDraft: (expectedSessionKey) => {
+      if (expectedSessionKey !== undefined && prevSessionKeyRef.current !== expectedSessionKey) {
+        return false;
+      }
       const current = stateRef.current;
       return current.value.trim().length > 0 || current.images.length > 0;
     },

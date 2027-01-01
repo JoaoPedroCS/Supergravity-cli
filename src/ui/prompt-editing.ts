@@ -58,6 +58,10 @@ export function isEmptyDraft(draft: Pick<DraftSnapshot, "value" | "images"> | nu
   return !draft || (draft.value.length === 0 && draft.images.length === 0);
 }
 
+export function hasDraftContent(draft: Pick<DraftSnapshot, "value" | "images"> | null | undefined): boolean {
+  return Boolean(draft && (draft.value.trim().length > 0 || draft.images.length > 0));
+}
+
 export function snapshotFromState(state: Pick<InputState, "value" | "cursor" | "images" | "pastes">): DraftSnapshot {
   return {
     value: state.value,

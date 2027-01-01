@@ -13,6 +13,7 @@ import { Header } from "../Header.js";
 import { newSessionDefaultsFromConfig } from "../new-session.js";
 import { buildOrchestratorArtPair } from "../orchestrator-display.js";
 import type { PromptChordController, PromptInputHandle } from "../PromptInput.js";
+import { hasDraftContent } from "../prompt-editing.js";
 import type { SessionSwitchRequest } from "../prompt-key-router.js";
 import { buildPermissionDetailLines } from "../permission-details.js";
 import { useTerminalSize } from "../text-layout.js";
@@ -808,6 +809,11 @@ export function useAppController(props: AppProps) {
       activeQueue,
       queuePaused: activeSessionId ? promptCtrl.submission.isQueuePaused(activeSessionId) : false,
       shellSessions: promptCtrl.localCommands.sessions,
+      hasPromptDraft:
+        activeSessionId !== null &&
+        (hasDraftContent(sessionDrafts.readDraft({ kind: "session", sessionId: activeSessionId })) ||
+          (promptCtrl.localCommands.sessions.get(promptSessionKey)?.draft?.trim().length ?? 0) > 0 ||
+          (promptInputRef.current?.hasDraft(promptSessionKey) ?? false)),
     },
   };
 }

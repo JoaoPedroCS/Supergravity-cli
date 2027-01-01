@@ -6066,12 +6066,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         () => instance.lastFrame() ?? "",
         (f) => f.includes("Second") && !f.includes("[Pasted "),
       );
-      await writeKeys(instance, ["\u001b0"]);
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("First") && f.includes("[Pasted "),
-      );
 
+      // Permission arrives in s1 while user is in empty s2; returning via Alt+0 keeps it disarmed over s1's saved draft.
       server.children[0]!.requestClient("perm-hotkey", "session/request_permission", {
         sessionId: s1,
         toolCall: { toolCallId: "tc-p", title: "Approve hotkey", name: "run_command" },
@@ -6080,10 +6076,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
         ],
       });
+      await waitForFast(() => expect(store.getSession(s1)?.pendingPermission?.toolCallId).toBe("tc-p"));
+
+      await writeKeys(instance, ["\u001b0"]);
       await waitForFrame(
         () => instance.lastFrame() ?? "",
-        (f) => f.includes("Approve hotkey") && f.includes("1. Allow once"),
+        (f) => f.includes("First") && f.includes("[Pasted ") && f.includes("Approve hotkey") && f.includes("1. Allow once"),
       );
+      expect(instance.lastFrame() ?? "").not.toContain("❯ 1. Allow once");
       await writeKeys(instance, ["\u001b[B"]);
       await waitForFrame(
         () => instance.lastFrame() ?? "",

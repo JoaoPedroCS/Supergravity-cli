@@ -90,7 +90,7 @@ export function AppView({
   } = chromeSlice;
   const { columns, rows, sessionsRows, layout, queueRows, promptBoxRef } = layoutSlice;
   const { overlay, interaction, searchActive } = overlaySlice;
-  const { sharedPromptProps, activeQueue, queuePaused, shellSessions } = promptSlice;
+  const { sharedPromptProps, activeQueue, queuePaused, shellSessions, hasPromptDraft } = promptSlice;
 
   const exitNoticeLine = footerNotice ? (
     <Box flexShrink={0} paddingX={1}>
@@ -230,7 +230,7 @@ export function AppView({
             form={layout.permissionForm}
             columns={columns}
             rows={rows}
-            hasPromptDraft={ctx.promptInputRef.current?.hasDraft() ?? false}
+            hasPromptDraft={hasPromptDraft}
             onSelect={ctx.handleSelectPermission}
             onCancel={ctx.handleCancelPermission}
           />
