@@ -938,9 +938,12 @@ describe("direct session switching and jump-to-attention (real <App />)", () => 
     await waitForFrame(tty.getLastFrame, (f) => f.includes("> alpha draft"));
 
     await act(async () => {
-      tty.stdin.write("\u001b2");
+      tty.stdin.write("\u001b2\u001b[27;5;13~");
     });
     await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && f.includes("> beta draft"));
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+    expect(client.sendPrompt).not.toHaveBeenCalled();
 
     await act(async () => {
       tty.stdin.write("\u0015");
