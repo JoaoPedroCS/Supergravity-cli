@@ -38,6 +38,7 @@ import { dispatchPromptKeyAction, routePromptKey } from "./prompt-key-router.js"
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
 import { computeVisualRows, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { IDLE_HISTORY_NAV, type HistoryNav } from "./prompt-history.js";
+import { EMPTY_KILL_RING, breakKillState, type KillRingState } from "./prompt-kill-ring.js";
 import {
   EMPTY_UNDO_STACK,
   applyRedo,
@@ -236,7 +237,7 @@ export const PromptInput = React.memo(function PromptInput({
   const historyNavRef = useRef<HistoryNav>(IDLE_HISTORY_NAV);
   const localStash = useRef<string | null>(null);
   const stashRef = stash ?? localStash;
-  const promptKillRef = useRef("");
+  const promptKillRef = useRef<KillRingState>(EMPTY_KILL_RING);
   const undoStackRef = useRef<UndoStack>(EMPTY_UNDO_STACK);
   const consumedDraftIdRef = useRef<number | null>(null);
   const visualRowsRef = useRef<VisualRowsCache | null>(null);
@@ -329,10 +330,11 @@ export const PromptInput = React.memo(function PromptInput({
   });
   const resetUndoStack = useCallback((): void => {
     undoStackRef.current = EMPTY_UNDO_STACK;
+    promptKillRef.current = breakKillState(promptKillRef.current);
   }, []);
   const resetSessionEditState = useCallback((): void => {
     undoStackRef.current = EMPTY_UNDO_STACK;
-    promptKillRef.current = "";
+    promptKillRef.current = EMPTY_KILL_RING;
   }, []);
   const resetInputInternal = useCallback(
     (next: InputState, persist: boolean, undoKind: UndoEditKind | "none" = "separate"): void => {
@@ -736,6 +738,11 @@ export const PromptInput = React.memo(function PromptInput({
       }
       syncSessionSlotRef.current();
       chord.disarm();
+      if (shell.isActive()) {
+        shell.memory.kill.current = breakKillState(shell.memory.kill.current);
+      } else {
+        promptKillRef.current = breakKillState(promptKillRef.current);
+      }
       if (historySearch.isActive()) {
         historySearch.appendQuery(text);
         return;

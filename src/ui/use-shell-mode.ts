@@ -3,12 +3,13 @@ import type React from "react";
 import { useCallback, useEffect, useRef } from "react";
 import { isStandaloneShellTrigger } from "./app/interaction-state.js";
 import { EMPTY_STATE, insertAt, sanitizeInput, type InputState } from "./prompt-editing.js";
+import { EMPTY_KILL_RING, type KillRingState } from "./prompt-kill-ring.js";
 import { isCtrlEnterSequence, splitTrailingEnter } from "./prompt-keys.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface SessionShellState {
-  kill: { current: string };
+  kill: { current: KillRingState };
   stash: string | null;
   recall: string[];
   draft: string | null;
@@ -29,7 +30,7 @@ export interface ShellMode {
 function getOrCreateShellState(sessions: Map<string, SessionShellState>, key = ""): SessionShellState {
   let state = sessions.get(key);
   if (!state) {
-    state = { recall: [], draft: null, stash: null, kill: { current: "" } };
+    state = { recall: [], draft: null, stash: null, kill: { current: EMPTY_KILL_RING } };
     sessions.set(key, state);
   }
   return state;

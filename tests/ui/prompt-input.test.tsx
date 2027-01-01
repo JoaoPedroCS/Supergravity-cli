@@ -2681,3 +2681,74 @@ describe("PromptInput undo and redo", () => {
     expect(routePromptKey(EMPTY_STATE, "Z", { ...baseKey, meta: true, shift: true }, ctx)).toEqual({ kind: "redo" });
   });
 });
+
+describe("PromptInput kill ring and Alt+Y yank-pop", () => {
+  const CTRL_Y = "\u0019";
+  const ALT_D = "\u001bd";
+  const ALT_Y = "\u001by";
+
+  it("prepends consecutive backward kills and appends consecutive forward kills", async () => {
+    const h = await renderInput();
+    await h.press("one two three", CTRL_W, CTRL_W);
+    expect(h.frame()).toContain("> one");
+    await h.press(CTRL_A, CTRL_Y);
+    expect(await h.submit()).toBe("two threeone ");
+
+    await h.press("alpha beta gamma", CTRL_A, ALT_D, ALT_D);
+    expect(h.frame()).toContain(">  gamma");
+    await h.press(CTRL_E, " ", CTRL_Y);
+    expect(await h.submit()).toBe(" gamma alpha beta");
+  });
+
+  it("cycles kill ring entries on Alt+Y immediately after Ctrl+Y and invalidates on unrelated input", async () => {
+    const h = await renderInput();
+    await h.press("first", CTRL_U);
+    await h.press("second", CTRL_U);
+    await h.press("third", CTRL_U);
+    await h.press("head ", CTRL_Y, " tail");
+    expect(h.frame()).toContain("> head third tail");
+
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> head third tail");
+
+    await h.press(CTRL_U, "prefix ", CTRL_Y);
+    expect(h.frame()).toContain("> prefix head third tail");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> prefix third");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> prefix second");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> prefix first");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> prefix head third tail");
+
+    await h.press(L, ALT_Y);
+    expect(await h.submit()).toBe("prefix head third tail");
+  });
+
+  it("bounds the kill ring to 50 entries, prevents orphan chip IDs on yank, and isolates shell kills", async () => {
+    const onRunCommand = vi.fn(() => true);
+    const h = await renderInput({ onRunCommand, sessionKey: "s-kill" });
+    for (let i = 1; i <= 55; i += 1) {
+      await h.press(`k${i}`, CTRL_U);
+    }
+    await h.press(CTRL_Y);
+    expect(h.frame()).toContain("> k55");
+    for (let i = 0; i < 49; i += 1) {
+      await h.press(ALT_Y);
+    }
+    expect(h.frame()).toContain("> k6");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> k55");
+
+    await h.press(CTRL_U, "pic ", CTRL_V, "end", CTRL_U, CTRL_Y);
+    const submitted = (await h.submit()) as string;
+    expect(submitted).not.toMatch(/[\ue000-\uf8ff]/);
+    expect(submitted).not.toContain("[Image #");
+    expect(submitted).toContain("pic ");
+    expect(submitted).toContain("end");
+
+    await h.press("!", "shell-secret", CTRL_U, BS, CTRL_Y, ALT_Y);
+    expect(h.frame()).not.toContain("shell-secret");
+  });
+});

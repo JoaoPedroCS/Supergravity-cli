@@ -19,6 +19,14 @@ import {
   splitTrailingEnter,
 } from "./prompt-keys.js";
 import { stepHistory, type HistoryNav } from "./prompt-history.js";
+import {
+  breakKillState,
+  recordKill,
+  yankLatest,
+  yankPop,
+  type KillDirection,
+  type KillRingState,
+} from "./prompt-kill-ring.js";
 import type { UndoEditKind } from "./prompt-undo.js";
 import { isSoftWrappedRow, moveCursorVerticallyVisual, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { extractPrintableInput } from "./terminal.js";
@@ -48,7 +56,14 @@ export type PromptKeyAction =
   | { kind: "undo" }
   | { kind: "redo" }
   | { kind: "yank" }
-  | { kind: "edit"; next: InputState; killed?: string; editKind?: "delete_backward" | "delete_forward" }
+  | { kind: "yank_pop" }
+  | {
+      kind: "edit";
+      next: InputState;
+      killed?: string;
+      killDirection?: KillDirection;
+      editKind?: "delete_backward" | "delete_forward";
+    }
   | { kind: "open_help" }
   | { kind: "paste_text"; text: string }
   | { kind: "insert_and_return"; text: string }
@@ -156,13 +171,18 @@ export function routePromptKey(
     return { kind: "yank" };
   }
 
+  if (key.meta && !key.ctrl && !key.shift && input === "y") {
+    return { kind: "yank_pop" };
+  }
+
   const edited = handleEditingKey(current, input, key);
   if (edited !== null) {
-    const { killed, editKind, ...next } = edited;
+    const { killed, killDirection, editKind, ...next } = edited;
     return {
       kind: "edit",
       next,
       ...(killed ? { killed } : {}),
+      ...(killDirection ? { killDirection } : {}),
       ...(editKind ? { editKind } : {}),
     };
   }
@@ -198,7 +218,7 @@ export function routePromptKey(
 export interface PromptKeyDispatchDeps {
   current: InputState;
   stateRef: { readonly current: InputState };
-  killRef: { current: string };
+  killRef: { current: KillRingState };
   desiredColRef: { current: number | null };
   historyNavRef: { current: HistoryNav };
   stashRef: { readonly current: string | null };
@@ -247,6 +267,11 @@ export interface PromptKeyDispatchDeps {
 
 export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKeyDispatchDeps): void {
   const { current } = deps;
+  const keepsKillState =
+    action.kind === "yank" || action.kind === "yank_pop" || (action.kind === "edit" && action.killed !== undefined);
+  if (!keepsKillState) {
+    deps.killRef.current = breakKillState(deps.killRef.current);
+  }
   switch (action.kind) {
     case "open_history_search":
       deps.openHistorySearch();
@@ -371,14 +396,31 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
     case "redo":
       if (!deps.shellActive) deps.redo();
       return;
-    case "yank":
-      if (deps.killRef.current.length > 0) {
-        deps.commitState(insertAt(current, deps.killRef.current), false, false, "separate");
+    case "yank": {
+      const yanked = yankLatest(deps.killRef.current, current);
+      if (yanked) {
+        deps.killRef.current = yanked.ring;
+        deps.commitState(yanked.state, false, false, "separate");
+      } else {
+        deps.killRef.current = breakKillState(deps.killRef.current);
       }
       return;
+    }
+    case "yank_pop": {
+      const popped = yankPop(deps.killRef.current, current);
+      if (popped) {
+        deps.killRef.current = popped.ring;
+        deps.commitState(popped.state, false, false, "separate");
+      } else {
+        deps.killRef.current = breakKillState(deps.killRef.current);
+      }
+      return;
+    }
     case "edit":
       if (action.killed) {
-        deps.killRef.current = sanitizeInput(action.killed);
+        deps.killRef.current = recordKill(deps.killRef.current, action.killed, action.killDirection ?? "backward");
+      } else {
+        deps.killRef.current = breakKillState(deps.killRef.current);
       }
       deps.commitState(action.next, false, false, action.editKind ?? "separate");
       return;
