@@ -1030,6 +1030,54 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     expect(git(repo, "ls-files", "--stage")).toBe(before);
   });
 
+  it.each([stageFile, unstageFile, discardFile])("rejects an intervening index write for %s", async (apply) => {
+    const repo = repoWith();
+    writeFile(repo, "a.txt", "index");
+    git(repo, "add", "a.txt");
+    writeFile(repo, "a.txt", "working");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const action = await prepareDiffAction(
+      repo,
+      status,
+      status.files.find((f) => f.side === (apply === unstageFile ? "staged" : "unstaged"))!,
+    );
+    const other = git(repo, "rev-parse", ":b.txt").trim();
+    let changed = false;
+    await expect(
+      apply(action, () => {
+        if (!changed) git(repo, "update-index", "--cacheinfo", "100644," + other + ",a.txt");
+        changed = true;
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect(changed).toBe(true);
+    expect(git(repo, "show", ":a.txt")).toBe("b\n");
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("working");
+    expect(fs.existsSync(path.join(repo, ".git/index.lock"))).toBe(false);
+  });
+
+  it("stages and unstages on an unborn branch and respects an existing index lock", async () => {
+    const repo = real(makeTempDir("sgy-diff-"));
+    git(repo, "init", "-q");
+    writeFile(repo, "folder/nested/file", "hello");
+    const target = async () => {
+      const status = await readWorkingTreeStatus(repo);
+      if (status.kind !== "repo") throw Error("not repo");
+      return prepareDiffAction(repo, status, status.files[0]!);
+    };
+    await stageFile(await target());
+    const action = await target();
+    const lock = path.join(repo, ".git/index.lock");
+    fs.writeFileSync(lock, "busy");
+    await expect(unstageFile(action)).rejects.toThrow();
+    expect(fs.readFileSync(lock, "utf8")).toBe("busy");
+    expect(git(repo, "show", ":folder/nested/file")).toBe("hello");
+    fs.unlinkSync(lock);
+    await unstageFile(action);
+    expect(git(repo, "ls-files")).toBe("");
+  });
+
   it("stages literal paths, unstages renames and discards only the unstaged side", async () => {
     const repo = repoWith({ "[x]": "first\n", "dir/file": "sibling", "dir/nested/file": "original" });
     const target = async (name: string, side: ChangedFile["side"]) => {

@@ -65,7 +65,7 @@ type GitRun = { ok: true; stdout: Buffer } | GitFailure;
 export interface Repository {
   root: string;
   filters: readonly string[];
-  git(args: readonly string[], maxBytes: number, input?: string): Promise<GitRun>;
+  git(args: readonly string[], maxBytes: number, input?: string, indexFile?: string): Promise<GitRun>;
 }
 
 function describeFailure(result: Extract<GitResult, { ok: false }>, what: string, budgetMs: number): string {
@@ -130,10 +130,11 @@ export async function openRepository(
     maxBytes: number,
     input?: string,
     prefix: readonly string[] = [],
+    indexFile?: string,
   ): Promise<GitRun> => {
     const result = await runGit([...prefix, ...args], {
       cwd,
-      env,
+      env: indexFile ? { ...env, GIT_INDEX_FILE: indexFile } : env,
       timeoutMs: timeLeft(),
       maxBytes,
       ...(input !== undefined ? { input } : {}),
@@ -161,7 +162,7 @@ export async function openRepository(
   return {
     root,
     filters: overrides.names,
-    git: (args, maxBytes, input) => run(root, args, maxBytes, input, overrides.args),
+    git: (args, maxBytes, input, indexFile) => run(root, args, maxBytes, input, overrides.args, indexFile),
   };
 }
 

@@ -74,6 +74,16 @@ export interface DiffAction {
   evidence: string;
 }
 
+async function indexVersion(file: string) {
+  const stat = await fs.promises.lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat) return null;
+  if (!stat.isFile()) reject();
+  return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(":");
+}
+
 async function inspect(folder: string, status: Status, file: ChangedFile) {
   if (
     status.baseId ||
@@ -104,6 +114,10 @@ async function inspect(folder: string, status: Status, file: ChangedFile) {
   const head = await repo.git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 1024);
   if (!head.ok && head.exitCode !== 1) reject();
   const base = head.ok ? head.stdout.toString().trim() : null;
+  const rawIndexPath = await output(repo, ["rev-parse", "--git-path", "index"]);
+  if (!isUtf8(rawIndexPath)) reject();
+  const indexPath = path.resolve(repo.root, rawIndexPath.toString().replace(/\r?\n$/, ""));
+  const version = await indexVersion(indexPath);
   const parents = new Set(
     names.flatMap((name) => {
       const parts = name.split("/");
@@ -134,8 +148,8 @@ async function inspect(folder: string, status: Status, file: ChangedFile) {
   }
   const ids = await Promise.all(names.map((n) => identity(repo.root, n)));
   if (file.kind === "R" && ids[1] !== null) reject();
-  const evidence = JSON.stringify([base, index, tree, ids, file]);
-  return { repo, base, names, evidence };
+  const evidence = JSON.stringify([base, indexPath, version, index, tree, ids, file]);
+  return { repo, base, names, evidence, indexPath, version, ids, index };
 }
 
 export async function prepareDiffAction(folder: string, status: Status, file: ChangedFile): Promise<DiffAction> {
@@ -154,17 +168,45 @@ async function apply(action: DiffAction, kind: "stage" | "unstage" | "discard", 
   if (status.kind !== "repo" || root !== status.root) reject();
   const live = status.files.find((f) => f.path === file.path && f.side === file.side);
   if (!live) reject();
-  const { repo, base, names, evidence } = await inspect(folder, status, live);
+  const { repo, base, names, evidence, indexPath, version, ids, index } = await inspect(folder, status, live);
   if (evidence !== action.evidence || !current()) reject();
   const command =
     kind === "stage"
       ? ["add"]
       : kind === "discard"
-        ? ["restore", "--worktree"]
+        ? ["checkout-index", "--force"]
         : base
           ? ["restore", "--staged", "--source=" + base]
           : ["rm", "--cached", "-f"];
-  await output(repo, ["-c", "core.hooksPath=" + devNull, ...command, "--", ...names]);
+  const lock = indexPath + ".lock";
+  const handle = await fs.promises.open(lock, "wx", 0o600);
+  try {
+    await handle.close();
+    if ((await indexVersion(indexPath)) !== version) reject();
+    const prefix = ["--literal-pathspecs", "-c", "core.hooksPath=" + devNull];
+    const dir = await fs.promises.mkdtemp(indexPath + ".sgy-");
+    try {
+      const temp = path.join(dir, "index");
+      if (kind === "discard") {
+        const seeded = await repo.git([...prefix, "update-index", "-z", "--index-info"], LIMIT, index, temp);
+        if (!seeded.ok) throw Error(seeded.message);
+      } else if (version !== null) await fs.promises.copyFile(indexPath, temp);
+      const unchanged = async () => {
+        const latest = await Promise.all(names.map((name) => identity(root, name)));
+        return latest.every((id, i) => id === ids[i]);
+      };
+      if (!(await unchanged()) || !current()) reject();
+      const result = await repo.git([...prefix, ...command, "--", ...names], LIMIT, undefined, temp);
+      if (!result.ok) throw Error(result.message);
+      if (kind === "discard") return;
+      if (!(await unchanged()) || (await indexVersion(indexPath)) !== version || !current()) reject();
+      await fs.promises.rename(temp, indexPath);
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  } finally {
+    await fs.promises.unlink(lock);
+  }
 }
 
 export const stageFile = (action: DiffAction, current = () => true) => apply(action, "stage", current);
