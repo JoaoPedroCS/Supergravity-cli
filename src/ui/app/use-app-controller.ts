@@ -12,6 +12,7 @@ import { Header } from "../Header.js";
 import { newSessionDefaultsFromConfig } from "../new-session.js";
 import { buildOrchestratorArtPair } from "../orchestrator-display.js";
 import type { PromptChordController, PromptInputHandle } from "../PromptInput.js";
+import type { SessionSwitchRequest } from "../prompt-key-router.js";
 import { buildPermissionDetailLines } from "../permission-details.js";
 import { useTerminalSize } from "../text-layout.js";
 import {
@@ -39,7 +40,7 @@ import {
 import { useLocalConfig } from "./use-local-config.js";
 import { type TranscriptViewState, usePromptController } from "./use-prompt-controller.js";
 import type { QueuedPrompt } from "./use-prompt-queue.js";
-import { useSessionController } from "./use-session-controller.js";
+import { resolveSessionSwitchTarget, useSessionController } from "./use-session-controller.js";
 import { useSessionDrafts } from "./use-session-drafts.js";
 import { useQuotaState, useRemoteStatus } from "./use-store-snapshots.js";
 import { useExitNotice, useTerminalLayout } from "./use-terminal-layout.js";
@@ -473,6 +474,21 @@ export function useAppController(props: AppProps) {
   const handlePromptEscapeIdle = useCallback(() => {
     setBannerError(null);
   }, [setBannerError]);
+  const handleSwitchSession = useCallback(
+    (request: SessionSwitchRequest): boolean => {
+      if (readOwner() !== "prompt") {
+        return false;
+      }
+      const targetId = resolveSessionSwitchTarget(store, request);
+      if (targetId === null) {
+        return false;
+      }
+      store.setActiveSession(targetId);
+      dispatch({ kind: "reconcile" });
+      return true;
+    },
+    [readOwner, store, dispatch],
+  );
   const handleSelectPermission = useCallback(
     (optionId: string, shown: PendingPermission) => {
       dispatch({
@@ -638,6 +654,7 @@ export function useAppController(props: AppProps) {
       onSubmitEmpty: promptCtrl.submission.handleSubmitEmpty,
       onRecallQueued: promptCtrl.submission.handleRecallQueued,
       onFocusQueue: promptCtrl.submission.handleFocusQueue,
+      onSwitchSession: handleSwitchSession,
       onBlurQueue: handleBlurQueueDispatch,
       readCanHandleQueueInput,
       readLiveActiveQueue,
@@ -689,6 +706,7 @@ export function useAppController(props: AppProps) {
       promptCtrl.submission.handleSubmitEmpty,
       promptCtrl.submission.handleRecallQueued,
       promptCtrl.submission.handleFocusQueue,
+      handleSwitchSession,
       handleBlurQueueDispatch,
       readCanHandleQueueInput,
       readLiveActiveQueue,

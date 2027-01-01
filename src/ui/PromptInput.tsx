@@ -36,7 +36,7 @@ import {
   type InputState,
 } from "./prompt-editing.js";
 import { isEnterReleaseSequence } from "./prompt-keys.js";
-import { dispatchPromptKeyAction, routePromptKey } from "./prompt-key-router.js";
+import { dispatchPromptKeyAction, routePromptKey, type SessionSwitchRequest } from "./prompt-key-router.js";
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
 import { computeVisualRows, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { IDLE_HISTORY_NAV, type HistoryNav } from "./prompt-history.js";
@@ -103,6 +103,7 @@ export interface PromptInputProps {
   onSubmitEmpty?: () => void;
   onRecallQueued?: () => boolean;
   onFocusQueue?: () => boolean;
+  onSwitchSession?: (request: SessionSwitchRequest) => boolean;
   onCancel: () => void;
   onOpenSwitcher: () => void;
   onOpenHelp?: () => void;
@@ -187,6 +188,7 @@ export const PromptInput = React.memo(function PromptInput({
   onSubmitEmpty,
   onRecallQueued,
   onFocusQueue,
+  onSwitchSession,
   onCancel,
   onOpenSwitcher,
   onOpenHelp,
@@ -393,6 +395,7 @@ export const PromptInput = React.memo(function PromptInput({
   const disarmChord = chord.disarm;
   const mountedSessionInitRef = useRef(false);
   const prevSessionKeyRef = useRef(sessionKey);
+  const sessionSwitchPendingRef = useRef<string | null>(null);
   const syncSessionSlot = useCallback(
     (nextSessionKey: string | undefined, nextBinding: DraftBinding | undefined): void => {
       const previousKey = prevSessionKeyRef.current;
@@ -401,6 +404,7 @@ export const PromptInput = React.memo(function PromptInput({
         prevSessionKeyRef.current = nextSessionKey;
         return;
       }
+      sessionSwitchPendingRef.current = null;
       prevSessionKeyRef.current = nextSessionKey;
       activeSlotKeyRef.current = nextSlotKey;
       resetSessionEditState();
@@ -674,6 +678,9 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
       syncSessionSlotRef.current();
+      if (sessionSwitchPendingRef.current !== null && sessionSwitchPendingRef.current === (sessionKey ?? "")) {
+        return;
+      }
       const current = stateRef.current;
       if (key.eventType === "release" || isEnterReleaseSequence(input)) {
         return;
@@ -688,7 +695,8 @@ export const PromptInput = React.memo(function PromptInput({
       }
       const killRef = shell.isActive() ? shell.memory.kill : promptKillRef;
 
-      if (chord.isArmed()) {
+      const chordWasArmed = chord.isArmed();
+      if (chordWasArmed) {
         chord.disarm();
         if (key.ctrl && !key.shift && !key.meta && input === "s") {
           triggerForceSendRef.current(true);
@@ -700,6 +708,7 @@ export const PromptInput = React.memo(function PromptInput({
         shellActive: shell.isActive(),
         hasOpenHelp: onOpenHelp !== undefined,
         hasIdleNavigate: onIdleNavigate !== undefined,
+        hasSwitchSession: onSwitchSession !== undefined && !chordWasArmed,
       });
       if (!action) {
         return;
@@ -760,6 +769,14 @@ export const PromptInput = React.memo(function PromptInput({
         ...(onIdleNavigate ? { onIdleNavigate } : {}),
         ...(onRecallQueued ? { onRecallQueued } : {}),
         ...(onFocusQueue ? { onFocusQueue } : {}),
+        ...(onSwitchSession
+          ? {
+              onSwitchSession,
+              onSessionSwitched: () => {
+                sessionSwitchPendingRef.current = sessionKey ?? "";
+              },
+            }
+          : {}),
         onOpenSwitcher,
         ...(onOpenHelp ? { onOpenHelp } : {}),
         ...(onNotice ? { onNotice } : {}),
@@ -776,6 +793,9 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
       syncSessionSlotRef.current();
+      if (sessionSwitchPendingRef.current !== null && sessionSwitchPendingRef.current === (sessionKey ?? "")) {
+        return;
+      }
       chord.disarm();
       if (shell.isActive()) {
         shell.memory.kill.current = breakKillState(shell.memory.kill.current);

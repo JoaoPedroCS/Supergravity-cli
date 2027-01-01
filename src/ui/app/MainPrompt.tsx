@@ -5,6 +5,7 @@ import type { Chrome, FileIconMode } from "../../store/local-config.js";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../../types/acp.js";
 import { type PendingDraft, type PromptChordController, PromptInput, type PromptInputHandle } from "../PromptInput.js";
 import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
+import type { SessionSwitchRequest } from "../prompt-key-router.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { SessionShellState } from "../use-shell-mode.js";
 
@@ -47,6 +48,7 @@ export interface MainPromptProps {
   onSubmitEmpty?: () => void;
   onRecallQueued?: () => boolean;
   onFocusQueue?: () => boolean;
+  onSwitchSession?: (request: SessionSwitchRequest) => boolean;
   onCycleMode?: () => void;
   chordKeys?: boolean;
   turnKey?: string | null;
@@ -74,6 +76,7 @@ export function MainPrompt({
   onSubmitEmpty,
   onRecallQueued,
   onFocusQueue,
+  onSwitchSession,
   onCycleMode,
   chordKeys,
   turnKey,
@@ -114,6 +117,7 @@ export function MainPrompt({
       {...(onSubmitEmpty ? { onSubmitEmpty } : {})}
       {...(onRecallQueued ? { onRecallQueued } : {})}
       {...(onFocusQueue ? { onFocusQueue } : {})}
+      {...(onSwitchSession ? { onSwitchSession } : {})}
       onCancel={shared.onCancel}
       onOpenSwitcher={shared.onOpenSwitcher}
       onOpenHelp={shared.onOpenHelp}

@@ -839,6 +839,135 @@ describe("background attention (real <App />)", () => {
   });
 });
 
+describe("direct session switching and jump-to-attention (real <App />)", () => {
+  it("switches via Alt+1..9, Alt+0 MRU, and Alt+A priority cycling while preserving per-session drafts and rejecting stale same-chunk actions", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const s1 = { ...createSessionState(sid("s-1"), absPath("/workspace/a")), title: "Alpha" };
+    const s2 = { ...createSessionState(sid("s-2"), absPath("/workspace/b")), title: "Beta" };
+    const s3 = { ...createSessionState(sid("s-3"), absPath("/workspace/c")), title: "Gamma" };
+    const s4 = { ...createSessionState(sid("s-4"), absPath("/workspace/d")), title: "Delta" };
+    for (const s of [s1, s2, s3, s4]) store.upsertSession(s);
+    store.setActiveSession(s1.sessionId);
+
+    const client = layoutClient();
+    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/a") }), {
+      columns: 80,
+      rows: 22,
+    });
+    mountedApps.push(tty);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha"));
+
+    await typeUntil(tty, "alpha draft", (f) => f.includes("> alpha draft"));
+    await act(async () => {
+      tty.stdin.write("\u001b3");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Gamma") && !f.includes("alpha draft"));
+    expect(store.getActiveSessionId()).toBe(s3.sessionId);
+
+    await typeUntil(tty, "gamma draft", (f) => f.includes("> gamma draft"));
+    await act(async () => {
+      tty.stdin.write("\u001b9");
+    });
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s3.sessionId);
+
+    await act(async () => {
+      tty.stdin.write("\u001b0");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
+    expect(store.getActiveSessionId()).toBe(s1.sessionId);
+
+    await act(async () => {
+      tty.stdin.write("\u001b2\r");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta"));
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      store.upsertSession({ ...store.getSession(s1.sessionId)!, status: "waiting_input" });
+      store.upsertSession({ ...store.getSession(s3.sessionId)!, status: "error", errorMessage: "boom" });
+      store.setPendingPermission(s4.sessionId, {
+        sessionId: s4.sessionId,
+        requestId: "req-4",
+        toolCallId: "tc-4",
+        title: "Approve Delta",
+        options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+      });
+    });
+    await act(async () => {
+      tty.stdin.write("\u001ba");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Delta") && f.includes("Approve Delta"));
+    expect(store.getActiveSessionId()).toBe(s4.sessionId);
+
+    await act(async () => {
+      tty.stdin.write("\u001b1");
+    });
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s4.sessionId);
+
+    await act(async () => {
+      store.setPendingPermission(s4.sessionId, null);
+      store.upsertSession({ ...store.getSession(s4.sessionId)!, status: "idle" });
+    });
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Approve Delta"));
+    await act(async () => {
+      tty.stdin.write("\u001ba");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
+    await act(async () => {
+      tty.stdin.write("\u001ba");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Gamma") && f.includes("> gamma draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b2");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta"));
+    await act(async () => {
+      tty.stdin.write("!");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("! "));
+    await act(async () => {
+      tty.stdin.write("\u001b1");
+    });
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+    await pressEsc(tty.stdin);
+
+    await act(async () => {
+      tty.stdin.write("\u0018");
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      tty.stdin.write("\u001b1");
+    });
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+
+    await act(async () => {
+      tty.stdin.write("\u001b[D");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Agents"));
+    await act(async () => {
+      tty.stdin.write("\r");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Agents") || f.includes("Alpha"));
+    if (store.getActiveSessionId() !== s1.sessionId) {
+      await act(async () => {
+        store.setActiveSession(s1.sessionId);
+      });
+    }
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha"));
+    await act(async () => {
+      tty.stdin.write("\u001b0");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta"));
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+  });
+});
+
 describe("useLayoutBudget", () => {
   const permission = (options: number, title?: string) =>
     ({

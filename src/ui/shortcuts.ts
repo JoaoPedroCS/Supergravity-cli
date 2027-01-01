@@ -67,6 +67,21 @@ export const SHORTCUTS = {
     action: "Open the Agents view (← on an empty prompt) / open a session",
     terms: "sessions switcher",
   },
+  switchSessionSlot: {
+    keys: "Alt+1–9",
+    action: "Switch directly to open session 1–9",
+    terms: "session switch jump slot",
+  },
+  switchSessionPrev: {
+    keys: "Alt+0",
+    action: "Switch to the previously active open session",
+    terms: "session switch previous mru back",
+  },
+  switchSessionAttention: {
+    keys: "Alt+A",
+    action: "Jump to the next background session needing attention",
+    terms: "session attention approval input error jump",
+  },
   scrollChat: { keys: KEYS.pgUpDn, action: "Scroll the chat", terms: "transcript page" },
   jumpOldest: { keys: KEYS.ctrlHome, action: "Jump to the start of the chat", terms: "transcript top" },
   jumpLatest: {
@@ -294,6 +309,9 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       "historyArrows",
       "historySearch",
       "agentsArrows",
+      "switchSessionSlot",
+      "switchSessionPrev",
+      "switchSessionAttention",
     ],
   },
   { title: "Transcript", ids: ["scrollChat", "jumpOldest", "jumpLatest", "expandTranscript"] },

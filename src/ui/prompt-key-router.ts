@@ -36,10 +36,14 @@ import type { UndoEditKind } from "./prompt-undo.js";
 import { isSoftWrappedRow, moveCursorVerticallyVisual, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { extractPrintableInput } from "./terminal.js";
 
+export type SessionSwitchRequest =
+  { readonly kind: "slot"; readonly index: number } | { readonly kind: "previous" } | { readonly kind: "attention" };
+
 export interface PromptKeyRouteContext {
   shellActive: boolean;
   hasOpenHelp: boolean;
   hasIdleNavigate: boolean;
+  hasSwitchSession?: boolean;
 }
 
 export type PromptKeyAction =
@@ -62,6 +66,7 @@ export type PromptKeyAction =
   | { kind: "redo" }
   | { kind: "stash_toggle" }
   | { kind: "focus_queue" }
+  | { kind: "switch_session"; request: SessionSwitchRequest }
   | { kind: "yank" }
   | { kind: "yank_pop" }
   | {
@@ -182,6 +187,18 @@ export function routePromptKey(
     return { kind: "focus_queue" };
   }
 
+  if (key.meta && !key.ctrl && !key.shift && !ctx.shellActive && ctx.hasSwitchSession && input.length === 1) {
+    if (input >= "1" && input <= "9") {
+      return { kind: "switch_session", request: { kind: "slot", index: input.charCodeAt(0) - 49 } };
+    }
+    if (input === "0") {
+      return { kind: "switch_session", request: { kind: "previous" } };
+    }
+    if (input === "a") {
+      return { kind: "switch_session", request: { kind: "attention" } };
+    }
+  }
+
   if (key.ctrl && !key.shift && !key.meta && input === "y") {
     return { kind: "yank" };
   }
@@ -278,6 +295,8 @@ export interface PromptKeyDispatchDeps {
   onIdleNavigate?: (direction: "up" | "down" | "right") => boolean;
   onRecallQueued?: () => boolean;
   onFocusQueue?: () => boolean;
+  onSwitchSession?: (request: SessionSwitchRequest) => boolean;
+  onSessionSwitched?: () => void;
   onOpenSwitcher: () => void;
   onOpenHelp?: () => void;
   onNotice?: (message: string) => void;
@@ -440,6 +459,11 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
     }
     case "focus_queue":
       deps.onFocusQueue?.();
+      return;
+    case "switch_session":
+      if (deps.onSwitchSession?.(action.request)) {
+        deps.onSessionSwitched?.();
+      }
       return;
     case "yank": {
       const yanked = yankLatest(deps.killRef.current, current);

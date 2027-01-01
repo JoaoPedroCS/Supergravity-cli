@@ -300,6 +300,7 @@ export function AppView({
       onSubmitEmpty={ctx.onSubmitEmpty}
       onRecallQueued={ctx.onRecallQueued}
       onFocusQueue={ctx.onFocusQueue}
+      onSwitchSession={ctx.onSwitchSession}
       onCycleMode={ctx.onCycleMode}
       chordKeys={interaction.chordEnabled}
       turnKey={activeTurnId}

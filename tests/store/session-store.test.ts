@@ -725,6 +725,46 @@ describe("SessionStore", () => {
     expect(store.listSessions()).toEqual([]);
   });
 
+  it("tracks open-session MRU through setActiveSession and removeSession separately from badge order", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s1"));
+    store.upsertSession(makeSession("s2"));
+    store.upsertSession(makeSession("s3"));
+
+    store.setActiveSession(sid("s1"));
+    expect(store.getSessionMru()).toEqual(["s1"]);
+    expect(store.getPreviousSessionId()).toBeNull();
+
+    store.setActiveSession(sid("s3"));
+    expect(store.getSessionMru()).toEqual(["s3", "s1"]);
+    expect(store.getPreviousSessionId()).toBe("s1");
+    expect(store.getBadgeSummaries().map((b) => b.sessionId)).toEqual(["s1", "s2", "s3"]);
+
+    store.setActiveSession(sid("s2"));
+    expect(store.getSessionMru()).toEqual(["s2", "s3", "s1"]);
+    expect(store.getPreviousSessionId()).toBe("s3");
+
+    store.removeSession(sid("s3"));
+    expect(store.getActiveSessionId()).toBe("s2");
+    expect(store.getSessionMru()).toEqual(["s2", "s1"]);
+    expect(store.getPreviousSessionId()).toBe("s1");
+
+    store.upsertSession(makeSession("s3"));
+    store.setActiveSession(sid("s3"));
+    store.setActiveSession(sid("s2"));
+    expect(store.getSessionMru()).toEqual(["s2", "s3", "s1"]);
+    store.removeSession(sid("s2"));
+    expect(store.getActiveSessionId()).toBe("s1");
+    expect(store.getSessionMru()).toEqual(["s1", "s3"]);
+    expect(store.getPreviousSessionId()).toBe("s3");
+
+    store.removeSession(sid("s3"));
+    expect(store.getPreviousSessionId()).toBeNull();
+    store.removeSession(sid("s1"));
+    expect(store.getSessionMru()).toEqual([]);
+    expect(store.getPreviousSessionId()).toBeNull();
+  });
+
   it("replays load-after-external-turn.json and multi-chunk turns cleanly on session/load", () => {
     const fixture = JSON.parse(
       fs.readFileSync(new URL("../fixtures/acp/load-after-external-turn.json", import.meta.url), "utf8"),

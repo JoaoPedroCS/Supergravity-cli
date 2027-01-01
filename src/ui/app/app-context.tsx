@@ -9,6 +9,7 @@ import type { AcpClientLike } from "../App.js";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
 import type { PromptChordController, PromptInputHandle } from "../PromptInput.js";
 import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
+import type { SessionSwitchRequest } from "../prompt-key-router.js";
 import type { ThemeBackground } from "../semantic-colors.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { InteractionEvent, InteractionOwner, UiEffect } from "./interaction-state.js";
@@ -53,6 +54,7 @@ export interface AppActionsContextValue {
   readonly onSubmitEmpty: () => void;
   readonly onRecallQueued: () => boolean;
   readonly onFocusQueue: () => boolean;
+  readonly onSwitchSession: (request: SessionSwitchRequest) => boolean;
   readonly onBlurQueue: () => void;
   readonly readCanHandleQueueInput: () => boolean;
   readonly readLiveActiveQueue: () => readonly QueuedPrompt[];
