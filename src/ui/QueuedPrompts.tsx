@@ -3,7 +3,7 @@ import { Box, Text, useInput, usePaste, useStdin } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
 import { KeyHints, fitKeyHints } from "./KeyHints.js";
-import { isCtrlEnterSequence, isEnterReleaseSequence } from "./prompt-keys.js";
+import { createBracketedPasteStripper, isCtrlEnterSequence, isEnterReleaseSequence } from "./prompt-keys.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTheme } from "./theme.js";
 import { cellWidth, useTerminalSize } from "./text-layout.js";
@@ -94,6 +94,8 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
   readLiveQueueRef.current = readLiveQueue;
   const readCanHandleRef = useRef(readCanHandleInput);
   readCanHandleRef.current = readCanHandleInput;
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const maxRowsRef = useRef(maxRows);
   maxRowsRef.current = maxRows;
   const promptsRef = useRef(prompts);
@@ -163,15 +165,19 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
 
   useEffect(() => {
     if (!stdin) return undefined;
+    const stripPaste = createBracketedPasteStripper();
     const onData = (raw: Buffer | string) => {
+      const chunk = stripPaste(typeof raw === "string" ? raw : raw.toString("utf8"));
+      if (chunk.length === 0) {
+        return;
+      }
       if (maxRowsRef.current < MIN_FOCUSED_QUEUE_ROWS) {
         return;
       }
-      if (readCanHandleRef.current ? !readCanHandleRef.current() : !focused) {
+      if (readCanHandleRef.current ? !readCanHandleRef.current() : !focusedRef.current) {
         return;
       }
-      const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
-      if (!chunk.includes("\u001b[200~") && chunk.includes("\u001b[27;5;13~")) {
+      if (chunk.includes("\u001b[27;5;13~")) {
         forceSendSelectedRef.current();
       }
     };
@@ -179,7 +185,7 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
     return () => {
       stdin.off("data", onData);
     };
-  }, [stdin, focused]);
+  }, [stdin]);
 
   usePaste(() => {}, { isActive: focused && maxRows >= MIN_FOCUSED_QUEUE_ROWS });
 

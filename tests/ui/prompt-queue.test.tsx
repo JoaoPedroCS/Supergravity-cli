@@ -640,6 +640,14 @@ describe("prompt queue (real App over JSON-RPC)", () => {
       await q.key(`\u001b[200~${pasted}\u001b[201~`);
       await flushMicrotasks();
     }
+    await q.key("\u001b[200~");
+    await q.key("\u001b[27;5;13~");
+    await q.key("\u001b[201~");
+    await q.key("\u001b[20");
+    await q.key("0~\u001b[27;5;13~\u001b[20");
+    await q.key("1~");
+    await flushMicrotasks();
+    await q.expectCancels(0);
     expect(q.frame()).toContain("2 queued");
     expect(q.frame()).toContain("▎ › q2");
     expect(q.frame()).toContain("q1");

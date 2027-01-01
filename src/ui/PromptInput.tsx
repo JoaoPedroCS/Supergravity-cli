@@ -41,6 +41,7 @@ import {
 import { isEnterReleaseSequence } from "./prompt-keys.js";
 import { dispatchPromptKeyAction, routePromptKey, type SessionSwitchRequest } from "./prompt-key-router.js";
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
+import { usePromptRawKeys } from "./use-prompt-raw-keys.js";
 import { computeVisualRows, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { IDLE_HISTORY_NAV, type HistoryNav } from "./prompt-history.js";
 import { EMPTY_KILL_RING, breakKillState, type KillRingState } from "./prompt-kill-ring.js";
@@ -678,48 +679,26 @@ export const PromptInput = React.memo(function PromptInput({
     return true;
   };
 
-  // Ink drops unrecognized CSI sequences (xterm modifyOtherKeys Ctrl+Enter `\u001b[27;5;13~`
-  // and Ctrl+Shift+C `\u001b[27;6;67~`) before `useInput`, so observe them on `stdin` data events.
-  useEffect(() => {
-    if (disabled || !stdin) {
-      return undefined;
-    }
-    const onData = (raw: Buffer | string) => {
-      if (consumePriorKeyRef.current?.()) {
-        return;
-      }
-      if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
-        return;
-      }
-      if (sessionSwitchPendingRef.current !== null) {
-        return;
-      }
-      const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
-      if (historySearchRef.current.isActive()) {
-        if (chunk.includes("\u001b[27;5;13~")) {
-          historySearchRef.current.accept();
-        }
-        return;
-      }
-      if (!chunk.includes("\u001b[200~")) {
-        if (chunk.includes("\u001b[27;5;13~")) {
-          triggerForceSendRef.current();
-          return;
-        }
-        if (chunk.includes("\u001b[27;2;13~")) {
-          commitState(insertAt(stateRef.current, "\n"));
-          return;
-        }
-        if (chunk.includes("\u001b[27;6;67~") || chunk.includes("\u001b[27;6;99~")) {
-          copySelectedTextRef.current();
-        }
-      }
-    };
-    stdin.on("data", onData);
-    return () => {
-      stdin.off("data", onData);
-    };
-  }, [disabled, stdin, commitState]);
+  usePromptRawKeys({
+    stdin,
+    disabled,
+    consumePriorKeyRef,
+    readCanHandleInputRef,
+    isHistorySearchActive: () => historySearchRef.current.isActive(),
+    acceptHistorySearch: () => historySearchRef.current.accept(),
+    onForceSend: () => {
+      if (sessionSwitchPendingRef.current !== null) return;
+      triggerForceSendRef.current();
+    },
+    onInsertNewline: () => {
+      if (sessionSwitchPendingRef.current !== null) return;
+      commitState(insertAt(stateRef.current, "\n"));
+    },
+    onCopySelection: () => {
+      if (sessionSwitchPendingRef.current !== null) return;
+      copySelectedTextRef.current();
+    },
+  });
 
   useInput(
     (input, key) => {

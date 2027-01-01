@@ -29,3 +29,64 @@ export function extractPastedText(input: string): string {
     .map((line) => line.split("\t").map(extractPrintableInput).join("\t"))
     .join("\n");
 }
+
+const PASTE_START = "\u001b[200~";
+const PASTE_END = "\u001b[201~";
+
+function trailingPrefixLength(text: string, target: string): number {
+  const maxLen = Math.min(text.length, target.length - 1);
+  for (let len = maxLen; len > 0; len -= 1) {
+    if (text.endsWith(target.slice(0, len))) {
+      return len;
+    }
+  }
+  return 0;
+}
+
+export function createBracketedPasteStripper(): (chunk: string) => string {
+  let inPaste = false;
+  let pending = "";
+
+  return (chunk: string): string => {
+    const data = pending + chunk;
+    pending = "";
+    let out = "";
+    let cursor = 0;
+
+    while (cursor < data.length) {
+      if (inPaste) {
+        const endIdx = data.indexOf(PASTE_END, cursor);
+        if (endIdx !== -1) {
+          inPaste = false;
+          cursor = endIdx + PASTE_END.length;
+          continue;
+        }
+        const rem = data.slice(cursor);
+        const keep = trailingPrefixLength(rem, PASTE_END);
+        if (keep > 0) {
+          pending = rem.slice(rem.length - keep);
+        }
+        break;
+      }
+
+      const startIdx = data.indexOf(PASTE_START, cursor);
+      if (startIdx !== -1) {
+        out += data.slice(cursor, startIdx);
+        inPaste = true;
+        cursor = startIdx + PASTE_START.length;
+        continue;
+      }
+      const rem = data.slice(cursor);
+      const keep = trailingPrefixLength(rem, PASTE_START);
+      if (keep > 0) {
+        out += rem.slice(0, rem.length - keep);
+        pending = rem.slice(rem.length - keep);
+      } else {
+        out += rem;
+      }
+      break;
+    }
+
+    return out;
+  };
+}
