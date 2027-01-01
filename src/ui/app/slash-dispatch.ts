@@ -18,8 +18,9 @@ import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { SessionState } from "../../types/acp.js";
 import { fileExistsSync, isDirectorySync } from "../../util/file-system.js";
 import { errorMessage } from "../../util/guards.js";
-import { resolveUserPath } from "../../util/workspace-path.js";
+import { parseAddDirArg, resolveUserPath } from "../../util/workspace-path.js";
 import type { AcpClientLike } from "../App.js";
+import { type ConfigKey, type OrchestratorConfigKey, resolveConfigKey } from "../config-keys.js";
 import { type ClipboardTextWriter, copyNotice, extractCopyTargets } from "../copy-targets.js";
 import { createSessionWithDefaults, type NewSessionDefaults, resetCurrentSessionInPlace } from "../new-session.js";
 import { buildScrollbackText } from "../scrollback.js";
@@ -210,10 +211,7 @@ const forkHandler: SlashHandler = (ctx) => {
 
 const addDirHandler: SlashHandler = (ctx, args) => {
   const { store, session } = ctx;
-  const input = args.replace(/[\r\n]+/g, " ").trim();
-  const quoted = /^(["'])(.*)\1$/.exec(input);
-  const escapes = process.platform === "win32" ? /\\( )/g : /\\(.)/g;
-  const raw = quoted?.[2] ?? input.replace(escapes, "$1");
+  const raw = parseAddDirArg(args);
   if (!raw) {
     store.appendSystemMessage(session.sessionId, "Usage: /add-dir <path>");
     return;
@@ -371,33 +369,6 @@ const helpHandler: SessionlessSlashHandler = (ctx) => {
 
 const CONFIG_USAGE = "Usage: /config [get <key> | set <key> <value>]";
 
-type OrchestratorConfigKey =
-  | "orchestrator.enabled"
-  | "orchestrator.maxParallel"
-  | "orchestrator.planner.model"
-  | "orchestrator.planner.effort"
-  | "orchestrator.builder.model"
-  | "orchestrator.builder.effort"
-  | "orchestrator.builderIdleTtlSeconds"
-  | "orchestrator.plannerCacheKeepalive.enabled";
-
-type ConfigKey = "theme" | "colorblind" | "sharedCheckoutWarning" | OrchestratorConfigKey;
-
-const CONFIG_KEY_ALIASES: Readonly<Record<string, ConfigKey>> = {
-  theme: "theme",
-  colorblind: "colorblind",
-  sharedCheckoutWarning: "sharedCheckoutWarning",
-  "orchestrator.enabled": "orchestrator.enabled",
-  "orchestrator.maxParallel": "orchestrator.maxParallel",
-  "subagents.maxParallel": "orchestrator.maxParallel",
-  "orchestrator.planner.model": "orchestrator.planner.model",
-  "orchestrator.planner.effort": "orchestrator.planner.effort",
-  "orchestrator.builder.model": "orchestrator.builder.model",
-  "orchestrator.builder.effort": "orchestrator.builder.effort",
-  "orchestrator.builderIdleTtlSeconds": "orchestrator.builderIdleTtlSeconds",
-  "orchestrator.plannerCacheKeepalive.enabled": "orchestrator.plannerCacheKeepalive.enabled",
-};
-
 function parseConfigBoolean(raw: string): boolean | undefined {
   const lower = raw.toLowerCase();
   if (lower === "true" || lower === "on") return true;
@@ -521,10 +492,6 @@ function reportConfigFeedback(ctx: SessionlessSlashContext, message: string): vo
   } else {
     ctx.showStatusNotice(message);
   }
-}
-
-function resolveConfigKey(rawKey: string): ConfigKey | undefined {
-  return Object.hasOwn(CONFIG_KEY_ALIASES, rawKey) ? CONFIG_KEY_ALIASES[rawKey] : undefined;
 }
 
 function parseConfigSetPatch(

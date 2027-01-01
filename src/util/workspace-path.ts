@@ -19,3 +19,38 @@ export function resolveUserPath(raw: string, base: string | (() => string)): str
   if (path.isAbsolute(expanded)) return path.resolve(expanded);
   return path.resolve(typeof base === "function" ? base() : base, expanded);
 }
+
+export function parseAddDirArg(args: string): string {
+  const input = args.replace(/[\r\n]+/g, " ").trim();
+  const quoted = /^(["'])(.*)\1$/.exec(input);
+  const escapes = process.platform === "win32" ? /\\( )/g : /\\(.)/g;
+  return quoted?.[2] ?? input.replace(escapes, "$1");
+}
+
+export function unquoteAddDirQuery(rawArg: string): { query: string; quote: '"' | "'" | null } {
+  const trimmed = rawArg.replace(/[\r\n]+/g, " ").trimStart();
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    const quote = trimmed[0] as '"' | "'";
+    const hasClose = trimmed.length > 1 && trimmed.endsWith(quote);
+    return { query: hasClose ? trimmed.slice(1, -1) : trimmed.slice(1), quote };
+  }
+  const escapes = process.platform === "win32" ? /\\( )/g : /\\(.)/g;
+  return { query: trimmed.replace(escapes, "$1"), quote: null };
+}
+
+export function formatAddDirArg(
+  dirPath: string,
+  options?: { quote?: '"' | "'" | null; trailingSlash?: boolean },
+): { text: string; cursorOffset: number } {
+  const suffix = options?.trailingSlash && !dirPath.endsWith("/") && !dirPath.endsWith("\\") ? "/" : "";
+  const body = `${dirPath}${suffix}`;
+  const needsQuote = options?.quote !== null && options?.quote !== undefined ? true : /\s/.test(body);
+  if (!needsQuote) {
+    return { text: body, cursorOffset: body.length };
+  }
+  const preferred = options?.quote ?? '"';
+  const quote = body.includes(preferred) ? (preferred === '"' ? "'" : '"') : preferred;
+  const text = `${quote}${body}${quote}`;
+  const cursorOffset = options?.trailingSlash ? text.length - 1 : text.length;
+  return { text, cursorOffset };
+}

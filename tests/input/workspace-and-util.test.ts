@@ -15,6 +15,7 @@ import {
   parseMentionRange,
   probeWorkspacePath,
   readWorkspaceFileLineCount,
+  suggestWorkspaceDirectories,
   type ActiveMention,
   type MentionRange,
   type ParsedMentionQuery,
@@ -575,6 +576,49 @@ describe("probeWorkspacePath", () => {
     const dir = makeTempDir("sgy-ws-probe-link-");
     fs.symlinkSync(outside, path.join(dir, "escape"), "junction");
     await expect(probeWorkspacePath(dir, "escape/secret.txt")).resolves.toBeNull();
+  });
+});
+
+describe("suggestWorkspaceDirectories", () => {
+  it("lists workspace subdirectories for relative, absolute, and home-relative spellings", async () => {
+    const fakeHome = makeTempDir("sgy-adddir-home-");
+    const ws = path.join(fakeHome, "proj");
+    fs.mkdirSync(path.join(ws, "src", "ui"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "my dir", "nested"), { recursive: true });
+    fs.mkdirSync(path.join(ws, ".hidden"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "node_modules", "pkg"), { recursive: true });
+    writeFile(ws, "README.md", "hi");
+    vi.stubEnv("HOME", fakeHome);
+    vi.stubEnv("USERPROFILE", fakeHome);
+
+    await expect(suggestWorkspaceDirectories(ws, "")).resolves.toEqual(["my dir", "src"]);
+    await expect(suggestWorkspaceDirectories(ws, "s")).resolves.toEqual(["src"]);
+    await expect(suggestWorkspaceDirectories(ws, "src/")).resolves.toEqual(["src/ui"]);
+    await expect(suggestWorkspaceDirectories(ws, `${ws}/s`)).resolves.toEqual([`${ws}/src`]);
+    await expect(suggestWorkspaceDirectories(ws, "~/proj/s")).resolves.toEqual(["~/proj/src"]);
+    await expect(suggestWorkspaceDirectories(ws, "~/proj/src/")).resolves.toEqual(["~/proj/src/ui"]);
+  });
+
+  it("rejects hidden paths, symlinks, and outside-workspace paths before enumeration", async () => {
+    const outside = makeTempDir("sgy-adddir-out-");
+    fs.mkdirSync(path.join(outside, "secret-dir"), { recursive: true });
+    const ws = makeTempDir("sgy-adddir-ws-");
+    fs.mkdirSync(path.join(ws, "real", "child"), { recursive: true });
+    fs.mkdirSync(path.join(ws, ".secret", "inner"), { recursive: true });
+    fs.symlinkSync(outside, path.join(ws, "link-out"), "junction");
+    fs.symlinkSync(path.join(ws, "real"), path.join(ws, "link-in"), "junction");
+
+    const readdirSpy = vi.spyOn(fs.promises, "readdir");
+    await expect(suggestWorkspaceDirectories(ws, "../")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, outside + "/")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, ".sec")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, ".secret/")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, "link-out/")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, "link-in/")).resolves.toEqual([]);
+    expect(readdirSpy).not.toHaveBeenCalled();
+
+    const top = await suggestWorkspaceDirectories(ws, "");
+    expect(top).toEqual(["real"]);
   });
 });
 

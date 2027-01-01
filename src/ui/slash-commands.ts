@@ -1,6 +1,10 @@
 import type { AvailableCommand, ContextUsage } from "../types/acp.js";
 import { fuzzyScore } from "../util/fuzzy.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
+import { formatAddDirArg, unquoteAddDirQuery } from "../util/workspace-path.js";
+import { CONFIG_KEY_OPTIONS, getConfigValueCompletions, resolveConfigKey, type ConfigOption } from "./config-keys.js";
+import { chipId, pasteChipId } from "./prompt-editing.js";
+import { SESSION_ACCENT_COLORS } from "./session-colors.js";
 import { SHORTCUT_GROUPS, SHORTCUTS, type Shortcut } from "./shortcuts.js";
 import {
   computeAutoCompactPercent,
@@ -381,4 +385,281 @@ export function isAdvertisedCommand(name: string, availableCommands: readonly Av
   }
   const needle = name.toLowerCase();
   return availableCommands.some((cmd) => cmd.name.toLowerCase() === needle);
+}
+
+export interface SlashArgCandidate {
+  value: string;
+  description?: string;
+  needsNextArg?: boolean;
+  isDirPath?: boolean;
+}
+
+export interface ActiveSlashArg {
+  command: string;
+  kind: "static" | "add-dir";
+  query: string;
+  replaceStart: number;
+  replaceEnd: number;
+  candidates: SlashArgCandidate[];
+  allowSubmitAsTyped: boolean;
+  quote?: '"' | "'" | null;
+  dirRawQuery?: string;
+}
+
+const CONFIG_SUBCOMMANDS: readonly ConfigOption[] = [
+  { value: "get", description: "Read a configuration value" },
+  { value: "set", description: "Update a configuration value" },
+];
+
+const QUOTA_SUBCOMMANDS: readonly ConfigOption[] = [
+  { value: "refresh", description: "Force-refresh account quota" },
+  { value: "on", description: "Enable quota polling" },
+  { value: "off", description: "Disable quota polling" },
+];
+
+const FOCUS_OPTIONS: readonly ConfigOption[] = [
+  { value: "detailed", description: "Show full tool calls and output" },
+  { value: "balanced", description: "Compact routine tool calls" },
+  { value: "minimal", description: "Show only replies and active tools" },
+];
+
+const COLOR_OPTIONS: readonly ConfigOption[] = [
+  { value: "default", description: "Reset session accent color to default" },
+  ...SESSION_ACCENT_COLORS.map((color) => ({ value: color, description: `Set session accent color to ${color}` })),
+];
+
+const REMOTE_CONTROL_OPTIONS: readonly ConfigOption[] = [
+  { value: "start", description: "Start agy remote control" },
+  { value: "status", description: "Check remote control status" },
+  { value: "stop", description: "Stop agy remote control" },
+];
+
+const ARG_COMPLETER_COMMANDS: ReadonlySet<string> = new Set([
+  "config",
+  "quota",
+  "focus",
+  "color",
+  "remote-control",
+  "add-dir",
+]);
+
+function filterArgOptions(options: readonly ConfigOption[], query: string, needsNextArg = false): SlashArgCandidate[] {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return options.map((opt) => ({
+      value: opt.value,
+      description: opt.description,
+      ...(needsNextArg ? { needsNextArg: true } : {}),
+    }));
+  }
+  const ranked: Array<{ option: ConfigOption; tier: number; score: number; order: number }> = [];
+  options.forEach((option, order) => {
+    const score = fuzzyScore(needle, option.value);
+    if (score === null) return;
+    const tier = matchTier(needle, option.value.toLowerCase());
+    ranked.push({ option, tier, score, order });
+  });
+  ranked.sort((a, b) => b.tier - a.tier || b.score - a.score || a.order - b.order);
+  return ranked.map(({ option }) => ({
+    value: option.value,
+    description: option.description,
+    ...(needsNextArg ? { needsNextArg: true } : {}),
+  }));
+}
+
+interface ArgToken {
+  text: string;
+  start: number;
+  end: number;
+}
+
+function isArgDelimiter(ch: string): boolean {
+  return /[ \t]/.test(ch) || chipId(ch) !== null || pasteChipId(ch) !== null;
+}
+
+function scanArgTokens(line: string, startOffset: number): ArgToken[] {
+  const tokens: ArgToken[] = [];
+  let i = startOffset;
+  while (i < line.length) {
+    while (i < line.length && isArgDelimiter(line[i]!)) i += 1;
+    if (i >= line.length) break;
+    const start = i;
+    while (i < line.length && !isArgDelimiter(line[i]!)) i += 1;
+    tokens.push({ text: line.slice(start, i), start, end: i });
+  }
+  return tokens;
+}
+
+export function getActiveSlashArg(
+  value: string,
+  cursor: number,
+  slashFilter?: (name: string) => boolean,
+): ActiveSlashArg | null {
+  if (!value.startsWith("/")) return null;
+  const clampedCursor = Math.max(0, Math.min(cursor, value.length));
+  const newlineIdx = value.indexOf("\n");
+  if (newlineIdx !== -1 && clampedCursor > newlineIdx) return null;
+  const firstLine = newlineIdx === -1 ? value : value.slice(0, newlineIdx);
+  const firstSpace = firstLine.search(/[ \t]/);
+  if (firstSpace === -1 || clampedCursor <= firstSpace) return null;
+  const command = firstLine.slice(1, firstSpace).toLowerCase();
+  if (command.includes("/") || !ARG_COMPLETER_COMMANDS.has(command)) return null;
+  if (slashFilter && !slashFilter(command)) return null;
+
+  let argStart = firstSpace;
+  while (argStart < firstLine.length && /[ \t]/.test(firstLine[argStart]!)) argStart += 1;
+  if (clampedCursor < argStart) argStart = clampedCursor;
+
+  if (command === "add-dir") {
+    const replaceStart = argStart;
+    let replaceEnd = firstLine.length;
+    for (let i = replaceStart; i < firstLine.length; i += 1) {
+      if (chipId(firstLine[i]!) !== null || pasteChipId(firstLine[i]!) !== null) {
+        replaceEnd = i;
+        break;
+      }
+    }
+    if (clampedCursor > replaceEnd) return null;
+    const rawArg = firstLine.slice(replaceStart, replaceEnd);
+    const { query: unquoted, quote } = unquoteAddDirQuery(rawArg);
+    const sepIdx =
+      process.platform === "win32"
+        ? Math.max(unquoted.lastIndexOf("/"), unquoted.lastIndexOf("\\"))
+        : unquoted.lastIndexOf("/");
+    const activeSegment = sepIdx === -1 ? unquoted : unquoted.slice(sepIdx + 1);
+    return {
+      command,
+      kind: "add-dir",
+      query: activeSegment,
+      replaceStart,
+      replaceEnd,
+      candidates: [],
+      allowSubmitAsTyped: unquoted.length > 0 && activeSegment.length === 0,
+      quote,
+      dirRawQuery: unquoted,
+    };
+  }
+
+  const tokens = scanArgTokens(firstLine, firstSpace);
+  let activeIndex = tokens.length;
+  let replaceStart = clampedCursor;
+  let replaceEnd = clampedCursor;
+  let query = "";
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (clampedCursor < token.start) {
+      activeIndex = i;
+      break;
+    }
+    if (clampedCursor <= token.end) {
+      activeIndex = i;
+      replaceStart = token.start;
+      replaceEnd = token.end;
+      query = firstLine.slice(token.start, clampedCursor);
+      break;
+    }
+  }
+
+  const prevTokens = tokens.slice(0, activeIndex).map((t) => t.text);
+  let candidates: SlashArgCandidate[] = [];
+  let allowSubmitAsTyped = false;
+
+  if (command === "config") {
+    if (activeIndex === 0) {
+      candidates = filterArgOptions(CONFIG_SUBCOMMANDS, query, true);
+      allowSubmitAsTyped = query.length === 0 && tokens.length === 0;
+    } else if (activeIndex === 1) {
+      const sub = prevTokens[0]?.toLowerCase();
+      if (sub === "get" || sub === "set") {
+        candidates = filterArgOptions(CONFIG_KEY_OPTIONS, query, sub === "set");
+      }
+    } else if (activeIndex === 2 && prevTokens[0]?.toLowerCase() === "set") {
+      candidates = filterArgOptions(getConfigValueCompletions(prevTokens[1] ?? ""), query, false);
+    }
+  } else if (command === "quota" && activeIndex === 0) {
+    candidates = filterArgOptions(QUOTA_SUBCOMMANDS, query);
+    allowSubmitAsTyped = query.length === 0 && tokens.length === 0;
+  } else if (command === "focus" && activeIndex === 0) {
+    candidates = filterArgOptions(FOCUS_OPTIONS, query);
+    allowSubmitAsTyped = query.length === 0 && tokens.length === 0;
+  } else if (command === "color" && activeIndex === 0) {
+    candidates = filterArgOptions(COLOR_OPTIONS, query);
+    allowSubmitAsTyped = query.length === 0 && tokens.length === 0;
+  } else if (command === "remote-control" && activeIndex === 0) {
+    candidates = filterArgOptions(REMOTE_CONTROL_OPTIONS, query);
+    allowSubmitAsTyped = query.length === 0 && tokens.length === 0;
+  }
+
+  if (candidates.length === 0) return null;
+  return {
+    command,
+    kind: "static",
+    query,
+    replaceStart,
+    replaceEnd,
+    candidates,
+    allowSubmitAsTyped,
+  };
+}
+
+export function isCompleteSlashArgCommand(value: string): boolean {
+  const parsed = parseSlashCommand(value);
+  if (!parsed) return false;
+  const trimmedArgs = parsed.args.trim();
+  if (trimmedArgs.length === 0) {
+    return parsed.name !== "add-dir";
+  }
+  const tokens = trimmedArgs.split(/\s+/);
+  switch (parsed.name) {
+    case "config": {
+      const sub = tokens[0]?.toLowerCase();
+      if (sub === "get") return tokens.length === 2 && resolveConfigKey(tokens[1]!) !== undefined;
+      if (sub === "set") return tokens.length >= 3 && resolveConfigKey(tokens[1]!) !== undefined;
+      return false;
+    }
+    case "quota":
+      return tokens.length === 1 && ["refresh", "on", "off"].includes(tokens[0]!.toLowerCase());
+    case "focus":
+      return tokens.length === 1 && ["detailed", "balanced", "minimal", "focused"].includes(tokens[0]!.toLowerCase());
+    case "color":
+      return tokens.length === 1;
+    case "remote-control":
+      return ["start", "status", "stop"].includes(tokens[0]!.toLowerCase());
+    case "add-dir":
+      return trimmedArgs.length > 0;
+    default:
+      return true;
+  }
+}
+
+export function applySlashArgCompletion(
+  value: string,
+  active: ActiveSlashArg,
+  candidate: SlashArgCandidate,
+  mode: "tab" | "enter",
+): { value: string; cursor: number; shouldSubmit: boolean } {
+  const before = value.slice(0, active.replaceStart);
+  const after = value.slice(active.replaceEnd);
+  if (active.kind === "add-dir") {
+    const formatted = formatAddDirArg(candidate.value, {
+      quote: active.quote ?? null,
+      trailingSlash: mode === "tab",
+    });
+    const nextValue = before + formatted.text + after;
+    return {
+      value: nextValue,
+      cursor: active.replaceStart + formatted.cursorOffset,
+      shouldSubmit: mode === "enter",
+    };
+  }
+  const trailingSpace = candidate.needsNextArg && !after.startsWith(" ") ? " " : "";
+  const inserted = candidate.value + trailingSpace;
+  const nextValue = before + inserted + after;
+  const nextCursor = active.replaceStart + inserted.length;
+  return {
+    value: nextValue,
+    cursor: nextCursor,
+    shouldSubmit: mode === "enter" && isCompleteSlashArgCommand(nextValue),
+  };
 }

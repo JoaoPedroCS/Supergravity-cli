@@ -116,6 +116,7 @@ export interface PromptInputProps {
   listWorkspaceEntries?: (root: string) => Promise<WorkspaceListing>;
   probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
   readWorkspaceFileLineCount?: (root: string, relPath: string) => Promise<number | null>;
+  suggestDirectories?: (root: string, query: string) => Promise<string[]>;
   loadPastedImage?: (text: string, options: { imagesSupported: boolean; cwd?: string }) => Promise<PromptImage | null>;
   historyEntries?: readonly string[];
   historyArrows?: boolean;
@@ -197,6 +198,7 @@ export const PromptInput = React.memo(function PromptInput({
   listWorkspaceEntries = listWorkspaceFiles,
   probeWorkspacePath = probeWorkspaceFile,
   readWorkspaceFileLineCount = readWorkspaceLineCount,
+  suggestDirectories,
   loadPastedImage = imageFromPastedTextAsync,
   historyEntries = EMPTY_HISTORY,
   historyArrows = true,
@@ -449,9 +451,11 @@ export const PromptInput = React.memo(function PromptInput({
     state,
     availableCommands,
     workspaceRoot,
+    sessionKey,
     listWorkspaceEntries,
     probeWorkspacePath,
     readWorkspaceFileLineCount,
+    ...(suggestDirectories ? { suggestDirectories } : {}),
     fileIcons,
     commitState,
     resetInput,
@@ -460,6 +464,7 @@ export const PromptInput = React.memo(function PromptInput({
       if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
       onSubmit(text);
     },
+    onSubmitState: (next) => dispatchWithAttachments(next, onSubmit),
     slashFilter,
   });
   const dropdown = shell.active ? NO_DROPDOWN : promptDropdown;

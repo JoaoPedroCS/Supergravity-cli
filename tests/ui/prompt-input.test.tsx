@@ -2863,3 +2863,94 @@ describe("PromptInput structured stash and Alt+S", () => {
     expect(editingIds).toEqual(expect.arrayContaining(["undo", "redo", "yankPop", "stashDraft"]));
   });
 });
+
+describe("PromptInput slash argument completion", () => {
+  it("completes /config, /quota, /focus, /color, and /remote-control via Tab and Enter", async () => {
+    const h = await renderInput();
+    await h.press("/config ", "\t", "th", "\t");
+    expect(h.frame()).toContain("/config get theme");
+    expect(h.submits()).toEqual([]);
+    await h.press("\r");
+    expect(h.submits()).toEqual([["/config get theme"]]);
+
+    await h.press("/config ", DOWN, "\r", "th", "\r", "da", "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set theme dark"]);
+
+    await h.press("/quota r", "\r");
+    expect(h.submits().at(-1)).toEqual(["/quota refresh"]);
+
+    await h.press("/focus ", "\r");
+    expect(h.submits().at(-1)).toEqual(["/focus "]);
+
+    await h.press("/focus m", "\r");
+    expect(h.submits().at(-1)).toEqual(["/focus minimal"]);
+
+    await h.press("/color te", "\r");
+    expect(h.submits().at(-1)).toEqual(["/color teal"]);
+
+    await h.press("/remote-control st", DOWN, "\r");
+    expect(h.submits().at(-1)).toEqual(["/remote-control status"]);
+
+    await h.press("/config set orchestrator.maxParallel 6", "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set orchestrator.maxParallel 6"]);
+  });
+
+  it("preserves attachments and surrounding text when Tab-completing a slash argument", async () => {
+    const h = await renderInput({ imagesSupported: true, readClipboardImage: vi.fn(async () => PNG_A) });
+    await h.press("/focus m", CTRL_V, L, L, "\t");
+    expect(h.frame()).toContain("/focus minimal");
+    expect(h.frame()).toContain("[Image #1]");
+    expect(h.submits()).toEqual([]);
+  });
+
+  it("suggests /add-dir directories asynchronously, drops stale results on query/session change, and preserves manual paths", async () => {
+    const pending: Array<{ root: string; query: string; resolve: (dirs: string[]) => void }> = [];
+    const suggestDirectories = vi.fn(
+      (root: string, query: string) =>
+        new Promise<string[]>((resolve) => {
+          pending.push({ root, query, resolve });
+        }),
+    );
+
+    const h = await renderInput({
+      workspaceRoot: "/ws-a",
+      sessionKey: "s-1",
+      suggestDirectories,
+    });
+    await h.press("/add-dir s");
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await h.press("r");
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+
+    await act(async () => {
+      pending[0]!.resolve(["stale-dir"]);
+    });
+    await flushMicrotasks();
+    expect(h.frame()).not.toContain("stale-dir");
+
+    await act(async () => {
+      pending[1]!.resolve(["src", "scripts"]);
+    });
+    await vi.waitFor(() => expect(h.frame()).toContain("src/"));
+    await h.press("\t");
+    expect(h.frame()).toContain("/add-dir src/");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["/add-dir src/"]);
+
+    await h.press("/add-dir /outside/manual", "\r");
+    expect(h.submits().at(-1)).toEqual(["/add-dir /outside/manual"]);
+
+    const beforeSwitch = pending.length;
+    await h.press("/add-dir a");
+    await vi.waitFor(() => expect(pending.length).toBeGreaterThan(beforeSwitch));
+    const staleForSession1 = pending.at(-1)!;
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} workspaceRoot="/ws-b" sessionKey="s-2" />);
+    });
+    await act(async () => {
+      staleForSession1.resolve(["alpha-from-s1"]);
+    });
+    await flushMicrotasks();
+    expect(h.frame()).not.toContain("alpha-from-s1");
+  });
+});

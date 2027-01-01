@@ -26,7 +26,10 @@ import {
   formatHelpText,
   buildHelpItems,
   filterHelpItems,
+  getActiveSlashArg,
+  applySlashArgCompletion,
 } from "../../src/ui/slash-commands.js";
+import { CONFIG_KEY_ALIASES, getConfigValueCompletions, resolveConfigKey } from "../../src/ui/config-keys.js";
 import { withPlatform } from "../helpers/env.js";
 import { SHORTCUT_GROUPS, SHORTCUTS } from "../../src/ui/shortcuts.js";
 
@@ -1099,5 +1102,90 @@ describe("slash menu ranking and aliases", () => {
 
   it("never puts a destructive command in the first row of the full menu", () => {
     expect(buildSlashSuggestions("", advertised)[0]?.destructive).toBeUndefined();
+  });
+});
+
+describe("slash argument and subcommand completion", () => {
+  it.each<[string, number | undefined, readonly string[], boolean]>([
+    ["/config ", undefined, ["get", "set"], true],
+    ["/config s", undefined, ["set"], false],
+    ["/config get ", undefined, Object.keys(CONFIG_KEY_ALIASES), false],
+    ["/config set subag", undefined, ["subagents.maxParallel"], false],
+    ["/config set theme ", undefined, ["auto", "dark", "light"], false],
+    ["/config set colorblind ", undefined, ["true", "false", "on", "off"], false],
+    ["/config set orchestrator.enabled ", undefined, ["true", "false", "on", "off"], false],
+    [
+      "/config set orchestrator.planner.effort ",
+      undefined,
+      ["low", "medium", "high", "xhigh", "default", "unset", "none"],
+      false,
+    ],
+    ["/config set orchestrator.builder.model ", undefined, ["default", "unset", "none"], false],
+    ["/config set orchestrator.maxParallel ", undefined, [], false],
+    ["/config set subagents.maxParallel ", undefined, [], false],
+    ["/config set orchestrator.builderIdleTtlSeconds ", undefined, [], false],
+    ["/config set orchestrator.builder.model gemini-2.5", undefined, [], false],
+    ["/quota ", undefined, ["refresh", "on", "off"], true],
+    ["/quota r", undefined, ["refresh"], false],
+    ["/focus ", undefined, ["detailed", "balanced", "minimal"], true],
+    ["/focus m", undefined, ["minimal"], false],
+    ["/color ", undefined, ["default", "coral", "teal", "lavender"], true],
+    ["/color te", undefined, ["teal"], false],
+    ["/remote-control ", undefined, ["start", "status", "stop"], true],
+    ["/remote-control st", undefined, ["start", "status", "stop"], false],
+    ["/config g theme", 9, ["get"], false],
+    ["/config set th dark", 14, ["theme"], false],
+  ])("completes %j (cursor %s)", (value, cursor, expectedValues, allowSubmitAsTyped) => {
+    const active = getActiveSlashArg(value, cursor ?? value.length);
+    if (expectedValues.length === 0) {
+      expect(active?.candidates ?? []).toEqual([]);
+      return;
+    }
+    expect(active).not.toBeNull();
+    const values = active!.candidates.map((c) => c.value);
+    for (const v of expectedValues) expect(values).toContain(v);
+    expect(active!.allowSubmitAsTyped).toBe(allowSubmitAsTyped);
+  });
+
+  it("shares CONFIG_KEY_ALIASES and value completions via config-keys", () => {
+    expect(resolveConfigKey("subagents.maxParallel")).toBe("orchestrator.maxParallel");
+    expect(getConfigValueCompletions("theme").map((c) => c.value)).toEqual(["auto", "dark", "light"]);
+    expect(getConfigValueCompletions("orchestrator.planner.model").map((c) => c.value)).toEqual([
+      "default",
+      "unset",
+      "none",
+    ]);
+    expect(getConfigValueCompletions("theme").map((c) => c.value)).not.toContain("unset");
+    expect(getConfigValueCompletions("orchestrator.maxParallel")).toEqual([]);
+  });
+
+  it("respects slashFilter so session-only commands do not complete args in sessionless contexts", () => {
+    const sessionlessOnly = (name: string) => isSessionlessSlashCommand(name);
+    expect(getActiveSlashArg("/config ", 8, sessionlessOnly)).not.toBeNull();
+    expect(getActiveSlashArg("/quota ", 7, sessionlessOnly)).not.toBeNull();
+    expect(getActiveSlashArg("/remote-control ", 16, sessionlessOnly)).not.toBeNull();
+    expect(getActiveSlashArg("/focus ", 7, sessionlessOnly)).toBeNull();
+    expect(getActiveSlashArg("/color ", 7, sessionlessOnly)).toBeNull();
+    expect(getActiveSlashArg("/add-dir ", 9, sessionlessOnly)).toBeNull();
+  });
+
+  it("preserves surrounding text when completing mid-line tokens and decides Tab vs Enter submission", () => {
+    const value = "/config s theme dark";
+    const active = getActiveSlashArg(value, 9)!;
+    expect(active.candidates[0]?.value).toBe("set");
+
+    const tabResult = applySlashArgCompletion(value, active, active.candidates[0]!, "tab");
+    expect(tabResult).toEqual({ value: "/config set theme dark", cursor: 11, shouldSubmit: false });
+
+    const enterResult = applySlashArgCompletion(value, active, active.candidates[0]!, "enter");
+    expect(enterResult).toEqual({ value: "/config set theme dark", cursor: 11, shouldSubmit: true });
+
+    const partial = "/config set th";
+    const partialActive = getActiveSlashArg(partial, partial.length)!;
+    expect(applySlashArgCompletion(partial, partialActive, partialActive.candidates[0]!, "enter")).toEqual({
+      value: "/config set theme ",
+      cursor: 18,
+      shouldSubmit: false,
+    });
   });
 });

@@ -7,6 +7,7 @@ import {
   matchWorkspaceListing,
   parseMentionRange,
   readWorkspaceFileLineCount as defaultReadWorkspaceFileLineCount,
+  suggestWorkspaceDirectories as defaultSuggestWorkspaceDirectories,
   type ActiveMention,
   type MentionRange,
   type WorkspaceEntry,
@@ -18,7 +19,15 @@ import { EMPTY_STATE, type InputState } from "./prompt-editing.js";
 import { formatSlashCommandLabel } from "./slash-menu-layout.js";
 import { iconForPath } from "./file-icons.js";
 import type { DropdownItem } from "./PromptDropdown.js";
-import { buildSlashSuggestions, SLASH_GROUP_LABELS, type SlashSuggestion } from "./slash-commands.js";
+import {
+  applySlashArgCompletion,
+  buildSlashSuggestions,
+  getActiveSlashArg,
+  SLASH_GROUP_LABELS,
+  type ActiveSlashArg,
+  type SlashArgCandidate,
+  type SlashSuggestion,
+} from "./slash-commands.js";
 
 const MAX_MENTION_RESULTS = 50;
 const WORKSPACE_REFRESH_MS = 5_000;
@@ -56,13 +65,16 @@ interface PromptDropdownOptions {
   state: InputState;
   availableCommands: readonly AvailableCommand[];
   workspaceRoot?: string;
+  sessionKey?: string;
   listWorkspaceEntries: (root: string) => Promise<WorkspaceListing>;
   probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
   readWorkspaceFileLineCount?: (root: string, relPath: string) => Promise<number | null>;
+  suggestDirectories?: (root: string, query: string) => Promise<string[]>;
   fileIcons: FileIconMode;
   commitState: (state: InputState) => void;
   resetInput: (state: InputState) => void;
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
+  onSubmitState?: (next: InputState) => void;
   slashFilter?: ((name: string) => boolean) | undefined;
 }
 
@@ -70,13 +82,16 @@ export function usePromptDropdown({
   state,
   availableCommands,
   workspaceRoot,
+  sessionKey,
   listWorkspaceEntries,
   probeWorkspacePath,
   readWorkspaceFileLineCount = defaultReadWorkspaceFileLineCount,
+  suggestDirectories = defaultSuggestWorkspaceDirectories,
   fileIcons,
   commitState,
   resetInput,
   onSubmit,
+  onSubmitState,
   slashFilter,
 }: PromptDropdownOptions): {
   items: DropdownItem[];
@@ -111,6 +126,10 @@ export function usePromptDropdown({
     literal: boolean;
   } | null>(null);
   const [lineCountState, setLineCountState] = useState<{ key: string; count: number | null } | null>(null);
+  const [dirSuggestState, setDirSuggestState] = useState<{ key: string; dirs: string[] } | null>(null);
+  const dirSuggestRef = useRef<{ key: string; dirs: string[] } | null>(null);
+  dirSuggestRef.current = dirSuggestState;
+  const dirSuggestTokenRef = useRef(0);
   const matchCacheRef = useRef<{
     index: WorkspaceIndex | null;
     query: string;
@@ -161,12 +180,77 @@ export function usePromptDropdown({
     () => getSlashSuggestions(state.value, availableCommands, slashFilter),
     [state.value, availableCommands, slashFilter],
   );
+  const rawSlashArg = useMemo(
+    () => (suggestions.length > 0 ? null : getActiveSlashArg(state.value, state.cursor, slashFilter)),
+    [suggestions.length, state.value, state.cursor, slashFilter],
+  );
+
+  const dirSuggestKey =
+    !state.dropdownDismissed && rawSlashArg?.kind === "add-dir" && workspaceRoot !== undefined
+      ? `${sessionKey ?? ""}\0${workspaceRoot}\0${rawSlashArg.dirRawQuery ?? ""}`
+      : null;
+
+  useEffect(() => {
+    if (dirSuggestKey === null || workspaceRoot === undefined || rawSlashArg?.kind !== "add-dir") {
+      setDirSuggestState(null);
+      return;
+    }
+    const token = ++dirSuggestTokenRef.current;
+    const targetRoot = workspaceRoot;
+    const targetQuery = rawSlashArg.dirRawQuery ?? "";
+    let active = true;
+    void suggestDirectories(targetRoot, targetQuery).then(
+      (dirs) => {
+        if (!active || !mountedRef.current || dirSuggestTokenRef.current !== token) return;
+        const next = { key: dirSuggestKey, dirs };
+        dirSuggestRef.current = next;
+        setDirSuggestState(next);
+      },
+      () => {
+        if (!active || !mountedRef.current || dirSuggestTokenRef.current !== token) return;
+        const next = { key: dirSuggestKey, dirs: [] };
+        dirSuggestRef.current = next;
+        setDirSuggestState(next);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [dirSuggestKey, workspaceRoot, rawSlashArg?.kind, rawSlashArg?.dirRawQuery, suggestDirectories]);
+
+  const resolveSlashArg = useCallback(
+    (current: InputState, dirState: { key: string; dirs: string[] } | null): ActiveSlashArg | null => {
+      if (current.dropdownDismissed) return null;
+      const base = getActiveSlashArg(current.value, current.cursor, slashFilter);
+      if (!base) return null;
+      if (base.kind === "static") return base;
+      if (workspaceRoot === undefined) return null;
+      const key = `${sessionKey ?? ""}\0${workspaceRoot}\0${base.dirRawQuery ?? ""}`;
+      if (!dirState || dirState.key !== key || dirState.dirs.length === 0) return null;
+      return {
+        ...base,
+        candidates: dirState.dirs.map(
+          (dir): SlashArgCandidate => ({
+            value: dir,
+            isDirPath: true,
+          }),
+        ),
+      };
+    },
+    [slashFilter, workspaceRoot, sessionKey],
+  );
+
+  const slashArg = useMemo(
+    () => (suggestions.length > 0 ? null : resolveSlashArg(state, dirSuggestState)),
+    [suggestions.length, state, dirSuggestState, resolveSlashArg],
+  );
+
   const mentionState = useMemo(
     () =>
-      suggestions.length > 0
+      suggestions.length > 0 || slashArg !== null
         ? null
         : getActiveMention(state.value, state.cursor, workspaceRoot, (q) => matchesFor(index, q)),
-    [suggestions.length, state.value, state.cursor, workspaceRoot, index, matchesFor],
+    [suggestions.length, slashArg, state.value, state.cursor, workspaceRoot, index, matchesFor],
   );
 
   const parsedMention = mentionState && !state.dropdownDismissed ? parseMentionRange(mentionState.mention.query) : null;
@@ -260,11 +344,16 @@ export function usePromptDropdown({
 
   const getCurrentSuggestions = (current: InputState): SlashSuggestion[] =>
     current.dropdownDismissed ? [] : getSlashSuggestions(current.value, availableCommands, slashFilter);
+  const getCurrentSlashArg = (
+    current: InputState,
+    currentSuggestions: readonly SlashSuggestion[],
+  ): ActiveSlashArg | null => (currentSuggestions.length > 0 ? null : resolveSlashArg(current, dirSuggestRef.current));
   const getCurrentMention = (
     current: InputState,
     currentSuggestions: readonly SlashSuggestion[],
+    currentSlashArg: ActiveSlashArg | null,
   ): ActiveMentionMatches | null =>
-    current.dropdownDismissed || currentSuggestions.length > 0
+    current.dropdownDismissed || currentSuggestions.length > 0 || currentSlashArg !== null
       ? null
       : getActiveMention(current.value, current.cursor, workspaceRoot, (q) => matchesFor(indexRef.current, q));
 
@@ -289,8 +378,9 @@ export function usePromptDropdown({
 
   const handleEscape = (current: InputState): boolean => {
     const currentSuggestions = getCurrentSuggestions(current);
-    const currentMention = getCurrentMention(current, currentSuggestions);
-    if (currentSuggestions.length === 0 && currentMention === null) {
+    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions);
+    const currentMention = getCurrentMention(current, currentSuggestions, currentSlashArg);
+    if (currentSuggestions.length === 0 && currentSlashArg === null && currentMention === null) {
       return false;
     }
     commitState({ ...current, dropdownDismissed: true });
@@ -299,7 +389,8 @@ export function usePromptDropdown({
 
   const handleEnter = (current: InputState): boolean => {
     const currentSuggestions = getCurrentSuggestions(current);
-    const currentMention = getCurrentMention(current, currentSuggestions);
+    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions);
+    const currentMention = getCurrentMention(current, currentSuggestions, currentSlashArg);
     const selected =
       currentSuggestions.length > 0
         ? currentSuggestions[wrapIndex(current.suggestionIndex, currentSuggestions.length)]
@@ -331,6 +422,27 @@ export function usePromptDropdown({
       }
       return true;
     }
+    if (currentSlashArg && currentSlashArg.candidates.length > 0) {
+      if (!current.suggestionNavigated && currentSlashArg.query.length === 0) {
+        return false;
+      }
+      const chosen = currentSlashArg.candidates[wrapIndex(current.suggestionIndex, currentSlashArg.candidates.length)]!;
+      const applied = applySlashArgCompletion(current.value, currentSlashArg, chosen, "enter");
+      const nextState: InputState = {
+        ...current,
+        value: applied.value,
+        cursor: applied.cursor,
+        selectionAnchor: null,
+        suggestionIndex: 0,
+      };
+      if (applied.shouldSubmit) {
+        if (onSubmitState) onSubmitState(nextState);
+        else onSubmit(applied.value);
+      } else {
+        commitState(nextState);
+      }
+      return true;
+    }
     const selectedMention =
       currentMention && currentMention.matches.length > 0
         ? currentMention.matches[wrapIndex(current.suggestionIndex, currentMention.matches.length)]
@@ -344,7 +456,8 @@ export function usePromptDropdown({
 
   const handleTab = (current: InputState): void => {
     const currentSuggestions = getCurrentSuggestions(current);
-    const currentMention = getCurrentMention(current, currentSuggestions);
+    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions);
+    const currentMention = getCurrentMention(current, currentSuggestions, currentSlashArg);
     const selected =
       currentSuggestions.length > 0
         ? currentSuggestions[wrapIndex(current.suggestionIndex, currentSuggestions.length)]
@@ -358,6 +471,18 @@ export function usePromptDropdown({
         selectionAnchor: null,
         suggestionIndex: 0,
         images: [],
+      });
+      return;
+    }
+    if (currentSlashArg && currentSlashArg.candidates.length > 0) {
+      const chosen = currentSlashArg.candidates[wrapIndex(current.suggestionIndex, currentSlashArg.candidates.length)]!;
+      const applied = applySlashArgCompletion(current.value, currentSlashArg, chosen, "tab");
+      commitState({
+        ...current,
+        value: applied.value,
+        cursor: applied.cursor,
+        selectionAnchor: null,
+        suggestionIndex: 0,
       });
       return;
     }
@@ -375,9 +500,14 @@ export function usePromptDropdown({
       return false;
     }
     const currentSuggestions = getCurrentSuggestions(current);
-    const currentMention = getCurrentMention(current, currentSuggestions);
+    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions);
+    const currentMention = getCurrentMention(current, currentSuggestions, currentSlashArg);
     const activeCount =
-      currentSuggestions.length > 0 ? currentSuggestions.length : (currentMention?.matches.length ?? 0);
+      currentSuggestions.length > 0
+        ? currentSuggestions.length
+        : currentSlashArg !== null
+          ? currentSlashArg.candidates.length
+          : (currentMention?.matches.length ?? 0);
     if (activeCount === 0) {
       return false;
     }
@@ -391,11 +521,26 @@ export function usePromptDropdown({
   };
 
   const activeSuggestions = state.dropdownDismissed ? [] : suggestions;
-  const activeMentions = state.dropdownDismissed || activeSuggestions.length > 0 ? [] : (mentionState?.matches ?? []);
-  const activeRange = state.dropdownDismissed || activeSuggestions.length > 0 ? undefined : mentionState?.range;
-  const activeCount = activeSuggestions.length > 0 ? activeSuggestions.length : activeMentions.length;
+  const activeSlashArgs = state.dropdownDismissed || activeSuggestions.length > 0 ? [] : (slashArg?.candidates ?? []);
+  const activeMentions =
+    state.dropdownDismissed || activeSuggestions.length > 0 || activeSlashArgs.length > 0
+      ? []
+      : (mentionState?.matches ?? []);
+  const activeRange =
+    state.dropdownDismissed || activeSuggestions.length > 0 || activeSlashArgs.length > 0
+      ? undefined
+      : mentionState?.range;
+  const activeCount =
+    activeSuggestions.length > 0
+      ? activeSuggestions.length
+      : activeSlashArgs.length > 0
+        ? activeSlashArgs.length
+        : activeMentions.length;
   const emptyMention =
-    !state.dropdownDismissed && activeSuggestions.length === 0 && mentionState?.matches.length === 0
+    !state.dropdownDismissed &&
+    activeSuggestions.length === 0 &&
+    activeSlashArgs.length === 0 &&
+    mentionState?.matches.length === 0
       ? mentionState.mention
       : null;
   const shownIndex = indexFor(index);
@@ -446,6 +591,23 @@ export function usePromptDropdown({
         ...(state.value === "/" ? { group: SLASH_GROUP_LABELS[command.group] } : {}),
       }));
     }
+    if (activeSlashArgs.length > 0) {
+      return activeSlashArgs.map((candidate) => {
+        if (candidate.isDirPath) {
+          const icon = iconForPath(candidate.value, fileIcons, true);
+          const displayPath = candidate.value.endsWith("/") ? candidate.value : `${candidate.value}/`;
+          return {
+            id: candidate.value,
+            label: stripTerminalControls(icon.length > 0 ? `${icon} ${displayPath}` : displayPath),
+          };
+        }
+        return {
+          id: candidate.value,
+          label: stripTerminalControls(candidate.value),
+          ...(candidate.description ? { description: stripTerminalControls(candidate.description) } : {}),
+        };
+      });
+    }
     return activeMentions.map((entry, entryIndex) => {
       const icon = iconForPath(entry.path, fileIcons, entry.isDir);
       const displayPath = entry.isDir ? `${entry.path}/` : entry.path;
@@ -459,7 +621,16 @@ export function usePromptDropdown({
       );
       return { id: displayPath, label, ...rangeDescription };
     });
-  }, [activeSuggestions, activeMentions, activeRange, selectedIndex, highlightedLineCount, fileIcons, state.value]);
+  }, [
+    activeSuggestions,
+    activeSlashArgs,
+    activeMentions,
+    activeRange,
+    selectedIndex,
+    highlightedLineCount,
+    fileIcons,
+    state.value,
+  ]);
 
   return {
     items,
