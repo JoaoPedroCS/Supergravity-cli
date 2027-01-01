@@ -4,21 +4,14 @@ import type { AskQuestionItem } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
-import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
 import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { splitTrailingEnter } from "./prompt-keys.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
+import { useSingleLineInput, type SingleLineInput } from "./use-single-line-input.js";
 
 export const ASK_QUESTION_ENTER_GUARD_MS = 250;
-
-function printableOtherInput(input: string): string {
-  if (isSgrMouseSequence(input)) {
-    return "";
-  }
-  return extractPrintableInput(input).replace(/\[<\d+;\d+;\d+[Mm]/g, "");
-}
 
 export interface AskQuestionPickerHandle {
   clearOther(): boolean;
@@ -48,8 +41,7 @@ interface AskQuestionStepProps {
   questionCount: number;
   rows: number;
   columns: number;
-  otherText: string;
-  setOtherText: (update: string | ((prev: string) => string)) => void;
+  otherInput: SingleLineInput;
   isEditingOther: boolean;
   setIsEditingOther: (editing: boolean) => void;
   selectedIndices: Set<number>;
@@ -68,8 +60,7 @@ function AskQuestionStep({
   questionCount,
   rows,
   columns,
-  otherText,
-  setOtherText,
+  otherInput,
   isEditingOther,
   setIsEditingOther,
   selectedIndices,
@@ -154,15 +145,8 @@ function AskQuestionStep({
       return;
     }
 
-    const printableInput = printableOtherInput(input);
     if (readDraft().editing) {
-      if (key.backspace || key.delete) {
-        setOtherText((prev) => prev.slice(0, -1));
-        return;
-      }
-      if (printableInput && !key.ctrl && !key.meta) {
-        setOtherText((prev) => prev + printableInput);
-      }
+      otherInput.handleKey(input, key);
       return;
     }
 
@@ -183,9 +167,8 @@ function AskQuestionStep({
       return;
     }
 
-    if (focused === otherIndex && printableInput && !key.ctrl && !key.meta) {
+    if (focused === otherIndex && !key.ctrl && !key.meta && otherInput.insertText(input)) {
       setIsEditingOther(true);
-      setOtherText((prev) => prev + printableInput);
     }
   };
 
@@ -231,11 +214,27 @@ function AskQuestionStep({
           const index = nav.windowStart + offset;
           const isFocused = index === nav.selectedIndex;
           if (index === otherIndex) {
+            const { parts, value } = otherInput;
             return (
               <Box key="other" flexDirection="row" gap={1}>
                 <Text color={isFocused ? accent : undefined} bold={isFocused}>
                   {isFocused ? "❯" : " "} Other
-                  {isEditingOther || otherText.length > 0 ? `: ${otherText}${isEditingOther ? "▌" : ""}` : ""}
+                  {isEditingOther || value.length > 0 ? (
+                    <>
+                      {`: `}
+                      {isEditingOther && !parts.atEnd ? (
+                        <>
+                          {parts.before}
+                          <Text inverse>{parts.atCursor}</Text>
+                          {parts.after}
+                        </>
+                      ) : (
+                        `${value}${isEditingOther ? "▌" : ""}`
+                      )}
+                    </>
+                  ) : (
+                    ""
+                  )}
                 </Text>
               </Box>
             );
@@ -271,7 +270,7 @@ function AskQuestionPickerBody({
   const questionIndex = answered.length;
   const [initialFocus, setInitialFocus] = useState(0);
   const [selectedIndices, readSelected, setSelectedIndices] = useChunkSafeState(new Set<number>());
-  const [otherText, readOtherText, setOtherText] = useChunkSafeState("");
+  const otherInput = useSingleLineInput();
   const [isEditingOther, readEditing, setIsEditingOther] = useChunkSafeState(false);
   const shownAtRef = useRef(performance.now());
   const terminal = useTerminalSize(columns);
@@ -281,26 +280,29 @@ function AskQuestionPickerBody({
     ref,
     () => ({
       clearOther: () => {
-        if (readOtherText().length === 0) {
+        if (otherInput.readValue().length === 0) {
           return false;
         }
-        setOtherText("");
+        otherInput.clear();
         return true;
       },
     }),
-    [readOtherText, setOtherText],
+    [otherInput.readValue, otherInput.clear],
   );
 
   const advanceWithAnswer = (answer: string, focus: number): void => {
     // Restart the guard synchronously so repeated Enter in the same input chunk
     // cannot answer the next question or double-submit the final one.
     shownAtRef.current = performance.now();
-    const nextAnswered = [...answered, { answer, focus, selectedIndices: readSelected(), otherText: readOtherText() }];
+    const nextAnswered = [
+      ...answered,
+      { answer, focus, selectedIndices: readSelected(), otherText: otherInput.readValue() },
+    ];
     if (questionIndex + 1 < questions.length) {
       setAnswered(nextAnswered);
       setInitialFocus(0);
       setSelectedIndices(new Set());
-      setOtherText("");
+      otherInput.clear();
       setIsEditingOther(false);
     } else {
       const answerText = nextAnswered.map((step) => step.answer).join("\n");
@@ -330,7 +332,7 @@ function AskQuestionPickerBody({
     setAnswered(history.slice(0, -1));
     setInitialFocus(previous.focus);
     setSelectedIndices(previous.selectedIndices);
-    setOtherText(previous.otherText);
+    otherInput.setValue(previous.otherText);
     setIsEditingOther(false);
   };
 
@@ -354,14 +356,13 @@ function AskQuestionPickerBody({
   return (
     <AskQuestionStep
       key={questionIndex}
-      readDraft={() => ({ otherText: readOtherText(), selectedIndices: readSelected(), editing: readEditing() })}
+      readDraft={() => ({ otherText: otherInput.readValue(), selectedIndices: readSelected(), editing: readEditing() })}
       question={currentQuestion}
       questionIndex={questionIndex}
       questionCount={questions.length}
       rows={rows}
       columns={terminal.columns}
-      otherText={otherText}
-      setOtherText={setOtherText}
+      otherInput={otherInput}
       isEditingOther={isEditingOther}
       setIsEditingOther={setIsEditingOther}
       selectedIndices={selectedIndices}

@@ -1,9 +1,9 @@
 import { useMemo, useRef } from "react";
 import type { Key } from "ink";
 import { prevGraphemeBoundary, type DraftSnapshot } from "./prompt-editing.js";
-import { extractPrintableInput } from "./terminal.js";
 import { truncateCells } from "./text-layout.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
+import { useSingleLineInput } from "./use-single-line-input.js";
 
 export type SavedHistoryDraft = DraftSnapshot;
 
@@ -11,6 +11,7 @@ export interface HistorySearchController {
   active: boolean;
   isActive: () => boolean;
   query: string;
+  queryCursor: number;
   match: string | null;
   matchPosition: number;
   matchCount: number;
@@ -74,28 +75,34 @@ export function formatHistorySearchLine(
 
 export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySearchOptions): HistorySearchController {
   const [active, readActive, setActive] = useChunkSafeState(false);
-  const [query, readQuery, setQuery] = useChunkSafeState("");
   const [matchIndex, readMatchIndex, setMatchIndex] = useChunkSafeState(0);
+  const queryInput = useSingleLineInput({
+    allowArrows: false,
+    onChange: () => setMatchIndex(0),
+  });
   const savedDraftRef = useRef<SavedHistoryDraft | null>(null);
 
+  const query = queryInput.value;
   const matches = useMemo(() => (active ? filterHistoryMatches(entries, query) : []), [active, entries, query]);
   const clampedIndex = matches.length === 0 ? 0 : Math.min(matchIndex, matches.length - 1);
   const match = matches[clampedIndex] ?? null;
 
   const currentMatches = (): string[] =>
-    readActive() === active && readQuery() === query ? matches : filterHistoryMatches(entries, readQuery());
+    readActive() === active && queryInput.readValue() === query
+      ? matches
+      : filterHistoryMatches(entries, queryInput.readValue());
 
   const open = (draft: SavedHistoryDraft): void => {
     savedDraftRef.current = draft;
     setActive(true);
-    setQuery("");
+    queryInput.clear();
     setMatchIndex(0);
   };
 
   const close = (): void => {
     savedDraftRef.current = null;
     setActive(false);
-    setQuery("");
+    queryInput.clear();
     setMatchIndex(0);
   };
 
@@ -121,11 +128,7 @@ export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySear
     if (!readActive()) {
       return;
     }
-    const firstLine = extractPrintableInput(text.replace(/\r\n?/g, "\n").split("\n")[0] ?? "");
-    if (firstLine) {
-      setQuery((prev) => prev + firstLine);
-      setMatchIndex(0);
-    }
+    queryInput.insertText(text);
   };
 
   const handleKey = (input: string, key: Key): boolean => {
@@ -157,23 +160,15 @@ export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySear
       setMatchIndex((prev) => Math.max(0, Math.min(prev, count - 1) - 1));
       return true;
     }
-    if (key.backspace || key.delete) {
-      setQuery((prev) => prev.slice(0, -1));
-      setMatchIndex(0);
-      return true;
+    if (!key.ctrl && !key.meta && input) {
+      const enter = /\r\n?$|\n$/.exec(input);
+      if (enter) {
+        queryInput.insertText(input.slice(0, enter.index));
+        acceptAt("end");
+        return true;
+      }
     }
-    if (key.ctrl || key.meta || !input) {
-      return true;
-    }
-    const enter = /\r\n?$|\n$/.exec(input);
-    const printable = extractPrintableInput(enter ? input.slice(0, enter.index) : input);
-    if (printable) {
-      setQuery((prev) => prev + printable);
-      setMatchIndex(0);
-    }
-    if (enter) {
-      acceptAt("end");
-    }
+    queryInput.handleKey(input, key);
     return true;
   };
 
@@ -181,6 +176,7 @@ export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySear
     active,
     isActive: readActive,
     query,
+    queryCursor: queryInput.cursor,
     match,
     matchPosition: matches.length === 0 ? 0 : clampedIndex + 1,
     matchCount: matches.length,

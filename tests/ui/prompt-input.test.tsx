@@ -1412,6 +1412,12 @@ describe("PromptInput Ctrl+R reverse search", () => {
       ["wip"],
     ],
     ["Enter with no match restores the draft", ["wip", CTRL_R, "zzz", "\r", "\r"], null, ["wip"]],
+    [
+      "Backspace removes whole ZWJ emoji and Ctrl+A inserts at start of query",
+      ["wip", CTRL_R, "ix👩‍💻", BS, CTRL_A, "f", "\r", "\r"],
+      null,
+      ["fix login bug"],
+    ],
   ];
 
   it.each(ROWS)("%s", async (_name, keys, frame, submitted) => {

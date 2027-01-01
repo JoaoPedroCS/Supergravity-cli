@@ -3605,6 +3605,26 @@ describe("help overlay", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     await tty.unmount();
   });
+
+  it("handles ZWJ emoji and combining marks with grapheme-safe Backspace and cursor motion", async () => {
+    const tty = await renderHelp();
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
+    await act(async () => {
+      tty.stdin.write("yank👩‍💻");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("No matches"));
+    await act(async () => {
+      tty.stdin.write("\u007f");
+    });
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes(SHORTCUTS.yank.action));
+    expect(frame).not.toContain("\ufffd");
+    expect(frame).not.toContain("👩");
+    await act(async () => {
+      tty.stdin.write("\u0001\u001b[3~");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Search: ank"));
+    await tty.unmount();
+  });
 });
 
 describe("list navigation keys", () => {
@@ -3763,6 +3783,43 @@ describe("resume picker filter", () => {
     await pressEsc(instance.stdin);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("deletes ZWJ emoji and combining marks as single graphemes and supports Ctrl+A/E/W/U in filter", async () => {
+    const onClose = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ResumePicker, {
+          listState: {
+            kind: "populated",
+            sessions: [
+              { sessionId: sid("s-auth"), cwd: absPath("/w/app"), title: "Fix auth flow" },
+              { sessionId: sid("s-docs"), cwd: absPath("/w/app"), title: "Write docs" },
+            ],
+          },
+          rows: 20,
+          columns: 80,
+          onResume: vi.fn(),
+          onClose,
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("auth👩‍💻");
+    });
+    await act(async () => {
+      instance.stdin.write("\u007f");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).not.toContain("\ufffd");
+    expect(frame).toContain("Fix auth flow");
+    expect(frame).not.toContain("Write docs");
+
+    await act(async () => {
+      instance.stdin.write("\u0015");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Write docs");
+  });
 });
 
 describe("ask_question Other editing and list keys", () => {
@@ -3798,6 +3855,49 @@ describe("ask_question Other editing and list keys", () => {
       instance.stdin.write("\r");
     });
     expect(onSubmit).toHaveBeenCalledWith("Red");
+  });
+
+  it("supports grapheme-safe editing with emoji, ZWJ, and Ctrl+A/E/W/U in Other input", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [{ question: "Pick", options: ["Red"] }],
+          onSubmit,
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("hi 👩‍💻😀");
+    });
+    await act(async () => {
+      instance.stdin.write("\u007f");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("\ufffd");
+    expect(instance.lastFrame() ?? "").toContain("hi 👩‍💻");
+    await act(async () => {
+      instance.stdin.write("\u007f");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("👩");
+    await act(async () => {
+      instance.stdin.write("world");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0001");
+    });
+    await act(async () => {
+      instance.stdin.write("!");
+    });
+    pastEnterGuard();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("!hi world");
   });
 });
 
@@ -3869,6 +3969,47 @@ describe("SettingsModal Config tab keys in one chunk", () => {
       expect(props.onUpdateConfig).toHaveBeenCalledWith({ quotaEnabled: false });
     });
   }
+
+  it("supports grapheme-safe editing and cursor motion in Config search and auto-compact editor", async () => {
+    const props = makeProps({
+      initialTab: "config",
+      localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
+        defaultMode: "auto",
+        quotaEnabled: true,
+        stickyHeader: true,
+        headerSize: "full",
+        chrome: "standard",
+        theme: "auto",
+        colorblind: false,
+        showHints: true,
+        sharedCheckoutWarning: true,
+      },
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    await act(async () => {
+      instance.stdin.write("/auto-compact👩‍💻");
+    });
+    await act(async () => {
+      instance.stdin.write("\u007f");
+    });
+    const searchFrame = instance.lastFrame() ?? "";
+    expect(searchFrame).not.toContain("\ufffd");
+    expect(searchFrame).toContain("Auto-compact threshold");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    for (const key of ["00K👩‍💻", "\u007f", "\u0001", "3", "\r"]) {
+      await act(async () => {
+        instance.stdin.write(key);
+      });
+    }
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: "300K" });
+  });
 });
 
 describe("reduced motion row", () => {

@@ -2,13 +2,11 @@ import React, { useMemo } from "react";
 import { Text, useInput } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import type { AvailableCommand } from "../types/acp.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
-import { isSgrMouseSequence } from "./terminal.js";
 import { buildHelpItems, filterHelpItems, formatHelpItem } from "./slash-commands.js";
-import { truncateMiddleCells, wrapCells } from "./text-layout.js";
-import { useChunkSafeState } from "./use-chunk-safe-state.js";
+import { cellWidth, truncateMiddleCells, wrapCells } from "./text-layout.js";
+import { useSingleLineInput } from "./use-single-line-input.js";
 import { PickerFrame, ScrollIndicators, useScrollOffset } from "./use-windowed-list.js";
 
 export interface HelpOverlayProps {
@@ -46,7 +44,8 @@ export function HelpOverlay({
 }: HelpOverlayProps): React.JSX.Element {
   const showHints = useShowHints();
   const items = useMemo(() => buildHelpItems(availableCommands), [availableCommands]);
-  const [query, readQuery, setQuery] = useChunkSafeState("");
+  const queryInput = useSingleLineInput();
+  const query = queryInput.value;
   const lines = useMemo(() => {
     const width = columns - CHROME_COLUMNS;
     const out: HelpLine[] = [];
@@ -67,45 +66,38 @@ export function HelpOverlay({
 
   useInput((input, key) => {
     if (key.escape) {
-      if (readQuery().length > 0) setQuery("");
+      if (queryInput.readValue().length > 0) queryInput.clear();
       else onClose();
       return;
     }
-    if (input === "?" && readQuery().length === 0) {
+    if (input === "?" && queryInput.readValue().length === 0) {
       onClose();
       return;
     }
     if (handleKey(key)) return;
-    if (key.backspace || key.delete) {
-      setQuery((prev) => Array.from(prev).slice(0, -1).join(""));
-      return;
-    }
-    if (key.ctrl && input === "u") {
-      setQuery("");
-      return;
-    }
-    if (
-      key.ctrl ||
-      key.meta ||
-      key.tab ||
-      key.return ||
-      !input ||
-      input.startsWith("\u001b") ||
-      isSgrMouseSequence(input)
-    ) {
-      return;
-    }
-    const clean = stripTerminalControls(input);
-    if (clean.length > 0) setQuery((prev) => prev + clean);
+    queryInput.handleKey(input, key);
   });
+
+  const maxQueryWidth = Math.max(1, columns - CHROME_COLUMNS - 8);
+  const queryFits = cellWidth(query) <= maxQueryWidth;
 
   return (
     <PickerFrame title="Help" hint={HELP_HINTS} columns={columns} showSpacer={showSpacer}>
       <Text wrap="truncate">
         <Text dimColor>Search: </Text>
-        {query.length > 0
-          ? truncateMiddleCells(query, Math.max(1, columns - CHROME_COLUMNS - 8))
-          : showHints && <Text dimColor>type to filter</Text>}
+        {query.length > 0 ? (
+          queryFits && !queryInput.parts.atEnd ? (
+            <>
+              {queryInput.parts.before}
+              <Text inverse>{queryInput.parts.atCursor}</Text>
+              {queryInput.parts.after}
+            </>
+          ) : (
+            truncateMiddleCells(query, maxQueryWidth)
+          )
+        ) : (
+          showHints && <Text dimColor>type to filter</Text>
+        )}
       </Text>
       {lines.length === 0 && visibleRows > 0 ? <Text dimColor>No matches</Text> : null}
       {lines.slice(top, top + visibleRows).map((line, index) => (
