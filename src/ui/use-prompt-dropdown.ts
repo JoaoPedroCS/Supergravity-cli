@@ -17,6 +17,7 @@ import {
   type WorkspaceListing,
 } from "../input/workspace-files.js";
 import type { FileIconMode } from "../store/local-config.js";
+import { isRepresentableAddDirPath } from "../util/workspace-path.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { EMPTY_STATE, type InputState } from "./prompt-editing.js";
 import { formatSlashCommandLabel } from "./slash-menu-layout.js";
@@ -256,7 +257,7 @@ export function usePromptDropdown({
     void suggestDirectories(targetRoot, targetQuery).then(
       (dirs) => {
         if (!active || !mountedRef.current || dirSuggestTokenRef.current !== token) return;
-        const next = { key: dirSuggestKey, dirs };
+        const next = { key: dirSuggestKey, dirs: dirs.filter(isRepresentableAddDirPath) };
         dirSuggestRef.current = next;
         setDirSuggestState(next);
       },
@@ -283,6 +284,7 @@ export function usePromptDropdown({
       if (!dirState || dirState.key !== key || dirState.dirs.length === 0) return null;
       return {
         ...base,
+        allowSubmitAsTyped: base.allowSubmitAsTyped || dirState.dirs.some((dir) => dir === base.dirRawQuery),
         candidates: dirState.dirs.map(
           (dir): SlashArgCandidate => ({
             value: dir,

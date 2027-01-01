@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { stripTerminalControls } from "./terminal-text.js";
 
 export function workspaceRelativePath(filePath: string, workspaceRoot?: string): string {
   if (!workspaceRoot || !path.isAbsolute(filePath)) return filePath;
@@ -41,7 +42,7 @@ export function unquoteAddDirQuery(rawArg: string): { query: string; quote: '"' 
 const UNREPRESENTABLE_ADD_DIR_RE = /[\r\n\0\ue000-\uf8ff]/;
 
 export function isRepresentableAddDirPath(dirPath: string): boolean {
-  return dirPath.length > 0 && !UNREPRESENTABLE_ADD_DIR_RE.test(dirPath);
+  return dirPath.length > 0 && !UNREPRESENTABLE_ADD_DIR_RE.test(dirPath) && stripTerminalControls(dirPath) === dirPath;
 }
 
 export function formatAddDirArg(

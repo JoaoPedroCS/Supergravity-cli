@@ -3054,6 +3054,17 @@ describe("PromptInput slash argument completion", () => {
     expect(h.submits()).toEqual([]);
   });
 
+  it.each([
+    ["src", ["SRC", "src"]],
+    ["~", ["./~"]],
+  ] as const)("preserves typed /add-dir %s on Enter", async (query, dirs) => {
+    const h = await renderInput({ workspaceRoot: "/ws", suggestDirectories: async () => [...dirs] });
+    await h.press("/add-dir " + query);
+    await vi.waitFor(() => expect(h.frame()).toContain(dirs[0] + "/"));
+    await h.press("\r");
+    expect(h.submits()).toEqual([["/add-dir " + query]]);
+  });
+
   it("suggests /add-dir directories asynchronously, drops stale results on query/session change, and preserves manual paths", async () => {
     const pending: Array<{ root: string; query: string; resolve: (dirs: string[]) => void }> = [];
     const suggestDirectories = vi.fn(

@@ -690,72 +690,83 @@ export async function suggestWorkspaceDirectories(
     rawParent.length > 0 ? resolveUserPath(rawParent, effectiveBase) : path.resolve(effectiveBase);
   const absRoot = path.resolve(workspaceRoot);
 
-  let realRoot: string;
-  try {
-    realRoot = await fs.realpath(workspaceRoot);
-  } catch {
-    return [];
-  }
-
-  const relFromWorkspace =
-    relativeInsideRoot(absRoot, candidateParent) ?? relativeInsideRoot(realRoot, candidateParent);
-  if (relFromWorkspace === null) return [];
-
-  const segments = relFromWorkspace.split(path.sep).filter((segment) => segment.length > 0);
-  let walk = realRoot;
-  for (const segment of segments) {
-    if (segment.startsWith(".") || SKIPPED_SEGMENTS.has(segment)) return [];
-    walk = path.join(walk, segment);
-    const stat = await fs.lstat(walk).catch(() => null);
-    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return [];
-  }
-
-  const realTarget = await fs.realpath(walk).catch(() => null);
-  if (!realTarget || relativeInsideRoot(realRoot, realTarget) === null) return [];
-
+  if (timeoutMs === 0) return [];
+  const deadline = Date.now() + timeoutMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), timeoutMs);
     timer.unref?.();
   });
-  const dirents = await Promise.race([fs.readdir(walk, { withFileTypes: true }).catch(() => null), timeout]);
-  if (timer !== undefined) clearTimeout(timer);
-  if (!dirents) return [];
+  const bounded = <T>(task: Promise<T>) => Promise.race([task, timeout]);
+  try {
+    const realRoot = await bounded(fs.realpath(workspaceRoot));
+    if (!realRoot) return [];
+    const relFromWorkspace =
+      relativeInsideRoot(absRoot, candidateParent) ?? relativeInsideRoot(realRoot, candidateParent);
+    if (relFromWorkspace === null) return [];
 
-  const needle = namePrefix.toLowerCase();
-  const candidates: Array<{ name: string; candidate: string; tier: number; score: number }> = [];
-  for (const dirent of dirents) {
-    if (!dirent.isDirectory() || dirent.isSymbolicLink()) continue;
-    if (dirent.name.startsWith(".") || SKIPPED_SEGMENTS.has(dirent.name)) continue;
-    const isLiteralHomeMarker =
-      displayPrefix.length === 0 &&
-      (dirent.name === "~" ||
-        dirent.name.startsWith("~/") ||
-        (process.platform === "win32" && dirent.name.startsWith("~\\")));
-    const candidate = isLiteralHomeMarker ? `./${dirent.name}` : `${displayPrefix}${dirent.name}`;
-    if (!isRepresentableAddDirPath(candidate)) continue;
-    const expectedAbs = path.resolve(candidateParent, dirent.name);
-    const enterText = formatAddDirArg(candidate).text;
-    const tabText = formatAddDirArg(candidate, { trailingSlash: true }).text;
-    if (
-      resolveUserPath(parseAddDirArg(enterText), effectiveBase) !== expectedAbs ||
-      resolveUserPath(unquoteAddDirQuery(tabText).query, effectiveBase) !== expectedAbs
-    ) {
-      continue;
+    const segments = relFromWorkspace.split(path.sep).filter((segment) => segment.length > 0);
+    let walk = realRoot;
+    for (const segment of segments) {
+      if (Date.now() >= deadline || segment.startsWith(".") || SKIPPED_SEGMENTS.has(segment)) return [];
+      walk = path.join(walk, segment);
+      const stat = await bounded(fs.lstat(walk));
+      if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return [];
     }
-    if (needle.length === 0) {
-      candidates.push({ name: dirent.name, candidate, tier: 0, score: 0 });
-      continue;
+
+    const realTarget = await bounded(fs.realpath(walk));
+    if (!realTarget || relativeInsideRoot(realRoot, realTarget) === null) return [];
+
+    const dirents = await bounded(fs.readdir(walk, { withFileTypes: true }));
+    if (!dirents) return [];
+
+    const needle = namePrefix.toLowerCase();
+    const candidates: Array<{ name: string; candidate: string; tier: number; score: number }> = [];
+    const trim = () => {
+      candidates.sort(
+        (a, b) => b.tier - a.tier || b.score - a.score || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+      );
+      if (candidates.length > limit) candidates.length = limit;
+    };
+    for (const dirent of dirents) {
+      if (Date.now() >= deadline) return [];
+      if (candidates.length >= 2 * limit) trim();
+      if (!dirent.isDirectory() || dirent.isSymbolicLink()) continue;
+      if (dirent.name.startsWith(".") || SKIPPED_SEGMENTS.has(dirent.name)) continue;
+      const isLiteralHomeMarker =
+        displayPrefix.length === 0 &&
+        (dirent.name === "~" ||
+          dirent.name.startsWith("~/") ||
+          (process.platform === "win32" && dirent.name.startsWith("~\\")));
+      const candidate = isLiteralHomeMarker ? `./${dirent.name}` : `${displayPrefix}${dirent.name}`;
+      if (!isRepresentableAddDirPath(candidate)) continue;
+      const expectedAbs = path.resolve(candidateParent, dirent.name);
+      const enterText = formatAddDirArg(candidate).text;
+      const tabText = formatAddDirArg(candidate, { trailingSlash: true }).text;
+      if (
+        resolveUserPath(parseAddDirArg(enterText), effectiveBase) !== expectedAbs ||
+        resolveUserPath(unquoteAddDirQuery(tabText).query, effectiveBase) !== expectedAbs
+      ) {
+        continue;
+      }
+      if (needle.length === 0) {
+        candidates.push({ name: dirent.name, candidate, tier: 0, score: 0 });
+        continue;
+      }
+      const score = fuzzyScore(needle, dirent.name);
+      if (score === null) continue;
+      const lower = dirent.name.toLowerCase();
+      const tier = dirent.name === namePrefix ? 4 : lower === needle ? 3 : lower.startsWith(needle) ? 2 : 1;
+      candidates.push({ name: dirent.name, candidate, tier, score });
     }
-    const score = fuzzyScore(needle, dirent.name);
-    if (score === null) continue;
-    const lower = dirent.name.toLowerCase();
-    const tier = lower === needle ? 3 : lower.startsWith(needle) ? 2 : 1;
-    candidates.push({ name: dirent.name, candidate, tier, score });
+
+    trim();
+    return candidates.map((c) => c.candidate);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
   }
-
-  candidates.sort((a, b) => b.tier - a.tier || b.score - a.score || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return candidates.slice(0, limit).map((c) => c.candidate);
 }
 
 export async function readWorkspaceFileLineCount(

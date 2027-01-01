@@ -617,6 +617,19 @@ describe("probeWorkspacePath", () => {
 });
 
 describe("suggestWorkspaceDirectories", () => {
+  it("times out even when the initial realpath stalls", async () => {
+    vi.useFakeTimers();
+    const root = vi.spyOn(fs.promises, "realpath").mockImplementationOnce(() => new Promise(() => {}));
+    try {
+      const result = suggestWorkspaceDirectories("/ws", "", { timeoutMs: 10 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await Promise.race([result, Promise.resolve("pending")])).toEqual([]);
+    } finally {
+      root.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("lists workspace subdirectories for relative, absolute, and home-relative spellings", async () => {
     const fakeHome = makeTempDir("sgy-adddir-home-");
     const ws = path.join(fakeHome, "proj");
@@ -683,7 +696,10 @@ describe("suggestWorkspaceDirectories", () => {
       vi.stubEnv("HOME", fakeHome);
       vi.stubEnv("USERPROFILE", fakeHome);
 
+      for (const name of ["src\x07", "SRC", "src"]) fs.mkdirSync(path.join(ws, name, "child"), { recursive: true });
+      await expect(suggestWorkspaceDirectories(ws, "src", { limit: 1 })).resolves.toEqual(["src"]);
       const suggested = await suggestWorkspaceDirectories(ws, "");
+      expect(suggested).not.toContain("src\x07");
       expect(suggested).not.toContain("bad\ndir");
       expect(suggested).toContain("./~");
       expect(suggested).not.toContain("~");

@@ -621,7 +621,7 @@ export function getActiveSlashArg(
       replaceStart,
       replaceEnd,
       candidates: [],
-      allowSubmitAsTyped: unquoted.length > 0 && activeSegment.length === 0,
+      allowSubmitAsTyped: unquoted === "~" || (unquoted.length > 0 && activeSegment.length === 0),
       quote,
       dirRawQuery: unquoted,
     };
