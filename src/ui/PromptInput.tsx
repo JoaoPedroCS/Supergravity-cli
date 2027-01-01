@@ -497,13 +497,13 @@ export const PromptInput = React.memo(function PromptInput({
       return;
     }
     syncSessionSlotRef.current();
-    consumedDraftIdRef.current = pendingDraft.id;
     const current = stateRef.current;
     if (current.value.length === 0 && current.images.length === 0 && shell.yieldToPrompt()) {
+      consumedDraftIdRef.current = pendingDraft.id;
       resetInput(draftToState(pendingDraft.text, pendingDraft.images ?? []));
+      onPendingDraftConsumed?.(pendingDraft.id);
     }
-    onPendingDraftConsumed?.(pendingDraft.id);
-  }, [pendingDraft, sessionId, onPendingDraftConsumed, resetInput, shell.yieldToPrompt]);
+  }, [pendingDraft, sessionId, hasDraft, onPendingDraftConsumed, resetInput, shell.yieldToPrompt]);
 
   useImperativeHandle(ref, () => ({
     clear: (options) => {

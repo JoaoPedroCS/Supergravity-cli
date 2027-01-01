@@ -831,6 +831,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(frame()).not.toContain("stale-editor-result");
 
       await writeKeys(instance, ["\u0015"]);
+      await waitForFrame(frame, (f) => f.includes("> fail-overwritten"));
+      await writeKeys(instance, ["\u0015"]);
       await typeAndSubmit(instance, "fail-before-close");
       await waitForFast(() => expect(heldPrompts).toHaveLength(1));
       await act(async () => {

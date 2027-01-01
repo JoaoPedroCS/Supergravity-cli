@@ -1855,7 +1855,13 @@ describe("PromptInput restore() and pendingDraft", () => {
     });
     expect(p.frame()).toContain("restored draft");
     expect(p.frame()).not.toContain("should not overwrite");
+    expect(onPendingDraftConsumed).not.toHaveBeenCalledWith(2);
+
+    await p.press(CTRL_U);
+    expect(p.frame()).toContain("should not overwrite");
     expect(onPendingDraftConsumed).toHaveBeenLastCalledWith(2);
+    await p.press(CTRL_U);
+    expect(p.frame()).not.toContain("should not overwrite");
   });
 
   it("saves and restores full DraftSnapshot with cursor, images, and folded pastes across remount without keeping selection", async () => {

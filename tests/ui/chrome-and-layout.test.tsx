@@ -2450,6 +2450,12 @@ test("PromptInput consumes pendingDraft once without overwriting non-empty input
   });
   expect(inst.lastFrame() ?? "").toContain("restored draft");
   expect(inst.lastFrame() ?? "").not.toContain("should not overwrite");
+  expect(onConsumed).not.toHaveBeenCalledWith(2);
+
+  await act(async () => {
+    inst.stdin.write("\u0015");
+  });
+  expect(inst.lastFrame() ?? "").toContain("should not overwrite");
   expect(onConsumed).toHaveBeenCalledWith(2);
 });
 
