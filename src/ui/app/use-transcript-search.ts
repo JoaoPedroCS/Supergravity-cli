@@ -34,6 +34,7 @@ export type TranscriptSearchSession = Pick<SessionState, "sessionId" | "entries"
 
 export interface UseTranscriptSearchOptions {
   session: TranscriptSearchSession | null;
+  width: number;
   workspaceRoot: string;
   searchActive: boolean;
   readOwner: () => InteractionOwner;
@@ -46,6 +47,7 @@ export interface UseTranscriptSearchOptions {
 
 export function useTranscriptSearch({
   session,
+  width,
   workspaceRoot,
   searchActive,
   readOwner,
@@ -99,11 +101,12 @@ export function useTranscriptSearch({
         ? []
         : findTranscriptMatches(sessionEntries, searchQuery, searchScope, {
             activeTurn: sessionActiveTurn ?? null,
+            width,
             workspaceRoot,
             hyperlinksEnabled: supportsHyperlinks(),
             cache,
           }),
-    [sessionEntries, sessionActiveTurn, searchQuery, searchScope, workspaceRoot, cache],
+    [sessionEntries, sessionActiveTurn, searchQuery, searchScope, workspaceRoot, width, cache],
   );
 
   const last = useMemo(() => {

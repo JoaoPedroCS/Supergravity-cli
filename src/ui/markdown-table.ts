@@ -34,6 +34,11 @@ export type MarkdownTableLayout =
       totalRows: number;
     };
 
+export function tableLineText(line: TableCardLine | TableLayoutLine): string {
+  if ("kind" in line) return line.kind === "border" ? line.text : `│ ${line.cells.join(" │ ")} │`;
+  return line.isSpacer ? "" : "▎ " + line.segments.map((segment) => segment.text).join("");
+}
+
 const SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const MIN_COL_WIDTH = 4;
 

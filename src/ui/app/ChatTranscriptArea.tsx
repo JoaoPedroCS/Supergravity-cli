@@ -60,7 +60,9 @@ export const ChatTranscriptArea = React.memo(function ChatTranscriptArea({
   } = useAppActions();
 
   const transcript = useActiveSessionTranscript(store, true);
+  const [width, setWidth] = React.useState(columns);
   const searchController = useTranscriptSearch({
+    width,
     session: transcript,
     workspaceRoot: sessionFolder,
     searchActive,
@@ -135,6 +137,7 @@ export const ChatTranscriptArea = React.memo(function ChatTranscriptArea({
           transcriptExpanded={searchController.expanded}
           expansionOverrides={searchController.overrides}
           columns={columns}
+          onContentWidth={setWidth}
           onCopySelection={handleCopySelection}
         />
       ) : (

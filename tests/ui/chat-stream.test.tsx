@@ -24,7 +24,7 @@ import {
   pageRows,
   WrappedDocument,
 } from "../../src/ui/tool-call-view.js";
-import { findTranscriptMatches } from "../../src/ui/transcript-search.js";
+import { findTranscriptMatches, SearchCache } from "../../src/ui/transcript-search.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { Header } from "../../src/ui/Header.js";
@@ -2194,6 +2194,19 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
       expect(tokenizeCodeLines([long, "more"], lang, "truecolor")[1]).toEqual([{ kind: "string", text: "more" }]);
       expect(tokenizeCodeLines([keyword], lang, "truecolor")[0]?.[0]?.kind).toBe("keyword");
     }
+  });
+
+  it("searches visible table cards and invalidates cached rows on resize", () => {
+    const entry = assistantEntry({
+      id: "cards",
+      text: "| Name | Description |\n| --- | --- |\n| Cat | animal |\n| Dog | animal |",
+    });
+    const cache = new SearchCache();
+    const hits = (width: number, query: string) => findTranscriptMatches([entry], query, "text", { cache, width });
+    expect(hits(80, "Name")).toHaveLength(1);
+    expect(hits(18, "Name")).toHaveLength(2);
+    expect(hits(18, "Name: Cat")).toHaveLength(1);
+    expect(hits(80, "Name: Cat")).toHaveLength(0);
   });
 
   it("keeps rendered, selected and virtual table rows aligned after resize", async () => {
