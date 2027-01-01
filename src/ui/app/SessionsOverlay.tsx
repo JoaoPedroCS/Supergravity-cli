@@ -28,7 +28,7 @@ import {
 import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
 import { type ResumeListState, ResumePicker } from "../ResumePicker.js";
 import { type SessionPreviewInfo, SessionSwitcher } from "../SessionSwitcher.js";
-import type { DraftBinding } from "../prompt-editing.js";
+import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
 import { resolveValidSessionColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import { ThemeProvider } from "../theme.js";
@@ -67,7 +67,7 @@ export interface SessionsOverlayProps {
   imagesSupported?: boolean;
   editDraft?: EditDraft;
   draftBinding?: DraftBinding;
-  stashRef?: React.RefObject<string | null>;
+  stashRef?: React.RefObject<DraftSnapshot | null>;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: (() => void) | undefined;

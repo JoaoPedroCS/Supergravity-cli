@@ -1,14 +1,19 @@
 import type { Key } from "ink";
 import { isChordAllowedForOwner } from "./app/interaction-state.js";
 import {
+  EMPTY_STATE,
   getSelectionRange,
   handleEditingKey,
   insertAt,
   isCtrlShiftC,
+  isEmptyDraft,
   moveCursor,
   prevGraphemeBoundary,
   promptCharWidth,
+  restoreDraftSnapshot,
   sanitizeInput,
+  snapshotFromState,
+  type DraftSnapshot,
   type InputState,
 } from "./prompt-editing.js";
 import {
@@ -18,7 +23,7 @@ import {
   isShiftEnterSequence,
   splitTrailingEnter,
 } from "./prompt-keys.js";
-import { stepHistory, type HistoryNav } from "./prompt-history.js";
+import { stepHistory, type HistoryEntry, type HistoryNav } from "./prompt-history.js";
 import {
   breakKillState,
   recordKill,
@@ -55,6 +60,7 @@ export type PromptKeyAction =
   | { kind: "home_or_end"; toEnd: boolean; shift: boolean }
   | { kind: "undo" }
   | { kind: "redo" }
+  | { kind: "stash_toggle" }
   | { kind: "yank" }
   | { kind: "yank_pop" }
   | {
@@ -167,6 +173,10 @@ export function routePromptKey(
     return { kind: "undo" };
   }
 
+  if (key.meta && !key.ctrl && !key.shift && input === "s") {
+    return { kind: "stash_toggle" };
+  }
+
   if (key.ctrl && !key.shift && !key.meta && input === "y") {
     return { kind: "yank" };
   }
@@ -221,7 +231,7 @@ export interface PromptKeyDispatchDeps {
   killRef: { current: KillRingState };
   desiredColRef: { current: number | null };
   historyNavRef: { current: HistoryNav };
-  stashRef: { readonly current: string | null };
+  stashRef: { current: DraftSnapshot | null };
   innerWidth: number;
   isTurnRunning: boolean;
   readIsTurnRunning?: () => boolean;
@@ -351,14 +361,19 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
           deps.commitState(moveCursor(current, boundary, true), false, true);
         }
       } else if (deps.historyArrows) {
-        const stash = deps.shellActive ? deps.shellStash : deps.stashRef.current;
-        const history = deps.shellActive ? deps.shellRecall : deps.historyEntries;
-        const step = stepHistory(
-          current,
-          direction,
-          deps.historyNavRef.current,
-          stash === null || stash === history.at(-1) ? history : [...history, stash],
-        );
+        let entries: readonly HistoryEntry[];
+        if (deps.shellActive) {
+          const stash = deps.shellStash;
+          const history = deps.shellRecall;
+          entries = stash === null || stash === history.at(-1) ? history : [...history, stash];
+        } else {
+          const stash = deps.stashRef.current;
+          const history = deps.historyEntries;
+          const duplicateOfNewest =
+            stash !== null && stash.images.length === 0 && stash.pastes.length === 0 && stash.value === history.at(-1);
+          entries = stash === null || duplicateOfNewest ? history : [...history, stash];
+        }
+        const step = stepHistory(current, direction, deps.historyNavRef.current, entries);
         if (step) {
           deps.historyNavRef.current = step.nav;
           deps.commitState(step.state, false, true);
@@ -396,6 +411,23 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
     case "redo":
       if (!deps.shellActive) deps.redo();
       return;
+    case "stash_toggle": {
+      if (deps.shellActive) return;
+      const stashed = deps.stashRef.current;
+      const empty = isEmptyDraft(current);
+      if (empty && stashed === null) {
+        return;
+      }
+      if (empty && stashed !== null) {
+        deps.stashRef.current = null;
+        deps.commitState(restoreDraftSnapshot(stashed), false, false, "separate");
+        return;
+      }
+      const nextStash = snapshotFromState(current);
+      deps.stashRef.current = nextStash;
+      deps.commitState(stashed !== null ? restoreDraftSnapshot(stashed) : EMPTY_STATE, false, false, "separate");
+      return;
+    }
     case "yank": {
       const yanked = yankLatest(deps.killRef.current, current);
       if (yanked) {

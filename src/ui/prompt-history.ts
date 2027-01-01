@@ -8,6 +8,8 @@ import {
   type InputState,
 } from "./prompt-editing.js";
 
+export type HistoryEntry = string | DraftSnapshot;
+
 export interface HistoryNav {
   index: number | null;
   savedDraft: DraftSnapshot | null;
@@ -15,15 +17,17 @@ export interface HistoryNav {
 
 export const IDLE_HISTORY_NAV: HistoryNav = { index: null, savedDraft: null };
 
-function entryState(entry: string): InputState {
-  return { ...EMPTY_STATE, value: entry, cursor: entry.length };
+function entryState(entry: HistoryEntry): InputState {
+  return typeof entry === "string"
+    ? { ...EMPTY_STATE, value: entry, cursor: entry.length }
+    : restoreDraftSnapshot(entry);
 }
 
 export function stepHistory(
   current: InputState,
   direction: -1 | 1,
   nav: HistoryNav,
-  entries: readonly string[],
+  entries: readonly HistoryEntry[],
 ): { state: InputState; nav: HistoryNav } | null {
   const clearSelection =
     getSelectionRange(current) !== null ? { state: { ...current, selectionAnchor: null }, nav } : null;

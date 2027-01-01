@@ -31,6 +31,7 @@ import {
   restoreDraftSnapshot,
   snapshotFromState,
   type DraftBinding,
+  type DraftSnapshot,
   type InputState,
 } from "./prompt-editing.js";
 import { isEnterReleaseSequence } from "./prompt-keys.js";
@@ -80,7 +81,7 @@ export interface PromptInputProps {
   chrome?: Chrome;
   clearOnSubmit?: boolean;
   draftBinding?: DraftBinding;
-  stash?: React.RefObject<string | null>;
+  stash?: React.RefObject<DraftSnapshot | null>;
   ref?: React.Ref<PromptInputHandle>;
   disabled?: boolean;
   isTurnRunning: boolean;
@@ -235,7 +236,7 @@ export const PromptInput = React.memo(function PromptInput({
   const shellIsActiveRef = useRef<() => boolean>(() => false);
   const desiredColRef = useRef<number | null>(null);
   const historyNavRef = useRef<HistoryNav>(IDLE_HISTORY_NAV);
-  const localStash = useRef<string | null>(null);
+  const localStash = useRef<DraftSnapshot | null>(null);
   const stashRef = stash ?? localStash;
   const promptKillRef = useRef<KillRingState>(EMPTY_KILL_RING);
   const undoStackRef = useRef<UndoStack>(EMPTY_UNDO_STACK);
@@ -495,8 +496,8 @@ export const PromptInput = React.memo(function PromptInput({
         return searching;
       }
       if (options?.stash !== false) {
-        const { text } = collectAttachments(current);
-        stashRef.current = text.trim().length > 0 ? text : null;
+        const hasContent = current.value.trim().length > 0 || current.images.length > 0;
+        stashRef.current = hasContent ? snapshotFromState(current) : null;
         resetInput(EMPTY_STATE);
       } else {
         resetUndoStack();

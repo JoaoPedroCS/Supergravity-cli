@@ -15,7 +15,7 @@ import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTerminalSize } from "./text-layout.js";
 import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
 import { AgentsDraftBar, type AgentsDraftSubmit } from "./AgentsDraftBar.js";
-import { isEmptyDraft, type DraftBinding } from "./prompt-editing.js";
+import { isEmptyDraft, type DraftBinding, type DraftSnapshot } from "./prompt-editing.js";
 import {
   AgentsSessionList,
   type AgentListLine,
@@ -58,7 +58,7 @@ export interface SessionSwitcherProps {
   builderTtl?: Readonly<Record<string, string>>;
   draft?: string;
   draftBinding?: DraftBinding;
-  stashRef?: React.RefObject<string | null>;
+  stashRef?: React.RefObject<DraftSnapshot | null>;
   onDraftChange?: (draft: string) => void;
   onSubmitPrompt: AgentsDraftSubmit;
   historyEntries?: readonly string[];

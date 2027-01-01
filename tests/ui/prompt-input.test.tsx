@@ -23,6 +23,7 @@ import { PromptInput, type PromptInputHandle, type PromptInputProps } from "../.
 import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
 import { routePromptKey } from "../../src/ui/prompt-key-router.js";
 import { EMPTY_STATE } from "../../src/ui/prompt-editing.js";
+import { SHORTCUT_GROUPS, SHORTCUTS } from "../../src/ui/shortcuts.js";
 import { CHORD_TIMEOUT_MS } from "../../src/ui/use-key-chord.js";
 import {
   computeMouseSelection,
@@ -2750,5 +2751,70 @@ describe("PromptInput kill ring and Alt+Y yank-pop", () => {
 
     await h.press("!", "shell-secret", CTRL_U, BS, CTRL_Y, ALT_Y);
     expect(h.frame()).not.toContain("shell-secret");
+  });
+});
+
+describe("PromptInput structured stash and Alt+S", () => {
+  const ALT_S = "\u001bs";
+
+  it("toggles stash and pop on Alt+S preserving text, cursor, images, and folded pastes", async () => {
+    const h = await renderInput();
+    await h.press("look ", CTRL_V, paste(PASTE_12), L);
+    await h.press(ALT_S);
+    expect(h.frame()).not.toContain("look");
+    expect(h.frame()).not.toContain("[Image #1]");
+    expect(h.frame()).not.toContain("[Pasted 12 lines]");
+
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("look [Image #1] [Pasted 12 lines]");
+    await h.press("X", "\r");
+    expect(h.submits()).toEqual([[`look X${PASTE_12}`, chipOf(`look [Image #1] X${PASTE_12}`, [PNG_A])]]);
+  });
+
+  it("swaps draft and stash when both slots are populated on Alt+S", async () => {
+    const h = await renderInput();
+    await h.press("first ", CTRL_V, ALT_S, "second");
+    expect(h.frame()).toContain("> second");
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("first [Image #1]");
+    expect(h.frame()).not.toContain("second");
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("> second");
+    await h.press(ALT_S, "\r");
+    expect(h.submits()).toEqual([["first", chipOf("first [Image #1] ")]]);
+  });
+
+  it("recalls structured Ctrl+C stash via ↑ without flattening chips or leaking into shell mode", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const onRunCommand = vi.fn(() => true);
+    const h = await renderInput({
+      ref,
+      historyEntries: ["older prompt"],
+      onRunCommand,
+      sessionKey: "s-stash",
+    });
+    await h.press("check ", CTRL_V, paste(PASTE_12));
+    await act(async () => {
+      expect(ref.current?.clear()).toBe(true);
+    });
+    expect(h.frame()).not.toContain("[Image #1]");
+
+    await h.press("!", "echo hi", ALT_S, BS);
+    await h.press(CTRL_U, BS);
+    await h.press(UP);
+    expect(h.frame()).toContain("check [Image #1] [Pasted 12 lines]");
+    await h.press(UP);
+    expect(h.frame()).toContain("> older prompt");
+    await h.press(DOWN, "\r");
+    expect(h.submits()).toEqual([[`check ${PASTE_12}`, chipOf(`check [Image #1] ${PASTE_12}`, [PNG_A])]]);
+  });
+
+  it("registers undo, redo, yankPop, and stashDraft in shortcuts catalog", () => {
+    expect(SHORTCUTS).toHaveProperty("undo");
+    expect(SHORTCUTS).toHaveProperty("redo");
+    expect(SHORTCUTS).toHaveProperty("yankPop");
+    expect(SHORTCUTS).toHaveProperty("stashDraft");
+    const editingIds = SHORTCUT_GROUPS.find((g) => g.title === "Editing")?.ids ?? [];
+    expect(editingIds).toEqual(expect.arrayContaining(["undo", "redo", "yankPop", "stashDraft"]));
   });
 });

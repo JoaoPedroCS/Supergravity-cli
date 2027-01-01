@@ -9,24 +9,24 @@ export type DraftSlotKey = { kind: "session"; sessionId: SessionId } | { kind: "
 export interface SessionDrafts {
   readDraft(slot: DraftSlotKey): DraftSnapshot | null;
   writeDraft(slot: DraftSlotKey, snapshot: DraftSnapshot | null): void;
-  readStash(slot: DraftSlotKey): string | null;
-  writeStash(slot: DraftSlotKey, value: string | null): void;
+  readStash(slot: DraftSlotKey): DraftSnapshot | null;
+  writeStash(slot: DraftSlotKey, value: DraftSnapshot | null): void;
   bindingFor(sessionId: SessionId | null): DraftBinding;
-  stashRefFor(sessionId: SessionId | null): React.RefObject<string | null>;
+  stashRefFor(sessionId: SessionId | null): React.RefObject<DraftSnapshot | null>;
   activeBinding: DraftBinding;
-  activeStashRef: React.RefObject<string | null>;
+  activeStashRef: React.RefObject<DraftSnapshot | null>;
   agentsBinding: DraftBinding;
-  agentsStashRef: React.RefObject<string | null>;
+  agentsStashRef: React.RefObject<DraftSnapshot | null>;
   pruneSession(sessionId: SessionId): void;
 }
 
 interface DraftMemory {
   sessionDrafts: Map<SessionId, DraftSnapshot>;
-  sessionStashes: Map<SessionId, string>;
+  sessionStashes: Map<SessionId, DraftSnapshot>;
   sessionlessDraft: DraftSnapshot | null;
-  sessionlessStash: string | null;
+  sessionlessStash: DraftSnapshot | null;
   agentsDraft: DraftSnapshot | null;
-  agentsStash: string | null;
+  agentsStash: DraftSnapshot | null;
 }
 
 function slotForSession(sessionId: SessionId | null): DraftSlotKey {
@@ -83,7 +83,7 @@ export function useSessionDrafts(store: SessionStore): SessionDrafts {
       }
     };
 
-    const readStash = (slot: DraftSlotKey): string | null => {
+    const readStash = (slot: DraftSlotKey): DraftSnapshot | null => {
       switch (slot.kind) {
         case "session":
           return memory.sessionStashes.get(slot.sessionId) ?? null;
@@ -94,8 +94,8 @@ export function useSessionDrafts(store: SessionStore): SessionDrafts {
       }
     };
 
-    const writeStash = (slot: DraftSlotKey, value: string | null): void => {
-      const normalized = value !== null && value.length > 0 ? value : null;
+    const writeStash = (slot: DraftSlotKey, value: DraftSnapshot | null): void => {
+      const normalized = value !== null && !isEmptyDraft(value) ? value : null;
       switch (slot.kind) {
         case "session":
           if (normalized === null) {
@@ -119,11 +119,11 @@ export function useSessionDrafts(store: SessionStore): SessionDrafts {
       write: (snapshot) => writeDraft(readSlot(), snapshot),
     });
 
-    const makeStashRef = (readSlot: () => DraftSlotKey): React.RefObject<string | null> => ({
+    const makeStashRef = (readSlot: () => DraftSlotKey): React.RefObject<DraftSnapshot | null> => ({
       get current() {
         return readStash(readSlot());
       },
-      set current(value: string | null) {
+      set current(value: DraftSnapshot | null) {
         writeStash(readSlot(), value);
       },
     });

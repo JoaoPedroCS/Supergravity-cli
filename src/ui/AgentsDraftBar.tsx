@@ -9,7 +9,7 @@ import { resolveModelDisplayName } from "../domain/models.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 import type { PromptAttachments } from "../types/acp.js";
 import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
-import type { DraftBinding } from "./prompt-editing.js";
+import type { DraftBinding, DraftSnapshot } from "./prompt-editing.js";
 import { promptInsets, promptPlaceholder } from "./prompt-window.js";
 import { cellWidth } from "./text-layout.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
@@ -34,7 +34,7 @@ export interface AgentsDraftBarProps {
   showDefaults?: boolean;
   draft?: string;
   draftBinding?: DraftBinding;
-  stashRef?: React.RefObject<string | null>;
+  stashRef?: React.RefObject<DraftSnapshot | null>;
   onDraftChange?: (draft: string) => void;
   onSubmitPrompt: AgentsDraftSubmit;
   onActivateSelectedRow: () => void;

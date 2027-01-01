@@ -13,7 +13,7 @@ import type { AcpClientLike } from "../App.js";
 import type { ClipboardTextWriter } from "../copy-targets.js";
 import type { NewSessionDefaults } from "../new-session.js";
 import type { PromptInputHandle } from "../PromptInput.js";
-import type { DraftBinding } from "../prompt-editing.js";
+import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
 import { type ScrollbackTerminalIo, useScrollback } from "../scrollback.js";
 import type { TerminalModes } from "../terminal-suspend.js";
 import { type EditDraft, useExternalEditor } from "../use-external-editor.js";
@@ -62,7 +62,7 @@ export interface PromptControllerOptions {
   localCommandDeps: LocalCommandDeps | undefined;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
   draftBinding: DraftBinding;
-  promptStash: React.RefObject<string | null>;
+  promptStash: React.RefObject<DraftSnapshot | null>;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   closeOverlay: () => void;
   setBannerError: (message: string | null) => void;

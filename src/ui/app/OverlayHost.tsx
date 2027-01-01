@@ -16,7 +16,7 @@ import type { AcpClientLike } from "../App.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
 import type { CopyTarget } from "../copy-targets.js";
 import { buildDefaultsTemplateSession, type NewSessionDefaults } from "../new-session.js";
-import type { DraftBinding } from "../prompt-editing.js";
+import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
 import type { SessionAccentColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
@@ -143,7 +143,7 @@ export interface OverlayHostProps {
   imagesSupported?: boolean;
   editDraft?: EditDraft;
   agentsDraftBinding?: DraftBinding;
-  agentsStashRef?: React.RefObject<string | null>;
+  agentsStashRef?: React.RefObject<DraftSnapshot | null>;
   handlers: OverlayHandlers;
 }
 
