@@ -186,12 +186,10 @@ function OverlayHostContent({
   handlers,
 }: OverlayHostProps): React.JSX.Element {
   noteRender("overlay");
-  const overlayKey = `${overlay.kind}:${overlay.instanceId}`;
   switch (overlay.kind) {
     case "sessions":
       return (
         <LazySessionsOverlay
-          key={overlayKey}
           chrome={localConfig.chrome}
           sharedCheckoutWarning={localConfig.sharedCheckoutWarning}
           store={store}
@@ -232,7 +230,6 @@ function OverlayHostContent({
       if (overlay.picker === "thought_level") {
         return (
           <LazyEffortPicker
-            key={overlayKey}
             session={session}
             savedDefaultEffort={localConfig.defaultEffort}
             statsStore={statsStore}
@@ -247,7 +244,6 @@ function OverlayHostContent({
       if (overlay.picker === "model") {
         return (
           <LazyModelPicker
-            key={overlayKey}
             session={session}
             hasHistory={hasMessages}
             orchestratorConfig={resolveOrchestratorConfig(localConfig)}
@@ -261,7 +257,6 @@ function OverlayHostContent({
       }
       return (
         <LazyConfigPicker
-          key={overlayKey}
           kind={overlay.picker}
           session={session}
           currentColor={accentColor}
@@ -278,7 +273,6 @@ function OverlayHostContent({
       }
       return (
         <LazyModelPicker
-          key={overlayKey}
           session={buildDefaultsTemplateSession(session, newSessionDefaults)}
           hasHistory={false}
           title="Default model for new sessions"
@@ -295,7 +289,6 @@ function OverlayHostContent({
     case "logout":
       return (
         <LazyConfirmPrompt
-          key={overlayKey}
           instanceKey={overlay.instanceId}
           title="Log out of agy?"
           confirmLabel="Log out"
@@ -318,7 +311,6 @@ function OverlayHostContent({
     case "init_confirm":
       return (
         <LazyConfirmPrompt
-          key={overlayKey}
           instanceKey={overlay.instanceId}
           title="AGENTS.md already exists. Update it with /init?"
           confirmLabel="Update"
@@ -333,7 +325,6 @@ function OverlayHostContent({
           : `${overlay.activeTurnCount} turns are still running`;
       return (
         <LazyConfirmPrompt
-          key={overlayKey}
           instanceKey={overlay.instanceId}
           title={`${turnLabel}. Interrupt and restart agy acp?`}
           confirmLabel="Restart"
@@ -348,7 +339,6 @@ function OverlayHostContent({
     case "copy":
       return (
         <LazyCopyPicker
-          key={overlayKey}
           instanceKey={overlay.instanceId}
           targets={overlay.targets}
           maxHeightRows={overlayBudgetRows}
@@ -362,7 +352,6 @@ function OverlayHostContent({
       }
       return (
         <ContextPanelOverlay
-          key={overlayKey}
           store={store}
           session={session}
           launchAutoCompact={launchAutoCompact}
@@ -374,7 +363,6 @@ function OverlayHostContent({
     case "diff":
       return (
         <LazyDiffOverlay
-          key={overlayKey}
           folder={session?.cwd || launchFolder}
           columns={columns}
           maxHeightRows={overlayBudgetRows}
@@ -384,7 +372,6 @@ function OverlayHostContent({
     case "tool_view":
       return (
         <ToolViewOverlay
-          key={overlayKey}
           store={store}
           target={overlay.target}
           columns={columns}
@@ -399,7 +386,6 @@ function OverlayHostContent({
     case "help":
       return (
         <LazyHelpOverlay
-          key={overlayKey}
           instanceKey={overlay.instanceId}
           availableCommands={session?.availableCommands ?? []}
           columns={columns}
@@ -411,7 +397,6 @@ function OverlayHostContent({
     case "settings":
       return (
         <SettingsModalOverlay
-          key={overlayKey}
           store={store}
           initialTab={overlay.tab}
           session={session}
@@ -552,9 +537,10 @@ export function SuspenseEscFallback({ onClose }: { onClose: () => void }): null 
 export const OverlayHost = React.memo(function OverlayHost(props: OverlayHostProps): React.JSX.Element {
   const onEscape =
     props.overlay.kind === "default_model_picker" ? props.handlers.onCloseDefaultModelPicker : props.handlers.onClose;
+  const overlayKey = `${props.overlay.kind}:${props.overlay.instanceId}`;
   return (
     <React.Suspense fallback={<SuspenseEscFallback onClose={onEscape} />}>
-      <OverlayHostContent {...props} />
+      <OverlayHostContent key={overlayKey} {...props} />
     </React.Suspense>
   );
 });

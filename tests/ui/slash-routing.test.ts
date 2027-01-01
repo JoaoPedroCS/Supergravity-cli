@@ -614,7 +614,7 @@ const DISPATCH: DispatchRow[] = [
 ];
 
 describe("dispatchSlash", () => {
-  it("does not activate a forked session if the user switched away before forkSession resolves", async () => {
+  it("ignores stale forkSession resolution and rejection after switching away", async () => {
     const h = harness("idle");
     let resolveFork!: (id: string) => void;
     const forkPromise = new Promise<string>((resolve) => {
@@ -630,6 +630,22 @@ describe("dispatchSlash", () => {
     await Promise.resolve();
 
     expect(h.store.setActiveSession).not.toHaveBeenCalled();
+
+    const hErr = harness("idle");
+    let rejectFork!: (error: Error) => void;
+    const failedFork = new Promise<string>((_resolve, reject) => {
+      rejectFork = reject;
+    });
+    hErr.client.forkSession = vi.fn(() => failedFork);
+
+    expect(dispatchSlash(hErr.ctx as unknown as SessionlessSlashContext, parse("/fork"))).toBe("handled");
+    hErr.ctx.setBannerError.mockClear();
+    hErr.store.getActiveSessionId.mockReturnValue("s-other");
+    rejectFork(new Error("late fork failure"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hErr.ctx.setBannerError).not.toHaveBeenCalled();
   });
 
   it.each(DISPATCH)("$input (session: $mode, platform: $platform)", async (row) => {

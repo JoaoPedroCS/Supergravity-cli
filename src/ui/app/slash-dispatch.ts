@@ -214,7 +214,11 @@ const forkHandler: SlashHandler = (ctx) => {
         ctx.store.setActiveSession(newId);
       }
     })
-    .catch((error) => ctx.setBannerError(errorMessage(error)));
+    .catch((error) => {
+      if (ctx.store.getActiveSessionId() === initiatingSessionId) {
+        ctx.setBannerError(errorMessage(error));
+      }
+    });
 };
 
 const addDirHandler: SlashHandler = (ctx, args) => {
