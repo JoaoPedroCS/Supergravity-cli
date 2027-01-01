@@ -344,6 +344,7 @@ function OverlayHostContent({
       return (
         <LazyCopyPicker
           key="copy"
+          instanceKey={overlay}
           targets={overlay.targets}
           maxHeightRows={overlayBudgetRows}
           onSelect={handlers.onCopyTarget}

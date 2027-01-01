@@ -4316,6 +4316,49 @@ describe("CopyPicker labels", () => {
     expect(onSelect).toHaveBeenCalledWith(targets[2]);
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("consumes only the first selection or cancel per instance when Kitty keys arrive in one chunk", async () => {
+    const { CopyPicker } = await import("../../src/ui/CopyPicker.js");
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const targets = [
+      { id: "r1", kind: "response" as const, label: "Full response", preview: "full", text: "full" },
+      { id: "c1", kind: "code" as const, label: "Code block 1", preview: "code", text: "code" },
+    ];
+    const tty = await renderTty(React.createElement(CopyPicker, { targets, instanceKey: 1, onSelect, onClose }), {
+      columns: 70,
+      rows: 12,
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("1. Full response"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b[49u\u001b[50u\u001b[13u\u001b[27u");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(targets[0]);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.rerender(React.createElement(CopyPicker, { targets, instanceKey: 2, onSelect, onClose }));
+    });
+    await act(async () => {
+      tty.stdin.write("\u001b[13u\u001b[50u");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith(targets[0]);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.rerender(React.createElement(CopyPicker, { targets, instanceKey: 3, onSelect, onClose }));
+    });
+    await act(async () => {
+      tty.stdin.write("\u001b[27u\u001b[49u");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+
+    await tty.unmount();
+  });
 });
 
 describe("permission modal in short terminals", () => {

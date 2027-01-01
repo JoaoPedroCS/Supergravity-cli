@@ -1,7 +1,8 @@
-import React from "react";
+import React, { useLayoutEffect, useRef } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
 import type { CopyTarget } from "./copy-targets.js";
 import type { KeyHint } from "./KeyHints.js";
+import { isEnterReleaseSequence } from "./prompt-keys.js";
 import { KEYS } from "./shortcuts.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { parseHotkeyDigit } from "./windowed-list.js";
@@ -12,6 +13,7 @@ export const DEFAULT_MAX_VISIBLE_COPY_TARGETS = 8;
 export interface CopyPickerProps {
   targets: readonly CopyTarget[];
   maxHeightRows?: number;
+  instanceKey?: unknown;
   onSelect: (target: CopyTarget) => void;
   onClose: () => void;
 }
@@ -23,7 +25,13 @@ const COPY_PICKER_HINTS: readonly KeyHint[] = [
   { keys: KEYS.esc, action: "close" },
 ];
 
-export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPickerProps): React.JSX.Element {
+export function CopyPicker({
+  targets,
+  maxHeightRows,
+  instanceKey,
+  onSelect,
+  onClose,
+}: CopyPickerProps): React.JSX.Element {
   const condensed = maxHeightRows !== undefined && maxHeightRows <= 16;
   const budget = Number.isFinite(maxHeightRows) ? Math.max(1, Math.floor(maxHeightRows!)) : undefined;
   const chromeRows = condensed ? 2 : 6;
@@ -32,6 +40,27 @@ export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPi
     budget === undefined ? DEFAULT_MAX_VISIBLE_COPY_TARGETS : Math.max(1, budget - chromeRows),
   );
   const { accent } = useTheme();
+  const consumedRef = useRef(false);
+  const lastInstanceKeyRef = useRef(instanceKey);
+  useLayoutEffect(() => {
+    if (!Object.is(lastInstanceKeyRef.current, instanceKey)) {
+      lastInstanceKeyRef.current = instanceKey;
+      consumedRef.current = false;
+    }
+  }, [instanceKey]);
+
+  const selectOnce = (target: CopyTarget): void => {
+    if (consumedRef.current) return;
+    consumedRef.current = true;
+    onSelect(target);
+  };
+
+  const closeOnce = (): void => {
+    if (consumedRef.current) return;
+    consumedRef.current = true;
+    onClose();
+  };
+
   const nav = useWindowedList({
     itemCount: targets.length,
     maxVisible,
@@ -39,15 +68,15 @@ export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPi
     listen: false,
     onSelect: (index) => {
       const target = targets[index];
-      if (target) onSelect(target);
+      if (target) selectOnce(target);
     },
-    onCancel: onClose,
+    onCancel: closeOnce,
   });
 
   usePaste(() => {});
 
   useInput((input, key) => {
-    if (key.eventType === "release") {
+    if (consumedRef.current || key.eventType === "release" || isEnterReleaseSequence(input)) {
       return;
     }
     const digitOffset = parseHotkeyDigit(input, key);
@@ -59,7 +88,7 @@ export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPi
         const target = targets[targetIndex];
         if (target) {
           nav.select(targetIndex);
-          onSelect(target);
+          selectOnce(target);
         }
       }
       return;
