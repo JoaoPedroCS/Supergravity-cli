@@ -227,7 +227,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - System lines and notices → CS "system lines"
 - Styled table grid and card wrapping, links, copy and virtual rows at resize → CS "searches visible table cards", CS "keeps rendered, selected and virtual table rows", CS "keeps styled segments"
 - Multiline string state, block comments and language aliases → CS "tokenizes", CS "keeps multiline syntax state"
-- Live thought and tool timers, reduced motion, completion and replay → CS "shows elapsed time on live tools", SS "timestamps live tool starts once", SS "late subagent tool_call_update"
+- Live thought and tool timers, whole-second tool updates, reduced motion, completion and replay → CS "shows elapsed time on live tools", SS "timestamps live tool starts once", SS "late subagent tool_call_update"
 - Markdown: fences, inline spans, setext, rules, task lists, quote rail, GFM tables/cards, width/no-throw property → CS "parses CommonMark fences"; CS "parses nested inline spans"; CS "turns only a finished underline"; CS "renders rules, task lists"; CS "draws block quotes"; CS "lays out GFM tables"; CS "stacks a table as cards"; CS "renders generated Markdown without throwing"
 - OSC 8 links with mismatched hosts revealed, bare URLs, decoded relative `file://` paths → CS "renders markdown links as OSC 8"; CS "links bare URLs"
 - Syntax highlighting; `── lang ──` header → CS "syntax highlighting, inline markdown"; CS "code block language header"

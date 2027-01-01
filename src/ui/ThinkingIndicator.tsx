@@ -1,11 +1,11 @@
 import React from "react";
 import { Text } from "ink";
-import { sharedAnimationClock, useAnimationTick, type AnimationClock } from "./animation-clock.js";
+import { elapsedSeconds, sharedAnimationClock, useAnimationTick, type AnimationClock } from "./animation-clock.js";
 import { shimmerColorAt, shimmerStrengthForEffort } from "./EffortShimmer.js";
 import { useTheme } from "./theme.js";
 
 export function elapsedText(startedAt: number) {
-  return Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) + "s";
+  return elapsedSeconds(startedAt) + "s";
 }
 export const THINKING_GLYPHS: readonly string[] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -24,7 +24,7 @@ export function ThinkingIndicator({
 }: ThinkingIndicatorProps): React.JSX.Element {
   const theme = useTheme();
   const shouldAnimate = active && clock.isEnabled() && theme.colorMode !== "none";
-  const tick = useAnimationTick(shouldAnimate || (active && startedAt !== undefined), clock, startedAt !== undefined);
+  const tick = useAnimationTick(active && theme.colorMode !== "none", clock, active ? startedAt : undefined);
   if (active && startedAt !== undefined) label += " " + elapsedText(startedAt);
 
   if (!shouldAnimate) {

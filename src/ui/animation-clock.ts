@@ -98,7 +98,13 @@ export function setReducedMotion(reduced: boolean): void {
   sharedAnimationClock.sync();
 }
 
-export function useAnimationTick(active: boolean, clock: AnimationClock = sharedAnimationClock, timed = false): number {
+export function useAnimationTick(
+  animate: boolean,
+  clock: AnimationClock = sharedAnimationClock,
+  startedAt?: number,
+): number {
+  const timed = startedAt !== undefined;
+  const active = animate || timed;
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       if (!active) {
@@ -110,9 +116,13 @@ export function useAnimationTick(active: boolean, clock: AnimationClock = shared
   );
 
   const getSnapshot = useCallback(
-    () => (active && (timed || clock.isEnabled()) ? clock.getTick() : 0),
-    [clock, active, timed],
+    () => (animate && clock.isEnabled() ? clock.getTick() : startedAt === undefined ? 0 : elapsedSeconds(startedAt)),
+    [clock, animate, startedAt],
   );
 
   return useSyncExternalStore(subscribe, getSnapshot, () => 0);
+}
+
+export function elapsedSeconds(startedAt: number) {
+  return Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
 }

@@ -2146,11 +2146,18 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
       vi.setSystemTime(12000);
       let reducedMotion = colorMode === "none";
       const clock = new AnimationClock({ intervalMs: 100, enabled: () => !reducedMotion });
+      const readTool = vi.fn();
       const view = (active: boolean) => (
         <ThemeProvider modelId="gemini-4-neon" colorMode={colorMode}>
           <ThinkingIndicator active={active} startedAt={9000} clock={clock} />
           <ToolCallPill
-            toolCall={tool("reading", { startedAt: 10000, status: active ? "pending" : "completed" })}
+            toolCall={{
+              ...tool("reading", { status: active ? "pending" : "completed" }),
+              get startedAt() {
+                readTool();
+                return 10000;
+              },
+            }}
             width={80}
             fileIcons="unicode"
             chatDetail="detailed"
@@ -2162,7 +2169,12 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
       expect(stripAnsi(frameOf(inst))).toContain("3s");
       expect(stripAnsi(frameOf(inst))).toContain("2s");
       await act(async () => {
-        vi.advanceTimersByTime(2000);
+        readTool.mockClear();
+        vi.advanceTimersByTime(500);
+      });
+      expect(readTool).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
       });
       expect(stripAnsi(frameOf(inst))).toContain("5s");
       reducedMotion = true;

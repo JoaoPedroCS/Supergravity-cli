@@ -447,7 +447,7 @@ export const ToolCallPill = memo(function ToolCallPill({
 }): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
   const outcome = toolCallOutcome(toolCall);
-  useAnimationTick(toolCall.startedAt !== undefined && (outcome === "running" || outcome === "pending"), clock, true);
+  useAnimationTick(false, clock, outcome === "running" || outcome === "pending" ? toolCall.startedAt : undefined);
   const row = toolRowModel(toolCall, width, {
     workspaceRoot,
     fileIcons,
