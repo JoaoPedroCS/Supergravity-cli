@@ -14,7 +14,12 @@ export type Overlay =
   | { kind: "restart_confirm"; activeTurnCount: number }
   | { kind: "setup"; firstLaunch: boolean }
   | { kind: "settings"; tab: SettingsTab }
-  | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string }
+  | {
+      kind: "sessions";
+      focus: "open" | "resume";
+      resumeFilter?: string;
+      startup?: import("../../engine/launch-session.js").PickerLaunch;
+    }
   | { kind: "tool_view"; target: ToolViewTarget }
   | { kind: "diff" };
 

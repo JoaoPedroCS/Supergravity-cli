@@ -68,6 +68,7 @@ export interface AppProps {
   statsStore?: LocalStatsStore;
   appVersion?: string;
   agyVersion?: string;
+  startup?: import("../engine/launch-session.js").StartupIntent;
   startupWarning?: string;
   internalErrors?: InternalErrorChannel;
   terminalModes?: TerminalModes;

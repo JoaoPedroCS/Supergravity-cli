@@ -80,6 +80,8 @@ const LazySessionsOverlay = React.lazy(() =>
 );
 
 export interface OverlayHandlers {
+  isCurrentOverlay?: (id: number) => boolean;
+  onSubmitPrompt?: (text: string) => void;
   onClose: () => void;
   onSelectModelAndEffort: (modelId: string, effort?: string) => void | Promise<void>;
   onSelectCustomOrchestrator: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
@@ -203,6 +205,9 @@ function OverlayHostContent({
           rows={sessionsRows}
           focus={overlay.focus}
           resumeFilter={overlay.resumeFilter}
+          startup={overlay.startup}
+          isCurrent={() => handlers.isCurrentOverlay?.(overlay.instanceId) ?? true}
+          onSubmitPrompt={handlers.onSubmitPrompt}
           agyVersion={agyVersion}
           accountTier={accountTier}
           quotaState={quotaState}

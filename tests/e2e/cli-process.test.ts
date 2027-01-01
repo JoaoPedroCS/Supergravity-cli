@@ -431,6 +431,16 @@ describe("CLI real subprocess & terminal contract", () => {
         stdout: /^$/,
         stderr: /--cwd: the current folder no longer exists; use an absolute path/,
       },
+      ...[
+        ["-r", "-c"],
+        ["-r", "--resume"],
+        ["--model", "--mode"],
+        ["--mode", "x", "--mode=y"],
+        ["--effort"],
+        ["one", "two"],
+        ["--", "one", "two"],
+        ["--isloated", "x"],
+      ].map((args) => ({ row: args.join(" "), argv: () => args, code: 2, stdout: /^$/, stderr: /--help/ })),
       { row: "an unknown option", argv: () => ["--bogus"], code: 2, stdout: /^$/, stderr: /unknown option.*--bogus/ },
       {
         row: "no arguments, not a TTY",
@@ -644,7 +654,7 @@ describe("CLI real subprocess & terminal contract", () => {
     [["--help"], { help: true }],
     [["-v"], { version: true }],
     [["--version"], { version: true }],
-    [["--isloated", "x", "--debug"], { debug: true, unknown: ["--isloated", "x"] }],
+    [["--isloated", "x", "--debug"], { debug: true, unknown: ["--isloated"], prompt: "x" }],
     [["--cwd", "x"], { cwd: "x" }],
     [["--cwd=x"], { cwd: "x" }],
     [["--cwd=-x"], { cwd: "-x" }],
@@ -658,13 +668,18 @@ describe("CLI real subprocess & terminal contract", () => {
     [["--cwd", "-x"], { unknown: ["-x"], problems: ["option '--cwd' needs a folder"] }],
     [["--cwd", "a", "--cwd", "b"], { cwd: "a", problems: ["option '--cwd' was given more than once"] }],
     [["--cwd", "a", "--cwd=b", "--cwd=c"], { cwd: "a", problems: ["option '--cwd' was given more than once"] }],
-    [["--"], { unknown: ["--"] }],
+    [["--"], {}],
+    [["-r", "--", "--literal"], { resume: "", prompt: "--literal" }],
+    [
+      ["--continue", "--model", "a", "--effort", "high", "--mode", "plan", " hello "],
+      { continue: true, modelId: "a", effort: "high", modeId: "plan", prompt: " hello " },
+    ],
     [["--debug=1"], { unknown: ["--debug=1"] }],
     [["-hv"], { unknown: ["-hv"] }],
     [["doctor"], { doctor: true }],
     [["doctor", "--help"], { doctor: true, help: true }],
     [["doctor", "--bogus"], { doctor: true, unknown: ["--bogus"] }],
-    [["--debug", "doctor"], { debug: true, unknown: ["doctor"] }],
+    [["--debug", "doctor"], { debug: true, prompt: "doctor" }],
   ])("parseCliFlags(%j)", (argv, expected) => {
     expect(parseCliFlags(argv)).toEqual({
       doctor: false,
@@ -3734,7 +3749,8 @@ setInterval(() => {}, 10000);
     const events: string[] = [];
     fs.mkdirSync(path.join(stateDir, "supergravity"));
     fs.writeFileSync(path.join(stateDir, "supergravity", "config.json"), "{}");
-    let capturedStore!: SessionStore;
+    const meta = createLocalSessionMetaStore(path.join(stateDir, "supergravity", "sessions.json"));
+    meta.setSessionTitleOverride(sid("s-1"), `evil\u001b]0;pwned\u0007\u001b[?1049h${"x".repeat(200)}`);
 
     const stdout = Object.assign(new PassThrough(), {
       isTTY: true,
@@ -3758,7 +3774,10 @@ setInterval(() => {}, 10000);
     stdout.on("data", (chunk: Buffer) => {
       if (chunk.toString().includes("\x1b]11;?")) stdin.write("early\x1b]11;rgb:ffff/");
     });
-    const server = new FakeAgyServer();
+    const server = new FakeAgyServer({
+      onSessionPrompt: (msg, child) =>
+        child.respond(msg.id!, { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 200 } }),
+    });
     const quotaState = {
       enabled: true,
       loading: false,
@@ -3776,7 +3795,7 @@ setInterval(() => {}, 10000);
     } as unknown as QuotaManager;
 
     const done = main(
-      [],
+      ["--", "  hi  "],
       { XDG_STATE_HOME: stateDir },
       {
         resolveWorkspaceRoot: async () => {
@@ -3785,7 +3804,7 @@ setInterval(() => {}, 10000);
         },
         createClient: (options) => {
           void backgroundRestored.promise.then(() => stdin.write("ffff/ffff\x07keys"));
-          capturedStore = options.store;
+
           const c = new AcpClient({
             ...options,
             spawnFn: server.spawnFn,
@@ -3798,6 +3817,7 @@ setInterval(() => {}, 10000);
           };
           return c;
         },
+        localMetaStore: meta,
         quotaManager: quota,
         stdin,
         stdout: stdout as unknown as NodeJS.WriteStream,
@@ -3820,21 +3840,11 @@ setInterval(() => {}, 10000);
     await vi.waitFor(() => expect(stripVTControlCharacters(written)).toContain("earlykeys"));
     stdin.write("\x15");
 
-    capturedStore.beginTurn(sid("s-1"), "hi");
-    capturedStore.completeTurn(sid("s-1"), "end_turn", {
-      inputTokens: 100,
-      outputTokens: 200,
-    });
     await vi.waitFor(() => expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1));
-
-    capturedStore.beginTurn(sid("s-1"), "bye");
-    capturedStore.completeTurn(sid("s-1"), "end_turn", {
-      inputTokens: 50,
-      outputTokens: 60,
-    });
-
-    capturedStore.setSessionLocalTitle(sid("s-1"), `evil\u001b]0;pwned\u0007\u001b[?1049h${"x".repeat(200)}`);
-
+    expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["  hi  "]);
+    stdin.write("bye");
+    stdin.write("\r");
+    await vi.waitFor(() => expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["  hi  ", "bye"]));
     stdin.write("\u0003");
     await vi.waitFor(() => expect(stripVTControlCharacters(written)).toMatch(/Press Ctrl\+C again/));
     stdin.write("\u0003");
@@ -3846,7 +3856,7 @@ setInterval(() => {}, 10000);
     expect(written).toContain("\u001b[?1049l");
     expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(written.lastIndexOf("\u001b[?1049l"));
     const afterExit = written.slice(written.lastIndexOf("\u001b[?1049l"));
-    expect(afterExit).toContain("/resume");
+    expect(afterExit).toContain("sgy -r s-1");
     expect(afterExit).not.toContain("\u001b]");
     expect(afterExit).not.toContain("\u001b[?1049h");
     expect(afterExit).not.toContain("x".repeat(100));
@@ -5245,6 +5255,86 @@ describe("bootstrapEngine lifecycle", () => {
       subscribe: () => () => {},
     }) as unknown as QuotaManager;
 
+  it.each([
+    { argv: ["-c"], want: "abc" },
+    { argv: ["-r", "abc"], want: "abc" },
+    { argv: ["--resume", "abc-"], want: "abc-old" },
+    { argv: ["-r", "ab"], want: null },
+    { argv: ["-r", "missing"], want: null },
+    { argv: ["-r"], want: null },
+    { argv: ["-r", "custom"], want: "abc-old" },
+    { argv: ["-r", "nested"], want: "other" },
+    { argv: ["-r", "failure"], want: null },
+  ])("launches $argv using scoped listed recency and saved settings", async ({ argv, want }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-launch-"));
+    tempDirs.push(dir);
+    const root = wsRoot("/repo/root");
+    const localMetaStore = createLocalSessionMetaStore(path.join(dir, "meta.json"));
+    localMetaStore.setSessionMeta(sid("abc-old"), { pinned: true, title: "custom" });
+    localMetaStore.setSessionMeta(sid("builder"), { role: "builder" });
+    localMetaStore.setSessionMeta(sid("archive"), { archived: true });
+    const openSessionsStore = createLocalOpenSessionsStore(path.join(dir, "open.json"));
+    for (const id of ["stale", "abc", "other"])
+      openSessionsStore.upsert(root, {
+        sessionId: sid(id),
+        cwd: absPath(id === "other" ? "/outside" : "/repo/root/saved"),
+        modeId: "plan",
+      });
+    const server = new FakeAgyServer({
+      onSessionList: (msg, child) =>
+        child.respond(msg.id!, {
+          sessions: ["outside", "archive", "builder", "other", "abc-old", "abc", "failure", "bad\nid"].map(
+            (sessionId, index) => ({
+              sessionId,
+              cwd: sessionId === "outside" ? "/other" : sessionId === "other" ? "/repo/root/nested" : "/repo/root",
+              updatedAt:
+                index < 3 || index === 7 ? "2026-05-01" : sessionId === "abc-old" ? "2025-01-01" : "2026-01-01",
+            }),
+          ),
+        }),
+      onSessionLoad: (msg, child) =>
+        msg.params?.sessionId === "failure"
+          ? child.respondError(msg.id!, -32000, "load refused")
+          : child.respond(msg.id!, defaultSessionNewPayload(String(msg.params?.sessionId))),
+    });
+    const result = await bootstrapEngine(
+      parseCliFlags([...argv, "--effort", "invalid", "--mode", "default", "--", " hello "]),
+      {
+        launchDir: root,
+        env: { XDG_STATE_HOME: dir },
+        localMetaStore,
+        openSessionsStore,
+        resolveWorkspaceRoot: async () => root,
+        quotaManager: makeQuotaStub(),
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
+      },
+    );
+    if (!result.ok) throw new Error(result.error);
+    try {
+      const { engine } = result;
+      expect(engine.store.getActiveSessionId()).toBe(want);
+      expect(engine.startup?.prompt).toBe(" hello ");
+      expect(server.requests.some((r) => r.method === "session/new" || r.method === "session/prompt")).toBe(false);
+      if (want) {
+        expect(engine.startupWarning).toMatch(/invalid/);
+        expect(server.requests.find((r) => r.method === "session/load")?.params.cwd).toBe(
+          want === "abc" ? "/repo/root/saved" : want === "other" ? "/repo/root/nested" : "/repo/root",
+        );
+        expect(
+          server.requests.filter((r) => r.method === "session/set_config_option").map((r) => r.params.value),
+        ).toEqual(want === "abc" ? ["plan", "default"] : []);
+      } else {
+        expect(engine.sessionId).toBeUndefined();
+        expect(engine.startup).toMatchObject({ filter: argv[1] ?? "" });
+        if (argv[1] === "failure")
+          expect(engine.startup).toMatchObject({ error: expect.stringContaining("load refused") });
+      }
+    } finally {
+      await result.engine.stop();
+      expect(server.invariantErrors).toEqual([]);
+    }
+  });
   it.each([
     {
       row: "resolveLaunchFolders separates launchFolder and workspaceRoot",

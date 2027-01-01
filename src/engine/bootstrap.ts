@@ -32,9 +32,13 @@ import { migrateLegacyStateDir, resolveStateDir } from "../store/state-dir.js";
 import { DEFAULT_STATE_FLUSH_TIMEOUT_MS } from "../store/state-file.js";
 import { errorMessage } from "../util/guards.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
-import { createSessionWithDefaults, formatSessionWarnings, newSessionDefaultsFromConfig } from "./new-session.js";
+import { launchSession, type StartupIntent } from "./launch-session.js";
+import { formatSessionWarnings, newSessionDefaultsFromConfig } from "./new-session.js";
 
-export type EngineBootstrapFlags = Pick<CliFlags, "isolated" | "debug" | "cwd">;
+export type EngineBootstrapFlags = Pick<
+  CliFlags,
+  "isolated" | "debug" | "cwd" | "continue" | "resume" | "modelId" | "modeId" | "effort" | "prompt"
+>;
 
 export type EngineClient = Pick<
   AcpClient,
@@ -100,12 +104,16 @@ export interface EngineBootstrapDeps {
   diagnostics?: EngineBootstrapDiagnostics;
 }
 
-export interface BootstrappedEngine extends EngineTeardown {
+export interface BootstrappedEngine extends InteractiveEngine {
+  sessionId: SessionId;
+}
+export interface InteractiveEngine extends EngineTeardown {
+  startup?: StartupIntent;
   store: SessionStore;
   client: EngineClient;
   workspaceRoot: WorkspaceRoot;
   launchFolder: AbsolutePath;
-  sessionId: SessionId;
+  sessionId?: SessionId;
   warnings: string[];
   startupWarning?: string;
   quotaManager: QuotaManager;
@@ -391,10 +399,16 @@ function createEngineTeardown(
   return { stop, stopSync, hasAsyncWork, drainRollback };
 }
 
+type InteractiveResult = { ok: true; engine: InteractiveEngine } | { ok: false; error: string };
+export function bootstrapEngine(
+  flags: EngineBootstrapFlags & { resume?: never; continue?: never },
+  deps?: EngineBootstrapDeps,
+): Promise<EngineBootstrapResult>;
+export function bootstrapEngine(flags: EngineBootstrapFlags, deps?: EngineBootstrapDeps): Promise<InteractiveResult>;
 export async function bootstrapEngine(
   flags: EngineBootstrapFlags,
   deps: EngineBootstrapDeps = {},
-): Promise<EngineBootstrapResult> {
+): Promise<InteractiveResult> {
   const env = deps.env ?? process.env;
   const childEnv = deps.env ? mergeEnv(process.env, deps.env, process.platform) : undefined;
   const signal = deps.signal;
@@ -701,20 +715,20 @@ export async function bootstrapEngine(
     const folders = await runAsyncStep(() => awaitBranch(foldersPromise, false));
     throwIfCancelled();
 
-    const { sessionId, warnings } = await runAsyncStep(() =>
-      createSessionWithDefaults(
+    const { sessionId, warnings, startup } = await runAsyncStep(() =>
+      launchSession(
         client,
         store,
-        folders.sessionFolder,
+        folders,
+        openSessionsStore,
+        flags,
         newSessionDefaultsFromConfig(localConfigStore.get()),
-        { signal: cancelAbort.signal },
+        cancelAbort.signal,
       ),
     );
     throwIfCancelled();
-
-    store.setActiveSession(sessionId);
+    if (sessionId) store.setActiveSession(sessionId);
     throwIfCancelled();
-
     const startupWarning = formatSessionWarnings(warnings);
     return {
       ok: true,
@@ -723,7 +737,8 @@ export async function bootstrapEngine(
         client,
         workspaceRoot: folders.projectRoot,
         launchFolder: folders.sessionFolder,
-        sessionId,
+        ...(sessionId ? { sessionId } : {}),
+        ...(startup ? { startup } : {}),
         warnings,
         ...(startupWarning ? { startupWarning } : {}),
         quotaManager,

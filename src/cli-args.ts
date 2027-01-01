@@ -4,6 +4,12 @@ import { stripTerminalControls } from "./util/terminal-text.js";
 import { resolveUserPath } from "./util/workspace-path.js";
 
 export interface CliFlags {
+  continue?: boolean;
+  resume?: string;
+  prompt?: string;
+  modelId?: string;
+  effort?: string;
+  modeId?: string;
   doctor: boolean;
   isolated: boolean;
   debug: boolean;
@@ -38,6 +44,16 @@ export function parseCliFlags(argv: string[]): CliFlags {
     unknown: [],
     problems: [],
   };
+  const seen = new Set<string>();
+  const duplicate = (name: string) => {
+    if (seen.has(name)) {
+      flags.problems.push("option '" + name + "' was given more than once");
+      return true;
+    }
+    seen.add(name);
+    return false;
+  };
+  let literal = false;
   let cwdCount = 0;
   const takeCwd = (value: string): void => {
     cwdCount += 1;
@@ -49,7 +65,38 @@ export function parseCliFlags(argv: string[]): CliFlags {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (i === 0 && arg === "doctor") {
+    if (!literal && arg === "--") {
+      literal = true;
+      continue;
+    }
+    if (literal || (!arg.startsWith("-") && !(i === 0 && arg === "doctor"))) {
+      if (flags.prompt !== undefined || flags.doctor) flags.problems.push("unexpected extra positional argument");
+      else flags.prompt = arg;
+      continue;
+    }
+    if (arg === "-c" || arg === "--continue") {
+      duplicate("--continue");
+      flags.continue = true;
+    } else if (arg === "-r" || arg === "--resume" || arg.startsWith("--resume=")) {
+      duplicate("--resume");
+      const next = argv[i + 1];
+      flags.resume = arg.startsWith("--resume=")
+        ? arg.slice(9)
+        : next !== undefined && !next.startsWith("-")
+          ? argv[++i]!
+          : "";
+    } else if (/^--(model|mode|effort)(=|$)/.test(arg)) {
+      const name = arg.split("=")[0]!;
+      const next = argv[i + 1];
+      const value = arg.includes("=")
+        ? arg.slice(name.length + 1)
+        : next !== undefined && !next.startsWith("-")
+          ? argv[++i]!
+          : "";
+      if (duplicate(name)) continue;
+      if (!value.trim()) flags.problems.push("option '" + name + "' needs a value");
+      else flags[name === "--model" ? "modelId" : name === "--mode" ? "modeId" : "effort"] = value;
+    } else if (i === 0 && arg === "doctor") {
       flags.doctor = true;
     } else if (arg === "--cwd") {
       const next = argv[i + 1];
@@ -63,6 +110,10 @@ export function parseCliFlags(argv: string[]): CliFlags {
     } else if (arg.startsWith("--cwd=")) {
       takeCwd(arg.slice("--cwd=".length));
     } else if (BOOLEAN_FLAGS.has(arg)) {
+      duplicate(
+        ({ "-h": "--help", "-v": "--version", "--process-per-session": "--isolated" } as Record<string, string>)[arg] ??
+          arg,
+      );
       if (arg === "--isolated" || arg === "--process-per-session") flags.isolated = true;
       else if (arg === "--debug") flags.debug = true;
       else if (arg === "--no-mouse") flags.noMouse = true;
@@ -72,6 +123,9 @@ export function parseCliFlags(argv: string[]): CliFlags {
       flags.unknown.push(arg);
     }
   }
+  if (flags.continue && flags.resume !== undefined) flags.problems.push("--continue conflicts with --resume");
+  if (flags.doctor && (flags.continue || flags.resume !== undefined || flags.modelId || flags.effort || flags.modeId))
+    flags.problems.push("doctor does not accept session options");
   if (cwdCount > 1) flags.problems.push("option '--cwd' was given more than once");
   return flags;
 }

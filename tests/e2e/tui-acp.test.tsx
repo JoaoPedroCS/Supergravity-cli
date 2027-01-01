@@ -2436,6 +2436,102 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       };
     }
 
+    it("waits for setup, retries a failed picker load and submits the startup prompt once", async () => {
+      let attempts = 0;
+      const startup = { filter: "", overrides: { modeId: "plan" }, prompt: "  hello  " };
+      const { instance, server, client, store } = await mountRealApp(
+        {
+          ...resumeHandlers(),
+          onSessionLoad: (msg, child) => {
+            if (!attempts++) child.respondError(msg.id!, -32000, "retry load");
+            else child.respond(msg.id!, defaultSessionNewPayload("past-in"));
+          },
+        },
+        { startup, firstLaunch: true, localConfigStore: createInMemoryConfigStore({}) },
+        { createInitial: false },
+      );
+      const frame = () => instance.lastFrame() ?? "";
+      await waitForFrame(frame, (f) => /Esc.*skip/.test(f));
+      expect(server.requests.some((r) => r.method === "session/list")).toBe(false);
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => f.includes("Old chat"));
+      await writeKeys(instance, ["\r\r"]);
+      await waitForFrame(frame, (f) => f.includes("retry load"));
+      expect(server.prompts).toEqual([]);
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(frame, (f) => f.includes("Old chat"));
+      await writeKeys(instance, ["\r\r"]);
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
+      expect(server.prompts[0]).toMatchObject({ sessionId: "past-in", prompt: [{ text: "  hello  " }] });
+      expect(server.requests.filter((r) => r.method.startsWith("session/")).map((r) => r.method)).toEqual([
+        "session/list",
+        "session/load",
+        "session/list",
+        "session/load",
+        "session/set_config_option",
+        "session/prompt",
+      ]);
+      await act(async () => {
+        instance.rerender(
+          <App
+            key="remount"
+            startup={startup}
+            store={store}
+            client={client}
+            workspaceRoot={wsRoot("/workspace/app")}
+          />,
+        );
+      });
+      await waitForFrame(frame, (f) => f.includes("Ctx:"));
+      expect(server.prompts).toHaveLength(1);
+    });
+    it("drops a cancelled resume intent while another session takes ownership", async () => {
+      let release = () => {};
+      const { instance, server, store } = await mountRealApp(
+        {
+          ...resumeHandlers(),
+          onSessionLoad: (msg, child) => {
+            release = () => child.respond(msg.id!, defaultSessionNewPayload("past-in"));
+          },
+        },
+        { startup: { filter: "", overrides: { modeId: "plan" }, prompt: "never send" } },
+        { createInitial: false },
+      );
+      const frame = () => instance.lastFrame() ?? "";
+      await waitForFrame(frame, (f) => f.includes("Old chat"));
+      await writeKeys(instance, ["\r"]);
+      await waitForFast(() => expect(server.requests.some((r) => r.method === "session/load")).toBe(true));
+      await pressEsc(instance.stdin);
+      await typeAndSubmit(instance, "/new");
+      await waitForFast(() => expect(store.getActiveSessionId()).toBe("s-1"));
+      await act(async () => {
+        release();
+        await flushMicrotasks();
+      });
+      await waitForFast(() => expect(store.getSession(sid("past-in"))?.modelId).toBeTruthy());
+      expect(store.getActiveSessionId()).toBe("s-1");
+      expect(server.prompts).toEqual([]);
+      expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
+    });
+    it.each(["/unknown-local", " ordinary  "])("consumes startup %s once across remounts", async (prompt) => {
+      const startup = { sessionId: sid("s-1"), prompt };
+      const { instance, store, client, server } = await mountRealApp({}, { startup });
+      const frame = () => instance.lastFrame() ?? "";
+      await waitForFrame(frame, (f) => f.includes(prompt.startsWith("/") ? "Unknown command" : "ordinary"));
+      await act(async () => {
+        instance.rerender(
+          <App
+            key="remount"
+            startup={startup}
+            store={store}
+            client={client}
+            workspaceRoot={wsRoot("/workspace/app")}
+          />,
+        );
+      });
+      await waitForFrame(frame, (f) => f.includes("Ctx:"));
+      expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(prompt.startsWith("/") ? [] : [prompt]);
+    });
     it("shows every warning when saved session settings fail to restore", async () => {
       const { instance, store } = await mountRealApp({
         ...resumeHandlers(),

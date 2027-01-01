@@ -26,6 +26,8 @@ import {
   restoreSessionSettings,
 } from "../new-session.js";
 import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
+import { loadResume, type PickerLaunch } from "../../engine/launch-session.js";
+import { formatSessionWarnings } from "../../engine/new-session.js";
 import { type ResumeListState, ResumePicker } from "../ResumePicker.js";
 import { type SessionPreviewInfo, SessionSwitcher } from "../SessionSwitcher.js";
 import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
@@ -53,6 +55,9 @@ export interface SessionsOverlayProps {
   rows: number;
   focus?: "open" | "resume";
   resumeFilter?: string;
+  startup?: PickerLaunch;
+  isCurrent?: () => boolean;
+  onSubmitPrompt?: (text: string) => void;
   agyVersion?: string | undefined;
   accountTier?: AccountTier | null;
   quotaState?: QuotaViewState | null;
@@ -87,6 +92,9 @@ export function SessionsOverlay({
   rows,
   focus = "open",
   resumeFilter,
+  startup,
+  isCurrent,
+  onSubmitPrompt,
   agyVersion,
   accountTier,
   quotaState,
@@ -133,6 +141,7 @@ export function SessionsOverlay({
     setResumeListState(next);
   }, []);
   const mountedRef = useRef(true);
+  const resumeAbort = useRef<AbortController | null>(null);
   const listRequestSeqRef = useRef(0);
 
   const refreshPastSessions = useCallback(async () => {
@@ -163,13 +172,15 @@ export function SessionsOverlay({
   useEffect(() => {
     mountedRef.current = true;
     if (focus === "resume") {
-      void refreshPastSessions();
+      if (startup?.error) updateResumeListState({ kind: "error", message: startup.error });
+      else void refreshPastSessions();
     }
     return () => {
+      resumeAbort.current?.abort();
       mountedRef.current = false;
       listRequestSeqRef.current += 1;
     };
-  }, [refreshPastSessions, focus]);
+  }, [refreshPastSessions, focus, startup, updateResumeListState]);
 
   const loadedIds = useMemo(() => new Set(badges.map((badge) => badge.sessionId)), [badges]);
   const unloadedSessions = useMemo(
@@ -482,27 +493,51 @@ export function SessionsOverlay({
     orchestratorConfig,
   ]);
 
-  const handleResumeSession = useCallback(
-    (sessionId: SessionId, cwd: AbsolutePath) => {
-      onClose();
-      // Read before loading: replayed config updates must not change what is restored.
-      const saved = store.getSessionLocalMeta(sessionId);
-      void client
-        .loadSession(sessionId, cwd)
-        .then(async () => {
-          const warnings = await restoreSessionSettings(client, store, sessionId, saved);
-          store.setActiveSession(sessionId);
-          if (warnings.length > 0) {
-            onError(warnings.join(" · "));
-          }
-        })
-        .catch((error) => {
-          onError(`Failed to resume session: ${errorMessage(error)}`);
-        });
-    },
-    [client, store, onClose, onError],
-  );
-
+  React.useLayoutEffect(() => {
+    if (focus !== "resume") return;
+    const owner = store.getActiveSessionId();
+    const unsubscribe = store.subscribeActive(() => {
+      if (store.getActiveSessionId() !== owner && resumeAbort.current) {
+        resumeAbort.current.abort();
+        resumeAbort.current = null;
+        if (isCurrent?.() !== false) onClose();
+      }
+    });
+    return unsubscribe;
+  }, [focus, store, isCurrent, onClose]);
+  const handleResumeSession = (sessionId: SessionId, cwd: AbsolutePath) => {
+    if (resumeAbort.current || isCurrent?.() === false) return;
+    const abort = new AbortController();
+    resumeAbort.current = abort;
+    const owner = store.getActiveSessionId();
+    const current = () =>
+      mountedRef.current && !abort.signal.aborted && isCurrent?.() !== false && store.getActiveSessionId() === owner;
+    updateResumeListState({ kind: "loading" });
+    void loadResume(
+      client,
+      store,
+      { sessionId, cwd },
+      workspaceRoot,
+      persistedSessions,
+      startup?.overrides,
+      abort.signal,
+      current,
+    )
+      .then((warnings) => {
+        if (!current() || !store.getSession(sessionId)) return;
+        resumeAbort.current = null;
+        onClose();
+        store.setActiveSession(sessionId);
+        if (startup?.prompt && store.getActiveSessionId() === sessionId) onSubmitPrompt?.(startup.prompt);
+        const warning = formatSessionWarnings(warnings);
+        if (warning) onError(warning);
+      })
+      .catch((error) => {
+        if (!current()) return;
+        resumeAbort.current = null;
+        updateResumeListState({ kind: "error", message: errorMessage(error) });
+      });
+  };
   const handleCancelSession = useCallback(
     (sessionId: SessionId) => {
       if (!store.getSession(sessionId)) {
@@ -544,7 +579,10 @@ export function SessionsOverlay({
           onOrganize={(id, patch) => store.setSessionMetaBatch(id, patch)}
           onResume={handleResumeSession}
           onRetry={handleRetryPastSessions}
-          onClose={onClose}
+          onClose={() => {
+            resumeAbort.current?.abort();
+            onClose();
+          }}
         />
       </ThemeProvider>
     );
