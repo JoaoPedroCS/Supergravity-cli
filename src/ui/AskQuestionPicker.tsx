@@ -1,5 +1,5 @@
 import React, { useImperativeHandle, useRef, useState } from "react";
-import { Box, Text, useInput, type Key } from "ink";
+import { Box, Text, useInput, usePaste, type Key } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
 import type { KeyHint } from "./KeyHints.js";
@@ -199,6 +199,12 @@ function AskQuestionStep({
     }
   };
 
+  usePaste((text) => {
+    if (readDraft().editing) {
+      otherInput.insertText(text);
+    }
+  });
+
   useInput((input, key) => {
     const typed = splitTrailingEnter(input);
     if (typed !== null) edit(typed, key, false);
@@ -368,6 +374,7 @@ function AskQuestionPickerBody({
   };
 
   const currentQuestion = questions[questionIndex];
+  usePaste(() => {}, { isActive: !currentQuestion });
   useInput(
     (_input, key) => {
       if (key.escape) {

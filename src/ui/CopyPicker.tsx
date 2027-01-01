@@ -1,5 +1,5 @@
 import React from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, usePaste } from "ink";
 import type { CopyTarget } from "./copy-targets.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
@@ -43,6 +43,8 @@ export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPi
     },
     onCancel: onClose,
   });
+
+  usePaste(() => {});
 
   useInput((input, key) => {
     const digitOffset = parseHotkeyDigit(input, key);

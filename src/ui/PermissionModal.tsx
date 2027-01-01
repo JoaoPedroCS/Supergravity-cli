@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, usePaste } from "ink";
 import type { PendingPermission, PermissionOption } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import {
@@ -115,6 +115,8 @@ export function PermissionModal({
   });
   const shownRows = overflows && splitIndicators && clampedScroll === 0 ? visibleRows + 1 : visibleRows;
   const linesBelow = detailLines.length - clampedScroll - shownRows;
+
+  usePaste(() => {});
 
   useInput((input, key) => {
     if (scrollDetails(key)) {
