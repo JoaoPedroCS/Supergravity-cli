@@ -403,6 +403,7 @@ export const PromptInput = React.memo(function PromptInput({
     sessionKey,
     stateRef,
     commitState: commitShellState,
+    commitPromptState: commitState,
     resetInput: resetShellInput,
     onRun: onRunCommand,
     ...(onShellActiveChange ? { onActiveChange: onShellActiveChange } : {}),

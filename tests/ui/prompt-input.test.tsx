@@ -991,6 +991,40 @@ describe("PromptInput ! command mode", () => {
     expect(h.props.onCancel).not.toHaveBeenCalled();
   });
 
+  it("persists a batched !cmd⏎ ordinary prompt draft across session switches", async () => {
+    const slots = new Map<string, ReturnType<NonNullable<PromptInputProps["draftBinding"]>["read"]>>();
+    let activeSlot = "s1";
+    const draftBinding: NonNullable<PromptInputProps["draftBinding"]> = {
+      slotKey: () => activeSlot,
+      read: () => slots.get(activeSlot) ?? null,
+      write: (next) => {
+        if (next) slots.set(activeSlot, next);
+        else slots.delete(activeSlot);
+      },
+    };
+    const props = defaultProps({
+      draftBinding,
+      sessionKey: "s1",
+      onRunCommand: vi.fn(() => true),
+    });
+    const h = await renderInput(props, <PromptInput {...props} />);
+    await h.press("!echo sample\r");
+    expect(h.frame()).toContain("> !echo sample");
+    expect(slots.get("s1")?.value).toBe("!echo sample");
+
+    activeSlot = "s2";
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...props} sessionKey="s2" />);
+    });
+    expect(h.frame()).not.toContain("!echo sample");
+
+    activeSlot = "s1";
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...props} sessionKey="s1" />);
+    });
+    expect(h.frame()).toContain("> !echo sample");
+  });
+
   it("a command typed in one session waits there and never becomes a prompt in another", async () => {
     const onRunCommand = vi.fn(() => true);
     const h = await renderInput({ sessionKey: "a", onRunCommand });

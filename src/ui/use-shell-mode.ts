@@ -47,11 +47,12 @@ export function useShellMode(args: {
   sessionKey: string | undefined;
   stateRef: React.RefObject<InputState>;
   commitState: (next: InputState) => void;
+  commitPromptState?: (next: InputState) => void;
   resetInput: (next: InputState) => void;
   onRun: ((command: string) => boolean) | undefined;
   onActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
 }): ShellMode {
-  const { enabled, sessionKey, stateRef, commitState, resetInput, onRun, onActiveChange } = args;
+  const { enabled, sessionKey, stateRef, commitState, commitPromptState, resetInput, onRun, onActiveChange } = args;
   const [active, isActive, setActive] = useChunkSafeState(false);
   const sessionsRef = useRef(new Map<string, SessionShellState>());
   const sessions = args.sessions ?? sessionsRef.current;
@@ -152,7 +153,7 @@ export function useShellMode(args: {
         if (!isEmptyInput(current) || key.ctrl || key.meta) return false;
         const line = input.length > 1 && input.startsWith("!") ? splitTrailingEnter(input) : null;
         if (line === null) return false;
-        commitState(insertAt(current, sanitizeInput(extractPrintableInput(line))));
+        (commitPromptState ?? commitState)(insertAt(current, sanitizeInput(extractPrintableInput(line))));
         return true;
       }
       if (key.escape || ((key.backspace || key.delete) && !key.ctrl && !key.meta)) {
