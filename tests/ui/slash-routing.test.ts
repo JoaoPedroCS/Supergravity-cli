@@ -1137,6 +1137,10 @@ describe("slash argument and subcommand completion", () => {
     ["/color te", undefined, ["teal"], false],
     ["/remote-control ", undefined, ["start", "status", "stop"], true],
     ["/remote-control st", undefined, ["start", "status", "stop"], false],
+    ["/remote-control status", 17, ["start", "status", "stop"], true],
+    ["/quota off", 8, ["on", "off"], true],
+    ["/config set theme dark", 19, ["dark"], true],
+    ["/config set theme d", undefined, ["dark"], false],
     ["/config g theme", 9, ["get"], false],
     ["/config set th dark", 14, ["theme"], false],
   ])("completes %j (cursor %s)", (value, cursor, expectedValues, allowSubmitAsTyped) => {

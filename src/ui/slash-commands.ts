@@ -10,7 +10,7 @@ import {
   type ConfigOption,
 } from "./config-keys.js";
 import { chipId, pasteChipId } from "./prompt-editing.js";
-import { SESSION_ACCENT_COLORS } from "./session-colors.js";
+import { normalizeSessionColor, SESSION_ACCENT_COLORS } from "./session-colors.js";
 import { SHORTCUT_GROUPS, SHORTCUTS, type Shortcut } from "./shortcuts.js";
 import {
   computeAutoCompactPercent,
@@ -661,6 +661,10 @@ export function getActiveSlashArg(
   }
 
   if (candidates.length === 0) return null;
+  const activeToken = tokens[activeIndex]?.text ?? "";
+  if (!allowSubmitAsTyped && activeToken.length > 0 && isCompleteSlashArgCommand(value)) {
+    allowSubmitAsTyped = true;
+  }
   return {
     command,
     kind: "static",
@@ -684,7 +688,15 @@ export function isCompleteSlashArgCommand(value: string): boolean {
     case "config": {
       const sub = tokens[0]?.toLowerCase();
       if (sub === "get") return tokens.length === 2 && resolveConfigKey(tokens[1]!) !== undefined;
-      if (sub === "set") return tokens.length >= 3 && resolveConfigKey(tokens[1]!) !== undefined;
+      if (sub === "set" && tokens.length >= 3) {
+        const rawKey = tokens[1]!;
+        if (resolveConfigKey(rawKey) === undefined) return false;
+        if (isFreeFormConfigKey(rawKey)) return true;
+        const completions = getConfigValueCompletions(rawKey);
+        if (completions.length === 0) return true;
+        const val = tokens.slice(2).join(" ").toLowerCase();
+        return completions.some((opt) => opt.value.toLowerCase() === val);
+      }
       return false;
     }
     case "quota":
@@ -692,7 +704,7 @@ export function isCompleteSlashArgCommand(value: string): boolean {
     case "focus":
       return tokens.length === 1 && ["detailed", "balanced", "minimal", "focused"].includes(tokens[0]!.toLowerCase());
     case "color":
-      return tokens.length === 1;
+      return tokens.length === 1 && normalizeSessionColor(tokens[0]!) !== null;
     case "remote-control":
       return ["start", "status", "stop"].includes(tokens[0]!.toLowerCase());
     case "add-dir":

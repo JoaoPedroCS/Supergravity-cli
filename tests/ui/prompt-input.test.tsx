@@ -2908,6 +2908,18 @@ describe("PromptInput slash argument completion", () => {
     await h.press("/remote-control st", DOWN, "\r");
     expect(h.submits().at(-1)).toEqual(["/remote-control status"]);
 
+    await h.press("/remote-control status", L, L, L, L, L, "\r");
+    expect(h.submits().at(-1)).toEqual(["/remote-control status"]);
+
+    await h.press("/quota off", L, L, "\r");
+    expect(h.submits().at(-1)).toEqual(["/quota off"]);
+
+    await h.press("/quota off", L, L, "\t", "\r");
+    expect(h.submits().at(-1)).toEqual(["/quota on"]);
+
+    await h.press("/remote-control status", L, L, L, L, L, DOWN, DOWN, "\r");
+    expect(h.submits().at(-1)).toEqual(["/remote-control stop"]);
+
     await h.press("/config set orchestrator.maxParallel 6", "\r");
     expect(h.submits().at(-1)).toEqual(["/config set orchestrator.maxParallel 6"]);
 
