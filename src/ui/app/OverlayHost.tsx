@@ -18,7 +18,7 @@ import type { CopyTarget } from "../copy-targets.js";
 import { buildDefaultsTemplateSession, type NewSessionDefaults } from "../new-session.js";
 import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
 import type { SessionAccentColor } from "../session-colors.js";
-import type { ParsedSlashCommand } from "../slash-commands.js";
+import type { HelpItem, ParsedSlashCommand } from "../slash-commands.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { Overlay } from "./overlay.js";
@@ -107,6 +107,7 @@ export interface OverlayHandlers {
   onConfirmInit: () => void;
   onConfirmRestart: () => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
+  onSelectHelpItem?: (item: HelpItem) => void;
   onHistoryRecorded?: () => void;
   onNavigateToolView: (target: ToolViewTarget) => void;
 }
@@ -391,6 +392,7 @@ function OverlayHostContent({
           columns={columns}
           maxHeightRows={overlayBudgetRows}
           onClose={handlers.onClose}
+          {...(handlers.onSelectHelpItem ? { onSelectItem: handlers.onSelectHelpItem } : {})}
         />
       );
     case "settings":

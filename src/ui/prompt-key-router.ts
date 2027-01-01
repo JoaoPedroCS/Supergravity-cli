@@ -197,6 +197,10 @@ export function routePromptKey(
     };
   }
 
+  if (key.ctrl && !key.shift && !key.meta && input === "p" && !ctx.shellActive && ctx.hasOpenHelp) {
+    return { kind: "open_help" };
+  }
+
   if (input === "?" && !key.ctrl && !key.meta && isEmptyPromptInput(current) && !ctx.shellActive && ctx.hasOpenHelp) {
     return { kind: "open_help" };
   }

@@ -5834,4 +5834,95 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       }
     });
   });
+
+  describe("Command Palette (Ctrl+P)", () => {
+    it("executes advertised commands through regular submission, prefills required args with stash protection, and guards destructive commands", async () => {
+      const { store, server, instance } = await mountRealApp({
+        availableCommands: [{ name: "compact", description: "Compact context" }],
+      });
+
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("> "),
+      );
+
+      // Ctrl+P opens palette, Enter on /compact closes and forwards through regular submission
+      await writeKeys(instance, ["\u0010"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Search:"),
+      );
+      await writeKeys(instance, ["/compact"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("/compact —"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFast(() => {
+        const sent = server.requests
+          .filter((r) => r.method === "session/prompt")
+          .map((r) => (r.params?.prompt as Array<{ text?: string }> | undefined)?.[0]?.text);
+        expect(sent).toContain("/compact");
+      });
+
+      // Prefill required arg (/rename ) stashes existing draft and preserves it for Alt+S
+      await writeKeys(instance, ["draft to keep", "\u0010"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Search:"),
+      );
+      await writeKeys(instance, ["/rename"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("/rename <name>"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("> /rename "),
+      );
+
+      // Both draft (/rename ) and stash (draft to keep) are full -> decline prefill without clobbering either
+      await writeKeys(instance, ["\u0010"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Search:"),
+      );
+      await writeKeys(instance, ["/add-dir"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("/add-dir <path>"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("stash") && f.includes("> /rename "),
+      );
+
+      // Alt+S swaps back to "draft to keep"; clear both then test destructive /clear requires confirmation
+      await writeKeys(instance, ["\u001bs"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("draft to keep"),
+      );
+      await writeKeys(instance, ["\u0015", "\u001bs", "\u0015", "\u0010"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Search:"),
+      );
+      await writeKeys(instance, ["/clear"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("/clear —"),
+      );
+      const sessionsBefore = store.listSessions().map((s) => s.sessionId);
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("> /clear") && !f.includes("Search:"),
+      );
+      expect(store.listSessions().map((s) => s.sessionId)).toEqual(sessionsBefore);
+      expect(server.invariantErrors).toEqual([]);
+    });
+  });
 });

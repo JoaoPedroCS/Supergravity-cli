@@ -23,12 +23,14 @@ import {
   formatCompactFeedback,
   INIT_PROMPT,
   isAdvertisedCommand,
+  LOCAL_SLASH_COMMANDS,
+  type HelpItem,
   type ParsedSlashCommand,
   parseSlashCommand,
 } from "../slash-commands.js";
 import type { Overlay } from "./overlay.js";
 import type { TranscriptViewState } from "./use-prompt-controller.js";
-import { dispatchSlash, type SessionlessSlashContext } from "./slash-dispatch.js";
+import { dispatchSlash, isSessionlessSlashCommand, type SessionlessSlashContext } from "./slash-dispatch.js";
 import { hasActiveBackgroundTasks } from "./use-background-task-notices.js";
 import { type PromptQueues, type QueuedPrompt, usePromptQueue } from "./use-prompt-queue.js";
 
@@ -83,6 +85,7 @@ export interface PromptSubmissionActions {
   handleCancelTurn: (targetSessionId?: SessionId) => void;
   handleCancelBackgroundTasks: (targetSessionId?: SessionId) => boolean;
   handleOpenHelp: () => void;
+  handleRunPaletteCommand: (item: HelpItem) => void;
   runSessionlessSlash: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
 
@@ -478,6 +481,65 @@ export function usePromptSubmission({
     dispatchSlash(buildSlashContext(session), slash);
   }, [store, setBannerError, buildSlashContext]);
 
+  const handleRunPaletteCommand = useCallback(
+    (item: HelpItem) => {
+      if (!item.command) return;
+      setOverlay(null);
+      const cmdName = item.command.name;
+      const session = store.getActiveSession();
+      const localDef = LOCAL_SLASH_COMMANDS.find(
+        (cmd) => cmd.aliasOf === undefined && cmd.name.toLowerCase() === cmdName.toLowerCase(),
+      );
+      const prefillComposer = (prefillText: string, destructive: boolean): void => {
+        const outcome = promptInputRef.current?.prefill(prefillText);
+        if (outcome === "declined_full" || outcome === undefined) {
+          setBannerError("Composer and stash are both full — clear or pop stash before prefilling");
+        } else if (outcome === "stashed_and_prefilled") {
+          showStatusNotice(
+            destructive
+              ? `Draft stashed (Alt+S to restore) · press Enter to run ${prefillText.trim()}`
+              : "Draft stashed (Alt+S to restore)",
+          );
+        } else if (destructive) {
+          showStatusNotice(`Press Enter to run ${prefillText.trim()}`);
+        }
+      };
+
+      if (localDef) {
+        if (session === null && !isSessionlessSlashCommand(localDef.name)) {
+          setBannerError("No active session");
+          return;
+        }
+        if (localDef.destructive) {
+          prefillComposer(`/${localDef.name}`, true);
+          return;
+        }
+        if (localDef.hint) {
+          prefillComposer(`/${localDef.name} `, false);
+          return;
+        }
+        handleSubmitPrompt(`/${localDef.name}`);
+        return;
+      }
+
+      if (session === null) {
+        setBannerError("No active session");
+        return;
+      }
+      const advertised = session.availableCommands.find((cmd) => cmd.name.toLowerCase() === cmdName.toLowerCase());
+      if (!advertised) {
+        setBannerError(`Command /${cmdName} is not available in this session`);
+        return;
+      }
+      if (advertised.input?.hint) {
+        prefillComposer(`/${advertised.name} `, false);
+        return;
+      }
+      handleSubmitPrompt(`/${advertised.name}`);
+    },
+    [store, setOverlay, setBannerError, showStatusNotice, promptInputRef, handleSubmitPrompt],
+  );
+
   const runSessionlessSlash = useCallback(
     (slash: ParsedSlashCommand) => {
       const outcome = dispatchSlash(buildSlashContext(null), slash);
@@ -498,6 +560,7 @@ export function usePromptSubmission({
     handleCancelTurn,
     handleCancelBackgroundTasks,
     handleOpenHelp,
+    handleRunPaletteCommand,
     runSessionlessSlash,
   };
 }

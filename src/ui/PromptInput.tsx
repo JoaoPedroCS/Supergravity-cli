@@ -58,9 +58,12 @@ import { useKeyChord } from "./use-key-chord.js";
 import { useShellMode, type SessionShellState } from "./use-shell-mode.js";
 import { useTheme } from "./theme.js";
 
+export type PromptPrefillResult = "prefilled" | "stashed_and_prefilled" | "declined_full";
+
 export interface PromptInputHandle {
   clear(options?: { stash?: boolean }): boolean;
   restore(draft: { text: string; images?: PromptImage[] }): boolean;
+  prefill(text: string): PromptPrefillResult;
   copySelection(): boolean;
   hasDraft(): boolean;
 }
@@ -522,6 +525,24 @@ export const PromptInput = React.memo(function PromptInput({
       }
       resetInput(draftToState(draft.text, draft.images ?? []));
       return true;
+    },
+    prefill: (text) => {
+      syncSessionSlotRef.current();
+      if (!shell.yieldToPrompt()) {
+        return "declined_full";
+      }
+      const current = stateRef.current;
+      const next: InputState = { ...EMPTY_STATE, value: text, cursor: text.length };
+      if (isEmptyDraft(current)) {
+        resetInput(next);
+        return "prefilled";
+      }
+      if (stashRef.current !== null) {
+        return "declined_full";
+      }
+      stashRef.current = snapshotFromState(current);
+      resetInput(next);
+      return "stashed_and_prefilled";
     },
     copySelection: () => copySelectedTextRef.current(),
     hasDraft: () => {

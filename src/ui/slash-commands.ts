@@ -246,12 +246,21 @@ export function buildSlashSuggestions(
 
 export type HelpSection = string;
 
+export interface HelpCommandMeta {
+  name: string;
+  source: "local" | "advertised";
+  hint?: string;
+  pickerKind?: PickerKind;
+  destructive?: boolean;
+}
+
 export interface HelpItem {
   id: string;
   section: HelpSection;
   keys?: string;
   text: string;
   terms?: string;
+  command?: HelpCommandMeta;
 }
 
 const TIPS_SECTION = "Tips";
@@ -277,7 +286,18 @@ export function buildHelpItems(availableCommands: readonly AvailableCommand[]): 
     }
     const names = [cmd.name, ...aliasesOf(cmd.name)].map((name) => `/${name}`).join(", ");
     const sig = cmd.hint ? `${names} <${cmd.hint}>` : names;
-    items.push({ id: `/${cmd.name}`, section: SLASH_GROUP_LABELS.supergravity, text: `${sig} — ${cmd.description}` });
+    items.push({
+      id: `/${cmd.name}`,
+      section: SLASH_GROUP_LABELS.supergravity,
+      text: `${sig} — ${cmd.description}`,
+      command: {
+        name: cmd.name,
+        source: "local",
+        ...(cmd.hint ? { hint: cmd.hint } : {}),
+        ...(cmd.pickerKind ? { pickerKind: cmd.pickerKind } : {}),
+        ...(cmd.destructive ? { destructive: true } : {}),
+      },
+    });
   }
 
   const seen = new Set(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
@@ -294,6 +314,11 @@ export function buildHelpItems(availableCommands: readonly AvailableCommand[]): 
       id: `/${cleanTranscriptText(cmd.name)}`,
       section: classifyAgentCommand(cmd.name) === "agy" ? SLASH_GROUP_LABELS.agy : SLASH_GROUP_LABELS.skills,
       text: cleanTranscriptText(`${sig} — ${firstLine}`),
+      command: {
+        name: cmd.name,
+        source: "advertised",
+        ...(cmd.input?.hint ? { hint: cmd.input.hint } : {}),
+      },
     });
   }
   items.push(

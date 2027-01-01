@@ -3625,6 +3625,36 @@ describe("help overlay", () => {
     await waitForFrame(tty.getLastFrame, (f) => f.includes("Search: ank"));
     await tty.unmount();
   });
+
+  it("selects rows with arrows and runs slash commands on Enter while keeping shortcut rows passive", async () => {
+    const onClose = vi.fn();
+    const onSelectItem = vi.fn();
+    const tty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "compact", description: "Compact context" }],
+        columns: 80,
+        maxHeightRows: 16,
+        onClose,
+        onSelectItem,
+      }),
+      { columns: 80, rows: 24 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
+    await act(async () => {
+      tty.stdin.write("\r");
+    });
+    expect(onSelectItem).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.stdin.write("/compact");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("/compact"));
+    await act(async () => {
+      tty.stdin.write("\r");
+    });
+    expect(onSelectItem).toHaveBeenCalledWith(expect.objectContaining({ id: "/compact" }));
+    await tty.unmount();
+  });
 });
 
 describe("list navigation keys", () => {

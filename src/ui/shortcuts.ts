@@ -17,6 +17,7 @@ export const KEYS = {
   ctrlHome: "Ctrl+Home",
   ctrlEnd: "Ctrl+End",
   ctrlO: "Ctrl+O",
+  ctrlP: "Ctrl+P",
   ctrlT: "Ctrl+T",
   ctrlR: "Ctrl+R",
   ctrlS: "Ctrl+S",
@@ -126,6 +127,11 @@ export const SHORTCUTS = {
   mention: { keys: "@", action: "Mention a file or folder", terms: "path" },
   pasteClipboard: { keys: "Ctrl+V", action: "Paste an image or text from the clipboard", terms: "screenshot" },
   openHelp: { keys: KEYS.question, action: "Show commands and shortcuts (on an empty prompt)", terms: "help keys" },
+  commandPalette: {
+    keys: KEYS.ctrlP,
+    action: "Open the command palette (run commands and search shortcuts)",
+    terms: "help palette commands",
+  },
   suspend: { keys: "Ctrl+Z", action: "Suspend to the shell; fg resumes (not on Windows)", terms: "background job" },
   redraw: { keys: "Ctrl+L", action: "Clear and redraw the screen", terms: "repaint refresh" },
   listMove: {
@@ -238,7 +244,10 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     title: "Turns & queue",
     ids: ["submitOrQueue", "forceSend", "cancelTurn", "recallQueued", "resumeQueue", "cycleMode"],
   },
-  { title: "Input", ids: ["runCommand", "mention", "pasteClipboard", "openHelp", "suspend", "redraw"] },
+  {
+    title: "Input",
+    ids: ["runCommand", "mention", "pasteClipboard", "openHelp", "commandPalette", "suspend", "redraw"],
+  },
   { title: "Lists and pickers", ids: ["listMove", "listJump", "listChoose", "settingsTabs"] },
   { title: "Agents view", ids: ["agentsNavigate", "agentsOpen", "agentsCancel", "agentsClose", "agentsBack"] },
   { title: "Tool call viewer (/view)", ids: ["viewScroll", "viewCalls", "viewClose"] },

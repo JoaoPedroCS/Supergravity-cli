@@ -1,88 +1,198 @@
-import React, { useMemo } from "react";
+import React, { useLayoutEffect, useMemo, useRef } from "react";
 import { Text, useInput } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import type { AvailableCommand } from "../types/acp.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
-import { buildHelpItems, filterHelpItems, formatHelpItem } from "./slash-commands.js";
-import { cellWidth, truncateMiddleCells, wrapCells } from "./text-layout.js";
+import { buildHelpItems, filterHelpItems, formatHelpItem, type HelpItem } from "./slash-commands.js";
+import { cellWidth, truncateMiddleCells } from "./text-layout.js";
+import { useTheme } from "./theme.js";
 import { useSingleLineInput } from "./use-single-line-input.js";
-import { PickerFrame, ScrollIndicators, useScrollOffset } from "./use-windowed-list.js";
+import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 
 export interface HelpOverlayProps {
   availableCommands: readonly AvailableCommand[];
   columns: number;
   maxHeightRows: number;
   onClose: () => void;
+  onSelectItem?: (item: HelpItem) => void;
 }
 
-const CHROME_ROWS = 6;
 const SPACER_MIN_ROWS = 8;
 const CHROME_COLUMNS = 4;
 
-interface HelpLine {
-  text: string;
-  heading: boolean;
-}
-
-function wrapHelpLine(line: string, width: number, heading: boolean): HelpLine[] {
-  const indent = " ".repeat(line.length - line.trimStart().length);
-  return wrapCells(line, Math.max(1, width - indent.length)).map((piece) => ({ text: indent + piece, heading }));
-}
-
 const HELP_HINTS: readonly KeyHint[] = [
-  { keys: `${KEYS.upDown} ${KEYS.pgUpDn}`, action: "scroll" },
+  { keys: KEYS.upDown, action: "select" },
+  { keys: KEYS.enter, action: "run command" },
   { keys: KEYS.esc, action: "clear/close" },
   { keys: "Type", action: "to filter" },
 ];
+
+function startsSection(items: readonly HelpItem[], index: number, start: number): boolean {
+  return index === start || items[index]!.section !== items[index - 1]!.section;
+}
+
+function fitPaletteEnd(items: readonly HelpItem[], start: number, maxRows: number, showHeaders: boolean): number {
+  let used = 0;
+  let end = start;
+  while (end < items.length) {
+    const need = showHeaders && startsSection(items, end, start) ? 2 : 1;
+    if (used + need > maxRows && end > start) {
+      break;
+    }
+    used += need;
+    end += 1;
+  }
+  return end;
+}
+
+function totalPaletteRows(items: readonly HelpItem[], showHeaders: boolean): number {
+  if (!showHeaders) return items.length;
+  let rows = 0;
+  for (let i = 0; i < items.length; i += 1) {
+    rows += startsSection(items, i, 0) ? 2 : 1;
+  }
+  return rows;
+}
+
+function fitPaletteWindow(
+  items: readonly HelpItem[],
+  selected: number,
+  previousStart: number,
+  bodyBudget: number,
+): { start: number; end: number; showHeaders: boolean; showIndicators: boolean } {
+  if (items.length === 0 || bodyBudget <= 0) {
+    return { start: 0, end: 0, showHeaders: false, showIndicators: false };
+  }
+  const showHeaders = bodyBudget >= 2;
+  const allRows = totalPaletteRows(items, showHeaders);
+  if (allRows <= bodyBudget) {
+    return { start: 0, end: items.length, showHeaders, showIndicators: false };
+  }
+  const showIndicators = bodyBudget >= 2;
+  const contentRows = Math.max(1, bodyBudget - (showIndicators ? 1 : 0));
+  const useHeaders = showHeaders && contentRows >= 2;
+  let start = Math.max(0, Math.min(previousStart, selected));
+  while (fitPaletteEnd(items, start, contentRows, useHeaders) <= selected) {
+    start += 1;
+  }
+  while (start > 0 && fitPaletteEnd(items, start - 1, contentRows, useHeaders) === items.length) {
+    start -= 1;
+  }
+  const end = fitPaletteEnd(items, start, contentRows, useHeaders);
+  return { start, end, showHeaders: useHeaders, showIndicators };
+}
 
 export function HelpOverlay({
   availableCommands,
   columns,
   maxHeightRows,
   onClose,
+  onSelectItem,
 }: HelpOverlayProps): React.JSX.Element {
   const showHints = useShowHints();
+  const { accent } = useTheme();
   const items = useMemo(() => buildHelpItems(availableCommands), [availableCommands]);
   const queryInput = useSingleLineInput();
   const query = queryInput.value;
-  const lines = useMemo(() => {
-    const width = columns - CHROME_COLUMNS;
-    const out: HelpLine[] = [];
-    let section: string | null = null;
-    for (const item of filterHelpItems(items, query)) {
-      if (item.section !== section) {
-        if (section !== null) out.push({ text: "", heading: false });
-        section = item.section;
-        out.push(...wrapHelpLine(`${item.section}:`, width, true));
-      }
-      out.push(...wrapHelpLine(`  ${formatHelpItem(item)}`, width, false));
-    }
-    return out;
-  }, [items, query, columns]);
+  const filteredItems = useMemo(() => filterHelpItems(items, query), [items, query]);
+
   const showSpacer = maxHeightRows >= SPACER_MIN_ROWS;
-  const visibleRows = Math.max(0, maxHeightRows - CHROME_ROWS + (showSpacer ? 0 : 1));
-  const { top, handleKey } = useScrollOffset(lines.length, visibleRows, { arrows: true, resetKey: query });
+  const fixedRows = showSpacer ? 5 : 4;
+  const bodyBudget = Math.max(0, maxHeightRows - fixedRows);
+  const pageSize = Math.max(1, bodyBudget - 2);
+
+  const nav = useWindowedList({
+    itemCount: filteredItems.length,
+    maxVisible: pageSize,
+    initialIndex: 0,
+    listen: false,
+    resetKey: query,
+    onSelect: (index) => {
+      const chosen = filteredItems[index];
+      if (chosen?.command) {
+        onSelectItem?.(chosen);
+      }
+    },
+    onCancel: onClose,
+  });
+
+  const previousStartRef = useRef(0);
+  const fitted = fitPaletteWindow(filteredItems, nav.selectedIndex, previousStartRef.current, bodyBudget);
+  useLayoutEffect(() => {
+    previousStartRef.current = fitted.start;
+  }, [fitted.start]);
 
   useInput((input, key) => {
     if (key.escape) {
-      if (queryInput.readValue().length > 0) queryInput.clear();
-      else onClose();
+      if (queryInput.readValue().length > 0) {
+        queryInput.clear();
+        nav.select(0);
+      } else {
+        onClose();
+      }
       return;
     }
-    if (input === "?" && queryInput.readValue().length === 0) {
+    if (input === "?" && !key.ctrl && !key.meta && queryInput.readValue().length === 0) {
       onClose();
       return;
     }
-    if (handleKey(key)) return;
+    if (key.return) {
+      if (filteredItems.length > 0) {
+        const chosen = filteredItems[nav.currentIndex()];
+        if (chosen?.command) {
+          onSelectItem?.(chosen);
+        }
+      }
+      return;
+    }
+    if (
+      key.upArrow ||
+      key.downArrow ||
+      key.pageUp ||
+      key.pageDown ||
+      key.home ||
+      key.end ||
+      (key.ctrl && !key.meta && !key.shift && (input === "p" || input === "n"))
+    ) {
+      nav.handleKey(input, key);
+      return;
+    }
+    const before = queryInput.readValue();
     queryInput.handleKey(input, key);
+    if (queryInput.readValue() !== before) {
+      nav.select(0);
+    }
   });
 
   const maxQueryWidth = Math.max(1, columns - CHROME_COLUMNS - 8);
   const queryFits = cellWidth(query) <= maxQueryWidth;
+  const visibleSlice = filteredItems.slice(fitted.start, fitted.end);
+  const above = fitted.start;
+  const below = Math.max(0, filteredItems.length - fitted.end);
+
+  const renderedRows: React.JSX.Element[] = [];
+  for (let offset = 0; offset < visibleSlice.length; offset += 1) {
+    const itemIndex = fitted.start + offset;
+    const item = visibleSlice[offset]!;
+    if (fitted.showHeaders && startsSection(filteredItems, itemIndex, fitted.start)) {
+      renderedRows.push(
+        <Text key={`sec-${item.section}-${itemIndex}`} bold wrap="truncate">
+          {`${item.section}:`}
+        </Text>,
+      );
+    }
+    const isSelected = itemIndex === nav.selectedIndex;
+    const prefix = isSelected ? "▎ " : "  ";
+    renderedRows.push(
+      <Text key={item.id} color={isSelected ? accent : undefined} bold={isSelected} wrap="truncate">
+        {`${prefix}${formatHelpItem(item)}`}
+      </Text>,
+    );
+  }
 
   return (
-    <PickerFrame title="Help" hint={HELP_HINTS} columns={columns} showSpacer={showSpacer}>
+    <PickerFrame title="Help · Command Palette" hint={HELP_HINTS} columns={columns} showSpacer={showSpacer}>
       <Text wrap="truncate">
         <Text dimColor>Search: </Text>
         {query.length > 0 ? (
@@ -99,13 +209,8 @@ export function HelpOverlay({
           showHints && <Text dimColor>type to filter</Text>
         )}
       </Text>
-      {lines.length === 0 && visibleRows > 0 ? <Text dimColor>No matches</Text> : null}
-      {lines.slice(top, top + visibleRows).map((line, index) => (
-        <Text key={top + index} bold={line.heading}>
-          {line.text.length > 0 ? line.text : " "}
-        </Text>
-      ))}
-      <ScrollIndicators above={top} below={Math.max(0, lines.length - top - visibleRows)} />
+      {filteredItems.length === 0 && bodyBudget > 0 ? <Text dimColor>No matches</Text> : renderedRows}
+      {fitted.showIndicators ? <ScrollIndicators above={above} below={below} /> : null}
     </PickerFrame>
   );
 }

@@ -3048,4 +3048,27 @@ describe("PromptInput @ mention ranking, dirty boost, and match highlighting", (
       width: 12,
     });
   });
+
+  it("opens Command Palette on Ctrl+P in prompt owner, leaves shell and history search alone, and registers shortcut", async () => {
+    const onOpenHelp = vi.fn();
+    const onRunCommand = vi.fn(() => true);
+    const h = await renderInput({
+      onOpenHelp,
+      onRunCommand,
+      historyEntries: ["alpha", "beta"],
+      sessionKey: "s-palette",
+    });
+    await h.press("\u0010");
+    expect(onOpenHelp).toHaveBeenCalledTimes(1);
+
+    await h.press("draft", "\u0010");
+    expect(onOpenHelp).toHaveBeenCalledTimes(2);
+
+    await h.press(CTRL_U, "!", "ls", "\u0010");
+    expect(onOpenHelp).toHaveBeenCalledTimes(2);
+
+    await h.press(CTRL_U, BS, CTRL_R, "\u0010");
+    expect(onOpenHelp).toHaveBeenCalledTimes(2);
+    expect(SHORTCUTS).toHaveProperty("commandPalette");
+  });
 });
