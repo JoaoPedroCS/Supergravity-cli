@@ -706,8 +706,8 @@ describe("PermissionModal", () => {
   });
 
   it.each([
-    ["↓ picks the first option", DOWN, "Allow once", "allow_once"],
-    ["↑ picks the last option", UP, "Reject always", "reject_always"],
+    ["↓ picks the first option", DOWN, "1. Allow once", "allow_once"],
+    ["↑ picks the last option", UP, "4. Reject always", "reject_always"],
   ])("with a prompt draft it starts unselected; %s", async (_name, key, label, optionId) => {
     const onSelect = vi.fn();
     const view = await mount(
@@ -721,7 +721,7 @@ describe("PermissionModal", () => {
     );
     pastEnterGuard();
     await view.run(
-      { sees: ["Allow once"], lacks: [/❯ (Allow|Reject)/] },
+      { sees: ["Allow once"], lacks: [/❯ (?:\d+\. )?(Allow|Reject)/] },
       ENTER,
       { quiet: true },
       key,
@@ -730,6 +730,51 @@ describe("PermissionModal", () => {
     );
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledWith(optionId, expect.objectContaining({ toolCallId: "tc-1" }));
+  });
+
+  it("supports 1-9 instant selection hotkeys with Enter guard, armed check, and paste rejection", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    const modal = (requestId: string, hasPromptDraft = false) =>
+      React.createElement(PermissionModal, {
+        permission: makePermission({ requestId }),
+        hasPromptDraft,
+        onSelect,
+        onCancel,
+      });
+
+    const view = await mount(modal("req-digit-1"), [onSelect, onCancel]);
+    await view.run({ sees: ["1. Allow once", "2. Allow always", "3. Reject once", "4. Reject always", "1-9"] }, "2", {
+      quiet: true,
+    });
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
+    await view.run("2", { quiet: true });
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
+    await view.run("2", { quiet: true });
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
+    await view.run("9", "12", "\u001b2", { quiet: true });
+    await view.run("3");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenLastCalledWith("reject_once", expect.objectContaining({ requestId: "req-digit-1" }));
+
+    await view.rerender(modal("req-digit-2", false));
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
+    await view.run("1");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
+    await view.run("2");
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always", expect.objectContaining({ requestId: "req-digit-2" }));
+    await view.unmount();
+
+    const disarmed = await mount(modal("req-digit-3", true), [onSelect, onCancel]);
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
+    await disarmed.run("1", { lacks: [/❯/] });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    await disarmed.run(DOWN, { sees: ["❯ 1. Allow once"] }, "4");
+    expect(onSelect).toHaveBeenCalledTimes(3);
+    expect(onSelect).toHaveBeenLastCalledWith("reject_always", expect.objectContaining({ requestId: "req-digit-3" }));
   });
 
   it.each([
@@ -1001,7 +1046,7 @@ describe("AskQuestionPicker", () => {
           tty.stdin.write(DOWN);
         });
       }
-      frame = await waitForFrame(tty.getLastFrame, (value) => value.includes("❯ Option 10"));
+      frame = await waitForFrame(tty.getLastFrame, (value) => value.includes("❯ 9. Option 10"));
       expect(frame).toContain("↑");
       pastEnterGuard();
       await act(async () => {
@@ -1032,6 +1077,70 @@ describe("AskQuestionPicker", () => {
     expect(cleared).toBe(true);
     await picker.run({ lacks: ["hello"] });
     expect(ref.current?.clearOther()).toBe(false);
+  });
+
+  it("supports 1-9 hotkeys respecting guard, Other editing, multi-select toggle, and window offset", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const onSubmit = vi.fn();
+    const onDismiss = vi.fn();
+    const view = await mount(
+      React.createElement(AskQuestionPicker, {
+        questions: [
+          { question: "Pick tags", options: ["Alpha", "Beta"], is_multi_select: true },
+          { question: "Pick one", options: ["Red", "Blue"] },
+        ],
+        onSubmit,
+        onDismiss,
+      }),
+      [onSubmit, onDismiss],
+    );
+    await view.run({ sees: ["1. [ ] Alpha", "2. [ ] Beta", "3. Other", "1-9"] }, "1", {
+      sees: ["1. [ ] Alpha"],
+      quiet: true,
+    });
+    vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS);
+    await view.run("9", "12", "\u001b1", { sees: ["1. [ ] Alpha"], quiet: true });
+    await view.run("1", { sees: ["1. [x] Alpha"], quiet: true });
+    await view.run("1", { sees: ["1. [ ] Alpha"], quiet: true });
+    await view.run("2", { sees: ["2. [x] Beta"], quiet: true });
+    await view.run("3", "12", { sees: ["Other: 12"], quiet: true });
+    await view.run(ENTER, { sees: ["Pick one", "1. Red", "2. Blue"], quiet: true });
+    vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS - 1);
+    await view.run("2", { quiet: true });
+    vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS - 1);
+    await view.run("2", { quiet: true });
+    vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS);
+    await view.run("2");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("Beta, 12\nBlue");
+    await view.unmount();
+
+    const windowedSubmit = vi.fn();
+    const options = Array.from({ length: 12 }, (_, index) => `Item ${index + 1}`);
+    const tty = await renderTty(
+      React.createElement(AskQuestionPicker, {
+        questions: [{ question: "Windowed", options }],
+        onSubmit: windowedSubmit,
+        onDismiss: vi.fn(),
+      }),
+      { columns: 80, rows: 10 },
+    );
+    try {
+      await waitForFrame(tty.getLastFrame, (value) => value.includes("1. Item 1"));
+      for (let i = 0; i < 8; i += 1) {
+        await act(async () => {
+          tty.stdin.write(DOWN);
+        });
+      }
+      await waitForFrame(tty.getLastFrame, (value) => value.includes("1. Item 3"));
+      vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS);
+      await act(async () => {
+        tty.stdin.write("1");
+      });
+      expect(windowedSubmit).toHaveBeenCalledWith("Item 3");
+    } finally {
+      await tty.unmount();
+    }
   });
 
   it("guards Enter for 250ms on open, advance, Back, replacement and repeated Enter in one chunk, without resetting on unrelated renders", async () => {
@@ -4071,6 +4180,29 @@ describe("CopyPicker labels", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("Previous reply 1");
     expect(frame).toContain("Previous reply 2");
+  });
+
+  it("supports 1-9 instant selection by window offset and ignores missing or pasted digits", async () => {
+    const { CopyPicker } = await import("../../src/ui/CopyPicker.js");
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const targets = Array.from({ length: 6 }, (_, i) => ({
+      id: `r${i + 1}`,
+      kind: "response" as const,
+      label: `Reply ${i + 1}`,
+      preview: `body ${i + 1}`,
+      text: `text-${i + 1}`,
+    }));
+    const view = await mount(React.createElement(CopyPicker, { targets, maxHeightRows: 5, onSelect, onClose }), [
+      onSelect,
+      onClose,
+    ]);
+    await view.run({ sees: ["1. Reply 1", "2. Reply 2", "3. Reply 3", "1-9"] }, "9", "12", "\u001b1", { quiet: true });
+    await view.run(DOWN, DOWN, DOWN, { sees: ["1. Reply 2", "3. Reply 4"] });
+    await view.run("2");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(targets[2]);
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 

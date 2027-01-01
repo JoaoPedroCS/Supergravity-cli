@@ -15,6 +15,7 @@ import { cellWidth, useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 import { useScrollOffset, useWindowedList } from "./use-windowed-list.js";
+import { parseHotkeyDigit } from "./windowed-list.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
@@ -119,7 +120,8 @@ export function PermissionModal({
     if (scrollDetails(key)) {
       return;
     }
-    if (key.return && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
+    const digitOffset = parseHotkeyDigit(input, key);
+    if ((key.return || digitOffset !== null) && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
       shownAtRef.current = performance.now();
       return;
     }
@@ -130,6 +132,15 @@ export function PermissionModal({
       }
       return;
     }
+    if (digitOffset !== null) {
+      const targetIndex = nav.currentWindowStart() + digitOffset;
+      const chosen = options[targetIndex];
+      if (chosen) {
+        nav.select(targetIndex);
+        onSelect(chosen.optionId, permission);
+      }
+      return;
+    }
     nav.handleKey(input, key);
   });
 
@@ -137,10 +148,12 @@ export function PermissionModal({
   const above = `▲ ${clampedScroll} lines above (PgUp)`;
   const oneRow = overflows && viewportRows <= 1;
   const rail = !oneRow ? "▎" : clampedScroll === 0 ? "▼" : linesBelow > 0 ? "↕" : "▲";
+  const digitHint: KeyHint[] = options.length > 0 ? [{ keys: KEYS.digits, action: "pick" }] : [];
   const hints: readonly KeyHint[] = [
     { keys: KEYS.enter, action: "confirm" },
     { keys: KEYS.esc, action: "cancel turn" },
     { keys: KEYS.upDown, action: "select" },
+    ...digitHint,
     ...(overflows ? [{ keys: KEYS.pgUpDn, action: "scroll" }] : []),
   ];
   const compactHints: readonly KeyHint[] = [
@@ -148,6 +161,7 @@ export function PermissionModal({
     { keys: KEYS.enter, action: "confirm" },
     { keys: KEYS.esc, action: "cancel turn" },
     { keys: KEYS.upDown, action: "select" },
+    ...digitHint,
   ];
   const titleText = `◆ ${permissionTitle(permission)}`;
   const innerColumns = Math.max(0, columns - 4);
@@ -251,13 +265,15 @@ export function PermissionModal({
           {options.map((opt, index) => {
             const isSelected = armed && index === nav.selectedIndex;
             const isReject = opt.kind.startsWith("reject");
+            const prefix = index < 9 ? `${index + 1}. ` : "";
             return (
               <Box key={opt.optionId} flexDirection="row" gap={1}>
                 <Text
                   color={isReject ? semantic.statusError : isSelected ? semantic.statusWarning : undefined}
                   bold={isSelected}
                 >
-                  {isSelected ? "❯" : " "} {stripTerminalControls(opt.name)}
+                  {isSelected ? "❯" : " "} {prefix}
+                  {stripTerminalControls(opt.name)}
                 </Text>
               </Box>
             );

@@ -28,6 +28,7 @@ export const KEYS = {
   question: "?",
   brackets: "[ ]",
   yn: "y/n",
+  digits: "1-9",
 } as const;
 
 export interface Shortcut {
@@ -203,6 +204,12 @@ export const SHORTCUTS = {
     action: "Choose / cancel in a picker",
     terms: "select picker menu",
   },
+  listQuickPick: {
+    keys: KEYS.digits,
+    action: "Pick a visible option in approval, question, or copy modals",
+    terms: "hotkey number digit select",
+    hint: "pick",
+  },
   settingsTabs: {
     keys: `${KEYS.tab} / ${KEYS.shiftTab}`,
     action: "Switch Settings tabs (r refreshes quota, t cycles the Stats range)",
@@ -318,7 +325,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     title: "Input",
     ids: ["runCommand", "mention", "pasteClipboard", "openHelp", "commandPalette", "suspend", "redraw"],
   },
-  { title: "Lists and pickers", ids: ["listMove", "listJump", "listChoose", "settingsTabs"] },
+  { title: "Lists and pickers", ids: ["listMove", "listJump", "listChoose", "listQuickPick", "settingsTabs"] },
   { title: "Agents view", ids: ["agentsNavigate", "agentsOpen", "agentsCancel", "agentsClose", "agentsBack"] },
   { title: "Tool call viewer (/view)", ids: ["viewScroll", "viewCalls", "viewClose"] },
   { title: "Changes (/diff)", ids: ["diffFiles", "diffOpen", "diffBack", "diffHunk", "diffReload", "diffClose"] },

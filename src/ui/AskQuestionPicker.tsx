@@ -7,6 +7,7 @@ import { KEYS } from "./shortcuts.js";
 import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
+import { parseHotkeyDigit } from "./windowed-list.js";
 import { splitTrailingEnter } from "./prompt-keys.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 import { useSingleLineInput, type SingleLineInput } from "./use-single-line-input.js";
@@ -129,7 +130,23 @@ function AskQuestionStep({
     onCancel: cancel,
   });
 
-  const edit = (input: string, key: Key) => {
+  const toggleOption = (index: number): void => {
+    if (index === otherIndex) {
+      setIsEditingOther(true);
+    } else {
+      setSelectedIndices((prev) => {
+        const next = new Set(prev);
+        if (next.has(index)) {
+          next.delete(index);
+        } else {
+          next.add(index);
+        }
+        return next;
+      });
+    }
+  };
+
+  const edit = (input: string, key: Key, allowHotkeys: boolean) => {
     if (key.escape) {
       nav.handleKey(input, key);
       return;
@@ -150,20 +167,30 @@ function AskQuestionStep({
       return;
     }
 
-    if (isMultiSelect && input === " ") {
-      if (focused === otherIndex) {
-        setIsEditingOther(true);
-      } else {
-        setSelectedIndices((prev) => {
-          const next = new Set(prev);
-          if (next.has(focused)) {
-            next.delete(focused);
-          } else {
-            next.add(focused);
-          }
-          return next;
-        });
+    const digitOffset = allowHotkeys ? parseHotkeyDigit(input, key) : null;
+    if (digitOffset !== null) {
+      const now = performance.now();
+      if (now - shownAtRef.current < ASK_QUESTION_ENTER_GUARD_MS) {
+        shownAtRef.current = now;
+        return;
       }
+      const windowStart = nav.currentWindowStart();
+      const visible = Math.min(maxVisible, itemCount - windowStart);
+      if (digitOffset >= visible) {
+        return;
+      }
+      const targetIndex = windowStart + digitOffset;
+      nav.select(targetIndex);
+      if (isMultiSelect) {
+        toggleOption(targetIndex);
+      } else {
+        selectItem(targetIndex);
+      }
+      return;
+    }
+
+    if (isMultiSelect && input === " ") {
+      toggleOption(focused);
       return;
     }
 
@@ -174,8 +201,8 @@ function AskQuestionStep({
 
   useInput((input, key) => {
     const typed = splitTrailingEnter(input);
-    if (typed !== null) edit(typed, key);
-    else if (!key.return && !/^[\r\n]+$/.test(input)) return edit(input, key);
+    if (typed !== null) edit(typed, key, false);
+    else if (!key.return && !/^[\r\n]+$/.test(input)) return edit(input, key, true);
 
     const now = performance.now();
     if (now - shownAtRef.current < ASK_QUESTION_ENTER_GUARD_MS) {
@@ -189,11 +216,13 @@ function AskQuestionStep({
     ? [
         { keys: KEYS.upDown, action: "navigate" },
         { keys: KEYS.space, action: "toggle" },
+        ...(isEditingOther ? [] : [{ keys: KEYS.digits, action: "toggle" }]),
         { keys: KEYS.enter, action: "confirm" },
         { keys: KEYS.esc, action: escLabel },
       ]
     : [
         { keys: KEYS.upDown, action: "navigate" },
+        ...(isEditingOther ? [] : [{ keys: KEYS.digits, action: "select" }]),
         { keys: KEYS.enter, action: "select" },
         { keys: KEYS.esc, action: escLabel },
       ];
@@ -213,12 +242,13 @@ function AskQuestionStep({
         {Array.from({ length: visibleCount }, (_, offset) => {
           const index = nav.windowStart + offset;
           const isFocused = index === nav.selectedIndex;
+          const digitPrefix = offset < 9 ? `${offset + 1}. ` : "";
           if (index === otherIndex) {
             const { parts, value } = otherInput;
             return (
               <Box key="other" flexDirection="row" gap={1}>
                 <Text color={isFocused ? accent : undefined} bold={isFocused}>
-                  {isFocused ? "❯" : " "} Other
+                  {isFocused ? "❯" : " "} {digitPrefix}Other
                   {isEditingOther || value.length > 0 ? (
                     <>
                       {`: `}
@@ -245,7 +275,8 @@ function AskQuestionStep({
           return (
             <Box key={`${index}-${option}`} flexDirection="row" gap={1}>
               <Text color={isFocused ? accent : undefined} bold={isFocused}>
-                {isFocused ? "❯" : " "} {isMultiSelect ? `${prefix} ` : ""}
+                {isFocused ? "❯" : " "} {digitPrefix}
+                {isMultiSelect ? `${prefix} ` : ""}
                 {cleanTranscriptText(option, { scope: "prose" })}
               </Text>
             </Box>

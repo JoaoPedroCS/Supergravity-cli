@@ -4873,7 +4873,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         await act(async () => {
           tty.stdin.write("\u001b[B");
         });
-        await waitForFrame(tty.getLastFrame, (f) => f.includes("❯ Allow once"));
+        await waitForFrame(tty.getLastFrame, (f) => f.includes("❯ 1. Allow once"));
         await waitForFast(
           async () => {
             await act(async () => {
