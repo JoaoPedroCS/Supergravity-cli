@@ -75,6 +75,11 @@ export function resolveConfigKey(rawKey: string): ConfigKey | undefined {
   return Object.hasOwn(CONFIG_KEY_ALIASES, rawKey) ? CONFIG_KEY_ALIASES[rawKey] : undefined;
 }
 
+export function isFreeFormConfigKey(rawKey: string): boolean {
+  const key = resolveConfigKey(rawKey);
+  return key === "orchestrator.planner.model" || key === "orchestrator.builder.model";
+}
+
 export function getConfigValueCompletions(rawKey: string): readonly ConfigOption[] {
   const key = resolveConfigKey(rawKey);
   if (!key) return [];

@@ -1123,6 +1123,8 @@ describe("slash argument and subcommand completion", () => {
       false,
     ],
     ["/config set orchestrator.builder.model ", undefined, ["default", "unset", "none"], false],
+    ["/config set orchestrator.planner.model ne", undefined, ["none"], true],
+    ["/config set orchestrator.builder.model de", undefined, ["default"], true],
     ["/config set orchestrator.maxParallel ", undefined, [], false],
     ["/config set subagents.maxParallel ", undefined, [], false],
     ["/config set orchestrator.builderIdleTtlSeconds ", undefined, [], false],

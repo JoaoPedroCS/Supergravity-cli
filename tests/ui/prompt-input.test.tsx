@@ -2910,6 +2910,16 @@ describe("PromptInput slash argument completion", () => {
 
     await h.press("/config set orchestrator.maxParallel 6", "\r");
     expect(h.submits().at(-1)).toEqual(["/config set orchestrator.maxParallel 6"]);
+
+    // Free-form model IDs must not be replaced by a fuzzy-matched reset token on bare Enter
+    await h.press("/config set orchestrator.planner.model ne", "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set orchestrator.planner.model ne"]);
+
+    // Explicit arrow navigation or Tab still applies the reset token
+    await h.press("/config set orchestrator.planner.model ne", DOWN, "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set orchestrator.planner.model unset"]);
+    await h.press("/config set orchestrator.builder.model ne", "\t", "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set orchestrator.builder.model none"]);
   });
 
   it("preserves attachments and surrounding text when Tab-completing a slash argument", async () => {

@@ -2,7 +2,13 @@ import type { AvailableCommand, ContextUsage } from "../types/acp.js";
 import { fuzzyScore } from "../util/fuzzy.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
 import { formatAddDirArg, unquoteAddDirQuery } from "../util/workspace-path.js";
-import { CONFIG_KEY_OPTIONS, getConfigValueCompletions, resolveConfigKey, type ConfigOption } from "./config-keys.js";
+import {
+  CONFIG_KEY_OPTIONS,
+  getConfigValueCompletions,
+  isFreeFormConfigKey,
+  resolveConfigKey,
+  type ConfigOption,
+} from "./config-keys.js";
 import { chipId, pasteChipId } from "./prompt-editing.js";
 import { SESSION_ACCENT_COLORS } from "./session-colors.js";
 import { SHORTCUT_GROUPS, SHORTCUTS, type Shortcut } from "./shortcuts.js";
@@ -636,7 +642,9 @@ export function getActiveSlashArg(
         candidates = filterArgOptions(CONFIG_KEY_OPTIONS, query, sub === "set");
       }
     } else if (activeIndex === 2 && prevTokens[0]?.toLowerCase() === "set") {
-      candidates = filterArgOptions(getConfigValueCompletions(prevTokens[1] ?? ""), query, false);
+      const configKey = prevTokens[1] ?? "";
+      candidates = filterArgOptions(getConfigValueCompletions(configKey), query, false);
+      allowSubmitAsTyped = query.length > 0 && isFreeFormConfigKey(configKey);
     }
   } else if (command === "quota" && activeIndex === 0) {
     candidates = filterArgOptions(QUOTA_SUBCOMMANDS, query);

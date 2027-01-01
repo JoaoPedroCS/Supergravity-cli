@@ -587,7 +587,7 @@ export function usePromptDropdown({
       return true;
     }
     if (currentSlashArg && currentSlashArg.candidates.length > 0) {
-      if (!current.suggestionNavigated && currentSlashArg.query.length === 0) {
+      if (!current.suggestionNavigated && (currentSlashArg.query.length === 0 || currentSlashArg.allowSubmitAsTyped)) {
         return false;
       }
       const chosen = currentSlashArg.candidates[wrapIndex(current.suggestionIndex, currentSlashArg.candidates.length)]!;
