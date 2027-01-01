@@ -3,6 +3,7 @@ import type { Chrome } from "../store/local-config.js";
 import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
+import type { SessionId } from "../domain/ids.js";
 import { writeClipboardText as defaultWriteClipboardText, type ClipboardContent } from "../input/clipboard.js";
 import { imageFromPastedTextAsync } from "../input/image-path.js";
 import { resolveSessionColorInk } from "./session-colors.js";
@@ -55,6 +56,7 @@ export interface PromptInputHandle {
 
 export interface PendingDraft {
   id: number;
+  sessionId?: SessionId;
   text: string;
   images?: PromptImage[];
 }
@@ -98,6 +100,7 @@ export interface PromptInputProps {
   onCopySelection?: (text: string) => void;
   writeClipboardText?: (text: string) => Promise<void>;
   workspaceRoot?: string;
+  sessionId?: SessionId | null;
   sessionKey?: string;
   fileIcons?: FileIconMode;
   listWorkspaceEntries?: (root: string) => Promise<WorkspaceListing>;
@@ -178,6 +181,7 @@ export const PromptInput = React.memo(function PromptInput({
   onCopySelection,
   writeClipboardText,
   workspaceRoot,
+  sessionId,
   sessionKey,
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
@@ -417,13 +421,17 @@ export const PromptInput = React.memo(function PromptInput({
     if (!pendingDraft || consumedDraftIdRef.current === pendingDraft.id) {
       return;
     }
+    if (pendingDraft.sessionId !== undefined && sessionId !== undefined && pendingDraft.sessionId !== sessionId) {
+      return;
+    }
+    syncSessionSlotRef.current();
     consumedDraftIdRef.current = pendingDraft.id;
     const current = stateRef.current;
     if (current.value.length === 0 && current.images.length === 0 && shell.yieldToPrompt()) {
       resetInput(draftToState(pendingDraft.text, pendingDraft.images ?? []));
     }
     onPendingDraftConsumed?.(pendingDraft.id);
-  }, [pendingDraft, onPendingDraftConsumed, resetInput, shell.yieldToPrompt]);
+  }, [pendingDraft, sessionId, onPendingDraftConsumed, resetInput, shell.yieldToPrompt]);
 
   useImperativeHandle(ref, () => ({
     clear: (options) => {

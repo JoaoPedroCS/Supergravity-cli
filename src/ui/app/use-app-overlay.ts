@@ -266,7 +266,7 @@ export interface UseOverlayHandlersOptions {
   actions: ReturnType<typeof useSessionActions>;
   config: LocalConfigActions;
   submission: PromptSubmissionActions;
-  restorePrompt: (text: string, images?: PromptImage[]) => void;
+  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
   handleCopyTarget: (target: CopyTarget) => void;
   bumpHistoryRevision: () => void;
 }

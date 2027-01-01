@@ -1,4 +1,5 @@
 import React from "react";
+import type { SessionId } from "../../domain/ids.js";
 import type { ClipboardContent } from "../../input/clipboard.js";
 import type { Chrome, FileIconMode } from "../../store/local-config.js";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../../types/acp.js";
@@ -18,6 +19,7 @@ export interface MainPromptSharedProps {
   pendingDraft: PendingDraft | null;
   onPendingDraftConsumed: (id: number) => void;
   workspaceRoot: string;
+  sessionId: SessionId | null;
   sessionKey: string;
   fileIcons: FileIconMode;
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
@@ -100,6 +102,7 @@ export function MainPrompt({
       pendingDraft={shared.pendingDraft}
       onPendingDraftConsumed={shared.onPendingDraftConsumed}
       workspaceRoot={shared.workspaceRoot}
+      sessionId={shared.sessionId}
       sessionKey={shared.sessionKey}
       fileIcons={shared.fileIcons}
       onSubmit={shared.onSubmit}

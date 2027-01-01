@@ -17,7 +17,8 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import type { ClipboardTextWriter } from "../copy-targets.js";
 import type { NewSessionDefaults } from "../new-session.js";
-import type { PendingDraft, PromptInputHandle } from "../PromptInput.js";
+import type { PromptInputHandle } from "../PromptInput.js";
+import type { ScopedPendingDraft } from "./use-prompt-wiring.js";
 import {
   formatCompactFeedback,
   INIT_PROMPT,
@@ -64,7 +65,7 @@ export interface PromptSubmissionDeps {
   updateConfig: (patch: LocalConfigPatch) => void;
   showStatusNotice: (message: string) => void;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
-  onRestoreDraft: (draft: Omit<PendingDraft, "id">) => void;
+  onRestoreDraft: (draft: ScopedPendingDraft) => void;
   onRemovePersistedSession?: (sessionId: SessionId) => void;
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: () => void;
@@ -208,9 +209,10 @@ export function usePromptSubmission({
           return true;
         })
         .catch((error): boolean => {
-          if (!mountedRef.current) return false;
+          if (!mountedRef.current || !store.getSession(sessionId)) return false;
           if (restoreOnFail) {
             onRestoreDraft({
+              sessionId,
               text: attachments?.displayText ?? text,
               ...(attachments?.images ? { images: attachments.images } : {}),
             });

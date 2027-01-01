@@ -38,6 +38,7 @@ export interface PromptControllerOptions {
   workspaceRoot: WorkspaceRoot;
   launchFolder: AbsolutePath;
   sessionFolder: AbsolutePath;
+  activeSessionId: SessionId | null;
   promptSessionKey: string;
   columns: number;
   rows: number;
@@ -78,6 +79,7 @@ export function usePromptController({
   workspaceRoot,
   launchFolder,
   sessionFolder,
+  activeSessionId,
   promptSessionKey,
   columns,
   rows,
@@ -117,6 +119,8 @@ export function usePromptController({
   const activePrompts = useActiveSessionUserPrompts(store);
 
   const promptWiring = usePromptWiring({
+    store,
+    activeSessionId,
     activeSessionCwd: activePrompts?.cwd,
     activeSessionPrompts: activePrompts?.prompts,
     launchFolder,
@@ -182,6 +186,7 @@ export function usePromptController({
       pendingDraft,
       onPendingDraftConsumed: clearPendingDraft,
       workspaceRoot: sessionFolder,
+      sessionId: activeSessionId,
       sessionKey: promptSessionKey,
       fileIcons,
       onSubmit: handleSubmitPrompt,
@@ -207,6 +212,7 @@ export function usePromptController({
       pendingDraft,
       clearPendingDraft,
       sessionFolder,
+      activeSessionId,
       promptSessionKey,
       fileIcons,
       handleSubmitPrompt,

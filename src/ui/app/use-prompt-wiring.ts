@@ -1,12 +1,18 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionId } from "../../domain/ids.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
 import { historyReadKeys, type LocalHistoryStore, mergePromptHistory } from "../../store/local-history.js";
+import type { SessionStore } from "../../store/session-store.js";
 import type { PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import { type ClipboardTextWriter, type CopyTarget, copyNotice } from "../copy-targets.js";
 import type { PendingDraft } from "../PromptInput.js";
 
+export type ScopedPendingDraft = Omit<PendingDraft, "id" | "sessionId"> & { sessionId: SessionId };
+
 export interface UsePromptWiringOptions {
+  store: SessionStore;
+  activeSessionId: SessionId | null;
   activeSessionCwd: string | undefined;
   activeSessionPrompts: readonly string[] | undefined;
   launchFolder: string;
@@ -20,8 +26,8 @@ export interface UsePromptWiringOptions {
 
 export interface PromptWiring {
   pendingDraft: PendingDraft | null;
-  restoreDraft: (draft: Omit<PendingDraft, "id">) => void;
-  restorePrompt: (text: string, images?: PromptImage[]) => void;
+  restoreDraft: (draft: ScopedPendingDraft) => void;
+  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
   clearPendingDraft: (id: number) => void;
   bumpHistoryRevision: () => void;
   historyEntries: readonly string[];
@@ -30,6 +36,8 @@ export interface PromptWiring {
 }
 
 export function usePromptWiring({
+  store,
+  activeSessionId,
   activeSessionCwd,
   activeSessionPrompts,
   launchFolder,
@@ -40,26 +48,93 @@ export function usePromptWiring({
   showStatusNotice,
   setBannerError,
 }: UsePromptWiringOptions): PromptWiring {
-  const [pendingDraft, setPendingDraft] = useState<PendingDraft | null>(null);
+  const [pendingDrafts, setPendingDrafts] = useState<ReadonlyMap<SessionId, PendingDraft>>(() => new Map());
   const [historyRevision, setHistoryRevision] = useState(0);
   const bumpHistoryRevision = useCallback(() => setHistoryRevision((n) => n + 1), []);
   const nextDraftIdRef = useRef(0);
 
-  const restoreDraft = useCallback((draft: Omit<PendingDraft, "id">) => {
-    nextDraftIdRef.current += 1;
-    setPendingDraft({ id: nextDraftIdRef.current, ...draft });
-  }, []);
+  useEffect(() => {
+    const pruneClosed = () => {
+      setPendingDrafts((prev) => {
+        if (prev.size === 0) return prev;
+        let changed = false;
+        for (const sessionId of prev.keys()) {
+          if (!store.getSession(sessionId)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        const next = new Map(prev);
+        for (const sessionId of next.keys()) {
+          if (!store.getSession(sessionId)) {
+            next.delete(sessionId);
+          }
+        }
+        return next;
+      });
+    };
+    const unsubActive = store.subscribeActive(pruneClosed);
+    const unsubBadges = store.subscribeBadges(pruneClosed);
+    const unsubDrops = store.subscribeTranscriptDrops((sessionId) => {
+      queueMicrotask(() => {
+        if (!store.getSession(sessionId)) {
+          setPendingDrafts((prev) => {
+            if (!prev.has(sessionId)) return prev;
+            const next = new Map(prev);
+            next.delete(sessionId);
+            return next;
+          });
+        }
+      });
+    });
+    return () => {
+      unsubActive();
+      unsubBadges();
+      unsubDrops();
+    };
+  }, [store]);
+
+  const restoreDraft = useCallback(
+    (draft: ScopedPendingDraft) => {
+      if (!store.getSession(draft.sessionId)) {
+        return;
+      }
+      nextDraftIdRef.current += 1;
+      const entry: PendingDraft = { id: nextDraftIdRef.current, ...draft };
+      setPendingDrafts((prev) => {
+        const next = new Map(prev);
+        next.set(draft.sessionId, entry);
+        return next;
+      });
+    },
+    [store],
+  );
 
   const restorePrompt = useCallback(
-    (text: string, images?: PromptImage[]) => {
-      restoreDraft(images ? { text, images } : { text });
+    (sessionId: SessionId, text: string, images?: PromptImage[]) => {
+      restoreDraft(images ? { sessionId, text, images } : { sessionId, text });
     },
     [restoreDraft],
   );
 
   const clearPendingDraft = useCallback((id: number) => {
-    setPendingDraft((prev) => (prev?.id === id ? null : prev));
+    setPendingDrafts((prev) => {
+      let target: SessionId | null = null;
+      for (const [sessionId, draft] of prev) {
+        if (draft.id === id) {
+          target = sessionId;
+          break;
+        }
+      }
+      if (target === null) return prev;
+      const next = new Map(prev);
+      next.delete(target);
+      return next;
+    });
   }, []);
+
+  const pendingDraft = activeSessionId !== null ? (pendingDrafts.get(activeSessionId) ?? null) : null;
 
   const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {

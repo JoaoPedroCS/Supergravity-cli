@@ -1,5 +1,5 @@
 import type React from "react";
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useApp, useStdin } from "ink";
 import { editTextInEditor, withoutSignalKeys, type EditorResult } from "../input/external-editor.js";
 import { collectAttachments, draftToState, type InputState } from "./prompt-editing.js";
@@ -104,19 +104,37 @@ export function useDraftEditor(args: {
 }): () => void {
   const latest = useRef(args);
   latest.current = args;
+  const mountedRef = useRef(true);
+  const sessionGenRef = useRef(0);
+  const prevSessionKeyRef = useRef(args.sessionKey);
+  if (prevSessionKeyRef.current !== args.sessionKey) {
+    prevSessionKeyRef.current = args.sessionKey;
+    sessionGenRef.current += 1;
+  }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionGenRef.current += 1;
+    };
+  }, []);
   return useCallback(() => {
     const { editDraft, stateRef, sessionKey, invalidatePastes } = latest.current;
     if (!editDraft) return;
     const snapshot = stateRef.current;
+    const gen = sessionGenRef.current;
     invalidatePastes();
     void editDraft(collectAttachments(snapshot).displayText).then((result) => {
+      if (!mountedRef.current || sessionGenRef.current !== gen || latest.current.sessionKey !== sessionKey) {
+        return;
+      }
       const { onError, replaceDraft } = latest.current;
       if (result.kind === "failed") {
         onError?.(result.message);
         return;
       }
       if (result.kind === "unchanged") return;
-      if (latest.current.stateRef.current !== snapshot || latest.current.sessionKey !== sessionKey) {
+      if (latest.current.stateRef.current !== snapshot) {
         onError?.("The draft changed while the editor was open, so the edit was not applied");
         return;
       }

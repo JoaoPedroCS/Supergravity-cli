@@ -63,7 +63,7 @@ export interface SessionsOverlayProps {
   onSelectCustomOrchestrator?: (selection: CustomOrchestratorSelection, options: { saveAsDefault: boolean }) => void;
   onClose: () => void;
   onError: (message: string) => void;
-  onRestorePrompt?: (text: string, images?: PromptImage[]) => void;
+  onRestorePrompt?: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
   imagesSupported?: boolean;
   editDraft?: EditDraft;
   draftBinding?: DraftBinding;
@@ -303,7 +303,7 @@ export function SessionsOverlay({
     defaults: newSessionDefaults,
     closeOverlay: onClose,
     onError,
-    restorePrompt: (text, images) => onRestorePrompt?.(text, images),
+    restorePrompt: (sessionId, text, images) => onRestorePrompt?.(sessionId, text, images),
     clearDraft: () => {
       draftBinding?.write(null);
       if (stashRef) stashRef.current = null;

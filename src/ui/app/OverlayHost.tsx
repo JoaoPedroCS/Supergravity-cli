@@ -102,7 +102,7 @@ export interface OverlayHandlers {
   onRefreshQuota: () => void;
   onError: (message: string) => void;
   onLogoutResult: (message: string) => void;
-  onRestorePrompt: (text: string, images?: PromptImage[]) => void;
+  onRestorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
   onCopyTarget: (target: CopyTarget) => void;
   onConfirmInit: () => void;
   onConfirmRestart: () => void;

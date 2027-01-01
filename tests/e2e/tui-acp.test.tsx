@@ -735,6 +735,128 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(frame()).toContain("keep me [Image #1]");
     });
 
+    it("scopes failed-send restoration, clipboard reads, and external editor edits to the originating session across switches and close", async () => {
+      const heldPrompts: Array<{ sessionId: string; reject: () => void }> = [];
+      let resolveClipboard: ((img: { data: string; mimeType: string }) => void) | null = null;
+      let resolveEditor: ((result: { kind: "edited"; text: string }) => void) | null = null;
+      const {
+        store,
+        client,
+        sessionId: sessionA,
+        instance,
+      } = await mountRealApp(
+        {
+          onSessionPrompt: (msg, child) => {
+            const sessionId = msg.params?.sessionId as string;
+            heldPrompts.push({
+              sessionId,
+              reject: () => child.respondError(msg.id!, -32000, "send failed"),
+            });
+          },
+        },
+        {
+          readClipboardImage: () =>
+            new Promise((resolve) => {
+              resolveClipboard = resolve;
+            }),
+          editText: () =>
+            new Promise((resolve) => {
+              resolveEditor = resolve;
+            }),
+        },
+      );
+      const frame = () => instance.lastFrame() ?? "";
+      const sessionB = await client.createSession(absPath("/workspace/app"));
+
+      await typeAndSubmit(instance, "fail-in-A");
+      await waitForFast(() => expect(heldPrompts).toHaveLength(1));
+      await act(async () => {
+        store.setActiveSession(sessionB);
+      });
+      await waitForFrame(frame, (f) => !f.includes("fail-in-A"));
+      await act(async () => {
+        heldPrompts.shift()!.reject();
+      });
+      await flushMicrotasks();
+      expect(frame()).not.toContain("fail-in-A");
+
+      await act(async () => {
+        store.setActiveSession(sessionA!);
+      });
+      await waitForFrame(frame, (f) => f.includes("> fail-in-A"));
+
+      await writeKeys(instance, ["\u0015"]);
+      await typeAndSubmit(instance, "fail-overwritten");
+      await waitForFast(() => expect(heldPrompts).toHaveLength(1));
+      await writeKeys(instance, ["newer-edit"]);
+      await waitForFrame(frame, (f) => f.includes("> newer-edit"));
+      await act(async () => {
+        heldPrompts.shift()!.reject();
+      });
+      await flushMicrotasks();
+      expect(frame()).toContain("> newer-edit");
+      expect(frame()).not.toContain("> fail-overwritten");
+
+      await writeKeys(instance, ["\u0016"]);
+      await waitForFast(() => expect(resolveClipboard).not.toBeNull());
+      await act(async () => {
+        store.setActiveSession(sessionB);
+      });
+      await act(async () => {
+        resolveClipboard!({ data: "QUFB", mimeType: "image/png" });
+      });
+      await flushMicrotasks();
+      expect(frame()).not.toContain("[Image #1]");
+
+      await act(async () => {
+        store.setActiveSession(sessionA!);
+      });
+      await waitForFrame(frame, (f) => f.includes("> newer-edit"));
+      expect(frame()).not.toContain("[Image #1]");
+
+      await writeKeys(instance, ["\u0007"]);
+      await waitForFast(() => expect(resolveEditor).not.toBeNull());
+      await act(async () => {
+        store.setActiveSession(sessionB);
+      });
+      await act(async () => {
+        resolveEditor!({ kind: "edited", text: "stale-editor-result" });
+      });
+      await flushMicrotasks();
+      expect(frame()).not.toContain("stale-editor-result");
+      await act(async () => {
+        store.setActiveSession(sessionA!);
+      });
+      await waitForFrame(frame, (f) => f.includes("> newer-edit"));
+      expect(frame()).not.toContain("stale-editor-result");
+
+      await writeKeys(instance, ["\u0015"]);
+      await typeAndSubmit(instance, "fail-before-close");
+      await waitForFast(() => expect(heldPrompts).toHaveLength(1));
+      await act(async () => {
+        store.removeSession(sessionA!);
+      });
+      await waitForFast(() => expect(store.getActiveSessionId()).toBe(sessionB));
+      await act(async () => {
+        heldPrompts.shift()!.reject();
+      });
+      await flushMicrotasks();
+      expect(frame()).not.toContain("fail-before-close");
+
+      resolveEditor = null;
+      await writeKeys(instance, ["closing-editor", "\u0007"]);
+      await waitForFast(() => expect(resolveEditor).not.toBeNull());
+      await act(async () => {
+        store.removeSession(sessionB);
+      });
+      await waitForFrame(frame, (f) => f.includes("No active session"));
+      await act(async () => {
+        resolveEditor!({ kind: "edited", text: "after-close-editor" });
+      });
+      await flushMicrotasks();
+      expect(frame()).not.toContain("after-close-editor");
+    });
+
     it("coalesces duplicate Shift+Tab mode changes in flight while keeping the draft", async () => {
       const { instance, server, store, sessionId, frame, resolveHeldMode } = await mountEditingSession({
         holdMode: true,

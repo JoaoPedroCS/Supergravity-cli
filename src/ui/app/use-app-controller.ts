@@ -256,6 +256,7 @@ export function useAppController(props: AppProps) {
     workspaceRoot,
     launchFolder,
     sessionFolder,
+    activeSessionId,
     promptSessionKey,
     columns,
     rows,
