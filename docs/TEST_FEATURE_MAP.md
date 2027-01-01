@@ -183,7 +183,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `/diff` runs locally even when agy advertises `diff`, sends nothing; one ref pins a comparison until refresh, extra arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
 - Guarded writes, staged content, literal paths and stale confirmations → WU "rejects index path collisions", WU "refuses to restore", WU "rejects an intervening index write", WU "stages and unstages on an unborn branch", WU "stages literal paths", WU "refuses binary", A "/diff defaults to Cancel"
 - Editable review scopes, local errors and fork ownership → A "/review", SR "dispatchSlash"
-- Pinned refs, split view at 140 columns, session path filter and draft quotes → WU "pins moving refs", PM "switches split", A "focuses a replacement at 54x14"
+- Pinned refs, hunk selection across the 140-column split threshold, session path filter and draft quotes → WU "pins moving refs", PM "switches split", A "focuses a replacement at 54x14"
 
 ## 10. Pickers and settings (owner: PM)
 - First-launch preview, Config reopening and optional hints → A "first launch"; A "reopens setup from Config"; A "toggles routine hints live"

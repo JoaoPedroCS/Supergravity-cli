@@ -111,7 +111,7 @@ export function DiffOverlay({
     null,
   );
   const [top, setTop] = useState<PagerPosition | null>(null);
-  const [hunkLine, setHunkLine] = useState<number | null>(null);
+  const [hunkIndex, setHunkIndex] = useState<number | null>(null);
   const closedRef = useRef(false);
 
   const [confirm, setConfirm] = useState<"cancel" | "discard" | null>(null);
@@ -169,7 +169,7 @@ export function DiffOverlay({
     let live = true;
     setDiff(null);
     setTop(null);
-    setHunkLine(null);
+    setHunkIndex(null);
     setNotice("");
     setConfirm(null);
     const prepare = async (): Promise<{ action?: DiffAction; refusal?: string }> => {
@@ -237,17 +237,18 @@ export function DiffOverlay({
     }
     return { line: start, offset: 0 };
   };
-  const pageTop = clampTop(doc, top ?? hunkTop(0), diffHeight);
+  const selectedStart = hunkIndex === null ? undefined : hunkStarts[hunkIndex];
+  const pageTop = clampTop(doc, selectedStart === undefined ? (top ?? hunkTop(0)) : hunkTop(selectedStart), diffHeight);
   const topRef = useRef(pageTop);
   topRef.current = pageTop;
-  const hunkRef = useRef(hunkLine);
-  hunkRef.current = hunkLine;
+  const hunkRef = useRef(hunkIndex);
+  hunkRef.current = hunkIndex;
 
   const scrollTo = useCallback((next: PagerPosition, hunk: number | null = null) => {
     topRef.current = next;
     hunkRef.current = hunk;
     setTop(next);
-    setHunkLine(hunk);
+    setHunkIndex(hunk);
   }, []);
 
   const action = shown?.kind === "patch" && diff?.file === file ? diff?.action : undefined;
@@ -297,7 +298,6 @@ export function DiffOverlay({
         }
         if (input === "v" && columns >= 140) {
           setSplit((v) => !v);
-          scrollTo(PAGER_START);
           return;
         }
         if (input === "f") {
@@ -308,7 +308,7 @@ export function DiffOverlay({
           return;
         }
         if (input === "a" && file && !file.notUtf8 && onQuote) {
-          const index = Math.max(0, hunkStarts.filter((n) => n <= (hunkRef.current ?? topRef.current.line)).length - 1);
+          const index = hunkRef.current ?? Math.max(0, hunkStarts.filter((n) => n <= topRef.current.line).length - 1);
           const quote = hunkQuote(shown, index, file.path);
           if (quote && onQuote(quote)) {
             controls.consume();
@@ -337,8 +337,12 @@ export function DiffOverlay({
         return;
       }
       if (isPlainKey(key) && (input === "n" || input === "p")) {
-        const start = adjacentHunk(hunkStarts, hunkRef.current ?? topRef.current.line, input === "n" ? 1 : -1);
-        if (start !== null) scrollTo(clampTop(doc, hunkTop(start), diffHeight), start);
+        const start = adjacentHunk(
+          hunkStarts,
+          hunkRef.current === null ? topRef.current.line : (hunkStarts[hunkRef.current] ?? topRef.current.line),
+          input === "n" ? 1 : -1,
+        );
+        if (start !== null) scrollTo(clampTop(doc, hunkTop(start), diffHeight), hunkStarts.indexOf(start));
         return;
       }
       if (key.return || key.rightArrow) {
@@ -509,7 +513,7 @@ export function DiffOverlay({
       ) : null}
     </Box>
   );
-  const hunk = hunkStarts.filter((start) => start <= (hunkLine ?? pageTop.line)).length;
+  const hunk = hunkIndex === null ? hunkStarts.filter((start) => start <= pageTop.line).length : hunkIndex + 1;
   const omitted = status.omitted > 0 ? ` · ${status.omitted} more files not shown` : "";
   const noCounts = status.countsError ? ` · no line counts: ${stripTerminalControls(status.countsError)}` : "";
   const position = `file ${index + 1}/${ordered.length}${hunkStarts.length > 0 ? ` · hunk ${Math.max(1, hunk)}/${hunkStarts.length}` : ""}${omitted}${noCounts}`;

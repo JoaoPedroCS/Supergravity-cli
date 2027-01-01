@@ -4692,6 +4692,19 @@ describe("/diff overlay", () => {
     const quote = vi.fn(() => true),
       close = vi.fn();
     const reader = readerFor(REPO);
+    reader.readDiff = async () => ({
+      kind: "patch",
+      hunks: [
+        {
+          ...hunk(1, "staged-one"),
+          lines: [
+            { kind: "del", oldNo: 1, text: "line 1" },
+            { kind: "add", newNo: 1, text: "line 1 staged-one" },
+          ],
+        },
+        hunk(80, "staged-two"),
+      ],
+    });
     const element = (columns: number) => (
       <DiffOverlay
         folder="/work/repo"
@@ -4704,16 +4717,16 @@ describe("/diff overlay", () => {
     );
     const tty = await renderTty(element(140), { columns: 140, rows: 24 });
     await waitForFrame(tty.getLastFrame, (f) => f.includes("staged-one"));
-    await press(tty, "v");
-    await waitForFrame(tty.getLastFrame, (f) => /line 1.*│.*line 1/.test(f));
-    await act(async () => tty.rerender(element(139)));
-    await waitForFrame(tty.getLastFrame, (f) => f.includes("staged-one") && !/line 1.*│.*line 1/.test(f));
     await press(tty, "f");
     await waitForFrame(tty.getLastFrame, (f) => f.includes("incomplete") && f.includes("No changes"));
     await press(tty, "f");
     await waitForFrame(tty.getLastFrame, (f) => f.includes("staged-one"));
+    await press(tty, "v");
+    await waitForFrame(tty.getLastFrame, (f) => /line 1.*│.*line 1/.test(f));
     await press(tty, "n");
     await waitForFrame(tty.getLastFrame, (f) => f.includes("hunk 2/2"));
+    await act(async () => tty.rerender(element(139)));
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("hunk 2/2") && !/line 1.*│.*line 1/.test(f));
     await press(tty, "a");
     await press(tty, "a");
     expect(quote).toHaveBeenCalledExactlyOnceWith("@a.txt#L80-81");
