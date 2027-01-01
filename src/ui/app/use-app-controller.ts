@@ -5,6 +5,7 @@ import { findPendingAskQuestion } from "../../store/ask-question.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import type { OrchestratorConfig } from "../../store/local-config.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
+import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import type { PendingPermission } from "../../types/acp.js";
 import type { AppProps } from "../App.js";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
@@ -44,6 +45,7 @@ import { resolveSessionSwitchTarget, useSessionController } from "./use-session-
 import { useSessionDrafts } from "./use-session-drafts.js";
 import { useQuotaState, useRemoteStatus } from "./use-store-snapshots.js";
 import { useExitNotice, useTerminalLayout } from "./use-terminal-layout.js";
+import { useTerminalStatus } from "./use-terminal-status.js";
 import type { SessionExpansion } from "./use-transcript-search.js";
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
@@ -249,6 +251,15 @@ export function useAppController(props: AppProps) {
   );
 
   const backgroundAttention = useAttention(store, localConfig.notifications, effectiveOverlay !== null);
+  const terminalTitle = chrome
+    ? resolveSessionDisplayTitle({
+        sessionId: chrome.sessionId,
+        title: chrome.title,
+        firstPrompt: chrome.firstPrompt,
+        overrideTitle: activeMeta.title,
+      }).text
+    : undefined;
+  useTerminalStatus(chrome?.status ?? null, terminalTitle, terminalModes);
 
   const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
 

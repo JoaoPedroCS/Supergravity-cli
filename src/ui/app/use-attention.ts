@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { SessionStore } from "../../store/session-store.js";
 import type { BadgeSummary, SessionStatus } from "../../types/acp.js";
+import { wrapTmuxPassthrough } from "../../util/terminal-caps.js";
 import { stripTerminalControls } from "../../util/terminal-text.js";
 import type { BackgroundAttention } from "../Footer.js";
 
@@ -56,7 +57,8 @@ function processAttentionBell(
     stripTerminalControls(alert.title ?? "") ||
     "Background session";
   const reason = alert.status === "waiting_approval" ? "needs approval" : "needs input";
-  process.stdout.write(`\x07\x1b]9;Supergravity: ${label} ${reason}\x07`);
+  const osc9 = `\x1b]9;Supergravity: ${label} ${reason}\x07`;
+  process.stdout.write(`\x07${wrapTmuxPassthrough(osc9)}`);
 }
 
 export function useAttention(

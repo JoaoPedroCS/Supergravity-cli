@@ -40,9 +40,28 @@ import {
   extractSgrMouseClicks,
   extractSgrMousePointerEvents,
   extractSgrMouseWheelEvents,
+  isDumbTerminal,
   isSgrMouseSequence,
+  isTmux,
   supportsHyperlinks,
+  supportsTruecolor,
+  wrapTmuxPassthrough,
 } from "../../src/ui/terminal.js";
+import * as terminalCaps from "../../src/util/terminal-caps.js";
+import {
+  buildTerminalStatusSequence,
+  formatOscProgress,
+  formatTerminalStatusTitle,
+  mapStatusToProgress,
+  OSC_PROGRESS_CLEAR,
+  RESTORE_WINDOW_TITLE,
+  SAVE_WINDOW_TITLE,
+} from "../../src/ui/app/use-terminal-status.js";
+import { runTui, type TuiController } from "../../src/ui/run-tui.js";
+import { SessionStore, createSessionState } from "../../src/store/session-store.js";
+import { absPath, sid } from "../helpers/ids.js";
+import type { AcpClientLike } from "../../src/ui/App.js";
+import type { TerminalModes } from "../../src/ui/terminal-suspend.js";
 import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { MODEL_CATALOG, VALID_EFFORT_LEVELS } from "../../src/domain/models.js";
@@ -497,6 +516,231 @@ describe("terminal capabilities", () => {
     expect(resolveColorMode(env)).toBe(colorMode);
     expect(supportsHyperlinks(env)).toBe(hyperlinks);
     expect(animationsEnabled(env, tty)).toBe(animations);
+  });
+
+  it("shares Level 0 terminal capability helpers and wraps tmux passthrough with doubled ESC", () => {
+    expect(supportsTruecolor).toBe(terminalCaps.supportsTruecolor);
+    expect(supportsHyperlinks).toBe(terminalCaps.supportsHyperlinks);
+    expect(isTmux).toBe(terminalCaps.isTmux);
+    expect(isDumbTerminal).toBe(terminalCaps.isDumbTerminal);
+    expect(wrapTmuxPassthrough).toBe(terminalCaps.wrapTmuxPassthrough);
+
+    expect(isTmux({})).toBe(false);
+    expect(isTmux({ TMUX: "   " })).toBe(false);
+    expect(isTmux({ TMUX: "/tmp/tmux-1000/default,1,0" })).toBe(true);
+    expect(isDumbTerminal({ TERM: "dumb" })).toBe(true);
+    expect(isDumbTerminal({ TERM: "xterm-256color" })).toBe(false);
+
+    const osc = "\x1b]9;hi\x07";
+    expect(wrapTmuxPassthrough(osc, {})).toBe(osc);
+    expect(wrapTmuxPassthrough(osc, { TMUX: "/tmp/tmux,1,0" })).toBe(`\x1bPtmux;\x1b\x1b]9;hi\x07\x1b\\`);
+    expect(wrapTmuxPassthrough("\x1b]0;a\x1b\\", { TMUX: "1" })).toBe("\x1bPtmux;\x1b\x1b]0;a\x1b\x1b\\\x1b\\");
+  });
+});
+
+describe("terminal status reporting (OSC 0 title & OSC 9;4 progress)", () => {
+  afterEach(async () => {
+    await act(async () => cleanup());
+  });
+
+  it("maps every session status to sanitized, bounded OSC 0 titles and OSC 9;4 progress states", () => {
+    expect(mapStatusToProgress("thinking")).toBe("running");
+    expect(mapStatusToProgress("working")).toBe("running");
+    expect(mapStatusToProgress("waiting_approval")).toBe("paused");
+    expect(mapStatusToProgress("waiting_input")).toBe("paused");
+    expect(mapStatusToProgress("error")).toBe("error");
+    expect(mapStatusToProgress("idle")).toBe("clear");
+    expect(mapStatusToProgress("done")).toBe("clear");
+    expect(mapStatusToProgress("interrupted")).toBe("clear");
+    expect(mapStatusToProgress(null)).toBe("clear");
+
+    expect(formatOscProgress("running")).toBe("\u001b]9;4;3;0\u0007");
+    expect(formatOscProgress("paused")).toBe("\u001b]9;4;4;100\u0007");
+    expect(formatOscProgress("error")).toBe("\u001b]9;4;2;100\u0007");
+    expect(formatOscProgress("clear")).toBe(OSC_PROGRESS_CLEAR);
+
+    expect(formatTerminalStatusTitle("working", "Build\u001b]52;c;xx\u0007\nApp")).toBe("● sgy: Build App");
+    expect(formatTerminalStatusTitle("waiting_approval", "Any")).toBe("◆ sgy: approval needed");
+    expect(formatTerminalStatusTitle("waiting_input", "Any")).toBe("◆ sgy: input needed");
+    expect(formatTerminalStatusTitle("error", "Crash")).toBe("✕ sgy: Crash");
+    expect(formatTerminalStatusTitle("idle", "x".repeat(80))).toBe(`sgy: ${"x".repeat(59)}…`);
+    expect(formatTerminalStatusTitle(null, undefined)).toBe("sgy");
+    expect(buildTerminalStatusSequence("thinking", "Demo")).toBe("\u001b]0;● sgy: Demo\u0007\u001b]9;4;3;0\u0007");
+  });
+
+  function makeStubEngine(store: SessionStore) {
+    const client = {
+      isLoggedOut: () => false,
+      supportsImagePrompts: () => false,
+      sendPrompt: vi.fn(async () => {}),
+      cancelTurn: vi.fn(async () => {}),
+      createSession: vi.fn(async () => sid("s-new")),
+      closeSession: vi.fn(async () => {}),
+      loadSession: vi.fn(async () => {}),
+      forkSession: vi.fn(async () => sid("s-fork")),
+      setModel: vi.fn(async () => {}),
+      setConfigOption: vi.fn(async () => {}),
+      resolvePermission: vi.fn(),
+    } as unknown as AcpClientLike;
+    return {
+      store,
+      client,
+      workspaceRoot: wsRoot("/workspace/app"),
+      launchFolder: absPath("/workspace/app"),
+      quotaManager: undefined,
+      localConfigStore: createInMemoryConfigStore(),
+      firstLaunch: false,
+      openSessionsStore: undefined,
+      localHistoryStore: undefined,
+      launchAutoCompact: null,
+      statsStore: undefined,
+      appVersion: "0.11.0",
+      startupWarning: undefined,
+      agyVersion: "1.5.25",
+    };
+  }
+
+  it("emits deduplicated status via injected stdout, suppresses while suspended/released, republishes on enter, restores idempotently, and survives write failures", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const session = { ...createSessionState(sid("s-1"), absPath("/workspace/app")), title: "Status Run" };
+    store.upsertSession(session);
+    store.setActiveSession(session.sessionId);
+
+    const fakeStdout = new FakeStdout();
+    let capturedModes: TerminalModes | undefined;
+    let resolveExit!: (code?: number) => void;
+    const waitUntilExit = () =>
+      new Promise<number | undefined>((r) => {
+        resolveExit = r;
+      });
+    let controller: TuiController | undefined;
+    let unmounted = 0;
+
+    const runPromise = runTui({
+      engine: makeStubEngine(store) as never,
+      stdout: fakeStdout as unknown as NodeJS.WriteStream,
+      env: { TERM: "xterm-256color" },
+      alternateScreen: true,
+      mouseEnabled: true,
+      detectedBackground: "dark",
+      internalErrors: { subscribe: () => () => {} } as never,
+      onControllerReady: (ctrl) => {
+        controller = ctrl;
+      },
+      render: (node) => {
+        capturedModes = (node.props as { terminalModes?: TerminalModes }).terminalModes;
+        const mounted = render(node);
+        return {
+          clear: () => {},
+          unmount: () => {
+            unmounted += 1;
+            mounted.unmount();
+          },
+          waitUntilExit,
+        } as never;
+      },
+    });
+
+    await vi.waitFor(() => expect(fakeStdout.writes).toContain(SAVE_WINDOW_TITLE));
+    const statusWrites = () => fakeStdout.writes.filter((w) => w.includes("\u001b]0;"));
+    expect(statusWrites()).toEqual([buildTerminalStatusSequence("idle", "Status Run")]);
+
+    await act(async () => {
+      store.upsertSession({ ...store.getSession(session.sessionId)!, status: "thinking" });
+    });
+    await vi.waitFor(() => expect(statusWrites()).toHaveLength(2));
+    expect(statusWrites().at(-1)).toBe(buildTerminalStatusSequence("thinking", "Status Run"));
+
+    const countBeforeSame = statusWrites().length;
+    await act(async () => {
+      store.upsertSession({ ...store.getSession(session.sessionId)!, status: "thinking" });
+    });
+    expect(statusWrites()).toHaveLength(countBeforeSame);
+
+    capturedModes?.leave();
+    expect(fakeStdout.writes.filter((w) => w === OSC_PROGRESS_CLEAR)).toHaveLength(1);
+    expect(fakeStdout.writes.filter((w) => w === RESTORE_WINDOW_TITLE)).toHaveLength(1);
+
+    expect(capturedModes?.writeStatus?.(buildTerminalStatusSequence("error", "Suspended"))).toBe(false);
+
+    const beforeEnterCount = statusWrites().length;
+    capturedModes?.enter();
+    expect(statusWrites()).toHaveLength(beforeEnterCount + 1);
+    expect(statusWrites().at(-1)).toBe(buildTerminalStatusSequence("thinking", "Status Run"));
+
+    let throwNext = true;
+    const origWrite = fakeStdout.write.bind(fakeStdout);
+    fakeStdout.write = (data: string | Uint8Array) => {
+      if (throwNext && String(data) === OSC_PROGRESS_CLEAR) {
+        throwNext = false;
+        throw new Error("EPIPE");
+      }
+      return origWrite(data);
+    };
+
+    controller?.restoreTerminal();
+    controller?.restoreTerminal();
+    expect(unmounted).toBe(2);
+    expect(fakeStdout.writes).toContain(ENABLE_AUTOWRAP);
+    expect(capturedModes?.writeStatus?.(buildTerminalStatusSequence("idle", "After release"))).toBe(false);
+
+    const clearWritesAfterRestore = fakeStdout.writes.filter((w) => w === RESTORE_WINDOW_TITLE).length;
+    expect(clearWritesAfterRestore).toBe(2);
+
+    resolveExit(0);
+    await runPromise;
+  });
+
+  it.each([
+    ["redirected non-TTY stdout", { isTTY: false, env: { TERM: "xterm-256color" } }],
+    ["TERM=dumb", { isTTY: true, env: { TERM: "dumb" } }],
+  ])("emits no OSC 0 or OSC 9;4 sequences on %s", async (_label, cfg) => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const session = { ...createSessionState(sid("s-1"), absPath("/workspace/app")), title: "Quiet" };
+    store.upsertSession(session);
+    store.setActiveSession(session.sessionId);
+
+    const fakeStdout = new FakeStdout();
+    fakeStdout.isTTY = cfg.isTTY;
+    let resolveExit!: (code?: number) => void;
+    let controller: TuiController | undefined;
+
+    const runPromise = runTui({
+      engine: makeStubEngine(store) as never,
+      stdout: fakeStdout as unknown as NodeJS.WriteStream,
+      env: cfg.env,
+      alternateScreen: true,
+      mouseEnabled: false,
+      detectedBackground: "dark",
+      internalErrors: { subscribe: () => () => {} } as never,
+      onControllerReady: (ctrl) => {
+        controller = ctrl;
+      },
+      render: (node) => {
+        const mounted = render(node);
+        return {
+          clear: () => {},
+          unmount: () => mounted.unmount(),
+          waitUntilExit: () =>
+            new Promise<number | undefined>((r) => {
+              resolveExit = r;
+            }),
+        } as never;
+      },
+    });
+
+    await act(async () => {
+      store.upsertSession({ ...store.getSession(session.sessionId)!, status: "working" });
+    });
+    controller?.restoreTerminal();
+    resolveExit(0);
+    await runPromise;
+
+    const all = fakeStdout.writes.join("");
+    expect(all).not.toContain(SAVE_WINDOW_TITLE);
+    expect(all).not.toContain(RESTORE_WINDOW_TITLE);
+    expect(all).not.toContain("\u001b]0;");
+    expect(all).not.toContain("\u001b]9;4;");
   });
 });
 

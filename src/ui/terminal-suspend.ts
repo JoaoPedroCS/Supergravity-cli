@@ -4,6 +4,8 @@ export interface TerminalModes {
   leave(): void;
   enter(): void;
   repaint?(): void;
+  writeStatus?(sequence: string): boolean;
+  onEnter?(listener: () => void): () => void;
 }
 
 export type SuspendOutcome = "resumed" | "no-job-control" | "unsupported";

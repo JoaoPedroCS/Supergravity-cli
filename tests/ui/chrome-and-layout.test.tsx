@@ -837,6 +837,22 @@ describe("background attention (real <App />)", () => {
     await waitForFrame(tty.getLastFrame, (f) => f.includes("◆ 1 needs approval"));
     expect(alerts()).toEqual([]);
   });
+
+  it("wraps OSC 9 notifications once in tmux passthrough with doubled ESC while keeping the separate bell", async () => {
+    const prevTmux = process.env.TMUX;
+    process.env.TMUX = "/tmp/tmux-1000/default,1234,0";
+    try {
+      const { store, ids, alerts } = await mountAttention();
+      await act(async () => {
+        store.setPendingPermission(ids.Beta!, perm(ids.Beta!, "b1"));
+      });
+      await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+      expect(alerts()).toEqual(["\x07\x1bPtmux;\x1b\x1b]9;Supergravity: Beta needs approval\x07\x1b\\"]);
+    } finally {
+      if (prevTmux === undefined) delete process.env.TMUX;
+      else process.env.TMUX = prevTmux;
+    }
+  });
 });
 
 describe("direct session switching and jump-to-attention (real <App />)", () => {
