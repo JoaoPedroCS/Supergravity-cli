@@ -1,14 +1,19 @@
 import type { Key } from "ink";
 import { isChordAllowedForOwner } from "./app/interaction-state.js";
 import {
+  EMPTY_STATE,
   getSelectionRange,
   handleEditingKey,
   insertAt,
   isCtrlShiftC,
+  isEmptyDraft,
   moveCursor,
   prevGraphemeBoundary,
   promptCharWidth,
+  restoreDraftSnapshot,
   sanitizeInput,
+  snapshotFromState,
+  type DraftSnapshot,
   type InputState,
 } from "./prompt-editing.js";
 import {
@@ -18,14 +23,27 @@ import {
   isShiftEnterSequence,
   splitTrailingEnter,
 } from "./prompt-keys.js";
-import { stepHistory, type HistoryNav } from "./prompt-history.js";
+import { stepHistory, type HistoryEntry, type HistoryNav } from "./prompt-history.js";
+import {
+  breakKillState,
+  recordKill,
+  yankLatest,
+  yankPop,
+  type KillDirection,
+  type KillRingState,
+} from "./prompt-kill-ring.js";
+import type { UndoEditKind } from "./prompt-undo.js";
 import { isSoftWrappedRow, moveCursorVerticallyVisual, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { extractPrintableInput } from "./terminal.js";
+
+export type SessionSwitchRequest =
+  { readonly kind: "slot"; readonly index: number } | { readonly kind: "previous" } | { readonly kind: "attention" };
 
 export interface PromptKeyRouteContext {
   shellActive: boolean;
   hasOpenHelp: boolean;
   hasIdleNavigate: boolean;
+  hasSwitchSession?: boolean;
 }
 
 export type PromptKeyAction =
@@ -44,8 +62,20 @@ export type PromptKeyAction =
   | { kind: "open_switcher" }
   | { kind: "idle_right" }
   | { kind: "home_or_end"; toEnd: boolean; shift: boolean }
+  | { kind: "undo" }
+  | { kind: "redo" }
+  | { kind: "stash_toggle" }
+  | { kind: "focus_queue" }
+  | { kind: "switch_session"; request: SessionSwitchRequest }
   | { kind: "yank" }
-  | { kind: "edit"; next: InputState; killed?: string }
+  | { kind: "yank_pop" }
+  | {
+      kind: "edit";
+      next: InputState;
+      killed?: string;
+      killDirection?: KillDirection;
+      editKind?: "delete_backward" | "delete_forward";
+    }
   | { kind: "open_help" }
   | { kind: "paste_text"; text: string }
   | { kind: "insert_and_return"; text: string }
@@ -137,14 +167,60 @@ export function routePromptKey(
     return { kind: "home_or_end", toEnd: key.end, shift: key.shift };
   }
 
+  if (!key.meta && ((key.ctrl && input === "_") || input === "\x1f")) {
+    return { kind: "undo" };
+  }
+
+  if (key.meta && !key.ctrl && (input === "Z" || (key.shift && input.toLowerCase() === "z"))) {
+    return { kind: "redo" };
+  }
+
+  if (key.meta && !key.ctrl && !key.shift && input === "z") {
+    return { kind: "undo" };
+  }
+
+  if (key.meta && !key.ctrl && !key.shift && input === "s") {
+    return { kind: "stash_toggle" };
+  }
+
+  if (key.meta && !key.ctrl && !key.shift && input === "q" && isEmptyPromptInput(current) && !ctx.shellActive) {
+    return { kind: "focus_queue" };
+  }
+
+  if (key.meta && !key.ctrl && !key.shift && !ctx.shellActive && ctx.hasSwitchSession && input.length === 1) {
+    if (input >= "1" && input <= "9") {
+      return { kind: "switch_session", request: { kind: "slot", index: input.charCodeAt(0) - 49 } };
+    }
+    if (input === "0") {
+      return { kind: "switch_session", request: { kind: "previous" } };
+    }
+    if (input === "a") {
+      return { kind: "switch_session", request: { kind: "attention" } };
+    }
+  }
+
   if (key.ctrl && !key.shift && !key.meta && input === "y") {
     return { kind: "yank" };
   }
 
+  if (key.meta && !key.ctrl && !key.shift && input === "y") {
+    return { kind: "yank_pop" };
+  }
+
   const edited = handleEditingKey(current, input, key);
   if (edited !== null) {
-    const { killed, ...next } = edited;
-    return killed ? { kind: "edit", next, killed } : { kind: "edit", next };
+    const { killed, killDirection, editKind, ...next } = edited;
+    return {
+      kind: "edit",
+      next,
+      ...(killed ? { killed } : {}),
+      ...(killDirection ? { killDirection } : {}),
+      ...(editKind ? { editKind } : {}),
+    };
+  }
+
+  if (key.ctrl && !key.shift && !key.meta && input === "p" && !ctx.shellActive && ctx.hasOpenHelp) {
+    return { kind: "open_help" };
   }
 
   if (input === "?" && !key.ctrl && !key.meta && isEmptyPromptInput(current) && !ctx.shellActive && ctx.hasOpenHelp) {
@@ -178,10 +254,10 @@ export function routePromptKey(
 export interface PromptKeyDispatchDeps {
   current: InputState;
   stateRef: { readonly current: InputState };
-  killRef: { current: string };
+  killRef: { current: KillRingState };
   desiredColRef: { current: number | null };
   historyNavRef: { current: HistoryNav };
-  stashRef: { readonly current: string | null };
+  stashRef: { current: DraftSnapshot | null };
   innerWidth: number;
   isTurnRunning: boolean;
   readIsTurnRunning?: () => boolean;
@@ -192,7 +268,15 @@ export interface PromptKeyDispatchDeps {
   shellStash: string | null;
   shellRecall: readonly string[];
   visualRowsOf: (state: Pick<InputState, "value" | "pastes">) => readonly VisualRow[];
-  commitState: (next: InputState, preserveDesiredCol?: boolean, preserveHistoryNav?: boolean) => void;
+  commitState: (
+    next: InputState,
+    preserveDesiredCol?: boolean,
+    preserveHistoryNav?: boolean,
+    undoKind?: UndoEditKind | "none",
+    preserveLiteral?: boolean,
+  ) => void;
+  undo: () => void;
+  redo: () => void;
   openHistorySearch: () => void;
   dropdownEscape: (current: InputState) => boolean;
   dropdownTab: (current: InputState) => void;
@@ -203,6 +287,7 @@ export interface PromptKeyDispatchDeps {
   handleReturn: (current: InputState) => void;
   copySelection: () => void;
   pasteClipboard: (shellActive: boolean) => void;
+  invalidatePastes: () => void;
   handleShellPaste: (text: string) => boolean;
   insertPastedText: (text: string) => void;
   onCancel: () => void;
@@ -211,6 +296,8 @@ export interface PromptKeyDispatchDeps {
   onCycleMode?: () => void;
   onIdleNavigate?: (direction: "up" | "down" | "right") => boolean;
   onRecallQueued?: () => boolean;
+  onFocusQueue?: () => boolean;
+  onSwitchSession?: (request: SessionSwitchRequest) => boolean;
   onOpenSwitcher: () => void;
   onOpenHelp?: () => void;
   onNotice?: (message: string) => void;
@@ -220,6 +307,11 @@ export interface PromptKeyDispatchDeps {
 
 export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKeyDispatchDeps): void {
   const { current } = deps;
+  const keepsKillState =
+    action.kind === "yank" || action.kind === "yank_pop" || (action.kind === "edit" && action.killed !== undefined);
+  if (!keepsKillState) {
+    deps.killRef.current = breakKillState(deps.killRef.current);
+  }
   switch (action.kind) {
     case "open_history_search":
       deps.openHistorySearch();
@@ -232,7 +324,7 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
         return;
       }
       if (deps.onEscape) {
-        if (!deps.onEscape()) {
+        if (!deps.onEscape() && isEmptyPromptInput(deps.stateRef.current)) {
           deps.onEscapeIdle?.();
         }
         return;
@@ -299,17 +391,23 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
           deps.commitState(moveCursor(current, boundary, true), false, true);
         }
       } else if (deps.historyArrows) {
-        const stash = deps.shellActive ? deps.shellStash : deps.stashRef.current;
-        const history = deps.shellActive ? deps.shellRecall : deps.historyEntries;
-        const step = stepHistory(
-          current,
-          direction,
-          deps.historyNavRef.current,
-          stash === null || stash === history.at(-1) ? history : [...history, stash],
-        );
+        let entries: readonly HistoryEntry[];
+        if (deps.shellActive) {
+          const stash = deps.shellStash;
+          const history = deps.shellRecall;
+          entries = stash === null || stash === history.at(-1) ? history : [...history, stash];
+        } else {
+          const stash = deps.stashRef.current;
+          const history = deps.historyEntries;
+          const duplicateOfNewest =
+            stash !== null && stash.images.length === 0 && stash.pastes.length === 0 && stash.value === history.at(-1);
+          entries = stash === null ? history : [...(duplicateOfNewest ? history.slice(0, -1) : history), stash];
+        }
+        const step = stepHistory(current, direction, deps.historyNavRef.current, entries);
         if (step) {
+          deps.invalidatePastes();
           deps.historyNavRef.current = step.nav;
-          deps.commitState(step.state, false, true);
+          deps.commitState(step.state, false, true, "separate", step.state.literalInput);
         }
       }
       return;
@@ -338,16 +436,65 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       deps.commitState(moveCursor(current, target, action.shift));
       return;
     }
-    case "yank":
-      if (deps.killRef.current.length > 0) {
-        deps.commitState(insertAt(current, deps.killRef.current));
+    case "undo":
+      if (!deps.shellActive) deps.undo();
+      return;
+    case "redo":
+      if (!deps.shellActive) deps.redo();
+      return;
+    case "stash_toggle": {
+      if (deps.shellActive) return;
+      const stashed = deps.stashRef.current;
+      const empty = isEmptyDraft(current);
+      if (empty && stashed === null) {
+        return;
+      }
+      deps.invalidatePastes();
+      if (empty && stashed !== null) {
+        deps.stashRef.current = null;
+        const restored = restoreDraftSnapshot(stashed);
+        deps.commitState(restored, false, false, "separate", restored.literalInput);
+        return;
+      }
+      const nextStash = snapshotFromState(current);
+      deps.stashRef.current = nextStash;
+      const restored = stashed !== null ? restoreDraftSnapshot(stashed) : EMPTY_STATE;
+      deps.commitState(restored, false, false, "separate", restored.literalInput);
+      return;
+    }
+    case "focus_queue":
+      deps.onFocusQueue?.();
+      return;
+    case "switch_session":
+      deps.onSwitchSession?.(action.request);
+      return;
+    case "yank": {
+      const yanked = yankLatest(deps.killRef.current, current);
+      if (yanked) {
+        deps.killRef.current = yanked.ring;
+        deps.commitState(yanked.state, false, false, "separate");
+      } else {
+        deps.killRef.current = breakKillState(deps.killRef.current);
       }
       return;
+    }
+    case "yank_pop": {
+      const popped = yankPop(deps.killRef.current, current);
+      if (popped) {
+        deps.killRef.current = popped.ring;
+        deps.commitState(popped.state, false, false, "separate");
+      } else {
+        deps.killRef.current = breakKillState(deps.killRef.current);
+      }
+      return;
+    }
     case "edit":
       if (action.killed) {
-        deps.killRef.current = sanitizeInput(action.killed);
+        deps.killRef.current = recordKill(deps.killRef.current, action.killed, action.killDirection ?? "backward");
+      } else {
+        deps.killRef.current = breakKillState(deps.killRef.current);
       }
-      deps.commitState(action.next);
+      deps.commitState(action.next, false, false, action.editKind ?? "separate");
       return;
     case "open_help":
       deps.onOpenHelp?.();
@@ -356,11 +503,16 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       if (!deps.handleShellPaste(action.text)) deps.insertPastedText(action.text);
       return;
     case "insert_and_return":
-      deps.commitState(insertAt(current, action.text));
+      deps.commitState(insertAt(current, action.text), false, false, "separate");
       deps.handleReturn(deps.stateRef.current);
       return;
     case "insert_text":
-      deps.commitState(insertAt(current, action.text));
+      deps.commitState(
+        insertAt(current, action.text),
+        false,
+        false,
+        getSelectionRange(current) === null ? "insert" : "separate",
+      );
       return;
   }
 }

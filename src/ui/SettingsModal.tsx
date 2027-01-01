@@ -302,9 +302,11 @@ export function SettingsModal({
               selectedIndex={config.selectedIndex}
               windowStart={config.windowStart}
               searchQuery={config.searchQuery}
+              searchCursor={config.searchCursor}
               searchFocused={config.searchFocused}
               editingAutoCompact={config.editingAutoCompact}
               editBuffer={config.editBuffer}
+              editCursor={config.editCursor}
               editError={config.editError}
               contentBudget={layout.contentBudget}
               listLayout={config.listLayout}

@@ -129,3 +129,30 @@ export function applyScrollStep(prev: number, maxScroll: number, step: number | 
   if (step === "end") return maxScroll;
   return Math.max(0, Math.min(maxScroll, Math.min(prev, maxScroll) + step));
 }
+
+export function parseHotkeyDigit(
+  input: string,
+  key: {
+    ctrl?: boolean;
+    meta?: boolean;
+    shift?: boolean;
+    super?: boolean;
+    hyper?: boolean;
+    eventType?: "press" | "repeat" | "release";
+  },
+): number | null {
+  if (
+    key.ctrl ||
+    key.meta ||
+    key.shift ||
+    key.super ||
+    key.hyper ||
+    (key.eventType !== undefined && key.eventType !== "press") ||
+    input.length !== 1
+  ) {
+    return null;
+  }
+  const code = input.charCodeAt(0);
+  if (code < 49 || code > 57) return null;
+  return code - 49;
+}

@@ -9,6 +9,7 @@ import { resolveModelDisplayName } from "../domain/models.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 import type { PromptAttachments } from "../types/acp.js";
 import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
+import type { DraftBinding, DraftSnapshot } from "./prompt-editing.js";
 import { promptInsets, promptPlaceholder } from "./prompt-window.js";
 import { cellWidth } from "./text-layout.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
@@ -32,6 +33,8 @@ export interface AgentsDraftBarProps {
   onDismissedHintChange?: (hint: string | null) => void;
   showDefaults?: boolean;
   draft?: string;
+  draftBinding?: DraftBinding;
+  stashRef?: React.RefObject<DraftSnapshot | null>;
   onDraftChange?: (draft: string) => void;
   onSubmitPrompt: AgentsDraftSubmit;
   onActivateSelectedRow: () => void;
@@ -63,6 +66,8 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   onDismissedHintChange,
   showDefaults = true,
   draft,
+  draftBinding,
+  stashRef,
   onDraftChange,
   onSubmitPrompt,
   onActivateSelectedRow,
@@ -89,7 +94,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const setDismissedHint = onDismissedHintChange ?? setLocalDismissedHint;
   const [escArmed, readEscArmed, setEscArmed] = useChunkSafeState(false);
   const inputRef = useRef<PromptInputHandle>(null);
-  const valueRef = useRef("");
+  const valueRef = useRef(draftBinding?.read()?.value ?? "");
   const syncingRef = useRef(false);
   const submittingRef = useRef(false);
   const theme = useTheme();
@@ -103,7 +108,8 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const placeholderLead = `New chat with ${modelName || "agy default"}`;
   const prefix = placeholderLead + " · ";
   const placeholder = useShowHints()
-    ? prefix + promptPlaceholder(columns - promptInsets(chrome === "compact").total - cellWidth(prefix))
+    ? prefix +
+      promptPlaceholder(columns - promptInsets(chrome === "compact").total - cellWidth(prefix), { skills: false })
     : placeholderLead;
   const modeDisplay = formatModeDisplay(
     defaultPreview.modeId,
@@ -132,7 +138,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     const submitted = valueRef.current;
     try {
       const accepted = await (attachments ? onSubmitPrompt(text, attachments) : onSubmitPrompt(text));
-      if (accepted !== false && valueRef.current === submitted) inputRef.current?.clear();
+      if (accepted !== false && valueRef.current === submitted) inputRef.current?.clear({ stash: false });
     } finally {
       submittingRef.current = false;
     }
@@ -145,6 +151,8 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           chrome={chrome}
           ref={inputRef}
           clearOnSubmit={false}
+          {...(draftBinding ? { draftBinding } : {})}
+          {...(stashRef ? { stash: stashRef } : {})}
           onAttachError={onAttachError}
           isTurnRunning={false}
           availableCommands={NO_COMMANDS}

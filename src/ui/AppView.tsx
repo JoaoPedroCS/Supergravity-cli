@@ -90,7 +90,7 @@ export function AppView({
   } = chromeSlice;
   const { columns, rows, sessionsRows, layout, queueRows, promptBoxRef } = layoutSlice;
   const { overlay, interaction, searchActive } = overlaySlice;
-  const { sharedPromptProps, activeQueue, queuePaused, shellSessions } = promptSlice;
+  const { sharedPromptProps, activeQueue, queuePaused, shellSessions, hasPromptDraft } = promptSlice;
 
   const exitNoticeLine = footerNotice ? (
     <Box flexShrink={0} paddingX={1}>
@@ -148,6 +148,8 @@ export function AppView({
         agentInfo={agentMeta.agentInfo}
         accountTier={agentMeta.accountTier}
         localHistoryStore={ctx.localHistoryStore}
+        agentsDraftBinding={ctx.agentsDraftBinding}
+        agentsStashRef={ctx.agentsStashRef}
         handlers={ctx.overlayHandlers}
       />
     );
@@ -184,6 +186,8 @@ export function AppView({
               readCanHandleInput={ctx.readCanHandlePromptInput}
               isTurnRunning={false}
               availableCommands={EMPTY_COMMANDS}
+              onEscape={ctx.handlePromptEscape}
+              onEscapeIdle={ctx.handlePromptEscapeIdle}
               maxRows={Math.max(
                 promptRestRows(localConfig.chrome),
                 rows - bannerHeight - noSessionBannerRows(columns) - (footerNotice ? 1 : 0),
@@ -226,7 +230,7 @@ export function AppView({
             form={layout.permissionForm}
             columns={columns}
             rows={rows}
-            hasPromptDraft={ctx.promptInputRef.current?.hasDraft() ?? false}
+            hasPromptDraft={hasPromptDraft}
             onSelect={ctx.handleSelectPermission}
             onCancel={ctx.handleCancelPermission}
           />
@@ -259,7 +263,22 @@ export function AppView({
         />
       ) : null}
 
-      <QueuedPrompts prompts={activeQueue} paused={queuePaused} maxRows={queueRows} />
+      <QueuedPrompts
+        prompts={activeQueue}
+        paused={queuePaused}
+        maxRows={queueRows}
+        focused={interaction.queueActive}
+        readCanHandleInput={ctx.readCanHandleQueueInput}
+        readLiveQueue={ctx.readLiveActiveQueue}
+        onKeyConsumed={ctx.markQueueKeyConsumed}
+        onEdit={ctx.onQueueEdit}
+        onRemove={ctx.onQueueRemove}
+        onMove={ctx.onQueueMove}
+        onTogglePause={ctx.onQueueTogglePause}
+        onForceSend={ctx.onQueueForceSend}
+        onClear={ctx.onQueueClear}
+        onBlur={ctx.onBlurQueue}
+      />
     </>
   );
 
@@ -280,6 +299,8 @@ export function AppView({
       onForceSend={ctx.onForceSend}
       onSubmitEmpty={ctx.onSubmitEmpty}
       onRecallQueued={ctx.onRecallQueued}
+      onFocusQueue={ctx.onFocusQueue}
+      onSwitchSession={ctx.onSwitchSession}
       onCycleMode={ctx.onCycleMode}
       chordKeys={interaction.chordEnabled}
       turnKey={activeTurnId}
@@ -287,6 +308,7 @@ export function AppView({
       shellSessions={shellSessions}
       onRunCommand={ctx.handleRunLocalCommand}
       onEscape={ctx.handlePromptEscape}
+      onEscapeIdle={ctx.handlePromptEscapeIdle}
     />
   );
 

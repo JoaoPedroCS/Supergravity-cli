@@ -4,9 +4,11 @@ import { createDefaultRemoteControl, type RemoteControlRunner } from "../acp/rem
 import type { BootstrappedEngine } from "../engine/bootstrap.js";
 import type { SessionStore } from "../store/session-store.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
+import { isDumbTerminal } from "../util/terminal-caps.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { App } from "./App.js";
 import type { InternalErrorChannel } from "./app/internal-errors.js";
+import { OSC_PROGRESS_CLEAR, RESTORE_WINDOW_TITLE, SAVE_WINDOW_TITLE } from "./app/use-terminal-status.js";
 import { INK_RENDER_OPTIONS } from "./ink-options.js";
 import type { ScrollbackStdin, ScrollbackTerminalIo } from "./scrollback.js";
 import type { ThemeBackground } from "./semantic-colors.js";
@@ -84,21 +86,42 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
   let remoteControlDisposed = false;
   let mouseReportingActive = false;
   let autowrapDisabled = false;
+  let titleSaved = false;
+  let progressActive = false;
   let terminalReleased = false;
   const teardownListeners = new Set<() => void>();
+  const enterListeners = new Set<() => void>();
+  const canEmitStatus = Boolean(stdout.isTTY) && !isDumbTerminal(options.env ?? process.env);
+
+  const safeWrite = (data: string): boolean => {
+    try {
+      stdout.write(data);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const clearStatusModes = (): void => {
+    if (progressActive) {
+      progressActive = false;
+      safeWrite(OSC_PROGRESS_CLEAR);
+    }
+    if (titleSaved) {
+      titleSaved = false;
+      safeWrite(RESTORE_WINDOW_TITLE);
+    }
+  };
 
   const restoreModes = (): void => {
+    clearStatusModes();
     if (mouseReportingActive) {
       mouseReportingActive = false;
-      try {
-        stdout.write(DISABLE_SGR_MOUSE);
-      } catch {}
+      safeWrite(DISABLE_SGR_MOUSE);
     }
     if (autowrapDisabled) {
       autowrapDisabled = false;
-      try {
-        stdout.write(ENABLE_AUTOWRAP);
-      } catch {}
+      safeWrite(ENABLE_AUTOWRAP);
     }
   };
 
@@ -136,13 +159,41 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
       const modes = suspendedModes;
       suspendedModes = null;
       if (!modes || !inkInstance || terminalReleased) return;
-      stdout.write((modes.autowrap ? DISABLE_AUTOWRAP : "") + (modes.mouse ? ENABLE_SGR_MOUSE : ""));
+      safeWrite((modes.autowrap ? DISABLE_AUTOWRAP : "") + (modes.mouse ? ENABLE_SGR_MOUSE : ""));
       autowrapDisabled = modes.autowrap;
       mouseReportingActive = modes.mouse;
+      for (const listener of enterListeners) {
+        try {
+          listener();
+        } catch {}
+      }
     },
     repaint: (): void => {
       if (terminalReleased) return;
       resizeController?.forceRepaint();
+    },
+    writeStatus: (sequence: string): boolean => {
+      if (!canEmitStatus || terminalReleased || suspendedModes !== null) {
+        return false;
+      }
+      if (!titleSaved) {
+        titleSaved = true;
+        if (!safeWrite(SAVE_WINDOW_TITLE)) {
+          titleSaved = false;
+          return false;
+        }
+      }
+      progressActive = true;
+      return safeWrite(sequence);
+    },
+    clearStatus: (): void => {
+      clearStatusModes();
+    },
+    onEnter: (listener: () => void): (() => void) => {
+      enterListeners.add(listener);
+      return () => {
+        enterListeners.delete(listener);
+      };
     },
   };
 
@@ -211,6 +262,7 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
       resumeHint: formatResumeHint(engine.store),
     };
   } finally {
+    restoreModes();
     resizeController?.dispose();
     resizeController = null;
   }

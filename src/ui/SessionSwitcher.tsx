@@ -15,6 +15,7 @@ import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTerminalSize } from "./text-layout.js";
 import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
 import { AgentsDraftBar, type AgentsDraftSubmit } from "./AgentsDraftBar.js";
+import { isEmptyDraft, type DraftBinding, type DraftSnapshot } from "./prompt-editing.js";
 import {
   AgentsSessionList,
   type AgentListLine,
@@ -56,6 +57,8 @@ export interface SessionSwitcherProps {
   stepProgress?: Record<string, { done: number; total: number }>;
   builderTtl?: Readonly<Record<string, string>>;
   draft?: string;
+  draftBinding?: DraftBinding;
+  stashRef?: React.RefObject<DraftSnapshot | null>;
   onDraftChange?: (draft: string) => void;
   onSubmitPrompt: AgentsDraftSubmit;
   historyEntries?: readonly string[];
@@ -106,6 +109,8 @@ export function SessionSwitcher({
   stepProgress,
   builderTtl,
   draft,
+  draftBinding,
+  stashRef,
   onDraftChange,
   onSubmitPrompt,
   historyEntries,
@@ -166,7 +171,7 @@ export function SessionSwitcher({
   const [dismissedHint, setDismissedHint] = useState<string | null>(null);
   const compact = chrome === "compact";
   const innerColumns = Math.max(1, effectiveColumns - (compact ? 2 : 4));
-  const [editingDraft, setEditingDraft] = useState(Boolean(draft));
+  const [editingDraft, setEditingDraft] = useState(Boolean(draft || !isEmptyDraft(draftBinding?.read())));
   const [draftBoxRows, setDraftBoxRows] = useState(promptRestRows(chrome));
   const hintShown = Boolean(draftNotice || (draftHint && draftHint !== dismissedHint));
 
@@ -355,6 +360,8 @@ export function SessionSwitcher({
             onDismissedHintChange={setDismissedHint}
             showDefaults={showDefaults}
             draft={draft}
+            {...(draftBinding ? { draftBinding } : {})}
+            {...(stashRef ? { stashRef } : {})}
             onAttachError={onAttachError}
             onDraftChange={(value) => {
               setEditingDraft(value.length > 0);

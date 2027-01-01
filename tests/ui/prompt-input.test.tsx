@@ -18,9 +18,17 @@ const listingOf = (entries: WorkspaceEntry[], extra: Partial<WorkspaceListing> =
 });
 import type { AvailableCommand, PromptImage } from "../../src/types/acp.js";
 import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
-import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
+import {
+  buildHighlightedRuns,
+  computeHighlightIndices,
+  PromptDropdown,
+  type DropdownItem,
+} from "../../src/ui/PromptDropdown.js";
 import { PromptInput, type PromptInputHandle, type PromptInputProps } from "../../src/ui/PromptInput.js";
 import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
+import { routePromptKey } from "../../src/ui/prompt-key-router.js";
+import { EMPTY_STATE } from "../../src/ui/prompt-editing.js";
+import { SHORTCUT_GROUPS, SHORTCUTS } from "../../src/ui/shortcuts.js";
 import { CHORD_TIMEOUT_MS } from "../../src/ui/use-key-chord.js";
 import {
   computeMouseSelection,
@@ -30,7 +38,7 @@ import {
 } from "../../src/ui/prompt-wrap.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { cellWidth } from "../../src/ui/text-layout.js";
-import { formatHistorySearchLine } from "../../src/ui/use-history-search.js";
+import { filterHistoryMatches, formatHistorySearchLine } from "../../src/ui/use-history-search.js";
 
 const ESC = "\u001b";
 const UP = "\u001b[A";
@@ -988,6 +996,40 @@ describe("PromptInput ! command mode", () => {
     expect(h.props.onCancel).not.toHaveBeenCalled();
   });
 
+  it("persists a batched !cmd⏎ ordinary prompt draft across session switches", async () => {
+    const slots = new Map<string, ReturnType<NonNullable<PromptInputProps["draftBinding"]>["read"]>>();
+    let activeSlot = "s1";
+    const draftBinding: NonNullable<PromptInputProps["draftBinding"]> = {
+      slotKey: () => activeSlot,
+      read: () => slots.get(activeSlot) ?? null,
+      write: (next) => {
+        if (next) slots.set(activeSlot, next);
+        else slots.delete(activeSlot);
+      },
+    };
+    const props = defaultProps({
+      draftBinding,
+      sessionKey: "s1",
+      onRunCommand: vi.fn(() => true),
+    });
+    const h = await renderInput(props, <PromptInput {...props} />);
+    await h.press("!echo sample\r");
+    expect(h.frame()).toContain("> !echo sample");
+    expect(slots.get("s1")?.value).toBe("!echo sample");
+
+    activeSlot = "s2";
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...props} sessionKey="s2" />);
+    });
+    expect(h.frame()).not.toContain("!echo sample");
+
+    activeSlot = "s1";
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...props} sessionKey="s1" />);
+    });
+    expect(h.frame()).toContain("> !echo sample");
+  });
+
   it("a command typed in one session waits there and never becomes a prompt in another", async () => {
     const onRunCommand = vi.fn(() => true);
     const h = await renderInput({ sessionKey: "a", onRunCommand });
@@ -995,7 +1037,7 @@ describe("PromptInput ! command mode", () => {
     await act(async () => {
       h.instance.rerender(<PromptInput {...h.props} sessionKey="b" onRunCommand={onRunCommand} />);
     });
-    await vi.waitFor(() => expect(h.frame()).not.toMatch(/ls/));
+    await vi.waitFor(() => expect(h.frame()).not.toMatch(/\bls\b/));
     await h.press("\r");
     await act(async () => {
       h.instance.rerender(<PromptInput {...h.props} sessionKey="a" onRunCommand={onRunCommand} />);
@@ -1409,6 +1451,21 @@ describe("PromptInput Ctrl+R reverse search", () => {
       ["wip"],
     ],
     ["Enter with no match restores the draft", ["wip", CTRL_R, "zzz", "\r", "\r"], null, ["wip"]],
+    [
+      "Backspace removes whole ZWJ emoji and Ctrl+A inserts at start of query",
+      ["wip", CTRL_R, "ix👩‍💻", BS, CTRL_A, "f", "\r", "\r"],
+      null,
+      ["fix login bug"],
+    ],
+    ["fuzzy query finds noncontiguous history match", ["wip", CTRL_R, "flb", "\r", "\r"], null, ["fix login bug"]],
+    ["Ctrl+S wraps from first match to oldest match", [CTRL_R, "fix", CTRL_S], /fix footer alignment.*\(2\/2\)/, null],
+    [
+      "Down arrow wraps from first match to oldest match",
+      [CTRL_R, "fix", DOWN],
+      /fix footer alignment.*\(2\/2\)/,
+      null,
+    ],
+    ["Ctrl+S with zero matches is a safe no-op", [CTRL_R, "zzz", CTRL_S, DOWN], /\(no match\)/, null],
   ];
 
   it.each(ROWS)("%s", async (_name, keys, frame, submitted) => {
@@ -1837,7 +1894,37 @@ describe("PromptInput restore() and pendingDraft", () => {
     });
     expect(p.frame()).toContain("restored draft");
     expect(p.frame()).not.toContain("should not overwrite");
+    expect(onPendingDraftConsumed).not.toHaveBeenCalledWith(2);
+
+    await p.press(CTRL_U);
+    expect(p.frame()).toContain("should not overwrite");
     expect(onPendingDraftConsumed).toHaveBeenLastCalledWith(2);
+    await p.press(CTRL_U);
+    expect(p.frame()).not.toContain("should not overwrite");
+  });
+
+  it("saves and restores full DraftSnapshot with cursor, images, and folded pastes across remount without keeping selection", async () => {
+    let saved: ReturnType<NonNullable<PromptInputProps["draftBinding"]>["read"]> = null;
+    const draftBinding: NonNullable<PromptInputProps["draftBinding"]> = {
+      read: () => saved,
+      write: (next) => {
+        saved = next;
+      },
+    };
+    const first = await renderInput({ draftBinding });
+    await first.press("hi ", CTRL_V, paste(PASTE_12), SHIFT_LEFT, SHIFT_LEFT);
+    expect(saved).not.toBeNull();
+    expect(saved!.images).toHaveLength(1);
+    expect(saved!.pastes).toHaveLength(1);
+    await act(async () => {
+      first.instance.unmount();
+    });
+
+    const second = await renderInput({ draftBinding });
+    expect(second.frame()).toContain("hi [Image #1] [Pasted 12 lines]");
+    await second.press("X", "\r");
+    expect(second.submits()).toEqual([[`hi X ${PASTE_12}`, chipOf(`hi [Image #1]X ${PASTE_12}`, [PNG_A])]]);
+    expect(saved).toBeNull();
   });
 });
 
@@ -2129,6 +2216,40 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     expect(formatHistorySearchLine("a.b", "xa.b", 1, 1, 80).matched).toBe("a.b");
   });
 
+  it("budgets suffix first in formatHistorySearchLine, keeps cursor visible, and highlights noncontiguous matches strictly within preview", () => {
+    const longMatch = `fix login bug ${"details ".repeat(20)}`;
+    const narrow = formatHistorySearchLine("fix", longMatch, 1, 4, 40);
+    const fullText = `${narrow.head}${narrow.before}${narrow.matched}${narrow.after}`;
+    expect(fullText).toContain("(1/4)");
+    expect(cellWidth(fullText)).toBeLessThanOrEqual(38);
+
+    const longQuery = formatHistorySearchLine("q".repeat(50), "some match", 2, 5, 36);
+    const longQueryText = `${longQuery.head}${longQuery.before}${longQuery.matched}${longQuery.after}`;
+    expect(longQueryText).toContain("(2/5)");
+    expect(cellWidth(longQueryText)).toBeLessThanOrEqual(34);
+
+    const compact = formatHistorySearchLine("abc", "abcdef", 1, 10, 24, 1);
+    expect(compact.head).toContain("abc");
+    expect(compact.headAtCursor).toBe("b");
+
+    const noMatch = formatHistorySearchLine("q".repeat(50), null, 0, 0, 24);
+    const noMatchText = `${noMatch.head}${noMatch.before}${noMatch.matched}${noMatch.after}`;
+    expect(noMatchText).toContain("(no match)");
+    expect(cellWidth(noMatchText)).toBeLessThanOrEqual(22);
+
+    const tiny = formatHistorySearchLine("abc", "abcdef", 1, 2, 6);
+    expect(cellWidth(`${tiny.head}${tiny.before}${tiny.matched}${tiny.after}`)).toBeLessThanOrEqual(4);
+
+    const fuzzy = formatHistorySearchLine("flb", "fix login bug", 1, 2, 80, 1);
+    expect(fuzzy.headAtCursor).toBe("l");
+    const highlighted = fuzzy.previewSegments.filter((s) => s.matched).map((s) => s.text);
+    expect(highlighted).toEqual(["f", "l", "b"]);
+    expect(fuzzy.suffix).toBe(" (1/2)");
+
+    expect(filterHistoryMatches(["fix old", "fix new", "add theme", "fix old"], "fix")).toEqual(["fix old", "fix new"]);
+    expect(filterHistoryMatches(["fix login bug", "add dark theme"], "flb")).toEqual(["fix login bug"]);
+  });
+
   it("Ctrl+R steps once per press even when two presses arrive before a render", async () => {
     const { instance, type } = await renderInput({ historyEntries: ["one x", "two x", "three x"] });
 
@@ -2138,7 +2259,7 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
       instance.stdin.write("\x12");
       instance.stdin.write("\x12");
     });
-    expect(instance.lastFrame() ?? "").toContain("one x");
+    expect(instance.lastFrame() ?? "").toContain("three x (3/3)");
   });
 
   it("Ctrl+R steps back to newer matches and accepts with a cursor motion", async () => {
@@ -2315,7 +2436,7 @@ describe("PromptInput editing, wrapping and slash gating", () => {
   });
 
   it("supports readline motions, forward deletes and yanking the last kill", async () => {
-    const { type, submit } = await renderInput();
+    const { instance, type, submit } = await renderInput();
 
     await type("ab");
     await type("\x02");
@@ -2334,11 +2455,12 @@ describe("PromptInput editing, wrapping and slash gating", () => {
     await type("\x01");
     await type("\u001bd");
     await type("\x04");
-    expect(await submit()).toBe("two");
+    await type("\x19");
+    expect(await submit()).toBe("onetwo");
 
     await type("\x04");
     await type("\x19");
-    expect(await submit()).toBe("one");
+    expect(instance.lastFrame() ?? "").not.toContain("> one");
   });
 
   it("Ctrl+B and Ctrl+F collapse a selection like ← and →", async () => {
@@ -2528,5 +2650,778 @@ describe("Enter batched with other input", () => {
     const { type, submit } = await renderInput();
     await type("\u001b[200~a\u001b[31mb\u001b[0mc\u0007d\u0008e\u001b[201~");
     expect(await submit()).toBe("abcde");
+  });
+});
+
+describe("PromptInput undo and redo", () => {
+  const CTRL_UNDERSCORE = "\x1f";
+  const ALT_Z = "\u001bz";
+  const ALT_SHIFT_Z = "\u001bZ";
+
+  it("coalesces adjacent typing and breaks groups on cursor moves without recording a move", async () => {
+    const h = await renderInput();
+    await h.press("f", "o", "o", L, R, "b", "a", "r");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> foo");
+    expect(h.frame()).not.toContain("foobar");
+    await h.press(ALT_Z);
+    expect(h.frame()).not.toContain("foo");
+    await h.press(ALT_SHIFT_Z);
+    expect(h.frame()).toContain("> foo");
+    await h.press(ALT_SHIFT_Z);
+    expect(h.frame()).toContain("> foobar");
+    expect(await h.submit()).toBe("foobar");
+  });
+
+  it("coalesces repeated same-direction deletion and separates opposite directions", async () => {
+    const h = await renderInput();
+    await h.press("abcdef", L, L, BS, BS);
+    expect(h.frame()).toContain("> abef");
+    await h.press(FWD_DEL, FWD_DEL);
+    expect(h.frame()).toContain("> ab");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> abef");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> abcdef");
+    expect(await h.submit()).toBe("abcdef");
+  });
+
+  it("recovers deleted image chips and folded paste chips on undo", async () => {
+    const h = await renderInput();
+    await h.press("see ", CTRL_V, BS, BS);
+    expect(h.frame()).not.toContain("[Image #1]");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("see [Image #1]");
+    await h.press("\r");
+    expect(h.submits()).toEqual([["see", chipOf("see [Image #1] ")]]);
+
+    await h.press("log ", paste(PASTE_12), BS);
+    expect(h.frame()).not.toContain("[Pasted 12 lines]");
+    await h.press(ALT_Z);
+    expect(h.frame()).toContain("[Pasted 12 lines]");
+    expect(await h.submit()).toBe(`log ${PASTE_12}`);
+  });
+
+  it("treats paste, completion, yank, and external editor replacement as separate edits and clears redo on new edit", async () => {
+    const editDraft = vi.fn(async () => ({ kind: "edited" as const, text: "edited externally" }));
+    const h = await renderInput({
+      availableCommands: SAMPLE_COMMANDS,
+      editDraft,
+    });
+    await h.press("/goa", "\t");
+    expect(h.frame()).toContain("> /goal ");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> /goa");
+    await h.press(CTRL_U, "keep ", "\u0019");
+    expect(h.frame()).toContain("> keep /goa");
+    await h.press(ALT_Z);
+    expect(h.frame()).toContain("> keep ");
+    await h.press("x");
+    await h.press(ALT_SHIFT_Z);
+    expect(h.frame()).toContain("> keep x");
+
+    await h.press(CTRL_G);
+    await vi.waitFor(() => expect(h.frame()).toContain("edited externally"));
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> keep x");
+    expect(await h.submit()).toBe("keep x");
+  });
+
+  it("resets undo state on submission and session change, and caps the stack at 50 entries", async () => {
+    const h = await renderInput({ sessionKey: "s-1" });
+    await h.press("first", "\r", CTRL_UNDERSCORE);
+    expect(h.frame()).not.toContain("> first");
+
+    for (let i = 0; i < 60; i += 1) {
+      await h.press(paste(`${i},`));
+    }
+    for (let i = 0; i < 55; i += 1) {
+      await h.press(CTRL_UNDERSCORE);
+    }
+    const remaining = (await h.submit()) as string;
+    expect(remaining.split(",").filter(Boolean)).toHaveLength(10);
+
+    await h.press("before-switch");
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} sessionKey="s-2" />);
+    });
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("before-switch");
+
+    const baseKey = {
+      upArrow: false,
+      downArrow: false,
+      leftArrow: false,
+      rightArrow: false,
+      pageDown: false,
+      pageUp: false,
+      home: false,
+      end: false,
+      return: false,
+      escape: false,
+      ctrl: false,
+      shift: false,
+      tab: false,
+      backspace: false,
+      delete: false,
+      meta: false,
+      super: false,
+      hyper: false,
+      capsLock: false,
+      numLock: false,
+    };
+    const ctx = { shellActive: false, hasOpenHelp: false, hasIdleNavigate: false };
+    expect(routePromptKey(EMPTY_STATE, "_", { ...baseKey, ctrl: true }, ctx)).toEqual({ kind: "undo" });
+    expect(routePromptKey(EMPTY_STATE, "\x1f", baseKey, ctx)).toEqual({ kind: "undo" });
+    expect(routePromptKey(EMPTY_STATE, "z", { ...baseKey, meta: true }, ctx)).toEqual({ kind: "undo" });
+    expect(routePromptKey(EMPTY_STATE, "Z", { ...baseKey, meta: true, shift: true }, ctx)).toEqual({ kind: "redo" });
+  });
+});
+
+describe("PromptInput kill ring and Alt+Y yank-pop", () => {
+  const CTRL_Y = "\u0019";
+  const ALT_D = "\u001bd";
+  const ALT_Y = "\u001by";
+
+  it("prepends consecutive backward kills and appends consecutive forward kills", async () => {
+    const h = await renderInput();
+    await h.press("one two three", CTRL_W, CTRL_W);
+    expect(h.frame()).toContain("> one");
+    await h.press(CTRL_A, CTRL_Y);
+    expect(await h.submit()).toBe("two threeone ");
+
+    await h.press("alpha beta gamma", CTRL_A, ALT_D, ALT_D);
+    expect(h.frame()).toContain(">  gamma");
+    await h.press(CTRL_E, " ", CTRL_Y);
+    expect(await h.submit()).toBe(" gamma alpha beta");
+  });
+
+  it("cycles kill ring entries on Alt+Y immediately after Ctrl+Y and invalidates on unrelated input", async () => {
+    const h = await renderInput();
+    await h.press("first", CTRL_U);
+    await h.press("second", CTRL_U);
+    await h.press("third", CTRL_U);
+    await h.press("head ", CTRL_Y, " tail");
+    expect(h.frame()).toContain("> head third tail");
+
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> head third tail");
+
+    await h.press(CTRL_U, "prefix ", CTRL_Y);
+    expect(h.frame()).toContain("> prefix head third tail");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> prefix third");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> prefix second");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> prefix first");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> prefix head third tail");
+
+    await h.press(L, ALT_Y);
+    expect(await h.submit()).toBe("prefix head third tail");
+  });
+
+  it("bounds the kill ring to 50 entries, prevents orphan chip IDs on yank, and isolates shell kills", async () => {
+    const onRunCommand = vi.fn(() => true);
+    const h = await renderInput({ onRunCommand, sessionKey: "s-kill" });
+    for (let i = 1; i <= 55; i += 1) {
+      await h.press(`k${i}`, CTRL_U);
+    }
+    await h.press(CTRL_Y);
+    expect(h.frame()).toContain("> k55");
+    for (let i = 0; i < 49; i += 1) {
+      await h.press(ALT_Y);
+    }
+    expect(h.frame()).toContain("> k6");
+    await h.press(ALT_Y);
+    expect(h.frame()).toContain("> k55");
+
+    await h.press(CTRL_U, "pic ", CTRL_V, "end", CTRL_U, CTRL_Y);
+    const submitted = (await h.submit()) as string;
+    expect(submitted).not.toMatch(/[\ue000-\uf8ff]/);
+    expect(submitted).not.toContain("[Image #");
+    expect(submitted).toContain("pic ");
+    expect(submitted).toContain("end");
+
+    await h.press("!", "shell-secret", CTRL_U, BS, CTRL_Y, ALT_Y);
+    expect(h.frame()).not.toContain("shell-secret");
+  });
+
+  it("resets the kill ring on submission", async () => {
+    const h = await renderInput();
+    await h.press("secret", CTRL_U, "send me", "\r");
+    expect(h.submits()).toEqual([["send me"]]);
+    await h.press(CTRL_Y, ALT_Y);
+    expect(h.frame()).not.toContain("secret");
+  });
+});
+
+describe("PromptInput structured stash and Alt+S", () => {
+  const ALT_S = "\u001bs";
+
+  it("toggles stash and pop on Alt+S preserving text, cursor, images, and folded pastes", async () => {
+    const h = await renderInput();
+    await h.press("look ", CTRL_V, paste(PASTE_12), L);
+    await h.press(ALT_S);
+    expect(h.frame()).not.toContain("look");
+    expect(h.frame()).not.toContain("[Image #1]");
+    expect(h.frame()).not.toContain("[Pasted 12 lines]");
+
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("look [Image #1] [Pasted 12 lines]");
+    await h.press("X", "\r");
+    expect(h.submits()).toEqual([[`look X${PASTE_12}`, chipOf(`look [Image #1] X${PASTE_12}`, [PNG_A])]]);
+  });
+
+  it("swaps draft and stash when both slots are populated on Alt+S", async () => {
+    const h = await renderInput();
+    await h.press("first ", CTRL_V, ALT_S, "second");
+    expect(h.frame()).toContain("> second");
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("first [Image #1]");
+    expect(h.frame()).not.toContain("second");
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("> second");
+    await h.press(ALT_S, "\r");
+    expect(h.submits()).toEqual([["first", chipOf("first [Image #1] ")]]);
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("> second");
+  });
+
+  it("recalls structured Ctrl+C stash via ↑ without flattening chips or leaking into shell mode", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const onRunCommand = vi.fn(() => true);
+    const h = await renderInput({
+      ref,
+      historyEntries: ["older prompt"],
+      onRunCommand,
+      sessionKey: "s-stash",
+    });
+    await h.press("check ", CTRL_V, paste(PASTE_12));
+    await act(async () => {
+      expect(ref.current?.clear()).toBe(true);
+    });
+    expect(h.frame()).not.toContain("[Image #1]");
+
+    await h.press("!", "echo hi", ALT_S, BS);
+    await h.press(CTRL_U, BS);
+    await h.press(UP);
+    expect(h.frame()).toContain("check [Image #1] [Pasted 12 lines]");
+    await h.press(UP);
+    expect(h.frame()).toContain("> older prompt");
+    await h.press(DOWN, "\r");
+    expect(h.submits()).toEqual([[`check ${PASTE_12}`, chipOf(`check [Image #1] ${PASTE_12}`, [PNG_A])]]);
+  });
+
+  it("discards shell clipboard reads after returning to the prompt", async () => {
+    let finish!: (content: ClipboardContent) => void;
+    const h = await renderInput({
+      sessionKey: "shell",
+      onRunCommand: () => true,
+      readClipboardContent: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    await h.press("!", CTRL_V, "\x7f");
+    await act(async () => finish({ kind: "text", text: "shell-only" }));
+    await h.press("prompt", "\r");
+    expect(h.submits()).toEqual([["prompt"]]);
+  });
+
+  it("invalidates pending clipboard and image-path reads when Alt+S stashes, swaps, or pops a draft", async () => {
+    const clipboardResolvers: Array<{
+      resolve: (content: { kind: "text"; text: string } | { kind: "image"; image: PromptImage }) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const imageLoadResolvers: Array<(image: PromptImage | null) => void> = [];
+    const onAttachError = vi.fn();
+
+    const h = await renderInput({
+      onAttachError,
+      readClipboardContent: () =>
+        new Promise((resolve, reject) => {
+          clipboardResolvers.push({ resolve, reject });
+        }),
+      loadPastedImage: () =>
+        new Promise((resolve) => {
+          imageLoadResolvers.push(resolve);
+        }),
+    });
+
+    await h.press("draft one ", CTRL_V);
+    expect(clipboardResolvers).toHaveLength(1);
+    await h.press(ALT_S);
+    expect(h.frame()).not.toContain("draft one");
+
+    await act(async () => {
+      clipboardResolvers[0]!.resolve({ kind: "text", text: "stale clipboard" });
+    });
+    await flushMicrotasks();
+    expect(h.frame()).not.toContain("stale clipboard");
+
+    await h.press("draft two ", paste("/tmp/shot.png"));
+    expect(imageLoadResolvers).toHaveLength(1);
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("draft one");
+    expect(h.frame()).not.toContain("draft two");
+
+    await act(async () => {
+      imageLoadResolvers[0]!(PNG_A);
+    });
+    await flushMicrotasks();
+    expect(h.frame()).not.toContain("[Image #1]");
+    expect(h.frame()).not.toContain("/tmp/shot.png");
+
+    await h.press(CTRL_U, CTRL_V);
+    expect(clipboardResolvers).toHaveLength(2);
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("draft two");
+
+    await act(async () => {
+      clipboardResolvers[1]!.reject(new Error("late clipboard error"));
+    });
+    await flushMicrotasks();
+    expect(onAttachError).not.toHaveBeenCalled();
+    expect(h.frame()).toContain("draft two");
+  });
+
+  it("registers undo, redo, yankPop, and stashDraft in shortcuts catalog", () => {
+    expect(SHORTCUTS).toHaveProperty("undo");
+    expect(SHORTCUTS).toHaveProperty("redo");
+    expect(SHORTCUTS).toHaveProperty("yankPop");
+    expect(SHORTCUTS).toHaveProperty("stashDraft");
+    const editingIds = SHORTCUT_GROUPS.find((g) => g.title === "Editing")?.ids ?? [];
+    expect(editingIds).toEqual(expect.arrayContaining(["undo", "redo", "yankPop", "stashDraft"]));
+  });
+});
+
+describe("PromptInput slash argument completion", () => {
+  it("completes /config, /quota, /focus, /color, and /remote-control via Tab and Enter", async () => {
+    const h = await renderInput();
+    await h.press("/config ", "\t", "th", "\t");
+    expect(h.frame()).toContain("/config get theme");
+    expect(h.submits()).toEqual([]);
+    await h.press("\r");
+    expect(h.submits()).toEqual([["/config get theme"]]);
+
+    await h.press("/config ", DOWN, "\r", "th", "\r", "da", "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set theme dark"]);
+
+    await h.press("/quota r", "\r");
+    expect(h.submits().at(-1)).toEqual(["/quota refresh"]);
+
+    await h.press("/focus ", "\r");
+    expect(h.submits().at(-1)).toEqual(["/focus "]);
+
+    await h.press("/focus m", "\r");
+    expect(h.submits().at(-1)).toEqual(["/focus minimal"]);
+
+    await h.press("/color te", "\r");
+    expect(h.submits().at(-1)).toEqual(["/color teal"]);
+
+    await h.press("/remote-control st", DOWN, "\r");
+    expect(h.submits().at(-1)).toEqual(["/remote-control status"]);
+
+    await h.press("/remote-control status", L, L, L, L, L, "\r");
+    expect(h.submits().at(-1)).toEqual(["/remote-control status"]);
+
+    await h.press("/quota off", L, L, "\r");
+    expect(h.submits().at(-1)).toEqual(["/quota off"]);
+
+    await h.press("/quota off", L, L, "\t", "\r");
+    expect(h.submits().at(-1)).toEqual(["/quota on"]);
+
+    await h.press("/remote-control status", L, L, L, L, L, DOWN, DOWN, "\r");
+    expect(h.submits().at(-1)).toEqual(["/remote-control stop"]);
+
+    await h.press("/config set orchestrator.maxParallel 6", "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set orchestrator.maxParallel 6"]);
+
+    // Free-form model IDs must not be replaced by a fuzzy-matched reset token on bare Enter
+    await h.press("/config set orchestrator.planner.model ne", "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set orchestrator.planner.model ne"]);
+
+    // Explicit arrow navigation or Tab still applies the reset token
+    await h.press("/config set orchestrator.planner.model ne", DOWN, "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set orchestrator.planner.model unset"]);
+    await h.press("/config set orchestrator.builder.model ne", "\t", "\r");
+    expect(h.submits().at(-1)).toEqual(["/config set orchestrator.builder.model none"]);
+  });
+
+  it("preserves attachments and surrounding text when Tab-completing a slash argument", async () => {
+    const h = await renderInput({ imagesSupported: true, readClipboardImage: vi.fn(async () => PNG_A) });
+    await h.press("/focus m", CTRL_V, L, L, "\t");
+    expect(h.frame()).toContain("/focus minimal");
+    expect(h.frame()).toContain("[Image #1]");
+    expect(h.submits()).toEqual([]);
+  });
+
+  it.each([
+    ["src", ["SRC", "src"]],
+    ["~", ["./~"]],
+  ] as const)("preserves typed /add-dir %s on Enter", async (query, dirs) => {
+    const h = await renderInput({ workspaceRoot: "/ws", suggestDirectories: async () => [...dirs] });
+    await h.press("/add-dir " + query);
+    await vi.waitFor(() => expect(h.frame()).toContain(dirs[0] + "/"));
+    await h.press("\r");
+    expect(h.submits()).toEqual([["/add-dir " + query]]);
+  });
+
+  it("suggests /add-dir directories asynchronously, drops stale results on query/session change, and preserves manual paths", async () => {
+    const pending: Array<{ root: string; query: string; resolve: (dirs: string[]) => void }> = [];
+    const suggestDirectories = vi.fn(
+      (root: string, query: string) =>
+        new Promise<string[]>((resolve) => {
+          pending.push({ root, query, resolve });
+        }),
+    );
+
+    const h = await renderInput({
+      workspaceRoot: "/ws-a",
+      sessionKey: "s-1",
+      suggestDirectories,
+    });
+    await h.press("/add-dir s");
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await h.press("r");
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+
+    await act(async () => {
+      pending[0]!.resolve(["stale-dir"]);
+    });
+    await flushMicrotasks();
+    expect(h.frame()).not.toContain("stale-dir");
+
+    await act(async () => {
+      pending[1]!.resolve(["src", "scripts"]);
+    });
+    await vi.waitFor(() => expect(h.frame()).toContain("src/"));
+    await h.press("\t");
+    expect(h.frame()).toContain("/add-dir src/");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["/add-dir src/"]);
+
+    await h.press("/add-dir /outside/manual", "\r");
+    expect(h.submits().at(-1)).toEqual(["/add-dir /outside/manual"]);
+
+    const beforeSwitch = pending.length;
+    await h.press("/add-dir a");
+    await vi.waitFor(() => expect(pending.length).toBeGreaterThan(beforeSwitch));
+    const staleForSession1 = pending.at(-1)!;
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} workspaceRoot="/ws-b" sessionKey="s-2" />);
+    });
+    await act(async () => {
+      staleForSession1.resolve(["alpha-from-s1"]);
+    });
+    await flushMicrotasks();
+    expect(h.frame()).not.toContain("alpha-from-s1");
+  });
+});
+
+describe("PromptInput @ mention ranking, dirty boost, and match highlighting", () => {
+  it("boosts dirty Git files, discards stale status lookups on cwd change, and degrades outside Git repos", async () => {
+    const entries: WorkspaceEntry[] = [
+      { path: "src/a/item.ts", isDir: false },
+      { path: "src/z/item.ts", isDir: false },
+    ];
+    let resolveStatusA!: (status: {
+      kind: "repo";
+      root: string;
+      branch: string | null;
+      files: Array<{ path: string; side: "unstaged"; kind: "M"; added: null; removed: null }>;
+      omitted: number;
+    }) => void;
+    const readWorkingTreeStatus = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStatusA = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ kind: "not-a-repo", folder: "/ws-plain" });
+
+    const h = await renderInput({
+      workspaceRoot: "/ws-git",
+      listWorkspaceEntries: vi.fn(async () => listingOf(entries)),
+      readWorkingTreeStatus,
+    });
+    await h.press("@item");
+    await vi.waitFor(() => expect(h.frame()).toContain("src/a/item.ts"));
+    await act(async () => {
+      resolveStatusA({
+        kind: "repo",
+        root: "/ws-git",
+        branch: "main",
+        files: [{ path: "src/z/item.ts", side: "unstaged", kind: "M", added: null, removed: null }],
+        omitted: 0,
+      });
+    });
+    await vi.waitFor(() => {
+      const frame = h.frame();
+      expect(frame.indexOf("src/z/item.ts")).toBeGreaterThan(-1);
+      expect(frame.indexOf("src/z/item.ts")).toBeLessThan(frame.indexOf("src/a/item.ts"));
+    });
+
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} workspaceRoot="/ws-plain" />);
+    });
+    await vi.waitFor(() => {
+      const frame = h.frame();
+      expect(frame.indexOf("src/a/item.ts")).toBeLessThan(frame.indexOf("src/z/item.ts"));
+    });
+  });
+
+  it("highlights matched spans in PromptDropdown while preserving column alignment and grapheme clusters", async () => {
+    const items: DropdownItem[] = [
+      { id: "1", label: "cafe\u0301/App.tsx", description: "Main UI", matchIndices: [0, 6, 7, 8] },
+      { id: "2", label: "src/other.ts", description: "Other file", matchIndices: [4, 5] },
+    ];
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(<PromptDropdown items={items} selectedIndex={0} columns={40} />);
+    });
+    const raw = instance.lastFrame() ?? "";
+    const stripped = plain(raw);
+    expect(stripped).toContain("cafe\u0301/App.tsx");
+    expect(stripped).toContain("Main UI");
+    expect(stripped).toContain("Other file");
+    const lines = stripped.split("\n");
+    const row1 = lines.find((l) => l.includes("Main UI"))!;
+    const row2 = lines.find((l) => l.includes("Other file"))!;
+    expect(cellWidth(row1.slice(0, row1.indexOf("Main UI")))).toBe(
+      cellWidth(row2.slice(0, row2.indexOf("Other file"))),
+    );
+    expect(buildHighlightedRuns("cafe\u0301/App.tsx", 20, [3, 6, 7, 8])).toEqual({
+      runs: [
+        { text: "caf", matched: false },
+        { text: "e\u0301", matched: true },
+        { text: "/", matched: false },
+        { text: "App", matched: true },
+        { text: ".tsx", matched: false },
+      ],
+      width: 12,
+    });
+    expect(buildHighlightedRuns("📄 src/ui/App.tsx", 12, [10, 11, 12])).toEqual({
+      runs: [
+        { text: "📄 src/ui/", matched: false },
+        { text: "A", matched: true },
+        { text: "…", matched: false },
+      ],
+      width: 12,
+    });
+    expect(computeHighlightIndices("📄 src/ui/App.tsx", "app", 3)).toEqual([10, 11, 12]);
+    expect(computeHighlightIndices("📄 src/ui/App.tsx", "", 3)).toBeUndefined();
+
+    const manyItems: DropdownItem[] = Array.from({ length: 50 }, (_, index) => ({
+      id: `src/app-${index}.ts`,
+      label: `📄 src/app-${index}.ts`,
+      highlightOffset: 3,
+    }));
+    await act(async () => {
+      instance.rerender(
+        <PromptDropdown items={manyItems} selectedIndex={0} maxVisible={5} columns={40} highlightQuery="app" />,
+      );
+    });
+    const firstWindow = plain(instance.lastFrame() ?? "");
+    expect(firstWindow).toContain("src/app-0.ts");
+    expect(firstWindow).toContain("↓ 45 more");
+    expect(firstWindow).not.toContain("src/app-20.ts");
+
+    await act(async () => {
+      instance.rerender(
+        <PromptDropdown items={manyItems} selectedIndex={20} maxVisible={5} columns={40} highlightQuery="app" />,
+      );
+    });
+    const scrolledWindow = plain(instance.lastFrame() ?? "");
+    expect(scrolledWindow).toContain("src/app-20.ts");
+    expect(scrolledWindow).not.toContain("src/app-0.ts");
+  });
+
+  it("opens Command Palette on Ctrl+P in prompt owner, leaves shell and history search alone, and registers shortcut", async () => {
+    const onOpenHelp = vi.fn();
+    const onRunCommand = vi.fn(() => true);
+    const h = await renderInput({
+      onOpenHelp,
+      onRunCommand,
+      historyEntries: ["alpha", "beta"],
+      sessionKey: "s-palette",
+    });
+    await h.press("\u0010");
+    expect(onOpenHelp).toHaveBeenCalledTimes(1);
+
+    await h.press("draft", "\u0010");
+    expect(onOpenHelp).toHaveBeenCalledTimes(2);
+
+    await h.press(CTRL_U, "!", "ls", "\u0010");
+    expect(onOpenHelp).toHaveBeenCalledTimes(2);
+
+    await h.press(CTRL_U, BS, CTRL_R, "\u0010");
+    expect(onOpenHelp).toHaveBeenCalledTimes(2);
+    expect(SHORTCUTS).toHaveProperty("commandPalette");
+  });
+});
+
+describe("PromptInput $ skills picker and placeholder hints", () => {
+  it("recalls a literal stash over an identical skill history entry", async () => {
+    const h = await renderInput({
+      availableCommands: [{ name: "deslop", description: "Clean up code" }],
+      historyEntries: ["$deslop"],
+    });
+    await h.press(paste("$deslop"), "\u001bs", UP, "\r");
+    expect(h.submits()).toEqual([["$deslop"]]);
+  });
+
+  it("opens on leading $, fuzzy-filters advertised skills, prefills on Tab or hinted args, submits /<name> on Enter, and ignores dollar text, paste, and shell", async () => {
+    const onRunCommand = vi.fn(() => true);
+    const skills: AvailableCommand[] = [
+      { name: "compact", description: "Compact context" },
+      { name: "deslop", description: "Clean up code" },
+      { name: "deploy", description: "Deploy target", input: { hint: "env" } },
+    ];
+    const h = await renderInput({
+      availableCommands: skills,
+      onRunCommand,
+      sessionKey: "s-skills",
+    });
+
+    // Empty prompt placeholder hints /, @, and $
+    expect(h.frame()).toContain("/commands · @ files · $ skills");
+
+    // Bare $ lists only skills (not agy builtin /compact), bare $ + Enter does not fire
+    await h.press("$");
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).toContain("$deploy");
+    expect(h.frame()).not.toContain("$compact");
+    await h.press("\r");
+    expect(h.submits()).toEqual([]);
+
+    // Filtering to $des + Enter submits exact advertised /deslop
+    await h.press("des", "\r");
+    expect(h.submits()).toEqual([["/deslop"]]);
+
+    // Hinted skill ($dep + Enter) prefills "/deploy " instead of submitting
+    await h.press("$dep", "\r");
+    expect(h.frame()).toContain("> /deploy ");
+    expect(h.submits()).toEqual([["/deslop"]]);
+    await h.press("prod", "\r");
+    expect(h.submits()).toEqual([["/deslop"], ["/deploy prod"]]);
+
+    // Tab always prefills "/<name> "
+    await h.press("$des", "\t");
+    expect(h.frame()).toContain("> /deslop ");
+    await h.press(CTRL_U);
+
+    // No match shows clean emptyLabel
+    await h.press("$zzz");
+    expect(h.frame()).toContain('No skills match "zzz"');
+    await h.press(CTRL_U);
+
+    // Ordinary dollar text, bracketed paste, and shell input stay plain text
+    await h.press("$100", "\r");
+    expect(h.submits().at(-1)).toEqual(["$100"]);
+    await h.press("cost $deslop", "\r");
+    expect(h.submits().at(-1)).toEqual(["cost $deslop"]);
+    await h.press(paste("$deslop"));
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["$deslop"]);
+    await h.press("!", "echo $deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+  });
+
+  it("shows a clean emptyLabel when no skills are advertised and omits $ trigger when slashFilter restricts to sessionless", async () => {
+    const h = await renderInput({ availableCommands: [{ name: "compact", description: "Compact" }] });
+    await h.press("$");
+    expect(h.frame()).toContain("No skills advertised");
+
+    const sessionless = await renderInput({
+      availableCommands: [],
+      slashFilter: (name) => name === "config",
+    });
+    expect(sessionless.frame()).toContain("/commands · @ files");
+    expect(sessionless.frame()).not.toContain("$ skills");
+    await sessionless.press("$");
+    expect(sessionless.frame()).not.toContain("No skills");
+  });
+
+  it("preserves pasted literal-input intent across session switches, Alt+S stash restore, and undo without keeping transient Esc dismissal", async () => {
+    const skills: AvailableCommand[] = [{ name: "deslop", description: "Clean up code" }];
+    const slots = new Map<string, ReturnType<NonNullable<PromptInputProps["draftBinding"]>["read"]>>();
+    let activeSlot = "s1";
+    const draftBinding: NonNullable<PromptInputProps["draftBinding"]> = {
+      slotKey: () => activeSlot,
+      read: () => slots.get(activeSlot) ?? null,
+      write: (next) => {
+        if (next) slots.set(activeSlot, next);
+        else slots.delete(activeSlot);
+      },
+    };
+    const props = defaultProps({
+      availableCommands: skills,
+      draftBinding,
+      sessionKey: "s1",
+    });
+    const h = await renderInput(props, <PromptInput {...props} />);
+    const switchTo = async (key: string) => {
+      activeSlot = key;
+      await act(async () => {
+        h.instance.rerender(<PromptInput {...props} sessionKey={key} />);
+      });
+    };
+
+    // Session switch preserves pasted literal-input intent
+    await h.press(paste("$deslop"));
+    expect(h.frame()).not.toContain("Clean up code");
+    await switchTo("s2");
+    expect(h.frame()).not.toContain("$deslop");
+    await switchTo("s1");
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits()).toEqual([["$deslop"]]);
+
+    // Alt+S stash and restore preserves pasted literal-input intent
+    await h.press(paste("$deslop"), "\u001bs");
+    expect(h.frame()).not.toContain("$deslop");
+    await h.press("\u001bs");
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits()).toEqual([["$deslop"], ["$deslop"]]);
+
+    // Undo back to pasted state preserves literal-input intent
+    await h.press(paste("$deslop"), "x", "\x1f");
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits()).toEqual([["$deslop"], ["$deslop"], ["$deslop"]]);
+
+    // Cancelling Ctrl+R history search (Ctrl+G and Esc) preserves pasted literal-input intent
+    await h.press(paste("$deslop"), CTRL_R, CTRL_G);
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["$deslop"]);
+
+    await h.press(paste("$deslop"), CTRL_R, ESC);
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["$deslop"]);
+
+    // Transient Esc dismissal on typed $deslop is NOT preserved across session switch
+    await h.press("$deslop");
+    expect(h.frame()).toContain("Clean up code");
+    await pressEsc(h.instance.stdin);
+    expect(h.frame()).not.toContain("Clean up code");
+    await switchTo("s2");
+    await switchTo("s1");
+    expect(h.frame()).toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["/deslop"]);
   });
 });

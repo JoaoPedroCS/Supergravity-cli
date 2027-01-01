@@ -3,12 +3,13 @@ import type React from "react";
 import { useCallback, useEffect, useRef } from "react";
 import { isStandaloneShellTrigger } from "./app/interaction-state.js";
 import { EMPTY_STATE, insertAt, sanitizeInput, type InputState } from "./prompt-editing.js";
+import { EMPTY_KILL_RING, type KillRingState } from "./prompt-kill-ring.js";
 import { isCtrlEnterSequence, splitTrailingEnter } from "./prompt-keys.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface SessionShellState {
-  kill: { current: string };
+  kill: { current: KillRingState };
   stash: string | null;
   recall: string[];
   draft: string | null;
@@ -18,6 +19,8 @@ export interface ShellMode {
   active: boolean;
   memory: SessionShellState;
   isActive(): boolean;
+  parkCurrent(previousKey: string | undefined): boolean;
+  restoreParked(nextKey: string | undefined, promptDraftEmpty: boolean): boolean;
   handleKey(input: string, key: Key, current: InputState): boolean;
   handlePaste(text: string): boolean;
   clear(): boolean;
@@ -27,7 +30,7 @@ export interface ShellMode {
 function getOrCreateShellState(sessions: Map<string, SessionShellState>, key = ""): SessionShellState {
   let state = sessions.get(key);
   if (!state) {
-    state = { recall: [], draft: null, stash: null, kill: { current: "" } };
+    state = { recall: [], draft: null, stash: null, kill: { current: EMPTY_KILL_RING } };
     sessions.set(key, state);
   }
   return state;
@@ -44,15 +47,17 @@ export function useShellMode(args: {
   sessionKey: string | undefined;
   stateRef: React.RefObject<InputState>;
   commitState: (next: InputState) => void;
+  commitPromptState?: (next: InputState) => void;
   resetInput: (next: InputState) => void;
   onRun: ((command: string) => boolean) | undefined;
   onActiveChange?: (active: boolean, options?: { restore?: boolean }) => void;
 }): ShellMode {
-  const { enabled, sessionKey, stateRef, commitState, resetInput, onRun, onActiveChange } = args;
+  const { enabled, sessionKey, stateRef, commitState, commitPromptState, resetInput, onRun, onActiveChange } = args;
   const [active, isActive, setActive] = useChunkSafeState(false);
   const sessionsRef = useRef(new Map<string, SessionShellState>());
   const sessions = args.sessions ?? sessionsRef.current;
   const keyRef = useRef(sessionKey);
+  keyRef.current = sessionKey;
   const latestRef = useRef({ enabled, sessions, resetInput, onActiveChange });
   latestRef.current = { enabled, sessions, resetInput, onActiveChange };
 
@@ -67,33 +72,34 @@ export function useShellMode(args: {
     [isActive, setActive],
   );
 
-  const initializedRef = useRef(false);
-
-  useEffect(() => {
-    const previous = keyRef.current;
-    keyRef.current = sessionKey;
-    const isInitialMount = !initializedRef.current;
-    initializedRef.current = true;
-    if (!isInitialMount && previous === sessionKey) return;
-    const { enabled: isEnabled, sessions: currentSessions, resetInput: reset } = latestRef.current;
-    if (!isInitialMount && isActive()) {
-      const parked = currentSessions.get(previous ?? "");
-      if (parked) parked.draft = stateRef.current.value;
+  const parkCurrent = useCallback(
+    (previousKey: string | undefined): boolean => {
+      if (!isActive()) return false;
+      const parked = getOrCreateShellState(latestRef.current.sessions, previousKey);
+      parked.draft = stateRef.current.value;
       setShellActive(false);
-      reset(EMPTY_STATE);
-    }
-    const returning = getOrCreateShellState(currentSessions, sessionKey);
-    const current = stateRef.current;
-    if (isEnabled && returning.draft != null && isEmptyInput(current)) {
-      setShellActive(true, { restore: true });
-      reset({ ...EMPTY_STATE, value: returning.draft, cursor: returning.draft.length });
-      returning.draft = null;
-    }
-  }, [sessionKey, stateRef, isActive, setShellActive]);
+      return true;
+    },
+    [isActive, setShellActive, stateRef],
+  );
+
+  const restoreParked = useCallback(
+    (nextKey: string | undefined, promptDraftEmpty: boolean): boolean => {
+      const { enabled: isEnabled, sessions: currentSessions, resetInput: reset } = latestRef.current;
+      const returning = getOrCreateShellState(currentSessions, nextKey);
+      if (isEnabled && returning.draft != null && promptDraftEmpty) {
+        setShellActive(true, { restore: true });
+        reset({ ...EMPTY_STATE, value: returning.draft, cursor: returning.draft.length });
+        returning.draft = null;
+        return true;
+      }
+      return false;
+    },
+    [setShellActive],
+  );
 
   useEffect(
     () => () => {
-      initializedRef.current = false;
       if (!isActive()) return;
       const { sessions: currentSessions, onActiveChange: notify } = latestRef.current;
       const draft = stateRef.current.value;
@@ -134,6 +140,8 @@ export function useShellMode(args: {
     active,
     memory: getOrCreateShellState(sessions, sessionKey),
     isActive,
+    parkCurrent,
+    restoreParked,
     handleKey(input, key, current) {
       if (!enabled) return false;
       if (!isActive()) {
@@ -145,7 +153,7 @@ export function useShellMode(args: {
         if (!isEmptyInput(current) || key.ctrl || key.meta) return false;
         const line = input.length > 1 && input.startsWith("!") ? splitTrailingEnter(input) : null;
         if (line === null) return false;
-        commitState(insertAt(current, sanitizeInput(extractPrintableInput(line))));
+        (commitPromptState ?? commitState)(insertAt(current, sanitizeInput(extractPrintableInput(line))));
         return true;
       }
       if (key.escape || ((key.backspace || key.delete) && !key.ctrl && !key.meta)) {

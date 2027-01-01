@@ -9,12 +9,14 @@ export function useSuspendKey(
   modes: TerminalModes | undefined,
   hasRunningTurn: () => boolean,
   showNotice: (message: string) => void,
+  isInputSuppressed?: () => boolean,
 ): void {
   const { suspendTerminal } = useApp();
   // Ink drops its own `write` while suspended, so the line goes to the stream itself.
   const { stdout } = useStdout();
   const busyRef = useRef(false);
   useInput((input, key) => {
+    if (isInputSuppressed?.()) return;
     if (!key.ctrl || key.meta || key.shift || input.toLowerCase() !== "z" || busyRef.current) return;
     busyRef.current = true;
     void suspendToShell(suspendTerminal, modes, () => {

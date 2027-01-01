@@ -502,7 +502,7 @@ describe("SessionSwitcher", () => {
       const instance = await mountHarness({ onSubmitPrompt, onSelectSession });
       await write(instance, "[<64;10;5M");
       await write(instance, "[<64;10;5M\u001b[<65;10;5M");
-      expect(instance.lastFrame() ?? "").toContain("New chat with agy default · /commands to see available commands");
+      expect(instance.lastFrame() ?? "").toContain("New chat with agy default · /commands · @ files");
       await write(instance, "\r");
       expect(onSubmitPrompt).not.toHaveBeenCalled();
       expect(onSelectSession).toHaveBeenCalledTimes(1);
@@ -724,9 +724,7 @@ describe("SessionSwitcher", () => {
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-beta"]);
       expect(props.onSelectSession).not.toHaveBeenCalled();
       const lines = frame.split("\n");
-      const draftIdx = lines.findIndex((l) =>
-        l.includes("New chat with Gemini 4 Neon · /commands to see available commands"),
-      );
+      const draftIdx = lines.findIndex((l) => l.includes("New chat with Gemini 4 Neon · /commands · @ files"));
       expect(draftIdx).toBeGreaterThan(0);
       expect(lines[draftIdx - 1]).toContain("╭");
       expect(lines[draftIdx + 1]).toContain("╰");
@@ -1577,6 +1575,112 @@ describe("Agents view input, scrolling and loading", () => {
     }
   });
 
+  it("preserves a protected Alt+S stash and newer edits during pending session creation while clearing submitted drafts and ephemeral stashes", async () => {
+    let releaseCreate: (() => void) | null = null;
+    const { server, store, client } = createConnectedClient({
+      onSessionNew: (msg, child) => {
+        if (releaseCreate === null) {
+          child.respond(msg.id!, { sessionId: `sess-${msg.id}` });
+          return;
+        }
+        const release = () => child.respond(msg.id!, { sessionId: `sess-${msg.id}` });
+        releaseCreate = release;
+      },
+    });
+    await client.start();
+    try {
+      const existingId = await client.createSession(absPath("/work/repo"));
+      store.setActiveSession(existingId);
+
+      let storedDraft: ReturnType<NonNullable<React.ComponentProps<typeof SessionsOverlay>["draftBinding"]>["read"]> =
+        null;
+      const draftBinding: NonNullable<React.ComponentProps<typeof SessionsOverlay>["draftBinding"]> = {
+        slotKey: () => "agents",
+        read: () => storedDraft,
+        write: (next) => {
+          storedDraft = next;
+        },
+      };
+      const stashRef: React.RefObject<
+        ReturnType<NonNullable<React.ComponentProps<typeof SessionsOverlay>["draftBinding"]>["read"]>
+      > = { current: null };
+      const onClose = vi.fn();
+
+      let overlay!: ReturnType<typeof render>;
+      await act(async () => {
+        overlay = render(
+          <SessionsOverlay
+            store={store}
+            client={client}
+            workspaceRoot={wsRoot("/work/repo")}
+            launchFolder={absPath("/work/repo")}
+            activeSessionId={existingId}
+            mascotState="idle"
+            columns={90}
+            rows={24}
+            draftBinding={draftBinding}
+            stashRef={stashRef}
+            onClose={onClose}
+            onError={vi.fn()}
+          />,
+        );
+      });
+
+      // Stash with Alt+S, submit a different prompt -> submitted draft clears, protected stash survives
+      await act(async () => {
+        overlay.stdin.write("keep me stashed");
+      });
+      await act(async () => {
+        overlay.stdin.write("\u001bs");
+      });
+      expect(stashRef.current?.value).toBe("keep me stashed");
+      expect(stashRef.current?.ephemeral).toBeUndefined();
+
+      await act(async () => {
+        overlay.stdin.write("launch prompt");
+      });
+      await act(async () => {
+        overlay.stdin.write("\r");
+      });
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(draftBinding.read()).toBeNull();
+      expect(stashRef.current?.value).toBe("keep me stashed");
+
+      // Hold the next session/new so we can edit the draft while creation is pending
+      releaseCreate = () => {};
+      await act(async () => {
+        overlay.stdin.write("first draft");
+      });
+      await act(async () => {
+        overlay.stdin.write("\r");
+      });
+      await flushMicrotasks();
+      await act(async () => {
+        overlay.stdin.write(" + newer edit");
+      });
+      expect(draftBinding.read()?.value).toBe("first draft + newer edit");
+
+      await act(async () => {
+        releaseCreate?.();
+      });
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+      expect(draftBinding.read()?.value).toBe("first draft + newer edit");
+      expect(stashRef.current?.value).toBe("keep me stashed");
+
+      // Ephemeral stash IS cleared on submit
+      stashRef.current = { value: "ephemeral wip", cursor: 13, images: [], pastes: [], ephemeral: true };
+      releaseCreate = null;
+      await act(async () => {
+        overlay.stdin.write("\r");
+      });
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(3));
+      expect(stashRef.current).toBeNull();
+      expect(server.invariantErrors).toEqual([]);
+    } finally {
+      await client.stop();
+    }
+  });
+
   describe("draft bar", () => {
     function renderDraftBar() {
       const onSubmitPrompt = vi.fn(() => true);
@@ -1709,7 +1813,8 @@ describe("Agents view input, scrolling and loading", () => {
         instance.unmount();
         return frame;
       };
-      expect(frameAt(100)).toContain("/commands to see available commands");
+      expect(frameAt(100)).toContain("/commands · @ files");
+      expect(frameAt(100)).not.toContain("$ skills");
       const narrowRow =
         frameAt(48)
           .split("\n")

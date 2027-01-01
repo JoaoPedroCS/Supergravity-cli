@@ -2,6 +2,7 @@ import type React from "react";
 import { useCallback, useMemo } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl } from "../../acp/remote-control.js";
+import type { DoctorReport } from "../../engine/doctor.js";
 import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
 import type { ClipboardContent } from "../../input/clipboard.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
@@ -13,6 +14,7 @@ import type { AcpClientLike } from "../App.js";
 import type { ClipboardTextWriter } from "../copy-targets.js";
 import type { NewSessionDefaults } from "../new-session.js";
 import type { PromptInputHandle } from "../PromptInput.js";
+import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
 import { type ScrollbackTerminalIo, useScrollback } from "../scrollback.js";
 import type { TerminalModes } from "../terminal-suspend.js";
 import { type EditDraft, useExternalEditor } from "../use-external-editor.js";
@@ -37,6 +39,7 @@ export interface PromptControllerOptions {
   workspaceRoot: WorkspaceRoot;
   launchFolder: AbsolutePath;
   sessionFolder: AbsolutePath;
+  activeSessionId: SessionId | null;
   promptSessionKey: string;
   columns: number;
   rows: number;
@@ -58,8 +61,11 @@ export interface PromptControllerOptions {
   scrollbackIo: ScrollbackTerminalIo | undefined;
   editText: EditDraft | undefined;
   localCommandDeps: LocalCommandDeps | undefined;
+  runDoctor?: (() => Promise<DoctorReport>) | undefined;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
-  promptStash: React.RefObject<string | null>;
+  draftBinding: DraftBinding;
+  promptStash: React.RefObject<DraftSnapshot | null>;
+  readOverlayKind?: () => Overlay["kind"] | null;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   closeOverlay: () => void;
   setBannerError: (message: string | null) => void;
@@ -67,6 +73,8 @@ export interface PromptControllerOptions {
   updateConfig: (patch: LocalConfigPatch) => void;
   showStatusNotice: (message: string) => void;
   handleOpenSwitcher: () => void;
+  onFocusQueue: () => boolean;
+  onBlurQueue: () => void;
   onRemovePersistedSession: (sessionId: SessionId) => void;
 }
 
@@ -76,6 +84,7 @@ export function usePromptController({
   workspaceRoot,
   launchFolder,
   sessionFolder,
+  activeSessionId,
   promptSessionKey,
   columns,
   rows,
@@ -97,8 +106,11 @@ export function usePromptController({
   scrollbackIo,
   editText,
   localCommandDeps,
+  runDoctor,
   promptInputRef,
+  draftBinding,
   promptStash,
+  readOverlayKind,
   setOverlay,
   closeOverlay,
   setBannerError,
@@ -106,6 +118,8 @@ export function usePromptController({
   updateConfig,
   showStatusNotice,
   handleOpenSwitcher,
+  onFocusQueue,
+  onBlurQueue,
   onRemovePersistedSession,
 }: PromptControllerOptions) {
   const editDraft = useExternalEditor(terminalModes, editText);
@@ -114,12 +128,15 @@ export function usePromptController({
   const activePrompts = useActiveSessionUserPrompts(store);
 
   const promptWiring = usePromptWiring({
+    store,
+    activeSessionId,
     activeSessionCwd: activePrompts?.cwd,
     activeSessionPrompts: activePrompts?.prompts,
     launchFolder,
     workspaceRoot,
     localHistoryStore,
     writeClipboardText,
+    promptInputRef,
     closeOverlay,
     showStatusNotice,
     setBannerError,
@@ -140,6 +157,8 @@ export function usePromptController({
     onAutoCompactApplied,
     writeClipboardText,
     openScrollback,
+    runDoctor,
+    readOverlayKind,
     setOverlay,
     setBannerError,
     toggleQuota,
@@ -147,6 +166,8 @@ export function usePromptController({
     showStatusNotice,
     promptInputRef,
     onRestoreDraft: promptWiring.restoreDraft,
+    onFocusQueue,
+    onBlurQueue,
     onRemovePersistedSession,
     localHistoryStore,
     onHistoryRecorded: promptWiring.bumpHistoryRevision,
@@ -164,13 +185,14 @@ export function usePromptController({
   const chrome = localConfig.chrome;
   const fileIcons = localConfig.fileIcons;
   const { pendingDraft, clearPendingDraft, handleCopySelection } = promptWiring;
-  const { handleSubmitPrompt, handleCancelTurn, handleOpenHelp } = submission;
+  const { handleSubmitPrompt, handleSubmitDraft, handleCancelTurn, handleOpenHelp } = submission;
   const { historyEntries } = promptWiring;
 
   const sharedPromptProps = useMemo<MainPromptSharedProps>(
     () => ({
       chrome,
       promptInputRef,
+      draftBinding,
       promptStash,
       mouseEnabled,
       columns,
@@ -178,9 +200,11 @@ export function usePromptController({
       pendingDraft,
       onPendingDraftConsumed: clearPendingDraft,
       workspaceRoot: sessionFolder,
+      sessionId: activeSessionId,
       sessionKey: promptSessionKey,
       fileIcons,
       onSubmit: handleSubmitPrompt,
+      onSubmitDraft: handleSubmitDraft,
       onCancel: handleCancelTurn,
       onOpenSwitcher: handleOpenSwitcher,
       onOpenHelp: handleOpenHelp,
@@ -195,6 +219,7 @@ export function usePromptController({
     [
       chrome,
       promptInputRef,
+      draftBinding,
       promptStash,
       mouseEnabled,
       columns,
@@ -202,9 +227,11 @@ export function usePromptController({
       pendingDraft,
       clearPendingDraft,
       sessionFolder,
+      activeSessionId,
       promptSessionKey,
       fileIcons,
       handleSubmitPrompt,
+      handleSubmitDraft,
       handleCancelTurn,
       handleOpenSwitcher,
       handleOpenHelp,

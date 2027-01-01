@@ -11,6 +11,7 @@ export interface UseCtrlCExitOptions {
   overlayOpen: boolean;
   askOpen: boolean;
   readOwner?: () => InteractionOwner;
+  isInputSuppressed?: () => boolean;
   queuedPromptCount?: number;
   activeBackgroundTaskCount?: number;
   promptRef: RefObject<PromptInputHandle | null>;
@@ -22,14 +23,15 @@ export function useCtrlCExit({
   overlayOpen,
   askOpen,
   readOwner,
+  isInputSuppressed,
   queuedPromptCount = 0,
   activeBackgroundTaskCount = 0,
   promptRef,
   askRef,
 }: UseCtrlCExitOptions): { exitNotice: string | null } {
   const { exit } = useApp();
-  const contextRef = useRef({ overlayOpen, askOpen, readOwner });
-  contextRef.current = { overlayOpen, askOpen, readOwner };
+  const contextRef = useRef({ overlayOpen, askOpen, readOwner, isInputSuppressed });
+  contextRef.current = { overlayOpen, askOpen, readOwner, isInputSuppressed };
   const [noticeVisible, setNoticeVisible] = useState(false);
   const armedUntilRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -46,7 +48,15 @@ export function useCtrlCExit({
     if (!(key.ctrl && !key.shift && !key.meta && input === "c")) {
       return;
     }
-    const { overlayOpen: overlay, askOpen: ask, readOwner: getOwner } = contextRef.current;
+    const {
+      overlayOpen: overlay,
+      askOpen: ask,
+      readOwner: getOwner,
+      isInputSuppressed: checkSuppressed,
+    } = contextRef.current;
+    if (checkSuppressed?.()) {
+      return;
+    }
     const owner = getOwner?.();
     const clearsAsk = owner !== undefined ? owner === "ask-question" : ask;
     const clearsDraft = owner !== undefined ? canPromptHandleInput(owner) : !overlay;

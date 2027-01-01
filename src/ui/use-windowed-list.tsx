@@ -34,6 +34,7 @@ export interface WindowedListOptions {
 export interface WindowedListState {
   selectedIndex: number;
   currentIndex: () => number;
+  currentWindowStart: () => number;
   select: (index: number) => void;
   windowStart: number;
   above: number;
@@ -76,6 +77,11 @@ export function useWindowedList({
 
   const currentIndex = (): number => clamp(readNav().selectedIndex);
 
+  const currentWindowStart = (): number => {
+    const currentNav = readNav();
+    return adjustScrollWindow(currentNav.windowStart, clamp(currentNav.selectedIndex), count, visibleCount);
+  };
+
   const select = (index: number): void => {
     setNav(computeWindowSelection(readNav(), index, count, visibleCount));
   };
@@ -106,6 +112,7 @@ export function useWindowedList({
     handleKey,
     selectedIndex: selected,
     currentIndex,
+    currentWindowStart,
     select,
     windowStart,
     above,

@@ -15,6 +15,7 @@ import { KEYS } from "../shortcuts.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { cellWidth } from "../text-layout.js";
 import { useTheme } from "../theme.js";
+import { splitSingleLineCursor } from "../use-single-line-input.js";
 
 export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [undefined, ...VALID_EFFORT_LEVELS];
 
@@ -307,9 +308,11 @@ export function ConfigTabView({
   selectedIndex,
   windowStart,
   searchQuery,
+  searchCursor = searchQuery.length,
   searchFocused,
   editingAutoCompact,
   editBuffer,
+  editCursor = editBuffer.length,
   editError,
   contentBudget,
   listLayout,
@@ -319,9 +322,11 @@ export function ConfigTabView({
   selectedIndex: number;
   windowStart: number;
   searchQuery: string;
+  searchCursor?: number;
   searchFocused: boolean;
   editingAutoCompact: boolean;
   editBuffer: string;
+  editCursor?: number;
   editError: string | null;
   contentBudget: number | null;
   listLayout: ConfigListLayout;
@@ -363,6 +368,8 @@ export function ConfigTabView({
   ].filter(Boolean);
   const indicatorLine = indicatorParts.join(" · ");
   const labelWidth = Math.max(0, ...rows.map((row) => row.label.length + 1));
+  const editParts = splitSingleLineCursor(editBuffer, editCursor);
+  const searchParts = splitSingleLineCursor(searchQuery, searchCursor);
 
   return (
     <Box flexDirection="column" overflow="hidden">
@@ -371,12 +378,15 @@ export function ConfigTabView({
           <Box flexDirection="column" overflow="hidden">
             <Text wrap="truncate">
               <Text bold>{EDIT_LABEL}</Text>
-              <Text>{editBuffer}</Text>
-              <Text inverse> </Text>
+              <Text>{editParts.before}</Text>
+              <Text inverse>{editParts.atCursor}</Text>
+              <Text>{editParts.after}</Text>
               {editError && contentBudget === 1 ? (
                 <Text color={semantic.statusError}>{` · ${editError}`}</Text>
               ) : (
-                <AutoCompactHints remaining={innerColumns - cellWidth(EDIT_LABEL) - cellWidth(editBuffer) - 1} />
+                <AutoCompactHints
+                  remaining={innerColumns - cellWidth(EDIT_LABEL) - cellWidth(editBuffer) - (editParts.atEnd ? 1 : 0)}
+                />
               )}
             </Text>
             {editError && (contentBudget === null || contentBudget >= 2) ? (
@@ -388,10 +398,15 @@ export function ConfigTabView({
         ) : (
           <Text wrap="truncate">
             <Text dimColor>Search: </Text>
-            <Text>
-              {searchQuery.length > 0 ? searchQuery : searchFocused || !showHints ? "" : "(type or / to filter)"}
-            </Text>
-            {searchFocused ? <Text inverse> </Text> : null}
+            {searchFocused ? (
+              <>
+                <Text>{searchParts.before}</Text>
+                <Text inverse>{searchParts.atCursor}</Text>
+                <Text>{searchParts.after}</Text>
+              </>
+            ) : (
+              <Text>{searchQuery.length > 0 ? searchQuery : showHints ? "(type or / to filter)" : ""}</Text>
+            )}
           </Text>
         )
       ) : null}

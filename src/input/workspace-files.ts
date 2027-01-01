@@ -3,7 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gitEnvForFolder } from "../acp/workspace.js";
-import { fuzzyFilter } from "../util/fuzzy.js";
+import { fuzzyFilter, fuzzyScore } from "../util/fuzzy.js";
+import {
+  formatAddDirArg,
+  isRepresentableAddDirPath,
+  parseAddDirArg,
+  resolveUserPath,
+  unquoteAddDirQuery,
+} from "../util/workspace-path.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -171,16 +178,80 @@ export function formatMentionInsertion(entry: WorkspaceEntry, range?: MentionRan
   return hasSpace ? `@"${entry.path}"${suffix} ` : `@${entry.path}${suffix} `;
 }
 
+export interface WorkspaceFilterOptions {
+  dirtyPaths?: ReadonlySet<string>;
+}
+
+const DIRTY_PATH_BONUS = 200;
+const BASENAME_MATCH_BONUS = 1_000;
+
+export function normalizeDirtyPathsForWorkspace(
+  repoRoot: string,
+  files: readonly { path: string }[],
+  workspaceRoot: string,
+): Set<string> {
+  const dirty = new Set<string>();
+  const resolvedWorkspace = path.resolve(workspaceRoot);
+  for (const file of files) {
+    if (!file.path) continue;
+    const absFile = path.resolve(repoRoot, ...file.path.split("/"));
+    const rel = path.relative(resolvedWorkspace, absFile);
+    if (rel.length === 0 || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      continue;
+    }
+    dirty.add(rel.split(path.sep).join("/"));
+  }
+  return dirty;
+}
+
 export function filterWorkspaceEntries(
   entries: readonly WorkspaceEntry[],
   query: string,
   limit?: number,
+  options?: WorkspaceFilterOptions,
 ): WorkspaceEntry[] {
+  if (limit !== undefined && limit <= 0) {
+    return [];
+  }
+  const dirtyPaths = options?.dirtyPaths;
+  const hasDirty = dirtyPaths !== undefined && dirtyPaths.size > 0;
   const normalizedQuery = normalizeMentionQuery(query);
   if (normalizedQuery.length === 0) {
-    return entries.slice(0, limit === undefined ? entries.length : Math.max(0, limit));
+    const cap = limit === undefined ? entries.length : Math.max(0, limit);
+    if (!hasDirty) {
+      return entries.slice(0, cap);
+    }
+    const dirty: WorkspaceEntry[] = [];
+    const clean: WorkspaceEntry[] = [];
+    for (const entry of entries) {
+      if (dirtyPaths.has(entry.path)) {
+        dirty.push(entry);
+        if (dirty.length >= cap) return dirty;
+      } else if (dirty.length + clean.length < cap) {
+        clean.push(entry);
+      }
+    }
+    return [...dirty, ...clean].slice(0, cap);
   }
   const drillDown = normalizedQuery.endsWith("/");
+  const checkBasename = !normalizedQuery.includes("/");
+  const scoreBonus =
+    checkBasename || hasDirty
+      ? (entry: WorkspaceEntry): number => {
+          let bonus = 0;
+          if (checkBasename) {
+            const name = baseName(entry.path);
+            const nameScore = fuzzyScore(normalizedQuery, name);
+            if (nameScore !== null) {
+              bonus += nameScore + BASENAME_MATCH_BONUS;
+            }
+          }
+          if (hasDirty && dirtyPaths.has(entry.path)) {
+            bonus += DIRTY_PATH_BONUS;
+          }
+          return bonus;
+        }
+      : undefined;
   const matched = fuzzyFilter(
     entries,
     normalizedQuery,
@@ -190,6 +261,7 @@ export function filterWorkspaceEntries(
       return entry.isDir ? `${lower}/` : lower;
     },
     drillDown ? undefined : limit,
+    scoreBonus,
   );
 
   let ordered = matched;
@@ -468,13 +540,18 @@ function keepShortest(paths: string[], file: string, limit: number): void {
   if (paths.length > limit) paths.pop();
 }
 
-export function matchWorkspaceListing(listing: WorkspaceListing, query: string, limit: number): WorkspaceEntry[] {
+export function matchWorkspaceListing(
+  listing: WorkspaceListing,
+  query: string,
+  limit: number,
+  options?: WorkspaceFilterOptions,
+): WorkspaceEntry[] {
   const parsed = parseMentionRange(query);
   const effectiveQuery =
     (parsed.range !== undefined || parsed.partialRange) && !hasExactListingPath(listing, parsed.literalQuery)
       ? parsed.pathQuery
       : parsed.literalQuery;
-  const fuzzy = filterWorkspaceEntries(listing.entries, effectiveQuery, limit);
+  const fuzzy = filterWorkspaceEntries(listing.entries, effectiveQuery, limit, options);
   const rest = listing.rest;
   const normalized = effectiveQuery;
   if (listing.complete || !rest || rest.length === 0 || normalized.length === 0) {
@@ -571,6 +648,125 @@ export async function probeWorkspacePath(workspaceRoot: string, query: string): 
   const resolved = await resolveWorkspaceTarget(workspaceRoot, query);
   if (!resolved || (!resolved.stat.isFile() && !resolved.stat.isDirectory())) return null;
   return makeEntry(resolved.rel, resolved.stat.isDirectory());
+}
+
+const DEFAULT_DIR_SUGGEST_LIMIT = 50;
+const DEFAULT_DIR_SUGGEST_TIMEOUT_MS = 1_500;
+
+function relativeInsideRoot(root: string, target: string): string | null {
+  const rel = path.relative(root, target);
+  if (rel.length === 0) return "";
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  return rel;
+}
+
+function splitDirQuery(rawQuery: string): { rawParent: string; namePrefix: string; displayPrefix: string } {
+  const sepIdx =
+    process.platform === "win32"
+      ? Math.max(rawQuery.lastIndexOf("/"), rawQuery.lastIndexOf("\\"))
+      : rawQuery.lastIndexOf("/");
+  if (sepIdx === -1) {
+    return { rawParent: "", namePrefix: rawQuery, displayPrefix: "" };
+  }
+  const rawParent = rawQuery.slice(0, sepIdx + 1);
+  return { rawParent, namePrefix: rawQuery.slice(sepIdx + 1), displayPrefix: rawParent };
+}
+
+export async function suggestWorkspaceDirectories(
+  workspaceRoot: string,
+  rawQuery: string,
+  options?: { baseDir?: string; limit?: number; timeoutMs?: number },
+): Promise<string[]> {
+  if (!workspaceRoot || rawQuery.includes("\0")) return [];
+  const limit = Math.max(0, options?.limit ?? DEFAULT_DIR_SUGGEST_LIMIT);
+  if (limit === 0) return [];
+  const timeoutMs = Math.max(0, options?.timeoutMs ?? DEFAULT_DIR_SUGGEST_TIMEOUT_MS);
+
+  const { rawParent, namePrefix, displayPrefix } = splitDirQuery(rawQuery);
+  if (namePrefix.startsWith(".") || rawParent.split(/[/\\]/).includes("..")) return [];
+
+  const effectiveBase = options?.baseDir || workspaceRoot;
+  const candidateParent =
+    rawParent.length > 0 ? resolveUserPath(rawParent, effectiveBase) : path.resolve(effectiveBase);
+  const absRoot = path.resolve(workspaceRoot);
+
+  if (timeoutMs === 0) return [];
+  const deadline = Date.now() + timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+    timer.unref?.();
+  });
+  const bounded = <T>(task: Promise<T>) => Promise.race([task, timeout]);
+  try {
+    const realRoot = await bounded(fs.realpath(workspaceRoot));
+    if (!realRoot) return [];
+    const relFromWorkspace =
+      relativeInsideRoot(absRoot, candidateParent) ?? relativeInsideRoot(realRoot, candidateParent);
+    if (relFromWorkspace === null) return [];
+
+    const segments = relFromWorkspace.split(path.sep).filter((segment) => segment.length > 0);
+    let walk = realRoot;
+    for (const segment of segments) {
+      if (Date.now() >= deadline || segment.startsWith(".") || SKIPPED_SEGMENTS.has(segment)) return [];
+      walk = path.join(walk, segment);
+      const stat = await bounded(fs.lstat(walk));
+      if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return [];
+    }
+
+    const realTarget = await bounded(fs.realpath(walk));
+    if (!realTarget || relativeInsideRoot(realRoot, realTarget) === null) return [];
+
+    const dirents = await bounded(fs.readdir(walk, { withFileTypes: true }));
+    if (!dirents) return [];
+
+    const needle = namePrefix.toLowerCase();
+    const candidates: Array<{ name: string; candidate: string; tier: number; score: number }> = [];
+    const trim = () => {
+      candidates.sort(
+        (a, b) => b.tier - a.tier || b.score - a.score || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+      );
+      if (candidates.length > limit) candidates.length = limit;
+    };
+    for (const dirent of dirents) {
+      if (Date.now() >= deadline) return [];
+      if (candidates.length >= 2 * limit) trim();
+      if (!dirent.isDirectory() || dirent.isSymbolicLink()) continue;
+      if (dirent.name.startsWith(".") || SKIPPED_SEGMENTS.has(dirent.name)) continue;
+      const isLiteralHomeMarker =
+        displayPrefix.length === 0 &&
+        (dirent.name === "~" ||
+          dirent.name.startsWith("~/") ||
+          (process.platform === "win32" && dirent.name.startsWith("~\\")));
+      const candidate = isLiteralHomeMarker ? `./${dirent.name}` : `${displayPrefix}${dirent.name}`;
+      if (!isRepresentableAddDirPath(candidate)) continue;
+      const expectedAbs = path.resolve(candidateParent, dirent.name);
+      const enterText = formatAddDirArg(candidate).text;
+      const tabText = formatAddDirArg(candidate, { trailingSlash: true }).text;
+      if (
+        resolveUserPath(parseAddDirArg(enterText), effectiveBase) !== expectedAbs ||
+        resolveUserPath(unquoteAddDirQuery(tabText).query, effectiveBase) !== expectedAbs
+      ) {
+        continue;
+      }
+      if (needle.length === 0) {
+        candidates.push({ name: dirent.name, candidate, tier: 0, score: 0 });
+        continue;
+      }
+      const score = fuzzyScore(needle, dirent.name);
+      if (score === null) continue;
+      const lower = dirent.name.toLowerCase();
+      const tier = dirent.name === namePrefix ? 4 : lower === needle ? 3 : lower.startsWith(needle) ? 2 : 1;
+      candidates.push({ name: dirent.name, candidate, tier, score });
+    }
+
+    trim();
+    return candidates.map((c) => c.candidate);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function readWorkspaceFileLineCount(

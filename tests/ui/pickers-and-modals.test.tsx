@@ -706,8 +706,8 @@ describe("PermissionModal", () => {
   });
 
   it.each([
-    ["↓ picks the first option", DOWN, "Allow once", "allow_once"],
-    ["↑ picks the last option", UP, "Reject always", "reject_always"],
+    ["↓ picks the first option", DOWN, "1. Allow once", "allow_once"],
+    ["↑ picks the last option", UP, "4. Reject always", "reject_always"],
   ])("with a prompt draft it starts unselected; %s", async (_name, key, label, optionId) => {
     const onSelect = vi.fn();
     const view = await mount(
@@ -721,7 +721,7 @@ describe("PermissionModal", () => {
     );
     pastEnterGuard();
     await view.run(
-      { sees: ["Allow once"], lacks: [/❯ (Allow|Reject)/] },
+      { sees: ["Allow once"], lacks: [/❯ (?:\d+\. )?(Allow|Reject)/] },
       ENTER,
       { quiet: true },
       key,
@@ -730,6 +730,61 @@ describe("PermissionModal", () => {
     );
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledWith(optionId, expect.objectContaining({ toolCallId: "tc-1" }));
+  });
+
+  it("supports 1-9 instant selection hotkeys with Enter guard, armed check, and paste rejection", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    const modal = (requestId: string, hasPromptDraft = false) =>
+      React.createElement(PermissionModal, {
+        permission: makePermission({ requestId }),
+        hasPromptDraft,
+        onSelect,
+        onCancel,
+      });
+
+    const view = await mount(modal("req-digit-1"), [onSelect, onCancel]);
+    await view.run({ sees: ["1. Allow once", "2. Allow always", "3. Reject once", "4. Reject always", "1-9"] }, "2", {
+      quiet: true,
+    });
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
+    await view.run("2", { quiet: true });
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
+    await view.run("2", { quiet: true });
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
+    await view.run(
+      "9",
+      "12",
+      "\u001b2",
+      "\u001b[200~1\u001b[201~",
+      "\u001b[49;1:3u",
+      "\u001b[49;1:2u",
+      "\u001b[49;9u",
+      "\u001b[49;17u",
+      { quiet: true },
+    );
+    await view.run("3");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenLastCalledWith("reject_once", expect.objectContaining({ requestId: "req-digit-1" }));
+
+    await view.rerender(modal("req-digit-2", false));
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
+    await view.run("1");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
+    await view.run("2");
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always", expect.objectContaining({ requestId: "req-digit-2" }));
+    await view.unmount();
+
+    const disarmed = await mount(modal("req-digit-3", true), [onSelect, onCancel]);
+    vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
+    await disarmed.run("1", { lacks: [/❯/] });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    await disarmed.run(DOWN, { sees: ["❯ 1. Allow once"] }, "4");
+    expect(onSelect).toHaveBeenCalledTimes(3);
+    expect(onSelect).toHaveBeenLastCalledWith("reject_always", expect.objectContaining({ requestId: "req-digit-3" }));
   });
 
   it.each([
@@ -1001,7 +1056,7 @@ describe("AskQuestionPicker", () => {
           tty.stdin.write(DOWN);
         });
       }
-      frame = await waitForFrame(tty.getLastFrame, (value) => value.includes("❯ Option 10"));
+      frame = await waitForFrame(tty.getLastFrame, (value) => value.includes("❯ 9. Option 10"));
       expect(frame).toContain("↑");
       pastEnterGuard();
       await act(async () => {
@@ -1032,6 +1087,81 @@ describe("AskQuestionPicker", () => {
     expect(cleared).toBe(true);
     await picker.run({ lacks: ["hello"] });
     expect(ref.current?.clearOther()).toBe(false);
+  });
+
+  it("supports 1-9 hotkeys respecting guard, Other editing, multi-select toggle, and window offset", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const onSubmit = vi.fn();
+    const onDismiss = vi.fn();
+    const view = await mount(
+      React.createElement(AskQuestionPicker, {
+        questions: [
+          { question: "Pick tags", options: ["Alpha", "Beta"], is_multi_select: true },
+          { question: "Pick one", options: ["Red", "Blue"] },
+        ],
+        onSubmit,
+        onDismiss,
+      }),
+      [onSubmit, onDismiss],
+    );
+    await view.run({ sees: ["1. [ ] Alpha", "2. [ ] Beta", "3. Other", "1-9"] }, "1", {
+      sees: ["1. [ ] Alpha"],
+      quiet: true,
+    });
+    vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS);
+    for (const ignored of [
+      "9",
+      "12",
+      "\u001b1",
+      "\u001b[200~1\u001b[201~",
+      "\u001b[49;1:3u",
+      "\u001b[49;1:2u",
+      "\u001b[49;9u",
+      "\u001b[49;17u",
+    ]) {
+      await view.run(ignored, { sees: ["1. [ ] Alpha"], quiet: true });
+    }
+    await view.run("1", { sees: ["1. [x] Alpha"], quiet: true });
+    await view.run("1", { sees: ["1. [ ] Alpha"], quiet: true });
+    await view.run("2", { sees: ["2. [x] Beta"], quiet: true });
+    await view.run("3", "12", { sees: ["Other: 12"], quiet: true });
+    await view.run(ENTER, { sees: ["Pick one", "1. Red", "2. Blue"], quiet: true });
+    vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS - 1);
+    await view.run("2", { quiet: true });
+    vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS - 1);
+    await view.run("2", { quiet: true });
+    vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS);
+    await view.run("2");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("Beta, 12\nBlue");
+    await view.unmount();
+
+    const windowedSubmit = vi.fn();
+    const options = Array.from({ length: 12 }, (_, index) => `Item ${index + 1}`);
+    const tty = await renderTty(
+      React.createElement(AskQuestionPicker, {
+        questions: [{ question: "Windowed", options }],
+        onSubmit: windowedSubmit,
+        onDismiss: vi.fn(),
+      }),
+      { columns: 80, rows: 10 },
+    );
+    try {
+      await waitForFrame(tty.getLastFrame, (value) => value.includes("1. Item 1"));
+      for (let i = 0; i < 8; i += 1) {
+        await act(async () => {
+          tty.stdin.write(DOWN);
+        });
+      }
+      await waitForFrame(tty.getLastFrame, (value) => value.includes("1. Item 3"));
+      vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS);
+      await act(async () => {
+        tty.stdin.write("1");
+      });
+      expect(windowedSubmit).toHaveBeenCalledWith("Item 3");
+    } finally {
+      await tty.unmount();
+    }
   });
 
   it("guards Enter for 250ms on open, advance, Back, replacement and repeated Enter in one chunk, without resetting on unrelated renders", async () => {
@@ -3605,6 +3735,136 @@ describe("help overlay", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     await tty.unmount();
   });
+
+  it("handles ZWJ emoji and combining marks with grapheme-safe Backspace and cursor motion", async () => {
+    const tty = await renderHelp();
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
+    await act(async () => {
+      tty.stdin.write("yank👩‍💻");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("No matches"));
+    await act(async () => {
+      tty.stdin.write("\u007f");
+    });
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes(SHORTCUTS.yank.action));
+    expect(frame).not.toContain("\ufffd");
+    expect(frame).not.toContain("👩");
+    await act(async () => {
+      tty.stdin.write("\u0001\u001b[3~");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Search: ank"));
+    await tty.unmount();
+  });
+
+  it("selects rows with arrows and runs slash commands on Enter while keeping shortcut rows passive", async () => {
+    const onClose = vi.fn();
+    const onSelectItem = vi.fn();
+    const tty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "compact", description: "Compact context" }],
+        columns: 80,
+        maxHeightRows: 16,
+        onClose,
+        onSelectItem,
+      }),
+      { columns: 80, rows: 24 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
+    await act(async () => {
+      tty.stdin.write("\r");
+    });
+    expect(onSelectItem).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.stdin.write("/compact");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("/compact"));
+    await act(async () => {
+      tty.stdin.write("\u001b[13u\u001b[13u");
+    });
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
+    expect(onSelectItem).toHaveBeenCalledWith(expect.objectContaining({ id: "/compact" }));
+
+    await act(async () => {
+      tty.rerender(
+        React.createElement(HelpOverlay, {
+          availableCommands: [{ name: "compact", description: "Compact context" }],
+          columns: 80,
+          maxHeightRows: 16,
+          instanceKey: 2,
+          onClose,
+          onSelectItem,
+        }),
+      );
+    });
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Search: /compact"));
+    await act(async () => {
+      tty.stdin.write("/new");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("/new —"));
+    await act(async () => {
+      tty.stdin.write("\u001b[120u\u001b[13u");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Search: /newx") && f.includes("No matches"));
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
+
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Search: /newx"));
+    await pressEsc(tty.stdin);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await tty.unmount();
+  });
+
+  it("keeps a visible result row in compact 4-row budgets and blocks Enter when no result row fits", async () => {
+    const onSelectCompact = vi.fn();
+    const compactTty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "foox", description: "Run foox" }],
+        columns: 100,
+        maxHeightRows: 4,
+        onClose: vi.fn(),
+        onSelectItem: onSelectCompact,
+      }),
+      { columns: 100, rows: 9 },
+    );
+    await act(async () => {
+      compactTty.stdin.write("foox");
+    });
+    const compactFrame = await waitForFrame(
+      compactTty.getLastFrame,
+      (f) => f.includes("Search: foox") && f.includes("/foox"),
+    );
+    expect(compactFrame.trimEnd().split("\n").length).toBeLessThanOrEqual(4);
+    await act(async () => {
+      compactTty.stdin.write("\r");
+    });
+    expect(onSelectCompact).toHaveBeenCalledTimes(1);
+    expect(onSelectCompact).toHaveBeenCalledWith(expect.objectContaining({ id: "/foox" }));
+    await compactTty.unmount();
+
+    const onSelectTiny = vi.fn();
+    const tinyTty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "foox", description: "Run foox" }],
+        columns: 100,
+        maxHeightRows: 2,
+        onClose: vi.fn(),
+        onSelectItem: onSelectTiny,
+      }),
+      { columns: 100, rows: 6 },
+    );
+    await act(async () => {
+      tinyTty.stdin.write("foox");
+    });
+    const tinyFrame = await waitForFrame(tinyTty.getLastFrame, (f) => f.includes("Search: foox"));
+    expect(tinyFrame).not.toContain("/foox");
+    await act(async () => {
+      tinyTty.stdin.write("\r");
+    });
+    expect(onSelectTiny).not.toHaveBeenCalled();
+    await tinyTty.unmount();
+  });
 });
 
 describe("list navigation keys", () => {
@@ -3763,6 +4023,43 @@ describe("resume picker filter", () => {
     await pressEsc(instance.stdin);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("deletes ZWJ emoji and combining marks as single graphemes and supports Ctrl+A/E/W/U in filter", async () => {
+    const onClose = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ResumePicker, {
+          listState: {
+            kind: "populated",
+            sessions: [
+              { sessionId: sid("s-auth"), cwd: absPath("/w/app"), title: "Fix auth flow" },
+              { sessionId: sid("s-docs"), cwd: absPath("/w/app"), title: "Write docs" },
+            ],
+          },
+          rows: 20,
+          columns: 80,
+          onResume: vi.fn(),
+          onClose,
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("auth👩‍💻");
+    });
+    await act(async () => {
+      instance.stdin.write("\u007f");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).not.toContain("\ufffd");
+    expect(frame).toContain("Fix auth flow");
+    expect(frame).not.toContain("Write docs");
+
+    await act(async () => {
+      instance.stdin.write("\u0015");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Write docs");
+  });
 });
 
 describe("ask_question Other editing and list keys", () => {
@@ -3798,6 +4095,49 @@ describe("ask_question Other editing and list keys", () => {
       instance.stdin.write("\r");
     });
     expect(onSubmit).toHaveBeenCalledWith("Red");
+  });
+
+  it("supports grapheme-safe editing with emoji, ZWJ, and Ctrl+A/E/W/U in Other input", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [{ question: "Pick", options: ["Red"] }],
+          onSubmit,
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("hi 👩‍💻😀");
+    });
+    await act(async () => {
+      instance.stdin.write("\u007f");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("\ufffd");
+    expect(instance.lastFrame() ?? "").toContain("hi 👩‍💻");
+    await act(async () => {
+      instance.stdin.write("\u007f");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("👩");
+    await act(async () => {
+      instance.stdin.write("world");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0001");
+    });
+    await act(async () => {
+      instance.stdin.write("!");
+    });
+    pastEnterGuard();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("!hi world");
   });
 });
 
@@ -3869,6 +4209,47 @@ describe("SettingsModal Config tab keys in one chunk", () => {
       expect(props.onUpdateConfig).toHaveBeenCalledWith({ quotaEnabled: false });
     });
   }
+
+  it("supports grapheme-safe editing and cursor motion in Config search and auto-compact editor", async () => {
+    const props = makeProps({
+      initialTab: "config",
+      localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
+        defaultMode: "auto",
+        quotaEnabled: true,
+        stickyHeader: true,
+        headerSize: "full",
+        chrome: "standard",
+        theme: "auto",
+        colorblind: false,
+        showHints: true,
+        sharedCheckoutWarning: true,
+      },
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    await act(async () => {
+      instance.stdin.write("/auto-compact👩‍💻");
+    });
+    await act(async () => {
+      instance.stdin.write("\u007f");
+    });
+    const searchFrame = instance.lastFrame() ?? "";
+    expect(searchFrame).not.toContain("\ufffd");
+    expect(searchFrame).toContain("Auto-compact threshold");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    for (const key of ["00K👩‍💻", "\u007f", "\u0001", "3", "\r"]) {
+      await act(async () => {
+        instance.stdin.write(key);
+      });
+    }
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: "300K" });
+  });
 });
 
 describe("reduced motion row", () => {
@@ -3900,6 +4281,83 @@ describe("CopyPicker labels", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("Previous reply 1");
     expect(frame).toContain("Previous reply 2");
+  });
+
+  it("supports 1-9 instant selection by window offset and ignores missing or pasted digits", async () => {
+    const { CopyPicker } = await import("../../src/ui/CopyPicker.js");
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const targets = Array.from({ length: 6 }, (_, i) => ({
+      id: `r${i + 1}`,
+      kind: "response" as const,
+      label: `Reply ${i + 1}`,
+      preview: `body ${i + 1}`,
+      text: `text-${i + 1}`,
+    }));
+    const view = await mount(React.createElement(CopyPicker, { targets, maxHeightRows: 5, onSelect, onClose }), [
+      onSelect,
+      onClose,
+    ]);
+    await view.run(
+      { sees: ["1. Reply 1", "2. Reply 2", "3. Reply 3", "1-9"] },
+      "9",
+      "12",
+      "\u001b1",
+      "\u001b[200~1\u001b[201~",
+      "\u001b[49;1:3u",
+      "\u001b[49;1:2u",
+      "\u001b[49;9u",
+      "\u001b[49;17u",
+      { quiet: true },
+    );
+    await view.run(DOWN, DOWN, DOWN, { sees: ["1. Reply 2", "3. Reply 4"] });
+    await view.run("2");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(targets[2]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("consumes only the first selection or cancel per instance when Kitty keys arrive in one chunk", async () => {
+    const { CopyPicker } = await import("../../src/ui/CopyPicker.js");
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const targets = [
+      { id: "r1", kind: "response" as const, label: "Full response", preview: "full", text: "full" },
+      { id: "c1", kind: "code" as const, label: "Code block 1", preview: "code", text: "code" },
+    ];
+    const tty = await renderTty(React.createElement(CopyPicker, { targets, instanceKey: 1, onSelect, onClose }), {
+      columns: 70,
+      rows: 12,
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("1. Full response"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b[49u\u001b[50u\u001b[13u\u001b[27u");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(targets[0]);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.rerender(React.createElement(CopyPicker, { targets, instanceKey: 2, onSelect, onClose }));
+    });
+    await act(async () => {
+      tty.stdin.write("\u001b[13u\u001b[50u");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith(targets[0]);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.rerender(React.createElement(CopyPicker, { targets, instanceKey: 3, onSelect, onClose }));
+    });
+    await act(async () => {
+      tty.stdin.write("\u001b[27u\u001b[49u");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+
+    await tty.unmount();
   });
 });
 
@@ -3952,7 +4410,7 @@ describe("permission modal in short terminals", () => {
 });
 
 describe("HelpOverlay height", () => {
-  for (const budget of [5, 6, 8]) {
+  for (const budget of [3, 4, 5, 6, 8]) {
     it(`renders at most ${budget} rows when given ${budget}`, () => {
       const { lastFrame } = render(
         <HelpOverlay availableCommands={[]} columns={80} maxHeightRows={budget} onClose={() => {}} />,
@@ -4638,5 +5096,128 @@ describe("pager scrollbars in ToolCallViewer and DiffOverlay", () => {
     expect(singleDiffFrame).toContain(SCROLLBAR_THUMB_CHAR);
     expect(singleDiffFrame).toContain(SCROLLBAR_TRACK_CHAR);
     await singleTty.unmount();
+  });
+
+  it("ignores bracketed paste, repeat, release, and modified hotkeys in ToolCallViewer while accepting unmodified presses", async () => {
+    const session = {
+      sessionId: sid("s-hotkeys"),
+      entries: [
+        {
+          id: "e-hotkeys",
+          role: "assistant" as const,
+          text: "",
+          thought: "",
+          steps: [],
+          blocks: [],
+          toolCalls: [
+            {
+              toolCallId: "tc-1",
+              name: "read_file",
+              title: "Read one.ts",
+              kind: "read" as const,
+              status: "completed" as const,
+              locations: [],
+              rawOutput: { output: "file one" },
+            },
+            {
+              toolCallId: "tc-2",
+              name: "read_file",
+              title: "Read two.ts",
+              kind: "read" as const,
+              status: "completed" as const,
+              locations: [],
+              rawOutput: { output: "file two" },
+            },
+          ],
+        },
+      ],
+      activeTurn: null,
+    };
+
+    const onClose = vi.fn();
+    const onNavigate = vi.fn();
+    const onCopy = vi.fn();
+    const onQuote = vi.fn(() => true);
+
+    const viewer = await renderTty(
+      <ToolCallViewer
+        session={session}
+        target={{ sessionId: "s-hotkeys", entryId: "e-hotkeys", toolCallId: "tc-1" }}
+        columns={70}
+        maxHeightRows={12}
+        onClose={onClose}
+        onNavigate={onNavigate}
+        onCopy={onCopy}
+        onQuote={onQuote}
+      />,
+      { columns: 70, rows: 14 },
+    );
+    await waitForFrame(viewer.getLastFrame, (f) => f.includes("file one"));
+
+    const ignored = [
+      "\u001b[200~qca[]\u001b[201~",
+      "Q",
+      "C",
+      "A",
+      "\u001bq",
+      "\u001bc",
+      "\u001ba",
+      "\u001b[113;1:2u",
+      "\u001b[113;1:3u",
+      "\u001b[113;9u",
+      "\u001b[113;17u",
+      "\u001b[99;1:2u",
+      "\u001b[99;1:3u",
+      "\u001b[99;9u",
+      "\u001b[99;17u",
+      "\u001b[97;1:2u",
+      "\u001b[97;1:3u",
+      "\u001b[97;9u",
+      "\u001b[97;17u",
+      "\u001b[93;1:2u",
+      "\u001b[93;1:3u",
+      "\u001b[93;9u",
+      "\u001b[93;17u",
+      "\u001b[27;1:2u",
+      "\u001b[27;1:3u",
+    ];
+    for (const seq of ignored) {
+      await act(async () => {
+        viewer.stdin.write(seq);
+      });
+    }
+    await flushMicrotasks();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(onCopy).not.toHaveBeenCalled();
+    expect(onQuote).not.toHaveBeenCalled();
+
+    await act(async () => {
+      viewer.stdin.write("c");
+    });
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(onCopy).toHaveBeenCalledWith({ sessionId: "s-hotkeys", entryId: "e-hotkeys", toolCallId: "tc-1" });
+
+    await act(async () => {
+      viewer.stdin.write("]");
+    });
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith({ sessionId: "s-hotkeys", entryId: "e-hotkeys", toolCallId: "tc-2" });
+
+    await act(async () => {
+      viewer.stdin.write("a");
+    });
+    expect(onQuote).toHaveBeenCalledTimes(1);
+    expect(onQuote).toHaveBeenCalledWith({ sessionId: "s-hotkeys", entryId: "e-hotkeys", toolCallId: "tc-1" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      viewer.stdin.write("q");
+      viewer.stdin.write("a");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onQuote).toHaveBeenCalledTimes(1);
+
+    await viewer.unmount();
   });
 });

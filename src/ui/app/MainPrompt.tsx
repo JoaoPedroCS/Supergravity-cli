@@ -1,24 +1,36 @@
 import React from "react";
+import type { SessionId } from "../../domain/ids.js";
 import type { ClipboardContent } from "../../input/clipboard.js";
 import type { Chrome, FileIconMode } from "../../store/local-config.js";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../../types/acp.js";
-import { type PendingDraft, type PromptChordController, PromptInput, type PromptInputHandle } from "../PromptInput.js";
+import {
+  type PendingDraft,
+  type PromptChordController,
+  PromptInput,
+  type PromptInputHandle,
+  type PromptSubmission,
+} from "../PromptInput.js";
+import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
+import type { SessionSwitchRequest } from "../prompt-key-router.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { SessionShellState } from "../use-shell-mode.js";
 
 export interface MainPromptSharedProps {
   chrome: Chrome;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
-  promptStash: React.RefObject<string | null>;
+  draftBinding: DraftBinding;
+  promptStash: React.RefObject<DraftSnapshot | null>;
   mouseEnabled: boolean;
   columns: number;
   rows: number;
   pendingDraft: PendingDraft | null;
   onPendingDraftConsumed: (id: number) => void;
   workspaceRoot: string;
+  sessionId: SessionId | null;
   sessionKey: string;
   fileIcons: FileIconMode;
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
+  onSubmitDraft?: (submission: PromptSubmission) => void;
   onCancel: () => void;
   onOpenSwitcher: () => void;
   onOpenHelp: () => void;
@@ -42,6 +54,8 @@ export interface MainPromptProps {
   onForceSend?: (text: string, attachments?: PromptAttachments) => void;
   onSubmitEmpty?: () => void;
   onRecallQueued?: () => boolean;
+  onFocusQueue?: () => boolean;
+  onSwitchSession?: (request: SessionSwitchRequest) => boolean;
   onCycleMode?: () => void;
   chordKeys?: boolean;
   turnKey?: string | null;
@@ -49,6 +63,7 @@ export interface MainPromptProps {
   shellSessions?: Map<string, SessionShellState>;
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
+  onEscapeIdle?: () => void;
   readCanHandleInput?: () => boolean;
   readIsTurnRunning?: () => boolean;
   consumePriorKey?: () => boolean;
@@ -67,6 +82,8 @@ export function MainPrompt({
   onForceSend,
   onSubmitEmpty,
   onRecallQueued,
+  onFocusQueue,
+  onSwitchSession,
   onCycleMode,
   chordKeys,
   turnKey,
@@ -74,6 +91,7 @@ export function MainPrompt({
   shellSessions,
   onRunCommand,
   onEscape,
+  onEscapeIdle,
   readCanHandleInput,
   readIsTurnRunning,
   consumePriorKey,
@@ -84,6 +102,7 @@ export function MainPrompt({
     <PromptInput
       chrome={shared.chrome}
       ref={shared.promptInputRef}
+      draftBinding={shared.draftBinding}
       stash={shared.promptStash}
       disabled={disabled}
       mouseEnabled={shared.mouseEnabled}
@@ -97,12 +116,16 @@ export function MainPrompt({
       pendingDraft={shared.pendingDraft}
       onPendingDraftConsumed={shared.onPendingDraftConsumed}
       workspaceRoot={shared.workspaceRoot}
+      sessionId={shared.sessionId}
       sessionKey={shared.sessionKey}
       fileIcons={shared.fileIcons}
       onSubmit={shared.onSubmit}
+      {...(shared.onSubmitDraft ? { onSubmitDraft: shared.onSubmitDraft } : {})}
       {...(onForceSend ? { onForceSend } : {})}
       {...(onSubmitEmpty ? { onSubmitEmpty } : {})}
       {...(onRecallQueued ? { onRecallQueued } : {})}
+      {...(onFocusQueue ? { onFocusQueue } : {})}
+      {...(onSwitchSession ? { onSwitchSession } : {})}
       onCancel={shared.onCancel}
       onOpenSwitcher={shared.onOpenSwitcher}
       onOpenHelp={shared.onOpenHelp}
@@ -116,6 +139,7 @@ export function MainPrompt({
       {...(shellSessions ? { shellSessions } : {})}
       {...(onRunCommand ? { onRunCommand } : {})}
       {...(onEscape ? { onEscape } : {})}
+      {...(onEscapeIdle ? { onEscapeIdle } : {})}
       {...(readCanHandleInput ? { readCanHandleInput } : {})}
       {...(readIsTurnRunning ? { readIsTurnRunning } : {})}
       {...(consumePriorKey ? { consumePriorKey } : {})}

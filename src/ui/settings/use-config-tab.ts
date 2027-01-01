@@ -11,8 +11,8 @@ import {
   THEME_CYCLE,
 } from "../../store/local-config.js";
 import { stripTerminalControls } from "../../util/terminal-text.js";
-import { isSgrMouseSequence } from "../terminal.js";
 import { useChunkSafeState } from "../use-chunk-safe-state.js";
+import { useSingleLineInput } from "../use-single-line-input.js";
 import { useWindowedList } from "../use-windowed-list.js";
 import {
   buildConfigRows,
@@ -41,9 +41,11 @@ export interface ConfigTabState {
   selectedIndex: number;
   windowStart: number;
   searchQuery: string;
+  searchCursor: number;
   searchFocused: boolean;
   editingAutoCompact: boolean;
   editBuffer: string;
+  editCursor: number;
   editError: string | null;
   listLayout: ConfigListLayout;
   reset: () => void;
@@ -67,12 +69,17 @@ export function useConfigTab({
   catalog: ConfigCatalog;
   isActive?: boolean;
 }): ConfigTabState {
-  const [searchQuery, readSearchQuery, setSearchQuery] = useChunkSafeState("");
+  const searchInput = useSingleLineInput({ allowLeadingSpace: false });
+  const searchQuery = searchInput.value;
   const [searchFocused, readSearchFocused, setSearchFocused] = useChunkSafeState(false);
   const [editingAutoCompact, readEditingAutoCompact, setEditingAutoCompact] = useChunkSafeState(false);
   const [resetGeneration, setResetGeneration] = useState(0);
-  const [editBuffer, readEditBuffer, setEditBuffer] = useChunkSafeState("");
   const [editError, setEditError] = useState<string | null>(null);
+  const editInput = useSingleLineInput({
+    allowHomeEnd: true,
+    onChange: () => setEditError(null),
+  });
+  const editBuffer = editInput.value;
 
   const allConfigRows = useMemo(
     () => buildConfigRows(localConfig, launchAutoCompact, catalog),
@@ -98,7 +105,7 @@ export function useConfigTab({
 
   const reset = (): void => {
     setResetGeneration((generation) => generation + 1);
-    setSearchQuery("");
+    searchInput.clear();
     setSearchFocused(false);
     setEditingAutoCompact(false);
     setEditError(null);
@@ -110,15 +117,15 @@ export function useConfigTab({
   };
 
   const setBuffer = (next: string): void => {
-    setEditBuffer(next);
+    editInput.setValue(next);
     setEditError(null);
   };
 
   const handleCancel = (): void => {
     if (readEditingAutoCompact()) {
       closeEditor();
-    } else if (readSearchQuery().length > 0) {
-      setSearchQuery("");
+    } else if (searchInput.readValue().length > 0) {
+      searchInput.clear();
       setSearchFocused(false);
     } else if (readSearchFocused()) {
       setSearchFocused(false);
@@ -255,7 +262,7 @@ export function useConfigTab({
         return;
       }
       if (key.return) {
-        const trimmed = readEditBuffer().trim();
+        const trimmed = editInput.readValue().trim();
         if (trimmed === "" || trimmed.toLowerCase() === "default") {
           onUpdateConfig({ autoCompactOverride: undefined });
           closeEditor();
@@ -270,34 +277,12 @@ export function useConfigTab({
         closeEditor();
         return;
       }
-      if (key.backspace) {
-        setBuffer(readEditBuffer().slice(0, -1));
-        return;
-      }
-      if (
-        key.ctrl ||
-        key.meta ||
-        key.leftArrow ||
-        key.rightArrow ||
-        key.upArrow ||
-        key.downArrow ||
-        key.tab ||
-        key.delete ||
-        !input ||
-        input.startsWith("\u001b") ||
-        isSgrMouseSequence(input)
-      ) {
-        return;
-      }
-      const clean = stripTerminalControls(input);
-      if (clean.length > 0) {
-        setBuffer(readEditBuffer() + clean);
-      }
+      editInput.handleKey(input, key);
       return;
     }
 
     if (key.tab) {
-      if (readSearchQuery().length === 0 && !readSearchFocused()) {
+      if (searchInput.readValue().length === 0 && !readSearchFocused()) {
         switchTab(key.shift ? -1 : 1);
       }
       return;
@@ -307,12 +292,12 @@ export function useConfigTab({
       return;
     }
 
-    if ((key.leftArrow || key.rightArrow) && readSearchQuery().length === 0) {
+    if ((key.leftArrow || key.rightArrow) && searchInput.readValue().length === 0) {
       switchTab(key.leftArrow ? -1 : 1);
       return;
     }
 
-    if (input === " " && readSearchQuery().length === 0) {
+    if (input === " " && searchInput.readValue().length === 0) {
       const selected = filteredConfigRows[windowed.currentIndex()];
       if (selected) {
         activateConfigRow(selected);
@@ -320,40 +305,29 @@ export function useConfigTab({
       return;
     }
 
-    if (key.backspace) {
-      if (readSearchQuery().length > 0) {
-        setSearchQuery((prev) => prev.slice(0, -1));
-      } else {
-        setSearchFocused(false);
-      }
+    if (key.backspace && searchInput.readValue().length === 0) {
+      setSearchFocused(false);
       return;
     }
 
     if (
-      key.ctrl ||
-      key.meta ||
-      key.delete ||
-      key.leftArrow ||
-      key.rightArrow ||
-      !input ||
-      input.startsWith("\u001b") ||
-      isSgrMouseSequence(input)
+      !key.ctrl &&
+      !key.meta &&
+      searchInput.readValue().length === 0 &&
+      !readSearchFocused() &&
+      input.startsWith("/")
     ) {
+      setSearchFocused(true);
+      const rest = stripTerminalControls(input).slice(1);
+      if (rest.length > 0) {
+        searchInput.insertText(rest);
+      }
       return;
     }
 
-    let clean = stripTerminalControls(input);
-    if (clean.length === 0) return;
-    if (readSearchQuery().length === 0 && !readSearchFocused() && clean.startsWith("/")) {
+    if (searchInput.handleKey(input, key) && searchInput.readValue().length > 0) {
       setSearchFocused(true);
-      clean = clean.slice(1);
-      if (clean.length === 0) return;
     }
-    if (readSearchQuery().length === 0 && clean === " ") {
-      return;
-    }
-    setSearchFocused(true);
-    setSearchQuery((prev) => prev + clean);
   };
 
   const windowed = useWindowedList({
@@ -375,9 +349,11 @@ export function useConfigTab({
     selectedIndex: windowed.selectedIndex,
     windowStart: windowed.windowStart,
     searchQuery,
+    searchCursor: searchInput.cursor,
     searchFocused,
     editingAutoCompact,
     editBuffer,
+    editCursor: editInput.cursor,
     editError,
     listLayout,
     reset,

@@ -12,9 +12,11 @@ import {
   buildEntriesFromFiles,
   listWorkspaceEntries,
   matchWorkspaceListing,
+  normalizeDirtyPathsForWorkspace,
   parseMentionRange,
   probeWorkspacePath,
   readWorkspaceFileLineCount,
+  suggestWorkspaceDirectories,
   type ActiveMention,
   type MentionRange,
   type ParsedMentionQuery,
@@ -23,12 +25,18 @@ import {
 } from "../../src/input/workspace-files.js";
 import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { readFileDiff, readWorkingTreeStatus, type ChangedFile, type FileDiff } from "../../src/git/working-tree.js";
-import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
+import { fuzzyFilter, fuzzyMatch, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
-import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
+import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
-import { workspaceRelativePath } from "../../src/util/workspace-path.js";
+import {
+  formatAddDirArg,
+  parseAddDirArg,
+  resolveUserPath,
+  unquoteAddDirQuery,
+  workspaceRelativePath,
+} from "../../src/util/workspace-path.js";
 import { editedDraftText, editTextInEditor, resolveEditor, splitCommandLine } from "../../src/input/external-editor.js";
 import {
   resolvePermissionTarget,
@@ -239,6 +247,36 @@ describe("filterWorkspaceEntries", () => {
     const filtered = filterWorkspaceEntries(many, "mod12/f1", 50);
     expect(filtered).toHaveLength(50);
     expect(filtered.every((entry) => fuzzyScore("mod12/f1", entry.path) !== null)).toBe(true);
+  });
+
+  it("ranks basename matches ahead of shallow path-only matches and boosts dirty paths before top-k cutoff", () => {
+    const candidates: WorkspaceEntry[] = [
+      { path: "app-docs/readme.md", isDir: false },
+      { path: "src/app/index.ts", isDir: false },
+      { path: "src/ui/App.tsx", isDir: false },
+    ];
+    expect(filterWorkspaceEntries(candidates, "app").map((e) => e.path)[0]).toBe("src/ui/App.tsx");
+
+    const manySame = Array.from({ length: 40 }, (_, i) => ({
+      path: `pkg/dir-${String(i).padStart(2, "0")}/item.ts`,
+      isDir: false,
+    }));
+    const dirty = new Set(["pkg/dir-35/item.ts"]);
+    const top5 = filterWorkspaceEntries(manySame, "item", 5, { dirtyPaths: dirty });
+    expect(top5).toHaveLength(5);
+    expect(top5[0]?.path).toBe("pkg/dir-35/item.ts");
+
+    const emptyTop = filterWorkspaceEntries(manySame, "", 3, { dirtyPaths: dirty });
+    expect(emptyTop[0]?.path).toBe("pkg/dir-35/item.ts");
+    expect(filterWorkspaceEntries(manySame, "", 0, { dirtyPaths: dirty })).toEqual([]);
+    expect(filterWorkspaceEntries(manySame, "item", 0, { dirtyPaths: dirty })).toEqual([]);
+
+    const normalized = normalizeDirtyPathsForWorkspace(
+      "/repo",
+      [{ path: "packages/cli/src/App.tsx" }, { path: "other/file.ts" }],
+      "/repo/packages/cli",
+    );
+    expect(Array.from(normalized)).toEqual(["src/App.tsx"]);
   });
 });
 
@@ -575,6 +613,156 @@ describe("probeWorkspacePath", () => {
     const dir = makeTempDir("sgy-ws-probe-link-");
     fs.symlinkSync(outside, path.join(dir, "escape"), "junction");
     await expect(probeWorkspacePath(dir, "escape/secret.txt")).resolves.toBeNull();
+  });
+});
+
+describe("suggestWorkspaceDirectories", () => {
+  it("times out even when the initial realpath stalls", async () => {
+    vi.useFakeTimers();
+    const root = vi.spyOn(fs.promises, "realpath").mockImplementationOnce(() => new Promise(() => {}));
+    try {
+      const result = suggestWorkspaceDirectories("/ws", "", { timeoutMs: 10 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await Promise.race([result, Promise.resolve("pending")])).toEqual([]);
+    } finally {
+      root.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists workspace subdirectories for relative, absolute, and home-relative spellings", async () => {
+    const fakeHome = makeTempDir("sgy-adddir-home-");
+    const ws = path.join(fakeHome, "proj");
+    fs.mkdirSync(path.join(ws, "src", "ui"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "my dir", "nested"), { recursive: true });
+    fs.mkdirSync(path.join(ws, ".hidden"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "node_modules", "pkg"), { recursive: true });
+    writeFile(ws, "README.md", "hi");
+    vi.stubEnv("HOME", fakeHome);
+    vi.stubEnv("USERPROFILE", fakeHome);
+
+    await expect(suggestWorkspaceDirectories(ws, "")).resolves.toEqual(["my dir", "src"]);
+    await expect(suggestWorkspaceDirectories(ws, "s")).resolves.toEqual(["src"]);
+    await expect(suggestWorkspaceDirectories(ws, "src/")).resolves.toEqual(["src/ui"]);
+    await expect(suggestWorkspaceDirectories(ws, `${ws}/s`)).resolves.toEqual([`${ws}/src`]);
+    await expect(suggestWorkspaceDirectories(ws, "~/proj/s")).resolves.toEqual(["~/proj/src"]);
+    await expect(suggestWorkspaceDirectories(ws, "~/proj/src/")).resolves.toEqual(["~/proj/src/ui"]);
+  });
+
+  it("rejects hidden paths, symlinks, and outside-workspace paths before enumeration", async () => {
+    const outside = makeTempDir("sgy-adddir-out-");
+    fs.mkdirSync(path.join(outside, "secret-dir"), { recursive: true });
+    const ws = makeTempDir("sgy-adddir-ws-");
+    fs.mkdirSync(path.join(ws, "real", "child"), { recursive: true });
+    fs.mkdirSync(path.join(ws, ".secret", "inner"), { recursive: true });
+    fs.symlinkSync(outside, path.join(ws, "link-out"), "junction");
+    fs.symlinkSync(path.join(ws, "real"), path.join(ws, "link-in"), "junction");
+
+    const readdirSpy = vi.spyOn(fs.promises, "readdir");
+    await expect(suggestWorkspaceDirectories(ws, "../")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, outside + "/")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, ".sec")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, ".secret/")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, "link-out/")).resolves.toEqual([]);
+    await expect(suggestWorkspaceDirectories(ws, "link-in/")).resolves.toEqual([]);
+    expect(readdirSpy).not.toHaveBeenCalled();
+
+    const top = await suggestWorkspaceDirectories(ws, "");
+    expect(top).toEqual(["real"]);
+  });
+
+  it("returns empty suggestions when a nested directory is missing or readdir fails", async () => {
+    const ws = makeTempDir("sgy-adddir-err-");
+    fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+    await expect(suggestWorkspaceDirectories(ws, "missing/")).resolves.toEqual([]);
+    const readdirSpy = vi.spyOn(fs.promises, "readdir").mockRejectedValueOnce(new Error("EACCES"));
+    try {
+      await expect(suggestWorkspaceDirectories(ws, "src/")).resolves.toEqual([]);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it.runIf(isPosix)(
+    "formats special directory names so every candidate resolves to the exact directory and excludes unrepresentable names",
+    async () => {
+      const fakeHome = makeTempDir("sgy-adddir-special-home-");
+      const ws = path.join(fakeHome, "ws");
+      const specialNames = ["a\\b", "ab", '"dest"', "dest", "'single'", '"a\'b"', "~"];
+      for (const name of specialNames) {
+        fs.mkdirSync(path.join(ws, name, "child"), { recursive: true });
+      }
+      fs.mkdirSync(path.join(ws, "bad\ndir"), { recursive: true });
+      vi.stubEnv("HOME", fakeHome);
+      vi.stubEnv("USERPROFILE", fakeHome);
+
+      for (const name of ["src\x07", "src"]) fs.mkdirSync(path.join(ws, name, "child"), { recursive: true });
+      await expect(suggestWorkspaceDirectories(ws, "src", { limit: 1 })).resolves.toEqual(["src"]);
+      const suggested = await suggestWorkspaceDirectories(ws, "");
+      expect(suggested).not.toContain("src\x07");
+      expect(suggested).not.toContain("bad\ndir");
+      expect(suggested).toContain("./~");
+      expect(suggested).not.toContain("~");
+
+      const resolvedPaths = new Set<string>();
+      for (const candidate of suggested) {
+        const enterFormatted = formatAddDirArg(candidate);
+        const enterResolved = resolveUserPath(parseAddDirArg(enterFormatted.text), ws);
+        resolvedPaths.add(enterResolved);
+
+        const tabFormatted = formatAddDirArg(candidate, { trailingSlash: true });
+        const tabQuery = unquoteAddDirQuery(tabFormatted.text).query;
+        expect(resolveUserPath(tabQuery, ws)).toBe(enterResolved);
+        const children = await suggestWorkspaceDirectories(ws, tabQuery);
+        expect(children).toHaveLength(1);
+        const childEnter = formatAddDirArg(children[0]!);
+        expect(resolveUserPath(parseAddDirArg(childEnter.text), ws)).toBe(path.join(enterResolved, "child"));
+      }
+
+      for (const name of specialNames) {
+        expect(resolvedPaths.has(path.join(ws, name))).toBe(true);
+      }
+      expect(resolvedPaths.has(fakeHome)).toBe(false);
+    },
+  );
+
+  it("ranks exact-case directory matches ahead of case-insensitive siblings across all filesystems", async () => {
+    const ws = makeTempDir("sgy-adddir-case-");
+    const makeDirent = (name: string) =>
+      ({
+        name,
+        isDirectory: () => true,
+        isSymbolicLink: () => false,
+      }) as fs.Dirent;
+    const readdirSpy = vi
+      .spyOn(fs.promises, "readdir")
+      .mockResolvedValue([makeDirent("SRC"), makeDirent("src"), makeDirent("src-extra")] as never);
+    try {
+      await expect(suggestWorkspaceDirectories(ws, "src", { limit: 1 })).resolves.toEqual(["src"]);
+      await expect(suggestWorkspaceDirectories(ws, "SRC", { limit: 1 })).resolves.toEqual(["SRC"]);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it("handles explicit quotes, quote flipping, trailing slashes, and Windows path rules in add-dir helpers", () => {
+    expect(formatAddDirArg("~", { trailingSlash: true })).toEqual({ text: "./~/", cursorOffset: 4 });
+    expect(formatAddDirArg('has "quote"', { quote: '"', trailingSlash: true })).toEqual({
+      text: "'has \"quote\"/'",
+      cursorOffset: 13,
+    });
+    expect(formatAddDirArg("has 'quote'", { quote: "'", trailingSlash: false })).toEqual({
+      text: "\"has 'quote'\"",
+      cursorOffset: 13,
+    });
+    withPlatform("win32", () => {
+      expect(resolveUserPath("~\\docs", "C:\\ws")).toContain("docs");
+      expect(resolveUserPath("sub", () => "/fallback")).toContain("sub");
+      expect(unquoteAddDirQuery("dir\\ name").query).toBe("dir name");
+      expect(unquoteAddDirQuery('"open').query).toBe("open");
+      expect(parseAddDirArg("dir\\ name")).toBe("dir name");
+      expect(formatAddDirArg("a\\b\\", { trailingSlash: true })).toEqual({ text: "a\\b\\", cursorOffset: 4 });
+    });
   });
 });
 
@@ -1208,6 +1396,25 @@ describe("fuzzyScore", () => {
 
   it("sizes scoring rows for lowercase expansions", () => {
     expect(fuzzyScore("x", "İx")).toBeGreaterThan(fuzzyScore("x", "abcx")!);
+  });
+
+  it("exposes matching character indices in fuzzyMatch with scores matching fuzzyScore", () => {
+    expect(fuzzyMatch("", "abc")).toEqual({ score: 0, indices: [] });
+    expect(fuzzyMatch("xyz", "abc")).toBeNull();
+
+    for (const [query, candidate, expectedIndices] of [
+      ["app", "app", [0, 1, 2]],
+      ["app", "app.tsx", [0, 1, 2]],
+      ["x", "src/ui/x.ts", [7]],
+      ["app", "src/ui/App.tsx", [7, 8, 9]],
+      ["sat", "src/ui/App.tsx", [0, 7, 11]],
+      ["x", "İx", [1]],
+    ] as const) {
+      const result = fuzzyMatch(query, candidate);
+      expect(result, `${query} in ${candidate}`).not.toBeNull();
+      expect(result!.score).toBe(fuzzyScore(query, candidate));
+      expect(result!.indices).toEqual(expectedIndices);
+    }
   });
 });
 

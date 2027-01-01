@@ -1,3 +1,4 @@
+import { stripTerminalControls } from "../../util/terminal-text.js";
 import type { Chrome, HeaderSize } from "../../store/local-config.js";
 import type { SessionState } from "../../types/acp.js";
 import {
@@ -34,6 +35,11 @@ function permissionTitleRows(permission: NonNullable<SessionState["pendingPermis
   return wrapText(`* ${permissionTitle(permission)}`, Math.max(10, columns - 4)).length;
 }
 
+export function permissionOptionLines(name: string, index: number, columns: number): string[] {
+  const prefix = index < 9 ? `${index + 1}. ` : "";
+  return wrapText(prefix + stripTerminalControls(name), Math.max(1, columns - 6));
+}
+
 export function permissionModalRows(
   permission: NonNullable<SessionState["pendingPermission"]>,
   detailLineCount: number,
@@ -46,7 +52,16 @@ export function permissionModalRows(
   const toolRows = permission.name && form === "full" ? gap + 1 : 0;
   const details =
     detailLineCount === 0 || detailViewportRows <= 0 ? 0 : gap + Math.min(detailLineCount, detailViewportRows);
-  const optionRows = gap + Math.max(1, permission.options.length);
+  const optionRows =
+    gap +
+    Math.max(
+      1,
+      permission.options.reduce(
+        (count, option, index) =>
+          count + (columns === undefined ? 1 : permissionOptionLines(option.name, index, columns).length),
+        0,
+      ),
+    );
   const hintRows = form === "compact" ? 0 : 1;
   return 2 + titleRows + toolRows + details + optionRows + hintRows;
 }

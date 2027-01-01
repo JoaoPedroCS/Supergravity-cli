@@ -2,6 +2,8 @@ import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, us
 import type { SessionId } from "../../domain/ids.js";
 import type { PromptImage } from "../../types/acp.js";
 import type { CopyTarget } from "../copy-targets.js";
+import type { DraftSnapshot } from "../prompt-editing.js";
+import type { ToolViewTarget } from "../tool-call-view.js";
 import { useChunkSafeState } from "../use-chunk-safe-state.js";
 import { CHORD_TIMEOUT_MS } from "../use-key-chord.js";
 import {
@@ -48,6 +50,8 @@ export interface AppOverlayState {
   readInteractionState: () => InteractionState;
   readOwner: () => InteractionOwner;
   readChordArmed: () => boolean;
+  markSessionSwitched: () => void;
+  isSessionSwitchPending: () => boolean;
   dispatch: (event: InteractionEvent) => readonly UiEffect[];
   setEffectHandlers: (handlers: InteractionEffectHandlers) => void;
   overlay: Overlay | null;
@@ -72,7 +76,21 @@ export function useAppOverlayState({
   readLiveFactsRef.current = readLiveFacts;
   const handlersRef = useRef<InteractionEffectHandlers | null>(null);
   const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionSwitchTokenRef = useRef(0);
+  const sessionSwitchPendingRef = useRef<number | null>(null);
   const dispatchRef = useRef<(event: InteractionEvent) => readonly UiEffect[]>(() => []);
+
+  const markSessionSwitched = useCallback(() => {
+    const token = ++sessionSwitchTokenRef.current;
+    sessionSwitchPendingRef.current = token;
+    queueMicrotask(() => {
+      if (sessionSwitchPendingRef.current === token) {
+        sessionSwitchPendingRef.current = null;
+      }
+    });
+  }, []);
+
+  const isSessionSwitchPending = useCallback(() => sessionSwitchPendingRef.current !== null, []);
 
   const clearChordTimer = useCallback(() => {
     if (chordTimerRef.current !== null) {
@@ -245,6 +263,8 @@ export function useAppOverlayState({
     readInteractionState,
     readOwner,
     readChordArmed,
+    markSessionSwitched,
+    isSessionSwitchPending,
     dispatch,
     setEffectHandlers,
     overlay: interactionState.overlay,
@@ -266,8 +286,10 @@ export interface UseOverlayHandlersOptions {
   actions: ReturnType<typeof useSessionActions>;
   config: LocalConfigActions;
   submission: PromptSubmissionActions;
-  restorePrompt: (text: string, images?: PromptImage[]) => void;
+  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[], snapshot?: DraftSnapshot) => void;
   handleCopyTarget: (target: CopyTarget) => void;
+  handleCopyToolView: (target: ToolViewTarget) => void;
+  handleQuoteToolView: (target: ToolViewTarget) => boolean;
   bumpHistoryRevision: () => void;
 }
 
@@ -282,6 +304,8 @@ export function useOverlayHandlers({
   submission,
   restorePrompt,
   handleCopyTarget,
+  handleCopyToolView,
+  handleQuoteToolView,
   bumpHistoryRevision,
 }: UseOverlayHandlersOptions): OverlayHandlers {
   return useMemo<OverlayHandlers>(
@@ -307,8 +331,11 @@ export function useOverlayHandlers({
       onConfirmInit: submission.sendInitPrompt,
       onConfirmRestart: submission.restartBackend,
       onSessionlessSlash: submission.runSessionlessSlash,
+      onSelectHelpItem: submission.handleRunPaletteCommand,
       onHistoryRecorded: bumpHistoryRevision,
       onNavigateToolView: (target) => setOverlay({ kind: "tool_view", target }),
+      onCopyToolView: handleCopyToolView,
+      onQuoteToolView: handleQuoteToolView,
     }),
     [
       closeOverlay,
@@ -327,9 +354,12 @@ export function useOverlayHandlers({
       setBannerError,
       restorePrompt,
       handleCopyTarget,
+      handleCopyToolView,
+      handleQuoteToolView,
       submission.sendInitPrompt,
       submission.restartBackend,
       submission.runSessionlessSlash,
+      submission.handleRunPaletteCommand,
       bumpHistoryRevision,
       setOverlay,
     ],

@@ -49,6 +49,7 @@ export const ChatTranscriptArea = React.memo(function ChatTranscriptArea({
   const {
     store,
     readOwner,
+    isSessionSwitchPending,
     dispatch,
     showStatusNotice,
     searchConsumedKeyRef,
@@ -64,6 +65,7 @@ export const ChatTranscriptArea = React.memo(function ChatTranscriptArea({
     workspaceRoot: sessionFolder,
     searchActive,
     readOwner,
+    isInputSuppressed: isSessionSwitchPending,
     dispatch,
     notice: showStatusNotice,
     consumedKeyRef: searchConsumedKeyRef,
@@ -123,6 +125,7 @@ export const ChatTranscriptArea = React.memo(function ChatTranscriptArea({
           hideTrailingChoices={hideTrailingChoices}
           headerNode={headerNode}
           scrollKeysActive={scrollKeysActive}
+          isScrollKeySuppressed={isSessionSwitchPending}
           mouseScrollActive={mouseScrollActive}
           workspaceRoot={sessionFolder}
           fileIcons={fileIcons}

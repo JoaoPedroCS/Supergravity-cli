@@ -10,6 +10,22 @@ export interface PasteAttachment {
   id: number;
   text: string;
   lineCount: number;
+  quoted?: boolean;
+}
+
+export interface DraftSnapshot {
+  value: string;
+  cursor: number;
+  images: readonly ImageAttachment[];
+  pastes: readonly PasteAttachment[];
+  literalInput?: boolean;
+  ephemeral?: boolean;
+}
+
+export interface DraftBinding {
+  slotKey?: () => string;
+  read(): DraftSnapshot | null;
+  write(snapshot: DraftSnapshot | null): void;
 }
 
 export interface InputState {
@@ -18,6 +34,7 @@ export interface InputState {
   selectionAnchor: number | null;
   suggestionIndex: number;
   dropdownDismissed: boolean;
+  literalInput: boolean;
   suggestionNavigated: boolean;
   images: readonly ImageAttachment[];
   pastes: readonly PasteAttachment[];
@@ -36,10 +53,45 @@ export const EMPTY_STATE: InputState = {
   selectionAnchor: null,
   suggestionIndex: 0,
   dropdownDismissed: false,
+  literalInput: false,
   suggestionNavigated: false,
   images: [],
   pastes: [],
 };
+
+export function isEmptyDraft(draft: Pick<DraftSnapshot, "value" | "images"> | null | undefined): boolean {
+  return !draft || (draft.value.length === 0 && draft.images.length === 0);
+}
+
+export function hasDraftContent(draft: Pick<DraftSnapshot, "value" | "images"> | null | undefined): boolean {
+  return Boolean(draft && (draft.value.trim().length > 0 || draft.images.length > 0));
+}
+
+export function snapshotFromState(
+  state: Pick<InputState, "value" | "cursor" | "images" | "pastes"> & { literalInput?: boolean },
+): DraftSnapshot {
+  return {
+    value: state.value,
+    cursor: clampCursor(state.value, state.cursor),
+    images: state.images,
+    pastes: state.pastes,
+    ...(state.literalInput ? { literalInput: true } : {}),
+  };
+}
+
+export function restoreDraftSnapshot(snapshot: DraftSnapshot | null | undefined): InputState {
+  if (!snapshot || isEmptyDraft(snapshot)) {
+    return EMPTY_STATE;
+  }
+  return {
+    ...EMPTY_STATE,
+    value: snapshot.value,
+    cursor: clampCursor(snapshot.value, snapshot.cursor),
+    images: snapshot.images,
+    pastes: snapshot.pastes,
+    literalInput: snapshot.literalInput === true,
+  };
+}
 
 export function normalizeNewlines(text: string): string {
   return text.replace(/\r\n?/g, "\n");
@@ -221,15 +273,63 @@ export function insertAt(state: InputState, text: string): InputState {
   return replaceRange(state, state.cursor, state.cursor, text);
 }
 
-export function insertPasted(state: InputState, text: string): InputState {
+export function replaceTextRange(state: InputState, start: number, end: number, replacement: string): InputState {
+  return replaceRange(state, start, end, replacement);
+}
+
+export function insertPasted(
+  state: InputState,
+  text: string,
+  options?: { fold?: boolean; quoted?: boolean },
+): InputState {
   const lineCount = countPasteLines(text);
-  if (lineCount < PASTE_FOLD_MIN_LINES) {
+  if (lineCount === 0 || (!options?.fold && lineCount < PASTE_FOLD_MIN_LINES)) {
     return insertAt(state, text);
   }
   const sel = getSelectionRange(state);
   const baseState = sel ? replaceRange(state, sel.start, sel.end) : state;
   const id = baseState.pastes.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-  return replaceRange(baseState, baseState.cursor, baseState.cursor, pasteChipChar(id), [], [{ id, text, lineCount }]);
+  const attachment: PasteAttachment = { id, text, lineCount, ...(options?.quoted ? { quoted: true } : {}) };
+  return replaceRange(baseState, baseState.cursor, baseState.cursor, pasteChipChar(id), [], [attachment]);
+}
+
+function findLeadingQuotedPaste(
+  snapshot: Pick<DraftSnapshot, "value" | "pastes"> | undefined,
+): { index: number; paste: PasteAttachment } | null {
+  if (!snapshot || snapshot.pastes.length === 0) return null;
+  const { value, pastes } = snapshot;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (/\s/.test(ch)) continue;
+    const pId = pasteChipId(ch);
+    if (pId === null) return null;
+    const paste = pastes.find((item) => item.id === pId);
+    if (!paste || paste.text.trim().length === 0) continue;
+    if (paste.quoted && paste.text.trimStart().startsWith("/")) {
+      return { index: i, paste };
+    }
+    return null;
+  }
+  return null;
+}
+
+export function hasLeadingQuotedSlash(snapshot: Pick<DraftSnapshot, "value" | "pastes"> | undefined): boolean {
+  return findLeadingQuotedPaste(snapshot) !== null;
+}
+
+export function unfoldLeadingQuotedPaste(snapshot: DraftSnapshot): DraftSnapshot | null {
+  const found = findLeadingQuotedPaste(snapshot);
+  if (!found) return null;
+  const { index, paste } = found;
+  const value = snapshot.value.slice(0, index) + paste.text + snapshot.value.slice(index + 1);
+  const pastes = snapshot.pastes.filter((item) => item.id !== paste.id);
+  return {
+    ...snapshot,
+    value,
+    cursor: index + paste.text.length,
+    pastes,
+    literalInput: true,
+  };
 }
 
 export function attachImage(state: InputState, image: PromptImage): InputState {
@@ -385,7 +485,7 @@ function nextWordBoundary(value: string, cursor: number): number {
   return i;
 }
 
-function deleteSelectionOrBackward(state: InputState): InputState {
+function deleteSelectionOrBackward(state: InputState): EditResult {
   const sel = getSelectionRange(state);
   if (sel) {
     return replaceRange(state, sel.start, sel.end);
@@ -393,10 +493,13 @@ function deleteSelectionOrBackward(state: InputState): InputState {
   if (state.cursor <= 0) {
     return state;
   }
-  return replaceRange(state, prevGraphemeBoundary(state.value, state.cursor), state.cursor);
+  return {
+    ...replaceRange(state, prevGraphemeBoundary(state.value, state.cursor), state.cursor),
+    editKind: "delete_backward",
+  };
 }
 
-function deleteSelectionOrForward(state: InputState): InputState {
+function deleteSelectionOrForward(state: InputState): EditResult {
   const sel = getSelectionRange(state);
   if (sel) {
     return replaceRange(state, sel.start, sel.end);
@@ -404,34 +507,64 @@ function deleteSelectionOrForward(state: InputState): InputState {
   if (state.cursor >= state.value.length) {
     return state;
   }
-  return replaceRange(state, state.cursor, nextGraphemeBoundary(state.value, state.cursor));
+  return {
+    ...replaceRange(state, state.cursor, nextGraphemeBoundary(state.value, state.cursor)),
+    editKind: "delete_forward",
+  };
 }
 
-export type EditResult = InputState & { killed?: string };
+export type EditResult = InputState & {
+  killed?: string;
+  killDirection?: "backward" | "forward";
+  editKind?: "delete_backward" | "delete_forward";
+};
 
-function kill(state: InputState, from: number, to: number): EditResult {
-  return { ...replaceRange(state, from, to), killed: unfoldPastes(state.value.slice(from, to), state.pastes) };
+function kill(
+  state: InputState,
+  from: number,
+  to: number,
+  killDirection: "backward" | "forward",
+  editKind?: "delete_backward" | "delete_forward",
+): EditResult {
+  return {
+    ...replaceRange(state, from, to),
+    killed: unfoldPastes(state.value.slice(from, to), state.pastes),
+    killDirection,
+    ...(editKind ? { editKind } : {}),
+  };
 }
 
-function killSelectionOr(state: InputState, from: number, to: number): EditResult {
+function killSelectionOr(
+  state: InputState,
+  from: number,
+  to: number,
+  killDirection: "backward" | "forward",
+  editKind: "delete_backward" | "delete_forward",
+): EditResult {
   const sel = getSelectionRange(state);
-  return sel ? kill(state, sel.start, sel.end) : kill(state, from, to);
+  return sel ? kill(state, sel.start, sel.end, killDirection) : kill(state, from, to, killDirection, editKind);
 }
 
 function killToLineStart(state: InputState): EditResult {
-  return kill(state, lineStart(state.value, state.cursor), state.cursor);
+  return kill(state, lineStart(state.value, state.cursor), state.cursor, "backward", "delete_backward");
 }
 
 function killToLineEnd(state: InputState): EditResult {
-  return kill(state, state.cursor, lineEnd(state.value, state.cursor));
+  return kill(state, state.cursor, lineEnd(state.value, state.cursor), "forward", "delete_forward");
 }
 
 function deleteWordBackward(state: InputState): EditResult {
-  return killSelectionOr(state, prevWordBoundary(state.value, state.cursor), state.cursor);
+  return killSelectionOr(
+    state,
+    prevWordBoundary(state.value, state.cursor),
+    state.cursor,
+    "backward",
+    "delete_backward",
+  );
 }
 
 function deleteWordForward(state: InputState): EditResult {
-  return killSelectionOr(state, state.cursor, nextWordBoundary(state.value, state.cursor));
+  return killSelectionOr(state, state.cursor, nextWordBoundary(state.value, state.cursor), "forward", "delete_forward");
 }
 
 export function moveCursor(state: InputState, nextCursor: number, extendSelection: boolean): InputState {

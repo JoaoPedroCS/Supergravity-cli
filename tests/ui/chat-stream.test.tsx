@@ -4008,7 +4008,14 @@ describe("tool call viewer (/view) over the real App", () => {
   });
   const added = Array.from({ length: 250 }, (_, i) => `added line ${i + 1}`).join("\n");
 
-  async function startViewerApp(opts: { columns?: number; rows?: number; stream?: boolean } = {}) {
+  async function startViewerApp(
+    opts: {
+      columns?: number;
+      rows?: number;
+      stream?: boolean;
+      writeClipboardText?: (text: string) => Promise<boolean>;
+    } = {},
+  ) {
     let finish = () => {};
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-viewer-"));
     const localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
@@ -4055,7 +4062,13 @@ describe("tool call viewer (/view) over the real App", () => {
     const sid = await client.createSession(absPath("/workspace/app"));
     store.setActiveSession(sid);
     const tty = await renderTty(
-      React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore } as never),
+      React.createElement(App, {
+        store,
+        client,
+        workspaceRoot: "/workspace/app",
+        localConfigStore,
+        ...(opts.writeClipboardText ? { writeClipboardText: opts.writeClipboardText } : {}),
+      } as never),
       { columns: opts.columns ?? 100, rows: opts.rows ?? 40 },
     );
     cleanups.push(async () => {
@@ -4384,6 +4397,111 @@ describe("tool call viewer (/view) over the real App", () => {
     await frame((f) => !f.includes("added line 250"));
     await type("\u001b[H");
     await frame((f) => f.includes("added line 1\n") || /added line 1\s/.test(f));
+  });
+
+  it("copies full unwrapped output with loss markers on c, reports copy failure, quotes nonlocal calls as folded paste on a, and blocks quoting local ! calls", async () => {
+    const copied: string[] = [];
+    let shouldFailCopy = false;
+    const writeClipboardText = vi.fn(async (text: string) => {
+      if (shouldFailCopy) {
+        throw new Error("clipboard unavailable");
+      }
+      copied.push(text);
+      return false;
+    });
+    const { type, frame, submit, store, sid, server } = await startViewerApp({
+      columns: 44,
+      rows: 26,
+      writeClipboardText,
+    });
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+
+    const longLine = `long-${"x".repeat(60)}-tail`;
+    await act(async () => {
+      const current = store.getSession(sid)!;
+      const truncatedCall: ToolCallRecord = {
+        toolCallId: "short-loss",
+        name: "run_command",
+        title: "short command",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        rawInput: { CommandLine: "echo hi" },
+        resultText: `${longLine}\ntail-line`,
+        resultTextCut: longLine.length,
+        exitCode: 0,
+      };
+      const localCall: ToolCallRecord = {
+        toolCallId: "local-1",
+        name: "local_shell",
+        title: "ls",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        local: true,
+        rawInput: { CommandLine: "ls" },
+        rawOutput: { output: "secret-local-file\n", exit_code: 0 },
+      };
+      store.upsertSession({
+        ...current,
+        entries: [
+          ...current.entries,
+          {
+            id: "entry-loss",
+            role: "assistant",
+            text: "",
+            toolCalls: [truncatedCall],
+            blocks: [{ kind: "tool_call", toolCallId: "short-loss" }],
+            timestamp: Date.now(),
+          },
+          {
+            id: "entry-local",
+            role: "user",
+            local: true,
+            text: "!ls",
+            toolCalls: [localCall],
+            blocks: [{ kind: "tool_call", toolCallId: "local-1" }],
+            timestamp: Date.now(),
+          },
+        ],
+      });
+    });
+
+    await submit("/view");
+    await frame((f) => viewerOpen(f) && f.includes("short command"));
+
+    await type("]");
+    await frame((f) => viewerOpen(f) && f.includes("secret-local-file"));
+
+    await type("a");
+    await flushMicrotasks();
+    expect(viewerOpen(await frame((f) => viewerOpen(f)))).toBe(true);
+
+    await type("c");
+    await frame((f) => f.includes("Copied tool output"));
+    expect(copied.at(-1)).toContain("secret-local-file");
+
+    await type("[");
+    await frame((f) => viewerOpen(f) && f.includes("short command"));
+
+    shouldFailCopy = true;
+    await type("c");
+    await frame((f) => f.includes("clipboard unavailable"));
+    expect(viewerOpen(await frame((f) => viewerOpen(f)))).toBe(true);
+
+    shouldFailCopy = false;
+    await type("c");
+    await vi.waitFor(() => expect(copied).toHaveLength(2));
+    expect(copied[1]).toContain(longLine);
+    expect(copied[1]).toContain("middle not kept");
+
+    await type("a");
+    await frame((f) => !viewerOpen(f) && f.includes("[Pasted "));
+    expect(server.prompts).toHaveLength(1);
+
+    await type("\u001bz");
+    await frame((f) => !f.includes("[Pasted "));
   });
 });
 

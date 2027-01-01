@@ -7906,6 +7906,23 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
       { status: "M", path: "src/ui/app/ChatTranscriptArea.tsx" },
     ]);
     expect(chatTranscriptAreaRoute.scenarios).toEqual(["pilot-screens", "pilot-screens-compact"]);
+    for (const layoutFile of [
+      "src/ui/QueuedPrompts.tsx",
+      "src/ui/AskQuestionPicker.tsx",
+      "src/ui/CopyPicker.tsx",
+      "src/ui/prompt-window-layout.ts",
+    ]) {
+      expect(planVerificationRoutes([{ status: "M", path: layoutFile }]).scenarios).toEqual([
+        "pilot-screens",
+        "pilot-screens-compact",
+      ]);
+    }
+    expect(planVerificationRoutes([{ status: "A", path: "src/engine/doctor.ts" }]).scenarios).toEqual(
+      expect.arrayContaining(["mcp-probe", "headless-lifecycle", "agy-probe", "orchestrator-eval"]),
+    );
+    expect(planVerificationRoutes([{ status: "A", path: "src/util/terminal-caps.ts" }]).scenarios).toEqual([
+      "pilot-screens",
+    ]);
 
     const docsOnly = planVerificationRoutes([
       { status: "M", path: "README.md" },

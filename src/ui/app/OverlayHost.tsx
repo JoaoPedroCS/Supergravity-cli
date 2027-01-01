@@ -16,8 +16,9 @@ import type { AcpClientLike } from "../App.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
 import type { CopyTarget } from "../copy-targets.js";
 import { buildDefaultsTemplateSession, type NewSessionDefaults } from "../new-session.js";
+import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
 import type { SessionAccentColor } from "../session-colors.js";
-import type { ParsedSlashCommand } from "../slash-commands.js";
+import type { HelpItem, ParsedSlashCommand } from "../slash-commands.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { Overlay } from "./overlay.js";
@@ -101,13 +102,16 @@ export interface OverlayHandlers {
   onRefreshQuota: () => void;
   onError: (message: string) => void;
   onLogoutResult: (message: string) => void;
-  onRestorePrompt: (text: string, images?: PromptImage[]) => void;
+  onRestorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[], snapshot?: DraftSnapshot) => void;
   onCopyTarget: (target: CopyTarget) => void;
   onConfirmInit: () => void;
   onConfirmRestart: () => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
+  onSelectHelpItem?: (item: HelpItem) => void;
   onHistoryRecorded?: () => void;
   onNavigateToolView: (target: ToolViewTarget) => void;
+  onCopyToolView?: (target: ToolViewTarget) => void;
+  onQuoteToolView?: (target: ToolViewTarget) => boolean;
 }
 
 export interface OverlayHostProps {
@@ -141,6 +145,8 @@ export interface OverlayHostProps {
   localHistoryStore?: LocalHistoryStore | undefined;
   imagesSupported?: boolean;
   editDraft?: EditDraft;
+  agentsDraftBinding?: DraftBinding;
+  agentsStashRef?: React.RefObject<DraftSnapshot | null>;
   handlers: OverlayHandlers;
 }
 
@@ -175,6 +181,8 @@ function OverlayHostContent({
   localHistoryStore,
   imagesSupported = false,
   editDraft,
+  agentsDraftBinding,
+  agentsStashRef,
   handlers,
 }: OverlayHostProps): React.JSX.Element {
   noteRender("overlay");
@@ -208,6 +216,8 @@ function OverlayHostContent({
           onRestorePrompt={handlers.onRestorePrompt}
           imagesSupported={imagesSupported}
           {...(editDraft ? { editDraft } : {})}
+          {...(agentsDraftBinding ? { draftBinding: agentsDraftBinding } : {})}
+          {...(agentsStashRef ? { stashRef: agentsStashRef } : {})}
           {...(handlers.onSessionlessSlash ? { onSessionlessSlash: handlers.onSessionlessSlash } : {})}
           localHistoryStore={localHistoryStore}
           onHistoryRecorded={handlers.onHistoryRecorded}
@@ -334,6 +344,7 @@ function OverlayHostContent({
       return (
         <LazyCopyPicker
           key="copy"
+          instanceKey={overlay}
           targets={overlay.targets}
           maxHeightRows={overlayBudgetRows}
           onSelect={handlers.onCopyTarget}
@@ -374,16 +385,20 @@ function OverlayHostContent({
           fallbackWorkspaceRoot={session?.cwd || launchFolder}
           onClose={handlers.onClose}
           onNavigate={handlers.onNavigateToolView}
+          {...(handlers.onCopyToolView ? { onCopy: handlers.onCopyToolView } : {})}
+          {...(handlers.onQuoteToolView ? { onQuote: handlers.onQuoteToolView } : {})}
         />
       );
     case "help":
       return (
         <LazyHelpOverlay
           key="help"
+          instanceKey={overlay}
           availableCommands={session?.availableCommands ?? []}
           columns={columns}
           maxHeightRows={overlayBudgetRows}
           onClose={handlers.onClose}
+          {...(handlers.onSelectHelpItem ? { onSelectItem: handlers.onSelectHelpItem } : {})}
         />
       );
     case "settings":
@@ -486,6 +501,8 @@ function ToolViewOverlay({
   fallbackWorkspaceRoot,
   onClose,
   onNavigate,
+  onCopy,
+  onQuote,
 }: {
   store: SessionStore;
   target: ToolViewTarget;
@@ -494,6 +511,8 @@ function ToolViewOverlay({
   fallbackWorkspaceRoot: AbsolutePath;
   onClose: () => void;
   onNavigate: (target: ToolViewTarget) => void;
+  onCopy?: (target: ToolViewTarget) => void;
+  onQuote?: (target: ToolViewTarget) => boolean;
 }): React.JSX.Element {
   const transcript = useActiveSessionTranscript(store, true);
   return (
@@ -505,6 +524,8 @@ function ToolViewOverlay({
       workspaceRoot={transcript?.cwd || fallbackWorkspaceRoot}
       onClose={onClose}
       onNavigate={onNavigate}
+      {...(onCopy ? { onCopy } : {})}
+      {...(onQuote ? { onQuote } : {})}
     />
   );
 }

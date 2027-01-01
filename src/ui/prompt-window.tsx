@@ -3,8 +3,45 @@ import { Box, Text } from "ink";
 import type { PasteAttachment, SelectionRange } from "./prompt-editing.js";
 import type { VisualRow } from "./prompt-wrap.js";
 import { computePromptWindowLayout, promptBodyRows, promptInsets, promptPlaceholder } from "./prompt-window-layout.js";
+import type { FormattedHistorySearchLine } from "./use-history-search.js";
 
 export { promptBodyRows, promptInsets, promptPlaceholder };
+
+export function PromptHistorySearchBar({
+  bar,
+  caretColor,
+  matched,
+  mutedColor,
+}: {
+  bar: FormattedHistorySearchLine;
+  caretColor: string | undefined;
+  matched: boolean;
+  mutedColor: string | undefined;
+}): React.JSX.Element {
+  return (
+    <Box flexShrink={0} paddingX={1}>
+      <Text wrap="truncate">
+        <Text color={caretColor} bold>
+          {bar.headBeforeCursor}
+          {bar.headAtCursor ? <Text inverse>{bar.headAtCursor}</Text> : null}
+          {bar.headAfterCursor}
+        </Text>
+        <Text color={matched ? undefined : mutedColor}>
+          {bar.previewSegments.map((segment, index) =>
+            segment.matched ? (
+              <Text key={index} bold>
+                {segment.text}
+              </Text>
+            ) : (
+              segment.text
+            ),
+          )}
+          {bar.suffix}
+        </Text>
+      </Text>
+    </Box>
+  );
+}
 
 interface PromptWindowProps {
   value: string;

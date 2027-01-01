@@ -18,11 +18,10 @@ import {
   sortPastSessions,
 } from "./resume-list.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
-import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
-import { useChunkSafeState } from "./use-chunk-safe-state.js";
+import { useSingleLineInput } from "./use-single-line-input.js";
 
 export interface PastSessionSummary {
   sessionId: SessionId;
@@ -65,7 +64,8 @@ export function ResumePicker({
   const { accent, semantic } = useTheme();
   const { rows: effectiveRows, columns: effectiveColumns } = useTerminalSize(columns, rows);
   const rowWidth = Math.max(10, effectiveColumns - 6);
-  const [query, readQuery, setQuery] = useChunkSafeState(filter?.trim() ?? "");
+  const queryInput = useSingleLineInput({ initialValue: filter?.trim() ?? "", allowLeadingSpace: false });
+  const query = queryInput.value;
   const retriedStateRef = useRef<ResumeListState | null>(null);
   useEffect(() => {
     if (listState.kind !== "error") {
@@ -119,8 +119,8 @@ export function ResumePicker({
       if (current) onResume(current.session.sessionId, current.session.cwd);
     },
     onCancel: () => {
-      if (readQuery().length > 0) {
-        setQuery("");
+      if (queryInput.readValue().length > 0) {
+        queryInput.clear();
       } else {
         onClose();
       }
@@ -144,12 +144,8 @@ export function ResumePicker({
     if (listState.kind === "loading" && (isEnter || isCtrlR)) {
       return;
     }
-    if (key.backspace || key.delete) {
-      setQuery(readQuery().slice(0, -1));
-      return;
-    }
-    if (key.ctrl || key.meta) {
-      if (isPopulated && key.ctrl && (input === "p" || input === "n")) {
+    if (key.ctrl && !key.meta && !key.shift && (input === "p" || input === "n")) {
+      if (isPopulated) {
         nav.handleKey(input, key);
       }
       return;
@@ -160,18 +156,12 @@ export function ResumePicker({
       }
       return;
     }
-    const typed = extractPrintableInput(input);
-    if (typed && (readQuery() || typed.trim())) {
-      setQuery(readQuery() + typed);
-    }
+    queryInput.handleKey(input, key);
   });
   const visible = items.slice(nav.windowStart, nav.windowStart + maxVisible);
 
-  const headerTitle = !query
-    ? "Resume past session"
-    : listState.kind === "loading" || listState.kind === "error"
-      ? `Resume past session · filter: ${query}▌`
-      : `Resume past session · filter: ${query}▌ · ${items.length}/${candidates.length}`;
+  const countSuffix =
+    listState.kind === "loading" || listState.kind === "error" ? "" : ` · ${items.length}/${candidates.length}`;
 
   const escHint = { keys: KEYS.esc, action: query ? "clear filter" : "back" };
   const filterHint = { keys: "Type", action: "to filter" };
@@ -195,7 +185,17 @@ export function ResumePicker({
       paddingX={1}
     >
       <Text bold color={accent} wrap="truncate">
-        {headerTitle}
+        {!query ? (
+          "Resume past session"
+        ) : queryInput.parts.atEnd ? (
+          `Resume past session · filter: ${query}▌${countSuffix}`
+        ) : (
+          <>
+            {`Resume past session · filter: ${queryInput.parts.before}`}
+            <Text inverse>{queryInput.parts.atCursor}</Text>
+            {`${queryInput.parts.after}${countSuffix}`}
+          </>
+        )}
       </Text>
       <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden" marginTop={1}>
         {listState.kind === "loading" ? (

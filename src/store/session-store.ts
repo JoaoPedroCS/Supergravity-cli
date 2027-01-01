@@ -93,6 +93,7 @@ export class SessionStore {
   };
 
   private activeSessionId: SessionId | null = null;
+  private readonly sessionMru: SessionId[] = [];
   private agentInfo: AgentInfo | null = null;
   private accountTier: AccountTier | null = null;
   private readonly activityListeners = new Map<() => void, () => void>();
@@ -341,6 +342,19 @@ export class SessionStore {
     return this.activeSessionId === null ? null : (this.sessions.get(this.activeSessionId) ?? null);
   }
 
+  getSessionMru(): readonly SessionId[] {
+    return [...this.sessionMru];
+  }
+
+  getPreviousSessionId(): SessionId | null {
+    for (const id of this.sessionMru) {
+      if (id !== this.activeSessionId && this.sessions.has(id)) {
+        return id;
+      }
+    }
+    return null;
+  }
+
   getSession(id: SessionId): SessionState | undefined {
     return this.sessions.get(id);
   }
@@ -458,6 +472,7 @@ export class SessionStore {
       return;
     }
     this.activeSessionId = id;
+    this.recordMru(id);
     this.checkInvariants([]);
     this.invalidateBadges();
     this.emitActiveNow();
@@ -466,6 +481,7 @@ export class SessionStore {
 
   removeSession(id: SessionId): void {
     this.loadingSessions.delete(id);
+    this.removeFromMru(id);
     if (!this.sessions.has(id)) {
       return;
     }
@@ -475,6 +491,9 @@ export class SessionStore {
     this.checkouts?.retain(this.checkoutFolders());
     if (wasActive) {
       this.activeSessionId = this.sessions.keys().next().value ?? null;
+      if (this.activeSessionId !== null) {
+        this.recordMru(this.activeSessionId);
+      }
     }
     this.checkInvariants([]);
     this.invalidateBadges();
@@ -482,6 +501,18 @@ export class SessionStore {
       this.emitActiveNow();
     }
     this.scheduleBadgeEmit();
+  }
+
+  private recordMru(id: SessionId): void {
+    this.removeFromMru(id);
+    this.sessionMru.unshift(id);
+  }
+
+  private removeFromMru(id: SessionId): void {
+    const idx = this.sessionMru.indexOf(id);
+    if (idx !== -1) {
+      this.sessionMru.splice(idx, 1);
+    }
   }
 
   beginTurn(sessionId: SessionId, userText: string, options?: { hidden?: boolean }): void {

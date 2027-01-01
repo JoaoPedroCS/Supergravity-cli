@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { AcpClient } from "../../src/acp/client.js";
 import { checkAgyAvailability } from "../../src/acp/agy-command.js";
 import { bootstrapEngine } from "../../src/engine/bootstrap.js";
+import { findExecutableOnPath, formatDoctorReport, formatDoctorSummary, runDoctor } from "../../src/engine/doctor.js";
 import { createSessionDriver, SessionDriverError } from "../../scripts/lib/session-driver.js";
 import { parseNdjsonEvents, type HeadlessResultEvent } from "../../scripts/lib/headless-events.js";
 import { runHeadless } from "../../scripts/headless-runner.js";
@@ -54,7 +55,7 @@ import {
 } from "../../src/ui/terminal.js";
 import { defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { COLOR_SGR, makeSession } from "../helpers/ui.js";
-import { armProcessKillDeadline, gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
+import { armProcessKillDeadline, gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { ensureBuiltCli } from "../helpers/built-cli.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
@@ -625,8 +626,13 @@ describe("CLI real subprocess & terminal contract", () => {
     [["--"], { unknown: ["--"] }],
     [["--debug=1"], { unknown: ["--debug=1"] }],
     [["-hv"], { unknown: ["-hv"] }],
+    [["doctor"], { doctor: true }],
+    [["doctor", "--help"], { doctor: true, help: true }],
+    [["doctor", "--bogus"], { doctor: true, unknown: ["--bogus"] }],
+    [["--debug", "doctor"], { debug: true, unknown: ["doctor"] }],
   ])("parseCliFlags(%j)", (argv, expected) => {
     expect(parseCliFlags(argv)).toEqual({
+      doctor: false,
       isolated: false,
       debug: false,
       noMouse: false,
@@ -694,6 +700,7 @@ describe("CLI real subprocess & terminal contract", () => {
 
   it.each([
     { rel: "src/engine/bootstrap.ts", exportName: "bootstrapEngine", expectUi: false },
+    { rel: "src/engine/doctor.ts", exportName: "runDoctor", expectUi: false },
     { rel: "src/engine/new-session.ts", exportName: "createSessionWithDefaults", expectUi: false },
     { rel: "src/ui/run-tui.ts", exportName: "runTui", expectUi: true },
   ])("Node import probe for $rel (expectUi=$expectUi)", { timeout: 20_000 }, async ({ rel, exportName, expectUi }) => {
@@ -4897,6 +4904,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     expectedCode: number | undefined;
     expectOut?: RegExp;
     expectErr?: RegExp;
+    deps?: Partial<Parameters<typeof main>[2]>;
   }>([
     {
       name: "--help prints usage and resolved state dir",
@@ -4937,9 +4945,36 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       expectedCode: 1,
       expectErr: /current folder no longer exists/,
     },
+    {
+      name: "doctor healthy runs in-process without TTY and falls back when process.cwd throws",
+      argv: ["doctor"],
+      tty: false,
+      cwdThrows: true,
+      expectedCode: undefined,
+      expectOut: /Supergravity doctor — all required checks passed/,
+      deps: {
+        runDoctor: async () => ({
+          ok: true,
+          checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25" }],
+        }),
+      },
+    },
+    {
+      name: "doctor failure sets exitCode 1 in-process",
+      argv: ["doctor"],
+      tty: false,
+      expectedCode: 1,
+      expectOut: /Supergravity doctor — required checks failed/,
+      deps: {
+        runDoctor: async () => ({
+          ok: false,
+          checks: [{ id: "agy", label: "agy", required: true, status: "fail", detail: "missing" }],
+        }),
+      },
+    },
   ])(
     "in-process main pre-boot path: $name",
-    async ({ argv, tty = false, cwdThrows, expectedCode, expectOut, expectErr }) => {
+    async ({ argv, tty = false, cwdThrows, expectedCode, expectOut, expectErr, deps }) => {
       const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-preboot-"));
       tempDirs.push(stateDir);
       if (cwdThrows) {
@@ -4960,6 +4995,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
           stdin: { isTTY: tty },
           stdout: stdout as unknown as NodeJS.WriteStream,
           stderr: (msg) => errs.push(msg),
+          ...deps,
         },
       );
       expect(process.exitCode).toBe(expectedCode);
@@ -7039,5 +7075,244 @@ describe.concurrent("headless runner command (scripts/headless-runner.ts)", () =
     expect(reopened.thoughtLevel).toBe("low");
     expect(reopened.modeId).toBe("plan");
     await d2.stop();
+  });
+});
+
+describe("sgy doctor", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    while (dirs.length > 0) {
+      fs.rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  function makeTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    dirs.push(dir);
+    return dir;
+  }
+
+  it("reports healthy, unknown-version, advisory-only, and required-failure diagnostics without creating state or leaking controls", async () => {
+    const base = makeTempDir("sgy-doc-");
+    const missingStateHome = path.join(base, "xdg-new");
+
+    const healthy = await runDoctor({
+      env: { XDG_STATE_HOME: missingStateHome, TERM: "xterm-256color", COLORTERM: "truecolor", TMUX: "/tmp/t,1,0" },
+      platform: "linux",
+      cwd: base,
+      checkAgy: async () => ({ ok: true, version: "1.5.25" }),
+      runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
+      findExecutable: (cmd) => (cmd === "xclip" || cmd === "vi" ? `/usr/bin/${cmd}` : null),
+    });
+    expect(healthy.ok).toBe(true);
+    expect(fs.existsSync(missingStateHome)).toBe(false);
+    const formatted = formatDoctorReport(healthy);
+    expect(formatted).toContain("v1.5.25 (auth not verified by doctor)");
+    expect(formatted).toContain("truecolor=yes");
+    expect(formatted).toContain("tmux=yes");
+
+    const advisoryOnly = await runDoctor({
+      env: { XDG_STATE_HOME: missingStateHome, TERM: "dumb", VISUAL: "missing-editor --wait" },
+      platform: "linux",
+      cwd: base,
+      checkAgy: async () => ({ ok: true }),
+      runGit: async () => ({ ok: false, reason: "missing-git", stderr: "" }),
+      findExecutable: () => null,
+    });
+    expect(advisoryOnly.ok).toBe(true);
+    expect(advisoryOnly.checks.find((c) => c.id === "agy")?.status).toBe("warn");
+    expect(advisoryOnly.checks.find((c) => c.id === "agy")?.detail).toContain("version unknown");
+    expect(advisoryOnly.checks.find((c) => c.id === "git")?.status).toBe("warn");
+    expect(advisoryOnly.checks.find((c) => c.id === "clipboard")?.status).toBe("warn");
+    expect(advisoryOnly.checks.find((c) => c.id === "editor")?.status).toBe("warn");
+    expect(advisoryOnly.checks.find((c) => c.id === "terminal")?.status).toBe("warn");
+
+    const fileAsState = path.join(base, "not-a-dir");
+    fs.writeFileSync(fileAsState, "x");
+    const requiredFailed = await runDoctor({
+      env: { XDG_STATE_HOME: fileAsState, TERM: "xterm-256color" },
+      platform: "linux",
+      cwd: base,
+      checkAgy: async () => ({ ok: false, error: "bad \u001b]52;c;xx\u0007 version" }),
+      runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
+      findExecutable: () => "/usr/bin/vi",
+    });
+    expect(requiredFailed.ok).toBe(false);
+    expect(requiredFailed.checks.find((c) => c.id === "agy")?.status).toBe("fail");
+    expect(requiredFailed.checks.find((c) => c.id === "agy")?.detail).not.toContain("\u001b");
+    expect(requiredFailed.checks.find((c) => c.id === "state_dir")?.status).toBe("fail");
+  });
+
+  it("formats summaries and checks state dir edge cases, platforms, git failure reasons, and truncation", async () => {
+    const base = makeTempDir("sgy-doc-edge-");
+    const longErr = "x".repeat(260);
+    const existingDir = path.join(base, "existing");
+    fs.mkdirSync(existingDir, { recursive: true });
+    const fileAncestor = path.join(base, "blocker");
+    fs.writeFileSync(fileAncestor, "x");
+    const nestedUnderFile = path.join(fileAncestor, "nested", "state");
+
+    const waylandReport = await runDoctor({
+      env: { XDG_STATE_HOME: existingDir, WAYLAND_DISPLAY: "wayland-0", TERM: "xterm-256color" },
+      platform: "linux",
+      checkAgy: async () => ({ ok: true, version: "1.5.25" }),
+      runGit: async () => ({ ok: false, reason: "timeout", stderr: "" }),
+      findExecutable: (cmd) => (cmd === "wl-copy" || cmd === "vi" ? `/usr/bin/${cmd}` : null),
+    });
+    expect(waylandReport.ok).toBe(true);
+    expect(waylandReport.checks.find((c) => c.id === "clipboard")?.detail).toContain("wl-copy");
+    expect(waylandReport.checks.find((c) => c.id === "git")?.detail).toContain("timeout");
+    expect(formatDoctorSummary(waylandReport)).toContain("Doctor ok with warnings:");
+
+    const darwinReport = await runDoctor({
+      env: { XDG_STATE_HOME: existingDir, TERM: "xterm-256color" },
+      platform: "darwin",
+      cwd: base,
+      checkAgy: async () => ({ ok: true, version: "1.5.25" }),
+      runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
+      findExecutable: (cmd) => (cmd === "pbcopy" || cmd === "vi" ? `/usr/bin/${cmd}` : null),
+    });
+    expect(darwinReport.ok).toBe(true);
+    expect(darwinReport.checks.find((c) => c.id === "clipboard")?.detail).toContain("pbcopy");
+    expect(formatDoctorSummary(darwinReport)).toContain("Doctor ok · agy v1.5.25");
+
+    const winReport = await runDoctor({
+      env: { LOCALAPPDATA: base, TERM: "xterm-256color" },
+      platform: "win32",
+      cwd: base,
+      checkAgy: async () => ({ ok: false, error: longErr }),
+      runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
+      findExecutable: (cmd) => (cmd === "powershell.exe" ? "C:\\Windows\\System32\\powershell.exe" : null),
+      resolveStateDir: () => nestedUnderFile,
+    });
+    expect(winReport.ok).toBe(false);
+    const agyDetail = winReport.checks.find((c) => c.id === "agy")?.detail ?? "";
+    expect(agyDetail.endsWith("…")).toBe(true);
+    expect(Array.from(agyDetail).length).toBe(200);
+    expect(winReport.checks.find((c) => c.id === "state_dir")?.status).toBe("fail");
+    expect(formatDoctorSummary(winReport)).toContain("Doctor failed:");
+
+    if (isPosix && process.getuid?.() !== 0) {
+      const roDir = path.join(base, "readonly");
+      fs.mkdirSync(roDir, { mode: 0o555 });
+      try {
+        const roReport = await runDoctor({
+          env: { XDG_STATE_HOME: roDir, TERM: "xterm-256color" },
+          platform: "linux",
+          cwd: base,
+          checkAgy: async () => ({ ok: true, version: "1.5.25" }),
+          runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
+          findExecutable: () => "/usr/bin/vi",
+        });
+        expect(roReport.ok).toBe(false);
+        expect(roReport.checks.find((c) => c.id === "state_dir")?.status).toBe("fail");
+        const childOfRo = path.join(roDir, "missing-child");
+        const roParentReport = await runDoctor({
+          env: { XDG_STATE_HOME: childOfRo, TERM: "xterm-256color" },
+          platform: "linux",
+          cwd: base,
+          checkAgy: async () => ({ ok: true, version: "1.5.25" }),
+          runGit: async () => ({ ok: true, stdout: Buffer.from("git version 2.47.0\n") }),
+          findExecutable: () => "/usr/bin/vi",
+        });
+        expect(roParentReport.ok).toBe(false);
+        expect(roParentReport.checks.find((c) => c.id === "state_dir")?.detail).toContain("parent");
+      } finally {
+        fs.chmodSync(roDir, 0o755);
+      }
+    }
+  });
+
+  it.runIf(isPosix)("finds executables on a native POSIX PATH", () => {
+    const base = makeTempDir("sgy-find-exec-");
+    const binDir = path.join(base, "bin");
+    const subDir = path.join(binDir, "folder");
+    fs.mkdirSync(subDir, { recursive: true });
+    const tool = path.join(binDir, "mytool");
+    fs.writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
+    const noExec = path.join(binDir, "plain");
+    fs.writeFileSync(noExec, "hi", { mode: 0o644 });
+
+    expect(findExecutableOnPath("   ", { PATH: binDir }, "linux")).toBeNull();
+    expect(findExecutableOnPath("folder", { PATH: binDir }, "linux")).toBeNull();
+    expect(findExecutableOnPath(tool, { PATH: "" }, "linux")).toBe(tool);
+    expect(findExecutableOnPath("mytool", { PATH: ` : "${binDir}" ` }, "linux")).toBe(tool);
+    expect(findExecutableOnPath("missing", { PATH: binDir }, "linux")).toBeNull();
+    if (process.getuid?.() !== 0) {
+      expect(findExecutableOnPath("plain", { PATH: binDir }, "linux")).toBeNull();
+    }
+  });
+
+  it("finds executables with Windows PATH and PATHEXT rules", () =>
+    withPlatform("win32", () => {
+      const statSpy = vi.spyOn(fs, "statSync").mockImplementation((target) => {
+        const s = String(target);
+        if (s === "C:\\bin\\tool.CMD") {
+          return { isFile: () => true } as fs.Stats;
+        }
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      });
+      try {
+        expect(findExecutableOnPath("tool", { path: "C:\\bin", pathext: "invalid;.CMD" }, "win32")).toBe(
+          "C:\\bin\\tool.CMD",
+        );
+        expect(findExecutableOnPath("tool.CMD", { path: "C:\\bin", pathext: "" }, "win32")).toBe("C:\\bin\\tool.CMD");
+        expect(findExecutableOnPath("nope", { path: "C:\\bin", pathext: "none" }, "win32")).toBeNull();
+      } finally {
+        statSpy.mockRestore();
+      }
+    }));
+
+  it("runs sgy doctor in a non-TTY piped shell with zero Ink/React imports and exit codes 0 and 1", {
+    timeout: 20_000,
+  }, () => {
+    const base = makeTempDir("sgy-doc-cli-");
+    const binDir = path.join(base, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeAgyPath = path.join(binDir, process.platform === "win32" ? "agy.cmd" : "agy");
+    if (process.platform === "win32") {
+      fs.writeFileSync(fakeAgyPath, "@echo off\r\necho agy 1.5.25\r\n");
+    } else {
+      fs.writeFileSync(fakeAgyPath, "#!/bin/sh\necho 'agy 1.5.25'\n", { mode: 0o755 });
+    }
+    const stateHome = path.join(base, "state-home");
+    const runSubprocess = (args: string[], extraEnv: NodeJS.ProcessEnv = {}) =>
+      spawnSync(process.execPath, ["--import", TSX_LOADER, "--import", IMPORT_TRACE, CLI_ENTRY, ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          XDG_STATE_HOME: stateHome,
+          TERM: "xterm-256color",
+          ...extraEnv,
+        },
+        timeout: 15_000,
+      });
+
+    const okRun = runSubprocess(["doctor"], {
+      PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+    });
+    expect(okRun.status, `stderr:\n${okRun.stderr}`).toBe(0);
+    expect(okRun.stdout).toContain("Supergravity doctor — all required checks passed");
+    expect(okRun.stdout).toContain("v1.5.25 (auth not verified by doctor)");
+    expect(fs.existsSync(stateHome)).toBe(false);
+    expect(okRun.stderr).not.toMatch(/IMPORT_TRACE (?:ink|react|react-reconciler|scheduler)/);
+    expect(okRun.stderr).not.toContain("src/ui/App.tsx");
+    expect(okRun.stderr).not.toContain("src/ui/run-tui.ts");
+
+    const failRun = runSubprocess(["doctor"], {
+      PATH: path.join(base, "empty-bin"),
+    });
+    expect(failRun.status).toBe(1);
+    expect(failRun.stdout).toContain("Supergravity doctor — required checks failed");
+    expect(failRun.stderr).not.toMatch(/IMPORT_TRACE (?:ink|react|react-reconciler|scheduler)/);
+
+    const helpRun = runSubprocess(["doctor", "--help"]);
+    expect(helpRun.status).toBe(0);
+    expect(helpRun.stdout).toContain("sgy doctor");
+
+    const badArgRun = runSubprocess(["doctor", "--bogus"]);
+    expect(badArgRun.status).toBe(2);
+    expect(badArgRun.stderr).toContain("unknown option");
   });
 });

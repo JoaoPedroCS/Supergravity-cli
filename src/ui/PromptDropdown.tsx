@@ -1,14 +1,14 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
 import { Box, Text } from "ink";
+import { fuzzyMatch } from "../util/fuzzy.js";
 import {
   collapseWhitespace,
   COLUMN_GAP,
   computeDropdownWidths,
   formatSingleLineDescription,
   MAX_VISIBLE_SUGGESTIONS,
-  padRight,
 } from "./slash-menu-layout.js";
-import { cellWidth, truncateCells } from "./text-layout.js";
+import { cellWidth, graphemes, truncateCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
 export interface DropdownItem {
@@ -17,6 +17,89 @@ export interface DropdownItem {
   description?: string;
   descriptionTone?: "warning";
   group?: string;
+  matchIndices?: readonly number[];
+  highlightOffset?: number;
+}
+
+export function computeHighlightIndices(label: string, query: string, offset = 0): readonly number[] | undefined {
+  if (query.length === 0) {
+    return undefined;
+  }
+  const target = offset > 0 ? label.slice(offset) : label;
+  const matched = fuzzyMatch(query, target);
+  if (!matched || matched.indices.length === 0) {
+    return undefined;
+  }
+  return offset > 0 ? matched.indices.map((idx) => idx + offset) : matched.indices;
+}
+
+export interface HighlightRun {
+  text: string;
+  matched: boolean;
+}
+
+export function buildHighlightedRuns(
+  label: string,
+  maxWidth: number,
+  matchIndices?: readonly number[],
+): {
+  runs: HighlightRun[];
+  width: number;
+} {
+  const limit = Number.isFinite(maxWidth) ? Math.max(0, Math.floor(maxWidth)) : Infinity;
+  if (!matchIndices || matchIndices.length === 0) {
+    const clipped = truncateCells(label, limit);
+    return { runs: [{ text: clipped, matched: false }], width: cellWidth(clipped) };
+  }
+  const matchedSet = new Set(matchIndices);
+  const parts = graphemes(label);
+  const partRuns: HighlightRun[] = [];
+  let offset = 0;
+  let totalWidth = 0;
+  let clipped = false;
+
+  for (const part of parts) {
+    const start = offset;
+    const end = offset + part.length;
+    offset = end;
+    let isMatched = false;
+    for (let i = start; i < end; i += 1) {
+      if (matchedSet.has(i)) {
+        isMatched = true;
+        break;
+      }
+    }
+    const w = cellWidth(part);
+    if (totalWidth + w > limit) {
+      clipped = true;
+      break;
+    }
+    totalWidth += w;
+    partRuns.push({ text: part, matched: isMatched });
+  }
+
+  if (clipped) {
+    if (limit <= 1) {
+      return { runs: [{ text: limit === 1 ? "…" : "", matched: false }], width: limit === 1 ? 1 : 0 };
+    }
+    while (partRuns.length > 0 && totalWidth + 1 > limit) {
+      const removed = partRuns.pop()!;
+      totalWidth -= cellWidth(removed.text);
+    }
+    partRuns.push({ text: "…", matched: false });
+    totalWidth += 1;
+  }
+
+  const merged: HighlightRun[] = [];
+  for (const run of partRuns) {
+    const prev = merged.at(-1);
+    if (prev && prev.matched === run.matched) {
+      prev.text += run.text;
+    } else {
+      merged.push({ ...run });
+    }
+  }
+  return { runs: merged, width: totalWidth };
 }
 
 export interface PromptDropdownProps {
@@ -27,6 +110,7 @@ export interface PromptDropdownProps {
   columns: number;
   accentColor?: string;
   emptyLabel?: string;
+  highlightQuery?: string;
 }
 
 function startsGroup(items: readonly DropdownItem[], index: number, start: number): boolean {
@@ -98,8 +182,9 @@ export const PromptDropdown = React.memo(function PromptDropdown({
   columns,
   accentColor,
   emptyLabel,
+  highlightQuery,
 }: PromptDropdownProps): React.JSX.Element | null {
-  const { accent, semantic } = useTheme();
+  const { accent, colorMode, semantic } = useTheme();
   const resolvedAccentColor = accentColor ?? accent;
   const hasDescriptions = useMemo(
     () => items.some((item) => item.description !== undefined && item.description.length > 0),
@@ -183,9 +268,15 @@ export const PromptDropdown = React.memo(function PromptDropdown({
         const isSelected = start + index === selected;
         const showGroupHeader = startsGroup(items, start + index, start);
         const prefix = isSelected ? "▎ " : "  ";
+        const matchIndices =
+          item.matchIndices ??
+          (highlightQuery && highlightQuery.length > 0
+            ? computeHighlightIndices(item.label, highlightQuery, item.highlightOffset ?? 0)
+            : undefined);
 
         if (!hasDescriptions) {
-          const singleLabel = truncateCells(item.label, Math.max(1, widths.availableRowWidth - 2));
+          const singleWidth = Math.max(1, widths.availableRowWidth - 2);
+          const { runs } = buildHighlightedRuns(item.label, singleWidth, matchIndices);
           return (
             <Box key={item.id} flexDirection="column">
               {showGroupHeader ? (
@@ -195,13 +286,27 @@ export const PromptDropdown = React.memo(function PromptDropdown({
               ) : null}
               <Text color={isSelected ? resolvedAccentColor : undefined} bold={isSelected}>
                 {prefix}
-                {singleLabel}
+                {runs.map((run, runIndex) =>
+                  run.matched ? (
+                    <Text
+                      key={runIndex}
+                      color={resolvedAccentColor}
+                      bold
+                      underline={isSelected || colorMode === "none"}
+                    >
+                      {run.text}
+                    </Text>
+                  ) : (
+                    run.text
+                  ),
+                )}
               </Text>
             </Box>
           );
         }
 
-        const paddedLabel = padRight(truncateCells(item.label, widths.nameColWidth), widths.nameColWidth);
+        const { runs, width: renderedWidth } = buildHighlightedRuns(item.label, widths.nameColWidth, matchIndices);
+        const padSpaces = widths.nameColWidth > renderedWidth ? " ".repeat(widths.nameColWidth - renderedWidth) : "";
         return (
           <Box key={item.id} flexDirection="column">
             {showGroupHeader ? (
@@ -213,7 +318,21 @@ export const PromptDropdown = React.memo(function PromptDropdown({
               <Box flexShrink={0}>
                 <Text color={isSelected ? resolvedAccentColor : undefined} bold={isSelected}>
                   {prefix}
-                  {paddedLabel}
+                  {runs.map((run, runIndex) =>
+                    run.matched ? (
+                      <Text
+                        key={runIndex}
+                        color={resolvedAccentColor}
+                        bold
+                        underline={isSelected || colorMode === "none"}
+                      >
+                        {run.text}
+                      </Text>
+                    ) : (
+                      run.text
+                    ),
+                  )}
+                  {padSpaces}
                 </Text>
               </Box>
               <Box flexShrink={0}>

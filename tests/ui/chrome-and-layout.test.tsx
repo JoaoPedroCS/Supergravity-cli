@@ -96,7 +96,7 @@ import {
 } from "../../src/ui/slash-menu-layout.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
+import { pressEsc, renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
 import { render as inkRender, renderToString, Text } from "ink";
 import { PassThrough } from "node:stream";
 import { resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
@@ -354,7 +354,7 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
         for (const gone of ["Turn:", "← sessions", "default permissions"]) {
           expect(status).not.toContain(gone);
         }
-        expect(lines.at(-3)).toContain("/commands to see available commands");
+        expect(lines.at(-3)).toContain("/commands · @ files · $ skills");
       },
     },
   ],
@@ -434,7 +434,7 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
       waitFor: "Allow once",
       check: (lines, frame) => {
         expect(frame.replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ")).toContain(LONG_TITLE);
-        expect(frame).toContain("/commands to see available commands");
+        expect(frame).toContain("/commands · @ files · $ skills");
       },
     },
   ],
@@ -836,6 +836,205 @@ describe("background attention (real <App />)", () => {
     });
     await waitForFrame(tty.getLastFrame, (f) => f.includes("◆ 1 needs approval"));
     expect(alerts()).toEqual([]);
+  });
+
+  it("wraps OSC 9 notifications once in tmux passthrough with doubled ESC while keeping the separate bell", async () => {
+    const prevTmux = process.env.TMUX;
+    process.env.TMUX = "/tmp/tmux-1000/default,1234,0";
+    try {
+      const { store, ids, alerts } = await mountAttention();
+      await act(async () => {
+        store.setPendingPermission(ids.Beta!, perm(ids.Beta!, "b1"));
+      });
+      await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+      expect(alerts()).toEqual(["\x07\x1bPtmux;\x1b\x1b]9;Supergravity: Beta needs approval\x07\x1b\\"]);
+    } finally {
+      if (prevTmux === undefined) delete process.env.TMUX;
+      else process.env.TMUX = prevTmux;
+    }
+  });
+});
+
+describe("direct session switching and jump-to-attention (real <App />)", () => {
+  it("switches via Alt+1..9, Alt+0 MRU, and Alt+A priority cycling while preserving per-session drafts and rejecting stale same-chunk actions", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const s1 = { ...createSessionState(sid("s-1"), absPath("/workspace/a")), title: "Alpha" };
+    const s2 = { ...createSessionState(sid("s-2"), absPath("/workspace/b")), title: "Beta" };
+    const s3 = { ...createSessionState(sid("s-3"), absPath("/workspace/c")), title: "Gamma" };
+    const s4 = { ...createSessionState(sid("s-4"), absPath("/workspace/d")), title: "Delta" };
+    for (const s of [s1, s2, s3, s4]) store.upsertSession(s);
+    store.setActiveSession(s1.sessionId);
+
+    const client = layoutClient();
+    const tty = await renderTty(React.createElement(App, { store, client, workspaceRoot: wsRoot("/workspace/a") }), {
+      columns: 80,
+      rows: 22,
+    });
+    mountedApps.push(tty);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha"));
+
+    await typeUntil(tty, "alpha draft", (f) => f.includes("> alpha draft"));
+    await act(async () => {
+      tty.stdin.write("\u001b3");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Gamma") && !f.includes("alpha draft"));
+    expect(store.getActiveSessionId()).toBe(s3.sessionId);
+
+    await typeUntil(tty, "gamma draft", (f) => f.includes("> gamma draft"));
+    await act(async () => {
+      tty.stdin.write("\u001b9");
+    });
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s3.sessionId);
+
+    await act(async () => {
+      tty.stdin.write("\u001b0");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
+    expect(store.getActiveSessionId()).toBe(s1.sessionId);
+
+    await act(async () => {
+      tty.stdin.write("\u001b2");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta"));
+    await typeUntil(tty, "beta draft", (f) => f.includes("> beta draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b1");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
+
+    // Give Alpha an Alt+S stash alongside its active draft, switch to Beta, then send Alt+1 + Ctrl+C in one chunk.
+    await act(async () => {
+      tty.stdin.write("\u001bs");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && !f.includes("> alpha draft"));
+    await typeUntil(tty, "alpha stash", (f) => f.includes("> alpha stash"));
+    await act(async () => {
+      tty.stdin.write("\u001bs");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b2\r");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && f.includes("> beta draft"));
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.stdin.write("\u001b1\u0003");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha"));
+    expect(store.getActiveSessionId()).toBe(s1.sessionId);
+    expect(tty.getLastFrame()).toContain("> alpha draft");
+    await act(async () => {
+      tty.stdin.write("\u001bs");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("> alpha stash"));
+    await act(async () => {
+      tty.stdin.write("\u001bs");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("> alpha draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b2");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && f.includes("> beta draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u0015");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && !f.includes("beta draft"));
+
+    await act(async () => {
+      store.upsertSession({ ...store.getSession(s1.sessionId)!, status: "waiting_input" });
+      store.upsertSession({ ...store.getSession(s3.sessionId)!, status: "error", errorMessage: "boom" });
+      store.setPendingPermission(s4.sessionId, {
+        sessionId: s4.sessionId,
+        requestId: "req-4",
+        toolCallId: "tc-4",
+        title: "Approve Delta",
+        options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+      });
+    });
+    await act(async () => {
+      tty.stdin.write("\u001ba");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Delta") && f.includes("Approve Delta"));
+    expect(store.getActiveSessionId()).toBe(s4.sessionId);
+
+    await act(async () => {
+      tty.stdin.write("\u001b1");
+    });
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s4.sessionId);
+
+    await act(async () => {
+      store.setPendingPermission(s4.sessionId, null);
+      store.upsertSession({ ...store.getSession(s4.sessionId)!, status: "idle" });
+    });
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Approve Delta"));
+    await act(async () => {
+      tty.stdin.write("\u001ba");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
+    await act(async () => {
+      tty.stdin.write("\u001ba");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Gamma") && f.includes("> gamma draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b2");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta"));
+    await act(async () => {
+      tty.stdin.write("!");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("! "));
+    await act(async () => {
+      tty.stdin.write("\u001b1");
+    });
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+    await pressEsc(tty.stdin);
+
+    await act(async () => {
+      tty.stdin.write("\u0018");
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      tty.stdin.write("\u001b1");
+    });
+    await flushMicrotasks();
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
+
+    await act(async () => {
+      tty.stdin.write("\u001b[D");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Agents") && f.includes("Alpha"));
+    const isAlphaSelected = () =>
+      tty
+        .getLastFrame()
+        .split("\n")
+        .some((line) => line.includes("›") && line.includes("Alpha"));
+    for (let step = 0; step < 5 && !isAlphaSelected(); step += 1) {
+      await act(async () => {
+        tty.stdin.write("\u001b[B");
+      });
+      await flushMicrotasks();
+    }
+    expect(isAlphaSelected()).toBe(true);
+    await act(async () => {
+      tty.stdin.write("\r");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Agents") && f.includes("Alpha"));
+    expect(store.getActiveSessionId()).toBe(s1.sessionId);
+    await act(async () => {
+      tty.stdin.write("\u001b0");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta"));
+    expect(store.getActiveSessionId()).toBe(s2.sessionId);
   });
 });
 
@@ -2305,6 +2504,12 @@ test("PromptInput consumes pendingDraft once without overwriting non-empty input
   });
   expect(inst.lastFrame() ?? "").toContain("restored draft");
   expect(inst.lastFrame() ?? "").not.toContain("should not overwrite");
+  expect(onConsumed).not.toHaveBeenCalledWith(2);
+
+  await act(async () => {
+    inst.stdin.write("\u0015");
+  });
+  expect(inst.lastFrame() ?? "").toContain("should not overwrite");
   expect(onConsumed).toHaveBeenCalledWith(2);
 });
 
@@ -2956,6 +3161,73 @@ describe("banner height", () => {
     expect(bannerLines).toHaveLength(3);
     expect(bannerLines.at(-1)).toContain("…");
     expect(lines.join("\n")).not.toContain("Error:");
+  });
+
+  it("dismisses a lingering banner on Esc only when the prompt is idle and empty, in both session and no-session layouts", async () => {
+    const tty = await mountLayoutApp(80, 20, { entries: [] }, { startupWarning: "Lingering banner notice" });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Lingering banner notice"));
+
+    await typeUntil(tty, "/mo", (f) => f.includes("> /mo") && f.includes("▎ /model"));
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("▎ /model"));
+    expect(tty.getLastFrame()).toContain("Lingering banner notice");
+
+    await act(async () => {
+      tty.stdin.write("\u001b[1;2D");
+    });
+    await pressEsc(tty.stdin);
+    await flushMicrotasks();
+    expect(tty.getLastFrame()).toContain("Lingering banner notice");
+
+    await pressEsc(tty.stdin);
+    await flushMicrotasks();
+    expect(tty.getLastFrame()).toContain("Lingering banner notice");
+
+    await act(async () => {
+      tty.stdin.write("\u0005");
+    });
+    await act(async () => {
+      tty.stdin.write("\u0015");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("> /mo") && !f.includes("> o"));
+
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Lingering banner notice"));
+
+    const runningClient = layoutClient();
+    const runningTty = await mountLayoutApp(
+      80,
+      20,
+      { status: "thinking", activeTurn: assistantEntry({ id: "turn-1", text: "" }), entries: [] },
+      { startupWarning: "Running turn banner", client: runningClient },
+    );
+    await waitForFrame(runningTty.getLastFrame, (f) => f.includes("Running turn banner"));
+    await pressEsc(runningTty.stdin);
+    await waitForFrame(runningTty.getLastFrame, (f) => f.includes("Interrupting…"));
+    expect(runningClient.cancelTurn).toHaveBeenCalledTimes(1);
+
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const noSessionTty = await renderTty(
+      React.createElement(App, {
+        store,
+        client: layoutClient(),
+        workspaceRoot: wsRoot("/workspace/app"),
+        startupWarning: "Sessionless banner",
+      }),
+      { columns: 80, rows: 16 },
+    );
+    mountedApps.push(noSessionTty);
+    await waitForFrame(noSessionTty.getLastFrame, (f) => f.includes("Sessionless banner"));
+    await typeUntil(noSessionTty, "hi", (f) => f.includes("> hi"));
+    await pressEsc(noSessionTty.stdin);
+    await flushMicrotasks();
+    expect(noSessionTty.getLastFrame()).toContain("Sessionless banner");
+    await act(async () => {
+      noSessionTty.stdin.write("\u0015");
+    });
+    await waitForFrame(noSessionTty.getLastFrame, (f) => !f.includes("> hi"));
+    await pressEsc(noSessionTty.stdin);
+    await waitForFrame(noSessionTty.getLastFrame, (f) => !f.includes("Sessionless banner"));
   });
 });
 
@@ -3767,6 +4039,18 @@ describe("interaction state machine and ownership", () => {
         baseFacts({ sessionId: null, tooSmall: true }),
         "overlay",
       ],
+      [
+        "queue owns input when focused with non-empty queue",
+        { ...initial, queueSessionId: s1 },
+        baseFacts({ activeQueueLength: 2 }),
+        "queue",
+      ],
+      [
+        "queue yields when empty or when search is active",
+        { ...initial, queueSessionId: s1 },
+        baseFacts({ activeQueueLength: 0 }),
+        "prompt",
+      ],
     ];
 
     const seen = new Set<InteractionOwner>();
@@ -4112,6 +4396,7 @@ describe("interaction state machine and ownership", () => {
           f.askQuestionId === null &&
           s.search.sessionId === f.sessionId,
       ],
+      ["queue", (s, f) => f.sessionId !== null && s.queueSessionId === f.sessionId && (f.activeQueueLength ?? 0) > 0],
       ["shell", (s, f) => f.sessionId !== null && s.shellSessionId === f.sessionId],
       ["prompt", () => true],
     ];
@@ -4123,6 +4408,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: boolean;
         transcriptShortcuts: boolean;
         searchBar: boolean;
+        queueActive: boolean;
         promptActive: boolean;
         shellActive: boolean;
         chord: boolean;
@@ -4135,6 +4421,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: false,
         transcriptShortcuts: false,
         searchBar: false,
+        queueActive: false,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4146,6 +4433,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: false,
         transcriptShortcuts: false,
         searchBar: false,
+        queueActive: false,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4157,6 +4445,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: false,
         transcriptShortcuts: false,
         searchBar: false,
+        queueActive: false,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4168,6 +4457,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: true,
         transcriptShortcuts: false,
         searchBar: false,
+        queueActive: false,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4179,6 +4469,19 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: true,
         transcriptShortcuts: true,
         searchBar: true,
+        queueActive: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      queue: {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: true,
+        searchBar: false,
+        queueActive: true,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4190,6 +4493,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: true,
         transcriptShortcuts: true,
         searchBar: false,
+        queueActive: false,
         promptActive: true,
         shellActive: true,
         chord: false,
@@ -4201,6 +4505,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: true,
         transcriptShortcuts: true,
         searchBar: false,
+        queueActive: false,
         promptActive: true,
         shellActive: false,
         chord: true,
@@ -4231,6 +4536,7 @@ describe("interaction state machine and ownership", () => {
       assert.equal(caps.mouseScrollActive, spec.mouseScroll && facts.mouseEnabled);
       assert.equal(caps.transcriptShortcutsActive, spec.transcriptShortcuts);
       assert.equal(caps.searchBarVisible, spec.searchBar);
+      assert.equal(caps.queueActive, spec.queueActive);
       assert.equal(caps.promptActive, spec.promptActive);
       assert.equal(caps.shellActive, spec.shellActive);
       assert.equal(caps.chordEnabled, spec.chord && facts.chordKeys && facts.sessionId !== null);
@@ -4243,6 +4549,7 @@ describe("interaction state machine and ownership", () => {
         caps.renderPermission,
         caps.renderAskQuestion,
         caps.searchBarVisible,
+        caps.queueActive,
         caps.promptActive,
       ].filter(Boolean);
       assert.equal(activeControls.length, 1);

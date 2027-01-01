@@ -5,6 +5,7 @@ import { findPendingAskQuestion } from "../../store/ask-question.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import type { OrchestratorConfig } from "../../store/local-config.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
+import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import type { PendingPermission } from "../../types/acp.js";
 import type { AppProps } from "../App.js";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
@@ -12,7 +13,10 @@ import { Header } from "../Header.js";
 import { newSessionDefaultsFromConfig } from "../new-session.js";
 import { buildOrchestratorArtPair } from "../orchestrator-display.js";
 import type { PromptChordController, PromptInputHandle } from "../PromptInput.js";
+import { hasDraftContent } from "../prompt-editing.js";
+import type { SessionSwitchRequest } from "../prompt-key-router.js";
 import { buildPermissionDetailLines } from "../permission-details.js";
+import { MIN_FOCUSED_QUEUE_ROWS } from "../QueuedPrompts.js";
 import { useTerminalSize } from "../text-layout.js";
 import {
   mapStatusToMascot,
@@ -39,9 +43,11 @@ import {
 import { useLocalConfig } from "./use-local-config.js";
 import { type TranscriptViewState, usePromptController } from "./use-prompt-controller.js";
 import type { QueuedPrompt } from "./use-prompt-queue.js";
-import { useSessionController } from "./use-session-controller.js";
+import { resolveSessionSwitchTarget, useSessionController } from "./use-session-controller.js";
+import { useSessionDrafts } from "./use-session-drafts.js";
 import { useQuotaState, useRemoteStatus } from "./use-store-snapshots.js";
 import { useExitNotice, useTerminalLayout } from "./use-terminal-layout.js";
+import { useTerminalStatus } from "./use-terminal-status.js";
 import type { SessionExpansion } from "./use-transcript-search.js";
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
@@ -79,12 +85,13 @@ export function useAppController(props: AppProps) {
   const quotaState = useQuotaState(quotaManager);
   const remoteStatus = useRemoteStatus(remoteControl);
 
-  const promptStash = useRef<string | null>(null);
+  const sessionDrafts = useSessionDrafts(store);
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
   const promptBoxRef = useRef<DOMElement>(null);
   const searchConsumedKeyRef = useRef(false);
   const tooSmallRef = useRef(false);
+  const queueRowsRef = useRef(0);
 
   const transcriptViewRef = useRef<TranscriptViewState>({
     columns: 80,
@@ -167,6 +174,8 @@ export function useAppController(props: AppProps) {
   const activeSessionId = chrome?.sessionId ?? null;
   const sessionFolder = chrome?.cwd || launchFolder;
   const promptSessionKey = `${activeSessionId ?? ""}\u0000${sessionFolder}`;
+  const draftBinding = sessionDrafts.activeBinding;
+  const promptStash = sessionDrafts.activeStashRef;
 
   const pendingPermission = turnStatus?.pendingPermission ?? null;
   const pendingPermissionRequestId = pendingPermission
@@ -184,6 +193,8 @@ export function useAppController(props: AppProps) {
   const localCommandsRef = useRef<{ isRunning: (id: SessionId | null) => boolean }>({
     isRunning: () => false,
   });
+  const readQueueRef = useRef<(sessionId: SessionId) => readonly QueuedPrompt[]>(() => EMPTY_QUEUE);
+  const queueConsumedKeyRef = useRef(false);
 
   const readLiveFacts = useCallback((): InteractionFacts => {
     const liveSession = store.getActiveSession();
@@ -200,6 +211,8 @@ export function useAppController(props: AppProps) {
       isTurnRunning: liveSession !== null && isSessionTurnRunning(liveSession.status),
       hasActiveBackgroundTasks: sessionHasActiveBackgroundTasks(liveSession),
       hasRunningLocalCommand: localCommandsRef.current.isRunning(liveSessionId),
+      activeQueueLength: liveSessionId !== null ? readQueueRef.current(liveSessionId).length : 0,
+      queueVisible: queueRowsRef.current >= MIN_FOCUSED_QUEUE_ROWS,
       mouseEnabled,
       chordKeys: liveSessionId !== null,
     };
@@ -207,8 +220,11 @@ export function useAppController(props: AppProps) {
 
   const {
     interactionState,
+    readInteractionState,
     readOwner,
     readChordArmed,
+    markSessionSwitched,
+    isSessionSwitchPending,
     dispatch,
     setEffectHandlers,
     overlay,
@@ -242,10 +258,28 @@ export function useAppController(props: AppProps) {
   );
 
   const backgroundAttention = useAttention(store, localConfig.notifications, effectiveOverlay !== null);
+  const terminalTitle = chrome
+    ? resolveSessionDisplayTitle({
+        sessionId: chrome.sessionId,
+        title: chrome.title,
+        firstPrompt: chrome.firstPrompt,
+        overrideTitle: activeMeta.title,
+      }).text
+    : undefined;
+  useTerminalStatus(chrome?.status ?? null, terminalTitle, terminalModes);
 
   const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
 
   const { columns, rows } = useTerminalSize();
+
+  const handleFocusQueueDispatch = useCallback((): boolean => {
+    dispatch({ kind: "focus_queue" });
+    return readOwner() === "queue";
+  }, [dispatch, readOwner]);
+  const handleBlurQueueDispatch = useCallback(() => {
+    dispatch({ kind: "blur_queue" });
+  }, [dispatch]);
+  const readOverlayKind = useCallback(() => readInteractionState().overlay?.kind ?? null, [readInteractionState]);
 
   const promptCtrl = usePromptController({
     store,
@@ -253,6 +287,7 @@ export function useAppController(props: AppProps) {
     workspaceRoot,
     launchFolder,
     sessionFolder,
+    activeSessionId,
     promptSessionKey,
     columns,
     rows,
@@ -274,8 +309,11 @@ export function useAppController(props: AppProps) {
     scrollbackIo: props.scrollbackIo,
     editText: props.editText,
     localCommandDeps: props.localCommandDeps,
+    runDoctor: props.runDoctor,
     promptInputRef,
+    draftBinding,
     promptStash,
+    readOverlayKind,
     setOverlay,
     closeOverlay,
     setBannerError,
@@ -283,11 +321,20 @@ export function useAppController(props: AppProps) {
     updateConfig: config.updateConfig,
     showStatusNotice,
     handleOpenSwitcher,
+    onFocusQueue: handleFocusQueueDispatch,
+    onBlurQueue: handleBlurQueueDispatch,
     onRemovePersistedSession: openSessions.removePersistedSession,
   });
 
   localCommandsRef.current = promptCtrl.localCommands;
+  readQueueRef.current = promptCtrl.submission.readQueue;
   const activeQueue = (activeSessionId && promptCtrl.submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
+  const queueFocused =
+    activeSessionId !== null &&
+    interactionState.queueSessionId === activeSessionId &&
+    activeQueue.length > 0 &&
+    !hasOverlay &&
+    !searchActive;
 
   const permissionDetailLines = useMemo(
     () =>
@@ -324,9 +371,13 @@ export function useAppController(props: AppProps) {
     searching: searchActive,
     activity,
     activeQueueLength: activeQueue.length,
+    queueFocused,
+    isInputSuppressed: isSessionSwitchPending,
   });
 
   tooSmallRef.current = layout.tooSmall;
+  queueRowsRef.current = queueRows;
+  const queueVisible = queueRows >= MIN_FOCUSED_QUEUE_ROWS;
 
   const interactionFacts: InteractionFacts = {
     sessionId: activeSessionId,
@@ -337,6 +388,8 @@ export function useAppController(props: AppProps) {
     isTurnRunning,
     hasActiveBackgroundTasks,
     hasRunningLocalCommand: promptCtrl.localCommands.isRunning(activeSessionId),
+    activeQueueLength: activeQueue.length,
+    queueVisible,
     mouseEnabled,
     chordKeys: activeSessionId !== null,
   };
@@ -384,7 +437,7 @@ export function useAppController(props: AppProps) {
     },
   });
 
-  const reconcileKey = `${activeSessionId ?? ""}\0${pendingPermissionRequestId ?? ""}\0${pendingAskQuestionId ?? ""}\0${activeTurnId ?? ""}\0${layout.tooSmall ? "1" : "0"}\0${isTurnRunning ? "1" : "0"}`;
+  const reconcileKey = `${activeSessionId ?? ""}\0${pendingPermissionRequestId ?? ""}\0${pendingAskQuestionId ?? ""}\0${activeTurnId ?? ""}\0${layout.tooSmall ? "1" : "0"}\0${isTurnRunning ? "1" : "0"}\0${activeQueue.length > 0 ? "1" : "0"}\0${queueVisible ? "1" : "0"}`;
   const lastReconcileKeyRef = useRef(reconcileKey);
   useEffect(() => {
     if (lastReconcileKeyRef.current === reconcileKey) {
@@ -394,9 +447,30 @@ export function useAppController(props: AppProps) {
     dispatch({ kind: "reconcile" });
   }, [reconcileKey, dispatch]);
 
-  const readCanHandlePromptInput = useCallback(() => canPromptHandleInput(readOwner()), [readOwner]);
+  const readCanHandlePromptInput = useCallback(
+    () => !isSessionSwitchPending() && canPromptHandleInput(readOwner()),
+    [isSessionSwitchPending, readOwner],
+  );
+  const readCanHandleQueueInput = useCallback(
+    () => !isSessionSwitchPending() && readOwner() === "queue",
+    [isSessionSwitchPending, readOwner],
+  );
+  const readLiveActiveQueue = useCallback((): readonly QueuedPrompt[] => {
+    const id = store.getActiveSessionId();
+    return id ? readQueueRef.current(id) : EMPTY_QUEUE;
+  }, [store]);
+  const markQueueKeyConsumed = useCallback(() => {
+    queueConsumedKeyRef.current = true;
+    queueMicrotask(() => {
+      queueConsumedKeyRef.current = false;
+    });
+  }, []);
   const readIsTurnRunning = useCallback(() => readLiveFacts().isTurnRunning, [readLiveFacts]);
   const consumeSearchKey = useCallback((): boolean => {
+    if (queueConsumedKeyRef.current) {
+      queueConsumedKeyRef.current = false;
+      return true;
+    }
     if (!searchConsumedKeyRef.current) {
       return false;
     }
@@ -428,6 +502,25 @@ export function useAppController(props: AppProps) {
   const handlePromptEscape = useCallback(
     (): boolean => dispatch({ kind: "prompt_escape", localConsumed: false }).length > 0,
     [dispatch],
+  );
+  const handlePromptEscapeIdle = useCallback(() => {
+    setBannerError(null);
+  }, [setBannerError]);
+  const handleSwitchSession = useCallback(
+    (request: SessionSwitchRequest): boolean => {
+      if (readOwner() !== "prompt") {
+        return false;
+      }
+      const targetId = resolveSessionSwitchTarget(store, request);
+      if (targetId === null) {
+        return false;
+      }
+      store.setActiveSession(targetId);
+      markSessionSwitched();
+      dispatch({ kind: "reconcile" });
+      return true;
+    },
+    [readOwner, store, markSessionSwitched, dispatch],
   );
   const handleSelectPermission = useCallback(
     (optionId: string, shown: PendingPermission) => {
@@ -471,6 +564,7 @@ export function useAppController(props: AppProps) {
     overlayOpen: !interaction.ctrlCClearsDraft,
     askOpen: interaction.ctrlCClearsAskOther,
     readOwner,
+    isInputSuppressed: isSessionSwitchPending,
     queuedPromptCount,
     activeBackgroundTaskCount,
     promptRef: promptInputRef,
@@ -522,6 +616,8 @@ export function useAppController(props: AppProps) {
     submission: promptCtrl.submission,
     restorePrompt: promptCtrl.promptWiring.restorePrompt,
     handleCopyTarget: promptCtrl.promptWiring.handleCopyTarget,
+    handleCopyToolView: promptCtrl.promptWiring.handleCopyToolView,
+    handleQuoteToolView: promptCtrl.promptWiring.handleQuoteToolView,
     bumpHistoryRevision: promptCtrl.promptWiring.bumpHistoryRevision,
   });
 
@@ -579,6 +675,8 @@ export function useAppController(props: AppProps) {
       imagesSupported: promptCtrl.imagesSupported,
       editDraft: promptCtrl.editDraft,
       promptInputRef,
+      agentsDraftBinding: sessionDrafts.agentsBinding,
+      agentsStashRef: sessionDrafts.agentsStashRef,
       askQuestionRef,
       transcriptViewRef,
       transcriptBridgeRef,
@@ -591,9 +689,22 @@ export function useAppController(props: AppProps) {
       onForceSend: promptCtrl.submission.handleForceSend,
       onSubmitEmpty: promptCtrl.submission.handleSubmitEmpty,
       onRecallQueued: promptCtrl.submission.handleRecallQueued,
+      onFocusQueue: promptCtrl.submission.handleFocusQueue,
+      onSwitchSession: handleSwitchSession,
+      onBlurQueue: handleBlurQueueDispatch,
+      readCanHandleQueueInput,
+      readLiveActiveQueue,
+      markQueueKeyConsumed,
+      onQueueEdit: promptCtrl.submission.handleQueueEdit,
+      onQueueRemove: promptCtrl.submission.handleQueueRemove,
+      onQueueMove: promptCtrl.submission.handleQueueMove,
+      onQueueTogglePause: promptCtrl.submission.handleQueueTogglePause,
+      onQueueForceSend: promptCtrl.submission.handleQueueForceSend,
+      onQueueClear: promptCtrl.submission.handleQueueClear,
       showStatusNotice,
       handleCopySelection: promptCtrl.promptWiring.handleCopySelection,
       readOwner,
+      isSessionSwitchPending,
       dispatch,
       readCanHandlePromptInput,
       readIsTurnRunning,
@@ -601,6 +712,7 @@ export function useAppController(props: AppProps) {
       handleShellActiveChange,
       chordController,
       handlePromptEscape,
+      handlePromptEscapeIdle,
       handleRunLocalCommand: promptCtrl.handleRunLocalCommand,
       handleSelectPermission,
       handleCancelPermission,
@@ -621,6 +733,8 @@ export function useAppController(props: AppProps) {
       props.detectedBackground,
       promptCtrl.imagesSupported,
       promptCtrl.editDraft,
+      sessionDrafts.agentsBinding,
+      sessionDrafts.agentsStashRef,
       overlayHandlers,
       closeOverlayKeepBanner,
       openSessions.removePersistedSession,
@@ -628,9 +742,22 @@ export function useAppController(props: AppProps) {
       promptCtrl.submission.handleForceSend,
       promptCtrl.submission.handleSubmitEmpty,
       promptCtrl.submission.handleRecallQueued,
+      promptCtrl.submission.handleFocusQueue,
+      handleSwitchSession,
+      handleBlurQueueDispatch,
+      readCanHandleQueueInput,
+      readLiveActiveQueue,
+      markQueueKeyConsumed,
+      promptCtrl.submission.handleQueueEdit,
+      promptCtrl.submission.handleQueueRemove,
+      promptCtrl.submission.handleQueueMove,
+      promptCtrl.submission.handleQueueTogglePause,
+      promptCtrl.submission.handleQueueForceSend,
+      promptCtrl.submission.handleQueueClear,
       showStatusNotice,
       promptCtrl.promptWiring.handleCopySelection,
       readOwner,
+      isSessionSwitchPending,
       dispatch,
       readCanHandlePromptInput,
       readIsTurnRunning,
@@ -638,6 +765,7 @@ export function useAppController(props: AppProps) {
       handleShellActiveChange,
       chordController,
       handlePromptEscape,
+      handlePromptEscapeIdle,
       promptCtrl.handleRunLocalCommand,
       handleSelectPermission,
       handleCancelPermission,
@@ -704,6 +832,11 @@ export function useAppController(props: AppProps) {
       activeQueue,
       queuePaused: activeSessionId ? promptCtrl.submission.isQueuePaused(activeSessionId) : false,
       shellSessions: promptCtrl.localCommands.sessions,
+      hasPromptDraft:
+        activeSessionId !== null &&
+        (hasDraftContent(sessionDrafts.readDraft({ kind: "session", sessionId: activeSessionId })) ||
+          (promptCtrl.localCommands.sessions.get(promptSessionKey)?.draft?.trim().length ?? 0) > 0 ||
+          (promptInputRef.current?.hasDraft(promptSessionKey) ?? false)),
     },
   };
 }
