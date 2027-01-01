@@ -2393,7 +2393,7 @@ describe("PromptInput editing, wrapping and slash gating", () => {
   });
 
   it("supports readline motions, forward deletes and yanking the last kill", async () => {
-    const { type, submit } = await renderInput();
+    const { instance, type, submit } = await renderInput();
 
     await type("ab");
     await type("\x02");
@@ -2412,11 +2412,12 @@ describe("PromptInput editing, wrapping and slash gating", () => {
     await type("\x01");
     await type("\u001bd");
     await type("\x04");
-    expect(await submit()).toBe("two");
+    await type("\x19");
+    expect(await submit()).toBe("onetwo");
 
     await type("\x04");
     await type("\x19");
-    expect(await submit()).toBe("one");
+    expect(instance.lastFrame() ?? "").not.toContain("> one");
   });
 
   it("Ctrl+B and Ctrl+F collapse a selection like ← and →", async () => {
@@ -2802,6 +2803,14 @@ describe("PromptInput kill ring and Alt+Y yank-pop", () => {
 
     await h.press("!", "shell-secret", CTRL_U, BS, CTRL_Y, ALT_Y);
     expect(h.frame()).not.toContain("shell-secret");
+  });
+
+  it("resets the kill ring on submission", async () => {
+    const h = await renderInput();
+    await h.press("secret", CTRL_U, "send me", "\r");
+    expect(h.submits()).toEqual([["send me"]]);
+    await h.press(CTRL_Y, ALT_Y);
+    expect(h.frame()).not.toContain("secret");
   });
 });
 

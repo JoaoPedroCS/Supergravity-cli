@@ -349,11 +349,7 @@ export const PromptInput = React.memo(function PromptInput({
     loadPastedImage,
     ...(workspaceRoot ? { cwd: workspaceRoot } : {}),
   });
-  const resetUndoStack = useCallback((): void => {
-    undoStackRef.current = EMPTY_UNDO_STACK;
-    promptKillRef.current = breakKillState(promptKillRef.current);
-  }, []);
-  const resetSessionEditState = useCallback((): void => {
+  const resetEditState = useCallback((): void => {
     undoStackRef.current = EMPTY_UNDO_STACK;
     promptKillRef.current = EMPTY_KILL_RING;
   }, []);
@@ -414,7 +410,7 @@ export const PromptInput = React.memo(function PromptInput({
       sessionSwitchPendingRef.current = null;
       prevSessionKeyRef.current = nextSessionKey;
       activeSlotKeyRef.current = nextSlotKey;
-      resetSessionEditState();
+      resetEditState();
       paste.invalidate();
       disarmChord();
       if (historySearchRef.current.isActive()) historySearchRef.current.close();
@@ -431,7 +427,7 @@ export const PromptInput = React.memo(function PromptInput({
         }
       }
     },
-    [resetSessionEditState, paste.invalidate, disarmChord, shell.parkCurrent, shell.restoreParked, resetInputInternal],
+    [resetEditState, paste.invalidate, disarmChord, shell.parkCurrent, shell.restoreParked, resetInputInternal],
   );
   const syncSessionSlotRef = useRef<() => void>(() => {});
   syncSessionSlotRef.current = () => {
@@ -483,7 +479,7 @@ export const PromptInput = React.memo(function PromptInput({
     resetInput,
     onSubmit: (text) => {
       if (stashRef.current?.ephemeral) stashRef.current = null;
-      resetUndoStack();
+      resetEditState();
       if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
       onSubmit(text);
     },
@@ -528,7 +524,7 @@ export const PromptInput = React.memo(function PromptInput({
         stashRef.current = hasContent ? { ...snapshotFromState(current), ephemeral: true } : null;
         resetInput(EMPTY_STATE);
       } else {
-        resetUndoStack();
+        resetEditState();
         resetInputInternal(EMPTY_STATE, true, "none");
       }
       return true;
@@ -591,7 +587,7 @@ export const PromptInput = React.memo(function PromptInput({
   ): void => {
     const { text, images, displayText, imagesFirst } = collectAttachments(current);
     if (stashRef.current?.ephemeral) stashRef.current = null;
-    resetUndoStack();
+    resetEditState();
     if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
     if (images.length > 0) {
       handler(text, { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) });
