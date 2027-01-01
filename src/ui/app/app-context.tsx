@@ -8,6 +8,7 @@ import type { PendingPermission } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
 import type { AskQuestionPickerHandle } from "../AskQuestionPicker.js";
 import type { PromptChordController, PromptInputHandle } from "../PromptInput.js";
+import type { DraftBinding } from "../prompt-editing.js";
 import type { ThemeBackground } from "../semantic-colors.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { InteractionEvent, InteractionOwner, UiEffect } from "./interaction-state.js";
@@ -36,6 +37,8 @@ export interface AppActionsContextValue {
   readonly imagesSupported: boolean;
   readonly editDraft: EditDraft;
   readonly promptInputRef: React.RefObject<PromptInputHandle | null>;
+  readonly agentsDraftBinding: DraftBinding;
+  readonly agentsStashRef: React.RefObject<string | null>;
   readonly askQuestionRef: React.RefObject<AskQuestionPickerHandle | null>;
   readonly transcriptViewRef: React.RefObject<TranscriptViewState>;
   readonly transcriptBridgeRef: React.RefObject<TranscriptEffectBridge>;

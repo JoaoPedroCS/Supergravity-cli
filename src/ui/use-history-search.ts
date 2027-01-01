@@ -1,16 +1,11 @@
 import { useMemo, useRef } from "react";
 import type { Key } from "ink";
-import { prevGraphemeBoundary, type InputState } from "./prompt-editing.js";
+import { prevGraphemeBoundary, type DraftSnapshot } from "./prompt-editing.js";
 import { extractPrintableInput } from "./terminal.js";
 import { truncateCells } from "./text-layout.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
-export interface SavedHistoryDraft {
-  value: string;
-  cursor: number;
-  images: InputState["images"];
-  pastes: InputState["pastes"];
-}
+export type SavedHistoryDraft = DraftSnapshot;
 
 export interface HistorySearchController {
   active: boolean;

@@ -1839,6 +1839,30 @@ describe("PromptInput restore() and pendingDraft", () => {
     expect(p.frame()).not.toContain("should not overwrite");
     expect(onPendingDraftConsumed).toHaveBeenLastCalledWith(2);
   });
+
+  it("saves and restores full DraftSnapshot with cursor, images, and folded pastes across remount without keeping selection", async () => {
+    let saved: ReturnType<NonNullable<PromptInputProps["draftBinding"]>["read"]> = null;
+    const draftBinding: NonNullable<PromptInputProps["draftBinding"]> = {
+      read: () => saved,
+      write: (next) => {
+        saved = next;
+      },
+    };
+    const first = await renderInput({ draftBinding });
+    await first.press("hi ", CTRL_V, paste(PASTE_12), SHIFT_LEFT, SHIFT_LEFT);
+    expect(saved).not.toBeNull();
+    expect(saved!.images).toHaveLength(1);
+    expect(saved!.pastes).toHaveLength(1);
+    await act(async () => {
+      first.instance.unmount();
+    });
+
+    const second = await renderInput({ draftBinding });
+    expect(second.frame()).toContain("hi [Image #1] [Pasted 12 lines]");
+    await second.press("X", "\r");
+    expect(second.submits()).toEqual([[`hi X ${PASTE_12}`, chipOf(`hi [Image #1]X ${PASTE_12}`, [PNG_A])]]);
+    expect(saved).toBeNull();
+  });
 });
 
 describe("PromptInput chrome", () => {

@@ -18,6 +18,8 @@ export interface ShellMode {
   active: boolean;
   memory: SessionShellState;
   isActive(): boolean;
+  parkCurrent(previousKey: string | undefined): boolean;
+  restoreParked(nextKey: string | undefined, promptDraftEmpty: boolean): boolean;
   handleKey(input: string, key: Key, current: InputState): boolean;
   handlePaste(text: string): boolean;
   clear(): boolean;
@@ -53,6 +55,7 @@ export function useShellMode(args: {
   const sessionsRef = useRef(new Map<string, SessionShellState>());
   const sessions = args.sessions ?? sessionsRef.current;
   const keyRef = useRef(sessionKey);
+  keyRef.current = sessionKey;
   const latestRef = useRef({ enabled, sessions, resetInput, onActiveChange });
   latestRef.current = { enabled, sessions, resetInput, onActiveChange };
 
@@ -67,33 +70,34 @@ export function useShellMode(args: {
     [isActive, setActive],
   );
 
-  const initializedRef = useRef(false);
-
-  useEffect(() => {
-    const previous = keyRef.current;
-    keyRef.current = sessionKey;
-    const isInitialMount = !initializedRef.current;
-    initializedRef.current = true;
-    if (!isInitialMount && previous === sessionKey) return;
-    const { enabled: isEnabled, sessions: currentSessions, resetInput: reset } = latestRef.current;
-    if (!isInitialMount && isActive()) {
-      const parked = currentSessions.get(previous ?? "");
-      if (parked) parked.draft = stateRef.current.value;
+  const parkCurrent = useCallback(
+    (previousKey: string | undefined): boolean => {
+      if (!isActive()) return false;
+      const parked = getOrCreateShellState(latestRef.current.sessions, previousKey);
+      parked.draft = stateRef.current.value;
       setShellActive(false);
-      reset(EMPTY_STATE);
-    }
-    const returning = getOrCreateShellState(currentSessions, sessionKey);
-    const current = stateRef.current;
-    if (isEnabled && returning.draft != null && isEmptyInput(current)) {
-      setShellActive(true, { restore: true });
-      reset({ ...EMPTY_STATE, value: returning.draft, cursor: returning.draft.length });
-      returning.draft = null;
-    }
-  }, [sessionKey, stateRef, isActive, setShellActive]);
+      return true;
+    },
+    [isActive, setShellActive, stateRef],
+  );
+
+  const restoreParked = useCallback(
+    (nextKey: string | undefined, promptDraftEmpty: boolean): boolean => {
+      const { enabled: isEnabled, sessions: currentSessions, resetInput: reset } = latestRef.current;
+      const returning = getOrCreateShellState(currentSessions, nextKey);
+      if (isEnabled && returning.draft != null && promptDraftEmpty) {
+        setShellActive(true, { restore: true });
+        reset({ ...EMPTY_STATE, value: returning.draft, cursor: returning.draft.length });
+        returning.draft = null;
+        return true;
+      }
+      return false;
+    },
+    [setShellActive],
+  );
 
   useEffect(
     () => () => {
-      initializedRef.current = false;
       if (!isActive()) return;
       const { sessions: currentSessions, onActiveChange: notify } = latestRef.current;
       const draft = stateRef.current.value;
@@ -134,6 +138,8 @@ export function useShellMode(args: {
     active,
     memory: getOrCreateShellState(sessions, sessionKey),
     isActive,
+    parkCurrent,
+    restoreParked,
     handleKey(input, key, current) {
       if (!enabled) return false;
       if (!isActive()) {

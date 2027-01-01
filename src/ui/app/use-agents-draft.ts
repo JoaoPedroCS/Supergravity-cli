@@ -19,6 +19,7 @@ export interface AgentsDraftDeps {
   closeOverlay: () => void;
   onError: (message: string) => void;
   restorePrompt: (text: string, images?: PromptImage[]) => void;
+  clearDraft?: () => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: (() => void) | undefined;
@@ -58,6 +59,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     }
     if (slash) {
       if (depsRef.current.onSessionlessSlash?.(slash) === "handled") {
+        depsRef.current.clearDraft?.();
         if (mountedRef.current) {
           setDraftState("");
           setHint(null);
@@ -84,6 +86,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
       return false;
     }
     busyRef.current = false;
+    d.clearDraft?.();
     // closeOverlay clears the banner, so the defaults warning is shown after it.
     d.closeOverlay();
     if (warning.message) {

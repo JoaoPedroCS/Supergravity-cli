@@ -1,9 +1,16 @@
-import { EMPTY_STATE, getSelectionRange, moveCursor, type InputState } from "./prompt-editing.js";
-import type { SavedHistoryDraft } from "./use-history-search.js";
+import {
+  EMPTY_STATE,
+  getSelectionRange,
+  moveCursor,
+  restoreDraftSnapshot,
+  snapshotFromState,
+  type DraftSnapshot,
+  type InputState,
+} from "./prompt-editing.js";
 
 export interface HistoryNav {
   index: number | null;
-  savedDraft: SavedHistoryDraft | null;
+  savedDraft: DraftSnapshot | null;
 }
 
 export const IDLE_HISTORY_NAV: HistoryNav = { index: null, savedDraft: null };
@@ -30,12 +37,7 @@ export function stepHistory(
         state: entryState(entries[index]!),
         nav: {
           index,
-          savedDraft: {
-            value: current.value,
-            cursor: current.cursor,
-            images: current.images,
-            pastes: current.pastes,
-          },
+          savedDraft: snapshotFromState(current),
         },
       };
     }
@@ -48,9 +50,8 @@ export function stepHistory(
     if (nav.index < entries.length - 1) {
       return { state: entryState(entries[nav.index + 1]!), nav: { ...nav, index: nav.index + 1 } };
     }
-    const draft = nav.savedDraft;
     return {
-      state: draft ? { ...EMPTY_STATE, ...draft } : EMPTY_STATE,
+      state: restoreDraftSnapshot(nav.savedDraft),
       nav: IDLE_HISTORY_NAV,
     };
   }

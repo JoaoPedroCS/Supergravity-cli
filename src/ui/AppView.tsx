@@ -148,6 +148,8 @@ export function AppView({
         agentInfo={agentMeta.agentInfo}
         accountTier={agentMeta.accountTier}
         localHistoryStore={ctx.localHistoryStore}
+        agentsDraftBinding={ctx.agentsDraftBinding}
+        agentsStashRef={ctx.agentsStashRef}
         handlers={ctx.overlayHandlers}
       />
     );

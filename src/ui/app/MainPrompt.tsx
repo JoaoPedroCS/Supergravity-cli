@@ -3,12 +3,14 @@ import type { ClipboardContent } from "../../input/clipboard.js";
 import type { Chrome, FileIconMode } from "../../store/local-config.js";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../../types/acp.js";
 import { type PendingDraft, type PromptChordController, PromptInput, type PromptInputHandle } from "../PromptInput.js";
+import type { DraftBinding } from "../prompt-editing.js";
 import type { EditDraft } from "../use-external-editor.js";
 import type { SessionShellState } from "../use-shell-mode.js";
 
 export interface MainPromptSharedProps {
   chrome: Chrome;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
+  draftBinding: DraftBinding;
   promptStash: React.RefObject<string | null>;
   mouseEnabled: boolean;
   columns: number;
@@ -84,6 +86,7 @@ export function MainPrompt({
     <PromptInput
       chrome={shared.chrome}
       ref={shared.promptInputRef}
+      draftBinding={shared.draftBinding}
       stash={shared.promptStash}
       disabled={disabled}
       mouseEnabled={shared.mouseEnabled}

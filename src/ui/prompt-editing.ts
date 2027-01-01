@@ -12,6 +12,19 @@ export interface PasteAttachment {
   lineCount: number;
 }
 
+export interface DraftSnapshot {
+  value: string;
+  cursor: number;
+  images: readonly ImageAttachment[];
+  pastes: readonly PasteAttachment[];
+}
+
+export interface DraftBinding {
+  slotKey?: () => string;
+  read(): DraftSnapshot | null;
+  write(snapshot: DraftSnapshot | null): void;
+}
+
 export interface InputState {
   value: string;
   cursor: number;
@@ -40,6 +53,32 @@ export const EMPTY_STATE: InputState = {
   images: [],
   pastes: [],
 };
+
+export function isEmptyDraft(draft: Pick<DraftSnapshot, "value" | "images"> | null | undefined): boolean {
+  return !draft || (draft.value.length === 0 && draft.images.length === 0);
+}
+
+export function snapshotFromState(state: Pick<InputState, "value" | "cursor" | "images" | "pastes">): DraftSnapshot {
+  return {
+    value: state.value,
+    cursor: clampCursor(state.value, state.cursor),
+    images: state.images,
+    pastes: state.pastes,
+  };
+}
+
+export function restoreDraftSnapshot(snapshot: DraftSnapshot | null | undefined): InputState {
+  if (!snapshot || isEmptyDraft(snapshot)) {
+    return EMPTY_STATE;
+  }
+  return {
+    ...EMPTY_STATE,
+    value: snapshot.value,
+    cursor: clampCursor(snapshot.value, snapshot.cursor),
+    images: snapshot.images,
+    pastes: snapshot.pastes,
+  };
+}
 
 export function normalizeNewlines(text: string): string {
   return text.replace(/\r\n?/g, "\n");

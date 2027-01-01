@@ -40,6 +40,7 @@ import { useLocalConfig } from "./use-local-config.js";
 import { type TranscriptViewState, usePromptController } from "./use-prompt-controller.js";
 import type { QueuedPrompt } from "./use-prompt-queue.js";
 import { useSessionController } from "./use-session-controller.js";
+import { useSessionDrafts } from "./use-session-drafts.js";
 import { useQuotaState, useRemoteStatus } from "./use-store-snapshots.js";
 import { useExitNotice, useTerminalLayout } from "./use-terminal-layout.js";
 import type { SessionExpansion } from "./use-transcript-search.js";
@@ -79,7 +80,7 @@ export function useAppController(props: AppProps) {
   const quotaState = useQuotaState(quotaManager);
   const remoteStatus = useRemoteStatus(remoteControl);
 
-  const promptStash = useRef<string | null>(null);
+  const sessionDrafts = useSessionDrafts(store);
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
   const promptBoxRef = useRef<DOMElement>(null);
@@ -167,6 +168,8 @@ export function useAppController(props: AppProps) {
   const activeSessionId = chrome?.sessionId ?? null;
   const sessionFolder = chrome?.cwd || launchFolder;
   const promptSessionKey = `${activeSessionId ?? ""}\u0000${sessionFolder}`;
+  const draftBinding = sessionDrafts.activeBinding;
+  const promptStash = sessionDrafts.activeStashRef;
 
   const pendingPermission = turnStatus?.pendingPermission ?? null;
   const pendingPermissionRequestId = pendingPermission
@@ -275,6 +278,7 @@ export function useAppController(props: AppProps) {
     editText: props.editText,
     localCommandDeps: props.localCommandDeps,
     promptInputRef,
+    draftBinding,
     promptStash,
     setOverlay,
     closeOverlay,
@@ -579,6 +583,8 @@ export function useAppController(props: AppProps) {
       imagesSupported: promptCtrl.imagesSupported,
       editDraft: promptCtrl.editDraft,
       promptInputRef,
+      agentsDraftBinding: sessionDrafts.agentsBinding,
+      agentsStashRef: sessionDrafts.agentsStashRef,
       askQuestionRef,
       transcriptViewRef,
       transcriptBridgeRef,
@@ -621,6 +627,8 @@ export function useAppController(props: AppProps) {
       props.detectedBackground,
       promptCtrl.imagesSupported,
       promptCtrl.editDraft,
+      sessionDrafts.agentsBinding,
+      sessionDrafts.agentsStashRef,
       overlayHandlers,
       closeOverlayKeepBanner,
       openSessions.removePersistedSession,

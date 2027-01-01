@@ -2083,6 +2083,136 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").not.toContain("Stale session");
       expect(server.invariantErrors).toEqual([]);
     });
+
+    it("keeps per-session, sessionless, and Agents drafts and stashes isolated, restores on remount, coordinates with shell mode, and prunes on close", async () => {
+      const { server, store, client, sessionId: sessionA, instance } = await mountAgentsApp();
+      const frame = () => instance.lastFrame() ?? "";
+      const sessionB = await client.createSession(absPath("/workspace/app"));
+
+      await writeKeys(instance, ["draft-A", "\u001b[D", "\u001b[D"]);
+      await waitForFrame(frame, (f) => f.includes("draft-A"));
+
+      await act(async () => {
+        store.setActiveSession(sessionB);
+      });
+      await waitForFrame(frame, (f) => !f.includes("draft-A"));
+
+      await writeKeys(instance, ["draft-B"]);
+      await waitForFrame(frame, (f) => f.includes("draft-B"));
+
+      await writeKeys(instance, ["\u0003"]);
+      await waitForFrame(frame, (f) => !f.includes("draft-B"));
+
+      await act(async () => {
+        store.setActiveSession(sessionA!);
+      });
+      await waitForFrame(frame, (f) => f.includes("draft-A"));
+      await writeKeys(instance, ["X"]);
+      await waitForFrame(frame, (f) => f.includes("draftX-A"));
+
+      await act(async () => {
+        store.setActiveSession(sessionB);
+      });
+      await waitForFrame(frame, (f) => !f.includes("draftX-A"));
+      await writeKeys(instance, ["\u001b[A"]);
+      await waitForFrame(frame, (f) => f.includes("draft-B"));
+
+      await writeKeys(instance, ["\u0015", "!"]);
+      await waitForFrame(frame, (f) => f.includes("a local shell command"));
+      await writeKeys(instance, ["echo shell-b"]);
+      await waitForFrame(frame, (f) => f.includes("! echo shell-b"));
+
+      await act(async () => {
+        store.setActiveSession(sessionA!);
+      });
+      await waitForFrame(frame, (f) => f.includes("draftX-A") && !f.includes("echo shell-b"));
+
+      await act(async () => {
+        store.setActiveSession(sessionB);
+      });
+      await waitForFrame(frame, (f) => f.includes("! echo shell-b"));
+
+      await writeKeys(instance, ["\u0015", "\u007f"]);
+      await waitForFrame(frame, (f) => !f.includes("echo shell-b"));
+
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(frame, (f) => f.includes("+ New session"));
+      await writeKeys(instance, ["agents-draft"]);
+      await waitForFrame(frame, (f) => f.includes("agents-draft"));
+
+      await act(async () => {
+        store.setActiveSession(sessionA!);
+      });
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => f.includes("Esc again to clear the draft"));
+      await writeKeys(instance, ["\u0015"]);
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => f.includes("draftX-A"));
+
+      await writeKeys(instance, ["\u0005", "\u0015", "\u001b[D"]);
+      await waitForFrame(frame, (f) => f.includes("+ New session"));
+      await writeKeys(instance, ["agents-persist"]);
+      await waitForFrame(frame, (f) => f.includes("agents-persist"));
+      await act(async () => {
+        store.removeSession(sessionB);
+      });
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => f.includes("Esc again to clear the draft"));
+      await writeKeys(instance, ["\u001b[D"]);
+      await writeKeys(instance, ["\u001b[C"]);
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => f.includes("Esc again to clear the draft"));
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => !f.includes("agents-persist"));
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => !f.includes("+ New session"));
+
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(frame, (f) => f.includes("+ New session"));
+      await writeKeys(instance, ["agents-keep"]);
+      await waitForFrame(frame, (f) => f.includes("agents-keep"));
+      await act(async () => {
+        store.setActiveSession(sessionA!);
+      });
+      await typeAndSubmit(instance, " explain");
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
+      await waitForFrame(frame, (f) => !f.includes("+ New session") && !f.includes("> agents-keep"));
+
+      const createdId = store.getActiveSessionId()!;
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(frame, (f) => f.includes("+ New session") && !f.includes("> agents-keep"));
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => !f.includes("+ New session"));
+
+      await act(async () => {
+        store.removeSession(createdId);
+        store.removeSession(sessionA!);
+      });
+      await waitForFrame(frame, (f) => f.includes("No active session"));
+      await writeKeys(instance, ["sessionless-draft"]);
+      await waitForFrame(frame, (f) => f.includes("sessionless-draft"));
+
+      const sessionC = await client.createSession(absPath("/workspace/app"));
+      await act(async () => {
+        store.setActiveSession(sessionC);
+      });
+      await waitForFrame(frame, (f) => !f.includes("sessionless-draft"));
+
+      await act(async () => {
+        store.removeSession(sessionC);
+      });
+      await waitForFrame(frame, (f) => f.includes("sessionless-draft"));
+
+      await client.loadSession(sessionB, absPath("/workspace/app"));
+      await act(async () => {
+        store.setActiveSession(sessionB);
+      });
+      await waitForFrame(frame, (f) => !f.includes("sessionless-draft"));
+      await writeKeys(instance, ["\u001b[A"]);
+      await flushMicrotasks();
+      expect(frame()).not.toContain("draft-B");
+      expect(server.invariantErrors).toEqual([]);
+    });
   });
 
   describe("resume restores saved settings", () => {

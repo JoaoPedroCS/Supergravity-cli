@@ -28,6 +28,7 @@ import {
 import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
 import { type ResumeListState, ResumePicker } from "../ResumePicker.js";
 import { type SessionPreviewInfo, SessionSwitcher } from "../SessionSwitcher.js";
+import type { DraftBinding } from "../prompt-editing.js";
 import { resolveValidSessionColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import { ThemeProvider } from "../theme.js";
@@ -65,6 +66,8 @@ export interface SessionsOverlayProps {
   onRestorePrompt?: (text: string, images?: PromptImage[]) => void;
   imagesSupported?: boolean;
   editDraft?: EditDraft;
+  draftBinding?: DraftBinding;
+  stashRef?: React.RefObject<string | null>;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: (() => void) | undefined;
@@ -97,6 +100,8 @@ export function SessionsOverlay({
   onRestorePrompt,
   imagesSupported = false,
   editDraft,
+  draftBinding,
+  stashRef,
   onSessionlessSlash,
   localHistoryStore,
   onHistoryRecorded,
@@ -299,6 +304,10 @@ export function SessionsOverlay({
     closeOverlay: onClose,
     onError,
     restorePrompt: (text, images) => onRestorePrompt?.(text, images),
+    clearDraft: () => {
+      draftBinding?.write(null);
+      if (stashRef) stashRef.current = null;
+    },
     ...(onSessionlessSlash ? { onSessionlessSlash } : {}),
     localHistoryStore,
     onHistoryRecorded,
@@ -599,6 +608,8 @@ export function SessionsOverlay({
       quotaState={quotaState ?? null}
       draftHint={agentsDraft.hint}
       draftNotice={loadingTitle !== null ? `Loading "${loadingTitle}"…` : null}
+      {...(draftBinding ? { draftBinding } : {})}
+      {...(stashRef ? { stashRef } : {})}
       onSubmitPrompt={agentsDraft.submit}
       onAttachError={onError}
       historyEntries={draftHistory}
