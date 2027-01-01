@@ -142,6 +142,7 @@ export function SessionsOverlay({
   }, []);
   const mountedRef = useRef(true);
   const resumeAbort = useRef<AbortController | null>(null);
+  const savedLoad = useRef<{ id: SessionId; controller: AbortController } | null>(null);
   const listRequestSeqRef = useRef(0);
 
   const refreshPastSessions = useCallback(async () => {
@@ -177,6 +178,9 @@ export function SessionsOverlay({
     }
     return () => {
       resumeAbort.current?.abort();
+      resumeAbort.current = null;
+      savedLoad.current?.controller.abort();
+      savedLoad.current = null;
       mountedRef.current = false;
       listRequestSeqRef.current += 1;
     };
@@ -212,15 +216,11 @@ export function SessionsOverlay({
   }, [store, checkoutFolderKey, checkoutExtras]);
 
   const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
-  // The session whose `session/load` is in flight. A ref, not state, so two Enters in one
-  // stdin chunk see it; any other choice clears it so a late load cannot switch sessions.
-  const loadingSessionIdRef = useRef<SessionId | null>(null);
   const handleSelectSession = useCallback(
     (sessionId: SessionId) => {
-      if (loadingSessionIdRef.current === sessionId) {
-        return;
-      }
-      loadingSessionIdRef.current = null;
+      if (savedLoad.current?.id === sessionId) return;
+      savedLoad.current?.controller.abort();
+      savedLoad.current = null;
       setLoadingTitle(null);
       if (store.getSession(sessionId)) {
         store.setActiveSession(sessionId);
@@ -247,32 +247,33 @@ export function SessionsOverlay({
           overrideTitle: localSaved?.title,
         }).text,
       );
-      loadingSessionIdRef.current = sessionId;
+      const abort = new AbortController();
+      savedLoad.current = { id: sessionId, controller: abort };
       const activeAtStart = store.getActiveSessionId();
       const stillWanted = () =>
-        mountedRef.current && loadingSessionIdRef.current === sessionId && store.getActiveSessionId() === activeAtStart;
+        mountedRef.current &&
+        !abort.signal.aborted &&
+        isCurrent?.() !== false &&
+        store.getActiveSessionId() === activeAtStart;
       void client
         .loadSession(sessionId, unloaded.cwd)
         .then(async () => {
-          const warnings = await restoreSessionSettings(client, store, sessionId, saved);
-          if (stillWanted()) {
-            loadingSessionIdRef.current = null;
-            store.setActiveSession(sessionId);
-            onClose();
-          }
-          if (warnings.length > 0) {
-            onError(warnings.join(" · "));
-          }
+          if (!stillWanted()) return;
+          const warnings = await restoreSessionSettings(client, store, sessionId, saved, abort.signal);
+          if (!stillWanted()) return;
+          savedLoad.current = null;
+          store.setActiveSession(sessionId);
+          onClose();
+          if (warnings.length > 0) onError(warnings.join(" · "));
         })
         .catch((error) => {
-          if (stillWanted()) {
-            loadingSessionIdRef.current = null;
-            onClose();
-          }
+          if (!stillWanted()) return;
+          savedLoad.current = null;
+          onClose();
           onError(`Failed to restore session: ${errorMessage(error)}`);
         });
     },
-    [store, unloadedById, client, onClose, onError],
+    [store, unloadedById, client, onClose, onError, isCurrent],
   );
 
   const [creatingNewSession, setCreatingNewSession] = useState(false);
@@ -494,17 +495,19 @@ export function SessionsOverlay({
   ]);
 
   React.useLayoutEffect(() => {
-    if (focus !== "resume") return;
     const owner = store.getActiveSessionId();
     const unsubscribe = store.subscribeActive(() => {
-      if (store.getActiveSessionId() !== owner && resumeAbort.current) {
+      if (store.getActiveSessionId() === owner) return;
+      savedLoad.current?.controller.abort();
+      savedLoad.current = null;
+      if (resumeAbort.current) {
         resumeAbort.current.abort();
         resumeAbort.current = null;
         if (isCurrent?.() !== false) onClose();
       }
     });
     return unsubscribe;
-  }, [focus, store, isCurrent, onClose]);
+  }, [store, isCurrent, onClose]);
   const handleResumeSession = (sessionId: SessionId, cwd: AbsolutePath) => {
     if (resumeAbort.current || isCurrent?.() === false) return;
     const abort = new AbortController();
@@ -668,7 +671,10 @@ export function SessionsOverlay({
       onSelectedKeyChange={handleSelectedKeyChange}
       sessionPreviews={sessionPreviews}
       defaultSessionPreview={defaultSessionPreview}
-      onClose={onClose}
+      onClose={() => {
+        savedLoad.current?.controller.abort();
+        onClose();
+      }}
     />
   );
 }

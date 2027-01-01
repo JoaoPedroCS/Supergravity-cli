@@ -64,7 +64,7 @@ export async function loadResume(
   signal?.throwIfAborted();
   if (!current()) return [];
   if (!store.getSession(sessionId)) throw new Error("Session was closed");
-  const warnings = await restoreSessionSettings(client, store, sessionId, settings);
+  const warnings = await restoreSessionSettings(client, store, sessionId, settings, signal);
   signal?.throwIfAborted();
   if (!current() || !store.getSession(sessionId)) return warnings;
   warnings.push(...(await applySessionSettings(client, store, sessionId, overrides, { missingModel: "warn", signal })));

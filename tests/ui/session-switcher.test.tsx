@@ -1506,7 +1506,9 @@ describe("Agents view input, scrolling and loading", () => {
           mascotState: "idle",
           columns: 110,
           rows: 24,
-          persistedSessions: [{ sessionId: sid("persisted-1"), cwd: absPath("/work/repo"), title: "Saved API work" }],
+          persistedSessions: [
+            { sessionId: sid("persisted-1"), cwd: absPath("/work/repo"), title: "Saved API work", modeId: "plan" },
+          ],
           onClose,
           onError: vi.fn(),
         }),
@@ -1541,6 +1543,7 @@ describe("Agents view input, scrolling and loading", () => {
       });
       expect(view.loadRequests()).toBe(1);
       expect(view.store.getActiveSession()?.sessionId).toBe("persisted-1");
+      expect(view.server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(1);
       expect(view.server.invariantErrors).toEqual([]);
     } finally {
       await view.client.stop();
@@ -1569,6 +1572,7 @@ describe("Agents view input, scrolling and loading", () => {
       await vi.waitFor(() => expect(view.store.getSession(sid("persisted-1"))).toBeDefined());
       await flushMicrotasks();
       expect(view.store.getActiveSession()?.sessionId).toBe(view.liveId);
+      expect(view.server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(0);
       expect(view.server.invariantErrors).toEqual([]);
     } finally {
       await view.client.stop();

@@ -2618,7 +2618,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       });
     });
 
-    it("resume restores the saved model, effort and mode", async () => {
+    it.each([false, true])("resume restores saved model, effort and mode unless cancelled (%s)", async (cancel) => {
       const dir = mkTemp("sgy-resume-");
       const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
       metaStore.setSessionSettings(sid("past-in"), {
@@ -2627,7 +2627,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         modeId: "plan",
       });
       const store = new SessionStore({ badgeThrottleMs: 0, localMetaStore: metaStore });
-      const { server, client } = createConnectedClient(resumeHandlers(), { store });
+      let release = () => {};
+      const { server, client } = createConnectedClient(
+        {
+          ...resumeHandlers(),
+          onSetModel(msg, child) {
+            release = () => child.respond(msg.id!, {});
+            if (!cancel) release();
+          },
+        },
+        { store },
+      );
       stopClients.push(async () => {
         await client.stop();
         expect(server.invariantErrors).toEqual([]);
@@ -2643,6 +2653,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
       server.requests.length = 0;
       await writeKeys(instance, ["\r"]);
+      if (cancel) {
+        await waitForFast(() => expect(server.requests.some((r) => r.method === "session/set_model")).toBe(true));
+        await pressEsc(instance.stdin);
+        await act(async () => {
+          release();
+          await flushMicrotasks();
+        });
+        await waitForFast(() => expect(store.getSession(sid("past-in"))?.modelId).toBe("claude-opus-5-5"));
+        expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
+        expect(store.getActiveSessionId()).toBe(id);
+        return;
+      }
       await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
       const sent = server.requests
         .filter((r) => r.method === "session/set_model" || r.method === "session/set_config_option")
