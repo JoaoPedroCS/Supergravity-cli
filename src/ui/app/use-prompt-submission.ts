@@ -260,8 +260,7 @@ export function usePromptSubmission({
       const hasImages = (prompt.attachments?.images?.length ?? 0) > 0;
       const slash = parseSlashCommand(hasImages ? (prompt.attachments?.displayText ?? prompt.text) : prompt.text);
       const textSlash = hasImages ? parseSlashCommand(prompt.text) : null;
-      const imageLedCommand =
-        textSlash !== null && isAdvertisedCommand(textSlash.name, session.availableCommands);
+      const imageLedCommand = textSlash !== null && isAdvertisedCommand(textSlash.name, session.availableCommands);
       if ((slash !== null && hasImages) || imageLedCommand) {
         setBannerError("Images can't be attached to slash commands.");
         return Promise.resolve(false);

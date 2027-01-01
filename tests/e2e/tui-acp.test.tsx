@@ -6123,7 +6123,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await writeKeys(instance, ["\u001b0"]);
       await waitForFrame(
         () => instance.lastFrame() ?? "",
-        (f) => f.includes("First") && f.includes("[Pasted ") && f.includes("Approve hotkey") && f.includes("1. Allow once"),
+        (f) =>
+          f.includes("First") && f.includes("[Pasted ") && f.includes("Approve hotkey") && f.includes("1. Allow once"),
       );
       expect(instance.lastFrame() ?? "").not.toContain("❯ 1. Allow once");
       await writeKeys(instance, ["\u001b[B"]);

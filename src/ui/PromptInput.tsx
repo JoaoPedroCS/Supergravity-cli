@@ -340,8 +340,7 @@ export const PromptInput = React.memo(function PromptInput({
   );
   const paste = usePromptPaste({
     stateRef,
-    commitState: (next, preserveLiteral) =>
-      commitStateInternal(next, false, false, true, "separate", preserveLiteral),
+    commitState: (next, preserveLiteral) => commitStateInternal(next, false, false, true, "separate", preserveLiteral),
     imagesSupported,
     onAttachError,
     readClipboardContent,
@@ -497,7 +496,7 @@ export const PromptInput = React.memo(function PromptInput({
     }
     syncSessionSlotRef.current();
     const current = stateRef.current;
-    if (current.value.length === 0 && current.images.length === 0 && shell.yieldToPrompt()) {
+    if (!hasDraft && current.value.length === 0 && current.images.length === 0 && shell.yieldToPrompt()) {
       consumedDraftIdRef.current = pendingDraft.id;
       resetInput(draftToState(pendingDraft.text, pendingDraft.images ?? []));
       onPendingDraftConsumed?.(pendingDraft.id);
