@@ -1152,7 +1152,100 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       },
     );
 
+    let releaseReview!: () => void;
     const rows: SlashRow[] = [
+      {
+        name: "/review opens an editable fork with visible paths and submits only edits",
+        handlers: advertise("review"),
+        run: async (c) => {
+          initNotes(c.workspace);
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "hello\n");
+          await c.submit("/review");
+          await waitForFrame(c.frame, (f) => f.includes("notes.txt") && f.includes("Review"));
+          expect(c.calls("session/fork")).toHaveLength(1);
+          expect(c.texts()).toEqual([]);
+          await c.keys(" more", "\r");
+          await waitForFast(() => expect(c.texts()[0]).toMatch(/notes.txt.* more$/s));
+        },
+      },
+      {
+        name: "/review base compares local changes with configured upstream",
+        handlers: { capabilities: { loadSession: true } },
+        run: async (c) => {
+          initNotes(c.workspace);
+          const git = (...args: string[]) =>
+            execFileSync("git", args, { cwd: c.workspace, env: gitEnvFor(c.workspace) });
+          git("branch", "upstream");
+          git("branch", "--set-upstream-to=upstream");
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "local\n");
+          await c.submit("/review base");
+          await waitForFrame(c.frame, (f) => f.includes("merge base") && f.includes("notes.txt"));
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/review keeps missing upstream and empty staged scope local",
+        run: async (c) => {
+          initNotes(c.workspace);
+          await c.submit("/review base");
+          await waitForFrame(c.frame, (f) => f.includes("upstream"));
+          await c.submit("/review staged");
+          await waitForFrame(c.frame, (f) => f.includes("No staged"));
+          expect(c.calls("session/fork")).toHaveLength(0);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/review staged uses current draft without fork support and skips unstaged paths",
+        handlers: { capabilities: { loadSession: true } },
+        run: async (c) => {
+          initNotes(c.workspace);
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "index\n");
+          execFileSync("git", ["add", "notes.txt"], { cwd: c.workspace, env: gitEnvFor(c.workspace) });
+          fs.writeFileSync(path.join(c.workspace, "extra"), "working");
+          await c.submit("/review staged");
+          await c.keys("keep ");
+          await waitForFrame(c.frame, (f) => f.includes("keep") && f.includes("notes.txt"));
+          expect(c.frame()).not.toContain("extra");
+          expect(c.calls("session/fork")).toHaveLength(0);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/review reports failed fork locally",
+        handlers: { onSessionFork: (msg, child) => child.respondError(msg.id!, -32000, "fork refused") },
+        run: async (c) => {
+          initNotes(c.workspace);
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "index\n");
+          await c.submit("/review");
+          await waitForFrame(c.frame, (f) => f.includes("fork refused"));
+          expect(c.frame()).not.toContain("notes.txt");
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/review ignores a fork after the owner switches",
+        handlers: {
+          onSessionFork: (msg, child) => {
+            releaseReview = () => child.respond(msg.id!, { sessionId: "late-review" });
+          },
+        },
+        run: async (c) => {
+          initNotes(c.workspace);
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "index\n");
+          await c.submit("/review");
+          await waitForFast(() => expect(c.calls("session/fork")).toHaveLength(1));
+          await c.submit("/new");
+          await waitForFast(() => expect(c.store.getActiveSessionId()).toBe("s-2"));
+          await c.keys("safe");
+          releaseReview();
+          await waitForFast(() => expect(c.store.getSession(sid("late-review"))).toBeDefined());
+          await c.keys("\r");
+          await waitForFast(() => expect(c.texts()).toEqual(["safe"]));
+          expect(c.store.getActiveSessionId()).toBe("s-2");
+        },
+      },
+
       {
         name: "/diff defaults to Cancel, refuses changed files and stages once after refresh",
         run: async (c) => {

@@ -274,7 +274,11 @@ async function filteredPaths(repo: Repository, paths: readonly string[]): Promis
   return filtered;
 }
 
-export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TIMEOUT_MS): Promise<WorkingTreeStatus> {
+export async function readWorkingTreeStatus(
+  folder: string,
+  budgetMs = STATUS_TIMEOUT_MS,
+  side?: DiffSide,
+): Promise<WorkingTreeStatus> {
   try {
     const repo = await openRepository(folder, budgetMs);
     if ("kind" in repo) return repo;
@@ -283,7 +287,8 @@ export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TI
       STATUS_MAX_BYTES,
     );
     if (!status.ok) return { kind: "error", message: status.message };
-    const { branch, files } = parseStatus(status.stdout);
+    const { branch, files: all } = parseStatus(status.stdout);
+    const files = side ? all.filter((file) => file.side === side) : all;
     const base = await stagedBase(repo);
     const [staged, unstaged] = await Promise.all([
       typeof base === "string"

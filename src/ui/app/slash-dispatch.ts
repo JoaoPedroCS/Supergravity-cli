@@ -36,9 +36,12 @@ import {
   type PickerKind,
 } from "../slash-commands.js";
 import { pickViewTarget, transcriptToolRowWidth } from "../tool-call-view.js";
+import { reviewHandler } from "./review-command.js";
 import type { Overlay } from "./overlay.js";
 
 export interface SlashContext {
+  isMounted?: () => boolean;
+  appendText?: (text: string) => boolean;
   session: SessionState;
   store: SessionStore;
   client: AcpClientLike;
@@ -766,6 +769,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   find: (ctx, args) => ctx.transcriptView?.find?.(args.trim()),
   scrollback: scrollbackHandler,
   view: viewHandler,
+  review: reviewHandler,
   diff: (ctx, args) => {
     const baseRef = args.trim();
     if (/\s/.test(baseRef)) ctx.setBannerError(DIFF_USAGE);
