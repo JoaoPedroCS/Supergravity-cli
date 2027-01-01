@@ -169,6 +169,7 @@ const LAYOUT_UI_FILES = new Set([
   "src/ui/Welcome.tsx",
   "src/ui/WelcomeSetup.tsx",
   "src/ui/ErrorBanner.tsx",
+  "src/ui/ResumePicker.tsx",
   "src/ui/ContextPanel.tsx",
   "src/ui/ToolCallViewer.tsx",
   "src/ui/AgentsHeader.tsx",

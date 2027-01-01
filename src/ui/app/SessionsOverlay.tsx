@@ -541,6 +541,7 @@ export function SessionsOverlay({
           filter={resumeFilter}
           rows={rows}
           columns={columns}
+          onOrganize={(id, patch) => store.setSessionMetaBatch(id, patch)}
           onResume={handleResumeSession}
           onRetry={handleRetryPastSessions}
           onClose={onClose}

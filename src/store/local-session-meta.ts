@@ -9,6 +9,8 @@ import { createStateFile, type StateFileOptions } from "./state-file.js";
 export type SessionRole = "planner" | "builder";
 
 export interface SessionLocalMeta {
+  pinned?: boolean;
+  archived?: boolean;
   title?: string;
   color?: string;
   additionalDirectories?: AbsolutePath[];
@@ -61,6 +63,7 @@ function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
     return null;
   }
   const meta: SessionLocalMeta = {};
+  for (const key of ["pinned", "archived"] as const) if (typeof entry[key] === "boolean") meta[key] = entry[key];
   const title = typeof entry.title === "string" ? cleanTranscriptText(entry.title, { scope: "prose" }).trim() : "";
   if (title.length > 0) {
     meta.title = title;
@@ -144,6 +147,8 @@ function entriesEqual(a: SessionLocalMeta | undefined, b: SessionLocalMeta | und
     return false;
   }
   return (
+    a.pinned === b.pinned &&
+    a.archived === b.archived &&
     a.title === b.title &&
     a.color === b.color &&
     a.modelId === b.modelId &&
@@ -177,6 +182,11 @@ function applyMetaPatchToEntry(
 ): SessionLocalMeta | undefined {
   const next: SessionLocalMeta = existing ? { ...existing } : {};
 
+  for (const key of ["pinned", "archived"] as const) {
+    if (!(key in patch)) continue;
+    if (patch[key] === undefined) delete next[key];
+    else if (typeof patch[key] === "boolean") next[key] = patch[key];
+  }
   if ("title" in patch) {
     if (patch.title === undefined) {
       delete next.title;

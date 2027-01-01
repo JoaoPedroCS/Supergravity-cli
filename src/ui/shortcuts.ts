@@ -9,6 +9,8 @@ export const KEYS = {
   right: "→",
   enter: "Enter",
   esc: "Esc",
+  altP: "Alt+P",
+  altA: "Alt+A",
   tab: "Tab",
   shiftTab: "Shift+Tab",
   space: "Space",

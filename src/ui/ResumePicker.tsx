@@ -1,23 +1,16 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import { Box, Text } from "ink";
-import { useSafeInput } from "./input-adapter.js";
+import { isPlainKey, useSafeInput } from "./input-adapter.js";
 import type { AbsolutePath, SessionId } from "../domain/ids.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
-import { resolveSessionDisplayTitle } from "../store/session-title.js";
-import { fuzzyFilter } from "../util/fuzzy.js";
+import { resumeCandidates, filterResumeCandidates } from "../store/resume-candidates.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { useShowHints } from "./hint-preference.js";
 import { KeyHints } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
-import {
-  computeDistinguishingIds,
-  formatRelativeTime,
-  formatResumeRow,
-  parseUpdatedAtMs,
-  sortPastSessions,
-} from "./resume-list.js";
+import { computeDistinguishingIds, formatRelativeTime, formatResumeRow, parseUpdatedAtMs } from "./resume-list.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
 import { useTerminalSize } from "./text-layout.js";
 import { ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
@@ -45,6 +38,7 @@ export interface ResumePickerProps {
   rows?: number;
   columns?: number;
   onResume(sessionId: SessionId, cwd: AbsolutePath): void;
+  onOrganize?(id: SessionId, patch: { pinned?: boolean; archived?: boolean }): void;
   onRetry?(): void;
   onClose(): void;
 }
@@ -59,13 +53,17 @@ export function ResumePicker({
   rows,
   columns,
   onResume,
+  onOrganize,
   onRetry,
   onClose,
 }: ResumePickerProps): React.JSX.Element {
   const { accent, semantic } = useTheme();
   const { rows: effectiveRows, columns: effectiveColumns } = useTerminalSize(columns, rows);
   const rowWidth = Math.max(10, effectiveColumns - 6);
-  const queryInput = useSingleLineInput({ initialValue: filter?.trim() ?? "", allowLeadingSpace: false });
+  const queryInput = useSingleLineInput({
+    initialValue: stripTerminalControls(filter ?? "").trim(),
+    allowLeadingSpace: false,
+  });
   const query = queryInput.value;
   const retriedStateRef = useRef<ResumeListState | null>(null);
   useEffect(() => {
@@ -76,34 +74,26 @@ export function ResumePicker({
 
   const pastSessions = listState.kind === "populated" ? listState.sessions : [];
 
+  const [archived, setArchived] = React.useState(false);
+  const changing = useRef(false);
+  React.useLayoutEffect(() => {
+    changing.current = false;
+  });
   const candidates = useMemo(() => {
-    const visibleSessions = sortPastSessions(
-      pastSessions.filter((session) => localMeta?.[session.sessionId]?.role !== "builder"),
-    );
-    const idMap = computeDistinguishingIds(visibleSessions.map((session) => session.sessionId));
-    const nowMs = Date.now();
-    return visibleSessions.map((session) => {
-      const display = resolveSessionDisplayTitle({
-        sessionId: session.sessionId,
-        title: session.title,
-        overrideTitle: localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
-      });
-      const updatedAtMs = parseUpdatedAtMs(session.updatedAt);
-      return {
-        session,
-        color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),
-        display: { ...display, text: stripTerminalControls(display.text) },
-        relativeTime: formatRelativeTime(updatedAtMs, nowMs),
-        idInfo: idMap.get(session.sessionId) ?? { label: stripTerminalControls(session.sessionId), widened: false },
-        sanitizedCwd: stripTerminalControls(session.cwd),
-      };
-    });
-  }, [pastSessions, localMeta]);
+    const visible = resumeCandidates(pastSessions, localMeta, archived);
+    const ids = computeDistinguishingIds(visible.map((row) => row.session.sessionId));
+    const now = Date.now();
+    return visible.map((row) => ({
+      ...row,
+      color: resolveValidSessionColor(localMeta?.[row.session.sessionId]?.color),
+      relativeTime: formatRelativeTime(parseUpdatedAtMs(row.session.updatedAt), now),
+      idInfo: ids.get(row.session.sessionId) ?? { label: row.id, widened: false },
+    }));
+  }, [pastSessions, localMeta, archived]);
   const items = useMemo(
-    () => fuzzyFilter(candidates, query.trim(), ({ display }) => display.text),
+    () => filterResumeCandidates(candidates, query).sort((a, b) => Number(b.pinned) - Number(a.pinned)),
     [candidates, query],
   );
-
   const isPopulated = listState.kind === "populated" && candidates.length > 0;
   const isEmpty = listState.kind === "empty" || (listState.kind === "populated" && candidates.length === 0);
 
@@ -114,7 +104,7 @@ export function ResumePicker({
     maxVisible,
     initialIndex: 0,
     listen: false,
-    resetKey: query,
+    resetKey: JSON.stringify([archived, query]),
     onSelect: (index) => {
       const current = items[index];
       if (current) onResume(current.session.sessionId, current.session.cwd);
@@ -129,13 +119,39 @@ export function ResumePicker({
   });
 
   useSafeInput(
-    (input, key) => {
-      if (key.escape) {
+    (input, key, controls) => {
+      if (changing.current) return;
+      if (key.escape && !key.ctrl && !key.shift && key.eventType !== "repeat") {
+        if (!queryInput.readValue()) controls.consume();
+
         nav.handleKey(input, key);
         return;
       }
-      const isEnter = (key.return || PURE_ENTER_RE.test(input)) && key.eventType !== "repeat";
-      const isCtrlR = Boolean(key.ctrl && input.toLowerCase() === "r" && key.eventType !== "repeat");
+      if (key.tab) {
+        if (isPlainKey(key)) {
+          changing.current = true;
+          setArchived(!archived);
+        }
+        return;
+      }
+      if (key.meta) {
+        if (
+          !key.ctrl &&
+          !key.shift &&
+          key.eventType !== "repeat" &&
+          (input === "a" || input === "p") &&
+          queryInput.readValue() === query
+        ) {
+          const row = items[nav.currentIndex()];
+          if (row && onOrganize) {
+            changing.current = true;
+            onOrganize(row.session.sessionId, input === "p" ? { pinned: !row.pinned } : { archived: !archived });
+          }
+        }
+        return;
+      }
+      const isEnter = (key.return || PURE_ENTER_RE.test(input)) && isPlainKey(key);
+      const isCtrlR = Boolean(key.ctrl && !key.shift && input.toLowerCase() === "r" && key.eventType !== "repeat");
       if (listState.kind === "error" && (isEnter || isCtrlR)) {
         if (retriedStateRef.current !== listState) {
           retriedStateRef.current = listState;
@@ -152,6 +168,10 @@ export function ResumePicker({
         }
         return;
       }
+      if (isEnter) {
+        if (queryInput.readValue() !== query || !items[nav.currentIndex()]) return;
+        controls.consume();
+      }
       if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || key.home || key.end || isEnter) {
         if (isPopulated) {
           nav.handleKey(input, key.return ? key : { ...key, return: isEnter });
@@ -161,6 +181,7 @@ export function ResumePicker({
       queryInput.handleKey(input, key);
     },
     {
+      singleShot: { instanceKey: listState },
       allowRepeat: true,
       onPaste: (text) => {
         queryInput.insertText(text);
@@ -183,6 +204,17 @@ export function ResumePicker({
           ? [escHint]
           : [{ keys: KEYS.upDown, action: "navigate" }, { keys: KEYS.enter, action: "resume" }, escHint, filterHint];
 
+  if (listState.kind === "populated") {
+    footerHints.unshift({ keys: KEYS.tab, action: archived ? "active" : "archived" });
+    if (onOrganize && items.length)
+      footerHints.splice(
+        1,
+        0,
+        { keys: KEYS.altP, action: items[nav.selectedIndex]?.pinned ? "unpin" : "pin" },
+        { keys: KEYS.altA, action: archived ? "unarchive" : "archive" },
+      );
+  }
+  if (rows === 0 || columns === 0) return <></>;
   return (
     <Box
       flexDirection="column"
@@ -194,6 +226,7 @@ export function ResumePicker({
       paddingX={1}
     >
       <Text bold color={accent} wrap="truncate">
+        {archived ? "Archived · " : ""}
         {!query ? (
           "Resume past session"
         ) : queryInput.parts.atEnd ? (
@@ -223,11 +256,11 @@ export function ResumePicker({
         ) : items.length === 0 ? (
           <Text dimColor>{`No past sessions matching "${query}"`}</Text>
         ) : (
-          visible.map(({ session, display, color, relativeTime, idInfo, sanitizedCwd }, idx) => {
+          visible.map(({ pinned, session, display, color, relativeTime, idInfo, sanitizedCwd }, idx) => {
             const isSelected = nav.windowStart + idx === nav.selectedIndex;
             const pillPadding = color ? 2 : 0;
             const { titleText, metaText } = formatResumeRow({
-              title: display.text,
+              title: pinned ? "★ " + display.text : display.text,
               pillPadding,
               relativeTime,
               idInfo,

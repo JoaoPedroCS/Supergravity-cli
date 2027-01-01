@@ -675,10 +675,19 @@ it.each([
 });
 
 describe("local-session-meta", () => {
+  it("round trips pin and archive independently of overrides", () => {
+    const file = path.join(mk(), "sessions.json");
+    const store = createLocalSessionMetaStore(file);
+    store.setSessionMeta(sid("s"), { title: "keep", pinned: true, archived: true });
+    expect(loadSessionMeta(file).s).toEqual({ title: "keep", pinned: true, archived: true });
+    createLocalSessionMetaStore(file).setSessionMeta(sid("s"), { pinned: false, archived: false });
+    expect(loadSessionMeta(file).s).toEqual({ title: "keep", pinned: false, archived: false });
+  });
+
   it.each([
     {
       row: "title and color",
-      entry: { title: "Auth work", color: "cyan" },
+      entry: { title: "Auth work", color: "cyan", pinned: "false", archived: 1 },
       expected: { title: "Auth work", color: "cyan" },
     },
     {
@@ -1460,7 +1469,8 @@ describe("concurrent state-file transactions (§1.1)", () => {
         const a = createLocalSessionMetaStore(file);
         const b = createLocalSessionMetaStore(file);
         return {
-          writeA1: () => a.setSessionMeta(sid("s-1"), { title: "Title A", modeId: undefined }),
+          writeA1: () =>
+            a.setSessionMeta(sid("s-1"), { title: "Title A", modeId: undefined, pinned: true, archived: true }),
           writeB: () => {
             b.setSessionMeta(sid("s-1"), { color: "blue", modeId: "plan" });
             b.setSessionMeta(sid("s-2"), { title: "From B" });
@@ -1468,7 +1478,7 @@ describe("concurrent state-file transactions (§1.1)", () => {
           writeA2: () => a.setSessionMeta(sid("s-1"), { thoughtLevel: "high" }),
           readAll: () => loadSessionMeta(file),
           expected: {
-            "s-1": { title: "Title A", color: "blue", thoughtLevel: "high" },
+            "s-1": { title: "Title A", color: "blue", thoughtLevel: "high", pinned: true, archived: true },
             "s-2": { title: "From B" },
           },
         };

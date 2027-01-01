@@ -2032,6 +2032,34 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
     });
 
+    it("organizes unloaded rows with Alt chords and clamps after archiving the last row", async () => {
+      const { server, instance, store } = await mountRealApp({
+        onSessionList: (msg, child) =>
+          child.respond(msg.id!, {
+            sessions: [
+              { sessionId: "recent", cwd: "/workspace/app", title: "Newer", updatedAt: "2026-04-01" },
+              { sessionId: "older", cwd: "/workspace/app/lib", title: "Patch", updatedAt: "2026-01-01" },
+            ],
+          }),
+      });
+      const frame = () => instance.lastFrame() ?? "";
+      await typeAndSubmit(instance, "/resume");
+      await waitForFrame(frame, (f) => f.includes("Newer") && f.includes("Patch"));
+      await writeKeys(instance, ["\x1b[B\x1bp\r"]);
+      await waitForFrame(frame, (f) => f.indexOf("Patch") < f.indexOf("Newer") && f.includes("Patch"));
+      expect(store.getSessionLocalMeta(sid("older"))?.pinned).toBe(true);
+      expect(server.requests.some((r) => r.method === "session/load")).toBe(false);
+      await writeKeys(instance, ["\x1b[F", "\x1ba"]);
+      await waitForFrame(frame, (f) => f.includes("Patch") && !f.includes("Newer"));
+      expect(store.getSessionLocalMeta(sid("recent"))?.archived).toBe(true);
+      await writeKeys(instance, ["\t"]);
+      await waitForFrame(frame, (f) => f.includes("Newer") && !f.includes("Patch"));
+      await writeKeys(instance, ["\x1ba"]);
+      await waitForFrame(frame, (f) => f.includes("No past sessions"));
+      await writeKeys(instance, ["\t", "\r\r"]);
+      await waitForFast(() => expect(store.getActiveSessionId()).toBe("older"));
+      expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(1);
+    });
     it("orders the full scoped /resume list newest first, excludes open and builder sessions, and resumes the intended raw ID", async () => {
       const { server, store, instance } = await mountRealApp({
         onSessionList: (msg, child) => {

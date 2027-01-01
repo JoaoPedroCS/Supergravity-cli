@@ -156,7 +156,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "help", description: "Show available commands and shortcuts" },
   { name: "commands", aliasOf: "help" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },
-  { name: "resume", description: "Resume a past session (optional: /resume <text>)" },
+  { name: "resume", description: "Resume a past session (/resume [text], Alt+P pin, Alt+A archive, Tab archived)" },
   {
     name: "color",
     description: "Set the session accent color (optional: /color <name>)",
