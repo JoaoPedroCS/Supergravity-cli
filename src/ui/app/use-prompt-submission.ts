@@ -63,6 +63,7 @@ export interface PromptSubmissionDeps {
   writeClipboardText?: ClipboardTextWriter | undefined;
   openScrollback?: ((text: string) => void) | undefined;
   runDoctor?: (() => Promise<DoctorReport>) | undefined;
+  readOverlayKind?: (() => Overlay["kind"] | null) | undefined;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   setBannerError: (message: string | null) => void;
   toggleQuota: (enabled: boolean) => void;
@@ -117,6 +118,7 @@ export function usePromptSubmission({
   writeClipboardText,
   openScrollback,
   runDoctor,
+  readOverlayKind,
   setOverlay,
   setBannerError,
   toggleQuota,
@@ -621,6 +623,7 @@ export function usePromptSubmission({
   const handleRunPaletteCommand = useCallback(
     (item: HelpItem) => {
       if (!item.command) return;
+      if (readOverlayKind && readOverlayKind() !== "help") return;
       setOverlay(null);
       const cmdName = item.command.name;
       const session = store.getActiveSession();
@@ -674,7 +677,7 @@ export function usePromptSubmission({
       }
       handleSubmitPrompt(`/${advertised.name}`);
     },
-    [store, setOverlay, setBannerError, showStatusNotice, promptInputRef, handleSubmitPrompt],
+    [store, readOverlayKind, setOverlay, setBannerError, showStatusNotice, promptInputRef, handleSubmitPrompt],
   );
 
   const runSessionlessSlash = useCallback(

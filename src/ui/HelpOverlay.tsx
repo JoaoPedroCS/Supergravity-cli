@@ -4,6 +4,7 @@ import { useShowHints } from "./hint-preference.js";
 import type { AvailableCommand } from "../types/acp.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
+import { isEnterReleaseSequence } from "./prompt-keys.js";
 import { buildHelpItems, filterHelpItems, formatHelpItem, type HelpItem } from "./slash-commands.js";
 import { cellWidth, truncateMiddleCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
@@ -118,30 +119,37 @@ export function HelpOverlay({
   });
 
   const previousStartRef = useRef(0);
+  const consumedRef = useRef(false);
   const fitted = fitPaletteWindow(filteredItems, nav.selectedIndex, previousStartRef.current, bodyBudget);
   useLayoutEffect(() => {
     previousStartRef.current = fitted.start;
   }, [fitted.start]);
 
   useInput((input, key) => {
+    if (consumedRef.current || key.eventType === "release" || isEnterReleaseSequence(input)) {
+      return;
+    }
     if (key.escape) {
       if (queryInput.readValue().length > 0) {
         queryInput.clear();
         nav.select(0);
       } else {
+        consumedRef.current = true;
         onClose();
       }
       return;
     }
     if (input === "?" && !key.ctrl && !key.meta && queryInput.readValue().length === 0) {
+      consumedRef.current = true;
       onClose();
       return;
     }
     if (key.return) {
       if (filteredItems.length > 0) {
         const chosen = filteredItems[nav.currentIndex()];
-        if (chosen?.command) {
-          onSelectItem?.(chosen);
+        if (chosen?.command && onSelectItem) {
+          consumedRef.current = true;
+          onSelectItem(chosen);
         }
       }
       return;

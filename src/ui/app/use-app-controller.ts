@@ -217,6 +217,7 @@ export function useAppController(props: AppProps) {
 
   const {
     interactionState,
+    readInteractionState,
     readOwner,
     readChordArmed,
     dispatch,
@@ -272,6 +273,7 @@ export function useAppController(props: AppProps) {
   const handleBlurQueueDispatch = useCallback(() => {
     dispatch({ kind: "blur_queue" });
   }, [dispatch]);
+  const readOverlayKind = useCallback(() => readInteractionState().overlay?.kind ?? null, [readInteractionState]);
 
   const promptCtrl = usePromptController({
     store,
@@ -305,6 +307,7 @@ export function useAppController(props: AppProps) {
     promptInputRef,
     draftBinding,
     promptStash,
+    readOverlayKind,
     setOverlay,
     closeOverlay,
     setBannerError,

@@ -65,6 +65,7 @@ export interface PromptControllerOptions {
   promptInputRef: React.RefObject<PromptInputHandle | null>;
   draftBinding: DraftBinding;
   promptStash: React.RefObject<DraftSnapshot | null>;
+  readOverlayKind?: () => Overlay["kind"] | null;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   closeOverlay: () => void;
   setBannerError: (message: string | null) => void;
@@ -109,6 +110,7 @@ export function usePromptController({
   promptInputRef,
   draftBinding,
   promptStash,
+  readOverlayKind,
   setOverlay,
   closeOverlay,
   setBannerError,
@@ -156,6 +158,7 @@ export function usePromptController({
     writeClipboardText,
     openScrollback,
     runDoctor,
+    readOverlayKind,
     setOverlay,
     setBannerError,
     toggleQuota,

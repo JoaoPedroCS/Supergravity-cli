@@ -5929,6 +5929,22 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (f) => f.includes("> /clear") && !f.includes("Search:"),
       );
       expect(store.listSessions().map((s) => s.sessionId)).toEqual(sessionsBefore);
+
+      // Two Kitty Enter events in one chunk on /new must create only one new session
+      await writeKeys(instance, ["\u0015", "\u0010"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Search:"),
+      );
+      await writeKeys(instance, ["/new"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("/new —"),
+      );
+      await writeKeys(instance, ["\u001b[13u\u001b[13u"]);
+      await waitForFast(() => expect(store.listSessions()).toHaveLength(sessionsBefore.length + 1));
+      await flushMicrotasks();
+      expect(store.listSessions()).toHaveLength(sessionsBefore.length + 1);
       expect(server.invariantErrors).toEqual([]);
     });
 

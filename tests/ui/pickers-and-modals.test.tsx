@@ -3759,8 +3759,9 @@ describe("help overlay", () => {
     });
     await waitForFrame(tty.getLastFrame, (f) => f.includes("/compact"));
     await act(async () => {
-      tty.stdin.write("\r");
+      tty.stdin.write("\u001b[13u\u001b[13u");
     });
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
     expect(onSelectItem).toHaveBeenCalledWith(expect.objectContaining({ id: "/compact" }));
     await tty.unmount();
   });
