@@ -1558,6 +1558,27 @@ describe("buildOccupancyGrid", () => {
 });
 
 describe("<ContextPanel />", () => {
+  it.each([
+    [0, 0],
+    [24, 1],
+    [32, 3],
+    [80, 16],
+  ] as const)("fits estimates at %i columns and %i rows", async (columns, rows) => {
+    const session = createSessionState(sid("compact"), absPath("/workspace"), { modelId: "model" });
+    const frame = await frameOf(
+      <ContextPanel
+        session={{ ...session, contextUsage: { used: 10, size: 100 } }}
+        estimate="Estimated text"
+        columns={columns}
+        maxHeightRows={rows}
+        launchAutoCompact={null}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(frame.includes("Estimated text")).toBe(rows === 16);
+    expect(frame.trim() ? frame.split("\n").length : 0).toBeLessThanOrEqual(rows);
+  });
+
   it("shows the grid, used and free tokens and the auto-compact line, honoring valid overrides only", async () => {
     const session = createSessionState(sid("sess-1"), absPath("/workspace/supergravity"), {
       modelId: "gemini-2.5-pro",

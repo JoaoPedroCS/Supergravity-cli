@@ -1235,6 +1235,71 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         },
       },
       {
+        name: "exports locally even when advertised and preserves an existing destination",
+        handlers: advertise("export"),
+        run: async (c) => {
+          await c.submit("/export json saved file.json");
+          const file = path.join(c.workspace, "saved file.json");
+          await waitForFast(() => expect(fs.existsSync(file)).toBe(true));
+          const data = fs.readFileSync(file, "utf8");
+          expect(JSON.parse(data).sessionId).toBe(c.sessionId);
+          await c.submit("/export md saved file.json");
+          await waitForFrame(c.frame, (f) => f.includes("Export failed"));
+          expect(fs.readFileSync(file, "utf8")).toBe(data);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "context ignores paste, repeats and releases and dispatches compact once",
+        handlers: advertise("compact"),
+        run: async (c) => {
+          await c.submit("/context");
+          await waitForFrame(c.frame, (f) => f.includes("Estimated text"));
+          await c.keys("\x1b[200~x\x1b[201~", "\x1b[99;1:2u", "\x1b[99;1:3u", "\x1b[99;5u");
+          expect(c.frame()).toContain("Estimated text");
+          await c.keys(
+            "cc"
+              .split("")
+              .map(() => "\x1b[99u")
+              .join(""),
+          );
+          await waitForFast(() => expect(c.texts()).toEqual(["/compact"]));
+          expect(c.frame()).not.toContain("Estimated text");
+        },
+      },
+      {
+        name: "context blocks clear during a turn and clears once after reopening",
+        run: async (c) => {
+          await c.startTurn();
+          await c.submit("/context");
+          await waitForFrame(c.frame, (f) => f.includes("Estimated text"));
+          await c.keys("x");
+          expect(c.calls("session/new")).toHaveLength(1);
+          expect(c.frame()).toContain("Estimated text");
+          await pressEsc(c.instance.stdin);
+          c.finish();
+          await waitForFast(() => expect(c.session().status).toBe("done"));
+          await c.submit("/context");
+          await waitForFrame(c.frame, (f) => f.includes("Estimated text"));
+          await c.keys("\x1b[120u\x1b[120u");
+          await waitForFast(() => expect(c.store.getActiveSessionId()).toBe("s-2"));
+          expect(c.calls("session/new")).toHaveLength(2);
+          expect(c.texts()).toEqual(["work"]);
+        },
+      },
+      {
+        name: "context disables unadvertised compact and closes before fork",
+        run: async (c) => {
+          await c.submit("/context");
+          await waitForFrame(c.frame, (f) => f.includes("Estimated text"));
+          await c.keys("c");
+          expect(c.frame()).toContain("Estimated text");
+          await c.keys("f");
+          await waitForFast(() => expect(c.calls("session/fork")).toHaveLength(1));
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
         name: "/compact forwards verbatim and reports context before → after",
         handlers: {
           ...advertise("compact"),

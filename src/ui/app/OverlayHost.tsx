@@ -1,3 +1,6 @@
+import { formatContextBreakdown } from "../../store/context-breakdown.js";
+import { isSessionBusy } from "../../store/session-transitions.js";
+import { isAdvertisedCommand } from "../slash-commands.js";
 import React from "react";
 import { useSafeInput } from "../input-adapter.js";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
@@ -357,6 +360,13 @@ function OverlayHostContent({
       }
       return (
         <ContextPanelOverlay
+          instanceKey={overlay.instanceId}
+          onCommand={(command) => {
+            const live = store.getActiveSession();
+            if (!live || live.sessionId !== session.sessionId || isSessionBusy(live.status)) return;
+            if (command === "compact" && !isAdvertisedCommand(command, live.availableCommands)) return;
+            handlers.onSubmitPrompt?.("/" + command);
+          }}
           store={store}
           session={session}
           launchAutoCompact={launchAutoCompact}
@@ -431,6 +441,8 @@ function OverlayHostContent({
 }
 
 function ContextPanelOverlay({
+  instanceKey,
+  onCommand,
   store,
   session,
   launchAutoCompact,
@@ -440,11 +452,15 @@ function ContextPanelOverlay({
 }: {
   store: SessionStore;
   session: ActiveSessionChrome;
+  instanceKey: number;
+  onCommand: (command: string) => void;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   maxHeightRows: number;
   columns: number;
   onClose: () => void;
 }): React.JSX.Element {
+  const transcript = useActiveSessionTranscript(store);
+  const estimate = React.useMemo(() => (transcript ? formatContextBreakdown(transcript) : undefined), [transcript]);
   const usage = useActiveSessionUsage(store);
   const fullSession = React.useMemo(
     () => ({
@@ -457,6 +473,19 @@ function ContextPanelOverlay({
   );
   return (
     <LazyContextPanel
+      instanceKey={instanceKey}
+      estimate={estimate}
+      actions={
+        isSessionBusy(session.status)
+          ? {}
+          : {
+              fork: () => onCommand("fork"),
+              clear: () => onCommand("clear"),
+              ...(isAdvertisedCommand("compact", session.availableCommands)
+                ? { compact: () => onCommand("compact") }
+                : {}),
+            }
+      }
       session={fullSession}
       launchAutoCompact={launchAutoCompact}
       maxHeightRows={maxHeightRows}

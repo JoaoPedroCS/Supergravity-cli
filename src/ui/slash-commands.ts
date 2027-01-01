@@ -148,6 +148,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "thought", pickerKind: "thought_level", aliasOf: "effort" },
   { name: "effort", description: "Switch reasoning effort level", pickerKind: "thought_level" },
   { name: "usage", description: "Show session token totals and context usage" },
+  { name: "export", description: "Save transcript locally (/export [md|json|html] [path])" },
   { name: "context", description: "Open context window occupancy panel" },
   { name: "find", description: "Search the transcript, failures and edits (/find [text])" },
   { name: "scrollback", description: "View transcript in native terminal scrollback" },

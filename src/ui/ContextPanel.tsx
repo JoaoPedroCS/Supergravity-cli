@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { useSafeInput } from "./input-adapter.js";
+import { isPlainKey, useSafeInput } from "./input-adapter.js";
 import { useShowHints } from "./hint-preference.js";
 import {
   computeAutoCompactPercent,
@@ -38,6 +38,9 @@ export interface ContextPanelProps {
   launchAutoCompact: ParsedAutoCompactOverride | null;
   maxHeightRows?: number;
   columns?: number;
+  instanceKey?: number;
+  estimate?: string;
+  actions?: Partial<Record<"compact" | "fork" | "clear", () => void>>;
   onClose: () => void;
 }
 
@@ -235,18 +238,37 @@ export function ContextPanel({
   launchAutoCompact,
   maxHeightRows,
   columns,
+  instanceKey,
+  estimate,
+  actions,
   onClose,
 }: ContextPanelProps): React.JSX.Element {
   const safeColumns = useTerminalColumns(columns);
   const isWide = safeColumns >= WIDE_LAYOUT_MIN_COLUMNS;
 
   useSafeInput(
-    (_input, key) => {
-      if (key.escape || key.return) {
+    (input, key, controls) => {
+      if ((key.escape && !key.ctrl && !key.shift) || (key.return && isPlainKey(key))) {
+        controls.consume();
         onClose();
+        return;
+      }
+      if (!isPlainKey(key)) return;
+      const action =
+        input === KEYS.compact
+          ? actions?.compact
+          : input === KEYS.fork
+            ? actions?.fork
+            : input === KEYS.clear
+              ? actions?.clear
+              : undefined;
+      if (action) {
+        controls.consume();
+        onClose();
+        action();
       }
     },
-    { onPaste: "ignore" },
+    { onPaste: "ignore", singleShot: { instanceKey } },
   );
 
   const rawModelName =
@@ -266,6 +288,12 @@ export function ContextPanel({
 
   const showHints = useShowHints();
   const { accent, colorMode, semantic } = useTheme();
+  const hints = [...CONTEXT_PANEL_HINTS];
+  for (const name of ["compact", "fork", "clear"] as const)
+    if (actions?.[name]) hints.push({ keys: KEYS[name], action: name });
+  const showEstimate =
+    estimate && estimateContextPanelRows(layout, { hasContextUsage, isWide }) < (maxHeightRows ?? Infinity);
+  if ((maxHeightRows !== undefined && maxHeightRows <= 0) || columns === 0) return <></>;
   let gridLines: GridCell[][] = [];
   let usedLine = "";
   let freeLine = "";
@@ -316,7 +344,7 @@ export function ContextPanel({
           {showHints ? (
             <Box flexShrink={0}>
               <KeyHints
-                hints={CONTEXT_PANEL_HINTS}
+                hints={hints}
                 maxWidth={Math.max(
                   0,
                   safeColumns - (layout.showBorder ? 4 : 2) - cellWidth(`Context usage — ${modelName}`) - 2,
@@ -398,6 +426,11 @@ export function ContextPanel({
         )}
       </Box>
 
+      {showEstimate ? (
+        <Text wrap="truncate" dimColor>
+          {estimate}
+        </Text>
+      ) : null}
       {layout.showTurnUsage || (layout.showSessionTotals && sessionTotalsLine) ? (
         <Box flexDirection="column" marginTop={layout.showSpacers ? 1 : 0}>
           {layout.showTurnUsage ? (

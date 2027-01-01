@@ -32,6 +32,59 @@ import {
   terminalTextArb,
 } from "../helpers/terminal-text-arb.js";
 
+import {
+  exportTranscriptMarkdown,
+  exportTranscriptJson,
+  exportTranscriptHtml,
+  writeTranscript,
+} from "../../src/store/transcript-export.js";
+import { contextBreakdown } from "../../src/store/context-breakdown.js";
+it("exports only visible text and counts an active reply once", async () => {
+  const session = makeSession("s");
+  expect(contextBreakdown(session).reply).toBe(0);
+  session.entries.push({ role: "system", id: "hidden", hidden: true, text: "secret", blocks: [], toolCalls: [] });
+  session.activeTurn = {
+    role: "assistant",
+    id: "live",
+    text: "<script>",
+    blocks: [
+      { kind: "text", text: "<script>" },
+      { kind: "thought", text: "idea" },
+    ],
+    toolCalls: [
+      {
+        toolCallId: "t",
+        title: "tool",
+        name: "tool",
+        locations: [],
+        status: "completed",
+        rawInput: "secret",
+        outputText: "done",
+        diffs: [{ path: "a", oldText: "old", newText: "new" }],
+      },
+    ],
+  };
+  expect(contextBreakdown(session)).toMatchObject({ reply: 8, thought: 4, tool: 4, diff: 6 });
+  for (const format of [exportTranscriptHtml, exportTranscriptJson, exportTranscriptMarkdown]) {
+    const result = format(session, { title: "abc\x1b[31m" });
+    expect(result).not.toMatch(/secret|31m/);
+    for (const word of ["script", "idea", "done", "old"])
+      expect(result.match(new RegExp("\\b" + word + "\\b", "g"))).toHaveLength(1);
+  }
+  expect(exportTranscriptHtml(session)).not.toContain("<script>");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-export-"));
+  try {
+    session.cwd = absPath(dir);
+    session.sessionId = sid("../../escape");
+    await expect(writeTranscript(session, undefined, "md", "missing/foo")).rejects.toThrow();
+    const file = await writeTranscript(session, undefined, "md");
+    expect(path.dirname(file)).toBe(dir);
+    await expect(writeTranscript(session, undefined, "md")).rejects.toThrow();
+    expect(fs.readdirSync(dir)).toEqual([path.basename(file)]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 function makeSession(sessionId: string, overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: sid(sessionId),

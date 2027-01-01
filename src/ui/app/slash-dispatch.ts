@@ -1,3 +1,5 @@
+import { stripTerminalControls } from "../../util/terminal-text.js";
+import { writeTranscript } from "../../store/transcript-export.js";
 import path from "node:path";
 import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
@@ -743,6 +745,23 @@ export function isSessionlessSlashCommand(name: string): boolean {
 export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   ...pickerHandlers,
   ...SESSIONLESS_HANDLERS,
+  export: (ctx, args) => {
+    const match = /^(md|json|html)(?:\s+(.+))?$/.exec(args.trim() || "md");
+    const format = match?.[1];
+    if (format !== "md" && format !== "json" && format !== "html") {
+      ctx.setBannerError("Usage: /export [md|json|html] [path]");
+      return;
+    }
+    const { session, store } = ctx;
+    const current = () => store.getActiveSessionId() === session.sessionId;
+    void writeTranscript(session, store.getSessionLocalMeta(session.sessionId), format, match?.[2])
+      .then((file) => {
+        if (current()) ctx.showStatusNotice("Exported " + stripTerminalControls(file));
+      })
+      .catch((error) => {
+        if (current()) ctx.setBannerError("Export failed: " + errorMessage(error));
+      });
+  },
   context: (ctx) => ctx.openOverlay({ kind: "context" }),
   find: (ctx, args) => ctx.transcriptView?.find?.(args.trim()),
   scrollback: scrollbackHandler,
