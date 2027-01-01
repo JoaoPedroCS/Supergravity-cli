@@ -116,6 +116,133 @@ export function fuzzyScore(query: string, candidate: string): number | null {
   return scoreLowered(query.toLowerCase(), candidate, candidateLower, createRows(candidateLower.length));
 }
 
+export interface FuzzyMatchResult {
+  score: number;
+  indices: number[];
+}
+
+function mapLowerIndicesToOriginal(candidate: string, lowerIndices: readonly number[]): number[] {
+  const lowerToOrig: number[] = [];
+  for (let i = 0; i < candidate.length; i += 1) {
+    const lowered = candidate[i]!.toLowerCase();
+    for (let k = 0; k < lowered.length; k += 1) {
+      lowerToOrig.push(i);
+    }
+  }
+  const mapped: number[] = [];
+  let last = -1;
+  for (const idx of lowerIndices) {
+    const orig = lowerToOrig[idx] ?? Math.min(idx, candidate.length - 1);
+    if (orig !== last) {
+      mapped.push(orig);
+      last = orig;
+    }
+  }
+  return mapped;
+}
+
+export function fuzzyMatch(query: string, candidate: string): FuzzyMatchResult | null {
+  const queryLower = query.toLowerCase();
+  const m = queryLower.length;
+  if (m === 0) {
+    return { score: 0, indices: [] };
+  }
+  const candidateLower = candidate.toLowerCase();
+  const n = candidateLower.length;
+  if (m > n) {
+    return null;
+  }
+  const q0 = queryLower[0]!;
+  let firstIdx = candidateLower.indexOf(q0);
+  if (firstIdx === -1) {
+    return null;
+  }
+  const mapIndices = (lowerIndices: number[]): number[] =>
+    candidateLower.length === candidate.length ? lowerIndices : mapLowerIndicesToOriginal(candidate, lowerIndices);
+
+  if (firstIdx === 0 && candidateLower.startsWith(queryLower)) {
+    const indices = Array.from({ length: m }, (_, i) => i);
+    return { score: m === n ? 10_000 : 5_000, indices: mapIndices(indices) };
+  }
+  if (m === 1) {
+    let best = 10 + (isWordBoundary(candidate, firstIdx) ? 20 : 0) - firstIdx;
+    let bestIdx = firstIdx;
+    while ((firstIdx = candidateLower.indexOf(q0, firstIdx + 1)) !== -1) {
+      const s = 10 + (isWordBoundary(candidate, firstIdx) ? 20 : 0) - firstIdx;
+      if (s > best) {
+        best = s;
+        bestIdx = firstIdx;
+      }
+    }
+    return { score: best - (n - 1) * 0.1, indices: mapIndices([bestIdx]) };
+  }
+  if (!isSubsequenceFrom(queryLower, candidateLower, firstIdx)) {
+    return null;
+  }
+
+  let prev = new Float64Array(n).fill(-Infinity);
+  let curr = new Float64Array(n).fill(-Infinity);
+  const backptr = new Int32Array(m * n).fill(-1);
+
+  for (let i = 0; i < m; i += 1) {
+    const qChar = queryLower[i]!;
+    let runningGapBest = -Infinity;
+    let runningGapIdx = -1;
+    curr.fill(-Infinity, 0, n);
+    const rowOffset = i * n;
+
+    for (let j = 0; j < n; j += 1) {
+      if (i > 0 && j >= 2 && prev[j - 2] !== -Infinity) {
+        const candidateGap = prev[j - 2]! + 5 * (j - 1);
+        if (candidateGap > runningGapBest) {
+          runningGapBest = candidateGap;
+          runningGapIdx = j - 2;
+        }
+      }
+      if (candidateLower[j] !== qChar) {
+        continue;
+      }
+      const boundaryBonus = isWordBoundary(candidate, j) ? 20 : 0;
+      if (i === 0) {
+        curr[j] = 10 + boundaryBonus - j;
+        continue;
+      }
+      const adj = j > 0 && prev[j - 1] !== -Infinity ? prev[j - 1]! + 10 + 35 + boundaryBonus : -Infinity;
+      const gap = runningGapBest !== -Infinity ? runningGapBest - 5 * j + 10 + boundaryBonus : -Infinity;
+      if (adj >= gap && adj !== -Infinity) {
+        curr[j] = adj;
+        backptr[rowOffset + j] = j - 1;
+      } else if (gap !== -Infinity) {
+        curr[j] = gap;
+        backptr[rowOffset + j] = runningGapIdx;
+      }
+    }
+
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+
+  let bestEnd = -Infinity;
+  let bestEndIdx = -1;
+  for (let j = 0; j < n; j += 1) {
+    if (prev[j]! > bestEnd) {
+      bestEnd = prev[j]!;
+      bestEndIdx = j;
+    }
+  }
+  if (bestEndIdx === -1) {
+    return null;
+  }
+  const indices = new Array<number>(m);
+  let cursor = bestEndIdx;
+  for (let i = m - 1; i >= 0; i -= 1) {
+    indices[i] = cursor;
+    cursor = backptr[i * n + cursor]!;
+  }
+  return { score: bestEnd - (n - m) * 0.1, indices: mapIndices(indices) };
+}
+
 interface ScoredEntry<T> {
   item: T;
   score: number;
@@ -169,6 +296,7 @@ export function fuzzyFilter<T>(
   getText: (item: T) => string,
   getLowerText?: (item: T) => string,
   limit?: number,
+  scoreBonus?: (item: T, baseScore: number) => number,
 ): T[] {
   const maxItems = limit === undefined ? undefined : Math.max(0, Math.floor(limit));
   if (maxItems === 0) {
@@ -188,10 +316,11 @@ export function fuzzyFilter<T>(
     if (queryLower.length > 1 && candidateLower.length > rows.first.length) {
       rows = createRows(candidateLower.length);
     }
-    const score = scoreLowered(queryLower, candidate, candidateLower, rows);
-    if (score === null) {
+    const baseScore = scoreLowered(queryLower, candidate, candidateLower, rows);
+    if (baseScore === null) {
       continue;
     }
+    const score = scoreBonus !== undefined ? baseScore + scoreBonus(item, baseScore) : baseScore;
     if (!bounded) {
       scored.push({ item, score, index: i });
     } else if (scored.length < maxItems!) {

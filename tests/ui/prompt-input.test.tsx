@@ -18,7 +18,7 @@ const listingOf = (entries: WorkspaceEntry[], extra: Partial<WorkspaceListing> =
 });
 import type { AvailableCommand, PromptImage } from "../../src/types/acp.js";
 import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
-import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
+import { buildHighlightedRuns, PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
 import { PromptInput, type PromptInputHandle, type PromptInputProps } from "../../src/ui/PromptInput.js";
 import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
 import { routePromptKey } from "../../src/ui/prompt-key-router.js";
@@ -2952,5 +2952,100 @@ describe("PromptInput slash argument completion", () => {
     });
     await flushMicrotasks();
     expect(h.frame()).not.toContain("alpha-from-s1");
+  });
+});
+
+describe("PromptInput @ mention ranking, dirty boost, and match highlighting", () => {
+  it("boosts dirty Git files, discards stale status lookups on cwd change, and degrades outside Git repos", async () => {
+    const entries: WorkspaceEntry[] = [
+      { path: "src/a/item.ts", isDir: false },
+      { path: "src/z/item.ts", isDir: false },
+    ];
+    let resolveStatusA!: (status: {
+      kind: "repo";
+      root: string;
+      branch: string | null;
+      files: Array<{ path: string; side: "unstaged"; kind: "M"; added: null; removed: null }>;
+      omitted: number;
+    }) => void;
+    const readWorkingTreeStatus = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStatusA = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ kind: "not-a-repo", folder: "/ws-plain" });
+
+    const h = await renderInput({
+      workspaceRoot: "/ws-git",
+      listWorkspaceEntries: vi.fn(async () => listingOf(entries)),
+      readWorkingTreeStatus,
+    });
+    await h.press("@item");
+    await vi.waitFor(() => expect(h.frame()).toContain("src/a/item.ts"));
+    await act(async () => {
+      resolveStatusA({
+        kind: "repo",
+        root: "/ws-git",
+        branch: "main",
+        files: [{ path: "src/z/item.ts", side: "unstaged", kind: "M", added: null, removed: null }],
+        omitted: 0,
+      });
+    });
+    await vi.waitFor(() => {
+      const frame = h.frame();
+      expect(frame.indexOf("src/z/item.ts")).toBeGreaterThan(-1);
+      expect(frame.indexOf("src/z/item.ts")).toBeLessThan(frame.indexOf("src/a/item.ts"));
+    });
+
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} workspaceRoot="/ws-plain" />);
+    });
+    await vi.waitFor(() => {
+      const frame = h.frame();
+      expect(frame.indexOf("src/a/item.ts")).toBeLessThan(frame.indexOf("src/z/item.ts"));
+    });
+  });
+
+  it("highlights matched spans in PromptDropdown while preserving column alignment and grapheme clusters", async () => {
+    const items: DropdownItem[] = [
+      { id: "1", label: "cafe\u0301/App.tsx", description: "Main UI", matchIndices: [0, 6, 7, 8] },
+      { id: "2", label: "src/other.ts", description: "Other file", matchIndices: [4, 5] },
+    ];
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(<PromptDropdown items={items} selectedIndex={0} columns={40} />);
+    });
+    const raw = instance.lastFrame() ?? "";
+    const stripped = plain(raw);
+    expect(stripped).toContain("cafe\u0301/App.tsx");
+    expect(stripped).toContain("Main UI");
+    expect(stripped).toContain("Other file");
+    const lines = stripped.split("\n");
+    const row1 = lines.find((l) => l.includes("Main UI"))!;
+    const row2 = lines.find((l) => l.includes("Other file"))!;
+    expect(cellWidth(row1.slice(0, row1.indexOf("Main UI")))).toBe(
+      cellWidth(row2.slice(0, row2.indexOf("Other file"))),
+    );
+    expect(buildHighlightedRuns("cafe\u0301/App.tsx", 20, [3, 6, 7, 8])).toEqual({
+      runs: [
+        { text: "caf", matched: false },
+        { text: "e\u0301", matched: true },
+        { text: "/", matched: false },
+        { text: "App", matched: true },
+        { text: ".tsx", matched: false },
+      ],
+      width: 12,
+    });
+    expect(buildHighlightedRuns("📄 src/ui/App.tsx", 12, [10, 11, 12])).toEqual({
+      runs: [
+        { text: "📄 src/ui/", matched: false },
+        { text: "A", matched: true },
+        { text: "…", matched: false },
+      ],
+      width: 12,
+    });
   });
 });

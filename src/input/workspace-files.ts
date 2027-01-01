@@ -172,16 +172,77 @@ export function formatMentionInsertion(entry: WorkspaceEntry, range?: MentionRan
   return hasSpace ? `@"${entry.path}"${suffix} ` : `@${entry.path}${suffix} `;
 }
 
+export interface WorkspaceFilterOptions {
+  dirtyPaths?: ReadonlySet<string>;
+}
+
+const DIRTY_PATH_BONUS = 200;
+const BASENAME_MATCH_BONUS = 1_000;
+
+export function normalizeDirtyPathsForWorkspace(
+  repoRoot: string,
+  files: readonly { path: string }[],
+  workspaceRoot: string,
+): Set<string> {
+  const dirty = new Set<string>();
+  const resolvedWorkspace = path.resolve(workspaceRoot);
+  for (const file of files) {
+    if (!file.path) continue;
+    const absFile = path.resolve(repoRoot, ...file.path.split("/"));
+    const rel = path.relative(resolvedWorkspace, absFile);
+    if (rel.length === 0 || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      continue;
+    }
+    dirty.add(rel.split(path.sep).join("/"));
+  }
+  return dirty;
+}
+
 export function filterWorkspaceEntries(
   entries: readonly WorkspaceEntry[],
   query: string,
   limit?: number,
+  options?: WorkspaceFilterOptions,
 ): WorkspaceEntry[] {
+  const dirtyPaths = options?.dirtyPaths;
+  const hasDirty = dirtyPaths !== undefined && dirtyPaths.size > 0;
   const normalizedQuery = normalizeMentionQuery(query);
   if (normalizedQuery.length === 0) {
-    return entries.slice(0, limit === undefined ? entries.length : Math.max(0, limit));
+    const cap = limit === undefined ? entries.length : Math.max(0, limit);
+    if (!hasDirty) {
+      return entries.slice(0, cap);
+    }
+    const dirty: WorkspaceEntry[] = [];
+    const clean: WorkspaceEntry[] = [];
+    for (const entry of entries) {
+      if (dirtyPaths.has(entry.path)) {
+        dirty.push(entry);
+        if (dirty.length >= cap) return dirty;
+      } else if (dirty.length + clean.length < cap) {
+        clean.push(entry);
+      }
+    }
+    return [...dirty, ...clean].slice(0, cap);
   }
   const drillDown = normalizedQuery.endsWith("/");
+  const checkBasename = !normalizedQuery.includes("/");
+  const scoreBonus =
+    checkBasename || hasDirty
+      ? (entry: WorkspaceEntry): number => {
+          let bonus = 0;
+          if (checkBasename) {
+            const name = baseName(entry.path);
+            const nameScore = fuzzyScore(normalizedQuery, name);
+            if (nameScore !== null) {
+              bonus += nameScore + BASENAME_MATCH_BONUS;
+            }
+          }
+          if (hasDirty && dirtyPaths.has(entry.path)) {
+            bonus += DIRTY_PATH_BONUS;
+          }
+          return bonus;
+        }
+      : undefined;
   const matched = fuzzyFilter(
     entries,
     normalizedQuery,
@@ -191,6 +252,7 @@ export function filterWorkspaceEntries(
       return entry.isDir ? `${lower}/` : lower;
     },
     drillDown ? undefined : limit,
+    scoreBonus,
   );
 
   let ordered = matched;
@@ -469,13 +531,18 @@ function keepShortest(paths: string[], file: string, limit: number): void {
   if (paths.length > limit) paths.pop();
 }
 
-export function matchWorkspaceListing(listing: WorkspaceListing, query: string, limit: number): WorkspaceEntry[] {
+export function matchWorkspaceListing(
+  listing: WorkspaceListing,
+  query: string,
+  limit: number,
+  options?: WorkspaceFilterOptions,
+): WorkspaceEntry[] {
   const parsed = parseMentionRange(query);
   const effectiveQuery =
     (parsed.range !== undefined || parsed.partialRange) && !hasExactListingPath(listing, parsed.literalQuery)
       ? parsed.pathQuery
       : parsed.literalQuery;
-  const fuzzy = filterWorkspaceEntries(listing.entries, effectiveQuery, limit);
+  const fuzzy = filterWorkspaceEntries(listing.entries, effectiveQuery, limit, options);
   const rest = listing.rest;
   const normalized = effectiveQuery;
   if (listing.complete || !rest || rest.length === 0 || normalized.length === 0) {

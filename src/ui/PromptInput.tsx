@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, us
 import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import type { SessionId } from "../domain/ids.js";
+import type { WorkingTreeStatus } from "../git/working-tree.js";
 import { writeClipboardText as defaultWriteClipboardText, type ClipboardContent } from "../input/clipboard.js";
 import { imageFromPastedTextAsync } from "../input/image-path.js";
 import { resolveSessionColorInk } from "./session-colors.js";
@@ -117,6 +118,7 @@ export interface PromptInputProps {
   probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
   readWorkspaceFileLineCount?: (root: string, relPath: string) => Promise<number | null>;
   suggestDirectories?: (root: string, query: string) => Promise<string[]>;
+  readWorkingTreeStatus?: (folder: string, budgetMs?: number) => Promise<WorkingTreeStatus>;
   loadPastedImage?: (text: string, options: { imagesSupported: boolean; cwd?: string }) => Promise<PromptImage | null>;
   historyEntries?: readonly string[];
   historyArrows?: boolean;
@@ -199,6 +201,7 @@ export const PromptInput = React.memo(function PromptInput({
   probeWorkspacePath = probeWorkspaceFile,
   readWorkspaceFileLineCount = readWorkspaceLineCount,
   suggestDirectories,
+  readWorkingTreeStatus,
   loadPastedImage = imageFromPastedTextAsync,
   historyEntries = EMPTY_HISTORY,
   historyArrows = true,
@@ -456,6 +459,7 @@ export const PromptInput = React.memo(function PromptInput({
     probeWorkspacePath,
     readWorkspaceFileLineCount,
     ...(suggestDirectories ? { suggestDirectories } : {}),
+    ...(readWorkingTreeStatus ? { readWorkingTreeStatus } : {}),
     fileIcons,
     commitState,
     resetInput,

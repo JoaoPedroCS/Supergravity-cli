@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AvailableCommand, PromptAttachments } from "../types/acp.js";
+import { readWorkingTreeStatus as defaultReadWorkingTreeStatus, type WorkingTreeStatus } from "../git/working-tree.js";
 import {
   findActiveMention,
   formatMentionInsertion,
   hasExactListingPath,
   matchWorkspaceListing,
+  normalizeDirtyPathsForWorkspace,
+  normalizeMentionQuery,
   parseMentionRange,
   readWorkspaceFileLineCount as defaultReadWorkspaceFileLineCount,
   suggestWorkspaceDirectories as defaultSuggestWorkspaceDirectories,
@@ -14,6 +17,7 @@ import {
   type WorkspaceListing,
 } from "../input/workspace-files.js";
 import type { FileIconMode } from "../store/local-config.js";
+import { fuzzyMatch } from "../util/fuzzy.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { EMPTY_STATE, type InputState } from "./prompt-editing.js";
 import { formatSlashCommandLabel } from "./slash-menu-layout.js";
@@ -31,7 +35,17 @@ import {
 
 const MAX_MENTION_RESULTS = 50;
 const WORKSPACE_REFRESH_MS = 5_000;
+const DIRTY_STATUS_TIMEOUT_MS = 1_500;
+const MAX_DIRTY_CACHE_ROOTS = 16;
 const NO_LISTING: WorkspaceListing = { entries: [], complete: true, source: "readdir" };
+
+interface DirtyPathsCacheEntry {
+  root: string;
+  paths: ReadonlySet<string>;
+  loadedAt: number;
+}
+
+const dirtyPathsCache = new Map<string, DirtyPathsCacheEntry>();
 
 interface WorkspaceIndex {
   root: string;
@@ -70,6 +84,7 @@ interface PromptDropdownOptions {
   probeWorkspacePath?: (root: string, query: string) => Promise<WorkspaceEntry | null>;
   readWorkspaceFileLineCount?: (root: string, relPath: string) => Promise<number | null>;
   suggestDirectories?: (root: string, query: string) => Promise<string[]>;
+  readWorkingTreeStatus?: (folder: string, budgetMs?: number) => Promise<WorkingTreeStatus>;
   fileIcons: FileIconMode;
   commitState: (state: InputState) => void;
   resetInput: (state: InputState) => void;
@@ -87,6 +102,7 @@ export function usePromptDropdown({
   probeWorkspacePath,
   readWorkspaceFileLineCount = defaultReadWorkspaceFileLineCount,
   suggestDirectories = defaultSuggestWorkspaceDirectories,
+  readWorkingTreeStatus,
   fileIcons,
   commitState,
   resetInput,
@@ -130,10 +146,16 @@ export function usePromptDropdown({
   const dirSuggestRef = useRef<{ key: string; dirs: string[] } | null>(null);
   dirSuggestRef.current = dirSuggestState;
   const dirSuggestTokenRef = useRef(0);
+  const [dirtyState, setDirtyState] = useState<{ root: string; paths: ReadonlySet<string> } | null>(null);
+  const dirtyStateRef = useRef<{ root: string; paths: ReadonlySet<string> } | null>(null);
+  dirtyStateRef.current = dirtyState;
+  const dirtyInFlightRef = useRef(new Map<string, number>());
+  const dirtyRequestCountRef = useRef(0);
   const matchCacheRef = useRef<{
     index: WorkspaceIndex | null;
     query: string;
     probe: typeof probeResult;
+    dirty: ReadonlySet<string> | undefined;
     result: MentionMatchResult;
   } | null>(null);
 
@@ -141,19 +163,35 @@ export function usePromptDropdown({
     (idx: WorkspaceIndex | null): WorkspaceIndex | null => (idx !== null && idx.root === workspaceRoot ? idx : null),
     [workspaceRoot],
   );
+  const dirtyFor = useCallback(
+    (state: { root: string; paths: ReadonlySet<string> } | null): ReadonlySet<string> | undefined =>
+      state !== null && state.root === workspaceRoot && state.paths.size > 0 ? state.paths : undefined,
+    [workspaceRoot],
+  );
 
   const matchesFor = useCallback(
-    (idx: WorkspaceIndex | null, query: string): MentionMatchResult => {
+    (idx: WorkspaceIndex | null, query: string, dirty?: ReadonlySet<string>): MentionMatchResult => {
       const current = indexFor(idx);
       const cached = matchCacheRef.current;
-      if (cached && cached.index === current && cached.query === query && cached.probe === probeResult) {
+      if (
+        cached &&
+        cached.index === current &&
+        cached.query === query &&
+        cached.probe === probeResult &&
+        cached.dirty === dirty
+      ) {
         return cached.result;
       }
       const listing = current?.listing ?? NO_LISTING;
       const parsed = parseMentionRange(query);
       const hasRangeSyntax = parsed.range !== undefined || parsed.partialRange === true;
       const exactLiteralInListing = hasRangeSyntax && hasExactListingPath(listing, parsed.literalQuery);
-      let matches = matchWorkspaceListing(listing, query, MAX_MENTION_RESULTS);
+      let matches = matchWorkspaceListing(
+        listing,
+        query,
+        MAX_MENTION_RESULTS,
+        dirty ? { dirtyPaths: dirty } : undefined,
+      );
       let literalProbeHit = false;
       if (current && wantsProbe(listing, parsed.literalQuery)) {
         const key = probeKeyOf(current.root, current.revision, parsed.literalQuery);
@@ -170,7 +208,7 @@ export function usePromptDropdown({
       }
       const range = exactLiteralInListing || literalProbeHit ? undefined : parsed.range;
       const result: MentionMatchResult = range ? { matches, range } : { matches };
-      matchCacheRef.current = { index: current, query, probe: probeResult, result };
+      matchCacheRef.current = { index: current, query, probe: probeResult, dirty, result };
       return result;
     },
     [indexFor, probeResult],
@@ -245,12 +283,13 @@ export function usePromptDropdown({
     [suggestions.length, state, dirSuggestState, resolveSlashArg],
   );
 
+  const activeDirtyPaths = dirtyFor(dirtyState);
   const mentionState = useMemo(
     () =>
       suggestions.length > 0 || slashArg !== null
         ? null
-        : getActiveMention(state.value, state.cursor, workspaceRoot, (q) => matchesFor(index, q)),
-    [suggestions.length, slashArg, state.value, state.cursor, workspaceRoot, index, matchesFor],
+        : getActiveMention(state.value, state.cursor, workspaceRoot, (q) => matchesFor(index, q, activeDirtyPaths)),
+    [suggestions.length, slashArg, state.value, state.cursor, workspaceRoot, index, activeDirtyPaths, matchesFor],
   );
 
   const parsedMention = mentionState && !state.dropdownDismissed ? parseMentionRange(mentionState.mention.query) : null;
@@ -342,6 +381,61 @@ export function usePromptDropdown({
     );
   }, [mentionState, state.dropdownDismissed, workspaceRoot, listWorkspaceEntries]);
 
+  useEffect(() => {
+    if (!mentionState || state.dropdownDismissed || workspaceRoot === undefined) {
+      return;
+    }
+    const root = workspaceRoot;
+    const useSharedCache = readWorkingTreeStatus === undefined;
+    if (useSharedCache) {
+      const cached = dirtyPathsCache.get(root);
+      if (cached && Date.now() - cached.loadedAt < WORKSPACE_REFRESH_MS) {
+        if (dirtyStateRef.current?.root !== root || dirtyStateRef.current.paths !== cached.paths) {
+          const next = { root, paths: cached.paths };
+          dirtyStateRef.current = next;
+          setDirtyState(next);
+        }
+        return;
+      }
+    } else if (dirtyStateRef.current?.root === root) {
+      return;
+    }
+    if (dirtyInFlightRef.current.has(root)) {
+      return;
+    }
+    const token = ++dirtyRequestCountRef.current;
+    dirtyInFlightRef.current.set(root, token);
+    const reader = readWorkingTreeStatus ?? defaultReadWorkingTreeStatus;
+    const settle = (paths: ReadonlySet<string>): void => {
+      if (!mountedRef.current || dirtyInFlightRef.current.get(root) !== token) {
+        return;
+      }
+      dirtyInFlightRef.current.delete(root);
+      if (useSharedCache) {
+        dirtyPathsCache.set(root, { root, paths, loadedAt: Date.now() });
+        if (dirtyPathsCache.size > MAX_DIRTY_CACHE_ROOTS) {
+          dirtyPathsCache.delete(dirtyPathsCache.keys().next().value!);
+        }
+      }
+      if (rootRef.current !== root) {
+        return;
+      }
+      const next = { root, paths };
+      dirtyStateRef.current = next;
+      setDirtyState(next);
+    };
+    void reader(root, DIRTY_STATUS_TIMEOUT_MS).then(
+      (status) => {
+        if (status.kind === "repo") {
+          settle(normalizeDirtyPathsForWorkspace(status.root, status.files, root));
+        } else {
+          settle(new Set());
+        }
+      },
+      () => settle(new Set()),
+    );
+  }, [mentionState, state.dropdownDismissed, workspaceRoot, readWorkingTreeStatus]);
+
   const getCurrentSuggestions = (current: InputState): SlashSuggestion[] =>
     current.dropdownDismissed ? [] : getSlashSuggestions(current.value, availableCommands, slashFilter);
   const getCurrentSlashArg = (
@@ -355,7 +449,9 @@ export function usePromptDropdown({
   ): ActiveMentionMatches | null =>
     current.dropdownDismissed || currentSuggestions.length > 0 || currentSlashArg !== null
       ? null
-      : getActiveMention(current.value, current.cursor, workspaceRoot, (q) => matchesFor(indexRef.current, q));
+      : getActiveMention(current.value, current.cursor, workspaceRoot, (q) =>
+          matchesFor(indexRef.current, q, dirtyFor(dirtyStateRef.current)),
+        );
 
   const applyMentionCompletion = (
     current: InputState,
@@ -582,6 +678,10 @@ export function usePromptDropdown({
 
   const highlightedLineCount =
     lineCountKey !== null && lineCountState?.key === lineCountKey ? lineCountState.count : undefined;
+  const highlightQuery =
+    mentionState && !state.dropdownDismissed && activeSuggestions.length === 0 && activeSlashArgs.length === 0
+      ? normalizeMentionQuery(activeRange !== undefined || parsedMention?.partialRange ? pathQuery : literalQuery)
+      : "";
   const items = useMemo<DropdownItem[]>(() => {
     if (activeSuggestions.length > 0) {
       return activeSuggestions.map((command) => ({
@@ -611,21 +711,31 @@ export function usePromptDropdown({
     return activeMentions.map((entry, entryIndex) => {
       const icon = iconForPath(entry.path, fileIcons, entry.isDir);
       const displayPath = entry.isDir ? `${entry.path}/` : entry.path;
-      const label = stripTerminalControls(icon.length > 0 ? `${icon} ${displayPath}` : displayPath);
+      const cleanPrefix = icon.length > 0 ? stripTerminalControls(`${icon} `) : "";
+      const cleanPath = stripTerminalControls(displayPath);
+      const label = `${cleanPrefix}${cleanPath}`;
+      const matched = highlightQuery.length > 0 ? fuzzyMatch(highlightQuery, cleanPath) : null;
+      const matchIndices =
+        matched && matched.indices.length > 0
+          ? cleanPrefix.length > 0
+            ? matched.indices.map((idx) => idx + cleanPrefix.length)
+            : matched.indices
+          : undefined;
       if (activeRange === undefined || entry.isDir) {
-        return { id: displayPath, label };
+        return { id: displayPath, label, ...(matchIndices ? { matchIndices } : {}) };
       }
       const rangeDescription = formatMentionRangeDescription(
         activeRange,
         entryIndex === selectedIndex ? highlightedLineCount : undefined,
       );
-      return { id: displayPath, label, ...rangeDescription };
+      return { id: displayPath, label, ...(matchIndices ? { matchIndices } : {}), ...rangeDescription };
     });
   }, [
     activeSuggestions,
     activeSlashArgs,
     activeMentions,
     activeRange,
+    highlightQuery,
     selectedIndex,
     highlightedLineCount,
     fileIcons,

@@ -12,6 +12,7 @@ import {
   buildEntriesFromFiles,
   listWorkspaceEntries,
   matchWorkspaceListing,
+  normalizeDirtyPathsForWorkspace,
   parseMentionRange,
   probeWorkspacePath,
   readWorkspaceFileLineCount,
@@ -24,7 +25,7 @@ import {
 } from "../../src/input/workspace-files.js";
 import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { readFileDiff, readWorkingTreeStatus, type ChangedFile, type FileDiff } from "../../src/git/working-tree.js";
-import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
+import { fuzzyFilter, fuzzyMatch, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
@@ -240,6 +241,34 @@ describe("filterWorkspaceEntries", () => {
     const filtered = filterWorkspaceEntries(many, "mod12/f1", 50);
     expect(filtered).toHaveLength(50);
     expect(filtered.every((entry) => fuzzyScore("mod12/f1", entry.path) !== null)).toBe(true);
+  });
+
+  it("ranks basename matches ahead of shallow path-only matches and boosts dirty paths before top-k cutoff", () => {
+    const candidates: WorkspaceEntry[] = [
+      { path: "app-docs/readme.md", isDir: false },
+      { path: "src/app/index.ts", isDir: false },
+      { path: "src/ui/App.tsx", isDir: false },
+    ];
+    expect(filterWorkspaceEntries(candidates, "app").map((e) => e.path)[0]).toBe("src/ui/App.tsx");
+
+    const manySame = Array.from({ length: 40 }, (_, i) => ({
+      path: `pkg/dir-${String(i).padStart(2, "0")}/item.ts`,
+      isDir: false,
+    }));
+    const dirty = new Set(["pkg/dir-35/item.ts"]);
+    const top5 = filterWorkspaceEntries(manySame, "item", 5, { dirtyPaths: dirty });
+    expect(top5).toHaveLength(5);
+    expect(top5[0]?.path).toBe("pkg/dir-35/item.ts");
+
+    const emptyTop = filterWorkspaceEntries(manySame, "", 3, { dirtyPaths: dirty });
+    expect(emptyTop[0]?.path).toBe("pkg/dir-35/item.ts");
+
+    const normalized = normalizeDirtyPathsForWorkspace(
+      "/repo",
+      [{ path: "packages/cli/src/App.tsx" }, { path: "other/file.ts" }],
+      "/repo/packages/cli",
+    );
+    expect(Array.from(normalized)).toEqual(["src/App.tsx"]);
   });
 });
 
@@ -1252,6 +1281,25 @@ describe("fuzzyScore", () => {
 
   it("sizes scoring rows for lowercase expansions", () => {
     expect(fuzzyScore("x", "İx")).toBeGreaterThan(fuzzyScore("x", "abcx")!);
+  });
+
+  it("exposes matching character indices in fuzzyMatch with scores matching fuzzyScore", () => {
+    expect(fuzzyMatch("", "abc")).toEqual({ score: 0, indices: [] });
+    expect(fuzzyMatch("xyz", "abc")).toBeNull();
+
+    for (const [query, candidate, expectedIndices] of [
+      ["app", "app", [0, 1, 2]],
+      ["app", "app.tsx", [0, 1, 2]],
+      ["x", "src/ui/x.ts", [7]],
+      ["app", "src/ui/App.tsx", [7, 8, 9]],
+      ["sat", "src/ui/App.tsx", [0, 7, 11]],
+      ["x", "İx", [1]],
+    ] as const) {
+      const result = fuzzyMatch(query, candidate);
+      expect(result, `${query} in ${candidate}`).not.toBeNull();
+      expect(result!.score).toBe(fuzzyScore(query, candidate));
+      expect(result!.indices).toEqual(expectedIndices);
+    }
   });
 });
 
