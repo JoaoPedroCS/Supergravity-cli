@@ -33,7 +33,7 @@ import {
 } from "../../src/ui/prompt-wrap.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { cellWidth } from "../../src/ui/text-layout.js";
-import { formatHistorySearchLine } from "../../src/ui/use-history-search.js";
+import { filterHistoryMatches, formatHistorySearchLine } from "../../src/ui/use-history-search.js";
 
 const ESC = "\u001b";
 const UP = "\u001b[A";
@@ -1418,6 +1418,15 @@ describe("PromptInput Ctrl+R reverse search", () => {
       null,
       ["fix login bug"],
     ],
+    ["fuzzy query finds noncontiguous history match", ["wip", CTRL_R, "flb", "\r", "\r"], null, ["fix login bug"]],
+    ["Ctrl+S wraps from first match to oldest match", [CTRL_R, "fix", CTRL_S], /fix footer alignment.*\(2\/2\)/, null],
+    [
+      "Down arrow wraps from first match to oldest match",
+      [CTRL_R, "fix", DOWN],
+      /fix footer alignment.*\(2\/2\)/,
+      null,
+    ],
+    ["Ctrl+S with zero matches is a safe no-op", [CTRL_R, "zzz", CTRL_S, DOWN], /\(no match\)/, null],
   ];
 
   it.each(ROWS)("%s", async (_name, keys, frame, submitted) => {
@@ -2162,6 +2171,36 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     expect(formatHistorySearchLine("a.b", "xa.b", 1, 1, 80).matched).toBe("a.b");
   });
 
+  it("budgets suffix first in formatHistorySearchLine, keeps cursor visible, and highlights noncontiguous matches strictly within preview", () => {
+    const longMatch = `fix login bug ${"details ".repeat(20)}`;
+    const narrow = formatHistorySearchLine("fix", longMatch, 1, 4, 40);
+    const fullText = `${narrow.head}${narrow.before}${narrow.matched}${narrow.after}`;
+    expect(fullText).toContain("(1/4)");
+    expect(cellWidth(fullText)).toBeLessThanOrEqual(38);
+
+    const longQuery = formatHistorySearchLine("q".repeat(50), "some match", 2, 5, 36);
+    const longQueryText = `${longQuery.head}${longQuery.before}${longQuery.matched}${longQuery.after}`;
+    expect(longQueryText).toContain("(2/5)");
+    expect(cellWidth(longQueryText)).toBeLessThanOrEqual(34);
+
+    const noMatch = formatHistorySearchLine("q".repeat(50), null, 0, 0, 24);
+    const noMatchText = `${noMatch.head}${noMatch.before}${noMatch.matched}${noMatch.after}`;
+    expect(noMatchText).toContain("(no match)");
+    expect(cellWidth(noMatchText)).toBeLessThanOrEqual(22);
+
+    const tiny = formatHistorySearchLine("abc", "abcdef", 1, 2, 6);
+    expect(cellWidth(`${tiny.head}${tiny.before}${tiny.matched}${tiny.after}`)).toBeLessThanOrEqual(4);
+
+    const fuzzy = formatHistorySearchLine("flb", "fix login bug", 1, 2, 80, 1);
+    expect(fuzzy.headAtCursor).toBe("l");
+    const highlighted = fuzzy.previewSegments.filter((s) => s.matched).map((s) => s.text);
+    expect(highlighted).toEqual(["f", "l", "b"]);
+    expect(fuzzy.suffix).toBe(" (1/2)");
+
+    expect(filterHistoryMatches(["fix old", "fix new", "add theme", "fix old"], "fix")).toEqual(["fix old", "fix new"]);
+    expect(filterHistoryMatches(["fix login bug", "add dark theme"], "flb")).toEqual(["fix login bug"]);
+  });
+
   it("Ctrl+R steps once per press even when two presses arrive before a render", async () => {
     const { instance, type } = await renderInput({ historyEntries: ["one x", "two x", "three x"] });
 
@@ -2171,7 +2210,7 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
       instance.stdin.write("\x12");
       instance.stdin.write("\x12");
     });
-    expect(instance.lastFrame() ?? "").toContain("one x");
+    expect(instance.lastFrame() ?? "").toContain("three x (3/3)");
   });
 
   it("Ctrl+R steps back to newer matches and accepts with a cursor motion", async () => {

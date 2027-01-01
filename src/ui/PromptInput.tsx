@@ -802,6 +802,7 @@ export const PromptInput = React.memo(function PromptInput({
         historySearch.matchPosition,
         historySearch.matchCount,
         terminalColumns,
+        historySearch.queryCursor,
       )
     : null;
 
@@ -811,12 +812,21 @@ export const PromptInput = React.memo(function PromptInput({
         <Box flexShrink={0} paddingX={1}>
           <Text wrap="truncate">
             <Text color={caretColor} bold>
-              {historySearchBar.head}
+              {historySearchBar.headBeforeCursor}
+              {historySearchBar.headAtCursor ? <Text inverse>{historySearchBar.headAtCursor}</Text> : null}
+              {historySearchBar.headAfterCursor}
             </Text>
             <Text color={historySearch.match !== null ? undefined : semantic.textMuted}>
-              {historySearchBar.before}
-              <Text bold>{historySearchBar.matched}</Text>
-              {historySearchBar.after}
+              {historySearchBar.previewSegments.map((segment, index) =>
+                segment.matched ? (
+                  <Text key={index} bold>
+                    {segment.text}
+                  </Text>
+                ) : (
+                  segment.text
+                ),
+              )}
+              {historySearchBar.suffix}
             </Text>
           </Text>
         </Box>

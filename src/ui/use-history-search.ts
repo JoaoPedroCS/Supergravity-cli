@@ -1,11 +1,29 @@
 import { useMemo, useRef } from "react";
 import type { Key } from "ink";
+import { fuzzyFilter } from "../util/fuzzy.js";
 import { prevGraphemeBoundary, type DraftSnapshot } from "./prompt-editing.js";
-import { truncateCells } from "./text-layout.js";
+import { cellWidth, graphemes, truncateCells } from "./text-layout.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
-import { useSingleLineInput } from "./use-single-line-input.js";
+import { splitSingleLineCursor, useSingleLineInput } from "./use-single-line-input.js";
 
 export type SavedHistoryDraft = DraftSnapshot;
+
+export interface HistorySearchPreviewSegment {
+  text: string;
+  matched: boolean;
+}
+
+export interface FormattedHistorySearchLine {
+  head: string;
+  headBeforeCursor: string;
+  headAtCursor: string;
+  headAfterCursor: string;
+  previewSegments: readonly HistorySearchPreviewSegment[];
+  suffix: string;
+  before: string;
+  matched: string;
+  after: string;
+}
 
 export interface HistorySearchController {
   active: boolean;
@@ -29,20 +47,182 @@ export interface UseHistorySearchOptions {
 }
 
 export function filterHistoryMatches(entries: readonly string[], query: string): string[] {
-  const needle = query.toLowerCase();
   const seen = new Set<string>();
-  const matches: string[] = [];
-  for (let i = entries.length - 1; i >= 0; i--) {
+  const deduped: string[] = [];
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
     const text = entries[i]!;
-    if (seen.has(text)) {
-      continue;
-    }
-    if (needle.length === 0 || text.toLowerCase().includes(needle)) {
+    if (!seen.has(text)) {
       seen.add(text);
-      matches.push(text);
+      deduped.push(text);
     }
   }
-  return matches;
+  if (query.length === 0) {
+    return deduped;
+  }
+  return fuzzyFilter(deduped, query, (entry) => entry);
+}
+
+const HEAD_LEAD = "reverse-i-search `";
+const HEAD_TAIL = "`: ";
+const BOUNDARY_CHARS = new Set(["/", "-", "_", ".", " "]);
+
+function isPreviewBoundary(parts: readonly string[], index: number): boolean {
+  if (index === 0) return true;
+  const prev = parts[index - 1]!;
+  if (BOUNDARY_CHARS.has(prev)) return true;
+  const curr = parts[index]!;
+  return prev >= "a" && prev <= "z" && curr >= "A" && curr <= "Z";
+}
+
+function canFinishSubsequence(
+  previewLower: readonly string[],
+  queryLower: readonly string[],
+  fromPreview: number,
+  fromQuery: number,
+): boolean {
+  let pos = fromPreview;
+  for (let qi = fromQuery; qi < queryLower.length; qi += 1) {
+    const target = queryLower[qi]!;
+    let found = -1;
+    for (let pi = pos; pi < previewLower.length; pi += 1) {
+      if (previewLower[pi] === target) {
+        found = pi;
+        break;
+      }
+    }
+    if (found === -1) return false;
+    pos = found + 1;
+  }
+  return true;
+}
+
+function buildPreviewHighlights(
+  preview: string,
+  query: string,
+  truncated: boolean,
+): { segments: HistorySearchPreviewSegment[]; before: string; matched: string; after: string } {
+  if (preview.length === 0 || query.length === 0) {
+    return {
+      segments: preview.length > 0 ? [{ text: preview, matched: false }] : [],
+      before: preview,
+      matched: "",
+      after: "",
+    };
+  }
+  const searchable = truncated && preview.endsWith("…") ? preview.slice(0, -1) : preview;
+  const ellipsis = truncated && preview.endsWith("…") ? "…" : "";
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const contiguous = new RegExp(escaped, "iu").exec(searchable);
+  if (contiguous && contiguous[0].length > 0) {
+    const start = contiguous.index;
+    const end = start + contiguous[0].length;
+    const before = searchable.slice(0, start);
+    const matched = searchable.slice(start, end);
+    const after = searchable.slice(end) + ellipsis;
+    const segments: HistorySearchPreviewSegment[] = [];
+    if (before.length > 0) segments.push({ text: before, matched: false });
+    segments.push({ text: matched, matched: true });
+    if (after.length > 0) segments.push({ text: after, matched: false });
+    return { segments, before, matched, after };
+  }
+
+  const previewParts = graphemes(searchable);
+  const queryParts = graphemes(query);
+  const previewLower = previewParts.map((part) => part.toLowerCase());
+  const queryLower = queryParts.map((part) => part.toLowerCase());
+  const matchedIndices = new Set<number>();
+  let pos = 0;
+  for (let qi = 0; qi < queryLower.length; qi += 1) {
+    const target = queryLower[qi]!;
+    let boundaryHit = -1;
+    let firstHit = -1;
+    for (let pi = pos; pi < previewLower.length; pi += 1) {
+      if (previewLower[pi] !== target) continue;
+      if (firstHit === -1) firstHit = pi;
+      if (isPreviewBoundary(previewParts, pi) && canFinishSubsequence(previewLower, queryLower, pi + 1, qi + 1)) {
+        boundaryHit = pi;
+        break;
+      }
+    }
+    const chosen = boundaryHit !== -1 ? boundaryHit : firstHit;
+    if (chosen === -1) {
+      if (!truncated) {
+        return {
+          segments: [{ text: preview, matched: false }],
+          before: preview,
+          matched: "",
+          after: "",
+        };
+      }
+      break;
+    }
+    matchedIndices.add(chosen);
+    pos = chosen + 1;
+  }
+
+  if (matchedIndices.size === 0) {
+    return {
+      segments: [{ text: preview, matched: false }],
+      before: preview,
+      matched: "",
+      after: "",
+    };
+  }
+
+  const segments: HistorySearchPreviewSegment[] = [];
+  for (let i = 0; i < previewParts.length; i += 1) {
+    const matched = matchedIndices.has(i);
+    const part = previewParts[i]!;
+    const last = segments[segments.length - 1];
+    if (last && last.matched === matched) {
+      last.text += part;
+    } else {
+      segments.push({ text: part, matched });
+    }
+  }
+  if (ellipsis.length > 0) {
+    const last = segments[segments.length - 1];
+    if (last && !last.matched) last.text += ellipsis;
+    else segments.push({ text: ellipsis, matched: false });
+  }
+  const firstMatchIdx = segments.findIndex((seg) => seg.matched);
+  const before = segments
+    .slice(0, firstMatchIdx)
+    .map((s) => s.text)
+    .join("");
+  const matched = segments[firstMatchIdx]?.text ?? "";
+  const after = segments
+    .slice(firstMatchIdx + 1)
+    .map((s) => s.text)
+    .join("");
+  return { segments, before, matched, after };
+}
+
+function fitQueryForWidth(query: string, cursor: number, maxWidth: number): { shown: string; cursor: number } {
+  if (cellWidth(query) <= maxWidth) {
+    return { shown: query, cursor };
+  }
+  if (maxWidth <= 1) {
+    return { shown: maxWidth === 1 ? "…" : "", cursor: 0 };
+  }
+  const clamped = Math.max(0, Math.min(cursor, query.length));
+  const prefix = query.slice(0, clamped);
+  if (cellWidth(prefix) < maxWidth) {
+    const shown = truncateCells(query, maxWidth);
+    return { shown, cursor: Math.min(clamped, shown.length) };
+  }
+  const budget = maxWidth - 1;
+  const parts = graphemes(prefix);
+  let tail = "";
+  let used = 0;
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const w = cellWidth(parts[i]!);
+    if (used + w > budget) break;
+    tail = parts[i]! + tail;
+    used += w;
+  }
+  const shown = `…${tail}`;
+  return { shown, cursor: shown.length };
 }
 
 export function formatHistorySearchLine(
@@ -51,25 +231,85 @@ export function formatHistorySearchLine(
   matchPosition: number,
   matchCount: number,
   columns: number,
-): { head: string; before: string; matched: string; after: string } {
-  const suffix = matchCount > 0 ? ` (${matchPosition}/${matchCount})` : " (no match)";
-  const prefix = `reverse-i-search \`${query}\`: `;
-  const preview = match ? match.replace(/\n/g, " ↵ ") : "";
-  const innerWidth = Math.max(8, columns - 2);
-  const full = truncateCells(`${prefix}${preview}${suffix}`, innerWidth);
-  const prefixLen = Math.min(prefix.length, full.length);
-  const rest = full.slice(prefixLen);
-  const found =
-    query.length > 0
-      ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(rest.slice(0, preview.length))
-      : null;
-  const start = found ? found.index : -1;
-  const end = found ? found.index + found[0].length : 0;
+  queryCursor = query.length,
+): FormattedHistorySearchLine {
+  const innerWidth = Math.max(1, columns - 2);
+  const rawSuffix = matchCount > 0 ? ` (${matchPosition}/${matchCount})` : " (no match)";
+  const suffixWidth = cellWidth(rawSuffix);
+  if (suffixWidth > innerWidth) {
+    const clippedSuffix = truncateCells(rawSuffix, innerWidth);
+    return {
+      head: "",
+      headBeforeCursor: "",
+      headAtCursor: "",
+      headAfterCursor: "",
+      previewSegments: [],
+      suffix: clippedSuffix,
+      before: "",
+      matched: "",
+      after: clippedSuffix,
+    };
+  }
+
+  const remaining = innerWidth - suffixWidth;
+  const leadWidth = cellWidth(HEAD_LEAD);
+  const tailWidth = cellWidth(HEAD_TAIL);
+  const fullHead = `${HEAD_LEAD}${query}${HEAD_TAIL}`;
+
+  let head = "";
+  let headBeforeCursor = "";
+  let headAtCursor = "";
+  let headAfterCursor = "";
+  let previewBudget = 0;
+
+  if (cellWidth(fullHead) <= remaining) {
+    head = fullHead;
+    const parts = splitSingleLineCursor(query, queryCursor);
+    if (parts.atEnd) {
+      headBeforeCursor = `${HEAD_LEAD}${query}`;
+      headAtCursor = "`";
+      headAfterCursor = ": ";
+    } else {
+      headBeforeCursor = `${HEAD_LEAD}${parts.before}`;
+      headAtCursor = parts.atCursor;
+      headAfterCursor = `${parts.after}${HEAD_TAIL}`;
+    }
+    previewBudget = remaining - cellWidth(fullHead);
+  } else if (leadWidth + tailWidth < remaining) {
+    const fitted = fitQueryForWidth(query, queryCursor, remaining - leadWidth - tailWidth);
+    head = `${HEAD_LEAD}${fitted.shown}${HEAD_TAIL}`;
+    const parts = splitSingleLineCursor(fitted.shown, fitted.cursor);
+    if (parts.atEnd) {
+      headBeforeCursor = `${HEAD_LEAD}${fitted.shown}`;
+      headAtCursor = "`";
+      headAfterCursor = ": ";
+    } else {
+      headBeforeCursor = `${HEAD_LEAD}${parts.before}`;
+      headAtCursor = parts.atCursor;
+      headAfterCursor = `${parts.after}${HEAD_TAIL}`;
+    }
+    previewBudget = Math.max(0, remaining - cellWidth(head));
+  } else {
+    head = truncateCells(fullHead, remaining);
+    headBeforeCursor = head;
+    previewBudget = 0;
+  }
+
+  const rawPreview = match ? match.replace(/\n/g, " ↵ ") : "";
+  const shownPreview = previewBudget > 0 ? truncateCells(rawPreview, previewBudget) : "";
+  const truncated = shownPreview !== rawPreview;
+  const highlighted = buildPreviewHighlights(shownPreview, query, truncated);
+
   return {
-    head: full.slice(0, prefixLen),
-    before: start === -1 ? rest : rest.slice(0, start),
-    matched: start === -1 ? "" : rest.slice(start, end),
-    after: start === -1 ? "" : rest.slice(end),
+    head,
+    headBeforeCursor,
+    headAtCursor,
+    headAfterCursor,
+    previewSegments: highlighted.segments,
+    suffix: rawSuffix,
+    before: highlighted.before,
+    matched: highlighted.matched,
+    after: `${highlighted.after}${rawSuffix}`,
   };
 }
 
@@ -157,7 +397,9 @@ export function useHistorySearch({ entries, onAccept, onCancel }: UseHistorySear
     }
     if ((plainCtrl && input === "s") || key.downArrow) {
       const count = currentMatches().length;
-      setMatchIndex((prev) => Math.max(0, Math.min(prev, count - 1) - 1));
+      if (count > 0) {
+        setMatchIndex((prev) => (Math.min(prev, count - 1) - 1 + count) % count);
+      }
       return true;
     }
     if (!key.ctrl && !key.meta && input) {
