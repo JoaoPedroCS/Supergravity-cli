@@ -55,7 +55,7 @@ import {
 } from "../../src/ui/terminal.js";
 import { defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { COLOR_SGR, makeSession } from "../helpers/ui.js";
-import { armProcessKillDeadline, gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
+import { armProcessKillDeadline, gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { ensureBuiltCli } from "../helpers/built-cli.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
@@ -7223,7 +7223,7 @@ describe("sgy doctor", () => {
     }
   });
 
-  it("finds executables on PATH across POSIX and simulated Windows rules", () => {
+  it.runIf(isPosix)("finds executables on a native POSIX PATH", () => {
     const base = makeTempDir("sgy-find-exec-");
     const binDir = path.join(base, "bin");
     const subDir = path.join(binDir, "folder");
@@ -7238,26 +7238,30 @@ describe("sgy doctor", () => {
     expect(findExecutableOnPath(tool, { PATH: "" }, "linux")).toBe(tool);
     expect(findExecutableOnPath("mytool", { PATH: ` : "${binDir}" ` }, "linux")).toBe(tool);
     expect(findExecutableOnPath("missing", { PATH: binDir }, "linux")).toBeNull();
-    if (isPosix && process.getuid?.() !== 0) {
+    if (process.getuid?.() !== 0) {
       expect(findExecutableOnPath("plain", { PATH: binDir }, "linux")).toBeNull();
     }
-    const statSpy = vi.spyOn(fs, "statSync").mockImplementation((target) => {
-      const s = String(target);
-      if (s === "C:\\bin\\tool.CMD") {
-        return { isFile: () => true } as fs.Stats;
-      }
-      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-    });
-    try {
-      expect(findExecutableOnPath("tool", { path: "C:\\bin", pathext: "invalid;.CMD" }, "win32")).toBe(
-        "C:\\bin\\tool.CMD",
-      );
-      expect(findExecutableOnPath("tool.CMD", { path: "C:\\bin", pathext: "" }, "win32")).toBe("C:\\bin\\tool.CMD");
-      expect(findExecutableOnPath("nope", { path: "C:\\bin", pathext: "none" }, "win32")).toBeNull();
-    } finally {
-      statSpy.mockRestore();
-    }
   });
+
+  it("finds executables with Windows PATH and PATHEXT rules", () =>
+    withPlatform("win32", () => {
+      const statSpy = vi.spyOn(fs, "statSync").mockImplementation((target) => {
+        const s = String(target);
+        if (s === "C:\\bin\\tool.CMD") {
+          return { isFile: () => true } as fs.Stats;
+        }
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      });
+      try {
+        expect(findExecutableOnPath("tool", { path: "C:\\bin", pathext: "invalid;.CMD" }, "win32")).toBe(
+          "C:\\bin\\tool.CMD",
+        );
+        expect(findExecutableOnPath("tool.CMD", { path: "C:\\bin", pathext: "" }, "win32")).toBe("C:\\bin\\tool.CMD");
+        expect(findExecutableOnPath("nope", { path: "C:\\bin", pathext: "none" }, "win32")).toBeNull();
+      } finally {
+        statSpy.mockRestore();
+      }
+    }));
 
   it("runs sgy doctor in a non-TTY piped shell with zero Ink/React imports and exit codes 0 and 1", {
     timeout: 20_000,

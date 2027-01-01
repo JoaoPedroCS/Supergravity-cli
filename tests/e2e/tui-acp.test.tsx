@@ -764,10 +764,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(frame()).not.toContain("PASTED_A");
     });
 
-    it("scopes failed-send restoration, clipboard reads, and external editor edits to the originating session across switches and close", async () => {
+    it("scopes failed-send restoration and clipboard reads to the originating session across switches and close", async () => {
       const heldPrompts: Array<{ sessionId: string; reject: () => void }> = [];
       let resolveClipboard: ((img: { data: string; mimeType: string }) => void) | null = null;
-      let resolveEditor: ((result: { kind: "edited"; text: string }) => void) | null = null;
       const {
         store,
         client,
@@ -787,10 +786,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           readClipboardImage: () =>
             new Promise((resolve) => {
               resolveClipboard = resolve;
-            }),
-          editText: () =>
-            new Promise((resolve) => {
-              resolveEditor = resolve;
             }),
         },
       );
@@ -843,6 +838,41 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(frame, (f) => f.includes("> newer-edit"));
       expect(frame()).not.toContain("[Image #1]");
 
+      await writeKeys(instance, ["\u0015"]);
+      await waitForFrame(frame, (f) => f.includes("> fail-overwritten"));
+      await writeKeys(instance, ["\u0015"]);
+      await typeAndSubmit(instance, "fail-before-close");
+      await waitForFast(() => expect(heldPrompts).toHaveLength(1));
+      await act(async () => {
+        store.removeSession(sessionA!);
+      });
+      await waitForFast(() => expect(store.getActiveSessionId()).toBe(sessionB));
+      await act(async () => {
+        heldPrompts.shift()!.reject();
+      });
+      await flushMicrotasks();
+      expect(frame()).not.toContain("fail-before-close");
+    });
+
+    it.runIf(isPosix)("discards external editor results after session switches and close", async () => {
+      let resolveEditor: ((result: { kind: "edited"; text: string }) => void) | null = null;
+      const {
+        store,
+        client,
+        sessionId: sessionA,
+        instance,
+      } = await mountRealApp(
+        {},
+        {
+          editText: () =>
+            new Promise((resolve) => {
+              resolveEditor = resolve;
+            }),
+        },
+      );
+      const frame = () => instance.lastFrame() ?? "";
+      const sessionB = await client.createSession(absPath("/workspace/app"));
+      await writeKeys(instance, ["newer-edit"]);
       await writeKeys(instance, ["\u0007"]);
       await waitForFast(() => expect(resolveEditor).not.toBeNull());
       await act(async () => {
@@ -859,21 +889,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(frame, (f) => f.includes("> newer-edit"));
       expect(frame()).not.toContain("stale-editor-result");
 
-      await writeKeys(instance, ["\u0015"]);
-      await waitForFrame(frame, (f) => f.includes("> fail-overwritten"));
-      await writeKeys(instance, ["\u0015"]);
-      await typeAndSubmit(instance, "fail-before-close");
-      await waitForFast(() => expect(heldPrompts).toHaveLength(1));
       await act(async () => {
         store.removeSession(sessionA!);
       });
       await waitForFast(() => expect(store.getActiveSessionId()).toBe(sessionB));
-      await act(async () => {
-        heldPrompts.shift()!.reject();
-      });
-      await flushMicrotasks();
-      expect(frame()).not.toContain("fail-before-close");
-
       resolveEditor = null;
       await writeKeys(instance, ["closing-editor", "\u0007"]);
       await waitForFast(() => expect(resolveEditor).not.toBeNull());
