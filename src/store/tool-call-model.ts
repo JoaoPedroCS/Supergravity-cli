@@ -716,3 +716,39 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
     ...(existing?.interrupted ? { interrupted: true } : {}),
   };
 }
+
+export const OUTPUT_LOSS_TEXT = "… (output too long: middle not kept)";
+export const COMMAND_LOSS_TEXT = "… (command too long: middle not kept)";
+
+export interface OutputSource {
+  text: string;
+  cut?: number;
+  sanitized?: boolean;
+}
+
+function rawOutputSource(toolCall: ToolCallRecord): OutputSource | null {
+  if (toolCall.outputText !== undefined) {
+    if (toolCall.outputTextCut === undefined && !toolCall.outputText.trim()) return null;
+    return toolCall.outputTextCut !== undefined
+      ? { text: toolCall.outputText, cut: toolCall.outputTextCut, sanitized: true }
+      : { text: toolCall.outputText, sanitized: true };
+  }
+  const raw = toolCall.rawOutput;
+  if (typeof raw !== "object" || raw === null) return null;
+  const output = (raw as { output?: unknown }).output;
+  if (typeof output !== "string") return null;
+  const bounded = boundToolOutputText(output);
+  if (!bounded) return null;
+  return bounded.cut !== undefined
+    ? { text: bounded.text, cut: bounded.cut, sanitized: true }
+    : { text: bounded.text, sanitized: true };
+}
+
+export function toolCallOutputSource(toolCall: ToolCallRecord, allowFallback = true): OutputSource | null {
+  const raw = rawOutputSource(toolCall);
+  if (raw !== null && (raw.cut === undefined || raw.text.trim().length > 0)) return raw;
+  if (!allowFallback) return raw;
+  const result = toolCall.resultText;
+  if (result === undefined || (toolCall.resultTextCut === undefined && !result.trim())) return raw;
+  return toolCall.resultTextCut !== undefined ? { text: result, cut: toolCall.resultTextCut } : { text: result };
+}

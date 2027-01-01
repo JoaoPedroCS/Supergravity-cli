@@ -8,12 +8,20 @@ import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import type { SessionId } from "../../src/domain/ids.js";
 import { parseSessionId } from "../../src/domain/ids.js";
 import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/ask-question.js";
+import { completedBreakdown, contextBreakdown } from "../../src/store/context-breakdown.js";
 import { createInMemorySessionMetaStore, createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { sessionViolation } from "../../src/store/session-invariants.js";
 import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
 import { FIRST_PROMPT_TITLE_MAX_CHARS, resolveSessionDisplayTitle } from "../../src/store/session-title.js";
 import { mapStatusToBadge } from "../../src/store/session-transitions.js";
 import { SESSION_UPDATE_HANDLERS } from "../../src/store/session-updates.js";
+import { parseToolCall } from "../../src/store/tool-call-model.js";
+import {
+  exportTranscriptHtml,
+  exportTranscriptJson,
+  exportTranscriptMarkdown,
+  writeTranscript,
+} from "../../src/store/transcript-export.js";
 import type {
   PendingPermission,
   SessionState,
@@ -32,13 +40,72 @@ import {
   terminalTextArb,
 } from "../helpers/terminal-text-arb.js";
 
-import {
-  exportTranscriptMarkdown,
-  exportTranscriptJson,
-  exportTranscriptHtml,
-  writeTranscript,
-} from "../../src/store/transcript-export.js";
-import { contextBreakdown } from "../../src/store/context-breakdown.js";
+it.each([true, false])("exports retained tool blocks in order with loss markers (raw output %s)", (raw) => {
+  const session = makeSession("large");
+  const newText = "kept-line\x1b[31m\n" + ("d".repeat(239) + "\n").repeat(300);
+  const output = "start" + "x".repeat(66000) + "end";
+  const tool = parseToolCall({
+    toolCallId: "t",
+    name: "execute",
+    rawInput: { command: output },
+    rawOutput: { output: raw ? output : " " },
+    content: [
+      { type: "diff", path: "file", newText },
+      { type: "content", content: { type: "text", text: "fallback" + output } },
+    ],
+  });
+  const diff = tool.diffs![0]!.precomputed!;
+  expect(diff.omittedOps).toBeGreaterThan(0);
+  session.entries = [
+    assistantEntry({
+      text: "firstsecond",
+      blocks: [
+        { kind: "text", text: "first" },
+        { kind: "tool_call", toolCallId: "t" },
+        { kind: "text", text: "second" },
+        { kind: "tool_call", toolCallId: "t" },
+      ],
+      toolCalls: [tool],
+    }),
+  ];
+  expect(contextBreakdown(session)).toMatchObject({
+    diff: "kept-line".length + (diff.ops.length - 1) * 239,
+    tool: (raw ? tool.outputText : tool.resultText)!.length,
+  });
+  for (const format of [exportTranscriptHtml, exportTranscriptJson, exportTranscriptMarkdown]) {
+    const result = format(session);
+    expect(result.match(/kept-line/g)).toHaveLength(1);
+    expect(result.indexOf("first")).toBeLessThan(result.indexOf("kept-line"));
+    expect(result.indexOf("second")).toBeGreaterThan(result.indexOf("kept-line"));
+    expect(result.includes("31m")).toBe(false);
+    expect(result.includes("fallback")).toBe(!raw);
+    expect(result.match(/middle not kept/g)).toHaveLength(2);
+    expect(result.includes(String(diff.omittedOps))).toBe(true);
+  }
+});
+
+it("reuses completed counts across streaming chunks and resets on transcript replacement", () => {
+  const history = assistantEntry({ id: "old", text: "old" });
+  const read = vi.fn(() => history.text);
+  const entries = [
+    {
+      ...history,
+      get text() {
+        return read();
+      },
+    },
+    assistantEntry({ id: "live", text: "stale" }),
+  ];
+  const completed = completedBreakdown(entries, "live");
+  expect(read).toHaveBeenCalledTimes(1);
+  for (const text of ["a", "ab", "abc"]) {
+    const activeTurn = assistantEntry({ id: "live", text });
+    expect(contextBreakdown({ entries, activeTurn }, completed).reply).toBe(3 + text.length);
+  }
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(contextBreakdown({ entries: [], activeTurn: null }).reply).toBe(0);
+});
+
 it("exports only visible text and counts an active reply once", async () => {
   const session = makeSession("s");
   expect(contextBreakdown(session).reply).toBe(0);

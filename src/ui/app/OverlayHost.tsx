@@ -1,4 +1,4 @@
-import { formatContextBreakdown } from "../../store/context-breakdown.js";
+import { completedBreakdown, formatContextBreakdown } from "../../store/context-breakdown.js";
 import { isSessionBusy } from "../../store/session-transitions.js";
 import { isAdvertisedCommand } from "../slash-commands.js";
 import React from "react";
@@ -460,7 +460,13 @@ function ContextPanelOverlay({
   onClose: () => void;
 }): React.JSX.Element {
   const transcript = useActiveSessionTranscript(store);
-  const estimate = React.useMemo(() => (transcript ? formatContextBreakdown(transcript) : undefined), [transcript]);
+  const entries = transcript?.entries;
+  const active = transcript?.activeTurn ?? null;
+  const completed = React.useMemo(() => entries && completedBreakdown(entries, active?.id), [entries, active?.id]);
+  const estimate = React.useMemo(
+    () => (transcript ? formatContextBreakdown(transcript, completed) : undefined),
+    [completed, transcript],
+  );
   const usage = useActiveSessionUsage(store);
   const fullSession = React.useMemo(
     () => ({
