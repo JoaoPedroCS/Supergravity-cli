@@ -122,8 +122,12 @@ export function HelpOverlay({
 
   const previousStartRef = useRef(0);
   const consumedRef = useRef(false);
+  const lastInstanceKeyRef = useRef(instanceKey);
   useLayoutEffect(() => {
-    consumedRef.current = false;
+    if (!Object.is(lastInstanceKeyRef.current, instanceKey)) {
+      lastInstanceKeyRef.current = instanceKey;
+      consumedRef.current = false;
+    }
   }, [instanceKey]);
   const fitted = fitPaletteWindow(filteredItems, nav.selectedIndex, previousStartRef.current, bodyBudget);
   useLayoutEffect(() => {

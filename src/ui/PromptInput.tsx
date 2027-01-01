@@ -612,7 +612,8 @@ export const PromptInput = React.memo(function PromptInput({
     if (stashRef.current?.ephemeral) stashRef.current = null;
     resetEditState();
     if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
-    const attachments = images.length > 0 ? { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) } : undefined;
+    const attachments =
+      images.length > 0 ? { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) } : undefined;
     if (onSubmitDraft) {
       onSubmitDraft({ text, ...(attachments ? { attachments } : {}), snapshot, force });
     } else if (attachments) {

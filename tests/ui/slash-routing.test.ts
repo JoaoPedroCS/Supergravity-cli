@@ -1118,9 +1118,11 @@ describe("slash menu ranking and aliases", () => {
       { name: "", description: "empty" },
       { name: "valid-skill", description: "Real skill" },
     ];
-    expect(buildSlashSuggestions("", malformed).filter((s) => s.group !== "supergravity").map((s) => s.name)).toEqual([
-      "valid-skill",
-    ]);
+    expect(
+      buildSlashSuggestions("", malformed)
+        .filter((s) => s.group !== "supergravity")
+        .map((s) => s.name),
+    ).toEqual(["valid-skill"]);
     expect(buildSkillSuggestions("", malformed).map((s) => s.name)).toEqual(["valid-skill"]);
     expect(
       buildHelpItems(malformed)

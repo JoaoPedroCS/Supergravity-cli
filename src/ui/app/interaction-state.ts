@@ -195,9 +195,7 @@ export function isSearchActiveForFacts(
   return search.sessionId === facts.sessionId;
 }
 
-function canFocusQueue(
-  facts: Pick<InteractionFacts, "sessionId" | "activeQueueLength" | "queueVisible">,
-): boolean {
+function canFocusQueue(facts: Pick<InteractionFacts, "sessionId" | "activeQueueLength" | "queueVisible">): boolean {
   return facts.sessionId !== null && (facts.activeQueueLength ?? 0) > 0 && facts.queueVisible !== false;
 }
 

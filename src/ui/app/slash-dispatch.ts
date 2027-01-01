@@ -611,7 +611,9 @@ const doctorHandler: SessionlessSlashHandler = (ctx, args) => {
   const initiatedFromAgents = initiatingSessionId === null && ctx.readOverlayKind?.() === "sessions";
   const isTargetStillActive = (): boolean => {
     if (initiatingSessionId !== null) {
-      return Boolean(ctx.store.getSession(initiatingSessionId)) && ctx.store.getActiveSessionId() === initiatingSessionId;
+      return (
+        Boolean(ctx.store.getSession(initiatingSessionId)) && ctx.store.getActiveSessionId() === initiatingSessionId
+      );
     }
     if (initiatedFromAgents) {
       return ctx.readOverlayKind?.() === "sessions";
