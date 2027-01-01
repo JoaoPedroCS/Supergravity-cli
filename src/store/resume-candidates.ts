@@ -1,8 +1,8 @@
-import { stripTerminalControls } from "../util/terminal-text.js";
-import { fuzzyFilter } from "../util/fuzzy.js";
-import { resolveSessionDisplayTitle } from "./session-title.js";
-import type { SessionLocalMetaMap } from "./local-session-meta.js";
 import type { SessionId } from "../domain/ids.js";
+import { fuzzyFilter } from "../util/fuzzy.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
+import type { SessionLocalMeta, SessionLocalMetaMap } from "./local-session-meta.js";
+import { resolveSessionDisplayTitle } from "./session-title.js";
 export interface SortablePastSession {
   sessionId: string;
   cwd: string;
@@ -41,24 +41,28 @@ export function sortPastSessions<T extends SortablePastSession>(sessions: readon
     .map((entry) => entry.session);
 }
 
+export function isResumeCandidate(meta: SessionLocalMeta | undefined, archived = false) {
+  return meta?.role !== "builder" && !!meta?.archived === archived;
+}
+
 export function resumeCandidates<T extends SortablePastSession & { sessionId: SessionId }>(
   sessions: readonly T[],
   meta: SessionLocalMetaMap = {},
   archived = false,
 ) {
-  return sortPastSessions(
-    sessions.filter(({ sessionId }) => meta[sessionId]?.role !== "builder" && !!meta[sessionId]?.archived === archived),
-  ).map((session) => {
-    const local = meta[session.sessionId];
-    const display = resolveSessionDisplayTitle({ ...session, overrideTitle: local?.title ?? session.overrideTitle });
-    return {
-      session,
-      pinned: !!local?.pinned,
-      display: { ...display, text: stripTerminalControls(display.text) },
-      sanitizedCwd: stripTerminalControls(session.cwd),
-      id: stripTerminalControls(session.sessionId),
-    };
-  });
+  return sortPastSessions(sessions.filter(({ sessionId }) => isResumeCandidate(meta[sessionId], archived))).map(
+    (session) => {
+      const local = meta[session.sessionId];
+      const display = resolveSessionDisplayTitle({ ...session, overrideTitle: local?.title ?? session.overrideTitle });
+      return {
+        session,
+        pinned: !!local?.pinned,
+        display: { ...display, text: stripTerminalControls(display.text) },
+        sanitizedCwd: stripTerminalControls(session.cwd),
+        id: stripTerminalControls(session.sessionId),
+      };
+    },
+  );
 }
 export function filterResumeCandidates<T extends { display: { text: string }; sanitizedCwd: string; id: string }>(
   items: readonly T[],

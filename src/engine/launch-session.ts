@@ -2,7 +2,7 @@ import type { ListedSession } from "../acp/client.js";
 import { filterSessionsByRoot, type LaunchFolders } from "../acp/workspace.js";
 import type { SessionId, WorkspaceRoot } from "../domain/ids.js";
 import type { LocalOpenSessionsStore, PersistedOpenSession } from "../store/local-open-sessions.js";
-import { resumeCandidates, filterResumeCandidates } from "../store/resume-candidates.js";
+import { isResumeCandidate, resumeCandidates, filterResumeCandidates } from "../store/resume-candidates.js";
 import type { SessionStore } from "../store/session-store.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { errorMessage } from "../util/guards.js";
@@ -22,12 +22,15 @@ export interface PickerLaunch {
 }
 export type StartupIntent = { sessionId: SessionId; prompt: string } | PickerLaunch;
 
-export function selectResume(sessions: ListedSession[], store: SessionStore, query?: string) {
-  const rows = resumeCandidates(sessions, store.getAllLocalMeta());
+export function selectResume(sessions: ListedSession[], store: SessionStore, query?: string, root?: WorkspaceRoot) {
+  const meta = store.getAllLocalMeta();
+  const exact = query && sessions.find((session) => session.sessionId === query);
+  const candidates = exact ? [exact] : sessions;
+  const scoped = root ? filterSessionsByRoot(candidates, root) : candidates;
+  if (exact) return isResumeCandidate(meta[exact.sessionId]) ? scoped[0] : undefined;
+  const rows = resumeCandidates(scoped, meta);
   if (query === undefined) return rows[0]?.session;
   if (!query.trim()) return;
-  const exact = rows.find((row) => row.session.sessionId === query);
-  if (exact) return exact.session;
   const prefix = rows.filter((row) => row.session.sessionId.startsWith(query));
   const matches = prefix.length ? prefix : filterResumeCandidates(rows, query);
   return matches.length === 1 ? matches[0]?.session : undefined;
@@ -105,9 +108,9 @@ export async function launchSession(
   };
   if (flags.resume !== "") {
     try {
-      const rows = filterSessionsByRoot(await client.listSessions(), folders.projectRoot);
+      const rows = await client.listSessions();
       signal.throwIfAborted();
-      const row = selectResume(rows, store, flags.resume);
+      const row = selectResume(rows, store, flags.resume, folders.projectRoot);
       if (row)
         return ready(
           row.sessionId,

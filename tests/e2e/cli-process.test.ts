@@ -5258,18 +5258,22 @@ describe("bootstrapEngine lifecycle", () => {
   it.each([
     { argv: ["-c"], want: "abc" },
     { argv: ["-r", "abc"], want: "abc" },
+    { argv: ["-r", "abc"], excluded: { archived: true }, want: null },
+    { argv: ["-r", "abc"], excluded: { role: "builder" as const }, want: null },
     { argv: ["--resume", "abc-"], want: "abc-old" },
     { argv: ["-r", "ab"], want: null },
+    { argv: ["-r", "outside"], want: null },
     { argv: ["-r", "missing"], want: null },
     { argv: ["-r"], want: null },
     { argv: ["-r", "custom"], want: "abc-old" },
     { argv: ["-r", "nested"], want: "other" },
     { argv: ["-r", "failure"], want: null },
-  ])("launches $argv using scoped listed recency and saved settings", async ({ argv, want }) => {
+  ])("launches $argv using scoped listed recency and saved settings", async ({ argv, want, excluded }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-launch-"));
     tempDirs.push(dir);
     const root = wsRoot("/repo/root");
     const localMetaStore = createLocalSessionMetaStore(path.join(dir, "meta.json"));
+    if (excluded) localMetaStore.setSessionMeta(sid("abc"), excluded);
     localMetaStore.setSessionMeta(sid("abc-old"), { pinned: true, title: "custom" });
     localMetaStore.setSessionMeta(sid("builder"), { role: "builder" });
     localMetaStore.setSessionMeta(sid("archive"), { archived: true });
@@ -5283,14 +5287,21 @@ describe("bootstrapEngine lifecycle", () => {
     const server = new FakeAgyServer({
       onSessionList: (msg, child) =>
         child.respond(msg.id!, {
-          sessions: ["outside", "archive", "builder", "other", "abc-old", "abc", "failure", "bad\nid"].map(
-            (sessionId, index) => ({
-              sessionId,
-              cwd: sessionId === "outside" ? "/other" : sessionId === "other" ? "/repo/root/nested" : "/repo/root",
-              updatedAt:
-                index < 3 || index === 7 ? "2026-05-01" : sessionId === "abc-old" ? "2025-01-01" : "2026-01-01",
-            }),
-          ),
+          sessions: [
+            "outside",
+            "archive",
+            "builder",
+            "other",
+            "abc-old",
+            "abc",
+            "failure",
+            "bad\nid",
+            "outside-old",
+          ].map((sessionId, index) => ({
+            sessionId,
+            cwd: sessionId === "outside" ? "/other" : sessionId === "other" ? "/repo/root/nested" : "/repo/root",
+            updatedAt: index < 3 || index === 7 ? "2026-05-01" : sessionId === "abc-old" ? "2025-01-01" : "2026-01-01",
+          })),
         }),
       onSessionLoad: (msg, child) =>
         msg.params?.sessionId === "failure"
@@ -5318,6 +5329,13 @@ describe("bootstrapEngine lifecycle", () => {
       expect(server.requests.some((r) => r.method === "session/new" || r.method === "session/prompt")).toBe(false);
       if (want) {
         expect(engine.startupWarning).toMatch(/invalid/);
+        const { formatResumeHint } = await import("../../src/ui/run-tui.js");
+        engine.store.appendSystemMessage(sid(want), "saved");
+        expect(formatResumeHint(engine.store)).toContain("-r " + want);
+        engine.store.setSessionMetaBatch(sid(want), { archived: true });
+        expect(formatResumeHint(engine.store)).toBeNull();
+        engine.store.setSessionMetaBatch(sid(want), { archived: false });
+        expect(formatResumeHint(engine.store)).toContain("-r " + want);
         expect(server.requests.find((r) => r.method === "session/load")?.params.cwd).toBe(
           want === "abc" ? "/repo/root/saved" : want === "other" ? "/repo/root/nested" : "/repo/root",
         );

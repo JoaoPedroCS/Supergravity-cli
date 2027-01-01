@@ -1,3 +1,4 @@
+import { isResumeCandidate } from "../store/resume-candidates.js";
 import React from "react";
 import { render, type Instance, type RenderOptions } from "ink";
 import { createDefaultRemoteControl, type RemoteControlRunner } from "../acp/remote-control.js";
@@ -62,11 +63,13 @@ export function formatResumeHint(store: SessionStore): string | null {
   if (!session || session.entries.length === 0) {
     return null;
   }
+  const meta = store.getSessionLocalMeta(session.sessionId);
+  if (!isResumeCandidate(meta)) return null;
   const { text } = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
     title: session.title,
     firstPrompt: session.firstPrompt,
-    overrideTitle: store.getSessionLocalMeta(session.sessionId)?.title,
+    overrideTitle: meta?.title,
   });
   const chars = Array.from(stripTerminalControls(text));
   const title =
