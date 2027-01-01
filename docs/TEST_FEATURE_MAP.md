@@ -180,7 +180,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Leading `$` skills picker (fuzzy advertised skills, Tab/Enter prefill or exact `/<name>` wire submit, empty-prompt `@`/`$`/`/` hints, `literalInput` preservation) → SR "filters advertised skills for leading $ queries"; PI "PromptInput $ skills picker and placeholder hints"; A "submits exact advertised /<name> wire text from $ skills picker"
 - `/doctor` sessionless local command (coalesced probes, stale-result drop, Agents delivery) → A "runs /doctor in sessions and sessionless view"
 - Help catalog → SR "formatHelpText"; PM "help overlay"; PM "HelpOverlay height"
-- `/diff` runs locally even when agy advertises `diff`, sends nothing; arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
+- `/diff` runs locally even when agy advertises `diff`, sends nothing; one ref pins a comparison until refresh, extra arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
+- Pinned refs, split view at 140 columns, session path filter and draft quotes → WU "pins moving refs", PM "switches split", PM "ignores a late load and quote"
 
 ## 10. Pickers and settings (owner: PM)
 - First-launch preview, Config reopening and optional hints → A "first launch"; A "reopens setup from Config"; A "toggles routine hints live"

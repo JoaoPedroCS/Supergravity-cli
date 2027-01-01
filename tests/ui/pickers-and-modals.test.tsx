@@ -4612,6 +4612,72 @@ describe("/diff overlay", () => {
     });
   };
 
+  it("switches split at 140, falls back at 139 and quotes the selected new range once", async () => {
+    const quote = vi.fn(() => true),
+      close = vi.fn();
+    const reader = readerFor(REPO);
+    const element = (columns: number) => (
+      <DiffOverlay
+        folder="/work/repo"
+        columns={columns}
+        maxHeightRows={20}
+        reader={reader}
+        onQuote={quote}
+        onClose={close}
+      />
+    );
+    const tty = await renderTty(element(140), { columns: 140, rows: 24 });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("staged-one"));
+    await press(tty, "v");
+    await waitForFrame(tty.getLastFrame, (f) => /line 1.*│.*line 1/.test(f));
+    await act(async () => tty.rerender(element(139)));
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("staged-one") && !/line 1.*│.*line 1/.test(f));
+    await press(tty, "f");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("incomplete") && f.includes("No changes"));
+    await press(tty, "f");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("staged-one"));
+    await press(tty, "n");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("hunk 2/2"));
+    await press(tty, "a");
+    await press(tty, "a");
+    expect(quote).toHaveBeenCalledExactlyOnceWith("@a.txt#L80-81");
+    expect(close).toHaveBeenCalledOnce();
+    await tty.unmount();
+  });
+
+  it("ignores a late load and quote after the owner switches", async () => {
+    let finish!: (value: FileDiff) => void;
+    const reader = {
+      ...readerFor(REPO),
+      readDiff: vi.fn(
+        () =>
+          new Promise<FileDiff>((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    };
+    const quote = vi.fn(() => true);
+    const element = (id: string) => (
+      <DiffOverlay
+        session={modelSession({ sessionId: sid(id) })}
+        folder="/work/repo"
+        columns={120}
+        maxHeightRows={20}
+        reader={reader}
+        onQuote={quote}
+        onClose={vi.fn()}
+      />
+    );
+    const tty = await renderTty(element("first"), { columns: 120, rows: 24 });
+    await vi.waitFor(() => expect(reader.readDiff).toHaveBeenCalledOnce());
+    await act(async () => tty.rerender(element("second")));
+    await act(async () => finish(DIFFS["staged:a.txt"]!));
+    await press(tty, "a");
+    expect(quote).not.toHaveBeenCalled();
+    expect(tty.getLastFrame()).not.toContain("staged-one");
+    await tty.unmount();
+  });
+
   it("moves between files, opens the staged and unstaged diffs of one file separately, jumps hunks and closes on Esc", async () => {
     const onClose = vi.fn();
     const tty = await renderTty(

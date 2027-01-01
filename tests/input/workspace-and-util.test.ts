@@ -24,7 +24,14 @@ import {
   type WorkspaceListing,
 } from "../../src/input/workspace-files.js";
 import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
-import { readFileDiff, readWorkingTreeStatus, type ChangedFile, type FileDiff } from "../../src/git/working-tree.js";
+import {
+  readRefDiffStatus,
+  readRefFileDiff,
+  readFileDiff,
+  readWorkingTreeStatus,
+  type ChangedFile,
+  type FileDiff,
+} from "../../src/git/working-tree.js";
 import { fuzzyFilter, fuzzyMatch, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
@@ -988,6 +995,24 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     git(repo, "commit", "-q", "-m", "init");
     return repo;
   };
+  it("pins moving refs, rejects option-like revisions and compares local bytes without refreshing the index", async () => {
+    const repo = repoWith();
+    git(repo, "branch", "base");
+    writeFile(repo, "a.txt", "second\n");
+    git(repo, "commit", "-qam", "second");
+    writeFile(repo, "a.txt", "local\n");
+    const index = () => fs.readFileSync(path.join(repo, ".git/index"));
+    const before = index();
+    expect(await readRefDiffStatus(repo, "--help")).toMatchObject({ kind: "error" });
+    const status = await readRefDiffStatus(repo, "base");
+    if (status.kind !== "repo" || !status.baseId) throw Error("missing base");
+    git(repo, "branch", "-f", "base", "HEAD");
+    const patch = diffText(await readRefFileDiff(repo, status.files[0]!, status.baseId));
+    expect(patch).toContain("-1");
+    expect(patch).toContain("+local");
+    expect(index()).toEqual(before);
+    expect(await readRefDiffStatus(repo, "base")).not.toMatchObject({ baseId: status.baseId });
+  });
   const append = (repo: string, rel: string, text: string) => fs.appendFileSync(path.join(repo, rel), text);
   const diffText = (diff: FileDiff): string =>
     diff.kind === "notice"

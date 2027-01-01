@@ -1,13 +1,13 @@
 import wrapAnsi from "wrap-ansi";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { SessionState, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
-import { collapseDiffOps, diffLines, type CollapsedDiffOp } from "../util/diff.js";
+import { type CollapsedDiffOp, collapseDiffOps, diffLines } from "../util/diff.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 import { isHiddenToolCall } from "./ChatEntryView.js";
-import { countCompactDiffRows } from "./permission-details.js";
-import { cellWidth, expandTabsInkCompat } from "./text-layout.js";
+import { countCompactDiffRows, type DetailSpan, sliceSpansForPieces } from "./permission-details.js";
 import { classifyToolCallCategory, fittedToolHeader, oneLine, resolveInlineDiffMaxLines } from "./ToolCallRow.js";
+import { cellWidth, expandTabsInkCompat } from "./text-layout.js";
 import {
   COMMAND_LOSS_TEXT,
   commandItems,
@@ -132,6 +132,7 @@ export function resolveViewTarget(
 export type ViewTone = "add" | "remove" | "context" | "path" | "command" | "faint" | "error" | "plain";
 
 export interface ViewLine {
+  spans?: readonly DetailSpan[];
   text: string;
   tone: ViewTone;
   bold?: boolean;
@@ -316,6 +317,18 @@ export class WrappedDocument {
     return { line, offset };
   }
 
+  private readonly styles = new Map<number, DetailSpan[][]>();
+  spans(index: number, offset: number) {
+    const spans = this.lines[index]?.spans;
+    if (!spans) return;
+    let rows = this.styles.get(index);
+    if (!rows) {
+      rows = sliceSpansForPieces(spans, this.rows(index));
+      this.styles.set(index, rows);
+    }
+    return rows[offset];
+  }
+
   rows(index: number): string[] {
     let rows = this.cache.get(index);
     if (!rows) {
@@ -422,13 +435,14 @@ export function pageRows(
   doc: WrappedDocument,
   top: PagerPosition,
   height: number,
-): Array<{ line: number; text: string }> {
-  const out: Array<{ line: number; text: string }> = [];
+): Array<{ line: number; text: string; spans?: DetailSpan[] }> {
+  const out: Array<{ line: number; text: string; spans?: DetailSpan[] }> = [];
   let { line, offset } = top;
   while (out.length < height && line < doc.lineCount) {
     const rows = doc.rows(line);
     if (offset < rows.length) {
-      out.push({ line, text: rows[offset]! });
+      const spans = doc.spans(line, offset);
+      out.push({ line, text: rows[offset]!, ...(spans ? { spans } : {}) });
       offset += 1;
     } else {
       line += 1;

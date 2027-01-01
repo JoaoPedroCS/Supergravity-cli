@@ -1,5 +1,17 @@
-import type { ChangedFile, DiffSide, FileDiff } from "../git/working-tree.js";
+import path from "node:path";
+import wrapAnsi from "wrap-ansi";
+import type { ChangedFile, DiffLine, DiffSide, FileDiff } from "../git/working-tree.js";
+import type { SessionState } from "../types/acp.js";
 import { showControls, stripTerminalControls } from "../util/terminal-text.js";
+import {
+  buildInlineDiffSpans,
+  commonPrefixSuffix,
+  type DetailSpan,
+  formatContextSpans,
+  sliceSpansForPieces,
+} from "./permission-details.js";
+import { cellWidth } from "./text-layout.js";
+import type { ModelTheme } from "./theme.js";
 import type { ViewLine } from "./tool-call-view.js";
 
 const GROUPS: ReadonlyArray<{ side: DiffSide; title: string }> = [
@@ -44,7 +56,52 @@ function shownText(text: string): string {
   return showControls(text.replace(/\r$/, "").replace(/\t/g, "  "));
 }
 
-export function buildDiffDocument(diff: FileDiff): { lines: ViewLine[]; hunkStarts: number[] } {
+export function sessionDiffPaths(session: SessionState | null): string[] {
+  const paths = new Set<string>();
+  if (session)
+    for (const entry of [...session.entries, session.activeTurn]) {
+      for (const call of entry?.toolCalls ?? []) {
+        for (const name of call.diffPaths ?? []) paths.add(path.resolve(session.cwd, name));
+        for (const diff of call.diffs ?? []) if (!diff.pathTruncated) paths.add(path.resolve(session.cwd, diff.path));
+      }
+    }
+  return [...paths];
+}
+
+export function hunkQuote(diff: FileDiff | null, index: number, name: string): string | null {
+  if (diff?.kind !== "patch" || displayPath(name) !== name) return null;
+  const lines = diff.hunks.filter((h) => h.header)[index]?.lines;
+  const numbers = lines?.flatMap((l) => (l.newNo === undefined ? [] : [l.newNo]));
+  return numbers?.length ? `@${name}#L${numbers[0]}-${numbers.at(-1)}` : null;
+}
+
+function splitRows(left: ViewLine | undefined, right: ViewLine | undefined, width: number): ViewLine[] {
+  const half = Math.floor((width - 3) / 2);
+  function pieces(line?: ViewLine) {
+    if (!line) return [];
+    const rows = wrapAnsi(line.text, half, { hard: true, trim: false, wordWrap: false }).split("\n");
+    return sliceSpansForPieces(line.spans ?? [{ text: line.text }], rows);
+  }
+  const a = pieces(left),
+    b = pieces(right);
+  return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => {
+    const before = a[i] ?? [];
+    const pad = half - cellWidth(before.map((s) => s.text).join(""));
+    const spans = [...before, { text: " ".repeat(Math.max(0, pad)) + " │ ", dim: true }, ...(b[i] ?? [])];
+    return { text: spans.map((s) => s.text).join(""), tone: "context", spans };
+  });
+}
+
+export function buildSplitDiffDocument(diff: FileDiff, name: string, theme: ModelTheme, width: number) {
+  return buildDiffDocument(diff, name, theme, Math.max(10, width));
+}
+
+export function buildDiffDocument(
+  diff: FileDiff,
+  name = "",
+  theme?: ModelTheme,
+  splitWidth?: number,
+): { lines: ViewLine[]; hunkStarts: number[] } {
   if (diff.kind === "notice") {
     return { lines: [{ text: stripTerminalControls(diff.message), tone: "faint" }], hunkStarts: [] };
   }
@@ -61,16 +118,63 @@ export function buildDiffDocument(diff: FileDiff): { lines: ViewLine[]; hunkStar
       hunkStarts.push(lines.length);
       lines.push({ text: shownText(hunk.header), tone: "path" });
     }
-    for (const line of hunk.lines) {
+    const render = (line: DiffLine, other?: DiffLine): ViewLine => {
+      const text = shownText(line.text);
+      const marker = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+      const prefix = splitWidth ? num(line.oldNo ?? line.newNo) + " " : `${num(line.oldNo)} ${num(line.newNo)} `;
+      let spans: DetailSpan[] | undefined;
+      if (theme && theme.colorMode !== "none") {
+        const { semantic, colorMode } = theme;
+        if (marker === " ") spans = formatContextSpans(text, name, semantic, colorMode);
+        else {
+          const color = marker === "+" ? semantic.diffAdd : semantic.diffRemove;
+          const bg = marker === "+" ? semantic.diffAddBg : semantic.diffRemoveBg;
+          if (other) {
+            const match = commonPrefixSuffix(text, shownText(other.text));
+            spans = buildInlineDiffSpans(
+              marker,
+              text,
+              match.prefix,
+              match.suffix,
+              color,
+              colorMode === "truecolor" ? bg : undefined,
+            );
+          }
+          spans ??= [{ text: marker + " " + text, color }];
+        }
+      }
+      return {
+        text: prefix + marker + " " + text,
+        tone: marker === "+" ? "add" : marker === "-" ? "remove" : "context",
+        ...(spans ? { spans: [{ text: prefix, dim: true }, ...spans] } : {}),
+      };
+    };
+    for (let i = 0; i < hunk.lines.length; ) {
+      const line = hunk.lines[i]!;
       if (line.kind === "meta") {
         lines.push({ text: shownText(line.text), tone: "faint" });
+        i++;
         continue;
       }
-      const marker = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
-      lines.push({
-        text: `${num(line.oldNo)} ${num(line.newNo)} ${marker} ${shownText(line.text)}`,
-        tone: line.kind === "add" ? "add" : line.kind === "del" ? "remove" : "context",
-      });
+      if (line.kind === "context") {
+        if (splitWidth) lines.push(...splitRows(render(line), render({ ...line, oldNo: line.newNo }), splitWidth));
+        else lines.push(render(line));
+        i++;
+        continue;
+      }
+      const before: DiffLine[] = [],
+        after: DiffLine[] = [];
+      while (hunk.lines[i]?.kind === "del") before.push(hunk.lines[i++]!);
+      while (hunk.lines[i]?.kind === "add") after.push(hunk.lines[i++]!);
+      const left = before.map((l, k) => render(l, after[k])),
+        right = after.map((l, k) => render(l, before[k]));
+      if (splitWidth) {
+        for (let k = 0; k < Math.max(left.length, right.length); k++)
+          lines.push(...splitRows(left[k], right[k], splitWidth));
+      } else {
+        for (const l of left) lines.push(l);
+        for (const l of right) lines.push(l);
+      }
     }
   }
   if (lines.length === 0) lines.push({ text: "(no content)", tone: "faint" });

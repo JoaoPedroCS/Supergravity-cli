@@ -151,6 +151,7 @@ export function AppView({
         localHistoryStore={ctx.localHistoryStore}
         agentsDraftBinding={ctx.agentsDraftBinding}
         agentsStashRef={ctx.agentsStashRef}
+        appendText={(text) => ctx.promptInputRef.current?.appendText?.(text) ?? false}
         handlers={ctx.overlayHandlers}
       />
     );

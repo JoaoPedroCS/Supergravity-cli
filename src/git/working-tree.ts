@@ -21,6 +21,7 @@ export type WorkingTreeStatus =
   | {
       kind: "repo";
       root: string;
+      baseId?: string;
       branch: string | null;
       files: ChangedFile[];
       omitted: number;
@@ -421,7 +422,74 @@ async function readUntracked(root: string, file: string): Promise<FileDiff> {
   }
 }
 
-export async function readFileDiff(folder: string, file: ChangedFile, budgetMs = DIFF_TIMEOUT_MS): Promise<FileDiff> {
+export async function readRefDiffStatus(
+  folder: string,
+  ref: string,
+  budgetMs = STATUS_TIMEOUT_MS,
+): Promise<WorkingTreeStatus> {
+  try {
+    const repo = await openRepository(folder, budgetMs);
+    if ("kind" in repo) return repo;
+    const resolved = await repo.git(["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], 1024);
+    if (!resolved.ok) return { kind: "error", message: resolved.message };
+    const baseId = resolved.stdout.toString().trim();
+    const compare = (format: string) =>
+      repo.git(["diff-index", format, "-z", ...DIFF_ARGS, baseId, "--"], STATUS_MAX_BYTES);
+    const [names, stats] = await Promise.all([compare("--name-status"), compare("--numstat")]);
+    if (!names.ok) return { kind: "error", message: names.message };
+    if (!stats.ok) return { kind: "error", message: stats.message };
+    const counts = parseNumstat(stats.stdout);
+    const fields = splitFields(names.stdout);
+    const files: ChangedFile[] = [];
+    for (let i = 0; i < fields.length; ) {
+      const kind = fields[i++]!.text[0]!;
+      const orig = kind === "R" || kind === "C" ? fields[i++] : undefined;
+      const file = fields[i++]!;
+      const exact = file.exact && (orig?.exact ?? true);
+      const count = counts.get(file.text);
+      if (exact && !count) continue;
+      files.push({
+        path: file.text,
+        kind,
+        side: "unstaged",
+        added: null,
+        removed: null,
+        ...count,
+        ...named(exact),
+        ...(orig ? { origPath: orig.text } : {}),
+        ...(kind === "U" ? { conflict: "U" } : {}),
+      });
+    }
+    const filtered = await filteredPaths(
+      repo,
+      files.map((f) => f.path),
+    );
+    for (const f of files) if (filtered.has(f.path)) f.filtered = true;
+    return {
+      kind: "repo",
+      root: repo.root,
+      branch: ref,
+      baseId,
+      files: files.slice(0, MAX_LISTED_FILES),
+      omitted: Math.max(0, files.length - MAX_LISTED_FILES),
+    };
+  } catch (error) {
+    return { kind: "error", message: String(error) };
+  }
+}
+
+export function readRefFileDiff(folder: string, file: ChangedFile, baseId: string): Promise<FileDiff> {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseId))
+    return Promise.resolve({ kind: "notice", message: "Invalid commit" });
+  return readFileDiff(folder, file, DIFF_TIMEOUT_MS, baseId);
+}
+
+export async function readFileDiff(
+  folder: string,
+  file: ChangedFile,
+  budgetMs = DIFF_TIMEOUT_MS,
+  baseId?: string,
+): Promise<FileDiff> {
   try {
     if (file.conflict) {
       return {
@@ -448,7 +516,11 @@ export async function readFileDiff(folder: string, file: ChangedFile, budgetMs =
     const paths = file.origPath !== undefined ? [file.path, file.origPath] : [file.path];
     const base = file.side === "staged" ? await stagedBase(repo) : null;
     if (base !== null && typeof base !== "string") return { kind: "notice", message: base.message };
-    const command = base !== null ? ["diff-index", "--cached", ...PATCH_ARGS, base] : ["diff-files", ...PATCH_ARGS];
+    const command = baseId
+      ? ["diff-index", ...PATCH_ARGS, baseId]
+      : base !== null
+        ? ["diff-index", "--cached", ...PATCH_ARGS, base]
+        : ["diff-files", ...PATCH_ARGS];
     const result = await repo.git(["--literal-pathspecs", ...command, "--", ...paths], DIFF_MAX_BYTES);
     if (!result.ok) return { kind: "notice", message: result.message };
     const hunks = parsePatch(result.stdout.toString("utf8"));

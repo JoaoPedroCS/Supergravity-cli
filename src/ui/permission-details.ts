@@ -5,7 +5,7 @@ import { cleanTranscriptText, showControls } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
 import { langFromFilePath, normalizeHighlightLang, syntaxTokenColor, tokenizeCodeLine } from "./syntax-highlight.js";
-import { cellWidth, truncateMiddleCells } from "./text-layout.js";
+import { cellWidth, graphemes, truncateMiddleCells } from "./text-layout.js";
 import type { ColorMode } from "./theme.js";
 
 export { diffLines };
@@ -81,20 +81,19 @@ function displayLine(text: string): string {
   return showControls(text.replace(/\t/g, "  "));
 }
 
-function commonPrefixSuffix(a: string, b: string): { prefix: number; suffix: number } {
-  const minLen = Math.min(a.length, b.length);
-  let prefix = 0;
-  while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) {
-    prefix += 1;
-  }
-  let suffix = 0;
-  while (suffix < minLen - prefix && a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)) {
-    suffix += 1;
-  }
+export function commonPrefixSuffix(a: string, b: string): { prefix: number; suffix: number } {
+  const left = graphemes(a),
+    right = graphemes(b);
+  const minLen = Math.min(left.length, right.length);
+  let prefix = 0,
+    suffix = 0,
+    i = 0;
+  while (i < minLen && left[i] === right[i]) prefix += left[i++]!.length;
+  for (let j = 1; j <= minLen - i && left.at(-j) === right.at(-j); j++) suffix += left.at(-j)!.length;
   return { prefix, suffix };
 }
 
-function buildInlineDiffSpans(
+export function buildInlineDiffSpans(
   sign: "-" | "+",
   line: string,
   prefix: number,
@@ -119,7 +118,7 @@ function buildInlineDiffSpans(
   return spans;
 }
 
-function formatContextSpans(
+export function formatContextSpans(
   line: string,
   filePath: string,
   semantic: SemanticPalette,
@@ -406,7 +405,7 @@ function contentToLines(
   return lines;
 }
 
-function sliceSpansForPieces(spans: readonly DetailSpan[], pieces: readonly string[]): DetailSpan[][] {
+export function sliceSpansForPieces(spans: readonly DetailSpan[], pieces: readonly string[]): DetailSpan[][] {
   const result: DetailSpan[][] = [];
   let spanIdx = 0;
   let spanOffset = 0;

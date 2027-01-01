@@ -1,32 +1,45 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import path from "node:path";
 import { Box, Text } from "ink";
-import { isPlainKey, useSafeInput } from "./input-adapter.js";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  readFileDiff,
-  readWorkingTreeStatus,
   type ChangedFile,
   type FileDiff,
+  readFileDiff,
+  readRefDiffStatus,
+  readRefFileDiff,
+  readWorkingTreeStatus,
   type WorkingTreeStatus,
 } from "../git/working-tree.js";
+import type { SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
-import { adjacentHunk, buildDiffDocument, buildFileList, displayPath, fileRowText } from "./diff-view.js";
+import {
+  adjacentHunk,
+  buildDiffDocument,
+  buildFileList,
+  buildSplitDiffDocument,
+  displayPath,
+  fileRowText,
+  hunkQuote,
+  sessionDiffPaths,
+} from "./diff-view.js";
+import { useShowHints } from "./hint-preference.js";
+import { isPlainKey, useSafeInput } from "./input-adapter.js";
 import { Scrollbar } from "./Scrollbar.js";
+import { shortcutHints } from "./shortcuts.js";
+import { toneColor } from "./ToolCallViewer.js";
 import { truncateCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
-import { toneColor } from "./ToolCallViewer.js";
 import {
-  PAGER_START,
   clampTop,
   endPosition,
   moveRows,
+  PAGER_START,
+  type PagerPosition,
   pageRows,
   resolvePagerDocument,
-  type PagerPosition,
 } from "./tool-call-view.js";
 import { PickerFrame } from "./use-windowed-list.js";
-import { useShowHints } from "./hint-preference.js";
-import { shortcutHints } from "./shortcuts.js";
 
 export interface DiffReader {
   readStatus: (folder: string) => Promise<WorkingTreeStatus>;
@@ -41,21 +54,43 @@ export interface DiffOverlayProps {
   maxHeightRows: number;
   onClose: () => void;
   reader?: DiffReader;
+  baseRef?: string | undefined;
+  session?: SessionState | null;
+  instanceId?: number;
+  isCurrent?: () => boolean;
+  onQuote?: (text: string) => boolean;
 }
 
 const CHROME_ROWS = 7;
 const CHROME_COLUMNS = 4;
 const SIDE_BY_SIDE_MIN_COLUMNS = 100;
-const NOT_ATTRIBUTED = "Not attributed to sessions: includes edits by any session, a shell or you";
+const NOT_ATTRIBUTED = "Not attributed to sessions · any session, a shell or you · f filters known paths";
 
 export function DiffOverlay({
   folder,
   columns,
   maxHeightRows,
   onClose,
+  baseRef,
+  session = null,
+  instanceId,
+  isCurrent,
+  onQuote,
   reader = GIT_READER,
 }: DiffOverlayProps): React.JSX.Element {
-  const { semantic } = useTheme();
+  const theme = useTheme();
+  const { semantic } = theme;
+  const owner = useRef(session?.sessionId);
+  const active = useRef(true);
+  active.current = owner.current === session?.sessionId && (isCurrent?.() ?? true);
+  const current = () => active.current && (isCurrent?.() ?? true);
+  const [split, setSplit] = useState(false);
+  const [filtered, setFiltered] = useState(false);
+  const transitioning = useRef(false);
+  React.useLayoutEffect(() => {
+    transitioning.current = false;
+  });
+  const paths = useMemo(() => new Set(sessionDiffPaths(session)), [session, session?.entries, session?.activeTurn]);
   const showHints = useShowHints();
   const [load, setLoad] = useState(() => ({ folder, reader, generation: 0 }));
   const activeLoad =
@@ -78,24 +113,33 @@ export function DiffOverlay({
 
   useEffect(() => {
     let live = true;
-    void reader
-      .readStatus(folder)
+    void (baseRef ? readRefDiffStatus(folder, baseRef) : reader.readStatus(folder))
       .then((value) => {
-        if (live) setStatusState({ generation, value });
+        if (live && current()) setStatusState({ generation, value });
       })
       .catch((error: unknown) => {
-        if (live) setStatusState({ generation, value: { kind: "error", message: errorMessage(error) } });
+        if (live && current()) setStatusState({ generation, value: { kind: "error", message: errorMessage(error) } });
       });
     return () => {
       live = false;
     };
-  }, [reader, folder, generation]);
+  }, [reader, folder, generation, baseRef]);
 
   const status = statusState && statusState.generation === generation ? statusState.value : null;
 
   const { ordered, rows: listRows } = useMemo(
-    () => buildFileList(status?.kind === "repo" ? status.files : []),
-    [status],
+    () =>
+      buildFileList(
+        status?.kind === "repo"
+          ? status.files.filter(
+              (f) =>
+                !filtered ||
+                paths.has(path.resolve(status.root, f.path)) ||
+                Boolean(f.origPath && paths.has(path.resolve(status.root, f.origPath))),
+            )
+          : [],
+      ),
+    [status, filtered, paths],
   );
   const index = Math.min(selected, Math.max(0, ordered.length - 1));
   const file = ordered[index] ?? null;
@@ -106,18 +150,21 @@ export function DiffOverlay({
     setDiff(null);
     setTop(null);
     setHunkLine(null);
-    void reader
-      .readDiff(folder, file)
+    void (
+      status?.kind === "repo" && status.baseId
+        ? readRefFileDiff(folder, file, status.baseId)
+        : reader.readDiff(folder, file)
+    )
       .then((next) => {
-        if (live) setDiff({ file, diff: next });
+        if (live && current()) setDiff({ file, diff: next });
       })
       .catch((error: unknown) => {
-        if (live) setDiff({ file, diff: { kind: "notice", message: errorMessage(error) } });
+        if (live && current()) setDiff({ file, diff: { kind: "notice", message: errorMessage(error) } });
       });
     return () => {
       live = false;
     };
-  }, [reader, folder, file]);
+  }, [reader, folder, file, status]);
 
   const singlePane = columns < SIDE_BY_SIDE_MIN_COLUMNS && maxHeightRows < CHROME_ROWS + 7;
   const focusedFile = singlePane && focus === "diff" ? file : null;
@@ -135,8 +182,13 @@ export function DiffOverlay({
 
   const shown = diff && diff.file === file ? diff.diff : null;
   const { lines, hunkStarts } = useMemo(
-    () => (shown ? buildDiffDocument(shown) : { lines: [], hunkStarts: [] }),
-    [shown],
+    () =>
+      shown
+        ? split && columns >= 140
+          ? buildSplitDiffDocument(shown, file?.path ?? "", theme, diffWidth - 1)
+          : buildDiffDocument(shown, file?.path, theme)
+        : { lines: [], hunkStarts: [] },
+    [shown, file, theme, split, columns, diffWidth],
   );
   const {
     doc,
@@ -169,14 +221,39 @@ export function DiffOverlay({
   }, []);
 
   useSafeInput(
-    (input, key) => {
-      if (closedRef.current) return;
+    (input, key, controls) => {
+      if (closedRef.current || !current()) return;
+      if (isPlainKey(key) && !transitioning.current) {
+        if (input === "v" && columns >= 140) {
+          setSplit((v) => !v);
+          scrollTo(PAGER_START);
+          return;
+        }
+        if (input === "f") {
+          transitioning.current = true;
+          setFiltered((v) => !v);
+          setSelected(0);
+          setFocus("list");
+          return;
+        }
+        if (input === "a" && file && !file.notUtf8 && onQuote) {
+          const index = Math.max(0, hunkStarts.filter((n) => n <= (hunkRef.current ?? topRef.current.line)).length - 1);
+          const quote = hunkQuote(shown, index, file.path);
+          if (quote && onQuote(quote)) {
+            controls.consume();
+            onClose();
+          }
+          return;
+        }
+      }
       if (key.escape || (isPlainKey(key) && input === "q")) {
+        controls.consume();
         closedRef.current = true;
         onClose();
         return;
       }
       if (isPlainKey(key) && input === "r") {
+        transitioning.current = true;
         setLoad((current) => ({ ...current, generation: current.generation + 1 }));
         return;
       }
@@ -205,10 +282,13 @@ export function DiffOverlay({
       if (key.upArrow || key.downArrow) {
         const step = key.upArrow ? -1 : 1;
         if (focus === "diff") scrollTo(clampTop(doc, moveRows(doc, topRef.current, step), diffHeight));
-        else setSelected((current) => Math.max(0, Math.min(ordered.length - 1, current + step)));
+        else {
+          transitioning.current = true;
+          setSelected((current) => Math.max(0, Math.min(ordered.length - 1, current + step)));
+        }
       }
     },
-    { onPaste: "ignore", allowRepeat: true },
+    { onPaste: "ignore", allowRepeat: true, singleShot: { instanceKey: instanceId } },
   );
 
   const location =
@@ -224,7 +304,9 @@ export function DiffOverlay({
               `${focusedFile.side} · ${displayPath(focusedFile.path)}`,
               showHints ? Math.max(1, width - 22) : width,
             )
-          : "Working-tree changes"
+          : baseRef
+            ? "Changes vs " + displayPath(baseRef)
+            : "Working-tree changes"
       }
       {...(location && !singlePane ? { subtitle: truncateCells(location, width) } : {})}
       hint={
@@ -232,14 +314,27 @@ export function DiffOverlay({
           ? shortcutHints("diffReload", "diffClose")
           : focusedFile
             ? shortcutHints("diffBack", "diffClose", "diffHunk", "diffReload")
-            : shortcutHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")
+            : shortcutHints(
+                "diffFiles",
+                "diffOpen",
+                "diffHunk",
+                "diffQuote",
+                "diffFilter",
+                ...(columns >= 140 ? ["diffSplit" as const] : []),
+                "diffReload",
+                "diffClose",
+              )
       }
       {...(status?.kind === "error" ? { essentialHints: shortcutHints("diffReload") } : {})}
       columns={columns}
       showSpacer={false}
     >
       <Text dimColor wrap="truncate-end">
-        {singlePane ? "Not attributed to sessions · all local edits" : NOT_ATTRIBUTED}
+        {filtered
+          ? "Session paths only · incomplete attribution · f shows all"
+          : singlePane
+            ? "Not attributed to sessions · all local edits"
+            : NOT_ATTRIBUTED}
       </Text>
       <Box flexDirection="column" marginTop={singlePane ? 0 : 1}>
         {body}
@@ -316,7 +411,15 @@ export function DiffOverlay({
             const tone = toneColor(lines[row.line]!.tone, semantic);
             return (
               <Text key={i} wrap="truncate-end" color={tone.color} dimColor={tone.dim}>
-                {row.text.length > 0 ? row.text : " "}
+                {theme.colorMode !== "none" && row.spans?.length
+                  ? row.spans.map(({ text, color, backgroundColor, bold, dim }, j) => (
+                      <Text key={j} color={color} backgroundColor={backgroundColor} bold={bold} dimColor={dim}>
+                        {text}
+                      </Text>
+                    ))
+                  : row.text.length > 0
+                    ? row.text
+                    : " "}
               </Text>
             );
           })

@@ -599,7 +599,7 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
   ctx.restartBackend();
 };
 
-export const DIFF_USAGE = "Usage: /diff (takes no arguments)";
+export const DIFF_USAGE = "Usage: /diff [ref]";
 export const DOCTOR_USAGE = "Usage: /doctor (takes no arguments)";
 export const VIEW_USAGE = "Usage: /view (the newest tool call with hidden content; [ and ] move between calls)";
 export const SCROLLBACK_USAGE = "Usage: /scrollback (takes no arguments)";
@@ -767,8 +767,9 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   scrollback: scrollbackHandler,
   view: viewHandler,
   diff: (ctx, args) => {
-    if (args.trim().length > 0) ctx.setBannerError(DIFF_USAGE);
-    else ctx.openOverlay({ kind: "diff" });
+    const baseRef = args.trim();
+    if (/\s/.test(baseRef)) ctx.setBannerError(DIFF_USAGE);
+    else ctx.openOverlay({ kind: "diff", ...(baseRef ? { baseRef } : {}) });
   },
   rename: renameHandler,
   color: colorHandler,

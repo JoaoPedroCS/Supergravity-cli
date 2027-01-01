@@ -153,7 +153,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "find", description: "Search the transcript, failures and edits (/find [text])" },
   { name: "scrollback", description: "View transcript in native terminal scrollback" },
   { name: "view", description: "Show a tool call in full (command, whole diff, all output)" },
-  { name: "diff", description: "Review working-tree changes (staged, unstaged, untracked)" },
+  { name: "diff", description: "Review local changes or compare against [ref]" },
   { name: "help", description: "Show available commands and shortcuts" },
   { name: "commands", aliasOf: "help" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },
