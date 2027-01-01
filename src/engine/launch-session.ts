@@ -24,10 +24,11 @@ export type StartupIntent = { sessionId: SessionId; prompt: string } | PickerLau
 
 export function selectResume(sessions: ListedSession[], store: SessionStore, query?: string, root?: WorkspaceRoot) {
   const meta = store.getAllLocalMeta();
+  if (query && !isResumeCandidate(meta[query])) return;
   const exact = query && sessions.find((session) => session.sessionId === query);
   const candidates = exact ? [exact] : sessions;
   const scoped = root ? filterSessionsByRoot(candidates, root) : candidates;
-  if (exact) return isResumeCandidate(meta[exact.sessionId]) ? scoped[0] : undefined;
+  if (exact) return scoped[0];
   const rows = resumeCandidates(scoped, meta);
   if (query === undefined) return rows[0]?.session;
   if (!query.trim()) return;

@@ -317,6 +317,6 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
 
 ## Next
 
-Checkpoint A reserves exact resume IDs even when archived or excluded. A pending picker load locks the selection until Esc or completion. Cancellation stops subsequent settings writes. Exports follow transcript block order and mark gaps in retained tool output and diffs. Context estimates reuse completed counts while a reply streams.
+Checkpoint A reserves exact resume IDs even when only local metadata identifies an archived or excluded session. A pending picker load locks the selection until Esc or completion. Cancellation stops subsequent settings writes. Exports follow transcript block order and mark gaps in retained tool output and diffs. Context estimates reuse completed counts while a reply streams.
 
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.

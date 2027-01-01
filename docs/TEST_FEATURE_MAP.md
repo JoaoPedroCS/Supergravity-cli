@@ -77,7 +77,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Shared checkout warning in Agents view only (active peers, configurable toggle, no in-chat banner) → A "shared-checkout warning in Agents view only"
 - New-session defaults `defaultModel`/`defaultEffort`/`defaultMode` (`auto`) via `session/set_model` + `session/set_config_option` → PM "new-session settings"; A "/new applies the saved default model"; A "an unadvertised default mode sends nothing"; P "default mode for new sessions"
 - `/resume`: `session/list` filtered by project root, builders excluded → SP "session filtering by root"; WU "filterSessionsByRoot"; A "filters /resume to the current workspace"; P "paginates session/list"; P "rejects session/load for a missing session"
-- Exact resume IDs take precedence over prefixes, including excluded sessions → C "using scoped listed recency"
+- Exact resume IDs take precedence over prefixes, including excluded IDs found only in local metadata → C "using scoped listed recency"
 - Pending resume freezes the filter and tab, Esc cancels startup intent and later settings writes → A "drops a cancelled resume intent", A "resume restores saved model"
 - Ordered transcript exports and context estimates preserve large diffs and truncated output → SS "exports retained tool blocks", SS "exports only visible text"
 - Resume restores saved model/effort/mode, skips missing models, one warning banner → A "resume restores saved model", P "restores saved model, effort, and mode even when"

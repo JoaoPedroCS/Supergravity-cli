@@ -5259,6 +5259,7 @@ describe("bootstrapEngine lifecycle", () => {
     { argv: ["-c"], want: "abc" },
     { argv: ["-r", "abc"], want: "abc" },
     { argv: ["-r", "abc"], excluded: { archived: true }, want: null },
+    { argv: ["-r", "abc"], excluded: { archived: true }, prefixOnly: true, want: null },
     { argv: ["-r", "abc"], excluded: { role: "builder" as const }, want: null },
     { argv: ["--resume", "abc-"], want: "abc-old" },
     { argv: ["-r", "ab"], want: null },
@@ -5268,7 +5269,7 @@ describe("bootstrapEngine lifecycle", () => {
     { argv: ["-r", "custom"], want: "abc-old" },
     { argv: ["-r", "nested"], want: "other" },
     { argv: ["-r", "failure"], want: null },
-  ])("launches $argv using scoped listed recency and saved settings", async ({ argv, want, excluded }) => {
+  ])("launches $argv using scoped listed recency and saved settings", async ({ argv, want, excluded, prefixOnly }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-launch-"));
     tempDirs.push(dir);
     const root = wsRoot("/repo/root");
@@ -5287,17 +5288,10 @@ describe("bootstrapEngine lifecycle", () => {
     const server = new FakeAgyServer({
       onSessionList: (msg, child) =>
         child.respond(msg.id!, {
-          sessions: [
-            "outside",
-            "archive",
-            "builder",
-            "other",
-            "abc-old",
-            "abc",
-            "failure",
-            "bad\nid",
-            "outside-old",
-          ].map((sessionId, index) => ({
+          sessions: (prefixOnly
+            ? ["abc-old"]
+            : ["outside", "archive", "builder", "other", "abc-old", "abc", "failure", "bad\nid", "outside-old"]
+          ).map((sessionId, index) => ({
             sessionId,
             cwd: sessionId === "outside" ? "/other" : sessionId === "other" ? "/repo/root/nested" : "/repo/root",
             updatedAt: index < 3 || index === 7 ? "2026-05-01" : sessionId === "abc-old" ? "2025-01-01" : "2026-01-01",
@@ -5345,6 +5339,7 @@ describe("bootstrapEngine lifecycle", () => {
       } else {
         expect(engine.sessionId).toBeUndefined();
         expect(engine.startup).toMatchObject({ filter: argv[1] ?? "" });
+        if (prefixOnly) expect(server.requests.some((r) => r.method === "session/load")).toBe(false);
         if (argv[1] === "failure")
           expect(engine.startup).toMatchObject({ error: expect.stringContaining("load refused") });
       }
