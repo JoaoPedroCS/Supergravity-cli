@@ -102,7 +102,7 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
     }
   };
 
-  const restoreModes = (): void => {
+  const clearStatusModes = (): void => {
     if (progressActive) {
       progressActive = false;
       safeWrite(OSC_PROGRESS_CLEAR);
@@ -111,6 +111,10 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
       titleSaved = false;
       safeWrite(RESTORE_WINDOW_TITLE);
     }
+  };
+
+  const restoreModes = (): void => {
+    clearStatusModes();
     if (mouseReportingActive) {
       mouseReportingActive = false;
       safeWrite(DISABLE_SGR_MOUSE);
@@ -181,6 +185,9 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
       }
       progressActive = true;
       return safeWrite(sequence);
+    },
+    clearStatus: (): void => {
+      clearStatusModes();
     },
     onEnter: (listener: () => void): (() => void) => {
       enterListeners.add(listener);

@@ -105,15 +105,20 @@ export function useTerminalStatus(
   useEffect(() => {
     const onEnter = terminalModes?.onEnter;
     const writeStatus = terminalModes?.writeStatus;
-    if (!onEnter || !writeStatus) {
-      return;
-    }
-    return onEnter(() => {
+    const unsubscribe =
+      onEnter && writeStatus
+        ? onEnter(() => {
+            lastWrittenRef.current = null;
+            const latest = latestRef.current;
+            if (writeStatus(latest)) {
+              lastWrittenRef.current = latest;
+            }
+          })
+        : undefined;
+    return () => {
+      unsubscribe?.();
       lastWrittenRef.current = null;
-      const latest = latestRef.current;
-      if (writeStatus(latest)) {
-        lastWrittenRef.current = latest;
-      }
-    });
+      terminalModes?.clearStatus?.();
+    };
   }, [terminalModes]);
 }

@@ -5,6 +5,7 @@ export interface TerminalModes {
   enter(): void;
   repaint?(): void;
   writeStatus?(sequence: string): boolean;
+  clearStatus?(): void;
   onEnter?(listener: () => void): () => void;
 }
 
